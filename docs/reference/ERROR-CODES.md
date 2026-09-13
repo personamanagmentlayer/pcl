@@ -4,12 +4,12 @@ This document provides a comprehensive reference for all error and warning codes
 
 ## Table of Contents
 
-- [Parse Errors (E*PARSE*\*)](#parse-errors)
-- [Type Errors (E*TYPE*\*)](#type-errors)
-- [Semantic Errors (E*SEMANTIC*\*)](#semantic-errors)
-- [Runtime Errors (E*RUNTIME*\*)](#runtime-errors)
-- [Workflow Errors (E*WORKFLOW*\*)](#workflow-errors)
-- [Validation Errors (E*VALIDATION*\*)](#validation-errors)
+- [Parse Errors (`E_PARSE_*`)](#parse-errors)
+- [Type Errors (`E_TYPE_*`)](#type-errors)
+- [Semantic Errors (`E_SEMANTIC_*`)](#semantic-errors)
+- [Runtime Errors (`E_RUNTIME_*`)](#runtime-errors)
+- [Workflow Errors (`E_WORKFLOW_*`)](#workflow-errors)
+- [Validation Errors (`E_VALIDATION_*`)](#validation-errors)
 
 ---
 
