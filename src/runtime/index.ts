@@ -24,7 +24,7 @@ import type {
   Tone,
   Verbosity,
 } from '../types';
-import { Err, Ok } from '../types';
+import { Err, Ok, WORKFLOW_ITERATION_LIMITS } from '../types';
 import type { AIProvider } from './providers';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -193,6 +193,13 @@ export type RuntimeEvent =
   | { type: 'workflow:step'; workflow: WorkflowState; step: WorkflowStepState }
   | { type: 'workflow:completed'; workflow: WorkflowState }
   | { type: 'workflow:failed'; workflow: WorkflowState; error: string }
+  | {
+      /** An iterative construct stopped because it reached its bound. */
+      type: 'workflow:iteration-limit';
+      workflow: WorkflowState;
+      operator: '<->' | 'loop';
+      limit: number;
+    }
   | { type: 'error'; error: Error };
 
 export type RuntimeEventHandler = (event: RuntimeEvent) => void;
@@ -1553,8 +1560,8 @@ export class WorkflowExecutor {
   }
 
   /**
-   * Execute bidirectional (<->) - feedback loop with iterations
-   * Left and right exchange results iteratively
+   * Execute bidirectional (<->) - feedback loop with an explicit round limit
+   * Left and right exchange results until they converge or the limit is hit
    */
   private async executeBidirectional(
     expr: AST.WorkflowBidirectionalExpr,
@@ -1562,9 +1569,10 @@ export class WorkflowExecutor {
     personas: Map<string, PersonaInstance>,
     teams: Map<string, TeamInstance>
   ): Promise<unknown> {
-    const maxIterations = expr.maxIterations?.value ?? 3;
+    const maxIterations = this.resolveIterationBound(expr);
     let leftResult = input;
     let rightResult: unknown = null;
+    let converged = false;
 
     for (let i = 0; i < maxIterations && !this.aborted; i++) {
       // Execute left with current input
@@ -1585,11 +1593,48 @@ export class WorkflowExecutor {
 
       // Check for convergence (simple check - results unchanged)
       if (i > 0 && leftResult === rightResult) {
+        converged = true;
         break;
       }
     }
 
+    if (!converged && !this.aborted) {
+      this.emitIterationLimit('<->', maxIterations);
+    }
+
     return rightResult ?? leftResult;
+  }
+
+  /**
+   * Fails closed: the AST may come from a source that skipped semantic
+   * analysis, so a missing or out-of-range bound is refused, never defaulted.
+   */
+  private resolveIterationBound(expr: AST.WorkflowBidirectionalExpr): number {
+    const { min, max } = WORKFLOW_ITERATION_LIMITS;
+    const bound = expr.maxIterations?.value;
+
+    if (bound === undefined) {
+      throw new Error(
+        `Unbounded '<->' feedback loop: declare a maximum number of rounds, e.g. "A <->(3) B" (E_SEMANTIC_011)`
+      );
+    }
+    if (!Number.isInteger(bound) || bound < min || bound > max) {
+      throw new Error(
+        `Invalid iteration bound ${bound} on '<->': expected an integer between ${min} and ${max} (E_SEMANTIC_012)`
+      );
+    }
+    return bound;
+  }
+
+  private emitIterationLimit(operator: '<->' | 'loop', limit: number): void {
+    if (this.state) {
+      this.emit({
+        type: 'workflow:iteration-limit',
+        workflow: this.state,
+        operator,
+        limit,
+      });
+    }
   }
 
   /**
@@ -1728,7 +1773,7 @@ export class WorkflowExecutor {
   ): Promise<unknown> {
     let current = input;
     let iterations = 0;
-    const maxIterations = 100;
+    const maxIterations = WORKFLOW_ITERATION_LIMITS.max;
 
     while (iterations < maxIterations && !this.aborted) {
       // Build context for condition evaluation
@@ -1786,6 +1831,16 @@ export class WorkflowExecutor {
         teams
       );
       iterations++;
+    }
+
+    // A counted loop that ends exactly at the cap completed normally; any
+    // other exit through the cap truncated the loop.
+    const completedCount =
+      expr.loopType === 'times' &&
+      expr.count !== null &&
+      expr.count.value <= iterations;
+    if (!this.aborted && iterations >= maxIterations && !completedCount) {
+      this.emitIterationLimit('loop', maxIterations);
     }
 
     return current;

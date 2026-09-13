@@ -18,6 +18,26 @@ Comprehensive governance framework for AI personas using the PCL Standard Librar
 
 ## Governance Overview
 
+> **Implementation status.** This document describes the target governance
+> model. The `governance { … }` blocks, quoted persona names
+> (`persona "Name"`) and the `allowed_tools` / `prohibited_tools` constraint
+> syntax shown below are not accepted by the current PCL parser, and no PCL
+> component enforces tool permissions today. What PCL enforces now:
+>
+> - **Expression constraints** (`maxTokens <= 8000`) are verified by the
+>   compiler against the persona's literal values. Constraints it cannot verify
+>   are reported with warning `E_SEMANTIC_014`.
+> - **String constraints** (`"Never modify production data"`) are injected into
+>   the system prompt as guidance for the model. They are not a security
+>   control.
+> - **Workflow iteration** is bounded: feedback loops declare a maximum number
+>   of rounds (`A <->(3) B`).
+>
+> Until native enforcement is available, enforce tool permissions, approvals
+> and audit requirements in the host that executes the persona, for example
+> Claude Code permission rules or your agent runtime's tool allowlist, and
+> treat the declarations in this document as a specification of intent.
+
 ### Why Governance Matters
 
 AI personas with expert capabilities require robust governance to:

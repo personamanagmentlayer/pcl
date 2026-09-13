@@ -11,7 +11,12 @@
 
 import * as AST from '../ast';
 import type { ComparisonOp, PCLError, Result, Span } from '../types';
-import { ErrorCode, Ok, PCLError as createError } from '../types';
+import {
+  ErrorCode,
+  Ok,
+  PCLError as createError,
+  WORKFLOW_ITERATION_LIMITS,
+} from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPE SYSTEM
@@ -473,6 +478,74 @@ export interface ConstraintExpression {
   readonly value: any; // Evaluated value
   readonly valueExpr: AST.Expression; // Original expression
   readonly span: Span;
+}
+
+/** A literal value the analyzer can fold at compile time. */
+type ConstantValue = number | string | boolean;
+
+/** One end of the admissible interval of a numerically constrained field. */
+interface RangeLimit {
+  readonly value: number;
+  readonly inclusive: boolean;
+  readonly text: string;
+}
+
+/**
+ * Operators the analyzer evaluates at compile time. `matches` is excluded on
+ * purpose: evaluating an author-supplied regular expression inside the
+ * compiler or the language server would expose them to ReDoS. `in` needs a
+ * collection value and is not folded either.
+ */
+const STATICALLY_VERIFIABLE_OPERATORS: ReadonlySet<ComparisonOp> =
+  new Set<ComparisonOp>(['==', '!=', '<', '<=', '>', '>=']);
+
+/**
+ * Evaluates `declared <operator> bound`. Returns undefined when the operands
+ * cannot be compared, so the caller treats the constraint as unverified.
+ */
+function evaluateConstraint(
+  declared: ConstantValue,
+  operator: ComparisonOp,
+  bound: ConstantValue
+): boolean | undefined {
+  if (operator === '==') return declared === bound;
+  if (operator === '!=') return declared !== bound;
+  if (typeof declared !== 'number' || typeof bound !== 'number') {
+    return undefined;
+  }
+  switch (operator) {
+    case '<':
+      return declared < bound;
+    case '<=':
+      return declared <= bound;
+    case '>':
+      return declared > bound;
+    case '>=':
+      return declared >= bound;
+    default:
+      return undefined;
+  }
+}
+
+function formatConstant(value: ConstantValue): string {
+  return typeof value === 'string' ? JSON.stringify(value) : String(value);
+}
+
+/** Keeps the more restrictive of two limits on the same side of a range. */
+function tighterLimit(
+  current: RangeLimit | undefined,
+  candidate: RangeLimit,
+  side: 'lower' | 'upper'
+): RangeLimit {
+  if (!current) return candidate;
+  if (candidate.value === current.value) {
+    return candidate.inclusive ? current : candidate;
+  }
+  const candidateIsTighter =
+    side === 'lower'
+      ? candidate.value > current.value
+      : candidate.value < current.value;
+  return candidateIsTighter ? candidate : current;
 }
 
 export class PersonaType implements Type {
@@ -1832,12 +1905,20 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Validate expression constraints in a persona
+   * Validate expression constraints in a persona.
+   *
+   * The runtime never evaluates expression constraints, so the compiler is
+   * the only place they can be enforced. A constraint is verified when both
+   * the field's declared value and the bound are literals; otherwise it is
+   * only type-checked and a warning says that nothing enforces it.
    */
   private validateConstraints(
     decl: AST.PersonaDeclaration,
     personaType: PersonaType
   ): void {
+    const numericBounds: { constraint: ConstraintExpression; bound: number }[] =
+      [];
+
     for (const constraint of personaType.exprConstraints) {
       // 1. Validate field exists and get its type
       const fieldType = this.getConstraintFieldType(
@@ -1858,13 +1939,152 @@ export class SemanticAnalyzer {
       const valueType = this.checkExpression(constraint.valueExpr);
 
       // 3. Check operator compatibility with field type
-      this.validateConstraintOperator(
+      const operatorValid = this.validateConstraintOperator(
         constraint.field,
         constraint.operator,
         fieldType,
         valueType,
         constraint.span
       );
+      if (!operatorValid) {
+        continue;
+      }
+
+      // 4. Verify the constraint against the declared value when decidable
+      const bound = STATICALLY_VERIFIABLE_OPERATORS.has(constraint.operator)
+        ? this.evaluateConstantValue(constraint.valueExpr)
+        : undefined;
+
+      if (typeof bound === 'number') {
+        numericBounds.push({ constraint, bound });
+      }
+
+      const declared = this.getConstantFieldValue(constraint.field, decl);
+      const holds =
+        bound === undefined || declared === undefined
+          ? undefined
+          : evaluateConstraint(declared, constraint.operator, bound);
+
+      const rule = `${constraint.field} ${constraint.operator} ${
+        bound === undefined ? '<expression>' : formatConstant(bound)
+      }`;
+
+      if (holds === false) {
+        this.error(
+          `Constraint '${rule}' is violated: '${constraint.field}' is declared as ${formatConstant(declared!)}`,
+          constraint.span,
+          ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION,
+          `Change '${constraint.field}' to a value that satisfies the constraint, or relax the constraint`
+        );
+      } else if (holds === undefined) {
+        this.warning(
+          `Constraint '${rule}' cannot be verified at compile time and is not enforced at runtime`,
+          constraint.span,
+          ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
+          `Give '${constraint.field}' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model`
+        );
+      }
+    }
+
+    this.detectContradictoryConstraints(numericBounds);
+  }
+
+  /**
+   * Warn when the numeric bounds declared on one field leave no admissible
+   * value, e.g. `max_tokens > 100` together with `max_tokens < 50`.
+   */
+  private detectContradictoryConstraints(
+    bounds: readonly { constraint: ConstraintExpression; bound: number }[]
+  ): void {
+    const ranges = new Map<
+      string,
+      { lower?: RangeLimit; upper?: RangeLimit; reported: boolean }
+    >();
+
+    for (const { constraint, bound } of bounds) {
+      const { field, operator } = constraint;
+      let range = ranges.get(field);
+      if (!range) {
+        range = { reported: false };
+        ranges.set(field, range);
+      }
+
+      const limit: RangeLimit = {
+        value: bound,
+        inclusive: operator !== '<' && operator !== '>',
+        text: `${field} ${operator} ${formatConstant(bound)}`,
+      };
+      if (operator === '>' || operator === '>=' || operator === '==') {
+        range.lower = tighterLimit(range.lower, limit, 'lower');
+      }
+      if (operator === '<' || operator === '<=' || operator === '==') {
+        range.upper = tighterLimit(range.upper, limit, 'upper');
+      }
+
+      const { lower, upper } = range;
+      if (
+        !range.reported &&
+        lower &&
+        upper &&
+        (lower.value > upper.value ||
+          (lower.value === upper.value &&
+            !(lower.inclusive && upper.inclusive)))
+      ) {
+        range.reported = true;
+        this.warning(
+          `Contradictory constraints on '${field}': no value satisfies both '${lower.text}' and '${upper.text}'`,
+          constraint.span,
+          ErrorCode.SEMANTIC_CONTRADICTORY_CONSTRAINTS,
+          `Remove or relax one of the two constraints`
+        );
+      }
+    }
+  }
+
+  /** Literal value of a persona property, or undefined when not a literal. */
+  private getConstantFieldValue(
+    fieldName: string,
+    decl: AST.PersonaDeclaration
+  ): ConstantValue | undefined {
+    for (const member of decl.body.members) {
+      if (member.kind === 'PropertyDeclaration') {
+        const prop = member as AST.PropertyDeclaration;
+        if (prop.name.name === fieldName) {
+          return prop.initializer
+            ? this.evaluateConstantValue(prop.initializer)
+            : undefined;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Folds literal expressions; returns undefined for anything dynamic. */
+  private evaluateConstantValue(
+    expr: AST.Expression
+  ): ConstantValue | undefined {
+    switch (expr.kind) {
+      case 'NumberLiteral':
+        return (expr as AST.NumberLiteral).value;
+      case 'StringLiteral':
+        return (expr as AST.StringLiteral).value;
+      case 'BooleanLiteral':
+        return (expr as AST.BooleanLiteral).value;
+      case 'ParenthesizedExpression':
+        return this.evaluateConstantValue(
+          (expr as AST.ParenthesizedExpression).expression
+        );
+      case 'UnaryExpression': {
+        const unary = expr as AST.UnaryExpression;
+        const operator: string = unary.operator;
+        const argument = this.evaluateConstantValue(unary.argument);
+        if (typeof argument === 'number' && operator === '-') return -argument;
+        if (typeof argument === 'number' && operator === '+') return argument;
+        if (typeof argument === 'boolean' && operator === '!') return !argument;
+        return undefined;
+      }
+      default:
+        return undefined;
     }
   }
 
@@ -1911,7 +2131,8 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Validate operator compatibility with types
+   * Validate operator compatibility with types.
+   * Returns false when an error was reported.
    */
   private validateConstraintOperator(
     fieldName: string,
@@ -1919,8 +2140,9 @@ export class SemanticAnalyzer {
     fieldType: Type,
     valueType: Type,
     span: Span
-  ): void {
+  ): boolean {
     const numericOps: ComparisonOp[] = ['<', '>', '<=', '>='];
+    let valid = true;
 
     // Validate numeric operators require numeric types for the field
     if (numericOps.includes(operator)) {
@@ -1935,6 +2157,7 @@ export class SemanticAnalyzer {
           `Operator '${operator}' cannot be used with field '${fieldName}' of type ${fieldType.toString()}`,
           span
         );
+        valid = false;
       }
 
       // Also validate the value is numeric
@@ -1949,6 +2172,7 @@ export class SemanticAnalyzer {
           `Operator '${operator}' requires numeric value, got ${valueType.toString()}`,
           span
         );
+        valid = false;
       }
     }
 
@@ -1964,10 +2188,12 @@ export class SemanticAnalyzer {
           `Operator 'matches' cannot be used with field '${fieldName}' of type ${fieldType.toString()}`,
           span
         );
+        valid = false;
       }
     }
 
     // Note: 'in', '==', '!=' are allowed for all types
+    return valid;
   }
 
   private checkTeam(decl: AST.TeamDeclaration): void {
@@ -2339,6 +2565,15 @@ export class SemanticAnalyzer {
               ErrorCode.SEMANTIC_UNREACHABLE_CODE,
               `Remove the loop or change count to a positive number`
             );
+          } else if (!this.isValidIterationCount(loop.count.value)) {
+            // The runtime caps every loop at the shared maximum; a larger
+            // count would be truncated silently.
+            this.error(
+              `Invalid loop count ${loop.count.raw}: expected an integer between ${WORKFLOW_ITERATION_LIMITS.min} and ${WORKFLOW_ITERATION_LIMITS.max}`,
+              loop.count.span,
+              ErrorCode.SEMANTIC_INVALID_ITERATION_BOUND,
+              `Use a whole number of iterations no greater than ${WORKFLOW_ITERATION_LIMITS.max}, or split the work into several workflows`
+            );
           }
         }
 
@@ -2346,22 +2581,122 @@ export class SemanticAnalyzer {
         if (loop.condition) this.checkExpression(loop.condition);
         break;
       }
-      case 'WorkflowPersonaRef': {
-        const personaName = this.getPersonaRefName(
-          (expr as AST.WorkflowPersonaRef).ref
-        );
-        const persona = this.currentScope.lookup(personaName);
-        if (!persona) {
-          this.error(`Unknown persona: ${personaName}`, expr.span);
-        } else if (
-          !(persona.type instanceof PersonaType) &&
-          !(persona.type instanceof TeamType)
-        ) {
-          this.error(`${personaName} is not a persona or team`, expr.span);
+      case 'WorkflowAsyncPipeExpr':
+        this.checkWorkflowExpression(expr.left);
+        this.checkWorkflowExpression(expr.right);
+        break;
+      case 'WorkflowBidirectionalExpr':
+        this.checkIterationBound(expr);
+        this.checkWorkflowExpression(expr.left);
+        this.checkWorkflowExpression(expr.right);
+        break;
+      case 'WorkflowAccumulateExpr':
+        for (const step of expr.steps) {
+          this.checkWorkflowExpression(step);
         }
         break;
+      case 'WorkflowComposeExpr':
+        // Composition chains workflows as well as personas and teams.
+        for (const operand of expr.workflows) {
+          if (operand.kind === 'Identifier') {
+            this.checkWorkflowStepName(operand.name, operand.span, true);
+          } else if (operand.kind === 'WorkflowPersonaRef') {
+            this.checkWorkflowStepName(
+              this.getPersonaRefName(operand.ref),
+              operand.span,
+              true
+            );
+          } else {
+            this.checkWorkflowExpression(operand);
+          }
+        }
+        break;
+      case 'WorkflowTransformExpr':
+        this.checkWorkflowExpression(expr.input);
+        this.checkWorkflowExpression(expr.output);
+        break;
+      case 'WorkflowPersonaRef':
+        this.checkWorkflowStepName(
+          this.getPersonaRefName(expr.ref),
+          expr.span,
+          false
+        );
+        break;
+      case 'WorkflowCallExpr':
+      case 'WorkflowMergeExpr':
+      case 'WorkflowBreakStmt':
+      case 'WorkflowContinueStmt':
+        // No semantic rules for these constructs yet.
+        break;
+      default: {
+        const unhandled: never = expr;
+        void unhandled;
       }
     }
+  }
+
+  /**
+   * Resolves a name used as a workflow step. Workflows are accepted only as
+   * operands of the composition operator `::`.
+   */
+  private checkWorkflowStepName(
+    name: string,
+    span: Span,
+    allowWorkflow: boolean
+  ): void {
+    const symbol = this.currentScope.lookup(name);
+    if (!symbol) {
+      this.error(`Unknown persona: ${name}`, span);
+      return;
+    }
+    const isStep =
+      symbol.type instanceof PersonaType ||
+      symbol.type instanceof TeamType ||
+      (allowWorkflow && symbol.type instanceof WorkflowType);
+    if (!isStep) {
+      this.error(
+        allowWorkflow
+          ? `${name} is not a persona, team or workflow`
+          : `${name} is not a persona or team`,
+        span
+      );
+    }
+  }
+
+  /**
+   * A feedback loop must declare how many rounds it may run: an unbounded
+   * `<->` makes cost, latency and termination unpredictable.
+   */
+  private checkIterationBound(expr: AST.WorkflowBidirectionalExpr): void {
+    const { min, max } = WORKFLOW_ITERATION_LIMITS;
+    const bound = expr.maxIterations;
+
+    if (!bound) {
+      this.error(
+        `Unbounded feedback loop: '<->' requires an explicit maximum number of rounds`,
+        expr.span,
+        ErrorCode.SEMANTIC_UNBOUNDED_ITERATION,
+        `Declare the bound on the operator, e.g. "A <->(3) B" (3 was the implicit runtime default)`
+      );
+      return;
+    }
+
+    if (!this.isValidIterationCount(bound.value)) {
+      this.error(
+        `Invalid iteration bound ${bound.raw} on '<->': expected an integer between ${min} and ${max}`,
+        bound.span,
+        ErrorCode.SEMANTIC_INVALID_ITERATION_BOUND,
+        `Use a whole number of rounds between ${min} and ${max}, e.g. "A <->(3) B"`
+      );
+    }
+  }
+
+  private isValidIterationCount(value: number): boolean {
+    return (
+      Number.isInteger(value) &&
+      value >= WORKFLOW_ITERATION_LIMITS.min &&
+      value <= WORKFLOW_ITERATION_LIMITS.max
+    );
   }
 
   /**

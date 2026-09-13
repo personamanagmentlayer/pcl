@@ -337,8 +337,14 @@ workflow_op          = "->"                     (* Sequential *)
                      | "|"                      (* Choice/Branch *)
                      | "=>"                     (* Transform/Pipe *)
                      | "~>"                     (* Async pipe *)
-                     | "<->"                    (* Bidirectional *)
+                     | "<->" , iteration_bound  (* Bidirectional, bounded *)
                      | ">>>" ;                  (* Accumulate *)
+
+(* A feedback loop always declares its maximum number of rounds, an integer  *)
+(* in [1, 100]: A <->(3) B. Semantic rules E_SEMANTIC_011 / E_SEMANTIC_012.  *)
+(* The postfix form  A <-> B (3)  is deprecated (warning E_PARSE_006).       *)
+(* Chained loops need parentheses: (A <->(3) B) <->(2) C.                   *)
+iteration_bound      = "(" , integer_literal , ")" ;
 
 workflow_group       = "(" , workflow_expr , { "," , workflow_expr } , ")" ;
 workflow_call        = identifier , "(" , [ arg_list ] , ")" ;

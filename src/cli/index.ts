@@ -20,10 +20,10 @@ import {
 import { tokenize } from '../lexer';
 import { parse } from '../parser';
 import { createRuntime } from '../runtime';
-// Stub for semantic analysis (temporarily disabled)
-const analyze = (program: any) =>
-  ({ ok: true, value: { symbols: {}, errors: [], warnings: [] } }) as any;
 import type { PCLError } from '../types';
+import { checkCommand } from './commands/check';
+import { setColorEnabled } from './utils/colors';
+import { formatDiagnostic, reportDiagnostics } from './utils/diagnostics';
 import { format as formatCode, isFormatted } from '../formatter';
 import {
   createCommand,
@@ -120,7 +120,7 @@ Options:
   -q, --quiet            Suppress output
   -v, --verbose          Verbose output
   --no-color             Disable colored output
-  --strict               Enable strict type checking
+  --strict               Treat warnings as errors
 
   Registry Options:
   --backend <type>       Backend to use (memory, json-file, sqlite, postgres)
@@ -216,50 +216,7 @@ function formatError(
   source: string,
   filename: string
 ): string {
-  const lines = source.split('\n');
-  const line = error.span?.start.line ?? 0;
-  const column = error.span?.start.column ?? 0;
-
-  let output = '';
-
-  // Error header
-  output += color('red', `error[${error.code}]`) + `: ${error.message}\n`;
-
-  // Location
-  if (line > 0) {
-    output += color('cyan', ` --> `) + `${filename}:${line}:${column}\n`;
-    output += color('cyan', '  |') + '\n';
-
-    // Context lines
-    const startLine = Math.max(1, line - 2);
-    const endLine = Math.min(lines.length, line + 2);
-
-    for (let i = startLine; i <= endLine; i++) {
-      const lineNum = i.toString().padStart(4);
-      const lineContent = lines[i - 1] ?? '';
-
-      if (i === line) {
-        output += color('cyan', `${lineNum} |`) + ' ' + lineContent + '\n';
-        // Error indicator
-        const padding = ' '.repeat(column);
-        const indicator = '^'.repeat(
-          Math.max(1, error.span?.end.column ?? 1 - column)
-        );
-        output +=
-          color('cyan', '     |') +
-          ' ' +
-          padding +
-          color('red', indicator) +
-          '\n';
-      } else {
-        output += color('dim', `${lineNum} |`) + ' ' + lineContent + '\n';
-      }
-    }
-
-    output += color('cyan', '  |') + '\n';
-  }
-
-  return output;
+  return formatDiagnostic(error, 'error', source, filename);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -334,6 +291,12 @@ function commandParse(file: string, options: CommandOptions): number {
     return 1;
   }
 
+  // The parser drops invalid declarations: do not present a partial AST as a success
+  if (result.value.errors.length > 0) {
+    reportDiagnostics(result.value, source, file);
+    return 1;
+  }
+
   if (!options.quiet) {
     const output = formatAST(result.value.program, options.format ?? 'pretty');
 
@@ -400,61 +363,10 @@ function commandLex(file: string, options: CommandOptions): number {
 }
 
 /**
- * Check command - type check a PCL file
+ * Check command - parse and semantically analyze a PCL file
  */
 function commandCheck(file: string, options: CommandOptions): number {
-  if (!existsSync(file)) {
-    console.error(color('red', `Error: File not found: ${file}`));
-    return 1;
-  }
-
-  const source = readFileSync(file, 'utf-8');
-  const parseResult = parse(source, { source: file });
-
-  if (!parseResult.ok) {
-    for (const error of parseResult.error) {
-      console.error(formatError(error, source, file));
-    }
-    return 1;
-  }
-
-  // Perform semantic analysis
-  console.log(color('yellow', '⚠ Semantic analysis temporarily disabled'));
-  console.log(color('green', `✓ Parse check passed: ${file}`));
-  return 0;
-
-  // const analysisResult = analyze(parseResult.value.program);
-
-  // if (!analysisResult.ok) {
-  //   for (const error of analysisResult.error) {
-  //     console.error(formatError(error, source, file));
-  //   }
-  //   return 1;
-  // }
-
-  // // Show warnings if verbose
-  // if (options.verbose && analysisResult.value.warnings.length > 0) {
-  //   console.log(
-  //     color('yellow', `\n⚠ ${analysisResult.value.warnings.length} warning(s):`)
-  //   );
-  //   for (const warning of analysisResult.value.warnings) {
-  //     console.log(color('yellow', `  - ${warning.message}`));
-  //   }
-  // }
-
-  // // Show symbol table summary if verbose
-  // if (options.verbose) {
-  //   const symbols = analysisResult.value.symbols;
-  //   console.log(
-  //     color(
-  //       'dim',
-  //       `\nSymbols defined: ${symbols.getCurrentScope().symbols.size}`
-  //     )
-  //   );
-  // }
-
-  // console.log(color('green', `✓ Type check passed: ${file}`));
-  // return 0;
+  return checkCommand(file, { strict: options.strict });
 }
 
 /**
@@ -473,6 +385,12 @@ function commandGen(file: string, options: CommandOptions): number {
     for (const error of parseResult.error) {
       console.error(formatError(error, source, file));
     }
+    return 1;
+  }
+
+  // The parser drops invalid declarations: never generate from a partial program
+  if (parseResult.value.errors.length > 0) {
+    reportDiagnostics(parseResult.value, source, file);
     return 1;
   }
 
@@ -546,6 +464,12 @@ function commandRun(file: string, options: CommandOptions): number {
     for (const error of parseResult.error) {
       console.error(formatError(error, source, file));
     }
+    return 1;
+  }
+
+  // The parser drops invalid declarations: never load a partial program
+  if (parseResult.value.errors.length > 0) {
+    reportDiagnostics(parseResult.value, source, file);
     return 1;
   }
 
@@ -866,6 +790,7 @@ async function main(): Promise<number> {
 
     if (arg === '--no-color') {
       useColors = false;
+      setColorEnabled(false);
     } else if (arg === '-o' || arg === '--output') {
       options.output = args[++i];
     } else if (arg === '-f' || arg === '--format') {

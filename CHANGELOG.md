@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Feedback loops and loops are now always bounded, expression constraints are
+either verified by the compiler or reported as unverified, and the CLI no longer
+hides diagnostics. See the
+[migration guide](docs/guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md).
+
+### ⚠️ Breaking Changes
+
+- **Feedback loops must declare a bound.** `A <-> B` is a compile error
+  (`E_SEMANTIC_011`); write `A <->(3) B`. The runtime refuses to execute a loop
+  without a bound instead of running 3 rounds silently.
+- **Iteration bounds and loop counts must be integers between 1 and 100**
+  (`E_SEMANTIC_012`). `loop X times N` with `N > 100` was previously truncated
+  to 100 without notice.
+- **`pcl check`, `pcl gen`, `pcl run` and `pcl parse` exit with status 1 when
+  the file has parse errors.** They previously reported success while the
+  parser had dropped the invalid declarations.
+- **`RuntimeEvent`** has a new member, `workflow:iteration-limit`.
+
+### Added
+
+- Canonical feedback loop syntax `A <->(N) B`.
+- `WORKFLOW_ITERATION_LIMITS` (`{ min: 1, max: 100 }`), shared by the semantic
+  analyzer and the runtime.
+- Compile-time verification of expression constraints against literal field
+  values: `E_SEMANTIC_013` (violated), `E_SEMANTIC_014` (cannot be verified,
+  not enforced at runtime), `E_SEMANTIC_015` (contradictory numeric bounds).
+- `pcl check` runs semantic analysis and prints errors and warnings with source
+  context; `--strict` makes warnings fail the check.
+- `workflow:iteration-limit` runtime event, emitted when a feedback loop or a
+  loop stops because it reached its bound.
+- Warning `E_PARSE_006` for deprecated syntax.
+
+### Changed
+
+- The semantic analyzer checks the operands of `~>`, `<->`, `>>>` and `::`:
+  unknown personas in these positions are now reported. Operands of `::` may
+  reference workflows.
+- CLI diagnostics are written to stderr; the marker under the reported span is
+  correctly positioned and sized.
+
+### Deprecated
+
+- Postfix feedback loop bound `A <-> B (N)` (`E_PARSE_006`). Use `A <->(N) B`.
+
+### Fixed
+
+- `A <->(N) B`, `(A ~> B) <->(3) (C -> D)` and other bounded loops with grouped
+  operands no longer cause a parse error that silently removed the workflow.
+- A postfix bound after a mixed-case name (`Buyer <-> Seller (20)`) was parsed
+  as the call `Seller(20)`: the bound was lost and the workflow failed at
+  runtime with `Unknown workflow expression`.
+- Chained `A <-> B <-> C` and convergence conditions `A <->(until: x) B` now
+  fail with explicit messages instead of generic parse errors.
+- `X :: (A -> B)` is parsed as a composition instead of an incomplete qualified
+  name (4 of the 25 workflows of `examples/workflows/advanced-operators.pcl`
+  were dropped).
+- Constraints using the `matches` operator are parsed; they previously caused a
+  parse error that removed the persona.
+- `examples/workflows/advanced-operators.pcl`: every feedback loop is bounded,
+  loop counts respect the runtime cap, and the `>>>` description matches its
+  runtime behavior.
+
+### Documentation
+
+- Language reference: workflow operators and bounded iteration.
+- Error code reference: `E_PARSE_006`, `E_SEMANTIC_011` to `E_SEMANTIC_015`.
+- Semantic API reference: what is verified, what is enforced, and where
+  diagnostics surface.
+- Governance model: implementation status of governance blocks and tool
+  permissions.
+- Grammar: bounded `<->`.
+
 ## [26.2.2] - 2026-02-02
 
 ### 🎉 Major Testing Milestone - Production-Ready Status

@@ -81,9 +81,13 @@ describe('Advanced Workflow Operators', () => {
       const result = parser.parse();
 
       expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.errors).toEqual([]);
+        expect(result.value.program.statements).toHaveLength(1);
+      }
     });
 
-    it('should parse complex bidirectional chains', () => {
+    it('should reject unparenthesized bidirectional chains', () => {
       const input = `
       workflow ComplexFeedback {
         steps: A <-> B <-> C
@@ -92,9 +96,14 @@ describe('Advanced Workflow Operators', () => {
       const result = parser.parse();
 
       expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.errors[0].message).toContain(
+          'Chained "<->" operators are ambiguous'
+        );
+      }
     });
 
-    it('should parse bidirectional with convergence condition', () => {
+    it('should reject bidirectional convergence conditions', () => {
       const input = `
       workflow ConditionalFeedback {
         steps: A <->(until: converged) B
@@ -103,6 +112,11 @@ describe('Advanced Workflow Operators', () => {
       const result = parser.parse();
 
       expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.value.errors[0].message).toContain(
+          'Convergence conditions are not supported'
+        );
+      }
     });
   });
 

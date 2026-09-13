@@ -1045,6 +1045,7 @@ export const ErrorCode = {
   PARSE_INVALID_SYNTAX: 'E_PARSE_003',
   PARSE_INVALID_ESCAPE: 'E_PARSE_004',
   PARSE_UNTERMINATED_STRING: 'E_PARSE_005',
+  PARSE_DEPRECATED_SYNTAX: 'E_PARSE_006',
 
   // Type errors (E_TYPE_*)
   TYPE_MISMATCH: 'E_TYPE_001',
@@ -1097,9 +1098,21 @@ export const ErrorCode = {
   SEMANTIC_TOO_MANY_BRANCHES: 'E_SEMANTIC_008',
   SEMANTIC_CONFLICT_ORDER: 'E_SEMANTIC_009',
   SEMANTIC_DIVISION_BY_ZERO: 'E_SEMANTIC_010',
+  SEMANTIC_UNBOUNDED_ITERATION: 'E_SEMANTIC_011',
+  SEMANTIC_INVALID_ITERATION_BOUND: 'E_SEMANTIC_012',
+  SEMANTIC_CONSTRAINT_VIOLATION: 'E_SEMANTIC_013',
+  SEMANTIC_CONSTRAINT_NOT_ENFORCED: 'E_SEMANTIC_014',
+  SEMANTIC_CONTRADICTORY_CONSTRAINTS: 'E_SEMANTIC_015',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
+
+/**
+ * Iteration limits shared by the semantic analyzer and the runtime. Every
+ * iterative workflow construct (`<->`, `loop`) stays within these bounds, so
+ * the worst-case number of persona invocations is known before execution.
+ */
+export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
 
 /** Create PCL error */
 export const PCLError = (

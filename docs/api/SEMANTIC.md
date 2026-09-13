@@ -11,6 +11,7 @@
 The PCL semantic analyzer performs type checking, symbol resolution, and constraint validation on parsed AST. It ensures programs are semantically correct before code generation.
 
 **Key Features:**
+
 - ✅ Complete type checking and inference
 - ✅ Symbol table with scoping
 - ✅ Type narrowing and flow analysis
@@ -96,15 +97,17 @@ if (result.success) {
 Performs semantic analysis on a parsed program.
 
 **Parameters:**
+
 - `program: AST.Program` - The AST from the parser
 
 **Returns:** `AnalysisResult`
+
 ```typescript
 interface AnalysisResult {
-  errors: SemanticError[];          // All semantic errors found
-  warnings: SemanticWarning[];      // Non-fatal warnings
-  symbolTable: SymbolTable;         // Global symbol table
-  types: Map<AST.Node, Type>;       // Type information for each node
+  errors: SemanticError[]; // All semantic errors found
+  warnings: SemanticWarning[]; // Non-fatal warnings
+  symbolTable: SymbolTable; // Global symbol table
+  types: Map<AST.Node, Type>; // Type information for each node
 }
 ```
 
@@ -114,11 +117,11 @@ Detailed error with source location and suggested fixes.
 
 ```typescript
 interface SemanticError {
-  message: string;                  // Human-readable error message
-  span: Span;                       // Source location
+  message: string; // Human-readable error message
+  span: Span; // Source location
   severity: 'error';
-  code: string;                     // Error code (e.g., 'E001')
-  suggestion?: string;              // How to fix the error
+  code: string; // Error code (e.g., 'E001')
+  suggestion?: string; // How to fix the error
 }
 ```
 
@@ -132,16 +135,16 @@ PCL has a rich type system with the following types:
 
 ```typescript
 type Type =
-  | PrimitiveType                   // String, Int, Float, Bool, Void
-  | PersonaType                     // User-defined personas
-  | TeamType                        // User-defined teams
-  | WorkflowType                    // User-defined workflows
-  | ArrayType                       // Array<T>
-  | MapType                         // Map<K, V>
-  | UnionType                       // T | U
-  | FunctionType                    // (args) => return
-  | AnyType                         // Top type
-  | NeverType;                      // Bottom type
+  | PrimitiveType // String, Int, Float, Bool, Void
+  | PersonaType // User-defined personas
+  | TeamType // User-defined teams
+  | WorkflowType // User-defined workflows
+  | ArrayType // Array<T>
+  | MapType // Map<K, V>
+  | UnionType // T | U
+  | FunctionType // (args) => return
+  | AnyType // Top type
+  | NeverType; // Bottom type
 ```
 
 ### PrimitiveType
@@ -160,6 +163,7 @@ class PrimitiveType {
 ```
 
 **Examples:**
+
 ```pcl
 intent = "Hello"           // String
 maxTokens = 4096           // Int
@@ -174,17 +178,18 @@ Type representing a persona declaration.
 ```typescript
 class PersonaType {
   readonly kind = 'Persona';
-  readonly name: string;              // Persona name
-  readonly intent: string;            // Persona intent
-  readonly skills: string[];          // Skill list
-  readonly constraints: string[];     // String constraints
-  readonly exprConstraints: ConstraintExpression[];  // Expression constraints
-  readonly methods: Map<string, FunctionType>;      // Methods
-  readonly parent?: PersonaType;      // Parent persona (inheritance)
+  readonly name: string; // Persona name
+  readonly intent: string; // Persona intent
+  readonly skills: string[]; // Skill list
+  readonly constraints: string[]; // String constraints
+  readonly exprConstraints: ConstraintExpression[]; // Expression constraints
+  readonly methods: Map<string, FunctionType>; // Methods
+  readonly parent?: PersonaType; // Parent persona (inheritance)
 }
 ```
 
 **Example:**
+
 ```pcl
 persona SecurityExpert extends Expert {
   intent = "Security analysis"
@@ -197,6 +202,7 @@ persona SecurityExpert extends Expert {
 ```
 
 Creates a `PersonaType`:
+
 ```typescript
 {
   kind: 'Persona',
@@ -227,6 +233,7 @@ class ArrayType {
 ```
 
 **Example:**
+
 ```pcl
 tags: Array<String>
 scores: Array<Float>
@@ -246,12 +253,13 @@ class UnionType {
   }
 
   includes(type: Type): boolean {
-    return this.types.some(t => t.equals(type));
+    return this.types.some((t) => t.equals(type));
   }
 }
 ```
 
 **Example:**
+
 ```pcl
 result: String | Int
 status: "success" | "failure" | "pending"
@@ -270,6 +278,7 @@ class FunctionType {
 ```
 
 **Example:**
+
 ```pcl
 function analyze(input: String): String {
   // ...
@@ -277,6 +286,7 @@ function analyze(input: String): String {
 ```
 
 Creates:
+
 ```typescript
 {
   kind: 'Function',
@@ -348,6 +358,7 @@ Global Scope
 ```
 
 **Example:**
+
 ```pcl
 persona Expert {
   intent = "Provide expertise"
@@ -364,6 +375,7 @@ persona SecurityExpert extends Expert {
 ```
 
 Symbol table contents:
+
 ```typescript
 {
   global: {
@@ -403,6 +415,7 @@ function process(value: String | Int): String {
 ### Supported Narrowing Patterns
 
 #### 1. Type Guards (typeof)
+
 ```pcl
 if (typeof x == "string") {
   // x is String
@@ -410,6 +423,7 @@ if (typeof x == "string") {
 ```
 
 #### 2. Truthiness Checks
+
 ```pcl
 if (x) {
   // x is truthy (not null, not false, not 0, not "")
@@ -417,6 +431,7 @@ if (x) {
 ```
 
 #### 3. Equality Checks
+
 ```pcl
 if (x == null) {
   // x is null
@@ -426,6 +441,7 @@ if (x == null) {
 ```
 
 #### 4. Discriminated Unions
+
 ```pcl
 type Result = { status: "success", value: String }
             | { status: "error", error: String }
@@ -446,11 +462,7 @@ function handle(result: Result): String {
 ```typescript
 class TypeNarrower {
   // Narrow type based on condition
-  narrow(
-    type: Type,
-    condition: AST.Expression,
-    truthiness: boolean
-  ): Type;
+  narrow(type: Type, condition: AST.Expression, truthiness: boolean): Type;
 
   // Check if type can be narrowed
   canNarrow(type: Type, condition: AST.Expression): boolean;
@@ -483,13 +495,15 @@ persona Assistant {
 ### Constraint Validation Rules
 
 #### 1. Field Existence
+
 ```pcl
 constraints {
-  unknownField <= 100        // ❌ Error: Field 'unknownField' not found
+  unknownField <= 100        // ❌ Error: Constraint references unknown field: unknownField
 }
 ```
 
 #### 2. Operator Compatibility
+
 ```pcl
 persona Test {
   name: String
@@ -504,18 +518,20 @@ persona Test {
 ```
 
 #### 3. Type Checking
+
 ```pcl
 constraints {
-  maxTokens <= "invalid"     // ❌ Error: Expected Int, got String
-  temperature >= true        // ❌ Error: Expected Float, got Bool
+  maxTokens <= "invalid"     // ❌ Error: Operator '<=' requires numeric value
+  temperature >= true        // ❌ Error: Operator '>=' requires numeric value
 }
 ```
 
 #### 4. Simple Contradictions
+
 ```pcl
 constraints {
   maxTokens <= 100
-  maxTokens >= 200           // ⚠️ Warning: Contradictory constraints
+  maxTokens >= 200           // ⚠️ E_SEMANTIC_015: no value satisfies both 'maxTokens >= 200' and 'maxTokens <= 100'
 }
 ```
 
@@ -525,36 +541,65 @@ Type representing an expression constraint:
 
 ```typescript
 interface ConstraintExpression {
-  field: string;                    // Field name
-  operator: ComparisonOp;           // <=, >=, ==, !=, <, >, matches, in
-  value: any;                       // Evaluated value
-  valueExpr: AST.Expression;        // Original expression
-  span: Span;                       // Source location
+  field: string; // Field name
+  operator: ComparisonOp; // <=, >=, ==, !=, <, >, matches, in
+  value: any; // Evaluated value
+  valueExpr: AST.Expression; // Original expression
+  span: Span; // Source location
 }
 ```
 
-### Constraint Validation API
+### Compile-Time Verification and Enforcement
 
-```typescript
-class ConstraintValidator {
-  // Validate all constraints for a persona
-  validateConstraints(
-    persona: PersonaType,
-    decl: AST.PersonaDeclaration
-  ): SemanticError[];
+The runtime never evaluates expression constraints: the semantic analyzer is
+the only component that checks them. Each expression constraint therefore ends
+in exactly one of these outcomes:
 
-  // Validate single constraint
-  validateConstraint(
-    constraint: ConstraintExpression,
-    persona: PersonaType
-  ): SemanticError[];
+| Situation                                                                                                               | Result                                  |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| Field has a literal value, bound is a literal, operator is `==`, `!=`, `<`, `<=`, `>` or `>=`, and the constraint holds | No diagnostic                           |
+| Same, but the constraint does not hold                                                                                  | Error `E_SEMANTIC_013`                  |
+| Field has no literal value, the bound is not a literal, or the operator is `matches` or `in`                            | Warning `E_SEMANTIC_014` (not enforced) |
+| Numeric bounds on one field leave no admissible value                                                                   | Warning `E_SEMANTIC_015`                |
 
-  // Check for contradictions
-  detectContradictions(
-    constraints: ConstraintExpression[]
-  ): SemanticWarning[];
+`matches` is deliberately never evaluated at compile time, so that an
+author-supplied regular expression cannot stall the compiler or the language
+server (ReDoS).
+
+String constraints (`"Always cite sources"`) are not verified: code generators
+and the runtime inject them into the system prompt as guidance for the model.
+
+```pcl
+persona Assistant {
+  temperature: 1.5
+  maxTokens: Int
+
+  constraints {
+    temperature <= 1.0   // ❌ E_SEMANTIC_013: declared as 1.5
+    maxTokens <= 8000    // ⚠️ E_SEMANTIC_014: no literal value to verify
+  }
 }
 ```
+
+### Workflow Iteration Bounds
+
+The analyzer walks every workflow operator (`->`, `||`, `|`, `~>`, `<->`,
+`>>>`, `::`, conditionals and loops) and checks:
+
+- every persona or team a step references exists (operands of `::` may also be
+  workflows);
+- every feedback loop declares a bound: `A <->(N) B` (`E_SEMANTIC_011`);
+- every bound and every `loop … times N` count is an integer between
+  `WORKFLOW_ITERATION_LIMITS.min` and `WORKFLOW_ITERATION_LIMITS.max`, exported
+  from `@pcl/sdk/types` (`E_SEMANTIC_012`).
+
+### Where Diagnostics Surface
+
+Constraint and workflow diagnostics are returned in
+`AnalysisResult.errors` and `AnalysisResult.warnings`, each with its `code`.
+`analyze()` always returns `Ok`: callers decide whether errors are fatal. The
+language server publishes both lists, and `pcl check` prints them and exits
+with a non-zero status when errors are present (or warnings, with `--strict`).
 
 ---
 
@@ -562,25 +607,28 @@ class ConstraintValidator {
 
 ### Error Codes
 
-| Code | Category | Description |
-|------|----------|-------------|
-| E001 | Type | Type mismatch |
-| E002 | Type | Undefined symbol |
-| E003 | Type | Invalid operation |
-| E004 | Constraint | Unknown field in constraint |
-| E005 | Constraint | Invalid operator for type |
-| E006 | Constraint | Constraint type mismatch |
-| E007 | Scope | Redeclaration of symbol |
-| E008 | Inheritance | Circular inheritance |
-| E009 | Inheritance | Parent not found |
+| Code | Category    | Description                 |
+| ---- | ----------- | --------------------------- |
+| E001 | Type        | Type mismatch               |
+| E002 | Type        | Undefined symbol            |
+| E003 | Type        | Invalid operation           |
+| E004 | Constraint  | Unknown field in constraint |
+| E005 | Constraint  | Invalid operator for type   |
+| E006 | Constraint  | Constraint type mismatch    |
+| E007 | Scope       | Redeclaration of symbol     |
+| E008 | Inheritance | Circular inheritance        |
+| E009 | Inheritance | Parent not found            |
 
 ### Example Errors
 
 #### E001: Type Mismatch
+
 ```pcl
 maxTokens = "not a number"
 ```
+
 Error:
+
 ```
 E001: Type mismatch: expected Int, got String
   at line 2, column 13
@@ -588,12 +636,15 @@ E001: Type mismatch: expected Int, got String
 ```
 
 #### E002: Undefined Symbol
+
 ```pcl
 persona Test {
   intent = unknownVariable
 }
 ```
+
 Error:
+
 ```
 E002: Undefined symbol 'unknownVariable'
   at line 2, column 12
@@ -601,12 +652,15 @@ E002: Undefined symbol 'unknownVariable'
 ```
 
 #### E004: Unknown Constraint Field
+
 ```pcl
 constraints {
   unknownField <= 100
 }
 ```
+
 Error:
+
 ```
 E004: Constraint references unknown field: unknownField
   at line 2, column 3
@@ -614,6 +668,7 @@ E004: Constraint references unknown field: unknownField
 ```
 
 #### E005: Invalid Operator
+
 ```pcl
 persona Test {
   name: String
@@ -622,7 +677,9 @@ persona Test {
   }
 }
 ```
+
 Error:
+
 ```
 E005: Operator '<=' requires numeric type, got String
   at line 4, column 10
@@ -757,7 +814,10 @@ const parseResult = parse(source);
 const analysis = analyze(parseResult.value.program);
 
 const personas = getAllPersonaTypes(analysis);
-console.log('Found personas:', personas.map(p => p.name));
+console.log(
+  'Found personas:',
+  personas.map((p) => p.name)
+);
 // Output: ['A', 'B', 'C']
 ```
 
@@ -812,14 +872,15 @@ const result = analyzer.analyze(program);
 
 ### Analysis Performance
 
-| Program Size | Statements | Analysis Time | Memory |
-|--------------|-----------|---------------|---------|
-| Small | 10 | < 1ms | ~100 KB |
-| Medium | 100 | < 10ms | ~1 MB |
-| Large | 1000 | < 100ms | ~10 MB |
-| Very Large | 10000 | < 1s | ~100 MB |
+| Program Size | Statements | Analysis Time | Memory  |
+| ------------ | ---------- | ------------- | ------- |
+| Small        | 10         | < 1ms         | ~100 KB |
+| Medium       | 100        | < 10ms        | ~1 MB   |
+| Large        | 1000       | < 100ms       | ~10 MB  |
+| Very Large   | 10000      | < 1s          | ~100 MB |
 
 **Optimization Tips:**
+
 1. Reuse analysis results when possible
 2. Incremental analysis for large projects
 3. Cache symbol tables across files
@@ -837,6 +898,7 @@ npm run test:semantic
 ```
 
 **Test Categories:**
+
 - ✅ Type checking
 - ✅ Symbol resolution
 - ✅ Type narrowing
@@ -892,6 +954,7 @@ describe('Semantic Analyzer', () => {
 ### Planned Features
 
 1. **Generic Type Parameters**
+
    ```pcl
    type Container<T> = {
      value: T
@@ -900,6 +963,7 @@ describe('Semantic Analyzer', () => {
    ```
 
 2. **Conditional Types**
+
    ```pcl
    type ResultType<T> = T extends String ? StringResult : IntResult
    ```

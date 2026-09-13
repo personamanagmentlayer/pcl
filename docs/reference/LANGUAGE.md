@@ -218,7 +218,7 @@ persona SecurityExpert extends Expert {
   constraints {
     "Always assume breach"
     "Apply defense in depth"
-    maxResponseTime <= 5
+    maxTokens <= 8192
     temperature >= 0.0
   }
 }
@@ -270,6 +270,21 @@ constraints {
   temperature <= 1.0
 }
 ```
+
+**Enforcement:**
+
+- **String constraints** are guidance for the model: code generators and the
+  runtime inject them into the system prompt. They are not verified.
+- **Expression constraints** are checked only by the compiler; the runtime does
+  not evaluate them. When the field has a literal value and the constraint
+  compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`, the
+  compiler verifies it and reports a violation as an error
+  ([E_SEMANTIC_013](ERROR-CODES.md#e_semantic_013-constraint-violation)).
+  Any other expression constraint, including every `matches` and `in`
+  constraint, produces a warning stating that it is not enforced
+  ([E_SEMANTIC_014](ERROR-CODES.md#e_semantic_014-constraint-not-enforced)).
+- Numeric constraints that leave no admissible value produce a warning
+  ([E_SEMANTIC_015](ERROR-CODES.md#e_semantic_015-contradictory-constraints)).
 
 ### Team Declaration
 
@@ -330,6 +345,48 @@ workflow CodeReview {
 
   // With merge
   (Reviewer1 || Reviewer2) -> merge(Consensus)
+}
+```
+
+#### Workflow Operators
+
+| Operator | Name          | Example           | Runtime semantics                                                        |
+| -------- | ------------- | ----------------- | ------------------------------------------------------------------------ |
+| `->`     | Sequence      | `A -> B`          | `B` receives the output of `A`                                           |
+| `\|\|`   | Parallel      | `A \|\| B`        | Branches run concurrently on the same input                              |
+| `\|`     | Choice        | `A \| B`          | The first branch that completes without error wins                       |
+| `~>`     | Async pipe    | `A ~> B`          | `B` runs in the background; the output of `A` is returned immediately    |
+| `<->(N)` | Feedback loop | `A <->(3) B`      | `A` and `B` exchange outputs for at most `N` rounds                      |
+| `>>>`    | Accumulate    | `A >>> B`         | Every step runs on the same input; the results are collected into a list |
+| `::`     | Compose       | `Extract :: Load` | Chains workflows, personas or teams                                      |
+
+#### Bounded Iteration
+
+Every iterative construct declares an upper bound, so the worst-case number of
+persona invocations of a workflow is known before it runs:
+
+- **Feedback loops** are written `A <->(N) B`, where `N` is an integer between
+  1 and 100. The loop stops early when both sides return the same output.
+  A missing bound is a compile error
+  ([E_SEMANTIC_011](ERROR-CODES.md#e_semantic_011-unbounded-feedback-loop)),
+  and an out-of-range bound is rejected
+  ([E_SEMANTIC_012](ERROR-CODES.md#e_semantic_012-invalid-iteration-bound)).
+  The runtime also refuses to execute a feedback loop without a valid bound.
+- **Counted loops** (`loop Step times N`) accept the same range. `while` and
+  `until` loops are capped at 100 iterations by the runtime.
+- When a loop stops because it reached its bound, the runtime emits a
+  `workflow:iteration-limit` event.
+- Chained feedback loops must be parenthesized: `(A <->(3) B) <->(2) C`.
+- Convergence conditions such as `A <->(until: agreed) B` are not supported.
+- The postfix form `A <-> B (N)` is deprecated
+  ([E_PARSE_006](ERROR-CODES.md#e_parse_006-deprecated-syntax)): `B (N)` is
+  indistinguishable from a call. See the
+  [migration guide](../guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md).
+
+```pcl
+workflow CodeReviewLoop {
+  // At most 5 review rounds, then Approver decides
+  steps: (Developer <->(5) Reviewer) -> Approver
 }
 ```
 

@@ -460,8 +460,10 @@ export interface WorkflowAsyncPipeExpr extends ASTNode {
 }
 
 /**
- * Bidirectional operator (<->) for feedback loops
- * Allows bidirectional communication between workflow steps
+ * Bidirectional operator (<->) for feedback loops.
+ * Canonical syntax: `A <->(N) B`, where N is the maximum number of rounds.
+ * `maxIterations` is null only when the source omits the bound: the semantic
+ * analyzer rejects that (E_SEMANTIC_011) and the runtime refuses to run it.
  */
 export interface WorkflowBidirectionalExpr extends ASTNode {
   readonly kind: 'WorkflowBidirectionalExpr';

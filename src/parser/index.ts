@@ -1131,34 +1131,185 @@ export class Parser {
   }
 
   // Bidirectional operator (<->)
+  //
+  // Canonical form `A <->(N) B` attaches the bound to the operator. The legacy
+  // postfix form `A <-> B (N)` is still accepted with a deprecation warning:
+  // `B (N)` is lexically indistinguishable from the call `B(N)`. The bound
+  // stays syntactically optional so that a missing bound is reported by the
+  // semantic analyzer with a fix suggestion (E_SEMANTIC_011).
   private parseWorkflowBidirectional(): AST.WorkflowExpression {
     const left = this.parseWorkflowAsyncPipe();
 
-    if (this.match(TokenType.LT_MINUS_GT)) {
-      const right = this.parseWorkflowAsyncPipe();
-
-      // Optional max iterations: <-> (5)
-      let maxIterations: AST.NumberLiteral | null = null;
-      if (this.match(TokenType.LPAREN)) {
-        if (
-          this.check(TokenType.NUMBER_INT) ||
-          this.check(TokenType.NUMBER_FLOAT)
-        ) {
-          maxIterations = this.parseNumberLiteral();
-        }
-        this.expect(TokenType.RPAREN, 'Expected ")" after max iterations');
-      }
-
-      return {
-        kind: 'WorkflowBidirectionalExpr',
-        left,
-        right,
-        maxIterations,
-        span: this.makeSpan(left.span.start, this.previous().span.end),
-      };
+    if (!this.match(TokenType.LT_MINUS_GT)) {
+      return left;
     }
 
-    return left;
+    const prefixBound = this.parseIterationBound();
+    let right = this.parseWorkflowAsyncPipe();
+    let maxIterations = prefixBound;
+
+    const legacy = this.parseLegacyPostfixBound(right);
+    if (legacy) {
+      if (prefixBound) {
+        this.errorAt(
+          'Iteration bound specified twice on "<->": keep only the prefix form "A <->(N) B"',
+          legacy.bound.span
+        );
+      }
+      right = legacy.operand;
+      maxIterations = legacy.bound;
+      this.warnings.push(
+        createError(
+          ErrorCode.PARSE_DEPRECATED_SYNTAX,
+          `Postfix iteration bound "(${legacy.bound.raw})" on "<->" is deprecated because it is ambiguous with call syntax. Write "A <->(${legacy.bound.raw}) B" instead`,
+          { span: legacy.bound.span }
+        )
+      );
+    }
+
+    if (this.check(TokenType.LT_MINUS_GT)) {
+      this.error(
+        'Chained "<->" operators are ambiguous: add parentheses, e.g. "(A <->(3) B) <->(3) C"'
+      );
+    }
+
+    return {
+      kind: 'WorkflowBidirectionalExpr',
+      left,
+      right,
+      maxIterations,
+      span: this.makeSpan(left.span.start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * Parses the operator-attached bound of `<->(N)`. Returns null when the
+   * parenthesis opens a grouped operand instead, as in `A <-> (B -> C)`.
+   */
+  private parseIterationBound(): AST.NumberLiteral | null {
+    if (!this.check(TokenType.LPAREN)) {
+      return null;
+    }
+
+    const inner = this.peekNext();
+    if (inner?.value === 'until') {
+      this.advance(); // report the location of `until`, not of `(`
+      this.error(
+        'Convergence conditions are not supported on "<->": a feedback loop must declare an integer bound, e.g. "A <->(5) B"'
+      );
+    }
+
+    if (!this.isIterationBoundAt(this.current + 1)) {
+      return null;
+    }
+
+    this.advance(); // (
+    const bound = this.parseSignedNumberLiteral();
+    this.expect(TokenType.RPAREN, 'Expected ")" after iteration bound');
+    return bound;
+  }
+
+  /**
+   * Recognizes the deprecated `A <-> B (N)` form. Returns the operand to keep
+   * and the bound, or null when no postfix bound is present.
+   */
+  private parseLegacyPostfixBound(
+    operand: AST.WorkflowExpression
+  ): { operand: AST.WorkflowExpression; bound: AST.NumberLiteral } | null {
+    // `PERSONA (N)` or `(A -> B) (N)`: the bound is still unconsumed.
+    if (
+      this.check(TokenType.LPAREN) &&
+      this.isIterationBoundAt(this.current + 1)
+    ) {
+      this.advance(); // (
+      const bound = this.parseSignedNumberLiteral();
+      this.expect(TokenType.RPAREN, 'Expected ")" after iteration bound');
+      return { operand, bound };
+    }
+
+    // `Persona (N)`: the primary parser already read it as the call
+    // `Persona(N)`, which the runtime cannot execute. Undo that reading.
+    if (operand.kind === 'WorkflowCallExpr' && operand.arguments.length === 1) {
+      const bound = this.toSignedNumberLiteral(operand.arguments[0]);
+      if (bound) {
+        return {
+          operand: {
+            kind: 'WorkflowPersonaRef',
+            ref: {
+              kind: 'PersonaReference',
+              ref: { type: 'id', id: operand.callee },
+              span: operand.callee.span,
+            },
+            span: operand.callee.span,
+          },
+          bound,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  /** True when the tokens at `index` spell `N)` or `-N)`. */
+  private isIterationBoundAt(index: number): boolean {
+    let i = index;
+    if (this.tokens[i]?.type === TokenType.MINUS) {
+      i++;
+    }
+    return (
+      this.isNumberToken(this.tokens[i]) &&
+      this.tokens[i + 1]?.type === TokenType.RPAREN
+    );
+  }
+
+  private isNumberToken(token: Token | undefined): boolean {
+    return (
+      token !== undefined &&
+      (token.type === TokenType.NUMBER_INT ||
+        token.type === TokenType.NUMBER_FLOAT ||
+        token.type === TokenType.NUMBER_HEX ||
+        token.type === TokenType.NUMBER_BINARY ||
+        token.type === TokenType.NUMBER_OCTAL)
+    );
+  }
+
+  /**
+   * Negative bounds are parsed rather than rejected here so that the semantic
+   * analyzer reports them with the range rule (E_SEMANTIC_012).
+   */
+  private parseSignedNumberLiteral(): AST.NumberLiteral {
+    const minus = this.check(TokenType.MINUS) ? this.advance() : null;
+    const literal = this.parseNumberLiteral();
+    if (!minus) {
+      return literal;
+    }
+    return {
+      kind: 'NumberLiteral',
+      value: -literal.value,
+      raw: `-${literal.raw}`,
+      span: this.makeSpan(minus.span.start, literal.span.end),
+    };
+  }
+
+  private toSignedNumberLiteral(
+    expr: AST.Expression
+  ): AST.NumberLiteral | null {
+    if (expr.kind === 'NumberLiteral') {
+      return expr;
+    }
+    if (
+      expr.kind === 'UnaryExpression' &&
+      expr.operator === '-' &&
+      expr.argument.kind === 'NumberLiteral'
+    ) {
+      return {
+        kind: 'NumberLiteral',
+        value: -expr.argument.value,
+        raw: `-${expr.argument.raw}`,
+        span: expr.span,
+      };
+    }
+    return null;
   }
 
   // Async pipe operator (~>)
@@ -2224,14 +2375,17 @@ export class Parser {
       }
     }
 
-    // Qualified reference (module::PERSONA)
+    // Qualified reference (module::PERSONA). `::` is also the workflow
+    // composition operator, so it only continues a qualified name when a name
+    // segment follows: `A :: (B -> C)` is a composition, not `A::(`.
     const first = this.parseIdentifier();
 
-    if (this.match(TokenType.COLON_COLON)) {
+    if (this.isQualifiedNameContinuation()) {
       const rest: AST.Identifier[] = [first];
-      do {
+      while (this.isQualifiedNameContinuation()) {
+        this.advance(); // ::
         rest.push(this.parseIdentifier());
-      } while (this.match(TokenType.COLON_COLON));
+      }
 
       const path: AST.QualifiedIdentifier = {
         kind: 'QualifiedIdentifier',
@@ -2252,6 +2406,28 @@ export class Parser {
       ref: { type: 'id', id: first },
       span: first.span,
     };
+  }
+
+  /** True when the next `::` continues a qualified reference. */
+  private isQualifiedNameContinuation(): boolean {
+    if (!this.check(TokenType.COLON_COLON)) {
+      return false;
+    }
+    const next = this.peekNext();
+    if (!next) {
+      return false;
+    }
+    if (
+      next.type === TokenType.IDENTIFIER ||
+      next.type === TokenType.PERSONA_ID
+    ) {
+      return true;
+    }
+    // Keywords stay valid name segments, except those starting a workflow step.
+    return (
+      next.type === TokenType.KEYWORD &&
+      !['if', 'loop', 'merge', 'break', 'continue'].includes(next.value)
+    );
   }
 
   private parseMergeMode(): AST.MergeModeNode {
@@ -2496,9 +2672,9 @@ export class Parser {
       case TokenType.GT_EQ:
         this.advance();
         return token.value;
-      default:
-        if (token.type === TokenType.KEYWORD) {
-          if (
+      default: {
+        const isWordOperator =
+          (token.type === TokenType.KEYWORD &&
             [
               'in',
               'is',
@@ -2506,14 +2682,16 @@ export class Parser {
               'contains',
               'startsWith',
               'endsWith',
-            ].includes(token.value)
-          ) {
-            this.advance();
-            return token.value;
-          }
+            ].includes(token.value)) ||
+          // `matches` is not a reserved word, so it lexes as an identifier
+          (token.type === TokenType.IDENTIFIER && token.value === 'matches');
+        if (isWordOperator) {
+          this.advance();
+          return token.value;
         }
         this.error('Expected comparison operator');
         return '==';
+      }
     }
   }
 
@@ -3999,6 +4177,17 @@ export class Parser {
       ErrorCode.PARSE_INVALID_SYNTAX,
       `${message} at ${token.span.start.line}:${token.span.start.column}`,
       { span: token.span, details: { found: token.value } }
+    );
+    this.errors.push(error);
+    throw error;
+  }
+
+  /** Like `error`, but reports the given span instead of the current token. */
+  private errorAt(message: string, span: Span): never {
+    const error = createError(
+      ErrorCode.PARSE_INVALID_SYNTAX,
+      `${message} at ${span.start.line}:${span.start.column}`,
+      { span }
     );
     this.errors.push(error);
     throw error;

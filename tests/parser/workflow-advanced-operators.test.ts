@@ -111,8 +111,7 @@ describe('Advanced Workflow Operators', () => {
       );
     });
 
-    it.skip('should parse bidirectional with max iterations', () => {
-      // TODO: Implement <-> operator with max iterations
+    it('should parse the deprecated postfix max iterations', () => {
       const source = `
         workflow LimitedNegotiation {
           steps: Buyer <-> Seller (5)

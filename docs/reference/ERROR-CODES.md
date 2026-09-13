@@ -4,12 +4,12 @@ This document provides a comprehensive reference for all error and warning codes
 
 ## Table of Contents
 
-- [Parse Errors (E_PARSE_*)](#parse-errors)
-- [Type Errors (E_TYPE_*)](#type-errors)
-- [Semantic Errors (E_SEMANTIC_*)](#semantic-errors)
-- [Runtime Errors (E_RUNTIME_*)](#runtime-errors)
-- [Workflow Errors (E_WORKFLOW_*)](#workflow-errors)
-- [Validation Errors (E_VALIDATION_*)](#validation-errors)
+- [Parse Errors (E*PARSE*\*)](#parse-errors)
+- [Type Errors (E*TYPE*\*)](#type-errors)
+- [Semantic Errors (E*SEMANTIC*\*)](#semantic-errors)
+- [Runtime Errors (E*RUNTIME*\*)](#runtime-errors)
+- [Workflow Errors (E*WORKFLOW*\*)](#workflow-errors)
+- [Validation Errors (E*VALIDATION*\*)](#validation-errors)
 
 ---
 
@@ -24,6 +24,7 @@ Parse errors occur during the lexical analysis and syntax parsing phase.
 **Description**: The parser encountered a token that was not expected at this position.
 
 **Example**:
+
 ```pcl
 persona Alice {
   intent: "Developer"
@@ -42,6 +43,7 @@ persona Alice {
 **Description**: The parser reached the end of the file while expecting more input.
 
 **Example**:
+
 ```pcl
 persona Alice {
   intent: "Developer"
@@ -59,6 +61,7 @@ persona Alice {
 **Description**: The syntax does not conform to PCL grammar rules.
 
 **Example**:
+
 ```pcl
 team MyTeam
   members: [Alice, Bob] // Missing opening brace
@@ -66,6 +69,30 @@ team MyTeam
 ```
 
 **Quick Fix**: Review the PCL grammar for the correct syntax of the declaration.
+
+---
+
+### E_PARSE_006: Deprecated Syntax
+
+**Severity**: Warning
+
+**Description**: The source uses a syntax that is still accepted but will be removed in a future major version. Currently reported for the postfix iteration bound of a feedback loop, `A <-> B (N)`: `B (N)` is indistinguishable from a call `B(N)`, and before this form was recognized explicitly, names such as `Seller (20)` lost their bound and failed at runtime.
+
+**Example**:
+
+```pcl
+workflow Negotiation {
+  steps: Buyer <-> Seller (20)
+}
+```
+
+**Message**:
+
+```
+Postfix iteration bound "(20)" on "<->" is deprecated because it is ambiguous with call syntax. Write "A <->(20) B" instead
+```
+
+**Quick Fix**: Move the bound onto the operator: `Buyer <->(20) Seller`.
 
 ---
 
@@ -80,6 +107,7 @@ Type errors occur when type checking fails during semantic analysis.
 **Description**: An expression's type does not match the expected type.
 
 **Example**:
+
 ```pcl
 const x: number = "hello"; // Type mismatch: string assigned to number
 ```
@@ -95,6 +123,7 @@ const x: number = "hello"; // Type mismatch: string assigned to number
 **Description**: A referenced type or symbol is not defined in the current scope.
 
 **Example**:
+
 ```pcl
 team MyTeam {
   members: [Alice] // Alice is not defined
@@ -116,6 +145,7 @@ Semantic errors are validation errors detected during semantic analysis (Phase 1
 **Description**: A team member appears multiple times in the members list.
 
 **Example**:
+
 ```pcl
 persona Alice { intent: "Developer" }
 persona Bob { intent: "Reviewer" }
@@ -126,6 +156,7 @@ team MyTeam {
 ```
 
 **Rich Error Message**:
+
 ```
 Duplicate team member 'Alice'
 
@@ -149,6 +180,7 @@ Suggestion: Remove the duplicate occurrence of 'Alice' from the members list
 **Description**: The primary persona is not a member of the team.
 
 **Example**:
+
 ```pcl
 persona Alice { intent: "Developer" }
 persona Bob { intent: "Reviewer" }
@@ -161,6 +193,7 @@ team MyTeam {
 ```
 
 **Rich Error Message**:
+
 ```
 Primary persona Charlie is not a team member
 
@@ -184,6 +217,7 @@ Suggestion: Add 'Charlie' to the members list, or choose from available members:
 **Description**: The quorum configuration is invalid (exceeds member count or required > total).
 
 **Example**:
+
 ```pcl
 persona A { intent: "Test" }
 persona B { intent: "Test" }
@@ -195,6 +229,7 @@ team T {
 ```
 
 **Rich Error Message**:
+
 ```
 Quorum 3/3 exceeds member count 2
 
@@ -218,6 +253,7 @@ Suggestion: Change quorum to at most 2/3, or add more team members
 **Description**: A circular dependency was detected in team composition (team-in-team cycles).
 
 **Example**:
+
 ```pcl
 team TeamA {
   members: [TeamB]
@@ -239,6 +275,7 @@ team TeamB {
 **Description**: Code that will never execute due to constant conditions.
 
 **Example**:
+
 ```pcl
 persona A { intent: "Test" }
 persona B { intent: "Test" }
@@ -249,6 +286,7 @@ workflow TestWorkflow {
 ```
 
 **Rich Error Message**:
+
 ```
 Unreachable code: else branch will never execute because condition is always true
 
@@ -272,6 +310,7 @@ Suggestion: Remove the else branch or change the condition to a dynamic expressi
 **Description**: A loop with a constant condition that will never terminate.
 
 **Example**:
+
 ```pcl
 persona A { intent: "Test" }
 
@@ -281,6 +320,7 @@ workflow TestWorkflow {
 ```
 
 **Rich Error Message**:
+
 ```
 Potential infinite loop: while condition is always true
 
@@ -304,6 +344,7 @@ Suggestion: Use a dynamic condition that can become false, or use 'loop N times'
 **Description**: Type mismatch detected during semantic analysis (e.g., non-persona in team members).
 
 **Example**:
+
 ```pcl
 type MyType = { value: string }
 
@@ -323,6 +364,7 @@ team T {
 **Description**: A workflow has more than 10 parallel branches, which may impact maintainability.
 
 **Example**:
+
 ```pcl
 persona P1 { intent: "Test" }
 // ... P2 through P11 ...
@@ -333,6 +375,7 @@ workflow TestWorkflow {
 ```
 
 **Rich Error Message**:
+
 ```
 Too many parallel branches (11). Consider refactoring for maintainability.
 
@@ -356,6 +399,7 @@ Suggestion: Split into smaller sub-workflows or use sequential processing with -
 **Description**: The conflict resolution order is incomplete or includes non-members.
 
 **Example (Incomplete)**:
+
 ```pcl
 persona A { intent: "Test" }
 persona B { intent: "Test" }
@@ -368,6 +412,7 @@ team T {
 ```
 
 **Rich Error Message**:
+
 ```
 Members not in conflict resolution order: C
 
@@ -381,6 +426,7 @@ Suggestion: Add all members to conflict order, e.g.: conflict: A > B > C
 ```
 
 **Example (Non-member)**:
+
 ```pcl
 persona A { intent: "Test" }
 persona B { intent: "Test" }
@@ -393,6 +439,7 @@ team T {
 ```
 
 **Rich Error Message**:
+
 ```
 Conflict resolution order includes non-members: C
 
@@ -406,6 +453,182 @@ Suggestion: Remove C from conflict order, or add them to the members list
 ```
 
 **Quick Fix**: Ensure all members are in the conflict order, and all personas in the conflict order are members.
+
+---
+
+### E_SEMANTIC_011: Unbounded Feedback Loop
+
+**Severity**: Error
+
+**Description**: A feedback loop (`<->`) does not declare its maximum number of rounds. Every iterative workflow construct must be bounded so that cost, latency and termination are known before execution. The runtime refuses to execute such a loop and fails the workflow with the same code.
+
+**Example**:
+
+```pcl
+persona Developer { intent: "Implement changes" }
+persona Reviewer { intent: "Review changes" }
+
+workflow Review {
+  steps: Developer <-> Reviewer // No bound
+}
+```
+
+**Rich Error Message**:
+
+```
+Unbounded feedback loop: '<->' requires an explicit maximum number of rounds
+
+  review.pcl:5:10
+
+  |
+5 |   steps: Developer <-> Reviewer
+  |          ^
+
+Suggestion: Declare the bound on the operator, e.g. "A <->(3) B" (3 was the implicit runtime default)
+```
+
+**Quick Fix**: Write `Developer <->(3) Reviewer`. A bound of 3 reproduces the behavior of earlier runtime versions, which applied that default silently. See the [bounded feedback loops migration guide](../guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md).
+
+---
+
+### E_SEMANTIC_012: Invalid Iteration Bound
+
+**Severity**: Error
+
+**Description**: The bound of a feedback loop (`A <->(N) B`) or the count of a counted loop (`loop X times N`) is not an integer between 1 and 100. Larger counts were previously truncated to 100 by the runtime without notice; zero, negative and fractional bounds have no meaningful execution.
+
+**Example**:
+
+```pcl
+persona Trainer { intent: "Train the model" }
+persona Evaluator { intent: "Evaluate the model" }
+
+workflow Tuning {
+  steps: Trainer <->(500) Evaluator
+}
+```
+
+**Rich Error Message**:
+
+```
+Invalid iteration bound 500 on '<->': expected an integer between 1 and 100
+
+  tuning.pcl:5:22
+
+  |
+5 |   steps: Trainer <->(500) Evaluator
+  |                      ^
+
+Suggestion: Use a whole number of rounds between 1 and 100, e.g. "A <->(3) B"
+```
+
+**Quick Fix**: Use a whole number between 1 and 100. When more rounds seem necessary, split the work into several workflows or add an explicit review step between batches.
+
+---
+
+### E_SEMANTIC_013: Constraint Violation
+
+**Severity**: Error
+
+**Description**: An expression constraint is contradicted by the literal value the persona declares for the constrained field. The compiler verifies a constraint when the field has a literal value and the constraint compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  temperature: 1.5
+  constraints {
+    temperature <= 1.0
+  }
+}
+```
+
+**Rich Error Message**:
+
+```
+Constraint 'temperature <= 1' is violated: 'temperature' is declared as 1.5
+
+  assistant.pcl:4:5
+
+  |
+4 |     temperature <= 1.0
+  |     ^
+
+Suggestion: Change 'temperature' to a value that satisfies the constraint, or relax the constraint
+```
+
+**Quick Fix**: Change the declared value, or relax the constraint if the value is intended.
+
+---
+
+### E_SEMANTIC_014: Constraint Not Enforced
+
+**Severity**: Warning
+
+**Description**: An expression constraint cannot be verified at compile time, and nothing enforces it at runtime: the runtime does not evaluate expression constraints. This happens when the field has no literal value (for example a typed field supplied by configuration), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  maxTokens: Int
+  constraints {
+    maxTokens <= 8000
+  }
+}
+```
+
+**Rich Error Message**:
+
+```
+Constraint 'maxTokens <= 8000' cannot be verified at compile time and is not enforced at runtime
+
+  assistant.pcl:4:5
+
+  |
+4 |     maxTokens <= 8000
+  |     ^
+
+Suggestion: Give 'maxTokens' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model
+```
+
+**Quick Fix**: Declare a literal value (`maxTokens: Int = 4096`) so the constraint is verified, or enforce the rule where the value is supplied. If the rule is guidance for the model rather than a hard limit, express it as a string constraint.
+
+---
+
+### E_SEMANTIC_015: Contradictory Constraints
+
+**Severity**: Warning
+
+**Description**: The numeric constraints declared on one field leave no admissible value, so the persona can never satisfy all of them.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  maxTokens: Int
+  constraints {
+    maxTokens > 100
+    maxTokens < 50
+  }
+}
+```
+
+**Rich Error Message**:
+
+```
+Contradictory constraints on 'maxTokens': no value satisfies both 'maxTokens > 100' and 'maxTokens < 50'
+
+  assistant.pcl:5:5
+
+  |
+5 |     maxTokens < 50
+  |     ^
+
+Suggestion: Remove or relax one of the two constraints
+```
+
+**Quick Fix**: Remove or relax one of the conflicting constraints.
 
 ---
 
@@ -468,6 +691,7 @@ General validation errors.
 **Description**: A required field is missing from a declaration.
 
 **Example**:
+
 ```pcl
 persona Alice {
   // Missing required 'intent' field
@@ -495,6 +719,7 @@ persona Alice {
 ## Error Reporting
 
 If you encounter an error that:
+
 - Has an unclear message
 - Lacks a helpful suggestion
 - Points to the wrong location
@@ -503,6 +728,7 @@ If you encounter an error that:
 Please report it at: https://github.com/pcl-lang/pcl/issues
 
 Include:
+
 - The error code
 - The PCL source code that triggered the error
 - The full error message
