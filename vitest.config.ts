@@ -49,11 +49,16 @@ export default defineConfig({
       ],
       // Thresholds sit just under the measured values so a regression fails
       // the build. Target: 90% for production (per CLAUDE.md).
-      // Measured 2026-09-05: 71.9% lines, 78.8% functions, 83.5% branches.
+      // Measured 2026-09-14 with Vitest 4.1.11: 71.16% lines, 70.55%
+      // statements, 73.96% functions, 64.09% branches. Vitest 4 remaps V8
+      // coverage onto the AST and counts branches differently: the 2026-09-05
+      // Vitest 1 figures (71.9% lines, 78.8% functions, 83.5% branches) are
+      // not comparable. Files added since then are above the average (84.5%
+      // statements, 88.1% functions, 74.7% branches).
       thresholds: {
         lines: 70,
-        functions: 77,
-        branches: 82,
+        functions: 73,
+        branches: 63,
         statements: 70,
         // Roadmap to 90% (see docs/testing/COVERAGE_ROADMAP.md):
         // - 80% once src/http is covered by the main suite
