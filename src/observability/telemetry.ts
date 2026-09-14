@@ -125,6 +125,16 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   const fullConfig: TelemetryConfig = {
     ...DEFAULT_CONFIG,
     ...config,
+    // The nested `tracing` / `metrics` options (used by the CLI and the HTTP
+    // server) and the flat flags mean the same thing; either enables a signal.
+    enableTracing:
+      config.enableTracing ??
+      config.tracing?.enabled ??
+      DEFAULT_CONFIG.enableTracing,
+    enableMetrics:
+      config.enableMetrics ??
+      config.metrics?.enabled ??
+      DEFAULT_CONFIG.enableMetrics,
     exporters: {
       ...DEFAULT_CONFIG.exporters,
       ...config.exporters,
@@ -179,9 +189,12 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
     prometheusExporter.startServer();
   }
 
-  // Initialize NodeSDK
+  // Initialize NodeSDK. Without explicit span processors the SDK configures
+  // an OTLP trace exporter from the environment: when tracing is disabled no
+  // span must leave the process, so no processor is registered.
   sdk = new NodeSDK({
     resource,
+    ...(fullConfig.enableTracing ? {} : { spanProcessors: [] }),
     metricReader: prometheusExporter || undefined,
     instrumentations: fullConfig.enableTracing
       ? [

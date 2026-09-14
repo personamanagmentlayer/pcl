@@ -34,3 +34,8 @@ export * from './semantic-conventions.js';
 
 // SLO & Error Budget
 export * from './slo.js';
+
+// Workflow tracing (runtime events → spans) and content redaction
+export * from './workflow-tracing.js';
+export * from './redaction.js';
+export * from './run-recorder.js';
