@@ -104,6 +104,50 @@ export interface GenerationRequest {
 
   /** Presence penalty */
   readonly presencePenalty?: number;
+
+  /**
+   * Asks the provider to cache the stable prefix of the request. Providers
+   * without explicit cache control ignore it (OpenAI caches automatically).
+   */
+  readonly cache?: { readonly systemPrompt: boolean };
+
+  /**
+   * Correlation data for tracing and tests. Providers must not forward it to
+   * external APIs.
+   */
+  readonly metadata?: {
+    readonly persona?: string;
+    readonly runId?: string;
+    readonly stepId?: string;
+  };
+
+  /** Cancels the request when the workflow run is aborted or times out. */
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Conversation role of a history message. A persona's memory holds the
+ * messages it received (`from` = sender, `null` for the host) and the
+ * responses it produced (`from` = the persona itself). Only the latter are
+ * assistant turns; without the persona name every message is a user turn.
+ */
+export function historyRole(
+  message: Pick<Message, 'from'>,
+  persona: string | undefined
+): 'user' | 'assistant' {
+  return persona !== undefined && message.from === persona
+    ? 'assistant'
+    : 'user';
+}
+
+/**
+ * Per-request options for SDK clients: the cancellation signal when there is
+ * one, and no options argument at all otherwise.
+ */
+export function requestOptions(
+  request: Pick<GenerationRequest, 'signal'>
+): [] | [{ signal: AbortSignal }] {
+  return request.signal ? [{ signal: request.signal }] : [];
 }
 
 export type FinishReason =
@@ -114,7 +158,11 @@ export type FinishReason =
   | 'cancelled';
 
 export interface TokenUsage {
-  /** Tokens in the prompt */
+  /**
+   * All input tokens of the request, cached or not
+   * (Anthropic: input_tokens + cache_creation_input_tokens +
+   * cache_read_input_tokens; OpenAI: prompt_tokens).
+   */
   readonly promptTokens: number;
 
   /** Tokens in the completion */
@@ -122,6 +170,12 @@ export interface TokenUsage {
 
   /** Total tokens used */
   readonly totalTokens: number;
+
+  /** Part of `promptTokens` served from the provider's prompt cache. */
+  readonly cacheReadTokens?: number;
+
+  /** Part of `promptTokens` written to the provider's prompt cache. */
+  readonly cacheWriteTokens?: number;
 }
 
 export interface GenerationResponse {
@@ -150,6 +204,9 @@ export interface GenerationChunk {
 
   /** Finish reason if done */
   readonly finishReason?: FinishReason;
+
+  /** Token usage, when the provider reports it (final chunk) */
+  readonly usage?: TokenUsage;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

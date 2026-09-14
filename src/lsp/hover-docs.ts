@@ -68,11 +68,19 @@ const PROPERTY_DOCS: Record<string, string> = {
   steps:
     'Workflow expression with personas and operators.\n\nOperators:\n- `->` Sequential\n- `||` Parallel\n- `|` Choice\n- `=>` Transform\n- `if...then...else` Conditional',
   timeout:
-    'Timeout duration for the workflow.\n\nFormat: number with unit (ms, s, m, h)\nExample: `"30s"`, `"5m"`',
+    'Maximum duration of a workflow run (1ms to 24h). In-flight model calls are cancelled when it expires.\n\nExample: `timeout: 30m`',
   retry:
-    'Retry configuration for failed operations.\n\nProperties:\n- `count`: Number of retries\n- `delay`: Delay between retries\n- `backoff`: Backoff strategy (`exponential`, `linear`)',
+    'Retries of failed model calls of persona and team steps. Gates are never retried.\n\nForms: `retry: 2` or `retry: { count: 2, delay: 1s, backoff: exponential, maxDelay: 30s, jitter: true }`\n\n- `count`: 0 to 10\n- `backoff`: `constant`, `linear` or `exponential`\n- `jitter`: defaults to `true`',
   fallback:
-    'Fallback persona if workflow fails.\n\nExample: `FALLBACK_PERSONA`',
+    'Persona that runs after an execution failure (provider error, quorum). Never runs after a gate failure, a timeout or a cancellation.\n\nExample: `fallback: SafeResponder`',
+  when: 'Precondition evaluated on `input` before the first step. When false, the run is skipped.\n\nExample: `when: !isEmpty(input)`',
+  gates:
+    'Binds gate names to verifier identifiers registered by the host application. Never a command.\n\nExample:\n```pcl\ngates {\n  tests: "typescript.test"\n}\nsteps: Developer -> gate(tests) -> Reviewer\n```',
+  on_failure:
+    'What happens when a step fails after retries.\n\n- `fail` (default)\n- `escalate(Debugger, 2)`: the persona diagnoses the failure and the step runs again, at most 2 times',
+  tier: 'Model class the persona needs: `fast`, `balanced` or `deep`. The host maps tiers to models.\n\nExample: `tier: fast`',
+  prompt_cache:
+    'Cache the system prompt across calls of this persona. Useful for personas invoked repeatedly (loops, retries).\n\nExample: `prompt_cache: true`',
 
   // Skill properties
   items:

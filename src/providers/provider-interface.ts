@@ -178,13 +178,22 @@ export interface CompletionRequest {
 
   /** Metadata for tracking */
   metadata?: Record<string, unknown>;
+
+  /**
+   * Ask the provider to cache the stable prefix (the system prompt).
+   * Providers without explicit cache control ignore it.
+   */
+  cache?: { systemPrompt: boolean };
+
+  /** Cancels the HTTP request. A cancelled request is never retried. */
+  signal?: AbortSignal;
 }
 
 /**
  * Token usage information
  */
 export interface TokenUsage {
-  /** Input tokens consumed */
+  /** All input tokens, cached or not */
   inputTokens: number;
 
   /** Output tokens generated */
@@ -192,6 +201,12 @@ export interface TokenUsage {
 
   /** Total tokens */
   totalTokens: number;
+
+  /** Part of `inputTokens` served from the prompt cache */
+  cacheReadTokens?: number;
+
+  /** Part of `inputTokens` written to the prompt cache */
+  cacheWriteTokens?: number;
 }
 
 /**

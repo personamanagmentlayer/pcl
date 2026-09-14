@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
   Message,
+  TokenUsage,
 } from './provider-interface';
 
 /**
@@ -48,6 +49,7 @@ interface OpenAICompletionRequest {
   top_p?: number;
   stop?: string | string[];
   stream?: boolean;
+  stream_options?: { include_usage: boolean };
   functions?: Array<{
     name: string;
     description: string;
@@ -82,10 +84,24 @@ interface OpenAICompletionResponse {
       | 'content_filter'
       | null;
   }>;
-  usage: {
-    prompt_tokens: number;
-    completion_tokens: number;
-    total_tokens: number;
+  usage: OpenAIUsage;
+}
+
+/** `prompt_tokens` includes `prompt_tokens_details.cached_tokens`. */
+interface OpenAIUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+}
+
+/** OpenAI caches prompt prefixes automatically; only reads are reported. */
+function convertOpenAIUsage(usage: OpenAIUsage): TokenUsage {
+  return {
+    inputTokens: usage.prompt_tokens,
+    outputTokens: usage.completion_tokens,
+    totalTokens: usage.total_tokens,
+    cacheReadTokens: usage.prompt_tokens_details?.cached_tokens ?? 0,
   };
 }
 
@@ -293,6 +309,8 @@ export class OpenAIProvider extends BaseProvider {
   ): AsyncIterable<StreamChunk> {
     const openaiRequest = this.convertRequest(request);
     openaiRequest.stream = true;
+    // Without this option the stream never reports token usage.
+    openaiRequest.stream_options = { include_usage: true };
 
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -307,6 +325,7 @@ export class OpenAIProvider extends BaseProvider {
       method: 'POST',
       headers,
       body: JSON.stringify(openaiRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -320,7 +339,9 @@ export class OpenAIProvider extends BaseProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let totalTokens = 0;
+    let usage: TokenUsage | undefined;
+    let pendingFinish: StreamChunk['finishReason'] | null = null;
+    let finished = false;
 
     try {
       while (true) {
@@ -353,9 +374,7 @@ export class OpenAIProvider extends BaseProvider {
                 };
                 finish_reason?: string | null;
               }>;
-              usage?: {
-                total_tokens: number;
-              };
+              usage?: OpenAIUsage | null;
             };
 
             const delta = event.choices[0]?.delta;
@@ -368,23 +387,23 @@ export class OpenAIProvider extends BaseProvider {
               };
             }
 
-            if (event.usage) {
-              totalTokens = event.usage.total_tokens;
-            }
-
+            // With stream_options.include_usage, usage arrives in a final
+            // chunk that has no choices, after the finish reason.
             if (finishReason) {
+              pendingFinish = this.convertFinishReason(finishReason);
+            }
+            if (event.usage) {
+              usage = convertOpenAIUsage(event.usage);
+            }
+            if (pendingFinish && event.usage) {
               yield {
                 content: '',
                 done: true,
-                finishReason: this.convertFinishReason(finishReason),
-                usage: totalTokens
-                  ? {
-                      inputTokens: 0, // OpenAI doesn't split in stream
-                      outputTokens: 0,
-                      totalTokens,
-                    }
-                  : undefined,
+                finishReason: pendingFinish,
+                usage,
               };
+              pendingFinish = null;
+              finished = true;
             }
           } catch (error) {
             if (this.config.debug) {
@@ -395,6 +414,12 @@ export class OpenAIProvider extends BaseProvider {
       }
     } finally {
       reader.releaseLock();
+    }
+
+    // Endpoints that ignore stream_options never send a usage chunk: the
+    // stream still ends, with usage left unknown rather than invented.
+    if (pendingFinish && !finished) {
+      yield { content: '', done: true, finishReason: pendingFinish, usage };
     }
   }
 
@@ -486,11 +511,7 @@ export class OpenAIProvider extends BaseProvider {
     const result: CompletionResponse = {
       content: choice.message.content || '',
       finishReason: this.convertFinishReason(choice.finish_reason || 'stop'),
-      usage: {
-        inputTokens: response.usage.prompt_tokens,
-        outputTokens: response.usage.completion_tokens,
-        totalTokens: response.usage.total_tokens,
-      },
+      usage: convertOpenAIUsage(response.usage),
       model: response.model,
     };
 

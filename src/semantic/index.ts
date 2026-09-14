@@ -12,11 +12,56 @@
 import * as AST from '../ast';
 import type { ComparisonOp, PCLError, Result, Span } from '../types';
 import {
+  durationToMs,
   ErrorCode,
   Ok,
   PCLError as createError,
+  PERSONA_TIERS,
+  SUPPORTED_BACKOFF_STRATEGIES,
+  VERIFIER_ID_PATTERN,
+  WORKFLOW_ESCALATION_LIMITS,
   WORKFLOW_ITERATION_LIMITS,
+  WORKFLOW_RETRY_LIMITS,
+  WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../types';
+
+/** Workflow members that may appear at most once, with their source label. */
+const SINGLETON_WORKFLOW_MEMBERS: Partial<Record<string, string>> = {
+  WorkflowInputDeclaration: 'input',
+  WorkflowOutputDeclaration: 'output',
+  WorkflowStepsDeclaration: 'steps',
+  WorkflowTimeoutDeclaration: 'timeout',
+  WorkflowRetryDeclaration: 'retry',
+  WorkflowFallbackDeclaration: 'fallback',
+  WorkflowConditionDeclaration: 'when',
+  WorkflowGatesDeclaration: 'gates',
+  WorkflowOnFailureDeclaration: 'on_failure',
+};
+
+/** Operators the runtime condition evaluator implements. */
+const RUNTIME_BINARY_OPERATORS: ReadonlySet<string> = new Set([
+  '&&',
+  '||',
+  '==',
+  '!=',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+]);
+const RUNTIME_UNARY_OPERATORS: ReadonlySet<string> = new Set(['!', '-', '+']);
+/** Built-in functions available in runtime conditions. */
+const RUNTIME_CONDITION_FUNCTIONS: ReadonlySet<string> = new Set([
+  'length',
+  'isEmpty',
+  'isNull',
+  'isDefined',
+]);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPE SYSTEM
@@ -1335,6 +1380,8 @@ export class SemanticAnalyzer {
         ) {
           this.checkExpression(prop.initializer);
         }
+
+        this.checkRuntimePersonaProperty(prop);
       }
     }
 
@@ -1360,6 +1407,98 @@ export class SemanticAnalyzer {
     });
 
     this.currentScope.defineType(name, type);
+  }
+
+  /**
+   * Persona properties the runtime reads. Anything it cannot apply is
+   * reported: a silently ignored `model:` or a non-literal `temperature`
+   * would suggest a configuration that never takes effect.
+   */
+  private checkRuntimePersonaProperty(prop: AST.PropertyDeclaration): void {
+    const name = prop.name.name;
+    const value = prop.initializer;
+
+    // A typed field without a value (`model: String`) is a user-defined field
+    // supplied by configuration, not a setting the runtime reads.
+    if (!value) return;
+
+    switch (name) {
+      case 'tier': {
+        const tier =
+          value?.kind === 'Identifier' ? (value as AST.Identifier).name : null;
+        if (!tier || !(PERSONA_TIERS as readonly string[]).includes(tier)) {
+          this.error(
+            `Invalid tier${tier ? ` '${tier}'` : ''}: expected one of ${PERSONA_TIERS.join(', ')}`,
+            value?.span ?? prop.span,
+            ErrorCode.SEMANTIC_INVALID_TIER,
+            `Declare the model class the persona needs, e.g. "tier: fast"; the host application maps tiers to concrete models`
+          );
+        }
+        return;
+      }
+      case 'prompt_cache':
+        if (value?.kind !== 'BooleanLiteral') {
+          this.error(
+            `'prompt_cache' must be true or false`,
+            value?.span ?? prop.span,
+            ErrorCode.SEMANTIC_TYPE_MISMATCH,
+            `Write "prompt_cache: true" to cache the persona's system prompt across calls`
+          );
+        }
+        return;
+      case 'temperature': {
+        const temperature =
+          value?.kind === 'NumberLiteral'
+            ? (value as AST.NumberLiteral).value
+            : null;
+        if (temperature === null) {
+          this.warning(
+            `'temperature' is applied only when it is a number literal`,
+            value?.span ?? prop.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `Write a literal such as "temperature: 0.2"`
+          );
+        } else if (temperature < 0 || temperature > 2) {
+          this.error(
+            `Invalid temperature ${temperature}: expected a number between 0 and 2`,
+            value!.span,
+            ErrorCode.SEMANTIC_TYPE_MISMATCH
+          );
+        }
+        return;
+      }
+      case 'max_tokens':
+      case 'maxTokens': {
+        const maxTokens =
+          value?.kind === 'NumberLiteral'
+            ? (value as AST.NumberLiteral).value
+            : null;
+        if (maxTokens === null) {
+          this.warning(
+            `'${name}' is applied only when it is an integer literal`,
+            value?.span ?? prop.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `Write a literal such as "${name}: 4096"`
+          );
+        } else if (!Number.isInteger(maxTokens) || maxTokens < 1) {
+          this.error(
+            `Invalid ${name} ${maxTokens}: expected a positive integer`,
+            value!.span,
+            ErrorCode.SEMANTIC_TYPE_MISMATCH
+          );
+        }
+        return;
+      }
+      case 'model':
+      case 'provider':
+        this.warning(
+          `'${name}' is not applied by the runtime: the host application selects providers and models`,
+          prop.span,
+          ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+          `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels })`
+        );
+        return;
+    }
   }
 
   private collectTeam(decl: AST.TeamDeclaration): void {
@@ -2442,14 +2581,335 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** Gate names declared by the workflow being checked; null outside one. */
+  private currentWorkflowGates: Map<string, AST.WorkflowGateBinding> | null =
+    null;
+  /** Gate names referenced by `gate(...)` steps of the workflow being checked. */
+  private usedWorkflowGates = new Set<string>();
+
   private checkWorkflow(decl: AST.WorkflowDeclaration): void {
+    const seen = new Set<string>();
+    const gates = new Map<string, AST.WorkflowGateBinding>();
+    let steps: AST.WorkflowStepsDeclaration | null = null;
+
     for (const member of decl.body.members) {
-      if (member.kind === 'WorkflowStepsDeclaration') {
-        this.checkWorkflowExpression(
-          (member as AST.WorkflowStepsDeclaration).steps
+      const label = SINGLETON_WORKFLOW_MEMBERS[member.kind];
+      if (label) {
+        if (seen.has(member.kind)) {
+          this.error(
+            `Duplicate '${label}' in workflow ${decl.id.name}`,
+            member.span,
+            ErrorCode.SEMANTIC_DUPLICATE_WORKFLOW_MEMBER,
+            `Keep a single '${label}' declaration`
+          );
+          continue;
+        }
+        seen.add(member.kind);
+      }
+
+      switch (member.kind) {
+        case 'WorkflowStepsDeclaration':
+          steps = member;
+          break;
+        case 'WorkflowGatesDeclaration':
+          this.checkGateBindings(member, gates);
+          break;
+        case 'WorkflowRetryDeclaration':
+          this.checkRetryPolicy(member);
+          break;
+        case 'WorkflowTimeoutDeclaration':
+          this.checkWorkflowTimeout(member);
+          break;
+        case 'WorkflowFallbackDeclaration':
+          this.checkWorkflowStepName(
+            this.getPersonaRefName(member.fallback),
+            member.fallback.span,
+            false
+          );
+          break;
+        case 'WorkflowOnFailureDeclaration':
+          this.checkOnFailurePolicy(member);
+          break;
+        case 'WorkflowConditionDeclaration':
+          // Runtime conditions have their own scope (input, result,
+          // iteration and built-in functions), not the declaration scope
+          // checkExpression resolves names against.
+          this.checkRuntimeCondition(member.condition, ['input'], 'when');
+          break;
+      }
+    }
+
+    this.currentWorkflowGates = gates;
+    this.usedWorkflowGates = new Set();
+    try {
+      if (steps) {
+        this.checkWorkflowExpression(steps.steps);
+      }
+    } finally {
+      this.currentWorkflowGates = null;
+    }
+
+    for (const [name, binding] of gates) {
+      if (!this.usedWorkflowGates.has(name)) {
+        this.warning(
+          `Gate '${name}' is declared but no gate() step uses it: it verifies nothing`,
+          binding.span,
+          ErrorCode.SEMANTIC_UNKNOWN_GATE,
+          `Add a step such as "gate(${name})" to the workflow steps, or remove the binding`
         );
       }
     }
+  }
+
+  private checkGateBindings(
+    decl: AST.WorkflowGatesDeclaration,
+    gates: Map<string, AST.WorkflowGateBinding>
+  ): void {
+    if (decl.gates.length === 0) {
+      this.warning(
+        'Empty gates block',
+        decl.span,
+        ErrorCode.SEMANTIC_UNKNOWN_GATE,
+        'Bind at least one gate, e.g. gates { tests: "typescript.test" }'
+      );
+    }
+
+    for (const binding of decl.gates) {
+      const name = binding.name.name;
+      if (gates.has(name)) {
+        this.error(
+          `Duplicate gate '${name}'`,
+          binding.span,
+          ErrorCode.SEMANTIC_DUPLICATE_WORKFLOW_MEMBER,
+          `Give each gate a distinct name`
+        );
+        continue;
+      }
+      gates.set(name, binding);
+
+      const id = binding.verifier.value;
+      if (id.length > 128 || !VERIFIER_ID_PATTERN.test(id)) {
+        this.error(
+          `Invalid verifier identifier "${id}" for gate '${name}': expected lowercase segments separated by "." or "-"`,
+          binding.verifier.span,
+          ErrorCode.SEMANTIC_INVALID_VERIFIER_ID,
+          `Reference a verifier registered by the host application, e.g. "typescript.test". A gate never contains a command or a path`
+        );
+      }
+    }
+  }
+
+  private checkRetryPolicy(decl: AST.WorkflowRetryDeclaration): void {
+    const count =
+      decl.config.kind === 'NumberLiteral' ? decl.config : decl.config.count;
+    const { min, max } = WORKFLOW_RETRY_LIMITS;
+
+    if (
+      !Number.isInteger(count.value) ||
+      count.value < min ||
+      count.value > max
+    ) {
+      this.error(
+        `Invalid retry count ${count.raw}: expected an integer between ${min} and ${max}`,
+        count.span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        `Retries repeat failed model calls; use a small number such as "retry: 2"`
+      );
+    }
+
+    if (decl.config.kind !== 'RetryConfigNode') return;
+    const config = decl.config;
+
+    if (
+      config.backoff !== null &&
+      !(SUPPORTED_BACKOFF_STRATEGIES as readonly string[]).includes(
+        config.backoff
+      )
+    ) {
+      this.error(
+        `Backoff strategy '${config.backoff}' is not supported by the runtime`,
+        config.span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        `Use one of: ${SUPPORTED_BACKOFF_STRATEGIES.join(', ')}`
+      );
+    }
+
+    const delayMs = config.delay ? durationToMs(config.delay) : null;
+    const maxDelayMs = config.maxDelay ? durationToMs(config.maxDelay) : null;
+    for (const [label, value, node] of [
+      ['delay', delayMs, config.delay],
+      ['maxDelay', maxDelayMs, config.maxDelay],
+    ] as const) {
+      if (
+        value !== null &&
+        node &&
+        (!Number.isFinite(value) ||
+          value < 0 ||
+          value > WORKFLOW_TIMEOUT_LIMITS_MS.max)
+      ) {
+        this.error(
+          `Invalid retry ${label}: expected a duration between 0 and 24h`,
+          node.span,
+          ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY
+        );
+      }
+    }
+    if (
+      delayMs !== null &&
+      maxDelayMs !== null &&
+      config.maxDelay &&
+      maxDelayMs < delayMs
+    ) {
+      this.error(
+        `Retry maxDelay is shorter than delay`,
+        config.maxDelay.span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        `Set maxDelay to at least the initial delay`
+      );
+    }
+  }
+
+  private checkWorkflowTimeout(decl: AST.WorkflowTimeoutDeclaration): void {
+    const ms = durationToMs(decl.duration);
+    const { min, max } = WORKFLOW_TIMEOUT_LIMITS_MS;
+    if (!Number.isFinite(ms) || ms < min || ms > max) {
+      this.error(
+        `Invalid workflow timeout ${decl.duration.value}${decl.duration.unit}: expected a duration between 1ms and 24h`,
+        decl.duration.span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        `Declare the maximum duration of a run, e.g. "timeout: 30m"`
+      );
+    }
+  }
+
+  private checkOnFailurePolicy(decl: AST.WorkflowOnFailureDeclaration): void {
+    const policy = decl.policy;
+    if (policy.kind !== 'FailurePolicyEscalate') return;
+
+    this.checkWorkflowStepName(
+      this.getPersonaRefName(policy.persona),
+      policy.persona.span,
+      false
+    );
+
+    const { min, max } = WORKFLOW_ESCALATION_LIMITS;
+    if (!policy.maxRounds) {
+      this.error(
+        `Unbounded escalation: 'escalate' requires a maximum number of rounds`,
+        policy.span,
+        ErrorCode.SEMANTIC_UNBOUNDED_ITERATION,
+        `Declare the bound, e.g. "on_failure: escalate(${this.getPersonaRefName(policy.persona)}, 2)"`
+      );
+      return;
+    }
+    const rounds = policy.maxRounds.value;
+    if (!Number.isInteger(rounds) || rounds < min || rounds > max) {
+      this.error(
+        `Invalid escalation bound ${policy.maxRounds.raw}: expected an integer between ${min} and ${max}`,
+        policy.maxRounds.span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        `Use a small number of diagnosis rounds, e.g. 2`
+      );
+    }
+  }
+
+  /**
+   * Conditions evaluated by the runtime (`when`, `if`, loop conditions) must
+   * stay within what its evaluator supports; the runtime refuses anything
+   * else, so the compiler reports it first. `allowed` lists the identifiers
+   * the runtime provides in that position.
+   */
+  private checkRuntimeCondition(
+    expr: AST.Expression,
+    allowed: readonly string[],
+    position: string
+  ): void {
+    const report = (message: string, span: Span, suggestion: string) =>
+      this.error(
+        message,
+        span,
+        ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
+        suggestion
+      );
+
+    const visit = (node: AST.Expression): void => {
+      switch (node.kind) {
+        case 'BooleanLiteral':
+        case 'NumberLiteral':
+        case 'StringLiteral':
+        case 'NullLiteral':
+          return;
+        case 'ParenthesizedExpression':
+          visit((node as AST.ParenthesizedExpression).expression);
+          return;
+        case 'Identifier': {
+          const name = (node as AST.Identifier).name;
+          if (!allowed.includes(name)) {
+            report(
+              `'${name}' is not available in a ${position} condition`,
+              node.span,
+              `Only ${allowed.map((a) => `'${a}'`).join(', ')} can be referenced here`
+            );
+          }
+          return;
+        }
+        case 'BinaryExpression': {
+          const binary = node as AST.BinaryExpression;
+          if (!RUNTIME_BINARY_OPERATORS.has(binary.operator)) {
+            report(
+              `Operator '${binary.operator}' is not supported in a ${position} condition`,
+              node.span,
+              `Use one of: ${[...RUNTIME_BINARY_OPERATORS].join(' ')}`
+            );
+          }
+          visit(binary.left);
+          visit(binary.right);
+          return;
+        }
+        case 'UnaryExpression': {
+          const unary = node as AST.UnaryExpression;
+          if (!RUNTIME_UNARY_OPERATORS.has(unary.operator)) {
+            report(
+              `Operator '${unary.operator}' is not supported in a ${position} condition`,
+              node.span,
+              `Use one of: ${[...RUNTIME_UNARY_OPERATORS].join(' ')}`
+            );
+          }
+          visit(unary.argument);
+          return;
+        }
+        case 'MemberExpression': {
+          const member = node as AST.MemberExpression;
+          visit(member.object);
+          if (member.property.kind !== 'Identifier') visit(member.property);
+          return;
+        }
+        case 'CallExpression': {
+          const call = node as AST.CallExpression;
+          const callee =
+            call.callee.kind === 'Identifier'
+              ? (call.callee as AST.Identifier).name
+              : null;
+          if (callee === null || !RUNTIME_CONDITION_FUNCTIONS.has(callee)) {
+            report(
+              `Function call is not supported in a ${position} condition`,
+              node.span,
+              `Use one of: ${[...RUNTIME_CONDITION_FUNCTIONS].join(', ')}`
+            );
+          }
+          for (const arg of call.arguments) visit(arg);
+          return;
+        }
+        default:
+          report(
+            `${node.kind} is not supported in a ${position} condition`,
+            node.span,
+            `Use literals, comparisons, logical operators and ${[...RUNTIME_CONDITION_FUNCTIONS].join(', ')}`
+          );
+      }
+    };
+
+    visit(expr);
   }
 
   private checkWorkflowExpression(expr: AST.WorkflowExpression): void {
@@ -2487,7 +2947,7 @@ export class SemanticAnalyzer {
         break;
       case 'WorkflowConditionalExpr': {
         const cond = expr as AST.WorkflowConditionalExpr;
-        this.checkExpression(cond.condition);
+        this.checkRuntimeCondition(cond.condition, ['input', 'result'], 'if');
 
         // Phase 1.0B: Detect unreachable branches
         const conditionValue = this.evaluateConstantCondition(cond.condition);
@@ -2553,6 +3013,17 @@ export class SemanticAnalyzer {
           }
         }
 
+        if (loop.loopType === 'times' && !loop.count) {
+          // `loop X` with no suffix: the runtime would run the body up to the
+          // global cap, an implicit and invisible bound.
+          this.error(
+            `Unbounded loop: 'loop' requires 'times N', 'while', 'until' or 'for'`,
+            expr.span,
+            ErrorCode.SEMANTIC_UNBOUNDED_ITERATION,
+            `Declare the number of iterations, e.g. "loop Step times 3"`
+          );
+        }
+
         if (loop.loopType === 'times' && loop.count) {
           // Check if count is a literal 0
           if (
@@ -2578,7 +3049,16 @@ export class SemanticAnalyzer {
         }
 
         this.checkWorkflowExpression(loop.body);
-        if (loop.condition) this.checkExpression(loop.condition);
+        if (loop.condition) {
+          this.checkRuntimeCondition(
+            loop.condition,
+            ['input', 'result', 'iteration'],
+            loop.loopType
+          );
+        }
+        if (loop.loopType === 'for' && loop.iterable) {
+          this.checkRuntimeCondition(loop.iterable, ['input', 'result'], 'for');
+        }
         break;
       }
       case 'WorkflowAsyncPipeExpr':
@@ -2621,6 +3101,19 @@ export class SemanticAnalyzer {
           expr.span,
           false
         );
+        break;
+      case 'WorkflowGateExpr':
+        for (const gate of expr.gates) {
+          this.usedWorkflowGates.add(gate.name);
+          if (!this.currentWorkflowGates?.has(gate.name)) {
+            this.error(
+              `Unknown gate '${gate.name}': it is not declared in the workflow's gates block`,
+              gate.span,
+              ErrorCode.SEMANTIC_UNKNOWN_GATE,
+              `Declare it, e.g. gates { ${gate.name}: "typescript.test" }`
+            );
+          }
+        }
         break;
       case 'WorkflowCallExpr':
       case 'WorkflowMergeExpr':

@@ -12,28 +12,37 @@ import type {
   StreamChunk,
   Message as NewMessage,
   ToolDefinition,
+  TokenUsage as ProviderTokenUsage,
 } from '../../providers/provider-interface';
 
-import type {
-  AIProvider,
-  GenerationRequest,
-  GenerationResponse,
-  GenerationChunk,
-  ProviderCapabilities as RuntimeCapabilities,
-  Tool as RuntimeTool,
-  ToolCall,
-  TokenUsage,
-  FinishReason,
+import {
+  historyRole,
+  type AIProvider,
+  type GenerationRequest,
+  type GenerationResponse,
+  type GenerationChunk,
+  type ProviderCapabilities as RuntimeCapabilities,
+  type ToolCall,
+  type TokenUsage,
+  type FinishReason,
 } from './index';
 
-// Import Message from runtime (it's imported in providers/index.ts from ../index)
-import type { Message as RuntimeMessage } from '../index';
+export interface ProviderAdapterOptions {
+  /**
+   * Model used when a request does not select one (no tier mapping). Without
+   * it such requests fail instead of sending a placeholder model name.
+   */
+  readonly defaultModel?: string;
+}
 
 /**
  * Adapter that wraps a new Provider to work with the runtime AIProvider interface
  */
 export class ProviderAdapter implements AIProvider {
-  constructor(private readonly provider: Provider) {}
+  constructor(
+    private readonly provider: Provider,
+    private readonly options: ProviderAdapterOptions = {}
+  ) {}
 
   get name(): string {
     return this.provider.name;
@@ -73,23 +82,15 @@ export class ProviderAdapter implements AIProvider {
   async generateResponse(
     request: GenerationRequest
   ): Promise<GenerationResponse> {
-    // Convert runtime GenerationRequest to provider CompletionRequest
     const completionRequest = this.convertToCompletionRequest(request);
-
-    // Call the provider
     const response = await this.provider.complete(completionRequest);
-
-    // Convert provider CompletionResponse to runtime GenerationResponse
     return this.convertToGenerationResponse(response);
   }
 
   async *streamResponse(
     request: GenerationRequest
   ): AsyncIterable<GenerationChunk> {
-    // Convert runtime GenerationRequest to provider CompletionRequest
     const completionRequest = this.convertToCompletionRequest(request);
-
-    // Stream from the provider
     for await (const chunk of this.provider.stream(completionRequest)) {
       yield this.convertToGenerationChunk(chunk);
     }
@@ -108,31 +109,20 @@ export class ProviderAdapter implements AIProvider {
   private convertToCompletionRequest(
     request: GenerationRequest
   ): CompletionRequest {
-    // Build messages array from prompt and history
-    const messages: NewMessage[] = [];
-
-    // Add history messages
-    // Note: Runtime Message has from/to/id/metadata, but provider Message needs role
-    // We'll map from -> role (assistant if from persona, user otherwise)
-    if (request.history) {
-      for (const msg of request.history) {
-        // Runtime Message uses from/to, provider Message uses role
-        // Assume messages from a persona are 'assistant', others are 'user'
-        const role: 'user' | 'assistant' = msg.from ? 'assistant' : 'user';
-        messages.push({
-          role,
-          content: msg.content,
-        });
-      }
+    const model = request.model ?? this.options.defaultModel;
+    if (!model) {
+      throw new Error(
+        `No model selected for provider "${this.provider.name}": map the persona's tier to a model (createRuntime({ tierModels })) or create the adapter with { defaultModel }`
+      );
     }
 
-    // Add current prompt as user message
-    messages.push({
-      role: 'user',
-      content: request.prompt,
-    });
+    const messages: NewMessage[] = [];
+    const persona = request.metadata?.persona;
+    for (const msg of request.history ?? []) {
+      messages.push({ role: historyRole(msg, persona), content: msg.content });
+    }
+    messages.push({ role: 'user', content: request.prompt });
 
-    // Convert tools if present
     const tools: ToolDefinition[] | undefined = request.tools?.map((tool) => ({
       name: tool.name,
       description: tool.description,
@@ -145,8 +135,10 @@ export class ProviderAdapter implements AIProvider {
       },
     }));
 
+    // request.metadata (persona, run and step ids) stays inside the runtime:
+    // it is correlation data, not something to send to a third-party API.
     return {
-      model: request.model || 'default',
+      model,
       messages,
       system: request.systemPrompt,
       maxTokens: request.maxTokens,
@@ -156,6 +148,8 @@ export class ProviderAdapter implements AIProvider {
         ? [...request.stopSequences]
         : undefined,
       tools,
+      cache: request.cache,
+      signal: request.signal,
     };
   }
 
@@ -165,7 +159,6 @@ export class ProviderAdapter implements AIProvider {
   private convertToGenerationResponse(
     response: CompletionResponse
   ): GenerationResponse {
-    // Convert function call to tool calls array
     const toolCalls: ToolCall[] | undefined = response.functionCall
       ? [
           {
@@ -181,7 +174,7 @@ export class ProviderAdapter implements AIProvider {
       finishReason: this.convertFinishReason(response.finishReason),
       usage: this.convertTokenUsage(response.usage),
       toolCalls,
-      metadata: response.metadata,
+      metadata: { ...response.metadata, model: response.model },
     };
   }
 
@@ -195,6 +188,7 @@ export class ProviderAdapter implements AIProvider {
       finishReason: chunk.finishReason
         ? this.convertFinishReason(chunk.finishReason)
         : undefined,
+      usage: chunk.usage ? this.convertTokenUsage(chunk.usage) : undefined,
     };
   }
 
@@ -218,15 +212,17 @@ export class ProviderAdapter implements AIProvider {
   /**
    * Convert provider token usage to runtime token usage
    */
-  private convertTokenUsage(usage: {
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-  }): TokenUsage {
+  private convertTokenUsage(usage: ProviderTokenUsage): TokenUsage {
     return {
       promptTokens: usage.inputTokens,
       completionTokens: usage.outputTokens,
       totalTokens: usage.totalTokens,
+      ...(usage.cacheReadTokens !== undefined && {
+        cacheReadTokens: usage.cacheReadTokens,
+      }),
+      ...(usage.cacheWriteTokens !== undefined && {
+        cacheWriteTokens: usage.cacheWriteTokens,
+      }),
     };
   }
 }
@@ -234,6 +230,9 @@ export class ProviderAdapter implements AIProvider {
 /**
  * Create an AIProvider adapter from a new Provider instance
  */
-export function createProviderAdapter(provider: Provider): AIProvider {
-  return new ProviderAdapter(provider);
+export function createProviderAdapter(
+  provider: Provider,
+  options: ProviderAdapterOptions = {}
+): AIProvider {
+  return new ProviderAdapter(provider, options);
 }

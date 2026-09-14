@@ -14,6 +14,7 @@ import type {
   TokenUsage,
   ToolCall,
 } from './index';
+import { historyRole } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Azure OpenAI Provider Configuration
@@ -225,7 +226,7 @@ export class AzureOpenAIProvider implements AIProvider {
     if (request.history && request.history.length > 0) {
       for (const msg of request.history) {
         messages.push({
-          role: msg.from === 'user' ? 'user' : 'assistant',
+          role: historyRole(msg, request.metadata?.persona),
           content: msg.content,
         });
       }

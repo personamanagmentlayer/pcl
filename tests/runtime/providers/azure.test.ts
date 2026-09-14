@@ -239,11 +239,12 @@ describe('AzureOpenAIProvider', () => {
         history: [
           { from: 'user', content: 'Previous question', timestamp: Date.now() },
           {
-            from: 'assistant',
+            from: 'Assistant',
             content: 'Previous answer',
             timestamp: Date.now(),
           },
         ],
+        metadata: { persona: 'Assistant' },
       });
 
       expect(mockCreate).toHaveBeenCalledWith(

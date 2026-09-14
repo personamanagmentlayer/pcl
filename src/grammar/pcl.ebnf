@@ -297,6 +297,8 @@ workflow_member      = workflow_input_decl
                      | workflow_option
                      | hook_decl ;
 
+(* Each member except hooks and properties appears at most once           *)
+(* (E_SEMANTIC_017).                                                        *)
 workflow_input_decl  = "input" , ":" , type_ref , [ ";" ] ;
 workflow_output_decl = "output" , ":" , type_ref , [ ";" ] ;
 workflow_steps_decl  = "steps" , ":" , workflow_expr , [ ";" ] ;
@@ -305,20 +307,51 @@ workflow_option      = workflow_timeout
                      | workflow_retry
                      | workflow_fallback
                      | workflow_condition
+                     | workflow_gates
+                     | workflow_on_failure
                      | property_decl ;
 
+(* timeout: whole run, 1ms to 24h. retry: 0 to 10 additional attempts of a *)
+(* failed persona or team step, never of a gate. fallback: runs after an   *)
+(* execution failure, never after a gate failure, timeout or cancellation. *)
 workflow_timeout     = "timeout" , ":" , duration_expr , [ ";" ] ;
 workflow_retry       = "retry" , ":" , ( integer_literal | retry_config ) , [ ";" ] ;
 workflow_fallback    = "fallback" , ":" , persona_ref , [ ";" ] ;
-workflow_condition   = "when" , ":" , expression , [ ";" ] ;
 
-retry_config         = "{" , 
+(* `when`, `gates` and `on_failure` are contextual keywords.               *)
+(* when: precondition over `input` only; false skips the run.             *)
+workflow_condition   = "when" , ":" , runtime_condition , [ ";" ] ;
+
+(* A gate binds a local name to a verifier identifier registered by the    *)
+(* host application. Never a command or a path (E_SEMANTIC_018).           *)
+workflow_gates       = "gates" , "{" , { gate_binding } , "}" , [ ";" ] ;
+gate_binding         = identifier , ":" , verifier_id , [ "," | ";" ] ;
+verifier_id          = '"' , id_segment , { ( "." | "-" ) , id_segment } , '"' ;
+id_segment           = ( lowercase_letter | digit ) , { lowercase_letter | digit } ;
+
+(* on_failure: a failed step (persona, team or gate) is handed to a        *)
+(* diagnosis persona at most N times (1-10), then the step is retried.     *)
+workflow_on_failure  = "on_failure" , ":" , failure_policy , [ ";" ] ;
+failure_policy       = "fail"
+                     | "escalate" , "(" , persona_ref , "," , integer_literal , ")" ;
+
+retry_config         = "{" ,
                          "count" , ":" , integer_literal , "," ,
                          [ "delay" , ":" , duration_expr , "," ] ,
                          [ "backoff" , ":" , backoff_strategy , "," ] ,
+                         [ "maxDelay" , ":" , duration_expr , "," ] ,
+                         [ "jitter" , ":" , boolean_literal , "," ] ,
                        "}" ;
 
+(* Jitter defaults to true (full jitter). Unknown keys are parse errors.   *)
 backoff_strategy     = "linear" | "exponential" | "constant" ;
+
+(* Conditions evaluated at runtime: literals, comparisons, arithmetic,     *)
+(* ! && ||, member access, parentheses and the functions length, isEmpty,  *)
+(* isNull, isDefined. Available names: `input` (when); `input`, `result`   *)
+(* (if); `input`, `result`, `iteration` (while, until); `input`, `result`  *)
+(* (for iterable). Anything else is E_SEMANTIC_019.                        *)
+runtime_condition    = expression ;
 duration_expr        = integer_literal , duration_unit ;
 duration_unit        = "ms" | "s" | "m" | "h" | "d" ;
 
@@ -328,9 +361,15 @@ workflow_expr        = workflow_term , { workflow_op , workflow_term } ;
 workflow_term        = persona_ref
                      | "(" , workflow_expr , ")"
                      | workflow_group
+                     | gate_step
                      | workflow_call
                      | workflow_conditional
                      | workflow_loop ;
+
+(* gate(a, b): passes its input through unchanged when every named gate    *)
+(* passes (checked in order, stopping at the first failure); fails the     *)
+(* step otherwise. Names must be declared in `gates` (E_SEMANTIC_016).     *)
+gate_step            = "gate" , "(" , identifier , { "," , identifier } , ")" ;
 
 workflow_op          = "->"                     (* Sequential *)
                      | "||"                     (* Parallel *)

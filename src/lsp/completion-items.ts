@@ -268,9 +268,13 @@ function getPropertyDocumentation(
       version: 'Semantic version (e.g., "1.0.0")',
       metadata: 'Metadata block with category, description, tags, etc.',
       steps: 'Workflow expression with personas and operators',
-      timeout: 'Timeout duration for the workflow',
-      retry: 'Retry configuration with count and backoff',
-      fallback: 'Fallback persona if workflow fails',
+      timeout: 'Maximum duration of a run (1ms to 24h)',
+      retry: 'Retries of failed model calls (0-10), never of gates',
+      fallback:
+        'Persona run after an execution failure, never after a gate failure',
+      when: 'Precondition over input; a false condition skips the run',
+      gates: 'Gate names bound to verifier identifiers registered by the host',
+      on_failure: 'fail, or escalate(Persona, N) to diagnose failed steps',
     },
     skill: {
       name: 'Display name of the skill',

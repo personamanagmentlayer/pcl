@@ -28,6 +28,13 @@ import type { AIProvider, RateLimiterConfig } from './index';
 export interface RuntimeProviderConfig extends ProviderConfig {
   /** Rate limiter configuration */
   rateLimiter?: Partial<RateLimiterConfig>;
+
+  /**
+   * Model used by personas that do not select one through a tier mapping.
+   * Without it, such personas fail instead of calling the API with a
+   * placeholder model name.
+   */
+  defaultModel?: string;
 }
 
 /**
@@ -43,7 +50,9 @@ async function registerProvider(
   await provider.initialize(config);
 
   // Wrap with adapter
-  const adapter = createProviderAdapter(provider);
+  const adapter = createProviderAdapter(provider, {
+    defaultModel: config.defaultModel,
+  });
 
   // Register with runtime registry
   runtimeRegistry.register(adapter, {

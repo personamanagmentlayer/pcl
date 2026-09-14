@@ -13,6 +13,7 @@ import type {
   Tool,
   ToolCall,
 } from './index';
+import { historyRole, requestOptions } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OpenAI Provider Configuration
@@ -84,17 +85,20 @@ export class OpenAIProvider implements AIProvider {
     const tools = request.tools ? this.convertTools(request.tools) : undefined;
 
     try {
-      const response = await this.client.chat.completions.create({
-        model: request.model || this.defaultModel,
-        messages,
-        max_tokens: request.maxTokens,
-        temperature: request.temperature,
-        top_p: request.topP,
-        frequency_penalty: request.frequencyPenalty,
-        presence_penalty: request.presencePenalty,
-        stop: request.stopSequences as string[] | undefined,
-        tools: tools as OpenAI.Chat.ChatCompletionTool[] | undefined,
-      });
+      const response = await this.client.chat.completions.create(
+        {
+          model: request.model || this.defaultModel,
+          messages,
+          max_tokens: request.maxTokens,
+          temperature: request.temperature,
+          top_p: request.topP,
+          frequency_penalty: request.frequencyPenalty,
+          presence_penalty: request.presencePenalty,
+          stop: request.stopSequences as string[] | undefined,
+          tools: tools as OpenAI.Chat.ChatCompletionTool[] | undefined,
+        },
+        ...requestOptions(request)
+      );
 
       return this.parseResponse(response);
     } catch (error) {
@@ -115,18 +119,26 @@ export class OpenAIProvider implements AIProvider {
     const tools = request.tools ? this.convertTools(request.tools) : undefined;
 
     try {
-      const stream = await this.client.chat.completions.create({
-        model: request.model || this.defaultModel,
-        messages,
-        max_tokens: request.maxTokens,
-        temperature: request.temperature,
-        top_p: request.topP,
-        frequency_penalty: request.frequencyPenalty,
-        presence_penalty: request.presencePenalty,
-        stop: request.stopSequences as string[] | undefined,
-        tools: tools as OpenAI.Chat.ChatCompletionTool[] | undefined,
-        stream: true,
-      });
+      const stream = await this.client.chat.completions.create(
+        {
+          model: request.model || this.defaultModel,
+          messages,
+          max_tokens: request.maxTokens,
+          temperature: request.temperature,
+          top_p: request.topP,
+          frequency_penalty: request.frequencyPenalty,
+          presence_penalty: request.presencePenalty,
+          stop: request.stopSequences as string[] | undefined,
+          tools: tools as OpenAI.Chat.ChatCompletionTool[] | undefined,
+          stream: true,
+          // Usage arrives in a final chunk without choices.
+          stream_options: { include_usage: true },
+        },
+        ...requestOptions(request)
+      );
+
+      let finish: GenerationChunk['finishReason'] | null = null;
+      let completed = false;
 
       for await (const chunk of stream) {
         const delta = chunk.choices[0]?.delta;
@@ -140,12 +152,28 @@ export class OpenAIProvider implements AIProvider {
         }
 
         if (finishReason) {
+          finish = this.mapFinishReason(finishReason);
+        }
+
+        if (finish && chunk.usage) {
           yield {
             content: '',
             done: true,
-            finishReason: this.mapFinishReason(finishReason),
+            finishReason: finish,
+            usage: {
+              promptTokens: chunk.usage.prompt_tokens,
+              completionTokens: chunk.usage.completion_tokens,
+              totalTokens: chunk.usage.total_tokens,
+              cacheReadTokens:
+                chunk.usage.prompt_tokens_details?.cached_tokens ?? 0,
+            },
           };
+          completed = true;
         }
+      }
+
+      if (finish && !completed) {
+        yield { content: '', done: true, finishReason: finish };
       }
     } catch (error) {
       if (error instanceof Error) {
@@ -182,13 +210,11 @@ export class OpenAIProvider implements AIProvider {
     }
 
     // Add conversation history
-    if (request.history) {
-      for (const msg of request.history) {
-        messages.push({
-          role: msg.from === 'user' ? 'user' : 'assistant',
-          content: msg.content,
-        });
-      }
+    for (const msg of request.history ?? []) {
+      messages.push({
+        role: historyRole(msg, request.metadata?.persona),
+        content: msg.content,
+      });
     }
 
     // Add current prompt
@@ -241,11 +267,13 @@ export class OpenAIProvider implements AIProvider {
     // Map finish reason
     const finishReason = this.mapFinishReason(choice.finish_reason);
 
-    // Extract token usage
+    // Extract token usage; prompt_tokens includes the cached prefix
     const usage = {
       promptTokens: response.usage?.prompt_tokens || 0,
       completionTokens: response.usage?.completion_tokens || 0,
       totalTokens: response.usage?.total_tokens || 0,
+      cacheReadTokens:
+        response.usage?.prompt_tokens_details?.cached_tokens ?? 0,
     };
 
     return {

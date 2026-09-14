@@ -65,44 +65,39 @@ describe('AnthropicProvider', () => {
     it('should return Claude models', async () => {
       const models = await provider.getModels();
       expect(models.length).toBeGreaterThan(0);
-      expect(models.some((m) => m.id === 'claude-3-5-sonnet-20241022')).toBe(
-        true
-      );
-      expect(models.some((m) => m.id === 'claude-3-5-haiku-20241022')).toBe(
-        true
-      );
-      expect(models.some((m) => m.id === 'claude-3-opus-20240229')).toBe(true);
+      expect(models.some((m) => m.id === 'claude-sonnet-5')).toBe(true);
+      expect(models.some((m) => m.id === 'claude-haiku-4-5')).toBe(true);
+      expect(models.some((m) => m.id === 'claude-opus-5')).toBe(true);
     });
 
     it('should include comprehensive capabilities for Sonnet', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
+      const sonnet = models.find((m) => m.id === 'claude-sonnet-4-6');
 
       expect(sonnet).toBeDefined();
       expect(sonnet!.capabilities.streaming).toBe(true);
       expect(sonnet!.capabilities.functionCalling).toBe(true);
       expect(sonnet!.capabilities.vision).toBe(true);
       expect(sonnet!.capabilities.systemMessages).toBe(true);
-      expect(sonnet!.capabilities.maxContextTokens).toBe(200000);
+      expect(sonnet!.capabilities.maxContextTokens).toBe(1_000_000);
       expect(sonnet!.capabilities.topK).toBe(true);
     });
 
     it('should have different characteristics for Haiku', async () => {
       const models = await provider.getModels();
-      const haiku = models.find((m) => m.id === 'claude-3-5-haiku-20241022');
+      const haiku = models.find((m) => m.id === 'claude-haiku-4-5');
 
       expect(haiku).toBeDefined();
       expect(haiku!.name).toContain('Haiku');
-      expect(haiku!.capabilities.vision).toBe(false);
+      expect(haiku!.capabilities.maxContextTokens).toBe(200_000);
       expect(haiku!.inputTokenCost).toBeLessThan(
-        models.find((m) => m.id === 'claude-3-5-sonnet-20241022')!
-          .inputTokenCost!
+        models.find((m) => m.id === 'claude-sonnet-5')!.inputTokenCost!
       );
     });
 
     it('should include pricing information', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
+      const sonnet = models.find((m) => m.id === 'claude-sonnet-5');
 
       expect(sonnet!.inputTokenCost).toBeDefined();
       expect(sonnet!.outputTokenCost).toBeDefined();
@@ -111,9 +106,9 @@ describe('AnthropicProvider', () => {
     });
 
     it('should get specific model by ID', async () => {
-      const model = await provider.getModel('claude-3-5-sonnet-20241022');
+      const model = await provider.getModel('claude-sonnet-5');
       expect(model).not.toBeNull();
-      expect(model!.name).toBe('Claude 3.5 Sonnet');
+      expect(model!.name).toBe('Claude Sonnet 5');
     });
 
     it('should return null for non-existent model', async () => {
@@ -796,23 +791,20 @@ describe('AnthropicProvider', () => {
 
     it('should have different pricing tiers', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
-      const haiku = models.find((m) => m.id === 'claude-3-5-haiku-20241022');
-      const opus = models.find((m) => m.id === 'claude-3-opus-20240229');
+      const sonnet = models.find((m) => m.id === 'claude-sonnet-5');
+      const haiku = models.find((m) => m.id === 'claude-haiku-4-5');
+      const opus = models.find((m) => m.id === 'claude-opus-5');
 
       expect(haiku!.inputTokenCost).toBeLessThan(sonnet!.inputTokenCost!);
       expect(sonnet!.inputTokenCost).toBeLessThan(opus!.inputTokenCost!);
     });
 
-    it('should recommend model based on task', async () => {
+    it('should describe each model with its name and context window', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
-      const haiku = models.find((m) => m.id === 'claude-3-5-haiku-20241022');
+      const haiku = models.find((m) => m.id === 'claude-haiku-4-5');
 
-      // Match case-insensitively: the shipped description reads "Fastest
-      // model, great for quick responses".
-      expect(sonnet!.description).toMatch(/intelligent/i);
-      expect(haiku!.description).toMatch(/fast/i);
+      expect(haiku!.description).toContain('Claude Haiku 4.5');
+      expect(haiku!.description).toContain('200,000-token context');
     });
   });
 });

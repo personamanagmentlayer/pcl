@@ -159,8 +159,9 @@ workflow ComprehensiveReview {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Loop control with break and continue
- * Enables early exit and skipping iterations
+ * Bounded loops
+ * Loop conditions can reference `input`, `result` (output of the previous
+ * iteration) and `iteration`; every loop stops after at most 100 iterations.
  */
 workflow DataProcessingWithEarlyExit {
   input: Items
@@ -168,36 +169,22 @@ workflow DataProcessingWithEarlyExit {
 
   // Loop counts are bounded (1-100): batch larger inputs upstream
   steps: loop ProcessItem times 100
-
-  /**
-   * Inside ProcessItem, can use:
-   * - break: Exit the loop immediately
-   * - continue: Skip to next iteration
-   */
 }
 
 workflow SearchWithBreak {
   input: SearchQuery
   output: Result
 
-  // Workflow that uses break internally
-  steps: loop SearchNextBatch while has_more
-
-  /**
-   * Search implementation can call 'break' when result found
-   */
+  // Stops as soon as a search round returns an empty batch
+  steps: loop SearchNextBatch until isEmpty(result)
 }
 
 workflow FilterWithContinue {
   input: RawItems
   output: FilteredItems
 
-  // Skip invalid items
-  steps: loop FilterItem for item in items
-
-  /**
-   * FilterItem can call 'continue' to skip invalid items
-   */
+  // Runs FilterItem once per element of the input list (at most 100)
+  steps: loop FilterItem for item in input
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -206,7 +193,9 @@ workflow FilterWithContinue {
 
 /**
  * Exponential backoff retry strategy
- * Delays: 1s, 2s, 4s, 8s, 16s
+ * Delay ceilings: 1s, 2s, 4s, 8s, 16s — with jitter (the default), each actual
+ * delay is drawn between 0 and its ceiling.
+ * Retries apply to failed model calls, never to failed gates.
  */
 workflow ResilientAPICall {
   retry: {
@@ -221,28 +210,29 @@ workflow ResilientAPICall {
 }
 
 /**
- * Fibonacci backoff strategy
- * Delays: 1s, 1s, 2s, 3s, 5s, 8s, 13s
+ * Constant backoff strategy, without jitter
+ * Delays: 1s, 1s, 1s, 1s, 1s, 1s, 1s
  */
 workflow FibonacciRetry {
   retry: {
     count: 7,
     delay: 1s,
-    backoff: fibonacci
+    backoff: constant,
+    jitter: false
   }
 
   steps: AttemptConnection
 }
 
 /**
- * Random backoff with jitter
- * Prevents thundering herd problem
+ * Jittered retries
+ * Full jitter spreads concurrent retries and prevents thundering herds
  */
 workflow DistributedRetry {
   retry: {
     count: 10,
     delay: 500ms,
-    backoff: random,
+    backoff: exponential,
     maxDelay: 10s,
     jitter: true
   }
@@ -252,7 +242,7 @@ workflow DistributedRetry {
 
 /**
  * Linear backoff strategy
- * Delays: 2s, 2s, 2s
+ * Delay ceilings: 2s, 4s, 6s
  */
 workflow LinearRetry {
   retry: {
@@ -308,7 +298,7 @@ workflow NegotiationWithFallback {
   retry: {
     count: 3,
     delay: 2s,
-    backoff: fibonacci
+    backoff: linear
   }
   fallback: DefaultAgreement
   timeout: 15m
@@ -341,7 +331,8 @@ workflow EnterpriseDataProcessing {
     jitter: true
   }
   fallback: EmergencyProcedure
-  when: is_business_hours
+  // Precondition on the run input: the workflow is skipped for an empty request
+  when: !isEmpty(input)
 
   // Complex operator combination
   steps:

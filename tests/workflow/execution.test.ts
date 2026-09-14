@@ -9,6 +9,10 @@ import {
   createRuntime,
 } from '../../src/runtime/index';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import {
+  WorkflowCancelledError,
+  WorkflowConfigurationError,
+} from '../../src/runtime/workflow/errors';
 import type * as AST from '../../src/types/ast';
 
 describe('WorkflowExecutor', () => {
@@ -715,17 +719,62 @@ describe('WorkflowExecutor', () => {
       expect(executor.getState()?.status).toBe('completed');
     });
 
+    test('refuses a branch that references an unknown persona instead of skipping it', async () => {
+      const provider = new MockProvider({ responses: ['Second branch'] });
+      const personaB = createPersona('B', 'B', {}, provider);
+      const personas = new Map([['B', personaB]]);
+
+      const workflow = {
+        kind: 'WorkflowDeclaration',
+        id: { kind: 'Identifier', name: 'ChoiceMisconfigured' },
+        body: {
+          kind: 'WorkflowBody',
+          members: [
+            {
+              kind: 'WorkflowStepsDeclaration',
+              steps: {
+                kind: 'WorkflowChoiceExpr',
+                branches: ['Missing', 'B'].map((name) => ({
+                  kind: 'WorkflowPersonaRef',
+                  ref: {
+                    kind: 'PersonaReference',
+                    ref: { type: 'id', id: { kind: 'Identifier', name } },
+                  },
+                })),
+              },
+            },
+          ],
+        },
+      } as unknown as AST.WorkflowDeclaration;
+
+      const result = await new WorkflowExecutor().execute(
+        workflow,
+        'input',
+        personas,
+        new Map()
+      );
+
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(result.error).toBeInstanceOf(WorkflowConfigurationError);
+    });
+
     test('falls back to second branch if first fails', async () => {
       const provider = new MockProvider({
         responses: ['Second branch'],
         simulateErrors: false,
       });
 
-      // B exists but A does not
+      // A fails at execution time (provider error); B succeeds
+      const failing = new MockProvider({ simulateErrors: true, errorRate: 1 });
+      const personaA = createPersona('A', 'A', {}, failing);
       const personaB = createPersona('B', 'B', {}, provider);
       personaB.activate();
 
-      const personas = new Map([['B', personaB]]);
+      const personas = new Map([
+        ['A', personaA],
+        ['B', personaB],
+      ]);
 
       const workflow: AST.WorkflowDeclaration = {
         kind: 'WorkflowDeclaration',
@@ -997,8 +1046,10 @@ describe('WorkflowExecutor', () => {
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.message).toContain('abort');
+        expect(result.error).toBeInstanceOf(WorkflowCancelledError);
+        expect(result.error.message).toBe('Workflow cancelled');
       }
+      expect(executor.getState()?.status).toBe('cancelled');
     });
   });
 

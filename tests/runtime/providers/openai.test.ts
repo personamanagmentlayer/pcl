@@ -224,13 +224,16 @@ describe('OpenAIProvider', () => {
 
       mockCreate.mockResolvedValueOnce(mockResponse);
 
+      // Messages produced by the persona are assistant turns; everything the
+      // persona received is a user turn.
       await provider.generateResponse({
         prompt: 'Follow-up question',
         systemPrompt: 'System',
         history: [
           { from: 'user', content: 'First', timestamp: Date.now() },
-          { from: 'assistant', content: 'Answer', timestamp: Date.now() },
+          { from: 'Assistant', content: 'Answer', timestamp: Date.now() },
         ],
+        metadata: { persona: 'Assistant' },
       });
 
       expect(mockCreate).toHaveBeenCalledWith(

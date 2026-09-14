@@ -14,6 +14,7 @@ import type {
   TokenUsage,
   ToolCall,
 } from './index';
+import { historyRole } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DeepSeek Provider Configuration
@@ -200,7 +201,7 @@ export class DeepSeekProvider implements AIProvider {
     if (request.history && request.history.length > 0) {
       for (const msg of request.history) {
         messages.push({
-          role: msg.from === 'user' ? 'user' : 'assistant',
+          role: historyRole(msg, request.metadata?.persona),
           content: msg.content,
         });
       }

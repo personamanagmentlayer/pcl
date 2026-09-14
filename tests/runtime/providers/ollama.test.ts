@@ -246,8 +246,9 @@ describe('OllamaProvider', () => {
         prompt: 'What did I ask?',
         history: [
           { from: 'user', content: 'Hello' },
-          { from: 'assistant', content: 'Hi!' },
+          { from: 'Assistant', content: 'Hi!' },
         ],
+        metadata: { persona: 'Assistant' },
       });
 
       expect(mockChat).toHaveBeenCalledWith(

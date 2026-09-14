@@ -1,0 +1,1241 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — Workflow Executor
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Runs a workflow declaration and applies its declarative policies (ADR-003):
+ *
+ *   step fails ─► retry (transient persona/team failures, bounded, backoff)
+ *              ─► on_failure: escalate(P, N) (diagnosis persona, bounded)
+ *              ─► the run fails
+ *              ─► fallback persona (never after a gate failure, a timeout,
+ *                 a cancellation or a configuration error)
+ *
+ * Every leaf step (persona, team, gate) gets a step id, emits
+ * `workflow:step`, and is correlated with the run through `runId`.
+ *
+ * Fail closed throughout: unregistered verifiers and unknown personas are
+ * refused before the first step, unsupported constructs throw, and a provider
+ * without configuration never produces placeholder output inside a workflow.
+ *
+ * @module @pcl/runtime/workflow/executor
+ */
+
+import type * as AST from '../../ast';
+import { Err, Ok, type Result, WORKFLOW_ITERATION_LIMITS } from '../../types';
+import type {
+  Message,
+  PersonaInstance,
+  RuntimeEvent,
+  RuntimeEventHandler,
+  TeamInstance,
+  WorkflowState,
+  WorkflowStatus,
+  WorkflowStepState,
+} from '../index';
+import { runVerifier, type VerifierRegistry } from '../gates';
+import { computeBackoffDelay } from './backoff';
+import {
+  GateFailedError,
+  isEscalatable,
+  isFallbackEligible,
+  isRetryable,
+  isTerminal,
+  WorkflowCancelledError,
+  WorkflowConfigurationError,
+  WorkflowError,
+  WorkflowTimeoutError,
+} from './errors';
+import { ExpressionEvaluator } from './expression-evaluator';
+import { buildFailureReport } from './failure-report';
+import {
+  collectGateReferences,
+  personaReferenceName,
+  resolveWorkflowPolicies,
+  type WorkflowPolicies,
+} from './policies';
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              OPTIONS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export interface WorkflowExecutorOptions {
+  /** Host allowlist of verifiers used by `gate(...)` steps. */
+  readonly verifiers?: VerifierRegistry;
+  /** Randomness for retry jitter (injectable for deterministic tests). */
+  readonly random?: () => number;
+  /** Abortable sleep used between retries (injectable for tests). */
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Clock in milliseconds (injectable for tests). */
+  readonly now?: () => number;
+}
+
+export interface WorkflowRunOptions {
+  /** Cancels the run. */
+  readonly signal?: AbortSignal;
+  /** Working directory handed to verifiers, e.g. a transaction worktree. */
+  readonly workspace?: string;
+  /** Workflows that `::` can compose by name. */
+  readonly workflows?: ReadonlyMap<string, AST.WorkflowDeclaration>;
+}
+
+type StepKind = 'persona' | 'team' | 'gate';
+
+/** Maximum depth of workflows composed by name. */
+export const MAX_WORKFLOW_NESTING = 10;
+
+let runCounter = 0;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              EXECUTOR
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export class WorkflowExecutor {
+  private state: WorkflowState | null = null;
+  private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
+  private readonly evaluator = new ExpressionEvaluator();
+  private abortController: AbortController | null = null;
+
+  private readonly verifiers: VerifierRegistry | undefined;
+  private readonly random: () => number;
+  private readonly sleepFn: (ms: number, signal: AbortSignal) => Promise<void>;
+  private readonly now: () => number;
+
+  // Per-run context, set by execute().
+  private policies: WorkflowPolicies | null = null;
+  private personas: Map<string, PersonaInstance> = new Map();
+  private teams: Map<string, TeamInstance> = new Map();
+  private workspace: string | undefined;
+  private stepSequence = 0;
+  private workflows: ReadonlyMap<string, AST.WorkflowDeclaration> = new Map();
+  /** Names of the workflows being executed, outermost first. */
+  private workflowStack: string[] = [];
+  /**
+   * Cancellation scopes, outermost first: the run, then one per composed
+   * workflow (its timeout aborts only its own scope).
+   */
+  private controllers: AbortController[] = [];
+
+  constructor(options: WorkflowExecutorOptions = {}) {
+    this.verifiers = options.verifiers;
+    this.random = options.random ?? Math.random;
+    this.sleepFn = options.sleep ?? abortableSleep;
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Execute a workflow. Always resolves: failures are returned as `Err` with
+   * a classified {@link WorkflowError} when the runtime can classify them.
+   */
+  async execute(
+    workflow: AST.WorkflowDeclaration,
+    input: unknown,
+    personas: Map<string, PersonaInstance>,
+    teams: Map<string, TeamInstance>,
+    options: WorkflowRunOptions = {}
+  ): Promise<Result<unknown, Error>> {
+    const runId = `run-${this.now()}-${++runCounter}`;
+    this.state = {
+      id: runId,
+      name: workflow.id.name,
+      status: 'pending',
+      currentStep: 0,
+      input,
+      output: null,
+      steps: [],
+      startTime: new Date(this.now()),
+      endTime: null,
+      fallbackUsed: false,
+    };
+    this.personas = personas;
+    this.teams = teams;
+    this.workspace = options.workspace;
+    this.stepSequence = 0;
+    this.policies = null;
+    this.workflows = options.workflows ?? new Map();
+    this.workflowStack = [workflow.id.name];
+
+    const controller = new AbortController();
+    this.abortController = controller;
+    this.controllers = [controller];
+    const external = options.signal;
+    const onExternalAbort = () => this.abort();
+    if (external?.aborted) {
+      controller.abort(new WorkflowCancelledError());
+    } else {
+      external?.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      this.throwIfAborted();
+      const policies = resolveWorkflowPolicies(workflow);
+      this.policies = policies;
+      this.preflight(workflow.id.name, policies, new Set([workflow.id.name]));
+
+      this.updateStatus('running');
+      this.emit({ type: 'workflow:started', workflow: this.state });
+
+      if (
+        policies.when &&
+        !this.evaluator.evaluateCondition(policies.when, { input }, 'when')
+      ) {
+        this.finish('skipped', input);
+        this.emit({ type: 'workflow:skipped', workflow: this.state });
+        return Ok(input);
+      }
+
+      if (policies.timeoutMs !== null) {
+        const timeoutMs = policies.timeoutMs;
+        timer = setTimeout(
+          () => controller.abort(new WorkflowTimeoutError(timeoutMs)),
+          timeoutMs
+        );
+      }
+
+      let output: unknown;
+      try {
+        output = await this.executeExpression(policies.steps, input);
+      } catch (error) {
+        if (
+          policies.fallback === null ||
+          !isFallbackEligible(error) ||
+          controller.signal.aborted
+        ) {
+          throw error;
+        }
+        this.emit({
+          type: 'workflow:fallback',
+          workflow: this.state,
+          persona: policies.fallback,
+          errorCode: errorCode(error),
+        });
+        const fallback = policies.fallback;
+        output = await this.runStep(
+          this.stepKindOf(fallback),
+          fallback,
+          input,
+          (current, stepId) => this.invoke(fallback, current, stepId),
+          { escalate: false }
+        );
+        this.state = { ...this.state, fallbackUsed: true };
+      }
+
+      this.finish('completed', output);
+      this.emit({ type: 'workflow:completed', workflow: this.state });
+      return Ok(output);
+    } catch (caught) {
+      const error = this.classifyTermination(caught);
+      this.finish(
+        error instanceof WorkflowCancelledError ? 'cancelled' : 'failed',
+        null
+      );
+      this.emit({
+        type: 'workflow:failed',
+        workflow: this.state,
+        error: error.message,
+        errorCode: errorCode(error),
+      });
+      return Err(error);
+    } finally {
+      clearTimeout(timer);
+      external?.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  /** Cancel the current run. In-flight provider calls receive the signal. */
+  abort(): void {
+    if (this.abortController && !this.abortController.signal.aborted) {
+      this.abortController.abort(new WorkflowCancelledError());
+    }
+  }
+
+  getSignal(): AbortSignal | null {
+    return this.abortController?.signal ?? null;
+  }
+
+  getState(): WorkflowState | null {
+    return this.state;
+  }
+
+  on(handler: RuntimeEventHandler): () => void {
+    this.eventHandlers.add(handler);
+    return () => this.eventHandlers.delete(handler);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                              PREFLIGHT
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Refuses a run whose dependencies are missing before any persona is
+   * invoked: undeclared gates, unregistered verifiers, unknown escalation or
+   * fallback targets.
+   */
+  private preflight(
+    workflow: string,
+    policies: WorkflowPolicies,
+    visiting: Set<string>
+  ): void {
+    // Workflows composed by name are checked too, before anything runs.
+    for (const name of new Set(collectComposedNames(policies.steps))) {
+      if (this.personas.has(name) || this.teams.has(name)) continue;
+      const nested = this.workflows.get(name);
+      if (!nested) {
+        throw new WorkflowConfigurationError(
+          `Workflow ${workflow}: '${name}' is not a loaded persona, team or workflow`
+        );
+      }
+      if (visiting.has(name)) {
+        throw new WorkflowConfigurationError(
+          `Workflow composition cycle: ${[...visiting, name].join(' :: ')}`
+        );
+      }
+      if (visiting.size >= MAX_WORKFLOW_NESTING) {
+        throw new WorkflowConfigurationError(
+          `Workflow composition deeper than ${MAX_WORKFLOW_NESTING} levels`
+        );
+      }
+      this.preflight(
+        name,
+        resolveWorkflowPolicies(nested),
+        new Set([...visiting, name])
+      );
+    }
+
+    for (const gate of new Set(collectGateReferences(policies.steps))) {
+      const verifier = policies.gates.get(gate);
+      if (verifier === undefined) {
+        throw new WorkflowConfigurationError(
+          `Workflow ${workflow}: gate '${gate}' is not declared in the gates block (E_SEMANTIC_016)`
+        );
+      }
+      if (!this.verifiers?.has(verifier)) {
+        throw new WorkflowConfigurationError(
+          `Workflow ${workflow}: verifier "${verifier}" required by gate '${gate}' is not registered by the host application`
+        );
+      }
+    }
+
+    const targets: [string, string][] = [];
+    if (policies.onFailure.kind === 'escalate') {
+      targets.push(['escalation', policies.onFailure.persona]);
+    }
+    if (policies.fallback !== null) {
+      targets.push(['fallback', policies.fallback]);
+    }
+    for (const [role, name] of targets) {
+      if (!this.personas.has(name) && !this.teams.has(name)) {
+        throw new WorkflowConfigurationError(
+          `Workflow ${workflow}: ${role} target '${name}' is not a loaded persona or team`
+        );
+      }
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                              EXPRESSIONS
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  private async executeExpression(
+    expr: AST.WorkflowExpression,
+    input: unknown
+  ): Promise<unknown> {
+    this.throwIfAborted();
+
+    switch (expr.kind) {
+      case 'WorkflowSequenceExpr': {
+        let current = input;
+        for (const step of expr.steps) {
+          current = await this.executeExpression(step, current);
+        }
+        return current;
+      }
+
+      case 'WorkflowParallelExpr':
+        return Promise.all(
+          expr.branches.map((branch) => this.executeExpression(branch, input))
+        );
+
+      case 'WorkflowChoiceExpr':
+        return this.executeChoice(expr, input);
+
+      case 'WorkflowConditionalExpr': {
+        const condition = this.evaluator.evaluateCondition(
+          expr.condition,
+          { input, result: input },
+          'if'
+        );
+        if (condition) return this.executeExpression(expr.then, input);
+        if (expr.else) return this.executeExpression(expr.else, input);
+        return input;
+      }
+
+      case 'WorkflowLoopExpr':
+        return this.executeLoop(expr, input);
+
+      case 'WorkflowPersonaRef':
+        return this.executePersonaRef(expr, input);
+
+      case 'WorkflowGateExpr':
+        return this.executeGate(expr, input);
+
+      case 'WorkflowMergeExpr':
+        // Merge modes are applied by teams; as a step it is a pass-through.
+        return input;
+
+      case 'WorkflowGroupExpr':
+        return this.executeExpression(expr.expr, input);
+
+      case 'WorkflowAsyncPipeExpr':
+        return this.executeAsyncPipe(expr, input);
+
+      case 'WorkflowBidirectionalExpr':
+        return this.executeBidirectional(expr, input);
+
+      case 'WorkflowAccumulateExpr': {
+        const results: unknown[] = [];
+        for (const step of expr.steps) {
+          results.push(await this.executeExpression(step, input));
+        }
+        return results;
+      }
+
+      case 'WorkflowComposeExpr':
+        return this.executeCompose(expr, input);
+
+      case 'WorkflowCallExpr':
+      case 'WorkflowTransformExpr':
+      case 'WorkflowBreakStmt':
+      case 'WorkflowContinueStmt':
+        throw new WorkflowConfigurationError(
+          `Workflow construct ${expr.kind} is not supported by the runtime`
+        );
+
+      default: {
+        const unhandled: never = expr;
+        throw new WorkflowConfigurationError(
+          `Unknown workflow expression: ${(unhandled as { kind: string }).kind}`
+        );
+      }
+    }
+  }
+
+  /** `A | B`: the first branch that completes wins. */
+  private async executeChoice(
+    expr: AST.WorkflowChoiceExpr,
+    input: unknown
+  ): Promise<unknown> {
+    let lastError: unknown = null;
+    for (const branch of expr.branches) {
+      try {
+        return await this.executeExpression(branch, input);
+      } catch (error) {
+        // Cancellation, timeouts and misconfiguration are never "a branch
+        // that did not work out".
+        if (
+          isTerminal(error) ||
+          error instanceof WorkflowConfigurationError ||
+          this.isAborted()
+        ) {
+          throw error;
+        }
+        lastError = error;
+      }
+    }
+    if (lastError instanceof WorkflowError) throw lastError;
+    throw new Error(
+      `All choice branches failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`
+    );
+  }
+
+  /**
+   * `A ~> B`: B runs in the background and A's output is returned at once.
+   * Background failures are reported through an `error` event.
+   */
+  private async executeAsyncPipe(
+    expr: AST.WorkflowAsyncPipeExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const leftResult = await this.executeExpression(expr.left, input);
+
+    this.executeExpression(expr.right, leftResult).catch((error: unknown) => {
+      this.emit({
+        type: 'error',
+        error:
+          error instanceof Error
+            ? error
+            : new Error(`Async pipe error: ${String(error)}`),
+      });
+    });
+
+    return leftResult;
+  }
+
+  /** `A <->(N) B`: at most N exchanges, stopping early on convergence. */
+  private async executeBidirectional(
+    expr: AST.WorkflowBidirectionalExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const maxIterations = resolveIterationBound(expr);
+    let leftResult = input;
+    let rightResult: unknown = null;
+    let converged = false;
+
+    for (let i = 0; i < maxIterations; i++) {
+      this.throwIfAborted();
+      leftResult = await this.executeExpression(
+        expr.left,
+        i === 0 ? input : rightResult
+      );
+      rightResult = await this.executeExpression(expr.right, leftResult);
+
+      if (i > 0 && leftResult === rightResult) {
+        converged = true;
+        break;
+      }
+    }
+
+    if (!converged) {
+      this.emitIterationLimit('<->', maxIterations);
+    }
+
+    return rightResult ?? leftResult;
+  }
+
+  /** `A :: B`: chains personas, teams and workflows composed by name. */
+  private async executeCompose(
+    expr: AST.WorkflowComposeExpr,
+    input: unknown
+  ): Promise<unknown> {
+    let current = input;
+    for (const operand of expr.workflows) {
+      const name = composedName(operand);
+      if (name !== null && !this.personas.has(name) && !this.teams.has(name)) {
+        const nested = this.workflows.get(name);
+        if (!nested) {
+          throw new WorkflowConfigurationError(
+            `Unknown persona, team or workflow: ${name}`
+          );
+        }
+        current = await this.executeNestedWorkflow(nested, current);
+      } else if (operand.kind === 'Identifier') {
+        const stepName = operand.name;
+        current = await this.runStep(
+          this.stepKindOf(stepName),
+          stepName,
+          current,
+          (value, stepId) => this.invoke(stepName, value, stepId)
+        );
+      } else {
+        current = await this.executeExpression(operand, current);
+      }
+    }
+    return current;
+  }
+
+  /**
+   * Runs a workflow composed by name inside the current run, with its own
+   * policies: `when`, gates, retry, on_failure, timeout (scoped to the nested
+   * workflow) and fallback.
+   */
+  private async executeNestedWorkflow(
+    decl: AST.WorkflowDeclaration,
+    input: unknown
+  ): Promise<unknown> {
+    const name = decl.id.name;
+    if (this.workflowStack.includes(name)) {
+      throw new WorkflowConfigurationError(
+        `Workflow composition cycle: ${[...this.workflowStack, name].join(' :: ')}`
+      );
+    }
+    if (this.workflowStack.length >= MAX_WORKFLOW_NESTING) {
+      throw new WorkflowConfigurationError(
+        `Workflow composition deeper than ${MAX_WORKFLOW_NESTING} levels`
+      );
+    }
+
+    const policies = resolveWorkflowPolicies(decl);
+    const outerPolicies = this.policies;
+    const parent = this.signal();
+    const scope = new AbortController();
+    const onParentAbort = () => scope.abort(parent.reason);
+    if (parent.aborted) scope.abort(parent.reason);
+    else parent.addEventListener('abort', onParentAbort, { once: true });
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    this.workflowStack.push(name);
+    this.controllers.push(scope);
+    this.policies = policies;
+
+    try {
+      if (
+        policies.when &&
+        !this.evaluator.evaluateCondition(policies.when, { input }, 'when')
+      ) {
+        return input;
+      }
+
+      if (policies.timeoutMs !== null) {
+        const timeoutMs = policies.timeoutMs;
+        timer = setTimeout(
+          () => scope.abort(new WorkflowTimeoutError(timeoutMs)),
+          timeoutMs
+        );
+      }
+
+      try {
+        return await this.executeExpression(policies.steps, input);
+      } catch (error) {
+        if (
+          policies.fallback === null ||
+          !isFallbackEligible(error) ||
+          this.isAborted()
+        ) {
+          throw error;
+        }
+        const fallback = policies.fallback;
+        this.emit({
+          type: 'workflow:fallback',
+          workflow: this.state!,
+          persona: fallback,
+          errorCode: errorCode(error),
+        });
+        const output = await this.runStep(
+          this.stepKindOf(fallback),
+          fallback,
+          input,
+          (value, stepId) => this.invoke(fallback, value, stepId),
+          { escalate: false }
+        );
+        this.state = { ...this.state!, fallbackUsed: true };
+        return output;
+      }
+    } finally {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', onParentAbort);
+      this.controllers.pop();
+      this.workflowStack.pop();
+      this.policies = outerPolicies;
+    }
+  }
+
+  private async executeLoop(
+    expr: AST.WorkflowLoopExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const { max } = WORKFLOW_ITERATION_LIMITS;
+
+    if (expr.loopType === 'for') {
+      return this.executeForLoop(expr, input);
+    }
+
+    if (expr.loopType === 'times') {
+      const count = expr.count?.value;
+      if (count === undefined) {
+        throw new WorkflowConfigurationError(
+          `Unbounded loop: declare "times N", "while", "until" or "for" (E_SEMANTIC_011)`
+        );
+      }
+      if (!Number.isInteger(count) || count < 0 || count > max) {
+        throw new WorkflowConfigurationError(
+          `Invalid loop count ${count}: expected an integer between ${WORKFLOW_ITERATION_LIMITS.min} and ${max} (E_SEMANTIC_012)`
+        );
+      }
+      let current = input;
+      for (let i = 0; i < count; i++) {
+        current = await this.executeExpression(expr.body, current);
+      }
+      return current;
+    }
+
+    if (!expr.condition) {
+      throw new WorkflowConfigurationError(
+        `'loop ${expr.loopType}' requires a condition`
+      );
+    }
+
+    let current = input;
+    let iterations = 0;
+    while (iterations < max) {
+      this.throwIfAborted();
+      const value = this.evaluator.evaluateCondition(
+        expr.condition,
+        { input, result: current, iteration: iterations },
+        expr.loopType
+      );
+      const proceed = expr.loopType === 'while' ? value : !value;
+      if (!proceed) return current;
+
+      current = await this.executeExpression(expr.body, current);
+      iterations++;
+    }
+
+    this.emitIterationLimit('loop', max);
+    return current;
+  }
+
+  /** `loop Body for item in iterable`: runs Body once per element. */
+  private async executeForLoop(
+    expr: AST.WorkflowLoopExpr,
+    input: unknown
+  ): Promise<unknown[]> {
+    if (!expr.iterable) {
+      throw new WorkflowConfigurationError(`'loop … for' requires an iterable`);
+    }
+    const items = this.evaluator.evaluate(
+      expr.iterable,
+      { input, result: input },
+      'for'
+    );
+    if (!Array.isArray(items)) {
+      throw new WorkflowConfigurationError(
+        `'loop … for' expects a list, got ${items === null ? 'null' : typeof items}`
+      );
+    }
+    const { max } = WORKFLOW_ITERATION_LIMITS;
+    if (items.length > max) {
+      throw new WorkflowConfigurationError(
+        `'loop … for' received ${items.length} items, more than the iteration limit of ${max}: split the input upstream`
+      );
+    }
+
+    const results: unknown[] = [];
+    for (const item of items) {
+      results.push(await this.executeExpression(expr.body, item));
+    }
+    return results;
+  }
+
+  private executePersonaRef(
+    expr: AST.WorkflowPersonaRef,
+    input: unknown
+  ): Promise<unknown> {
+    const name = personaReferenceName(expr.ref);
+    return this.runStep(this.stepKindOf(name), name, input, (current, stepId) =>
+      this.invoke(name, current, stepId)
+    );
+  }
+
+  private executeGate(
+    expr: AST.WorkflowGateExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const names = expr.gates.map((gate) => gate.name);
+    const policies = this.policies!;
+
+    return this.runStep(
+      'gate',
+      names.join(', '),
+      input,
+      async (current, stepId) => {
+        for (const gate of names) {
+          const verifierId = policies.gates.get(gate);
+          const verifier = verifierId
+            ? this.verifiers?.get(verifierId)
+            : undefined;
+          if (!verifierId || !verifier) {
+            // Unreachable after preflight; kept so the invariant is enforced here.
+            throw new WorkflowConfigurationError(
+              `Gate '${gate}' has no registered verifier`
+            );
+          }
+
+          const outcome = await runVerifier(
+            verifier,
+            {
+              workflow: this.state!.name,
+              runId: this.state!.id,
+              stepId,
+              gate,
+              verifier: verifierId,
+              subject: toText(current),
+              workspace: this.workspace,
+            },
+            this.signal(),
+            this.now
+          );
+
+          this.emit({
+            type: 'workflow:gate',
+            workflow: this.state!,
+            stepId,
+            gate,
+            verifier: verifierId,
+            status: outcome.status,
+            durationMs: outcome.durationMs,
+            evidenceDigest: outcome.evidenceDigest,
+          });
+
+          if (outcome.status !== 'pass') {
+            throw new GateFailedError(
+              gate,
+              verifierId,
+              outcome.status,
+              outcome.summary,
+              outcome.evidenceDigest
+            );
+          }
+        }
+        return current;
+      }
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                              STEPS & POLICIES
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Runs one leaf step with the workflow's failure policies.
+   * Gates are never retried; escalation re-runs the step with the diagnosis
+   * persona's output as its new input.
+   */
+  private async runStep(
+    kind: StepKind,
+    name: string,
+    input: unknown,
+    attempt: (input: unknown, stepId: string) => Promise<unknown>,
+    options: { escalate: boolean } = { escalate: true }
+  ): Promise<unknown> {
+    const index = ++this.stepSequence;
+    const stepId = `${this.state!.id}:${index}`;
+    const startTime = new Date(this.now());
+    this.recordStep({
+      id: stepId,
+      index,
+      name,
+      type: kind,
+      status: 'running',
+      error: null,
+      startTime,
+      endTime: null,
+    });
+
+    let current = input;
+    let round = 0;
+
+    for (;;) {
+      try {
+        this.throwIfAborted();
+        const output =
+          kind === 'gate'
+            ? await this.raceAbort(attempt(current, stepId))
+            : await this.withRetry(stepId, () => attempt(current, stepId));
+        this.recordStep({
+          id: stepId,
+          index,
+          name,
+          type: kind,
+          status: 'completed',
+          error: null,
+          startTime,
+          endTime: new Date(this.now()),
+        });
+        return output;
+      } catch (caught) {
+        const error = this.isAborted() ? this.abortReason() : caught;
+        const policy = this.policies?.onFailure;
+
+        if (
+          options.escalate &&
+          policy?.kind === 'escalate' &&
+          round < policy.maxRounds &&
+          isEscalatable(error) &&
+          !this.isAborted()
+        ) {
+          round++;
+          this.emit({
+            type: 'workflow:escalation',
+            workflow: this.state!,
+            stepId,
+            persona: policy.persona,
+            round,
+            maxRounds: policy.maxRounds,
+            errorCode: errorCode(error),
+          });
+
+          const report = buildFailureReport({
+            workflow: this.state!.name,
+            step: { kind, name },
+            error,
+            failedInput: toText(current),
+            round,
+            maxRounds: policy.maxRounds,
+          });
+
+          try {
+            current = await this.withRetry(stepId, () =>
+              this.invoke(policy.persona, report, stepId)
+            );
+          } catch (escalationError) {
+            this.recordStep({
+              id: stepId,
+              index,
+              name,
+              type: kind,
+              status: 'failed',
+              error: errorCode(escalationError),
+              startTime,
+              endTime: new Date(this.now()),
+            });
+            throw this.isAborted() ? this.abortReason() : escalationError;
+          }
+          continue;
+        }
+
+        this.recordStep({
+          id: stepId,
+          index,
+          name,
+          type: kind,
+          status: 'failed',
+          error: errorCode(error),
+          startTime,
+          endTime: new Date(this.now()),
+        });
+        throw error;
+      }
+    }
+  }
+
+  private async withRetry<T>(
+    stepId: string,
+    operation: () => Promise<T>
+  ): Promise<T> {
+    const policy = this.policies?.retry;
+    const maxRetries = policy?.count ?? 0;
+
+    for (let attempt = 0; ; attempt++) {
+      this.throwIfAborted();
+      try {
+        return await this.raceAbort(operation());
+      } catch (error) {
+        if (
+          !policy ||
+          !isRetryable(error) ||
+          attempt >= maxRetries ||
+          this.isAborted()
+        ) {
+          throw error;
+        }
+        const delayMs = computeBackoffDelay(policy, attempt + 1, this.random);
+        this.emit({
+          type: 'workflow:retry',
+          workflow: this.state!,
+          stepId,
+          attempt: attempt + 1,
+          maxRetries,
+          delayMs,
+          errorCode: errorCode(error),
+        });
+        await this.sleepFn(delayMs, this.signal());
+      }
+    }
+  }
+
+  /** Invokes a persona or a team by name with the given input. */
+  private async invoke(
+    name: string,
+    input: unknown,
+    stepId: string
+  ): Promise<unknown> {
+    const message: Message = {
+      id: `${stepId}:msg-${++runCounter}`,
+      from: 'workflow',
+      to: name,
+      content: toText(input),
+      metadata: {},
+      timestamp: new Date(this.now()),
+    };
+    const invocation = {
+      signal: this.signal(),
+      metadata: { runId: this.state!.id, stepId },
+    };
+
+    const persona = this.personas.get(name);
+    if (persona) {
+      if (!persona.getProvider()) {
+        throw new WorkflowConfigurationError(
+          `Persona '${name}' has no AI provider configured: set one with runtime.setDefaultProvider(), setPersonaProvider() or a tier mapping`
+        );
+      }
+      const response = await persona.process(message, invocation);
+      return response.content;
+    }
+
+    const team = this.teams.get(name);
+    if (team) {
+      const memberIds = new Set(
+        team.getState().members.map((member) => member.id)
+      );
+      const members = [...this.personas.values()].filter((p) =>
+        memberIds.has(p.getState().id)
+      );
+      const unconfigured = members.find((member) => !member.getProvider());
+      if (unconfigured) {
+        throw new WorkflowConfigurationError(
+          `Team '${name}': member '${unconfigured.getState().name}' has no AI provider configured`
+        );
+      }
+      const response = await team.process(message, members, invocation);
+      return response.content;
+    }
+
+    throw new WorkflowConfigurationError(`Unknown persona or team: ${name}`);
+  }
+
+  private stepKindOf(name: string): StepKind {
+    if (this.personas.has(name)) return 'persona';
+    if (this.teams.has(name)) return 'team';
+    throw new WorkflowConfigurationError(`Unknown persona or team: ${name}`);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                              CANCELLATION
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /** The innermost cancellation scope. */
+  private currentController(): AbortController {
+    return (
+      this.controllers[this.controllers.length - 1] ?? this.abortController!
+    );
+  }
+
+  private signal(): AbortSignal {
+    return this.currentController().signal;
+  }
+
+  private isAborted(): boolean {
+    return this.controllers.length > 0 || this.abortController
+      ? this.currentController().signal.aborted
+      : false;
+  }
+
+  private abortReason(): Error {
+    const reason = this.currentController().signal.reason;
+    return reason instanceof WorkflowError
+      ? reason
+      : new WorkflowCancelledError();
+  }
+
+  private throwIfAborted(): void {
+    if (this.isAborted()) throw this.abortReason();
+  }
+
+  /** Stops awaiting `promise` as soon as the run is aborted. */
+  private raceAbort<T>(promise: Promise<T>): Promise<T> {
+    const signal = this.signal();
+    if (signal.aborted) {
+      promise.catch(() => undefined);
+      return Promise.reject(this.abortReason());
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(this.abortReason());
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (error: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      );
+    });
+  }
+
+  private classifyTermination(error: unknown): Error {
+    if (this.isAborted()) return this.abortReason();
+    return error instanceof Error ? error : new Error(String(error));
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                              STATE & EVENTS
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  private recordStep(step: {
+    id: string;
+    index: number;
+    name: string;
+    type: StepKind;
+    status: WorkflowStatus;
+    error: string | null;
+    startTime: Date;
+    endTime: Date | null;
+  }): void {
+    // Step records carry no input or output (data minimization): content is
+    // available to handlers through persona events when they need it.
+    const record: WorkflowStepState = { ...step, input: null, output: null };
+    const steps = this.state!.steps.filter(
+      (existing) => existing.id !== step.id
+    );
+    this.state = {
+      ...this.state!,
+      currentStep: step.index,
+      steps: [...steps, record],
+    };
+    this.emit({ type: 'workflow:step', workflow: this.state, step: record });
+  }
+
+  private finish(status: WorkflowStatus, output: unknown): void {
+    this.state = {
+      ...this.state!,
+      status,
+      output,
+      endTime: new Date(this.now()),
+    };
+  }
+
+  private updateStatus(status: WorkflowStatus): void {
+    if (this.state) {
+      this.state = { ...this.state, status };
+    }
+  }
+
+  private emitIterationLimit(operator: '<->' | 'loop', limit: number): void {
+    if (this.state) {
+      this.emit({
+        type: 'workflow:iteration-limit',
+        workflow: this.state,
+        operator,
+        limit,
+      });
+    }
+  }
+
+  private emit(event: RuntimeEvent): void {
+    for (const handler of this.eventHandlers) {
+      try {
+        handler(event);
+      } catch (error) {
+        // A failing observer must not change the outcome of the run.
+        console.error('Event handler error:', error);
+      }
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              HELPERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Fails closed: the AST may come from a source that skipped semantic
+ * analysis, so a missing or out-of-range bound is refused, never defaulted.
+ */
+function resolveIterationBound(expr: AST.WorkflowBidirectionalExpr): number {
+  const { min, max } = WORKFLOW_ITERATION_LIMITS;
+  const bound = expr.maxIterations?.value;
+
+  if (bound === undefined) {
+    throw new WorkflowConfigurationError(
+      `Unbounded '<->' feedback loop: declare a maximum number of rounds, e.g. "A <->(3) B" (E_SEMANTIC_011)`
+    );
+  }
+  if (!Number.isInteger(bound) || bound < min || bound > max) {
+    throw new WorkflowConfigurationError(
+      `Invalid iteration bound ${bound} on '<->': expected an integer between ${min} and ${max} (E_SEMANTIC_012)`
+    );
+  }
+  return bound;
+}
+
+/** Name of a `::` operand that refers to something by name, or null. */
+function composedName(
+  operand: AST.Identifier | AST.WorkflowExpression
+): string | null {
+  if (operand.kind === 'Identifier') return operand.name;
+  if (operand.kind === 'WorkflowPersonaRef')
+    return personaReferenceName(operand.ref);
+  return null;
+}
+
+/** Names used as `::` operands anywhere in a workflow expression. */
+function collectComposedNames(
+  expr: AST.WorkflowExpression,
+  into: string[] = []
+): string[] {
+  switch (expr.kind) {
+    case 'WorkflowComposeExpr':
+      for (const operand of expr.workflows) {
+        const name = composedName(operand);
+        if (name !== null) into.push(name);
+        else if (operand.kind !== 'Identifier')
+          collectComposedNames(operand, into);
+      }
+      break;
+    case 'WorkflowSequenceExpr':
+    case 'WorkflowAccumulateExpr':
+      for (const step of expr.steps) collectComposedNames(step, into);
+      break;
+    case 'WorkflowParallelExpr':
+    case 'WorkflowChoiceExpr':
+      for (const branch of expr.branches) collectComposedNames(branch, into);
+      break;
+    case 'WorkflowGroupExpr':
+      collectComposedNames(expr.expr, into);
+      break;
+    case 'WorkflowConditionalExpr':
+      collectComposedNames(expr.then, into);
+      if (expr.else) collectComposedNames(expr.else, into);
+      break;
+    case 'WorkflowLoopExpr':
+      collectComposedNames(expr.body, into);
+      break;
+    case 'WorkflowAsyncPipeExpr':
+    case 'WorkflowBidirectionalExpr':
+      collectComposedNames(expr.left, into);
+      collectComposedNames(expr.right, into);
+      break;
+    case 'WorkflowTransformExpr':
+      collectComposedNames(expr.input, into);
+      collectComposedNames(expr.output, into);
+      break;
+    default:
+      break;
+  }
+  return into;
+}
+
+function toText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === undefined) return '';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function errorCode(error: unknown): string {
+  return error instanceof WorkflowError ? error.code : 'UNCLASSIFIED';
+}
+
+function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new WorkflowCancelledError()
+      );
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new WorkflowCancelledError()
+      );
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}

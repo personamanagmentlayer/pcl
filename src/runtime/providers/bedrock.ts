@@ -17,6 +17,8 @@ import type {
   FinishReason,
   TokenUsage,
 } from './index';
+import { historyRole } from './index';
+import { rejectsSamplingParameters } from '../../providers/anthropic-models';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // AWS Bedrock Provider Configuration
@@ -201,7 +203,7 @@ export class BedrockProvider implements AIProvider {
   private buildPayload(request: GenerationRequest, modelId: string): any {
     // Different models have different payload formats
     if (modelId.startsWith('anthropic.claude')) {
-      return this.buildClaudePayload(request);
+      return this.buildClaudePayload(request, modelId);
     } else if (modelId.startsWith('amazon.titan')) {
       return this.buildTitanPayload(request);
     } else if (modelId.startsWith('meta.llama')) {
@@ -209,20 +211,19 @@ export class BedrockProvider implements AIProvider {
     }
 
     // Default to Claude format
-    return this.buildClaudePayload(request);
+    return this.buildClaudePayload(request, modelId);
   }
 
-  private buildClaudePayload(request: GenerationRequest): any {
+  private buildClaudePayload(request: GenerationRequest, modelId: string): any {
     const messages: Array<{ role: string; content: string }> = [];
 
     // Add history
-    if (request.history && request.history.length > 0) {
-      for (const msg of request.history) {
-        messages.push({
-          role: msg.from === 'user' ? 'user' : 'assistant',
-          content: msg.content,
-        });
-      }
+    const persona = request.metadata?.persona;
+    for (const msg of request.history ?? []) {
+      messages.push({
+        role: historyRole(msg, persona),
+        content: msg.content,
+      });
     }
 
     // Add current prompt
@@ -231,13 +232,17 @@ export class BedrockProvider implements AIProvider {
       content: request.prompt,
     });
 
+    const sampling = !rejectsSamplingParameters(modelId);
+
     return {
       anthropic_version: 'bedrock-2023-05-31',
       max_tokens: request.maxTokens || 4096,
       system: request.systemPrompt,
       messages,
-      temperature: request.temperature ?? 0.7,
-      top_p: request.topP,
+      ...(sampling && {
+        temperature: request.temperature ?? 0.7,
+        top_p: request.topP,
+      }),
       stop_sequences: request.stopSequences,
     };
   }
@@ -249,10 +254,11 @@ export class BedrockProvider implements AIProvider {
       fullPrompt += request.systemPrompt + '\n\n';
     }
 
-    if (request.history && request.history.length > 0) {
-      for (const msg of request.history) {
-        fullPrompt += `${msg.from === 'user' ? 'User' : 'Assistant'}: ${msg.content}\n`;
-      }
+    const persona = request.metadata?.persona;
+    for (const msg of request.history ?? []) {
+      const speaker =
+        historyRole(msg, persona) === 'assistant' ? 'Assistant' : 'User';
+      fullPrompt += `${speaker}: ${msg.content}\n`;
     }
 
     fullPrompt += `User: ${request.prompt}\nAssistant:`;

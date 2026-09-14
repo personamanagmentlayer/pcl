@@ -258,8 +258,9 @@ describe('GeminiProvider', () => {
         prompt: 'What did I just ask?',
         history: [
           { from: 'user', content: 'Hello' },
-          { from: 'assistant', content: 'Hi there!' },
+          { from: 'Assistant', content: 'Hi there!' },
         ],
+        metadata: { persona: 'Assistant' },
       };
 
       await provider.generateResponse(request);

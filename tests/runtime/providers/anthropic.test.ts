@@ -61,7 +61,7 @@ describe('AnthropicProvider', () => {
     });
 
     it('should set default model', () => {
-      expect(provider.getDefaultModel()).toBe('claude-3-7-sonnet-20250219');
+      expect(provider.getDefaultModel()).toBe('claude-opus-5');
     });
   });
 
@@ -72,16 +72,16 @@ describe('AnthropicProvider', () => {
       expect(capabilities.streaming).toBe(true);
       expect(capabilities.toolCalling).toBe(true);
       expect(capabilities.vision).toBe(true);
-      expect(capabilities.maxTokens).toBe(8192);
-      expect(capabilities.maxContextWindow).toBe(200000);
+      expect(capabilities.maxTokens).toBe(128_000);
+      expect(capabilities.maxContextWindow).toBe(1_000_000);
     });
 
     it('should list supported models', () => {
       const { capabilities } = provider;
 
-      expect(capabilities.models).toContain('claude-3-7-sonnet-20250219');
-      expect(capabilities.models).toContain('claude-3-5-sonnet-20241022');
-      expect(capabilities.models).toContain('claude-3-opus-20240229');
+      expect(capabilities.models).toContain('claude-opus-5');
+      expect(capabilities.models).toContain('claude-sonnet-5');
+      expect(capabilities.models).toContain('claude-haiku-4-5');
     });
   });
 
@@ -163,6 +163,7 @@ describe('AnthropicProvider', () => {
 
       await provider.generateResponse({
         ...request,
+        model: 'claude-sonnet-4-6',
         temperature: 0.7,
         maxTokens: 1000,
         topP: 0.9,
@@ -175,6 +176,105 @@ describe('AnthropicProvider', () => {
           top_p: 0.9,
         })
       );
+    });
+
+    it('should omit sampling parameters for models that reject them', async () => {
+      mockCreate.mockResolvedValueOnce({
+        id: 'msg_123',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'Response' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 10 },
+      });
+
+      const response = await provider.generateResponse({
+        ...request,
+        temperature: 0.7,
+        topP: 0.9,
+      });
+
+      const params = mockCreate.mock.calls[0][0];
+      expect(params).not.toHaveProperty('temperature');
+      expect(params).not.toHaveProperty('top_p');
+      expect(response.metadata?.droppedParameters).toEqual([
+        'temperature',
+        'top_p',
+      ]);
+    });
+
+    it('should cache the system prompt and report cached tokens', async () => {
+      mockCreate.mockResolvedValueOnce({
+        id: 'msg_123',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'Response' }],
+        stop_reason: 'end_turn',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 900,
+        },
+      });
+
+      const response = await provider.generateResponse({
+        ...request,
+        cache: { systemPrompt: true },
+      });
+
+      expect(mockCreate.mock.calls[0][0].system).toEqual([
+        {
+          type: 'text',
+          text: 'You are a helpful assistant',
+          cache_control: { type: 'ephemeral' },
+        },
+      ]);
+      expect(response.usage).toEqual({
+        promptTokens: 910,
+        completionTokens: 5,
+        totalTokens: 915,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 0,
+      });
+    });
+
+    it('should report a refusal as an error finish reason', async () => {
+      mockCreate.mockResolvedValueOnce({
+        id: 'msg_123',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [],
+        stop_reason: 'refusal',
+        usage: { input_tokens: 10, output_tokens: 0 },
+      });
+
+      const response = await provider.generateResponse(request);
+      expect(response.finishReason).toBe('error');
+    });
+
+    it('should forward the cancellation signal', async () => {
+      mockCreate.mockResolvedValueOnce({
+        id: 'msg_123',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'Response' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      });
+      const controller = new AbortController();
+
+      await provider.generateResponse({
+        ...request,
+        signal: controller.signal,
+      });
+      expect(mockCreate.mock.calls[0][1]).toEqual({
+        signal: controller.signal,
+      });
     });
 
     it('should handle conversation history', async () => {
@@ -193,13 +293,16 @@ describe('AnthropicProvider', () => {
 
       mockCreate.mockResolvedValueOnce(mockResponse);
 
+      // Messages produced by the persona are assistant turns; everything the
+      // persona received is a user turn.
       await provider.generateResponse({
         prompt: 'Follow-up question',
         systemPrompt: 'You are helpful',
         history: [
           { from: 'user', content: 'First question', timestamp: Date.now() },
-          { from: 'assistant', content: 'First answer', timestamp: Date.now() },
+          { from: 'Claude', content: 'First answer', timestamp: Date.now() },
         ],
+        metadata: { persona: 'Claude' },
       });
 
       expect(mockCreate).toHaveBeenCalledWith(
@@ -408,6 +511,7 @@ describe('AnthropicProvider', () => {
         .streamResponse({
           prompt: 'Test',
           systemPrompt: 'System',
+          model: 'claude-sonnet-4-6',
           temperature: 0.8,
         })
         .next();
@@ -527,18 +631,21 @@ describe('AnthropicProvider', () => {
       expect(provider.getDefaultModel()).toBe('claude-3-opus-20240229');
     });
 
-    it('should throw for unsupported model', () => {
-      expect(() => {
-        provider.setDefaultModel('unknown-model');
-      }).toThrow("Model 'unknown-model' not supported by Anthropic provider");
+    // The API is the authority on which models exist: new models must not
+    // require a library release.
+    it('should accept model identifiers it does not list', () => {
+      provider.setDefaultModel('claude-future-model');
+      expect(provider.getDefaultModel()).toBe('claude-future-model');
     });
 
-    it('should accept all supported models', () => {
-      const models = [
-        'claude-3-5-sonnet-20241022',
-        'claude-3-5-haiku-20241022',
-        'claude-3-opus-20240229',
-      ];
+    it('should reject an empty model identifier', () => {
+      expect(() => provider.setDefaultModel('  ')).toThrow(
+        'Model must be a non-empty string'
+      );
+    });
+
+    it('should accept all listed models', () => {
+      const models = ['claude-opus-5', 'claude-sonnet-5', 'claude-haiku-4-5'];
 
       models.forEach((model) => {
         expect(() => provider.setDefaultModel(model)).not.toThrow();

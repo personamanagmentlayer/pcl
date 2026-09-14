@@ -912,9 +912,9 @@ class JSONGenerator {
           if (retry.config.kind === 'NumberLiteral') {
             workflow.retry = (retry.config as AST.NumberLiteral).value;
           } else {
-            workflow.retry = {
-              count: (retry.config as AST.RetryConfigNode).count.value,
-            };
+            workflow.retry = this.retryConfigToObject(
+              retry.config as AST.RetryConfigNode
+            );
           }
           break;
         }
@@ -924,10 +924,56 @@ class JSONGenerator {
           workflow.fallback = this.personaRefToString(fallback.fallback);
           break;
         }
+
+        case 'WorkflowConditionDeclaration': {
+          workflow.when = this.exprToString(member.condition);
+          break;
+        }
+
+        case 'WorkflowGatesDeclaration': {
+          workflow.gates = Object.fromEntries(
+            member.gates.map((gate) => [gate.name.name, gate.verifier.value])
+          );
+          break;
+        }
+
+        case 'WorkflowOnFailureDeclaration': {
+          workflow.onFailure = this.failurePolicyToObject(member);
+          break;
+        }
       }
     }
 
     target[decl.id.name] = workflow;
+  }
+
+  private retryConfigToObject(
+    config: AST.RetryConfigNode
+  ): Record<string, unknown> {
+    return {
+      count: config.count.value,
+      ...(config.delay && {
+        delay: `${config.delay.value}${config.delay.unit}`,
+      }),
+      ...(config.backoff && { backoff: config.backoff }),
+      ...(config.maxDelay && {
+        maxDelay: `${config.maxDelay.value}${config.maxDelay.unit}`,
+      }),
+      jitter: config.jitter,
+    };
+  }
+
+  private failurePolicyToObject(
+    decl: AST.WorkflowOnFailureDeclaration
+  ): Record<string, unknown> {
+    const policy = decl.policy;
+    return policy.kind === 'FailurePolicyFail'
+      ? { policy: 'fail' }
+      : {
+          policy: 'escalate',
+          persona: this.personaRefToString(policy.persona),
+          maxRounds: policy.maxRounds?.value ?? null,
+        };
   }
 
   private addSkill(target: any, decl: AST.SkillDeclaration): void {
@@ -1073,6 +1119,7 @@ class JSONGenerator {
         const cond = expr as AST.WorkflowConditionalExpr;
         return {
           type: 'conditional',
+          condition: this.exprToString(cond.condition),
           then: this.workflowExprToObject(cond.then),
           else: cond.else ? this.workflowExprToObject(cond.else) : null,
         };
@@ -1082,14 +1129,78 @@ class JSONGenerator {
         return {
           type: 'loop',
           loopType: loop.loopType,
+          ...(loop.count && { count: loop.count.value }),
+          ...(loop.condition && {
+            condition: this.exprToString(loop.condition),
+          }),
+          ...(loop.iterable && {
+            variable: loop.variable?.name ?? null,
+            iterable: this.exprToString(loop.iterable),
+          }),
           body: this.workflowExprToObject(loop.body),
         };
       }
+      case 'WorkflowGateExpr':
+        return { type: 'gate', gates: expr.gates.map((gate) => gate.name) };
+      case 'WorkflowBidirectionalExpr':
+        return {
+          type: 'feedback',
+          maxIterations: expr.maxIterations?.value ?? null,
+          left: this.workflowExprToObject(expr.left),
+          right: this.workflowExprToObject(expr.right),
+        };
       case 'WorkflowGroupExpr':
         return this.workflowExprToObject((expr as AST.WorkflowGroupExpr).expr);
       default:
         return { type: 'unknown' };
     }
+  }
+
+  /** Source form of a runtime condition (literals, operators, calls). */
+  private exprToString(expr: AST.Expression): string {
+    return expressionToSource(expr);
+  }
+}
+
+/** Renders the expression subset used by workflow conditions as PCL source. */
+function expressionToSource(expr: AST.Expression): string {
+  switch (expr.kind) {
+    case 'StringLiteral':
+      return JSON.stringify((expr as AST.StringLiteral).value);
+    case 'NumberLiteral':
+      return String((expr as AST.NumberLiteral).value);
+    case 'BooleanLiteral':
+      return String((expr as AST.BooleanLiteral).value);
+    case 'NullLiteral':
+      return 'null';
+    case 'Identifier':
+      return (expr as AST.Identifier).name;
+    case 'ParenthesizedExpression':
+      return `(${expressionToSource((expr as AST.ParenthesizedExpression).expression)})`;
+    case 'UnaryExpression': {
+      const unary = expr as AST.UnaryExpression;
+      return `${unary.operator}${expressionToSource(unary.argument)}`;
+    }
+    case 'BinaryExpression': {
+      const binary = expr as AST.BinaryExpression;
+      return `${expressionToSource(binary.left)} ${binary.operator} ${expressionToSource(binary.right)}`;
+    }
+    case 'MemberExpression': {
+      const member = expr as AST.MemberExpression;
+      return `${expressionToSource(member.object)}.${member.property.name}`;
+    }
+    case 'CallExpression': {
+      const call = expr as AST.CallExpression;
+      return `${expressionToSource(call.callee)}(${call.arguments.map(expressionToSource).join(', ')})`;
+    }
+    case 'ArrayExpression':
+      return `[${(expr as AST.ArrayExpression).elements
+        .map((element) =>
+          element ? expressionToSource(element as AST.Expression) : ''
+        )
+        .join(', ')}]`;
+    default:
+      return `<${expr.kind}>`;
   }
 }
 
@@ -1433,10 +1544,23 @@ class YAMLGenerator {
               `${innerIndent}retry: ${(retry.config as AST.NumberLiteral).value}`
             );
           } else {
+            const config = retry.config as AST.RetryConfigNode;
             lines.push(`${innerIndent}retry:`);
-            lines.push(
-              `${innerIndent}  count: ${(retry.config as AST.RetryConfigNode).count.value}`
-            );
+            lines.push(`${innerIndent}  count: ${config.count.value}`);
+            if (config.delay) {
+              lines.push(
+                `${innerIndent}  delay: "${config.delay.value}${config.delay.unit}"`
+              );
+            }
+            if (config.backoff) {
+              lines.push(`${innerIndent}  backoff: ${config.backoff}`);
+            }
+            if (config.maxDelay) {
+              lines.push(
+                `${innerIndent}  maxDelay: "${config.maxDelay.value}${config.maxDelay.unit}"`
+              );
+            }
+            lines.push(`${innerIndent}  jitter: ${config.jitter}`);
           }
           break;
         }
@@ -1446,6 +1570,40 @@ class YAMLGenerator {
           lines.push(
             `${innerIndent}fallback: ${this.personaRefToString(fallback.fallback)}`
           );
+          break;
+        }
+
+        case 'WorkflowConditionDeclaration': {
+          lines.push(
+            `${innerIndent}when: ${JSON.stringify(expressionToSource(member.condition))}`
+          );
+          break;
+        }
+
+        case 'WorkflowGatesDeclaration': {
+          lines.push(`${innerIndent}gates:`);
+          for (const gate of member.gates) {
+            lines.push(
+              `${innerIndent}  ${gate.name.name}: ${JSON.stringify(gate.verifier.value)}`
+            );
+          }
+          break;
+        }
+
+        case 'WorkflowOnFailureDeclaration': {
+          const policy = member.policy;
+          lines.push(`${innerIndent}onFailure:`);
+          if (policy.kind === 'FailurePolicyFail') {
+            lines.push(`${innerIndent}  policy: fail`);
+          } else {
+            lines.push(`${innerIndent}  policy: escalate`);
+            lines.push(
+              `${innerIndent}  persona: ${this.personaRefToString(policy.persona)}`
+            );
+            lines.push(
+              `${innerIndent}  maxRounds: ${policy.maxRounds?.value ?? 'null'}`
+            );
+          }
           break;
         }
       }
@@ -1573,6 +1731,13 @@ class YAMLGenerator {
           (expr as AST.WorkflowGroupExpr).expr,
           baseIndent
         );
+
+      case 'WorkflowGateExpr':
+        lines.push(`${indent}type: gate`);
+        lines.push(
+          `${indent}gates: [${expr.gates.map((gate) => gate.name).join(', ')}]`
+        );
+        break;
 
       default:
         lines.push(`${indent}type: unknown`);
@@ -3141,6 +3306,20 @@ class MarkdownGenerator {
           prevId,
           nextId
         );
+      }
+
+      case 'WorkflowGateExpr': {
+        // Hexagon: a deterministic check, not a persona
+        nodes.push(
+          `    ${id}{{"gate: ${expr.gates.map((gate) => gate.name).join(', ')}"}}`
+        );
+        if (prevId) {
+          edges.push(`    ${prevId} --> ${id}`);
+        }
+        if (nextId) {
+          edges.push(`    ${id} --> ${nextId}`);
+        }
+        return id;
       }
 
       default:

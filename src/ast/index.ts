@@ -320,6 +320,8 @@ export type WorkflowMember =
   | WorkflowRetryDeclaration
   | WorkflowFallbackDeclaration
   | WorkflowConditionDeclaration
+  | WorkflowGatesDeclaration
+  | WorkflowOnFailureDeclaration
   | PropertyDeclaration
   | HookDeclaration;
 
@@ -367,6 +369,41 @@ export interface WorkflowConditionDeclaration extends ASTNode {
   readonly condition: Expression;
 }
 
+/**
+ * `gates { tests: "typescript.test" }` binds local gate names to verifier
+ * identifiers registered by the host application. Never a command (ADR-003).
+ */
+export interface WorkflowGatesDeclaration extends ASTNode {
+  readonly kind: 'WorkflowGatesDeclaration';
+  readonly gates: readonly WorkflowGateBinding[];
+}
+
+export interface WorkflowGateBinding extends ASTNode {
+  readonly kind: 'WorkflowGateBinding';
+  readonly name: Identifier;
+  readonly verifier: StringLiteral;
+}
+
+/**
+ * `on_failure: fail` or `on_failure: escalate(Persona, N)`.
+ * `maxRounds` is null only when the source omits the bound; the semantic
+ * analyzer rejects that and the runtime refuses to run it.
+ */
+export interface WorkflowOnFailureDeclaration extends ASTNode {
+  readonly kind: 'WorkflowOnFailureDeclaration';
+  readonly policy: FailurePolicyFail | FailurePolicyEscalate;
+}
+
+export interface FailurePolicyFail extends ASTNode {
+  readonly kind: 'FailurePolicyFail';
+}
+
+export interface FailurePolicyEscalate extends ASTNode {
+  readonly kind: 'FailurePolicyEscalate';
+  readonly persona: PersonaReference;
+  readonly maxRounds: NumberLiteral | null;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //                           Workflow Expressions
 // ─────────────────────────────────────────────────────────────────────────────
@@ -387,7 +424,18 @@ export type WorkflowExpression =
   | WorkflowAccumulateExpr
   | WorkflowComposeExpr
   | WorkflowBreakStmt
-  | WorkflowContinueStmt;
+  | WorkflowContinueStmt
+  | WorkflowGateExpr;
+
+/**
+ * `gate(types, tests)`: a step that passes its input through unchanged when
+ * every named gate passes, and fails otherwise. Names refer to the bindings of
+ * the workflow's `gates` block.
+ */
+export interface WorkflowGateExpr extends ASTNode {
+  readonly kind: 'WorkflowGateExpr';
+  readonly gates: readonly Identifier[];
+}
 
 export interface WorkflowPersonaRef extends ASTNode {
   readonly kind: 'WorkflowPersonaRef';

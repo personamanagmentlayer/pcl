@@ -63,29 +63,34 @@ describe('AnthropicProvider', () => {
 
       expect(models).toBeDefined();
       expect(models.length).toBeGreaterThan(0);
-      expect(models.some((m) => m.id === 'claude-3-5-sonnet-20241022')).toBe(
-        true
-      );
-      expect(models.some((m) => m.id === 'claude-3-5-haiku-20241022')).toBe(
-        true
-      );
+      expect(models.some((m) => m.id === 'claude-sonnet-5')).toBe(true);
+      expect(models.some((m) => m.id === 'claude-haiku-4-5')).toBe(true);
     });
 
     it('should include model capabilities', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
+      const sonnet = models.find((m) => m.id === 'claude-sonnet-4-6');
 
       expect(sonnet).toBeDefined();
       expect(sonnet!.capabilities).toBeDefined();
       expect(sonnet!.capabilities.streaming).toBe(true);
       expect(sonnet!.capabilities.functionCalling).toBe(true);
       expect(sonnet!.capabilities.vision).toBe(true);
-      expect(sonnet!.capabilities.maxContextTokens).toBe(200000);
+      expect(sonnet!.capabilities.maxContextTokens).toBe(1_000_000);
+      expect(sonnet!.capabilities.temperature).toBe(true);
+    });
+
+    it('should report that current models reject sampling parameters', async () => {
+      const opus = (await provider.getModels()).find(
+        (m) => m.id === 'claude-opus-5'
+      );
+      expect(opus!.capabilities.temperature).toBe(false);
+      expect(opus!.capabilities.topP).toBe(false);
     });
 
     it('should include pricing information', async () => {
       const models = await provider.getModels();
-      const sonnet = models.find((m) => m.id === 'claude-3-5-sonnet-20241022');
+      const sonnet = models.find((m) => m.id === 'claude-sonnet-5');
 
       expect(sonnet).toBeDefined();
       expect(sonnet!.inputTokenCost).toBeDefined();
@@ -101,11 +106,11 @@ describe('AnthropicProvider', () => {
     });
 
     it('should get specific model by ID', async () => {
-      const model = await provider.getModel('claude-3-5-sonnet-20241022');
+      const model = await provider.getModel('claude-sonnet-5');
 
       expect(model).toBeDefined();
-      expect(model!.id).toBe('claude-3-5-sonnet-20241022');
-      expect(model!.name).toBe('Claude 3.5 Sonnet');
+      expect(model!.id).toBe('claude-sonnet-5');
+      expect(model!.name).toBe('Claude Sonnet 5');
     });
 
     it('should return null for unknown model', async () => {
@@ -120,7 +125,7 @@ describe('AnthropicProvider', () => {
     });
 
     it('should return true for supported models', async () => {
-      const has = await provider.hasModel('claude-3-5-sonnet-20241022');
+      const has = await provider.hasModel('claude-sonnet-5');
       expect(has).toBe(true);
     });
 

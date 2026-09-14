@@ -1,9 +1,18 @@
 /**
  * Provider Cost Tracking
  *
- * Track and calculate costs for provider usage
+ * Track and calculate costs for provider usage.
+ *
+ * Prompt caching changes the price of input tokens: cache reads and cache
+ * writes have their own rates. A model without known pricing is never priced
+ * silently at zero in reports: `calculateCostBreakdown` and usage records say
+ * whether pricing was known.
  */
 
+import {
+  ANTHROPIC_MODEL_CATALOG,
+  type AnthropicModelSpec,
+} from '../../providers/anthropic-models';
 import type { TokenUsage } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -17,6 +26,12 @@ export interface ModelPricing {
   /** Cost per 1M output tokens (USD) */
   readonly outputCostPer1M: number;
 
+  /** Cost per 1M input tokens read from the prompt cache (USD); input rate if absent */
+  readonly cacheReadCostPer1M?: number;
+
+  /** Cost per 1M input tokens written to the prompt cache (USD); input rate if absent */
+  readonly cacheWriteCostPer1M?: number;
+
   /** Model identifier */
   readonly modelId: string;
 
@@ -24,9 +39,22 @@ export interface ModelPricing {
   readonly provider: string;
 }
 
-// Common model pricing (as of 2026-01-22)
+const anthropicPricing = (model: AnthropicModelSpec): ModelPricing => ({
+  modelId: model.id,
+  provider: 'anthropic',
+  inputCostPer1M: model.inputPer1M,
+  outputCostPer1M: model.outputPer1M,
+  cacheReadCostPer1M: model.cacheReadPer1M,
+  cacheWriteCostPer1M: model.cacheWritePer1M,
+});
+
 export const KNOWN_MODEL_PRICING: Record<string, ModelPricing> = {
-  // Anthropic Claude
+  // Anthropic Claude — current models (see providers/anthropic-models.ts)
+  ...Object.fromEntries(
+    ANTHROPIC_MODEL_CATALOG.map((model) => [model.id, anthropicPricing(model)])
+  ),
+
+  // Anthropic Claude — retired models, kept to price historical usage records
   'claude-3-5-sonnet-20241022': {
     modelId: 'claude-3-5-sonnet-20241022',
     provider: 'anthropic',
@@ -45,6 +73,10 @@ export const KNOWN_MODEL_PRICING: Record<string, ModelPricing> = {
     inputCostPer1M: 0.25,
     outputCostPer1M: 1.25,
   },
+
+  // The entries below were last verified on 2026-01-22. Cached input rates
+  // are not recorded: cached tokens are priced at the input rate, which
+  // over-estimates rather than under-estimates cost.
 
   // OpenAI GPT
   'gpt-4-turbo': {
@@ -113,7 +145,19 @@ export interface UsageRecord {
   readonly model: string;
   readonly usage: TokenUsage;
   readonly cost: number;
+  /** False when the model had no pricing: `cost` is then 0 but unknown. */
+  readonly pricingKnown: boolean;
   readonly metadata?: Record<string, unknown>;
+}
+
+export interface CostBreakdown {
+  /** False when no pricing is known for the model; every amount is then 0. */
+  readonly known: boolean;
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly output: number;
+  readonly total: number;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,28 +170,57 @@ export class CostCalculator {
   constructor(
     knownPricing: Record<string, ModelPricing> = KNOWN_MODEL_PRICING
   ) {
-    // Load known pricing
     for (const [key, value] of Object.entries(knownPricing)) {
       this.pricing.set(key, value);
     }
   }
 
   /**
-   * Calculate cost for token usage
+   * Calculate cost for token usage. Returns 0 for a model without pricing;
+   * use {@link calculateCostBreakdown} to tell "free" from "unknown".
    */
   calculateCost(usage: TokenUsage, modelId: string): number {
-    const pricing = this.pricing.get(modelId);
+    return this.calculateCostBreakdown(usage, modelId).total;
+  }
 
+  calculateCostBreakdown(usage: TokenUsage, modelId: string): CostBreakdown {
+    const pricing = this.pricing.get(modelId);
     if (!pricing) {
-      // Unknown model - return 0 or estimate
-      return 0;
+      return {
+        known: false,
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        total: 0,
+      };
     }
 
-    const inputCost = (usage.promptTokens / 1_000_000) * pricing.inputCostPer1M;
-    const outputCost =
-      (usage.completionTokens / 1_000_000) * pricing.outputCostPer1M;
+    const cacheReadTokens = Math.max(0, usage.cacheReadTokens ?? 0);
+    const cacheWriteTokens = Math.max(0, usage.cacheWriteTokens ?? 0);
+    const uncachedInput = Math.max(
+      0,
+      usage.promptTokens - cacheReadTokens - cacheWriteTokens
+    );
 
-    return inputCost + outputCost;
+    const perToken = (per1M: number) => per1M / 1_000_000;
+    const input = uncachedInput * perToken(pricing.inputCostPer1M);
+    const cacheRead =
+      cacheReadTokens *
+      perToken(pricing.cacheReadCostPer1M ?? pricing.inputCostPer1M);
+    const cacheWrite =
+      cacheWriteTokens *
+      perToken(pricing.cacheWriteCostPer1M ?? pricing.inputCostPer1M);
+    const output = usage.completionTokens * perToken(pricing.outputCostPer1M);
+
+    return {
+      known: true,
+      input,
+      cacheRead,
+      cacheWrite,
+      output,
+      total: input + cacheRead + cacheWrite + output,
+    };
   }
 
   /**
@@ -207,19 +280,20 @@ export class CostTracker {
     usage: TokenUsage,
     metadata?: Record<string, unknown>
   ): UsageRecord {
-    const cost = this.calculator.calculateCost(usage, model);
+    const breakdown = this.calculator.calculateCostBreakdown(usage, model);
 
     const record: UsageRecord = {
       timestamp: new Date(),
       provider,
       model,
       usage,
-      cost,
+      cost: breakdown.total,
+      pricingKnown: breakdown.known,
       metadata,
     };
 
     this.records.push(record);
-    this.totalCost += cost;
+    this.totalCost += breakdown.total;
 
     return record;
   }
@@ -269,20 +343,14 @@ export class CostTracker {
    * Get usage statistics
    */
   getStats() {
-    const totalTokens = this.records.reduce(
-      (sum, r) => sum + r.usage.totalTokens,
-      0
-    );
+    const sum = (select: (r: UsageRecord) => number) =>
+      this.records.reduce((total, r) => total + select(r), 0);
 
-    const totalPromptTokens = this.records.reduce(
-      (sum, r) => sum + r.usage.promptTokens,
-      0
-    );
-
-    const totalCompletionTokens = this.records.reduce(
-      (sum, r) => sum + r.usage.completionTokens,
-      0
-    );
+    const totalTokens = sum((r) => r.usage.totalTokens);
+    const totalPromptTokens = sum((r) => r.usage.promptTokens);
+    const totalCompletionTokens = sum((r) => r.usage.completionTokens);
+    const totalCacheReadTokens = sum((r) => r.usage.cacheReadTokens ?? 0);
+    const totalCacheWriteTokens = sum((r) => r.usage.cacheWriteTokens ?? 0);
 
     // Group by provider
     const byProvider = new Map<string, { cost: number; tokens: number }>();
@@ -315,12 +383,19 @@ export class CostTracker {
       });
     }
 
+    const unpriced = this.records.filter((r) => !r.pricingKnown);
+
     return {
       totalCost: this.totalCost,
       totalTokens,
       totalPromptTokens,
       totalCompletionTokens,
+      totalCacheReadTokens,
+      totalCacheWriteTokens,
       requestCount: this.records.length,
+      /** Requests whose cost is unknown and therefore absent from totalCost. */
+      unpricedRequestCount: unpriced.length,
+      unpricedModels: [...new Set(unpriced.map((r) => r.model))].sort(),
       byProvider: Object.fromEntries(byProvider),
       byModel: Object.fromEntries(byModel),
       averageCostPerRequest: this.totalCost / this.records.length || 0,
@@ -361,7 +436,10 @@ export class CostTracker {
       'promptTokens',
       'completionTokens',
       'totalTokens',
+      'cacheReadTokens',
+      'cacheWriteTokens',
       'cost',
+      'pricingKnown',
     ];
 
     const rows = this.records.map((r) => [
@@ -371,7 +449,10 @@ export class CostTracker {
       r.usage.promptTokens,
       r.usage.completionTokens,
       r.usage.totalTokens,
+      r.usage.cacheReadTokens ?? 0,
+      r.usage.cacheWriteTokens ?? 0,
       r.cost.toFixed(6),
+      r.pricingKnown,
     ]);
 
     return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

@@ -1103,6 +1103,12 @@ export const ErrorCode = {
   SEMANTIC_CONSTRAINT_VIOLATION: 'E_SEMANTIC_013',
   SEMANTIC_CONSTRAINT_NOT_ENFORCED: 'E_SEMANTIC_014',
   SEMANTIC_CONTRADICTORY_CONSTRAINTS: 'E_SEMANTIC_015',
+  SEMANTIC_UNKNOWN_GATE: 'E_SEMANTIC_016',
+  SEMANTIC_DUPLICATE_WORKFLOW_MEMBER: 'E_SEMANTIC_017',
+  SEMANTIC_INVALID_VERIFIER_ID: 'E_SEMANTIC_018',
+  SEMANTIC_INVALID_FAILURE_POLICY: 'E_SEMANTIC_019',
+  SEMANTIC_INVALID_TIER: 'E_SEMANTIC_020',
+  SEMANTIC_PROPERTY_NOT_APPLIED: 'E_SEMANTIC_021',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -1113,6 +1119,43 @@ export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
  * the worst-case number of persona invocations is known before execution.
  */
 export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
+
+/** Allowed values of `retry: N` / `retry: { count: N }` (additional attempts). */
+export const WORKFLOW_RETRY_LIMITS = { min: 0, max: 10 } as const;
+
+/** Allowed values of the round bound in `on_failure: escalate(Persona, N)`. */
+export const WORKFLOW_ESCALATION_LIMITS = { min: 1, max: 10 } as const;
+
+/** Allowed range of a workflow `timeout`, in milliseconds (1 ms to 24 h). */
+export const WORKFLOW_TIMEOUT_LIMITS_MS = { min: 1, max: 86_400_000 } as const;
+
+/** Backoff strategies the runtime implements for `retry`. */
+export const SUPPORTED_BACKOFF_STRATEGIES = [
+  'constant',
+  'linear',
+  'exponential',
+] as const;
+
+/**
+ * Verifier identifiers referenced by `gates { name: "id" }`: lowercase
+ * segments separated by "." or "-". Never a path, never a command.
+ */
+export const VERIFIER_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+
+/** Model classes a persona may request; hosts map them to concrete models. */
+export const PERSONA_TIERS = ['fast', 'balanced', 'deep'] as const;
+export type PersonaTier = (typeof PERSONA_TIERS)[number];
+
+/** Converts a duration literal to milliseconds. */
+export function durationToMs(duration: {
+  readonly value: number;
+  readonly unit: 'ms' | 's' | 'm' | 'h' | 'd';
+}): number {
+  const factor = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[
+    duration.unit
+  ];
+  return duration.value * factor;
+}
 
 /** Create PCL error */
 export const PCLError = (

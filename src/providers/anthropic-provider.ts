@@ -4,6 +4,10 @@
  * Implementation for Anthropic Claude models
  */
 
+import {
+  ANTHROPIC_MODEL_CATALOG,
+  rejectsSamplingParameters,
+} from './anthropic-models';
 import { BaseProvider } from './base-provider';
 import type {
   ProviderConfig,
@@ -13,6 +17,7 @@ import type {
   CompletionResponse,
   StreamChunk,
   Message,
+  TokenUsage,
   ToolDefinition,
 } from './provider-interface';
 
@@ -48,7 +53,13 @@ interface AnthropicMessage {
 interface AnthropicCompletionRequest {
   model: string;
   messages: AnthropicMessage[];
-  system?: string;
+  system?:
+    | string
+    | Array<{
+        type: 'text';
+        text: string;
+        cache_control?: { type: 'ephemeral' };
+      }>;
   max_tokens: number;
   temperature?: number;
   top_p?: number;
@@ -78,85 +89,73 @@ interface AnthropicCompletionResponse {
     input?: Record<string, unknown>;
   }>;
   model: string;
-  stop_reason: 'end_turn' | 'max_tokens' | 'stop_sequence' | 'tool_use';
+  stop_reason:
+    | 'end_turn'
+    | 'max_tokens'
+    | 'stop_sequence'
+    | 'tool_use'
+    | 'pause_turn'
+    | 'refusal';
   stop_sequence?: string | null;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
+  usage: AnthropicUsage;
+}
+
+/** `input_tokens` excludes the cached parts of the prompt. */
+interface AnthropicUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+}
+
+/** Reports all input tokens, with the cached parts broken out. */
+function convertAnthropicUsage(
+  usage: Pick<
+    AnthropicUsage,
+    'input_tokens' | 'cache_creation_input_tokens' | 'cache_read_input_tokens'
+  >,
+  outputTokens: number
+): TokenUsage {
+  const cacheWriteTokens = usage.cache_creation_input_tokens ?? 0;
+  const cacheReadTokens = usage.cache_read_input_tokens ?? 0;
+  const inputTokens = usage.input_tokens + cacheWriteTokens + cacheReadTokens;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
   };
 }
 
 /**
  * Available Anthropic models
  */
-const ANTHROPIC_MODELS: ModelInfo[] = [
-  {
-    id: 'claude-3-5-sonnet-20241022',
-    name: 'Claude 3.5 Sonnet',
-    description: 'Most intelligent model, excellent for complex tasks',
+const ANTHROPIC_MODELS: ModelInfo[] = ANTHROPIC_MODEL_CATALOG.map((model) => {
+  const sampling = !rejectsSamplingParameters(model.id);
+  return {
+    id: model.id,
+    name: model.name,
+    description: `${model.name} (${model.contextWindow.toLocaleString('en-US')}-token context)`,
     capabilities: {
       streaming: true,
       functionCalling: true,
       vision: true,
       jsonMode: false,
       systemMessages: true,
-      maxContextTokens: 200000,
-      maxOutputTokens: 8192,
-      temperature: true,
-      topP: true,
-      topK: true,
+      maxContextTokens: model.contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      temperature: sampling,
+      topP: sampling,
+      topK: sampling,
       stopSequences: true,
       chatHistory: true,
     },
-    inputTokenCost: 3.0 / 1000000, // $3 per million
-    outputTokenCost: 15.0 / 1000000, // $15 per million
-    version: '2024-10-22',
-  },
-  {
-    id: 'claude-3-5-haiku-20241022',
-    name: 'Claude 3.5 Haiku',
-    description: 'Fastest model, great for quick responses',
-    capabilities: {
-      streaming: true,
-      functionCalling: true,
-      vision: false,
-      jsonMode: false,
-      systemMessages: true,
-      maxContextTokens: 200000,
-      maxOutputTokens: 8192,
-      temperature: true,
-      topP: true,
-      topK: true,
-      stopSequences: true,
-      chatHistory: true,
-    },
-    inputTokenCost: 1.0 / 1000000, // $1 per million
-    outputTokenCost: 5.0 / 1000000, // $5 per million
-    version: '2024-10-22',
-  },
-  {
-    id: 'claude-3-opus-20240229',
-    name: 'Claude 3 Opus',
-    description: 'Previous generation, powerful model',
-    capabilities: {
-      streaming: true,
-      functionCalling: true,
-      vision: true,
-      jsonMode: false,
-      systemMessages: true,
-      maxContextTokens: 200000,
-      maxOutputTokens: 4096,
-      temperature: true,
-      topP: true,
-      topK: true,
-      stopSequences: true,
-      chatHistory: true,
-    },
-    inputTokenCost: 15.0 / 1000000,
-    outputTokenCost: 75.0 / 1000000,
-    version: '2024-02-29',
-  },
-];
+    // ModelInfo costs are per token.
+    inputTokenCost: model.inputPer1M / 1_000_000,
+    outputTokenCost: model.outputPer1M / 1_000_000,
+  };
+});
 
 /**
  * Anthropic provider implementation
@@ -224,6 +223,7 @@ export class AnthropicProvider extends BaseProvider {
         'anthropic-version': this.apiVersion,
       },
       body: JSON.stringify(anthropicRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -249,6 +249,7 @@ export class AnthropicProvider extends BaseProvider {
         'anthropic-version': this.apiVersion,
       },
       body: JSON.stringify(anthropicRequest),
+      signal: request.signal,
     });
 
     if (!response.ok) {
@@ -262,8 +263,9 @@ export class AnthropicProvider extends BaseProvider {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let totalInputTokens = 0;
+    let startUsage: AnthropicUsage | null = null;
     let totalOutputTokens = 0;
+    let stopReason: string | null = null;
 
     try {
       while (true) {
@@ -296,19 +298,23 @@ export class AnthropicProvider extends BaseProvider {
                 done: false,
               };
             } else if (event.type === 'message_start' && event.message?.usage) {
-              totalInputTokens = event.message.usage.input_tokens;
-            } else if (event.type === 'message_delta' && event.usage) {
-              totalOutputTokens = event.usage.output_tokens;
+              // Input and cache counts are final in message_start.
+              startUsage = event.message.usage as AnthropicUsage;
+            } else if (event.type === 'message_delta') {
+              if (event.usage) {
+                totalOutputTokens = event.usage.output_tokens;
+              }
+              stopReason = event.delta?.stop_reason ?? stopReason;
             } else if (event.type === 'message_stop') {
               yield {
                 content: '',
                 done: true,
-                finishReason: 'stop',
-                usage: {
-                  inputTokens: totalInputTokens,
-                  outputTokens: totalOutputTokens,
-                  totalTokens: totalInputTokens + totalOutputTokens,
-                },
+                finishReason: this.convertFinishReason(
+                  stopReason ?? 'end_turn'
+                ),
+                usage: startUsage
+                  ? convertAnthropicUsage(startUsage, totalOutputTokens)
+                  : undefined,
               };
             }
           } catch (error) {
@@ -383,19 +389,32 @@ export class AnthropicProvider extends BaseProvider {
     };
 
     if (request.system) {
-      anthropicRequest.system = request.system;
+      // A cache breakpoint on the system prompt lets later calls of the same
+      // persona read it from the prompt cache within the TTL.
+      anthropicRequest.system = request.cache?.systemPrompt
+        ? [
+            {
+              type: 'text',
+              text: request.system,
+              cache_control: { type: 'ephemeral' },
+            },
+          ]
+        : request.system;
     }
 
-    if (request.temperature !== undefined) {
-      anthropicRequest.temperature = request.temperature;
-    }
+    // Current models reject sampling parameters with HTTP 400.
+    if (!rejectsSamplingParameters(request.model)) {
+      if (request.temperature !== undefined) {
+        anthropicRequest.temperature = request.temperature;
+      }
 
-    if (request.topP !== undefined) {
-      anthropicRequest.top_p = request.topP;
-    }
+      if (request.topP !== undefined) {
+        anthropicRequest.top_p = request.topP;
+      }
 
-    if (request.topK !== undefined) {
-      anthropicRequest.top_k = request.topK;
+      if (request.topK !== undefined) {
+        anthropicRequest.top_k = request.topK;
+      }
     }
 
     if (request.stopSequences) {
@@ -435,11 +454,10 @@ export class AnthropicProvider extends BaseProvider {
     const result: CompletionResponse = {
       content: textContent,
       finishReason: this.convertFinishReason(response.stop_reason),
-      usage: {
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
-        totalTokens: response.usage.input_tokens + response.usage.output_tokens,
-      },
+      usage: convertAnthropicUsage(
+        response.usage,
+        response.usage.output_tokens
+      ),
       model: response.model,
     };
 
@@ -468,6 +486,9 @@ export class AnthropicProvider extends BaseProvider {
         return 'function_call';
       case 'stop_sequence':
         return 'stop';
+      case 'refusal':
+        // A declined request is not a completion: report it as an error.
+        return 'error';
       default:
         return 'stop';
     }

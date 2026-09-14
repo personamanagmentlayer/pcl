@@ -876,8 +876,18 @@ export class Parser {
       return this.parseWorkflowFallbackDeclaration();
     }
 
-    if (this.checkKeyword('when')) {
+    // `when`, `gates` and `on_failure` are contextual: they are not reserved
+    // words, so existing identifiers with these names keep parsing elsewhere.
+    if (this.checkContextual('when', TokenType.COLON)) {
       return this.parseWorkflowConditionDeclaration();
+    }
+
+    if (this.checkContextual('gates', TokenType.LBRACE)) {
+      return this.parseWorkflowGatesDeclaration();
+    }
+
+    if (this.checkContextual('on_failure', TokenType.COLON)) {
+      return this.parseWorkflowOnFailureDeclaration();
     }
 
     // Property
@@ -985,7 +995,9 @@ export class Parser {
     let delay: AST.DurationLiteral | null = null;
     let backoff: BackoffStrategy | null = null;
     let maxDelay: AST.DurationLiteral | null = null;
-    let jitter = false;
+    // Full jitter is the default: synchronized retries of concurrent runs
+    // would otherwise hit a recovering provider at the same instants.
+    let jitter = true;
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
       const key = this.parseIdentifier();
@@ -1002,15 +1014,18 @@ export class Parser {
           const backoffToken = this.advance();
           const backoffValue = backoffToken.value;
           if (
+            backoffValue === 'constant' ||
             backoffValue === 'linear' ||
             backoffValue === 'exponential' ||
+            // Parsed so that the semantic analyzer can explain that the
+            // runtime does not implement them.
             backoffValue === 'fibonacci' ||
             backoffValue === 'random'
           ) {
             backoff = backoffValue;
           } else {
             this.error(
-              `Invalid backoff strategy: ${backoffValue}. Expected: linear, exponential, fibonacci, or random`
+              `Invalid backoff strategy: ${backoffValue}. Expected: constant, linear or exponential`
             );
           }
           break;
@@ -1020,9 +1035,20 @@ export class Parser {
           break;
         case 'jitter': {
           const jitterToken = this.advance();
+          if (jitterToken.value !== 'true' && jitterToken.value !== 'false') {
+            this.errorAt(
+              `Invalid jitter value: ${jitterToken.value}. Expected: true or false`,
+              jitterToken.span
+            );
+          }
           jitter = jitterToken.value === 'true';
           break;
         }
+        default:
+          this.errorAt(
+            `Unknown retry option "${key.name}". Expected: count, delay, backoff, maxDelay, jitter`,
+            key.span
+          );
       }
 
       this.match(TokenType.COMMA);
@@ -1066,7 +1092,7 @@ export class Parser {
 
   private parseWorkflowConditionDeclaration(): AST.WorkflowConditionDeclaration {
     const start = this.peek().span.start;
-    this.expectKeyword('when');
+    this.advance(); // contextual `when`
     this.expect(TokenType.COLON, 'Expected ":" after "when"');
     const condition = this.parseExpression();
     this.consumeOptionalSemicolon();
@@ -1074,6 +1100,97 @@ export class Parser {
     return {
       kind: 'WorkflowConditionDeclaration',
       condition,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `gates { name: "verifier.id" ... }` */
+  private parseWorkflowGatesDeclaration(): AST.WorkflowGatesDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `gates`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "gates"');
+
+    const gates: AST.WorkflowGateBinding[] = [];
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const bindingStart = this.peek().span.start;
+      const name = this.parseIdentifier();
+      this.expect(
+        TokenType.COLON,
+        `Expected ":" after gate name "${name.name}"`
+      );
+      if (!this.check(TokenType.STRING)) {
+        this.error(
+          `Expected a verifier identifier string for gate "${name.name}", e.g. ${name.name}: "typescript.test"`
+        );
+      }
+      const verifier = this.parseStringLiteral();
+      gates.push({
+        kind: 'WorkflowGateBinding',
+        name,
+        verifier,
+        span: this.makeSpan(bindingStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) {
+        this.consumeOptionalSemicolon();
+      }
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the gates block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'WorkflowGatesDeclaration',
+      gates,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `on_failure: fail` | `on_failure: escalate(Persona, N)` */
+  private parseWorkflowOnFailureDeclaration(): AST.WorkflowOnFailureDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `on_failure`
+    this.expect(TokenType.COLON, 'Expected ":" after "on_failure"');
+
+    const policyStart = this.peek().span.start;
+    const token = this.peek();
+    let policy: AST.FailurePolicyFail | AST.FailurePolicyEscalate;
+
+    if (token.type === TokenType.IDENTIFIER && token.value === 'fail') {
+      this.advance();
+      policy = {
+        kind: 'FailurePolicyFail',
+        span: this.makeSpan(policyStart, this.previous().span.end),
+      };
+    } else if (
+      token.type === TokenType.IDENTIFIER &&
+      token.value === 'escalate'
+    ) {
+      this.advance();
+      this.expect(TokenType.LPAREN, 'Expected "(" after "escalate"');
+      const persona = this.parsePersonaReference();
+      let maxRounds: AST.NumberLiteral | null = null;
+      if (this.match(TokenType.COMMA)) {
+        maxRounds = this.parseNumberLiteral();
+      }
+      this.expect(
+        TokenType.RPAREN,
+        'Expected ")" after the escalation arguments, e.g. escalate(Debugger, 2)'
+      );
+      policy = {
+        kind: 'FailurePolicyEscalate',
+        persona,
+        maxRounds,
+        span: this.makeSpan(policyStart, this.previous().span.end),
+      };
+    } else {
+      this.error('Expected a failure policy: "fail" or "escalate(Persona, N)"');
+    }
+
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'WorkflowOnFailureDeclaration',
+      policy,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -1478,6 +1595,38 @@ export class Parser {
       };
     }
 
+    // Gate step: gate(types, tests)
+    if (this.checkContextual('gate', TokenType.LPAREN)) {
+      this.advance(); // `gate`
+      this.expect(TokenType.LPAREN, 'Expected "(" after "gate"');
+      const gates: AST.Identifier[] = [];
+      if (!this.check(TokenType.RPAREN)) {
+        do {
+          if (
+            !this.check(TokenType.IDENTIFIER) &&
+            !this.check(TokenType.PERSONA_ID)
+          ) {
+            this.error(
+              'Expected a gate name declared in the workflow "gates" block, e.g. gate(tests)'
+            );
+          }
+          gates.push(this.parseIdentifier());
+        } while (this.match(TokenType.COMMA));
+      }
+      this.expect(TokenType.RPAREN, 'Expected ")" after gate names');
+      if (gates.length === 0) {
+        this.errorAt(
+          'gate() requires at least one gate name, e.g. gate(tests)',
+          this.makeSpan(start, this.previous().span.end)
+        );
+      }
+      return {
+        kind: 'WorkflowGateExpr',
+        gates,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
     // Function call
     if (
       this.check(TokenType.IDENTIFIER) &&
@@ -1826,6 +1975,12 @@ export class Parser {
 
     // Identifier
     if (this.check(TokenType.IDENTIFIER) || this.check(TokenType.PERSONA_ID)) {
+      return this.parseIdentifier();
+    }
+
+    // `input` and `output` are keywords in declaration positions, and the
+    // values runtime conditions refer to (`when: !isEmpty(input)`).
+    if (this.checkKeyword('input') || this.checkKeyword('output')) {
       return this.parseIdentifier();
     }
 
@@ -4068,6 +4223,19 @@ export class Parser {
   private checkKeyword(keyword: string): boolean {
     const token = this.peek();
     return token.type === TokenType.KEYWORD && token.value === keyword;
+  }
+
+  /**
+   * True when the current token is the identifier `word` and the next token
+   * has type `next`: recognizes contextual keywords without reserving them.
+   */
+  private checkContextual(word: string, next: TokenType): boolean {
+    const token = this.peek();
+    return (
+      token.type === TokenType.IDENTIFIER &&
+      token.value === word &&
+      this.peekNext()?.type === next
+    );
   }
 
   private match(...types: TokenType[]): boolean {

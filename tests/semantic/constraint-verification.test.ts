@@ -76,16 +76,19 @@ describe('Expression constraint verification', () => {
       ).toEqual([ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION]);
     });
 
+    // `model` and `tier` are runtime properties with their own diagnostics
+    // (E_SEMANTIC_020/021): these tests use neutral field names.
     it('verifies string equality and inequality', () => {
       expect(
         codes(
-          analyzePersona('  model: "gpt"\n  constraints { model == "claude" }')
-            .errors
+          analyzePersona(
+            '  style: "terse"\n  constraints { style == "verbose" }'
+          ).errors
         )
       ).toEqual([ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION]);
 
       const { errors, warnings } = analyzePersona(
-        '  model: "gpt"\n  constraints { model != "claude" }'
+        '  style: "terse"\n  constraints { style != "verbose" }'
       );
       expect(errors).toEqual([]);
       expect(warnings).toEqual([]);
@@ -130,7 +133,7 @@ describe('Expression constraint verification', () => {
 
     it('warns for membership constraints', () => {
       const { errors, warnings } = analyzePersona(
-        '  tier: "gold"\n  constraints { tier in ["gold", "silver"] }'
+        '  plan: "gold"\n  constraints { plan in ["gold", "silver"] }'
       );
 
       expect(errors).toEqual([]);

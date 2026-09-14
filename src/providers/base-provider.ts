@@ -98,7 +98,7 @@ export abstract class BaseProvider implements Provider {
 
     return this.withRetry(async () => {
       return this.doComplete(request);
-    });
+    }, request.signal);
   }
 
   /**
@@ -198,7 +198,10 @@ export abstract class BaseProvider implements Provider {
   /**
    * Retry logic with exponential backoff
    */
-  protected async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+  protected async withRetry<T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
     const maxRetries = this.config.maxRetries || 3;
     const retryDelay = this.config.retryDelay || 1000;
 
@@ -210,8 +213,8 @@ export abstract class BaseProvider implements Provider {
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
 
-        // Don't retry on client errors (4xx)
-        if (this.isClientError(error)) {
+        // Don't retry on client errors (4xx) or on cancelled requests
+        if (this.isClientError(error) || signal?.aborted) {
           throw error;
         }
 
@@ -263,6 +266,15 @@ export abstract class BaseProvider implements Provider {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
+    // The caller's signal (a cancelled workflow run) aborts the request too.
+    const external = options.signal ?? undefined;
+    const onExternalAbort = () => controller.abort();
+    if (external?.aborted) {
+      controller.abort();
+    } else {
+      external?.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
     try {
       const response = await fetch(url, {
         ...options,
@@ -273,14 +285,20 @@ export abstract class BaseProvider implements Provider {
         },
       });
 
-      clearTimeout(timeoutId);
       return response;
     } catch (error) {
-      clearTimeout(timeoutId);
       if (error instanceof Error && error.name === 'AbortError') {
-        throw new Error(`Request timeout after ${timeout}ms`);
+        throw new Error(
+          external?.aborted
+            ? 'Request cancelled'
+            : `Request timeout after ${timeout}ms`,
+          { cause: error }
+        );
       }
       throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      external?.removeEventListener('abort', onExternalAbort);
     }
   }
 

@@ -204,6 +204,9 @@ export const WORKFLOW_PROPERTIES: string[] = [
   'timeout',
   'retry',
   'fallback',
+  'when',
+  'gates',
+  'on_failure',
 ];
 
 export const SKILL_PROPERTIES: string[] = [
@@ -215,6 +218,8 @@ export const SKILL_PROPERTIES: string[] = [
 ];
 
 export const CONFIG_PROPERTIES: string[] = [
+  'tier',
+  'prompt_cache',
   'model',
   'temperature',
   'max_tokens',
