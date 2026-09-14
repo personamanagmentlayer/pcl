@@ -32,6 +32,16 @@ Comprehensive governance framework for AI personas using the PCL Standard Librar
 >   control.
 > - **Workflow iteration** is bounded: feedback loops declare a maximum number
 >   of rounds (`A <->(3) B`).
+> - **Deterministic gates** (`gates { tests: "typescript.test" }`,
+>   `gate(tests)`) make a workflow depend on verifiers registered by the host
+>   application. Gates fail closed and cannot be bypassed by `retry` or
+>   `fallback`.
+> - **Failure policies** (`retry`, `on_failure: escalate(P, N)`, `timeout`,
+>   `fallback`, `when`) are enforced by the runtime, with compile-time bounds.
+> - **Model selection** is declarative (`tier: fast | balanced | deep`) and
+>   resolved by the host; a persona cannot name its own model or provider.
+>
+> See the [governed execution guide](guides/GOVERNED-EXECUTION.md).
 >
 > Until native enforcement is available, enforce tool permissions, approvals
 > and audit requirements in the host that executes the persona, for example

@@ -632,6 +632,131 @@ Suggestion: Remove or relax one of the two constraints
 
 ---
 
+### E_SEMANTIC_016: Unknown or Unused Gate
+
+**Severity**: Error (unknown gate) / Warning (unused or empty gates block)
+
+**Description**: A `gate(...)` step names a gate that the workflow's `gates` block does not declare, or a declared gate is never used by any `gate(...)` step. An unused gate verifies nothing while suggesting that the workflow is verified.
+
+**Example**:
+
+```pcl
+workflow Release {
+  gates { tests: "typescript.test" }
+  steps: Developer -> gate(tests, lint)
+}
+```
+
+**Rich Error Message**:
+
+```
+Unknown gate 'lint': it is not declared in the workflow's gates block
+
+Suggestion: Declare it, e.g. gates { lint: "typescript.test" }
+```
+
+**Quick Fix**: Declare the gate in the `gates` block, or remove the reference. For an unused gate, add a `gate(name)` step or remove the binding.
+
+---
+
+### E_SEMANTIC_017: Duplicate Workflow Member
+
+**Severity**: Error
+
+**Description**: A workflow declares `steps`, `input`, `output`, `timeout`, `retry`, `fallback`, `when`, `gates` or `on_failure` more than once, or a `gates` block binds the same name twice. The runtime refuses such workflows instead of picking one declaration.
+
+**Quick Fix**: Keep a single declaration.
+
+---
+
+### E_SEMANTIC_018: Invalid Verifier Identifier
+
+**Severity**: Error
+
+**Description**: A gate is bound to something that is not a verifier identifier. Identifiers are lowercase segments separated by `.` or `-` (at most 128 characters), for example `typescript.typecheck`. A PCL file never contains a command or a path: the host application registers the verifier that an identifier refers to.
+
+**Example**:
+
+```pcl
+workflow Release {
+  gates { tests: "npm test" }
+  steps: gate(tests)
+}
+```
+
+**Quick Fix**: Reference a verifier registered by the host, e.g. `tests: "typescript.test"`, and register its implementation with `VerifierRegistry` (see the [governed execution guide](../guides/GOVERNED-EXECUTION.md)).
+
+---
+
+### E_SEMANTIC_019: Invalid Failure Policy or Runtime Condition
+
+**Severity**: Error
+
+**Description**: A failure policy or a condition evaluated by the runtime is outside what the runtime supports:
+
+| Construct                          | Rule                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------ |
+| `retry: N` / `retry: { count: N }` | `N` is an integer between 0 and 10                                                   |
+| `retry.backoff`                    | `constant`, `linear` or `exponential` (`fibonacci` and `random` are not implemented) |
+| `retry.delay`, `retry.maxDelay`    | between 0 and 24h; `maxDelay` ≥ `delay`                                              |
+| `timeout`                          | between 1ms and 24h                                                                  |
+| `on_failure: escalate(P, N)`       | `N` is an integer between 1 and 10                                                   |
+| `when`                             | may reference `input` only                                                           |
+| `if`                               | may reference `input` and `result`                                                   |
+| `loop … while` / `until`           | may reference `input`, `result` and `iteration`                                      |
+| `loop … for x in e`                | `e` may reference `input` and `result`                                               |
+
+Conditions support literals, comparisons, arithmetic, `!`, `&&`, `||`, member access, parentheses and the functions `length`, `isEmpty`, `isNull` and `isDefined`. The runtime fails a run whose condition uses anything else, instead of treating it as false.
+
+**Example**:
+
+```pcl
+workflow Nightly {
+  when: is_business_hours
+  steps: Report
+}
+```
+
+**Rich Error Message**:
+
+```
+'is_business_hours' is not available in a when condition
+
+Suggestion: Only 'input' can be referenced here
+```
+
+**Quick Fix**: Express the condition over the values the runtime provides, e.g. `when: !isEmpty(input)`. Decisions that depend on external state belong in the host application.
+
+---
+
+### E_SEMANTIC_020: Invalid Tier
+
+**Severity**: Error
+
+**Description**: A persona's `tier` is not one of `fast`, `balanced` or `deep`. Tiers describe the model class a persona needs; the host application maps each tier to a concrete model.
+
+**Quick Fix**: Use `tier: fast`, `tier: balanced` or `tier: deep`.
+
+---
+
+### E_SEMANTIC_021: Property Not Applied
+
+**Severity**: Warning
+
+**Description**: A persona property is not applied by the runtime: `model` and `provider` (the host selects providers and models), or `temperature` / `max_tokens` written as something other than a number literal.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  model: "claude-opus-5"
+}
+```
+
+**Quick Fix**: Declare the model class with `tier` and map it in the host with `createRuntime({ tierModels })`. Write `temperature` and `max_tokens` as literals.
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

@@ -12,7 +12,98 @@ either verified by the compiler or reported as unverified, and the CLI no longer
 hides diagnostics. See the
 [migration guide](docs/guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md).
 
-### ⚠️ Breaking Changes
+Workflows can now depend on deterministic gates, and the runtime enforces the
+failure policies the language already accepted (`retry`, `timeout`,
+`fallback`, `when`) plus `on_failure`. Personas declare model tiers and prompt
+caching; an offline evaluation harness, workflow tracing and git transactions
+complete the governed execution toolchain. See the
+[governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
+
+### ⚠️ Breaking Changes (governed execution)
+
+- **Provider failures fail the step.** `PersonaInstance.process()` and
+  `processStream()` throw `ProviderInvocationError` instead of returning
+  `"Error generating response: …"` as content; a workflow whose model calls
+  fail no longer ends `completed`.
+- **Workflows refuse personas without a provider**, unregistered verifiers,
+  unmapped tiers and unsupported conditions (`WorkflowConfigurationError`).
+- **`when:` now has an effect.** It was parsed as a plain property and ignored;
+  it is now a precondition, and a false condition skips the run (`skipped`).
+- **`retry`, `timeout` and `fallback` are enforced**, and validated
+  (`E_SEMANTIC_019`): retry counts 0–10, timeouts 1ms–24h, backoff
+  `constant | linear | exponential`. `fibonacci` and `random` backoff and
+  unknown retry options are rejected. Jitter now defaults to `true`.
+- **Runtime conditions are strict**: `if`, `loop … while/until/for` and `when`
+  may only reference the values the runtime provides, and unsupported
+  expressions fail instead of evaluating to `false`.
+- **`loop X` without `times`, `while`, `until` or `for` is rejected**
+  (`E_SEMANTIC_011`); it previously ran 100 times.
+- **Duplicate workflow members are errors** (`E_SEMANTIC_017`).
+- **`RuntimeEvent`** gains `workflow:skipped`, `workflow:gate`,
+  `workflow:retry`, `workflow:escalation` and `workflow:fallback`;
+  `workflow:step` is now emitted. `WorkflowStatus` gains `skipped`;
+  `WorkflowStepState` gains `id` and `name` and no longer carries input or
+  output.
+- **Team quorum failures throw `TeamQuorumError`**; configuration errors and
+  cancellations of members propagate instead of counting as missing answers.
+- **`Runtime.maxWorkflows`** is enforced as the number of concurrent runs.
+- **`createProviderAdapter()`** requires a model (tier mapping or
+  `{ defaultModel }`) instead of sending `"default"` to the API.
+- **Anthropic providers**: the model lists contain current models only
+  (Claude 3.x removed from the catalogs; legacy prices kept for cost
+  records); the SDK provider defaults to `claude-opus-5` and
+  `setDefaultModel()` accepts any identifier.
+
+### Added (governed execution)
+
+- `gates { name: "verifier.id" }` and `gate(a, b)` steps; `VerifierRegistry`,
+  `runVerifier`, `workflow:gate` events with evidence digests
+  (`E_SEMANTIC_016`, `E_SEMANTIC_018`).
+- `on_failure: fail | escalate(Persona, N)` with untrusted-content-delimited
+  failure reports.
+- Persona `tier: fast | balanced | deep` (`E_SEMANTIC_020`) and
+  `createRuntime({ tierModels })`; `prompt_cache: true`; `temperature` and
+  `max_tokens` are applied; `model` and `provider` are reported as not applied
+  (`E_SEMANTIC_021`).
+- Prompt caching for Anthropic (`cache_control` on the system prompt) and
+  cached-token usage for Anthropic and OpenAI (`cacheReadTokens`,
+  `cacheWriteTokens`); cache-aware pricing in `CostCalculator`, which now
+  reports unpriced models.
+- `loop Step for item in input` iterates over lists.
+- Composition by name runs the composed workflow with its own policies;
+  cycles are refused.
+- `Runtime.load()` registers workflows; `runWorkflow(name, input, { signal, workspace })`.
+- `@pcl/sdk/eval`: `ScriptedProvider`, `runEvalSuite`, `loadEvalSuite`; CLI
+  `pcl eval <suite.json> [--json]`; example suite in `examples/eval`.
+- `@pcl/sdk/observability`: `traceWorkflows()` (OpenTelemetry spans with
+  `gen_ai.*` attributes, no content by default), `createRunRecorder()` (audit
+  records per run without content) and `redact()`.
+- `@pcl/sdk/verifiers`: `createProcessVerifier`, `createContainerVerifier`.
+- `@pcl/sdk/transactions`: `GitTransaction`, `runInGitTransaction`.
+
+### Fixed (governed execution)
+
+- The message being processed was sent twice to providers (as history and as
+  prompt).
+- History messages received from a workflow or from the host were sent as
+  assistant turns by every SDK provider and by the provider adapter.
+- `loop … for` ignored its iterable and ran 100 times; `A :: Workflow`
+  skipped the workflow silently.
+- A cancelled workflow ended with status `failed` instead of `cancelled`;
+  choice branches swallowed cancellations; team member timers leaked.
+- `initTelemetry()` registered an OTLP trace exporter even with tracing
+  disabled.
+- Current Anthropic models reject `temperature`/`top_p`: providers omit them
+  and report `droppedParameters`. Refusals are reported as errors.
+- OpenAI streaming never reported usage (`stream_options.include_usage`).
+- `BaseProvider` retried cancelled requests.
+
+### Removed (governed execution)
+
+- `RetryConfig` export of `@pcl/sdk/runtime` (unused by the runtime; failure
+  policies are declared in PCL).
+
+### ⚠️ Breaking Changes (bounded iteration)
 
 - **Feedback loops must declare a bound.** `A <-> B` is a compile error
   (`E_SEMANTIC_011`); write `A <->(3) B`. The runtime refuses to execute a loop

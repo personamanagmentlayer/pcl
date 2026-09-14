@@ -390,6 +390,142 @@ workflow CodeReviewLoop {
 }
 ```
 
+- **Counted loops need a bound**: `loop Step` without `times`, `while`,
+  `until` or `for` is rejected
+  ([E_SEMANTIC_011](ERROR-CODES.md#e_semantic_011-unbounded-feedback-loop)).
+- **`loop Step for item in input`** runs `Step` once per element of a list
+  and returns the list of results; a list longer than 100 elements fails the
+  run.
+
+#### Deterministic Gates
+
+A gate makes a workflow depend on objective evidence — tests, type checks,
+static analysis — instead of a model's assessment of its own work.
+
+```pcl
+workflow SafeRefactor {
+  gates {
+    types: "typescript.typecheck"
+    tests: "typescript.test"
+  }
+
+  steps: Developer -> gate(types, tests) -> Reviewer
+}
+```
+
+- `gates` binds local names to **verifier identifiers**: lowercase segments
+  separated by `.` or `-`. A PCL file never contains a command or a path
+  ([E_SEMANTIC_018](ERROR-CODES.md#e_semantic_018-invalid-verifier-identifier)).
+  The host application registers the verifier behind each identifier.
+- `gate(a, b)` is a step: it passes its input through unchanged when every
+  named gate passes, checked in order, and fails the step otherwise.
+- Undeclared gates are errors and unused gates are warnings
+  ([E_SEMANTIC_016](ERROR-CODES.md#e_semantic_016-unknown-or-unused-gate)).
+- Fail closed: a verifier that throws, times out, returns a malformed result
+  or reports `error` fails the gate. A workflow that references a verifier the
+  host did not register is refused before its first step.
+- Each result emits a `workflow:gate` event with the SHA-256 digest of the
+  verifier's evidence.
+
+#### Failure Policies
+
+```pcl
+workflow SafeRefactor {
+  gates { tests: "typescript.test" }
+
+  retry: { count: 2, delay: 1s, backoff: exponential, maxDelay: 30s }
+  on_failure: escalate(Debugger, 2)
+  timeout: 30m
+  fallback: SafeResponder
+  when: !isEmpty(input)
+
+  steps: Developer -> gate(tests) -> Reviewer
+}
+```
+
+When a step fails, the runtime applies, in order:
+
+| Order | Option                       | Applies to                                                                            | Bound                                              |
+| ----- | ---------------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| 1     | `retry`                      | failed model calls of persona and team steps — **never gates**                        | 0–10 attempts, backoff with full jitter by default |
+| 2     | `on_failure: escalate(P, N)` | failed persona, team and gate steps                                                   | 1–10 rounds                                        |
+| 3     | the run fails                | —                                                                                     | —                                                  |
+| 4     | `fallback: P`                | execution failures only — **never** after a gate failure, a timeout or a cancellation | one invocation                                     |
+
+- **Escalation**: persona `P` receives a failure report (step, error class,
+  round, and the verifier output and failed input in sections marked
+  untrusted). Its answer becomes the new input of the failed step, which runs
+  again. A failed gate is re-verified: a manipulated diagnosis cannot make a
+  gate pass.
+- **`timeout`** bounds the whole run (1ms–24h). On expiry, in-flight model calls
+  are cancelled and the run fails.
+- **`when`** is a precondition over `input`. When it is false, no step runs,
+  the run ends with status `skipped` and returns its input. Verifier
+  registrations are still checked first: a misconfigured host fails even for
+  runs that would be skipped.
+- **Model failures fail the step.** A provider error is never passed to the
+  next step as response text.
+- `backoff` accepts `constant`, `linear` and `exponential`. `jitter` defaults
+  to `true`; unknown retry options are parse errors.
+- Invalid bounds are reported by
+  [E_SEMANTIC_019](ERROR-CODES.md#e_semantic_019-invalid-failure-policy-or-runtime-condition).
+
+#### Runtime Conditions
+
+`when`, `if` and loop conditions are evaluated by the runtime, not by a model.
+They support literals, comparisons, arithmetic, `!`, `&&`, `||`, member access,
+parentheses and the functions `length`, `isEmpty`, `isNull` and `isDefined`.
+
+| Position                 | Available names                                     |
+| ------------------------ | --------------------------------------------------- |
+| `when`                   | `input`                                             |
+| `if … then … else`       | `input`, `result`                                   |
+| `loop … while` / `until` | `input`, `result` (previous iteration), `iteration` |
+| `loop … for x in e`      | `input`, `result`                                   |
+
+Anything else is a compile error, and the runtime refuses it rather than
+evaluating it as false.
+
+#### Composition by Name
+
+`A :: (B -> C)` composes a workflow, persona or team `A` with the expression on
+its right. A composed workflow runs with its own gates, retry, `on_failure`,
+`timeout` (scoped to that workflow), `when` and `fallback`. Composition cycles
+and nesting deeper than 10 levels are refused before the run starts.
+
+> `A :: B` with two bare names reads as the qualified name `A::B`: parenthesize
+> the right operand.
+
+### Persona Tiers and Prompt Caching
+
+```pcl
+persona Formatter {
+  intent: "Format summaries"
+  tier: fast
+  prompt_cache: true
+  temperature: 0.2
+  max_tokens: 1024
+}
+```
+
+- **`tier`** (`fast`, `balanced`, `deep`) declares the model class a persona
+  needs ([E_SEMANTIC_020](ERROR-CODES.md#e_semantic_020-invalid-tier)). The host
+  maps tiers to models:
+  `createRuntime({ tierModels: { fast: { model: 'claude-haiku-4-5' } } })`.
+  A persona whose tier the host did not map fails when invoked instead of
+  silently using another model. A provider set with `setPersonaProvider`
+  takes precedence over the tier.
+- **`prompt_cache: true`** asks providers to cache the persona's system prompt
+  (Anthropic: a cache breakpoint on the system prompt; OpenAI caches
+  automatically). A cache write costs more than a normal input token and a
+  read costs much less, so enable it for personas invoked repeatedly — in
+  loops, feedback loops or retries.
+- **`temperature`** and **`max_tokens`** are applied when written as number
+  literals. Providers omit sampling parameters for models that reject them
+  and record them in `metadata.context.droppedParameters`.
+- **`model`** and **`provider`** are not applied: the host selects providers
+  and models ([E_SEMANTIC_021](ERROR-CODES.md#e_semantic_021-property-not-applied)).
+
 ### Type Declaration
 
 ```ebnf
