@@ -4,7 +4,8 @@
 > **Last Updated**: 2026-09-14
 
 Complete reference for the PCL Runtime event system: the `RuntimeEvent` union
-actually emitted by `Runtime`, the `EventEmitter` that dispatches it, the
+actually emitted by `Runtime`, how handlers are dispatched, the optional
+`EventEmitter` utility, the
 built-in loggers, and the analytics/error-tracking/database adapters.
 
 This document only describes behavior found in
@@ -34,12 +35,12 @@ which this reference links to rather than duplicates.
 ## Overview
 
 `Runtime` (from `src/runtime/index.ts`) emits a single, closed union of
-events — `RuntimeEvent` — through its own internal `EventEmitter`. There is no
+events — `RuntimeEvent` — to the handlers registered with `runtime.on()`. There is no
 `EventEmitter`-style string/args API (`runtime.on('name', (...args) => …)`);
 handlers always receive one fully-typed event object.
 
 ```typescript
-import type { RuntimeEvent } from '../../src/runtime/index.js';
+import type { RuntimeEvent } from '@pcl/sdk/runtime';
 
 runtime.on((event: RuntimeEvent) => {
   if (event.type === 'workflow:failed') {
@@ -48,8 +49,24 @@ runtime.on((event: RuntimeEvent) => {
 });
 ```
 
-`Runtime#on` (and the other subscription methods) delegate to the
-`EventEmitter` documented below.
+`runtime.on(handler)` returns an unsubscribe function. Handlers are called
+through [`dispatchRuntimeEvent`](#dispatchruntimeevent): a handler that throws
+or rejects never affects the emitting run. `Runtime` reports the failure as an
+`error` event (`context: { event: <original type> }`); a handler failing on an
+`error` event is only logged, so failures cannot recurse.
+
+`Runtime` has no `onType`/`onFiltered`. For typed or filtered subscriptions,
+feed an [`EventEmitter`](#eventemitter):
+
+```typescript
+import { createEventEmitter } from '@pcl/sdk/runtime';
+
+const emitter = createEventEmitter();
+runtime.on((event) => emitter.emit(event));
+emitter.onType('workflow:gate', (event) =>
+  console.log(event.gate, event.status)
+);
+```
 
 ---
 
@@ -60,26 +77,26 @@ as a closed discriminated union of 18 members. `RuntimeEventType` (from
 `src/runtime/events/types.ts`) is `RuntimeEvent['type']` — the union of all
 18 discriminant strings.
 
-| `type`                     | Payload fields (beyond `type`)                                                                                                                                                 | Emitted when                                                                                                                         |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `persona:activated`        | `persona: PersonaState`                                                                                                                                                        | A persona is activated.                                                                                                              |
-| `persona:deactivated`      | `persona: PersonaState`                                                                                                                                                        | A persona is deactivated.                                                                                                            |
-| `persona:message`          | `persona: PersonaState`, `message: Message`                                                                                                                                    | A persona receives a message.                                                                                                        |
-| `persona:response`         | `persona: PersonaState`, `response: Response`                                                                                                                                  | A persona produces a response.                                                                                                       |
-| `team:formed`              | `team: TeamState`                                                                                                                                                              | `Runtime.load()` creates a team (register handlers before loading to receive it).                                                    |
-| `team:disbanded`           | `team: TeamState`                                                                                                                                                              | `Runtime.reset()` clears a team, once per team.                                                                                      |
-| `team:merge`               | `team: TeamState`, `responses: Response[]`, `merged: Response`                                                                                                                 | A team merges member responses into one.                                                                                             |
-| `workflow:started`         | `workflow: WorkflowState`                                                                                                                                                      | A workflow run starts.                                                                                                               |
-| `workflow:step`            | `workflow: WorkflowState`, `step: WorkflowStepState`                                                                                                                           | A workflow step changes state (started, succeeded, failed, skipped).                                                                 |
-| `workflow:completed`       | `workflow: WorkflowState`                                                                                                                                                      | A workflow run completes successfully.                                                                                               |
-| `workflow:failed`          | `workflow: WorkflowState`, `error: string`, `errorCode?: string`                                                                                                               | A workflow run fails without a usable fallback.                                                                                      |
-| `workflow:skipped`         | `workflow: WorkflowState`                                                                                                                                                      | A workflow run is skipped because its `when` condition is false.                                                                     |
-| `workflow:gate`            | `workflow: WorkflowState`, `stepId: string`, `gate: string`, `verifier: string`, `status: 'pass' \| 'fail' \| 'error'`, `durationMs: number`, `evidenceDigest: string \| null` | A verifier gate is evaluated. See [Governed Execution](../guides/GOVERNED-EXECUTION.md#running-a-workflow).                          |
-| `workflow:retry`           | `workflow: WorkflowState`, `stepId: string`, `attempt: number`, `maxRetries: number`, `delayMs: number`, `errorCode: string`                                                   | A failed step is retried.                                                                                                            |
-| `workflow:escalation`      | `workflow: WorkflowState`, `stepId: string`, `persona: string`, `round: number`, `maxRounds: number`, `errorCode: string`                                                      | A failed step is escalated to another persona.                                                                                       |
-| `workflow:fallback`        | `workflow: WorkflowState`, `persona: string`, `errorCode: string`                                                                                                              | A workflow failure is handled by a fallback persona instead of propagating.                                                          |
-| `workflow:iteration-limit` | `workflow: WorkflowState`, `operator: '<->' \| 'loop'`, `limit: number`                                                                                                        | A bounded feedback loop (`<->`) or `loop` hits its configured iteration bound.                                                       |
-| `error`                    | `error: Error`, `context?: Record<string, unknown>`                                                                                                                            | An unhandled runtime error, including a handler error re-emitted by the `EventEmitter` itself (see [`EventEmitter`](#eventemitter)). |
+| `type`                     | Payload fields (beyond `type`)                                                                                                                                                 | Emitted when                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `persona:activated`        | `persona: PersonaState`                                                                                                                                                        | A persona is activated.                                                                                                     |
+| `persona:deactivated`      | `persona: PersonaState`                                                                                                                                                        | A persona is deactivated.                                                                                                   |
+| `persona:message`          | `persona: PersonaState`, `message: Message`                                                                                                                                    | A persona receives a message.                                                                                               |
+| `persona:response`         | `persona: PersonaState`, `response: Response`                                                                                                                                  | A persona produces a response.                                                                                              |
+| `team:formed`              | `team: TeamState`                                                                                                                                                              | `Runtime.load()` creates a team (register handlers before loading to receive it).                                           |
+| `team:disbanded`           | `team: TeamState`                                                                                                                                                              | `Runtime.reset()` clears a team, once per team.                                                                             |
+| `team:merge`               | `team: TeamState`, `responses: Response[]`, `merged: Response`                                                                                                                 | A team merges member responses into one.                                                                                    |
+| `workflow:started`         | `workflow: WorkflowState`                                                                                                                                                      | A workflow run starts.                                                                                                      |
+| `workflow:step`            | `workflow: WorkflowState`, `step: WorkflowStepState`                                                                                                                           | A workflow step changes state (started, succeeded, failed, skipped).                                                        |
+| `workflow:completed`       | `workflow: WorkflowState`                                                                                                                                                      | A workflow run completes successfully.                                                                                      |
+| `workflow:failed`          | `workflow: WorkflowState`, `error: string`, `errorCode?: string`                                                                                                               | A workflow run fails without a usable fallback.                                                                             |
+| `workflow:skipped`         | `workflow: WorkflowState`                                                                                                                                                      | A workflow run is skipped because its `when` condition is false.                                                            |
+| `workflow:gate`            | `workflow: WorkflowState`, `stepId: string`, `gate: string`, `verifier: string`, `status: 'pass' \| 'fail' \| 'error'`, `durationMs: number`, `evidenceDigest: string \| null` | A verifier gate is evaluated. See [Governed Execution](../guides/GOVERNED-EXECUTION.md#running-a-workflow).                 |
+| `workflow:retry`           | `workflow: WorkflowState`, `stepId: string`, `attempt: number`, `maxRetries: number`, `delayMs: number`, `errorCode: string`                                                   | A failed step is retried.                                                                                                   |
+| `workflow:escalation`      | `workflow: WorkflowState`, `stepId: string`, `persona: string`, `round: number`, `maxRounds: number`, `errorCode: string`                                                      | A failed step is escalated to another persona.                                                                              |
+| `workflow:fallback`        | `workflow: WorkflowState`, `persona: string`, `errorCode: string`                                                                                                              | A workflow failure is handled by a fallback persona instead of propagating.                                                 |
+| `workflow:iteration-limit` | `workflow: WorkflowState`, `operator: '<->' \| 'loop'`, `limit: number`                                                                                                        | A bounded feedback loop (`<->`) or `loop` hits its configured iteration bound.                                              |
+| `error`                    | `error: Error`, `context?: Record<string, unknown>`                                                                                                                            | An unhandled runtime error, including a failed handler reported by `Runtime` or `EventEmitter` (see [Overview](#overview)). |
 
 ### `RuntimeEventHandler`
 
@@ -185,7 +202,7 @@ export type TypedEventHandler<T extends RuntimeEventType> = (
 without a manual type guard:
 
 ```typescript
-import type { TypedEventHandler } from '../../src/runtime/events/types.js';
+import type { TypedEventHandler } from '@pcl/sdk/runtime';
 
 const onGate: TypedEventHandler<'workflow:gate'> = (event) => {
   // event.status, event.gate, event.verifier, event.durationMs are all typed
@@ -243,7 +260,7 @@ handler cannot recurse.
 ### Example
 
 ```typescript
-import { createEventEmitter } from '../../src/runtime/events/emitter.js';
+import { createEventEmitter } from '@pcl/sdk/runtime';
 
 const emitter = createEventEmitter();
 
@@ -283,9 +300,9 @@ export function dispatchRuntimeEvent(
 Iterates `handlers`, invoking each with `event`. A handler that throws
 synchronously is caught immediately; a handler that returns a thenable has
 `.then(undefined, (err) => onError(err, event))` attached so a later
-rejection is also routed to `onError`. This is the low-level primitive
-`EventEmitter#emit`/`emitAsync` build on; use it directly only when building
-a custom dispatch loop outside `EventEmitter`.
+rejection is also routed to `onError`. `Runtime`, `PersonaInstance`,
+`TeamInstance` and the workflow executor emit through it; `EventEmitter` has
+its own equivalent loop. Use it directly only when writing a custom emitter.
 
 ---
 
@@ -318,7 +335,7 @@ written with `console.error` for `level: 'error'` and `console.log`
 otherwise.
 
 ```typescript
-import { createConsoleLogger } from '../../src/runtime/events/index.js';
+import { createConsoleLogger } from '@pcl/sdk/runtime';
 
 runtime.on(createConsoleLogger({ level: 'warn', colors: false }));
 ```
@@ -355,11 +372,12 @@ export interface StructuredLogEntry {
 `error` is populated for `type: 'error'` events (from the `Error` object)
 and for `workflow:failed` (`name` is the `errorCode`, `message` is the
 summary's `error` text). A throwing `output` function is not caught inside
-the logger itself; it propagates to whatever dispatches the handler (the
-`EventEmitter`'s per-handler isolation, if used through `runtime.on`).
+the logger itself; it propagates to whatever dispatches the handler, which
+isolates it (`Runtime` reports it as an `error` event, see
+[Overview](#overview)).
 
 ```typescript
-import { createStructuredLogger } from '../../src/runtime/events/index.js';
+import { createStructuredLogger } from '@pcl/sdk/runtime';
 
 runtime.on(
   createStructuredLogger({
@@ -396,7 +414,7 @@ Call `close()` on shutdown to flush pending writes and close the stream —
 failing to do so can lose the last (debounced) batch.
 
 ```typescript
-import { createFileLogger } from '../../src/runtime/events/index.js';
+import { createFileLogger } from '@pcl/sdk/runtime';
 
 const fileLogger = createFileLogger({ directory: './logs', maxFiles: 10 });
 runtime.on(fileLogger.handler);
@@ -467,7 +485,7 @@ The handler calls
 thrown back into the runtime.
 
 ```typescript
-import { createAnalyticsAdapter } from '../../src/runtime/events/index.js';
+import { createAnalyticsAdapter } from '@pcl/sdk/runtime';
 
 runtime.on(
   createAnalyticsAdapter({
@@ -527,7 +545,7 @@ the most recent `BREADCRUMBS_PER_ERROR = 10` breadcrumbs are attached to the
 logged (`console.error('[ErrorTrackingAdapter] Failed to capture error:', captureError)`).
 
 ```typescript
-import { createErrorTrackingAdapter } from '../../src/runtime/events/index.js';
+import { createErrorTrackingAdapter } from '@pcl/sdk/runtime';
 
 runtime.on(
   createErrorTrackingAdapter({
@@ -596,7 +614,7 @@ flush timer, flushes once more, and calls `provider.close?.()`.
 | `workflowExecutionsTable` (`pcl_workflow_executions`) | `workflow:completed`, `workflow:failed`, `workflow:skipped`                                                           | `runId`, `workflow`, `status`, `durationMs`, `errorCode`, `fallbackUsed`, `timestamp`                                                                                                                                                    |
 
 ```typescript
-import { createDatabaseAdapter } from '../../src/runtime/events/index.js';
+import { createDatabaseAdapter } from '@pcl/sdk/runtime';
 
 const db = createDatabaseAdapter({
   provider: postgresProvider,
@@ -673,4 +691,4 @@ table below maps each removed name to what to use instead.
 | `timestamp` field on every event                                                                                                                                                                                     | Removed. `RuntimeEvent` members carry no `timestamp` field; handlers that need one should read their own clock (`Date.now()`) when the event is received, or use `StructuredLoggerConfig.now` for logger output                              |
 | `PersonaBeforeEvent`, `PersonaAfterEvent`, `PersonaErrorEvent`, `WorkflowStartEvent`, `WorkflowCompleteEvent`, `WorkflowErrorEvent`, `LLMCallEvent`, `LLMResponseEvent`, `LLMErrorEvent` (exported types)            | Removed. Use `Extract<RuntimeEvent, { type: '...' }>`, or the `TypedEventHandler<T>` helper documented above                                                                                                                                 |
 | `PersonaBeforeListener`, `WorkflowCompleteListener`, `LLMResponseListener`, etc. (listener aliases)                                                                                                                  | Removed. Use `RuntimeEventHandler` or `TypedEventHandler<T>`                                                                                                                                                                                 |
-| `runtime.once(event, listener)` / `runtime.off(event, listener)` / `runtime.listeners(event)` / `runtime.listenerCount(event)` / `runtime.removeAllListeners(event)` (Node `EventEmitter`-style, per-event-name API) | Removed. Use `EventEmitter#on` / `onFiltered` / `onType` (each returns an unsubscribe function in place of a separate `off`), and `EventEmitter#clear()` in place of `removeAllListeners()`                                                  |
+| `runtime.once(event, listener)` / `runtime.off(event, listener)` / `runtime.listeners(event)` / `runtime.listenerCount(event)` / `runtime.removeAllListeners(event)` (Node `EventEmitter`-style, per-event-name API) | Removed. `runtime.on(handler)` returns an unsubscribe function in place of `off`; for per-type or filtered subscriptions and `clear()`, feed an `EventEmitter` (`runtime.on((event) => emitter.emit(event))`)                                |

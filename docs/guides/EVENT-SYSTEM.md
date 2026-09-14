@@ -37,9 +37,11 @@ context of running a workflow, see
 ## Quick start
 
 ```typescript
-import { Runtime } from '../../src/runtime/index.js';
+import { createRuntime } from '@pcl/sdk/runtime';
 
-const runtime = new Runtime(/* ... */);
+const runtime = createRuntime();
+runtime.setDefaultProvider(provider);
+runtime.load(program); // a parsed and analyzed program
 
 runtime.on((event) => {
   switch (event.type) {
@@ -55,9 +57,7 @@ runtime.on((event) => {
   }
 });
 
-await runtime.executeWorkflow('research-pipeline', {
-  topic: 'quantum sensors',
-});
+const result = await runtime.runWorkflow('ResearchPipeline', 'quantum sensors');
 ```
 
 `runtime.on(handler)` subscribes a `RuntimeEventHandler` to every event and
@@ -69,15 +69,21 @@ object and narrows on `event.type`.
 
 ## Subscribing
 
-`Runtime` exposes the same subscription surface as the underlying
-`EventEmitter` (`src/runtime/events/emitter.ts`):
+`Runtime` has a single subscription method, `on`. For typed or filtered
+subscriptions, forward its events to an `EventEmitter`
+(`src/runtime/events/emitter.ts`):
 
 ```typescript
+import { createEventEmitter } from '@pcl/sdk/runtime';
+
 const unsubscribeAll = runtime.on((event) => {
   // fires for every RuntimeEvent
 });
 
-const unsubscribeGates = runtime.onType('workflow:gate', (event) => {
+const emitter = createEventEmitter();
+runtime.on((event) => emitter.emit(event));
+
+const unsubscribeGates = emitter.onType('workflow:gate', (event) => {
   // event is narrowed to the workflow:gate member — status, gate,
   // verifier, durationMs, evidenceDigest are all typed here
   if (event.status !== 'pass') {
@@ -102,7 +108,7 @@ need for a manual `if (event.type === '...')` narrow and a matching
 a predicate, without narrowing the payload type:
 
 ```typescript
-runtime.onFiltered(
+emitter.onFiltered(
   (event) => event.type.startsWith('workflow:'),
   (event) => {
     workflowAuditLog.push(event);
@@ -120,7 +126,7 @@ instead — see [Analytics](#analytics) and
 ## Logging to the console
 
 ```typescript
-import { createConsoleLogger } from '../../src/runtime/events/index.js';
+import { createConsoleLogger } from '@pcl/sdk/runtime';
 
 runtime.on(
   createConsoleLogger({
@@ -142,7 +148,7 @@ down to retries, escalations, fallbacks, iteration limits, and failures.
 ## Logging to files
 
 ```typescript
-import { createFileLogger } from '../../src/runtime/events/index.js';
+import { createFileLogger } from '@pcl/sdk/runtime';
 
 const fileLogger = createFileLogger({
   directory: './logs',
@@ -174,7 +180,7 @@ to something other than a plain file — stdout for a container log
 collector, a custom transport, a test spy:
 
 ```typescript
-import { createStructuredLogger } from '../../src/runtime/events/index.js';
+import { createStructuredLogger } from '@pcl/sdk/runtime';
 
 runtime.on(
   createStructuredLogger({
@@ -196,7 +202,7 @@ tests to get deterministic timestamps.
 ## Analytics
 
 ```typescript
-import { createAnalyticsAdapter } from '../../src/runtime/events/index.js';
+import { createAnalyticsAdapter } from '@pcl/sdk/runtime';
 
 runtime.on(
   createAnalyticsAdapter({
@@ -222,10 +228,7 @@ execution.
 ## Error tracking
 
 ```typescript
-import {
-  createErrorTrackingAdapter,
-  getBreadcrumbs,
-} from '../../src/runtime/events/index.js';
+import { createErrorTrackingAdapter, getBreadcrumbs } from '@pcl/sdk/runtime';
 
 runtime.on(
   createErrorTrackingAdapter({
@@ -252,7 +255,7 @@ to a support ticket.
 ## Persisting runs and costs
 
 ```typescript
-import { createDatabaseAdapter } from '../../src/runtime/events/index.js';
+import { createDatabaseAdapter } from '@pcl/sdk/runtime';
 
 const db = createDatabaseAdapter({
   provider: postgresProvider, // { insert(table, data), insertMany?(table, rows), close?() }
@@ -290,7 +293,7 @@ Async handlers work correctly with error isolation, so `await`ing I/O
 (a webhook call, a database write your own logic controls) is safe:
 
 ```typescript
-import type { RuntimeEventHandler } from '../../src/runtime/index.js';
+import type { RuntimeEventHandler } from '@pcl/sdk/runtime';
 
 const notifyOnFailure: RuntimeEventHandler = async (event) => {
   if (event.type !== 'workflow:failed') return;
@@ -309,20 +312,20 @@ const notifyOnFailure: RuntimeEventHandler = async (event) => {
 runtime.on(notifyOnFailure);
 ```
 
-**Error isolation**: whether `emit` or `emitAsync` is used internally, a
-handler that throws synchronously or returns a rejecting promise cannot
-crash the runtime or block sibling handlers. `EventEmitter` catches the
-failure, increments its internal error count, logs it, and re-emits a
-synthetic `error` event (`{ type: 'error', error, context: { event: <original type>, handler: <fn.name> } }`)
-so other subscribers — e.g. an error-tracking adapter — still learn about
-the handler failure. Do not rely on your handler's exceptions surfacing any
-other way; if a handler must guarantee its own error is visible, catch it
-and log/report explicitly rather than assuming a throw propagates.
+**Error isolation**: a handler that throws synchronously or returns a
+rejecting promise cannot crash the runtime or block sibling handlers.
+`Runtime` catches the failure and emits a synthetic `error` event
+(`{ type: 'error', error, context: { event: <original type> } }`) so other
+subscribers — e.g. an error-tracking adapter — still learn about it; a
+handler failing on an `error` event is only logged, so failures cannot
+recurse. `EventEmitter` does the same, adds `handler: <fn.name>` to the
+context and counts failures in `getStats().errorCount`. Do not rely on your
+handler's exceptions surfacing any other way; if a handler must guarantee its
+own error is visible, catch it and report it explicitly.
 
-Keep handlers fast relative to your throughput needs: `emit` (used for most
-events) does not wait for async handlers to settle before returning, but
-`emitAsync` does — a slow handler subscribed where `emitAsync` is used will
-add latency to whatever triggered the event.
+The runtime does not wait for asynchronous handlers: a slow handler adds no
+latency to the run, but its work may still be in flight when the run ends.
+Flush buffering sinks (e.g. `db.flush()`) before the process exits.
 
 ---
 
@@ -369,8 +372,8 @@ required:
 
 ```typescript
 import { describe, expect, it, vi } from 'vitest';
-import { createAnalyticsAdapter } from '../../src/runtime/events/index.js';
-import type { WorkflowState } from '../../src/runtime/index.js';
+import { createAnalyticsAdapter } from '@pcl/sdk/runtime';
+import type { WorkflowState } from '@pcl/sdk/runtime';
 
 describe('analytics adapter', () => {
   it('tracks a failed workflow with the right event name', async () => {
@@ -411,15 +414,16 @@ instance instead of mocking it — its behavior (especially the synthetic
 handler runs under:
 
 ```typescript
-import { createEventEmitter } from '../../src/runtime/events/emitter.js';
+import { createEventEmitter } from '@pcl/sdk/runtime';
 
 it('isolates a throwing handler', () => {
   const emitter = createEventEmitter();
   const errors: unknown[] = [];
 
   emitter.onType('error', (event) => errors.push(event.error));
-  emitter.on(() => {
-    throw new Error('boom');
+  emitter.on((event) => {
+    // Throwing on the synthetic error event too would count a second failure.
+    if (event.type !== 'error') throw new Error('boom');
   });
 
   emitter.emit({ type: 'workflow:started', workflow: makeWorkflowState() });
