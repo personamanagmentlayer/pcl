@@ -1,550 +1,434 @@
 # PCL Event System Guide
 
-> **Status**: Proposed (Phase 2 Implementation)
-> **Last Updated**: 2026-01-17
+> **Status**: Implemented
+> **Last Updated**: 2026-09-14
 
-The PCL Event System provides observability hooks into the runtime, enabling logging, analytics, cost tracking, database integration, and error monitoring.
+The PCL runtime emits a single, typed `RuntimeEvent` union covering persona,
+team, and workflow lifecycle, plus a catch-all `error` event. This guide
+walks through subscribing to it, filtering, logging, sending events to
+analytics/error-tracking/database systems, writing your own handler, and
+testing handlers.
+
+For the exhaustive list of event types, payload fields, and API signatures,
+see the [Events API Reference](../api/EVENTS.md). For workflow-governance
+semantics (gates, retries, escalation, fallback, iteration limits) in the
+context of running a workflow, see
+[Governed Execution → Running a workflow](GOVERNED-EXECUTION.md#running-a-workflow).
 
 ---
 
 ## Table of Contents
 
-1. [Quick Start](#quick-start)
-2. [Event Types](#event-types)
-3. [Use Cases](#use-cases)
-4. [Best Practices](#best-practices)
-5. [API Reference](#api-reference)
-6. [Advanced Patterns](#advanced-patterns)
+1. [Quick start](#quick-start)
+2. [Subscribing](#subscribing)
+3. [Filtering](#filtering)
+4. [Logging to the console](#logging-to-the-console)
+5. [Logging to files](#logging-to-files)
+6. [Structured logging](#structured-logging)
+7. [Analytics](#analytics)
+8. [Error tracking](#error-tracking)
+9. [Persisting runs and costs](#persisting-runs-and-costs)
+10. [Writing a custom handler](#writing-a-custom-handler)
+11. [Getting content (and why the built-ins don't give it to you)](#getting-content-and-why-the-built-ins-dont-give-it-to-you)
+12. [Testing handlers](#testing-handlers)
 
 ---
 
-## Quick Start
-
-### Basic Event Listener
+## Quick start
 
 ```typescript
-import { PCLRuntime } from '@pcl/sdk';
+import { Runtime } from '../../src/runtime/index.js';
 
-const runtime = new PCLRuntime();
+const runtime = new Runtime(/* ... */);
 
-// Listen to persona execution
-runtime.on('persona:before', (persona, query) => {
-  console.log(`▶️ Executing ${persona.id}: ${query}`);
-});
-
-runtime.on('persona:after', (persona, result) => {
-  console.log(`✅ Completed ${persona.id} in ${result.duration}ms`);
-});
-
-// Execute persona
-await runtime.execute('ARCHI', 'Design a microservices architecture');
-```
-
-**Output**:
-
-```
-▶️ Executing ARCHI: Design a microservices architecture
-✅ Completed ARCHI in 2340ms
-```
-
----
-
-## Event Types
-
-### Persona Lifecycle
-
-| Event            | Parameters          | Description             |
-| ---------------- | ------------------- | ----------------------- |
-| `persona:before` | `(persona, query)`  | Before persona executes |
-| `persona:after`  | `(persona, result)` | After persona completes |
-| `persona:error`  | `(persona, error)`  | When persona fails      |
-
-### Workflow Lifecycle
-
-| Event               | Parameters           | Description        |
-| ------------------- | -------------------- | ------------------ |
-| `workflow:start`    | `(workflow)`         | Workflow begins    |
-| `workflow:step`     | `(step, result)`     | Each workflow step |
-| `workflow:complete` | `(workflow, result)` | Workflow completes |
-| `workflow:error`    | `(workflow, error)`  | Workflow fails     |
-
-### LLM Integration
-
-| Event          | Parameters             | Description        |
-| -------------- | ---------------------- | ------------------ |
-| `llm:call`     | `(provider, prompt)`   | Before LLM call    |
-| `llm:response` | `(provider, response)` | After LLM responds |
-| `llm:error`    | `(provider, error)`    | LLM call fails     |
-
----
-
-## Use Cases
-
-### 1. 📊 Logging & Observability
-
-```typescript
-import { createLogger } from 'winston';
-
-const logger = createLogger({
-  level: 'info',
-  format: winston.format.json(),
-  transports: [new winston.transports.File({ filename: 'pcl-runtime.log' })],
-});
-
-runtime.on('persona:before', (persona, query) => {
-  logger.info('persona_start', {
-    personaId: persona.id,
-    query: query,
-    timestamp: new Date().toISOString(),
-  });
-});
-
-runtime.on('persona:error', (persona, error) => {
-  logger.error('persona_error', {
-    personaId: persona.id,
-    error: error.message,
-    stack: error.stack,
-  });
-});
-```
-
-### 2. 📈 Analytics & Metrics
-
-```typescript
-import { Analytics } from '@segment/analytics-node';
-
-const analytics = new Analytics({ writeKey: 'YOUR_KEY' });
-
-runtime.on('persona:after', (persona, result) => {
-  analytics.track({
-    userId: 'system',
-    event: 'Persona Execution',
-    properties: {
-      personaId: persona.id,
-      duration: result.duration,
-      tokensUsed: result.tokens,
-      success: true,
-    },
-  });
-});
-
-runtime.on('workflow:complete', (workflow, result) => {
-  analytics.track({
-    userId: 'system',
-    event: 'Workflow Completion',
-    properties: {
-      workflowId: workflow.id,
-      steps: workflow.steps.length,
-      totalDuration: result.totalDuration,
-      success: true,
-    },
-  });
-});
-```
-
-### 3. 💰 Cost Tracking
-
-```typescript
-class CostTracker {
-  private totalCost = 0;
-
-  private readonly costs = {
-    'claude-3-sonnet': { input: 0.003, output: 0.015 }, // per 1K tokens
-    'gpt-4': { input: 0.03, output: 0.06 },
-  };
-
-  attach(runtime: PCLRuntime) {
-    runtime.on('llm:response', (provider, response) => {
-      const rates = this.costs[provider];
-      const cost =
-        (response.usage.input_tokens / 1000) * rates.input +
-        (response.usage.output_tokens / 1000) * rates.output;
-
-      this.totalCost += cost;
-
-      console.log(`💵 Call cost: $${cost.toFixed(4)}`);
-      console.log(`💰 Total cost: $${this.totalCost.toFixed(4)}`);
-    });
+runtime.on((event) => {
+  switch (event.type) {
+    case 'persona:response':
+      console.log(`${event.persona.name} responded`);
+      break;
+    case 'workflow:completed':
+      console.log(`Workflow "${event.workflow.name}" completed`);
+      break;
+    case 'workflow:failed':
+      console.error(`Workflow "${event.workflow.name}" failed: ${event.error}`);
+      break;
   }
+});
 
-  getTotal(): number {
-    return this.totalCost;
+await runtime.executeWorkflow('research-pipeline', {
+  topic: 'quantum sensors',
+});
+```
+
+`runtime.on(handler)` subscribes a `RuntimeEventHandler` to every event and
+returns an unsubscribe function. There is no `runtime.on('name', ...)`
+string-based API — every handler receives the full, typed `RuntimeEvent`
+object and narrows on `event.type`.
+
+---
+
+## Subscribing
+
+`Runtime` exposes the same subscription surface as the underlying
+`EventEmitter` (`src/runtime/events/emitter.ts`):
+
+```typescript
+const unsubscribeAll = runtime.on((event) => {
+  // fires for every RuntimeEvent
+});
+
+const unsubscribeGates = runtime.onType('workflow:gate', (event) => {
+  // event is narrowed to the workflow:gate member — status, gate,
+  // verifier, durationMs, evidenceDigest are all typed here
+  if (event.status !== 'pass') {
+    console.warn(`gate "${event.gate}" ${event.status}`);
   }
-}
+});
 
-const tracker = new CostTracker();
-tracker.attach(runtime);
+// Later, to stop listening:
+unsubscribeAll();
+unsubscribeGates();
 ```
 
-### 4. 🗄️ Database Integration
+Use `onType` whenever a handler only cares about one event — it removes the
+need for a manual `if (event.type === '...')` narrow and a matching
+`Extract<RuntimeEvent, { type: '...' }>` cast.
+
+---
+
+## Filtering
+
+`onFiltered(filter, handler)` subscribes a handler only for events that pass
+a predicate, without narrowing the payload type:
 
 ```typescript
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
-
-runtime.on('persona:after', async (persona, result) => {
-  await prisma.personaExecution.create({
-    data: {
-      personaId: persona.id,
-      query: result.query,
-      response: result.response,
-      duration: result.duration,
-      tokens: result.tokens,
-      timestamp: new Date(),
-    },
-  });
-});
-
-runtime.on('workflow:complete', async (workflow, result) => {
-  await prisma.workflowExecution.create({
-    data: {
-      workflowId: workflow.id,
-      steps: workflow.steps.length,
-      totalDuration: result.totalDuration,
-      success: true,
-      timestamp: new Date(),
-    },
-  });
-});
-```
-
-### 5. 🚨 Error Tracking
-
-```typescript
-import * as Sentry from '@sentry/node';
-
-Sentry.init({ dsn: 'YOUR_DSN' });
-
-runtime.on('persona:error', (persona, error) => {
-  Sentry.captureException(error, {
-    tags: {
-      personaId: persona.id,
-      component: 'persona-execution',
-    },
-    contexts: {
-      persona: {
-        id: persona.id,
-        skills: persona.skills.map((s) => s.id),
-      },
-    },
-  });
-});
-
-runtime.on('llm:error', (provider, error) => {
-  Sentry.captureException(error, {
-    tags: {
-      provider: provider,
-      component: 'llm-integration',
-    },
-  });
-});
-```
-
-### 6. 📊 Progress Tracking
-
-```typescript
-import cliProgress from 'cli-progress';
-
-const progressBar = new cliProgress.SingleBar(
-  {},
-  cliProgress.Presets.shades_classic
+runtime.onFiltered(
+  (event) => event.type.startsWith('workflow:'),
+  (event) => {
+    workflowAuditLog.push(event);
+  }
 );
-
-runtime.on('workflow:start', (workflow) => {
-  progressBar.start(workflow.steps.length, 0);
-  console.log(`🚀 Starting workflow: ${workflow.id}`);
-});
-
-runtime.on('workflow:step', (step, result) => {
-  progressBar.increment();
-  console.log(`✅ Completed step: ${step.id}`);
-});
-
-runtime.on('workflow:complete', (workflow, result) => {
-  progressBar.stop();
-  console.log(`🎉 Workflow complete: ${workflow.id}`);
-});
 ```
+
+For per-event filtering inside a handler that's already attached broadly
+(e.g. an adapter), most built-in adapters accept their own `filter` option
+instead — see [Analytics](#analytics) and
+[Persisting runs and costs](#persisting-runs-and-costs).
 
 ---
 
-## Best Practices
-
-### ✅ DO
-
-**1. Keep listeners lightweight**
+## Logging to the console
 
 ```typescript
-// ✅ GOOD: Fast, non-blocking
-runtime.on('persona:before', (persona) => {
-  console.log(`Starting ${persona.id}`);
+import { createConsoleLogger } from '../../src/runtime/events/index.js';
+
+runtime.on(
+  createConsoleLogger({
+    level: 'info', // 'debug' | 'info' | 'warn' | 'error', default 'info'
+    colors: true,
+    timestamps: true,
+  })
+);
+```
+
+Events below `level` are dropped before anything is printed. `error`-level
+events go to `console.error`; everything else goes to `console.log`. Use
+`level: 'debug'` in development to see `persona:message` and non-failing
+`workflow:step` events, and raise it to `'warn'` in production to cut noise
+down to retries, escalations, fallbacks, iteration limits, and failures.
+
+---
+
+## Logging to files
+
+```typescript
+import { createFileLogger } from '../../src/runtime/events/index.js';
+
+const fileLogger = createFileLogger({
+  directory: './logs',
+  filename: 'pcl-runtime',
+  maxSize: 10 * 1024 * 1024, // rotate past 10 MiB
+  maxFiles: 5,
+});
+
+runtime.on(fileLogger.handler);
+
+// On shutdown — flushes the pending (debounced) batch and closes the stream.
+process.on('beforeExit', () => {
+  void fileLogger.close();
 });
 ```
 
-**2. Handle errors in async listeners**
+Each line is a JSON object (`{ timestamp?, level, event, message, data }`),
+one per event, ready for `tail -f` or a log shipper. Writes are debounced
+(100 ms) and batched, so **always call `close()` before the process exits**
+— otherwise the last batch can be lost. Rotated files are named
+`<filename>.log`, `<filename>.log.1`, `<filename>.log.2`, … up to `maxFiles`.
+
+---
+
+## Structured logging
+
+`createStructuredLogger` is the building block for shipping JSON log lines
+to something other than a plain file — stdout for a container log
+collector, a custom transport, a test spy:
 
 ```typescript
-// ✅ GOOD: Error handling
-runtime.on('persona:after', async (persona, result) => {
-  try {
-    await db.save(result);
-  } catch (error) {
-    console.error('Failed to save result:', error);
-  }
-});
+import { createStructuredLogger } from '../../src/runtime/events/index.js';
+
+runtime.on(
+  createStructuredLogger({
+    metadata: { service: 'pcl-runtime', env: process.env.NODE_ENV },
+    output: (entry) => myLogTransport.write(entry),
+  })
+);
 ```
 
-**3. Unsubscribe when done**
+Each `StructuredLogEntry` carries `timestamp`, `level`, `event` (the
+`RuntimeEventType`), `message`, `data`, your `metadata`, and — for `error`
+and `workflow:failed` events — an `error: { name, message, stack? }` object.
+Set `includeStack: false` to drop stack traces from entries that leave the
+process (they can reveal internal file paths). Supply `now: () => Date` in
+tests to get deterministic timestamps.
+
+---
+
+## Analytics
 
 ```typescript
-// ✅ GOOD: Cleanup
-const listener = (persona) => console.log(persona.id);
-runtime.on('persona:before', listener);
+import { createAnalyticsAdapter } from '../../src/runtime/events/index.js';
 
-// Later...
-runtime.off('persona:before', listener);
+runtime.on(
+  createAnalyticsAdapter({
+    provider: segmentProvider, // { track(event, properties), identify?(userId, traits) }
+    userId: currentUser.id,
+    globalProperties: { plan: currentUser.plan },
+    filter: (event) => event.type !== 'persona:message', // skip noisy events
+  })
+);
 ```
 
-**4. Use `once()` for one-time events**
+Every `RuntimeEventType` maps to a human-readable analytics event name via
+`ANALYTICS_EVENT_NAMES` (e.g. `workflow:failed` → `"Workflow Failed"`) — see
+the full table in the [API reference](../api/EVENTS.md#adapters). The
+properties sent are the same content-free `data` produced by
+`describeRuntimeEvent`, plus `eventType`, `userId`, and `timestamp`. A
+`provider.track` failure is caught and logged; it never throws back into the
+runtime, so a flaky analytics backend cannot break persona/workflow
+execution.
+
+---
+
+## Error tracking
 
 ```typescript
-// ✅ GOOD: Auto-cleanup
-runtime.once('workflow:complete', (workflow) => {
-  console.log('First workflow done!');
-});
+import {
+  createErrorTrackingAdapter,
+  getBreadcrumbs,
+} from '../../src/runtime/events/index.js';
+
+runtime.on(
+  createErrorTrackingAdapter({
+    provider: sentryProvider, // { captureException(error, context?), ... }
+    environment: process.env.NODE_ENV ?? 'development',
+    release: process.env.GIT_SHA,
+    captureBreadcrumbs: true, // default
+  })
+);
 ```
 
-### ❌ DON'T
+`error` events are captured with the original `Error` object. `workflow:failed`
+events are captured too — the adapter synthesizes an `Error` named after the
+`errorCode` (e.g. `PROVIDER_INVOCATION`) so failed workflow runs show up in
+your error tracker even though there is no dedicated `workflow:error` event.
+Every other event is recorded as a breadcrumb (bounded ring buffer); the most
+recent ones are attached as context to the next captured error, giving you a
+short timeline of what the workflow was doing right before it failed.
+`getBreadcrumbs()` lets you inspect that buffer directly, e.g. to attach it
+to a support ticket.
 
-**1. Block event loop**
+---
+
+## Persisting runs and costs
 
 ```typescript
-// ❌ BAD: Synchronous heavy computation
-runtime.on('persona:after', (persona, result) => {
-  const hash = expensiveSyncHash(result.response); // Blocks!
+import { createDatabaseAdapter } from '../../src/runtime/events/index.js';
+
+const db = createDatabaseAdapter({
+  provider: postgresProvider, // { insert(table, data), insertMany?(table, rows), close?() }
+  costCalculator: myCostCalculator, // computes cost from provider/model/usage
+  batchSize: 25,
+  flushInterval: 2000,
 });
 
-// ✅ GOOD: Offload to worker thread
-runtime.on('persona:after', async (persona, result) => {
-  await workerPool.hash(result.response);
-});
+runtime.on(db.handler);
+
+process.on('beforeExit', () => void db.close());
+
+// Later, e.g. in a health check:
+console.log('dropped events:', db.getDroppedEventCount());
 ```
 
-**2. Throw unhandled errors**
+The adapter batches every event into `pcl_events`, and additionally derives
+rows for `pcl_persona_executions` (from `persona:response`),
+`pcl_costs` (from `persona:response`, only when usage, model, and
+`costCalculator` are all available), and `pcl_workflow_executions` (from
+`workflow:completed`/`failed`/`skipped`) — see the full column list in the
+[API reference](../api/EVENTS.md#adapters). Table names are configurable if
+they collide with an existing schema. Flush failures are retried; if the
+backend stays down long enough to exceed `maxBufferedEvents`, the oldest
+buffered events are dropped and counted by `getDroppedEventCount()` rather
+than growing memory without bound — monitor that counter as a health signal.
+Always call `close()` on shutdown so the final batch isn't lost.
+
+---
+
+## Writing a custom handler
+
+A handler is just a function — `(event: RuntimeEvent) => void | Promise<void>`.
+Async handlers work correctly with error isolation, so `await`ing I/O
+(a webhook call, a database write your own logic controls) is safe:
 
 ```typescript
-// ❌ BAD: Crashes runtime
-runtime.on('persona:after', (persona, result) => {
-  JSON.parse(result.invalidJson); // Throws!
-});
+import type { RuntimeEventHandler } from '../../src/runtime/index.js';
 
-// ✅ GOOD: Catch errors
-runtime.on('persona:after', (persona, result) => {
-  try {
-    JSON.parse(result.maybeJson);
-  } catch (error) {
-    console.error('Parse failed:', error);
-  }
-});
-```
+const notifyOnFailure: RuntimeEventHandler = async (event) => {
+  if (event.type !== 'workflow:failed') return;
 
-**3. Create memory leaks**
-
-```typescript
-// ❌ BAD: Listener never cleaned up
-function setupTracking() {
-  const tracker = new Tracker();
-  runtime.on('persona:after', (persona) => {
-    tracker.record(persona); // `tracker` never freed!
+  await fetch(WEBHOOK_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      workflow: event.workflow.name,
+      errorCode: event.errorCode,
+      error: event.error,
+    }),
   });
-}
+};
 
-// ✅ GOOD: Explicit cleanup
-function setupTracking() {
-  const tracker = new Tracker();
-  const listener = (persona) => tracker.record(persona);
-
-  runtime.on('persona:after', listener);
-
-  return () => {
-    runtime.off('persona:after', listener);
-    tracker.dispose();
-  };
-}
+runtime.on(notifyOnFailure);
 ```
+
+**Error isolation**: whether `emit` or `emitAsync` is used internally, a
+handler that throws synchronously or returns a rejecting promise cannot
+crash the runtime or block sibling handlers. `EventEmitter` catches the
+failure, increments its internal error count, logs it, and re-emits a
+synthetic `error` event (`{ type: 'error', error, context: { event: <original type>, handler: <fn.name> } }`)
+so other subscribers — e.g. an error-tracking adapter — still learn about
+the handler failure. Do not rely on your handler's exceptions surfacing any
+other way; if a handler must guarantee its own error is visible, catch it
+and log/report explicitly rather than assuming a throw propagates.
+
+Keep handlers fast relative to your throughput needs: `emit` (used for most
+events) does not wait for async handlers to settle before returning, but
+`emitAsync` does — a slow handler subscribed where `emitAsync` is used will
+add latency to whatever triggered the event.
 
 ---
 
-## API Reference
+## Getting content (and why the built-ins don't give it to you)
 
-### `runtime.on(event, listener)`
+None of the loggers or adapters above ever see prompt/response content,
+workflow `input`/`output`, or persona memory/configuration — they are all
+built on `describeRuntimeEvent`, which produces identifiers, names,
+statuses, durations, and token counts only. This is deliberate data
+minimization (GDPR art. 5(1)(c)): a logging pipeline, analytics vendor, or
+database you configured for telemetry should not silently start receiving
+your users' prompts.
 
-Subscribe to an event.
-
-```typescript
-runtime.on('persona:before', (persona, query) => {
-  // Handle event
-});
-```
-
-### `runtime.once(event, listener)`
-
-Subscribe to event, auto-unsubscribe after first emission.
+If you need content, read it directly from the full event in your own
+handler — you own the redaction and retention decisions from there:
 
 ```typescript
-runtime.once('workflow:complete', (workflow) => {
-  console.log('First workflow done!');
-});
-```
-
-### `runtime.off(event, listener)`
-
-Unsubscribe from event.
-
-```typescript
-const listener = (persona) => console.log(persona.id);
-runtime.on('persona:before', listener);
-runtime.off('persona:before', listener);
-```
-
-### `runtime.removeAllListeners(event?)`
-
-Remove all listeners for an event (or all events if no event specified).
-
-```typescript
-runtime.removeAllListeners('persona:before'); // Remove all 'persona:before' listeners
-runtime.removeAllListeners(); // Remove ALL listeners
-```
-
----
-
-## Advanced Patterns
-
-### Composable Event Handlers
-
-```typescript
-class EventHandler {
-  attach(runtime: PCLRuntime) {
-    throw new Error('Not implemented');
-  }
-}
-
-class LoggingHandler extends EventHandler {
-  attach(runtime: PCLRuntime) {
-    runtime.on('persona:before', (persona) => {
-      console.log(`Starting ${persona.id}`);
+runtime.on((event) => {
+  if (event.type === 'persona:response') {
+    auditStore.save({
+      personaId: event.persona.id,
+      content: event.response.content, // full content — your responsibility
     });
   }
-}
+});
+```
 
-class CostTrackingHandler extends EventHandler {
-  private cost = 0;
+Two helpers in `@pcl/sdk/observability` support this:
 
-  attach(runtime: PCLRuntime) {
-    runtime.on('llm:response', (provider, response) => {
-      this.cost += calculateCost(provider, response);
+- `redact(text, options?)` — best-effort masking of secrets and personal
+  data before content leaves the process. Treat it as risk reduction, not
+  anonymization.
+- `traceWorkflows(runtime, { captureContent: true })` — OpenTelemetry spans
+  with redacted, truncated content attached; see
+  [Governed Execution → Tracing](GOVERNED-EXECUTION.md#tracing).
+
+---
+
+## Testing handlers
+
+Handlers are plain functions, so unit-test them by constructing a
+`RuntimeEvent` literal and asserting on the handler's effect — no runtime
+required:
+
+```typescript
+import { describe, expect, it, vi } from 'vitest';
+import { createAnalyticsAdapter } from '../../src/runtime/events/index.js';
+import type { WorkflowState } from '../../src/runtime/index.js';
+
+describe('analytics adapter', () => {
+  it('tracks a failed workflow with the right event name', async () => {
+    const track = vi.fn();
+    const handler = createAnalyticsAdapter({ provider: { track } });
+
+    const workflow: WorkflowState = {
+      id: 'run-1',
+      name: 'research-pipeline',
+      status: 'failed',
+      currentStep: 2,
+      input: null,
+      output: null,
+      steps: [],
+      startTime: new Date(),
+      endTime: new Date(),
+    };
+
+    await handler({
+      type: 'workflow:failed',
+      workflow,
+      error: 'provider timed out',
+      errorCode: 'PROVIDER_INVOCATION',
     });
-  }
-}
 
-// Compose multiple handlers
-const handlers = [new LoggingHandler(), new CostTrackingHandler()];
-
-handlers.forEach((h) => h.attach(runtime));
+    expect(track).toHaveBeenCalledWith(
+      'Workflow Failed',
+      expect.objectContaining({ errorCode: 'PROVIDER_INVOCATION' })
+    );
+  });
+});
 ```
 
-### Event Middleware Chain
+To test a handler's interaction with `EventEmitter` (subscription,
+unsubscription, error isolation), drive a real `createEventEmitter()`
+instance instead of mocking it — its behavior (especially the synthetic
+`error` re-emission on handler failure) is part of the contract your
+handler runs under:
 
 ```typescript
-class EventMiddleware {
-  private middlewares: Function[] = [];
+import { createEventEmitter } from '../../src/runtime/events/emitter.js';
 
-  use(fn: Function) {
-    this.middlewares.push(fn);
-  }
+it('isolates a throwing handler', () => {
+  const emitter = createEventEmitter();
+  const errors: unknown[] = [];
 
-  async execute(event: string, ...args: any[]) {
-    for (const mw of this.middlewares) {
-      await mw(event, ...args);
-    }
-  }
-}
+  emitter.onType('error', (event) => errors.push(event.error));
+  emitter.on(() => {
+    throw new Error('boom');
+  });
 
-const middleware = new EventMiddleware();
+  emitter.emit({ type: 'workflow:started', workflow: makeWorkflowState() });
 
-middleware.use(async (event, ...args) => {
-  console.log(`Event: ${event}`);
-});
-
-middleware.use(async (event, ...args) => {
-  await logToDatabase(event, args);
-});
-
-runtime.on('persona:after', (...args) => {
-  middleware.execute('persona:after', ...args);
+  expect(errors).toHaveLength(1);
+  expect(emitter.getStats().errorCount).toBe(1);
 });
 ```
 
----
-
-## Migration Guide
-
-### From Claude Code Hooks (If Applicable)
-
-**Before (Shell Commands)**:
-
-```json
-{
-  "hooks": {
-    "on_persona_start": "echo 'Starting persona'",
-    "on_persona_end": "notify-send 'Persona complete'"
-  }
-}
-```
-
-**After (Event Listeners)**:
-
-```typescript
-runtime.on('persona:before', (persona) => {
-  console.log('Starting persona');
-});
-
-runtime.on('persona:after', (persona) => {
-  notify('Persona complete');
-});
-```
-
----
-
-## Troubleshooting
-
-### Events not firing?
-
-1. Check event name spelling
-2. Verify listener is attached before execution
-3. Check for errors in listener (use try/catch)
-
-### Memory leaks?
-
-1. Always clean up listeners with `off()` or `removeAllListeners()`
-2. Use `once()` for one-time events
-3. Avoid closures that capture large objects
-
-### Performance issues?
-
-1. Profile listeners with `console.time()`
-2. Offload heavy work to worker threads
-3. Batch database writes instead of per-event
-
----
-
-## See Also
-
-- [API Reference: Events](../api/EVENTS.md)
-- [ADR-001: Event System Architecture](../../.roadmap/decisions/ADR-001-event-system.md)
-- [Runtime API](../api/RUNTIME.md)
-
----
-
-**Questions?** Open an issue on [GitHub](https://github.com/pcl-lang/pcl/issues)
+See `tests/runtime/events/emitter.test.ts` and
+`tests/runtime/events/handlers/*.test.ts` for the project's own test suites
+covering this exact API.

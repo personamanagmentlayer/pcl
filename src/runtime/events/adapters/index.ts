@@ -4,15 +4,16 @@
  * Event Integration Adapters
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Integration adapters for external services.
+ * Integration adapters for external services. They send content-free event
+ * summaries only.
  *
  * @packageDocumentation
  * @module @pcl/runtime/events/adapters
- * @version 1.0.0
  */
 
 export {
   AnalyticsAdapter,
+  ANALYTICS_EVENT_NAMES,
   createAnalyticsAdapter,
   type AnalyticsProvider,
   type AnalyticsAdapterConfig,
@@ -21,6 +22,7 @@ export {
 export {
   ErrorTrackingAdapter,
   createErrorTrackingAdapter,
+  type Breadcrumb,
   type ErrorTrackingProvider,
   type ErrorTrackingAdapterConfig,
 } from './error-tracking-adapter.js';

@@ -85,8 +85,10 @@ Do **NOT** update grammar for runtime-only features:
 
 ```typescript
 // This is JavaScript/TypeScript, not PCL syntax
-runtime.on('persona:before', (persona) => {
-  console.log('Starting');
+runtime.on((event) => {
+  if (event.type === 'persona:activated') {
+    console.log('Starting', event.persona.name);
+  }
 });
 ```
 

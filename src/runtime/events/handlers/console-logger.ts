@@ -11,6 +11,7 @@
  * @version 1.0.0
  */
 
+import { describeRuntimeEvent } from '../summary.js';
 import type { RuntimeEvent, RuntimeEventHandler } from '../types.js';
 
 /**
@@ -117,27 +118,7 @@ export class ConsoleLogger {
    * Determine log level for an event
    */
   private getEventLevel(event: RuntimeEvent): LogLevel {
-    if (event.type.endsWith(':error') || event.type === 'error') {
-      return 'error';
-    }
-
-    switch (event.type) {
-      case 'persona:before':
-      case 'workflow:step':
-      case 'llm:call':
-        return 'debug';
-
-      case 'persona:after':
-      case 'workflow:start':
-      case 'workflow:complete':
-      case 'llm:response':
-      case 'team:formed':
-      case 'team:merge':
-        return 'info';
-
-      default:
-        return 'info';
-    }
+    return describeRuntimeEvent(event).level;
   }
 
   /**
@@ -148,8 +129,8 @@ export class ConsoleLogger {
 
     // Timestamp
     if (this.config.timestamps) {
-      const timestamp = 'timestamp' in event ? event.timestamp : new Date();
-      parts.push(this.colorize(timestamp.toISOString(), COLORS.dim));
+      // Runtime events carry no timestamp: log the time of delivery.
+      parts.push(this.colorize(new Date().toISOString(), COLORS.dim));
     }
 
     // Log level
@@ -190,58 +171,10 @@ export class ConsoleLogger {
    * Get event-specific details
    */
   private getEventDetails(event: RuntimeEvent): string | null {
-    switch (event.type) {
-      case 'persona:before':
-        return `Persona "${event.persona.name}" processing message`;
-
-      case 'persona:after':
-        return `Persona "${event.persona.name}" responded (${event.duration}ms)`;
-
-      case 'persona:error':
-        return `Persona "${event.persona.name}" error: ${event.error.message}`;
-
-      case 'persona:activated':
-        return `Persona "${event.persona.name}" activated`;
-
-      case 'persona:deactivated':
-        return `Persona "${event.persona.name}" deactivated`;
-
-      case 'workflow:start':
-        return `Workflow "${event.workflow.id}" started`;
-
-      case 'workflow:step':
-        return `Workflow "${event.workflow.id}" step ${event.stepIndex + 1}/${event.totalSteps}: ${event.stepName}`;
-
-      case 'workflow:complete':
-        return `Workflow "${event.workflow.id}" completed (${event.duration}ms)`;
-
-      case 'workflow:error':
-        return `Workflow "${event.workflow.id}" error: ${event.error.message}`;
-
-      case 'llm:call':
-        return `LLM call: ${event.provider}/${event.model}`;
-
-      case 'llm:response':
-        return `LLM response: ${event.provider}/${event.model} (${event.duration}ms, ${event.tokensUsed || 0} tokens${event.cost ? `, $${event.cost.toFixed(4)}` : ''})`;
-
-      case 'llm:error':
-        return `LLM error: ${event.provider}/${event.model}: ${event.error.message}`;
-
-      case 'team:formed':
-        return `Team "${event.team.name}" formed with ${event.team.members.length} members`;
-
-      case 'team:disbanded':
-        return `Team "${event.team.name}" disbanded`;
-
-      case 'team:merge':
-        return `Team "${event.team.name}" merged ${event.responses.length} responses`;
-
-      case 'error':
-        return `Runtime error: ${event.error.message}${this.formatContext(event.context)}`;
-
-      default:
-        return null;
-    }
+    const { message } = describeRuntimeEvent(event);
+    return event.type === 'error'
+      ? `${message}${this.formatContext(event.context)}`
+      : message;
   }
 
   /**

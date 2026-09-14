@@ -4,14 +4,20 @@
  * Analytics Adapter
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Generic analytics tracking adapter for runtime events.
+ * Generic analytics tracking adapter for runtime events. Tracked properties
+ * are the content-free event summary: no prompt, response or persona memory
+ * is sent to the analytics service.
  *
  * @packageDocumentation
  * @module @pcl/runtime/events/adapters
- * @version 1.0.0
  */
 
-import type { RuntimeEvent, RuntimeEventHandler } from '../types.js';
+import { describeRuntimeEvent } from '../summary.js';
+import type {
+  RuntimeEvent,
+  RuntimeEventHandler,
+  RuntimeEventType,
+} from '../types.js';
 
 /**
  * Analytics tracking interface
@@ -48,6 +54,29 @@ export interface AnalyticsAdapterConfig {
   filter?: (event: RuntimeEvent) => boolean;
 }
 
+/** Analytics event name of each runtime event. */
+export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
+  {
+    'persona:activated': 'Persona Activated',
+    'persona:deactivated': 'Persona Deactivated',
+    'persona:message': 'Persona Message Received',
+    'persona:response': 'Persona Responded',
+    'team:formed': 'Team Formed',
+    'team:disbanded': 'Team Disbanded',
+    'team:merge': 'Team Responses Merged',
+    'workflow:started': 'Workflow Started',
+    'workflow:step': 'Workflow Step',
+    'workflow:completed': 'Workflow Completed',
+    'workflow:failed': 'Workflow Failed',
+    'workflow:skipped': 'Workflow Skipped',
+    'workflow:gate': 'Gate Evaluated',
+    'workflow:retry': 'Step Retry Scheduled',
+    'workflow:escalation': 'Step Escalated',
+    'workflow:fallback': 'Workflow Fallback Used',
+    'workflow:iteration-limit': 'Iteration Limit Reached',
+    error: 'Runtime Error',
+  };
+
 /**
  * Analytics adapter for tracking runtime events
  *
@@ -56,28 +85,13 @@ export interface AnalyticsAdapterConfig {
  *
  * @example
  * ```typescript
- * // With Segment
- * import Analytics from 'analytics-node';
- * const segment = new Analytics('YOUR_WRITE_KEY');
- *
- * const analyticsAdapter = createAnalyticsAdapter({
- *   provider: {
- *     track: (event, properties) => {
- *       segment.track({
- *         userId: 'user-123',
- *         event,
- *         properties
- *       });
- *     }
- *   },
- *   userId: 'user-123',
- *   globalProperties: {
- *     app: 'my-pcl-app',
- *     version: '1.0.0'
- *   }
- * });
- *
- * runtime.on(analyticsAdapter);
+ * runtime.on(
+ *   createAnalyticsAdapter({
+ *     provider: { track: (event, properties) => segment.track({ event, properties }) },
+ *     userId: 'user-123',
+ *     filter: (event) => event.type.startsWith('workflow:'),
+ *   })
+ * );
  * ```
  */
 export class AnalyticsAdapter {
@@ -101,22 +115,18 @@ export class AnalyticsAdapter {
     return (event: RuntimeEvent) => this.handleEvent(event);
   }
 
-  /**
-   * Handle an event
-   */
   private async handleEvent(event: RuntimeEvent): Promise<void> {
-    // Apply filter if configured
     if (this.config.filter && !this.config.filter(event)) {
       return;
     }
 
-    const { eventName, properties } = this.mapEvent(event);
+    const { data } = describeRuntimeEvent(event);
 
-    // Track the event
     try {
-      await this.config.provider.track(eventName, {
+      await this.config.provider.track(ANALYTICS_EVENT_NAMES[event.type], {
         ...this.config.globalProperties,
-        ...properties,
+        ...data,
+        eventType: event.type,
         userId: this.config.userId,
         timestamp: new Date().toISOString(),
       });
@@ -124,163 +134,13 @@ export class AnalyticsAdapter {
       console.error('[AnalyticsAdapter] Failed to track event:', error);
     }
   }
-
-  /**
-   * Map PCL event to analytics event
-   */
-  private mapEvent(event: RuntimeEvent): {
-    eventName: string;
-    properties: Record<string, unknown>;
-  } {
-    switch (event.type) {
-      case 'persona:before':
-        return {
-          eventName: 'Persona Processing Started',
-          properties: {
-            personaId: event.persona.id,
-            personaName: event.persona.name,
-            messageId: event.message.id,
-          },
-        };
-
-      case 'persona:after':
-        return {
-          eventName: 'Persona Processing Completed',
-          properties: {
-            personaId: event.persona.id,
-            personaName: event.persona.name,
-            duration: event.duration,
-            messageId: event.message.id,
-            responseId: event.response.id,
-            confidence: event.response.confidence,
-          },
-        };
-
-      case 'persona:error':
-        return {
-          eventName: 'Persona Processing Error',
-          properties: {
-            personaId: event.persona.id,
-            personaName: event.persona.name,
-            error: event.error.message,
-            errorName: event.error.name,
-          },
-        };
-
-      case 'workflow:start':
-        return {
-          eventName: 'Workflow Started',
-          properties: {
-            workflowId: event.workflow.id,
-          },
-        };
-
-      case 'workflow:complete':
-        return {
-          eventName: 'Workflow Completed',
-          properties: {
-            workflowId: event.workflow.id,
-            duration: event.duration,
-          },
-        };
-
-      case 'workflow:error':
-        return {
-          eventName: 'Workflow Error',
-          properties: {
-            workflowId: event.workflow.id,
-            error: event.error.message,
-            stepName: event.stepName,
-          },
-        };
-
-      case 'llm:call':
-        return {
-          eventName: 'LLM API Call',
-          properties: {
-            provider: event.provider,
-            model: event.model,
-            personaId: event.persona.id,
-          },
-        };
-
-      case 'llm:response':
-        return {
-          eventName: 'LLM API Response',
-          properties: {
-            provider: event.provider,
-            model: event.model,
-            duration: event.duration,
-            tokensUsed: event.tokensUsed,
-            cost: event.cost,
-          },
-        };
-
-      case 'llm:error':
-        return {
-          eventName: 'LLM API Error',
-          properties: {
-            provider: event.provider,
-            model: event.model,
-            error: event.error.message,
-          },
-        };
-
-      case 'team:formed':
-        return {
-          eventName: 'Team Formed',
-          properties: {
-            teamId: event.team.id,
-            teamName: event.team.name,
-            memberCount: event.team.members.length,
-          },
-        };
-
-      case 'team:merge':
-        return {
-          eventName: 'Team Responses Merged',
-          properties: {
-            teamId: event.team.id,
-            teamName: event.team.name,
-            responseCount: event.responses.length,
-          },
-        };
-
-      default:
-        return {
-          eventName: event.type,
-          properties: {},
-        };
-    }
-  }
 }
 
 /**
  * Create an analytics adapter
- *
- * @param config - Adapter configuration
- * @returns Event handler function
- *
- * @example
- * ```typescript
- * const analyticsAdapter = createAnalyticsAdapter({
- *   provider: myAnalyticsProvider,
- *   userId: 'user-123',
- *   globalProperties: {
- *     environment: 'production'
- *   },
- *   filter: (event) => {
- *     // Only track completion events
- *     return event.type.includes('after') || event.type.includes('complete');
- *   }
- * });
- *
- * runtime.on(analyticsAdapter);
- * ```
  */
 export function createAnalyticsAdapter(
   config: AnalyticsAdapterConfig
 ): RuntimeEventHandler {
-  const adapter = new AnalyticsAdapter(config);
-  return adapter.getHandler();
+  return new AnalyticsAdapter(config).getHandler();
 }

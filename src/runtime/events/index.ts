@@ -4,36 +4,23 @@
  * Runtime Event System
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Complete event system for runtime observability, logging, and integration.
+ * Loggers, integration adapters and an emitter for the events the runtime
+ * emits (`RuntimeEvent`). Loggers and adapters record content-free summaries
+ * (`describeRuntimeEvent`): no prompt, response, input, output or persona
+ * memory leaves the process through them.
  *
  * @packageDocumentation
  * @module @pcl/runtime/events
- * @version 1.0.0
  *
  * @example
  * ```typescript
- * import { createRuntime } from '@pcl/sdk';
- * import {
- *   createConsoleLogger,
- *   createFileLogger,
- *   createStructuredLogger,
- *   createAnalyticsAdapter,
- *   createErrorTrackingAdapter
- * } from '@pcl/sdk/events';
+ * import { createRuntime, createConsoleLogger, createFileLogger } from '@pcl/sdk/runtime';
  *
  * const runtime = createRuntime();
+ * runtime.on(createConsoleLogger({ level: 'info' }));
  *
- * // Add console logger
- * runtime.on(createConsoleLogger({ level: 'info', colors: true }));
- *
- * // Add file logger
  * const fileLogger = createFileLogger({ directory: './logs' });
  * runtime.on(fileLogger.handler);
- *
- * // Add structured logger for external systems
- * runtime.on(createStructuredLogger({
- *   metadata: { service: 'my-app', version: '1.0.0' }
- * }));
  * ```
  */
 
@@ -44,25 +31,19 @@
 export type {
   RuntimeEvent,
   RuntimeEventHandler,
+  RuntimeEventType,
   EventFilter,
   TypedEventHandler,
-  PersonaBeforeEvent,
-  PersonaAfterEvent,
-  PersonaErrorEvent,
-  PersonaActivatedEvent,
-  PersonaDeactivatedEvent,
-  WorkflowStartEvent,
-  WorkflowStepEvent,
-  WorkflowCompleteEvent,
-  WorkflowErrorEvent,
-  LLMCallEvent,
-  LLMResponseEvent,
-  LLMErrorEvent,
-  TeamFormedEvent,
-  TeamDisbandedEvent,
-  TeamMergeEvent,
-  ErrorEvent,
 } from './types.js';
+
+export {
+  describeRuntimeEvent,
+  MAX_SUMMARY_ERROR_CHARS,
+  type EventLevel,
+  type RuntimeEventSummary,
+} from './summary.js';
+
+export { dispatchRuntimeEvent } from './dispatch.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              EVENT EMITTER
@@ -94,11 +75,13 @@ export {
 
 export {
   AnalyticsAdapter,
+  ANALYTICS_EVENT_NAMES,
   createAnalyticsAdapter,
   type AnalyticsProvider,
   type AnalyticsAdapterConfig,
   ErrorTrackingAdapter,
   createErrorTrackingAdapter,
+  type Breadcrumb,
   type ErrorTrackingProvider,
   type ErrorTrackingAdapterConfig,
   DatabaseAdapter,

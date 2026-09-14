@@ -144,7 +144,7 @@ import type { Program } from './ast';
 import type { GeneratorOptions } from './codegen';
 import { generate as generateCode } from './codegen';
 import { parseProgram } from './parser';
-import { createRuntime, Runtime } from './runtime';
+import { createRuntime, Runtime, type RuntimeEventHandler } from './runtime';
 import type { AnalysisResult } from './semantic';
 import { analyze as analyzeProgram } from './semantic';
 import type { PCLError, Result } from './types';
@@ -197,7 +197,7 @@ export async function execute(
   source: string,
   options?: {
     source?: string;
-    onEvent?: (event: any) => void;
+    onEvent?: RuntimeEventHandler;
   }
 ): Promise<Result<Runtime, PCLError[]>> {
   const compiled = compile(source, options);

@@ -1,0 +1,219 @@
+/**
+ * Runtime event fixtures: one event of every type, carrying content that must
+ * never appear in summaries, logs or adapter output.
+ */
+
+import type {
+  Message,
+  PersonaState,
+  Response,
+  RuntimeEvent,
+  TeamState,
+  WorkflowState,
+  WorkflowStepState,
+} from '../../../src/runtime';
+
+/** Marker placed in every content field of the fixtures. */
+export const SECRET = 'SECRET-CONTENT-7f3a';
+
+export const message: Message = {
+  id: 'msg-1',
+  from: 'workflow',
+  to: 'Writer',
+  content: `prompt ${SECRET}`,
+  metadata: { context: { note: SECRET } },
+  timestamp: new Date('2026-09-14T10:00:00Z'),
+};
+
+export const persona: PersonaState = {
+  id: 'writer-id',
+  name: 'Writer',
+  active: true,
+  config: {
+    intent: `intent ${SECRET}`,
+    tone: 'formal',
+    depth: 'standard',
+    verbosity: 'normal',
+    outputFormat: 'prose',
+    maxTokens: 1024,
+    temperature: 0.2,
+    skills: [SECRET],
+    constraints: [SECRET],
+    tags: [],
+    tier: 'fast',
+    model: 'claude-haiku-4-5',
+    promptCache: true,
+  },
+  memory: {
+    shortTerm: [message],
+    context: new Map([['k', SECRET]]),
+    facts: new Map([['f', SECRET]]),
+  },
+  stats: {
+    messagesProcessed: 1,
+    tokensUsed: 120,
+    activationCount: 1,
+    lastActive: null,
+    averageResponseTime: 42,
+  },
+};
+
+export const response: Response = {
+  id: 'resp-1',
+  personaId: 'writer-id',
+  content: `response ${SECRET}`,
+  confidence: 0.9,
+  reasoning: SECRET,
+  metadata: {
+    tokensUsed: 120,
+    usage: {
+      promptTokens: 100,
+      completionTokens: 20,
+      totalTokens: 120,
+      cacheReadTokens: 80,
+      cacheWriteTokens: 0,
+    },
+    duration: 42,
+    model: 'claude-haiku-4-5',
+    context: {
+      provider: 'anthropic',
+      runId: 'run-1',
+      stepId: 'run-1:1',
+      finishReason: 'stop',
+    },
+  },
+  timestamp: new Date('2026-09-14T10:00:01Z'),
+};
+
+export const team: TeamState = {
+  id: 'review-id',
+  name: 'Review',
+  members: [persona],
+  primary: persona,
+  config: {
+    mergeMode: 'consensus',
+    quorum: null,
+    conflictOrder: [],
+    weights: new Map(),
+    topic: SECRET,
+    timeout: 30000,
+  },
+  stats: {
+    requestsProcessed: 1,
+    consensusReached: 1,
+    conflictsResolved: 0,
+    averageResponseTime: 10,
+  },
+};
+
+const step: WorkflowStepState = {
+  id: 'run-1:2',
+  index: 2,
+  name: 'tests',
+  type: 'gate',
+  status: 'failed',
+  input: null,
+  output: null,
+  error: 'GATE_FAILED',
+  startTime: new Date('2026-09-14T10:00:02Z'),
+  endTime: new Date('2026-09-14T10:00:05Z'),
+};
+
+export const workflow = (
+  overrides: Partial<WorkflowState> = {}
+): WorkflowState => ({
+  id: 'run-1',
+  name: 'Release',
+  status: 'running',
+  currentStep: 2,
+  input: `input ${SECRET}`,
+  output: `output ${SECRET}`,
+  steps: [step],
+  startTime: new Date('2026-09-14T10:00:00Z'),
+  endTime: new Date('2026-09-14T10:00:10Z'),
+  ...overrides,
+});
+
+/** One event of every type the runtime emits. */
+export function allEvents(): RuntimeEvent[] {
+  return [
+    { type: 'persona:activated', persona },
+    { type: 'persona:deactivated', persona },
+    { type: 'persona:message', persona, message },
+    { type: 'persona:response', persona, response },
+    { type: 'team:formed', team },
+    { type: 'team:disbanded', team },
+    {
+      type: 'team:merge',
+      team,
+      responses: [response, response],
+      merged: response,
+    },
+    { type: 'workflow:started', workflow: workflow() },
+    { type: 'workflow:step', workflow: workflow(), step },
+    {
+      type: 'workflow:completed',
+      workflow: workflow({ status: 'completed', fallbackUsed: true }),
+    },
+    {
+      type: 'workflow:failed',
+      workflow: workflow({ status: 'failed' }),
+      error: 'Gate "tests" (typescript.test) failed',
+      errorCode: 'GATE_FAILED',
+    },
+    { type: 'workflow:skipped', workflow: workflow({ status: 'skipped' }) },
+    {
+      type: 'workflow:gate',
+      workflow: workflow(),
+      stepId: 'run-1:2',
+      gate: 'tests',
+      verifier: 'typescript.test',
+      status: 'fail',
+      durationMs: 3000,
+      evidenceDigest: 'a'.repeat(64),
+    },
+    {
+      type: 'workflow:retry',
+      workflow: workflow(),
+      stepId: 'run-1:1',
+      attempt: 1,
+      maxRetries: 2,
+      delayMs: 500,
+      errorCode: 'PROVIDER_INVOCATION',
+    },
+    {
+      type: 'workflow:escalation',
+      workflow: workflow(),
+      stepId: 'run-1:2',
+      persona: 'Debugger',
+      round: 1,
+      maxRounds: 2,
+      errorCode: 'GATE_FAILED',
+    },
+    {
+      type: 'workflow:fallback',
+      workflow: workflow(),
+      persona: 'Safe',
+      errorCode: 'PROVIDER_INVOCATION',
+    },
+    {
+      type: 'workflow:iteration-limit',
+      workflow: workflow(),
+      operator: '<->',
+      limit: 3,
+    },
+    {
+      type: 'error',
+      error: new Error('handler crashed'),
+      context: { event: 'workflow:step' },
+    },
+  ];
+}
+
+export const eventOf = <T extends RuntimeEvent['type']>(
+  type: T
+): Extract<RuntimeEvent, { type: T }> =>
+  allEvents().find((event) => event.type === type) as Extract<
+    RuntimeEvent,
+    { type: T }
+  >;

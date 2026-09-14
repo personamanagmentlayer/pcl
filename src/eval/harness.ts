@@ -247,7 +247,10 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
   }
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  const record = (event: RuntimeEvent): void => {
+    events.push(event);
+  };
+  runtime.on(record);
 
   const executor = new WorkflowExecutor({
     verifiers,
@@ -255,7 +258,7 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
     sleep: async () => undefined,
     now: virtualClock(),
   });
-  executor.on((event) => events.push(event));
+  executor.on(record);
 
   const personas = new Map<string, PersonaInstance>(
     runtime

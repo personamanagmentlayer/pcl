@@ -83,6 +83,25 @@ complete the governed execution toolchain. See the
 
 ### Fixed (governed execution)
 
+- **Single runtime event union.** The event system (`EventEmitter`, console,
+  structured and file loggers, analytics, error tracking and database
+  adapters) was typed against a second `RuntimeEvent` union that the runtime
+  never emitted (`persona:before`, `workflow:start`, `llm:response`, …), so
+  their event-specific handling never matched. They now consume the events the
+  runtime emits, through a shared content-free summary
+  (`describeRuntimeEvent`): loggers and adapters no longer write prompts,
+  responses, workflow input and output or persona memory. `team:formed` and
+  `team:disbanded` are emitted by `Runtime.load()` and `Runtime.reset()`.
+  Handlers may be asynchronous: rejections are reported as `error` events
+  instead of unhandled rejections. **Breaking:** the types
+  `PersonaBeforeEvent`, `PersonaAfterEvent`, `PersonaErrorEvent`,
+  `WorkflowStartEvent`, `WorkflowStepEvent`, `WorkflowCompleteEvent`,
+  `WorkflowErrorEvent`, `LLMCallEvent`, `LLMResponseEvent`, `LLMErrorEvent`,
+  `TeamFormedEvent`, `TeamDisbandedEvent`, `TeamMergeEvent` and `ErrorEvent`
+  are removed (use `Extract<RuntimeEvent, { type: '…' }>`); events carry no
+  `timestamp`; the database adapter writes new columns. See
+  [docs/api/EVENTS.md](docs/api/EVENTS.md#migration-from-the-previous-event-names).
+
 - `A :: B` between two bare names was read as the qualified name `A::B`, so
   the composition failed with an unknown persona unless the right operand was
   parenthesized. The compiler and the runtime now resolve it by name: a

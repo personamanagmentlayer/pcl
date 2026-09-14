@@ -26,6 +26,7 @@ import type {
   Verbosity,
 } from '../types';
 import { Err, Ok, PERSONA_TIERS } from '../types';
+import { dispatchRuntimeEvent } from './events/dispatch';
 import type { VerifierRegistry } from './gates';
 import type {
   AIProvider,
@@ -306,9 +307,18 @@ export type RuntimeEvent =
       operator: '<->' | 'loop';
       limit: number;
     }
-  | { type: 'error'; error: Error };
+  | {
+      type: 'error';
+      error: Error;
+      /** Where the error happened, e.g. the event whose handler failed. */
+      context?: Record<string, unknown>;
+    };
 
-export type RuntimeEventHandler = (event: RuntimeEvent) => void;
+/**
+ * Receives runtime events. Asynchronous handlers are supported: a rejected
+ * promise is reported like a thrown error and never affects the emitter.
+ */
+export type RuntimeEventHandler = (event: RuntimeEvent) => void | Promise<void>;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PERSONA RUNTIME
@@ -847,13 +857,9 @@ export class PersonaInstance {
   }
 
   private emit(event: RuntimeEvent): void {
-    for (const handler of this.eventHandlers) {
-      try {
-        handler(event);
-      } catch (e) {
-        console.error('Event handler error:', e);
-      }
-    }
+    dispatchRuntimeEvent(this.eventHandlers, event, (error) =>
+      console.error('Event handler error:', error)
+    );
   }
 }
 
@@ -1204,13 +1210,9 @@ export class TeamInstance {
   }
 
   private emit(event: RuntimeEvent): void {
-    for (const handler of this.eventHandlers) {
-      try {
-        handler(event);
-      } catch (e) {
-        console.error('Event handler error:', e);
-      }
-    }
+    dispatchRuntimeEvent(this.eventHandlers, event, (error) =>
+      console.error('Event handler error:', error)
+    );
   }
 }
 
@@ -1569,6 +1571,9 @@ export class Runtime {
     for (const executor of this.runningWorkflows.values()) {
       executor.abort();
     }
+    for (const team of this.teams.values()) {
+      this.emit({ type: 'team:disbanded', team: team.getState() });
+    }
     this.personas.clear();
     this.teams.clear();
     this.runningWorkflows.clear();
@@ -1783,6 +1788,7 @@ export class Runtime {
     instance.on((event) => this.emit(event));
 
     this.teams.set(name, instance);
+    this.emit({ type: 'team:formed', team: instance.getState() });
   }
 
   private loadWorkflow(decl: AST.WorkflowDeclaration): void {
@@ -1807,13 +1813,18 @@ export class Runtime {
   }
 
   private emit(event: RuntimeEvent): void {
-    for (const handler of this.eventHandlers) {
-      try {
-        handler(event);
-      } catch (e) {
-        this.emit({ type: 'error', error: e as Error });
+    dispatchRuntimeEvent(this.eventHandlers, event, (error, failed) => {
+      // A handler that fails on an error event must not trigger another one.
+      if (failed.type === 'error') {
+        console.error('Event handler error:', error);
+        return;
       }
-    }
+      this.emit({
+        type: 'error',
+        error: error instanceof Error ? error : new Error(String(error)),
+        context: { event: failed.type },
+      });
+    });
   }
 }
 

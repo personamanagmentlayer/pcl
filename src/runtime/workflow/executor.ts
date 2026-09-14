@@ -33,6 +33,7 @@ import type {
   WorkflowStatus,
   WorkflowStepState,
 } from '../index';
+import { dispatchRuntimeEvent } from '../events/dispatch';
 import { runVerifier, type VerifierRegistry } from '../gates';
 import { computeBackoffDelay } from './backoff';
 import {
@@ -1157,14 +1158,10 @@ export class WorkflowExecutor {
   }
 
   private emit(event: RuntimeEvent): void {
-    for (const handler of this.eventHandlers) {
-      try {
-        handler(event);
-      } catch (error) {
-        // A failing observer must not change the outcome of the run.
-        console.error('Event handler error:', error);
-      }
-    }
+    // A failing observer, synchronous or not, must not change the run.
+    dispatchRuntimeEvent(this.eventHandlers, event, (error) =>
+      console.error('Event handler error:', error)
+    );
   }
 }
 

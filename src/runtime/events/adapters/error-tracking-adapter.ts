@@ -6,11 +6,15 @@
  *
  * Adapter for error tracking services like Sentry, Rollbar, etc.
  *
+ * Captures runtime errors and failed workflow runs. Context and breadcrumbs
+ * are content-free event summaries: message content, persona configuration
+ * and memory are never sent to the error tracking service.
+ *
  * @packageDocumentation
  * @module @pcl/runtime/events/adapters
- * @version 1.0.0
  */
 
+import { describeRuntimeEvent } from '../summary.js';
 import type { RuntimeEvent, RuntimeEventHandler } from '../types.js';
 
 /**
@@ -60,43 +64,35 @@ export interface ErrorTrackingAdapterConfig {
   captureBreadcrumbs?: boolean;
 }
 
+export interface Breadcrumb {
+  readonly type: string;
+  readonly timestamp: Date;
+  readonly message: string;
+  readonly data: Readonly<Record<string, unknown>>;
+}
+
+const MAX_BREADCRUMBS = 50;
+const BREADCRUMBS_PER_ERROR = 10;
+
 /**
  * Error tracking adapter for monitoring runtime errors
  *
- * Captures errors and context from PCL runtime for external
- * error tracking services.
- *
  * @example
  * ```typescript
- * // With Sentry
- * import * as Sentry from '@sentry/node';
- *
- * Sentry.init({
- *   dsn: 'YOUR_SENTRY_DSN',
- *   environment: 'production'
- * });
- *
- * const errorTracker = createErrorTrackingAdapter({
- *   provider: {
- *     captureException: (error, context) => {
- *       return Sentry.captureException(error, { extra: context });
+ * runtime.on(
+ *   createErrorTrackingAdapter({
+ *     provider: {
+ *       captureException: (error, context) =>
+ *         Sentry.captureException(error, { extra: context }),
  *     },
- *     setContext: (name, context) => {
- *       Sentry.setContext(name, context);
- *     }
- *   },
- *   environment: 'production',
- *   release: '1.0.0',
- *   captureBreadcrumbs: true
- * });
- *
- * runtime.on(errorTracker);
+ *     environment: 'production',
+ *   })
+ * );
  * ```
  */
 export class ErrorTrackingAdapter {
   private readonly config: Required<ErrorTrackingAdapterConfig>;
-  private breadcrumbs: Array<{ type: string; timestamp: Date; data: unknown }> =
-    [];
+  private breadcrumbs: Breadcrumb[] = [];
 
   constructor(config: ErrorTrackingAdapterConfig) {
     this.config = {
@@ -107,7 +103,6 @@ export class ErrorTrackingAdapter {
       captureBreadcrumbs: config.captureBreadcrumbs ?? true,
     };
 
-    // Set global context
     if (this.config.provider.setContext) {
       this.config.provider.setContext('pcl', {
         environment: this.config.environment,
@@ -124,57 +119,22 @@ export class ErrorTrackingAdapter {
     return (event: RuntimeEvent) => this.handleEvent(event);
   }
 
-  /**
-   * Handle an event
-   */
   private async handleEvent(event: RuntimeEvent): Promise<void> {
-    // Capture breadcrumbs for context
-    if (this.config.captureBreadcrumbs && !this.isErrorEvent(event)) {
-      this.addBreadcrumb(event);
-    }
-
-    // Capture errors
-    if (this.isErrorEvent(event)) {
-      await this.captureError(event);
-    }
-  }
-
-  /**
-   * Check if event is an error event
-   */
-  private isErrorEvent(event: RuntimeEvent): boolean {
-    return event.type.endsWith(':error') || event.type === 'error';
-  }
-
-  /**
-   * Add breadcrumb for context
-   */
-  private addBreadcrumb(event: RuntimeEvent): void {
-    this.breadcrumbs.push({
-      type: event.type,
-      timestamp: 'timestamp' in event ? event.timestamp : new Date(),
-      data: event,
-    });
-
-    // Keep last 50 breadcrumbs
-    if (this.breadcrumbs.length > 50) {
-      this.breadcrumbs.shift();
-    }
-  }
-
-  /**
-   * Capture an error event
-   */
-  private async captureError(event: RuntimeEvent): Promise<void> {
-    if (!('error' in event)) {
+    const error = this.errorOf(event);
+    if (!error) {
+      if (this.config.captureBreadcrumbs) this.addBreadcrumb(event);
       return;
     }
 
-    const error = event.error as Error;
-    const context = this.buildErrorContext(event);
-
+    const { data } = describeRuntimeEvent(event);
     try {
-      await this.config.provider.captureException(error, context);
+      await this.config.provider.captureException(error, {
+        eventType: event.type,
+        timestamp: new Date(),
+        breadcrumbs: this.breadcrumbs.slice(-BREADCRUMBS_PER_ERROR),
+        ...this.config.globalTags,
+        ...data,
+      });
     } catch (captureError) {
       console.error(
         '[ErrorTrackingAdapter] Failed to capture error:',
@@ -183,52 +143,39 @@ export class ErrorTrackingAdapter {
     }
   }
 
-  /**
-   * Build error context from event
-   */
-  private buildErrorContext(event: RuntimeEvent): Record<string, unknown> {
-    const context: Record<string, unknown> = {
-      eventType: event.type,
-      timestamp: 'timestamp' in event ? event.timestamp : new Date(),
-      breadcrumbs: this.breadcrumbs.slice(-10), // Last 10 breadcrumbs
-      ...this.config.globalTags,
-    };
-
-    // Add event-specific context
-    switch (event.type) {
-      case 'persona:error':
-        context.persona = {
-          id: event.persona.id,
-          name: event.persona.name,
-          config: event.persona.config,
-        };
-        context.message = {
-          id: event.message.id,
-          content: event.message.content,
-        };
-        break;
-
-      case 'workflow:error':
-        context.workflow = {
-          id: event.workflow.id,
-          stepName: event.stepName,
-        };
-        break;
-
-      case 'llm:error':
-        context.llm = {
-          provider: event.provider,
-          model: event.model,
-          personaId: event.persona.id,
-        };
-        break;
-
-      case 'error':
-        context.additionalContext = event.context;
-        break;
+  /** The error to report for an event, or null for non-error events. */
+  private errorOf(event: RuntimeEvent): Error | null {
+    if (event.type === 'error') {
+      return event.error;
     }
+    if (event.type === 'workflow:failed') {
+      const error = new Error(
+        String(describeRuntimeEvent(event).data.error ?? event.error)
+      );
+      error.name = event.errorCode ?? 'WorkflowError';
+      return error;
+    }
+    return null;
+  }
 
-    return context;
+  private addBreadcrumb(event: RuntimeEvent): void {
+    const { message, data } = describeRuntimeEvent(event);
+    this.breadcrumbs.push({
+      type: event.type,
+      timestamp: new Date(),
+      message,
+      data,
+    });
+    if (this.breadcrumbs.length > MAX_BREADCRUMBS) {
+      this.breadcrumbs.shift();
+    }
+  }
+
+  /**
+   * Breadcrumbs recorded so far, oldest first
+   */
+  getBreadcrumbs(): readonly Breadcrumb[] {
+    return this.breadcrumbs;
   }
 
   /**
@@ -241,29 +188,9 @@ export class ErrorTrackingAdapter {
 
 /**
  * Create an error tracking adapter
- *
- * @param config - Adapter configuration
- * @returns Event handler function
- *
- * @example
- * ```typescript
- * const errorTracker = createErrorTrackingAdapter({
- *   provider: myErrorTracker,
- *   environment: 'production',
- *   release: '2.1.0',
- *   globalTags: {
- *     datacenter: 'us-east-1',
- *     cluster: 'prod-cluster-1'
- *   },
- *   captureBreadcrumbs: true
- * });
- *
- * runtime.on(errorTracker);
- * ```
  */
 export function createErrorTrackingAdapter(
   config: ErrorTrackingAdapterConfig
 ): RuntimeEventHandler {
-  const adapter = new ErrorTrackingAdapter(config);
-  return adapter.getHandler();
+  return new ErrorTrackingAdapter(config).getHandler();
 }

@@ -4,22 +4,30 @@
  * Event Emitter
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Type-safe event emitter for runtime observability.
+ * Type-safe event emitter for runtime events: fan out the events of a runtime
+ * to handlers with filters, per-type subscriptions and error isolation.
  *
  * @packageDocumentation
  * @module @pcl/runtime/events
- * @version 1.0.0
  */
 
 import type {
+  EventFilter,
   RuntimeEvent,
   RuntimeEventHandler,
-  EventFilter,
+  RuntimeEventType,
   TypedEventHandler,
 } from './types.js';
 
 /**
  * Event emitter with type-safe handlers and filtering
+ *
+ * @example
+ * ```typescript
+ * const emitter = createEventEmitter();
+ * runtime.on((event) => emitter.emit(event));
+ * emitter.onType('workflow:failed', (event) => alert(event.errorCode));
+ * ```
  */
 export class EventEmitter {
   private readonly handlers: Set<RuntimeEventHandler> = new Set();
@@ -33,18 +41,7 @@ export class EventEmitter {
   /**
    * Subscribe to all events
    *
-   * @param handler - Function to call for each event
    * @returns Unsubscribe function
-   *
-   * @example
-   * ```typescript
-   * const unsubscribe = emitter.on((event) => {
-   *   console.log('Event:', event.type);
-   * });
-   *
-   * // Later...
-   * unsubscribe();
-   * ```
    */
   on(handler: RuntimeEventHandler): () => void {
     this.handlers.add(handler);
@@ -54,16 +51,11 @@ export class EventEmitter {
   /**
    * Subscribe to events matching a filter
    *
-   * @param filter - Function to filter events
-   * @param handler - Function to call for matching events
-   * @returns Unsubscribe function
-   *
    * @example
    * ```typescript
-   * // Only persona events
    * emitter.onFiltered(
-   *   (event) => event.type.startsWith('persona:'),
-   *   (event) => console.log('Persona event:', event)
+   *   (event) => event.type.startsWith('workflow:'),
+   *   (event) => console.log(event.type)
    * );
    * ```
    */
@@ -76,19 +68,15 @@ export class EventEmitter {
   /**
    * Subscribe to a specific event type (type-safe)
    *
-   * @param type - Event type to listen for
-   * @param handler - Type-safe handler for this event type
-   * @returns Unsubscribe function
-   *
    * @example
    * ```typescript
-   * emitter.onType('persona:before', (event) => {
-   *   // event is narrowed to PersonaBeforeEvent
-   *   console.log('Processing message:', event.message.content);
+   * emitter.onType('workflow:gate', (event) => {
+   *   // event is narrowed to the workflow:gate variant
+   *   console.log(event.gate, event.status);
    * });
    * ```
    */
-  onType<T extends RuntimeEvent['type']>(
+  onType<T extends RuntimeEventType>(
     type: T,
     handler: TypedEventHandler<T>
   ): () => void {
@@ -98,8 +86,7 @@ export class EventEmitter {
 
     const wrappedHandler: RuntimeEventHandler = (event: RuntimeEvent) => {
       if (event.type === type) {
-        // @ts-expect-error - TypeScript can't narrow the union type here
-        handler(event);
+        return handler(event as Extract<RuntimeEvent, { type: T }>);
       }
     };
 
@@ -114,14 +101,11 @@ export class EventEmitter {
 
   /**
    * Unsubscribe a handler
-   *
-   * @param handler - Handler to remove
    */
   off(handler: RuntimeEventHandler): void {
     this.handlers.delete(handler);
     this.filteredHandlers.delete(handler);
 
-    // Remove from typed handlers
     for (const handlers of this.typedHandlers.values()) {
       handlers.delete(handler);
     }
@@ -137,25 +121,13 @@ export class EventEmitter {
   }
 
   /**
-   * Emit an event to all subscribers
-   *
-   * @param event - Event to emit
-   *
-   * @example
-   * ```typescript
-   * emitter.emit({
-   *   type: 'persona:before',
-   *   persona: personaState,
-   *   message: message,
-   *   timestamp: new Date()
-   * });
-   * ```
+   * Emit an event to all subscribers. Handler failures, synchronous or
+   * asynchronous, are counted and reported as `error` events.
    */
   emit(event: RuntimeEvent): void {
     this.emitCount++;
 
     for (const handler of this.handlers) {
-      // Check filter if one exists
       const filter = this.filteredHandlers.get(handler);
       if (filter && !filter(event)) {
         continue;
@@ -163,64 +135,26 @@ export class EventEmitter {
 
       try {
         const result = handler(event);
-
-        // Handle async handlers
         if (result instanceof Promise) {
-          result.catch((error: Error) => {
-            this.errorCount++;
-            console.error('[PCL EventEmitter] Async handler error:', error);
-            // Emit error event (avoid infinite loop by checking type)
-            if (event.type !== 'error') {
-              this.emit({
-                type: 'error',
-                error,
-                context: { event: event.type, handler: handler.name },
-                timestamp: new Date(),
-              });
-            }
-          });
+          result.catch((error: unknown) =>
+            this.reportHandlerError(error, event, handler)
+          );
         }
       } catch (error) {
-        this.errorCount++;
-        console.error('[PCL EventEmitter] Handler error:', error);
-
-        // Emit error event (avoid infinite loop)
-        if (event.type !== 'error') {
-          this.emit({
-            type: 'error',
-            error: error as Error,
-            context: { event: event.type, handler: handler.name },
-            timestamp: new Date(),
-          });
-        }
+        this.reportHandlerError(error, event, handler);
       }
     }
   }
 
   /**
-   * Emit an event asynchronously (all handlers awaited)
-   *
-   * @param event - Event to emit
-   *
-   * @example
-   * ```typescript
-   * await emitter.emitAsync({
-   *   type: 'persona:after',
-   *   persona: personaState,
-   *   message: message,
-   *   response: response,
-   *   duration: 150,
-   *   timestamp: new Date()
-   * });
-   * ```
+   * Emit an event and wait for every asynchronous handler
    */
   async emitAsync(event: RuntimeEvent): Promise<void> {
     this.emitCount++;
 
-    const promises: Promise<void>[] = [];
+    const pending: Promise<void>[] = [];
 
     for (const handler of this.handlers) {
-      // Check filter if one exists
       const filter = this.filteredHandlers.get(handler);
       if (filter && !filter(event)) {
         continue;
@@ -229,42 +163,18 @@ export class EventEmitter {
       try {
         const result = handler(event);
         if (result instanceof Promise) {
-          promises.push(result);
+          pending.push(
+            result.catch((error: unknown) =>
+              this.reportHandlerError(error, event, handler)
+            )
+          );
         }
       } catch (error) {
-        this.errorCount++;
-        console.error('[PCL EventEmitter] Handler error:', error);
-
-        // Emit error event
-        if (event.type !== 'error') {
-          this.emit({
-            type: 'error',
-            error: error as Error,
-            context: { event: event.type, handler: handler.name },
-            timestamp: new Date(),
-          });
-        }
+        this.reportHandlerError(error, event, handler);
       }
     }
 
-    // Wait for all async handlers
-    if (promises.length > 0) {
-      try {
-        await Promise.all(promises);
-      } catch (error) {
-        this.errorCount++;
-        console.error('[PCL EventEmitter] Async handlers error:', error);
-
-        if (event.type !== 'error') {
-          this.emit({
-            type: 'error',
-            error: error as Error,
-            context: { event: event.type },
-            timestamp: new Date(),
-          });
-        }
-      }
-    }
+    await Promise.all(pending);
   }
 
   /**
@@ -296,27 +206,28 @@ export class EventEmitter {
     this.emitCount = 0;
     this.errorCount = 0;
   }
+
+  private reportHandlerError(
+    error: unknown,
+    event: RuntimeEvent,
+    handler: RuntimeEventHandler
+  ): void {
+    this.errorCount++;
+    console.error('[PCL EventEmitter] Handler error:', error);
+
+    // An error handler that fails must not trigger another error event.
+    if (event.type !== 'error') {
+      this.emit({
+        type: 'error',
+        error: error instanceof Error ? error : new Error(String(error)),
+        context: { event: event.type, handler: handler.name },
+      });
+    }
+  }
 }
 
 /**
  * Create a new event emitter
- *
- * @returns New EventEmitter instance
- *
- * @example
- * ```typescript
- * const emitter = createEventEmitter();
- *
- * emitter.on((event) => {
- *   console.log('Event:', event.type);
- * });
- *
- * emitter.emit({
- *   type: 'persona:activated',
- *   persona: personaState,
- *   timestamp: new Date()
- * });
- * ```
  */
 export function createEventEmitter(): EventEmitter {
   return new EventEmitter();
