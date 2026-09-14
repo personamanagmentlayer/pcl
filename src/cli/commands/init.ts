@@ -108,7 +108,13 @@ export async function initCommand(options: InitOptions = {}): Promise<void> {
   console.log(color('dim', '  1. Edit src/index.pcl to define your personas'));
   console.log(color('dim', '  2. Run "pcl build" to build your project'));
   console.log(
-    color('dim', '  3. Run "pcl run src/index.pcl" to test your personas')
+    color('dim', '  3. Run "pcl check src/index.pcl" to validate your personas')
+  );
+  console.log(
+    color(
+      'dim',
+      '  4. Add a workflow, set ANTHROPIC_API_KEY or OPENAI_API_KEY, then run "pcl run src/index.pcl --input <task>"'
+    )
   );
   console.log();
 }

@@ -1,0 +1,560 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — PERSONA CONTROL LANGUAGE
+ * CLI Command: pcl run
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Compiles a PCL file and executes one of its workflows with a real provider.
+ *
+ * - Provider credentials come from the environment only (ANTHROPIC_API_KEY,
+ *   OPENAI_API_KEY): never from command-line arguments, which end up in shell
+ *   history and process listings.
+ * - Verifiers for `gate(...)` steps come from a host configuration file
+ *   (`--verifiers`), validated strictly. Process verifiers run commands with
+ *   the privileges of the user running `pcl run`.
+ * - Progress (content-free event summaries) goes to stderr, the workflow
+ *   output to stdout, so the output can be piped.
+ * - Ctrl+C cancels the run: in-flight model calls are aborted.
+ *
+ * Exit codes: 0 completed or skipped, 1 compile error or failed run,
+ * 2 usage or configuration error, 130 cancelled.
+ */
+
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { z } from 'zod';
+import type { WorkflowDeclaration } from '../../ast';
+import { parse } from '../../parser';
+import {
+  createRuntime,
+  type RuntimeEvent,
+  type TierModels,
+  type WorkflowState,
+} from '../../runtime';
+import type { AIProvider } from '../../runtime/providers';
+import { describeRuntimeEvent } from '../../runtime/events/summary';
+import { VerifierRegistry, type Verifier } from '../../runtime/gates';
+import { AnthropicProvider } from '../../runtime/providers/anthropic';
+import { OpenAIProvider } from '../../runtime/providers/openai';
+import {
+  WorkflowCancelledError,
+  WorkflowConfigurationError,
+  WorkflowError,
+} from '../../runtime/workflow/errors';
+import { analyze } from '../../semantic';
+import { PERSONA_TIERS, type PersonaTier } from '../../types';
+import {
+  createContainerVerifier,
+  createProcessVerifier,
+} from '../../verifiers';
+import { color } from '../utils/colors';
+import { reportDiagnostics } from '../utils/diagnostics';
+
+export const RUN_EXIT = {
+  OK: 0,
+  FAILED: 1,
+  USAGE: 2,
+  CANCELLED: 130,
+} as const;
+
+export type ProviderName = 'anthropic' | 'openai';
+
+/** Environment variable holding the API key of each provider. */
+export const PROVIDER_API_KEY_ENV: Readonly<Record<ProviderName, string>> = {
+  anthropic: 'ANTHROPIC_API_KEY',
+  openai: 'OPENAI_API_KEY',
+};
+
+export interface RunOptions {
+  /** Workflow to run; optional when the file declares exactly one. */
+  readonly workflow?: string;
+  /** Workflow input text. */
+  readonly input?: string;
+  /** File whose content is the workflow input. */
+  readonly inputFile?: string;
+  /** `anthropic` or `openai`; detected from the environment when absent. */
+  readonly provider?: string;
+  /** Default model of the provider. */
+  readonly model?: string;
+  /** Tier mappings, e.g. `fast=claude-haiku-4-5`. */
+  readonly tiers?: readonly string[];
+  /** Verifier configuration file (JSON). */
+  readonly verifiers?: string;
+  /** Working directory handed to verifiers; defaults to the current directory. */
+  readonly workspace?: string;
+  /** Print a JSON result on stdout and no progress. */
+  readonly json?: boolean;
+  /** Print no progress. */
+  readonly quiet?: boolean;
+  /** Fail on compiler warnings. */
+  readonly strict?: boolean;
+}
+
+export interface RunDependencies {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly cwd?: string;
+  readonly createProvider?: (
+    name: ProviderName,
+    config: { readonly apiKey: string; readonly model?: string }
+  ) => AIProvider;
+  /** Cancels the run; by default SIGINT does. */
+  readonly signal?: AbortSignal;
+  readonly stdout?: (line: string) => void;
+  readonly stderr?: (line: string) => void;
+}
+
+class UsageError extends Error {}
+
+export async function runCommand(
+  file: string,
+  options: RunOptions = {},
+  deps: RunDependencies = {}
+): Promise<number> {
+  const out = deps.stdout ?? ((line: string) => console.log(line));
+  const err = deps.stderr ?? ((line: string) => console.error(line));
+  const env = deps.env ?? process.env;
+  const cwd = deps.cwd ?? process.cwd();
+
+  try {
+    // Compile ─────────────────────────────────────────────────────────────────
+    const path = resolve(cwd, file);
+    if (!existsSync(path)) {
+      throw new UsageError(`File not found: ${file}`);
+    }
+    const source = readFileSync(path, 'utf-8');
+
+    const parsed = parse(source, { source: file });
+    if (!parsed.ok) {
+      reportDiagnostics({ errors: parsed.error, warnings: [] }, source, file);
+      return RUN_EXIT.FAILED;
+    }
+    if (parsed.value.errors.length > 0) {
+      reportDiagnostics(parsed.value, source, file);
+      return RUN_EXIT.FAILED;
+    }
+    const analysis = analyze(parsed.value.program, {
+      source: file,
+      sourceCode: source,
+    });
+    if (!analysis.ok) {
+      reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);
+      return RUN_EXIT.FAILED;
+    }
+    const warnings = [...parsed.value.warnings, ...analysis.value.warnings];
+    if (analysis.value.errors.length > 0 || warnings.length > 0) {
+      reportDiagnostics(
+        { errors: analysis.value.errors, warnings },
+        source,
+        file
+      );
+    }
+    if (
+      analysis.value.errors.length > 0 ||
+      (options.strict && warnings.length > 0)
+    ) {
+      return RUN_EXIT.FAILED;
+    }
+
+    // Configuration ───────────────────────────────────────────────────────────
+    const workflow = selectWorkflow(parsed.value.program.statements, options);
+    const input = readInput(options, cwd);
+    const tierModels = parseTierModels(options.tiers ?? []);
+    const workspace = resolveWorkspace(options.workspace, cwd);
+    const verifiers = options.verifiers
+      ? loadVerifierConfig(resolve(cwd, options.verifiers))
+      : new VerifierRegistry();
+    const providerName = selectProvider(options.provider, env);
+    const apiKey = env[PROVIDER_API_KEY_ENV[providerName]]!;
+    const provider = (deps.createProvider ?? createSdkProvider)(providerName, {
+      apiKey,
+      model: options.model,
+    });
+
+    // Run ─────────────────────────────────────────────────────────────────────
+    const runtime = createRuntime({ verifiers, tierModels });
+    runtime.setDefaultProvider(provider);
+    runtime.load(parsed.value.program);
+
+    const outcome = createRunOutcome();
+    runtime.on((event: RuntimeEvent) => {
+      trackOutcome(outcome, event);
+      if (!options.json && !options.quiet) printProgress(event, err);
+    });
+
+    const controller = new AbortController();
+    const onSignal = () => controller.abort();
+    if (deps.signal) {
+      if (deps.signal.aborted) controller.abort();
+      else deps.signal.addEventListener('abort', onSignal, { once: true });
+    } else {
+      process.once('SIGINT', onSignal);
+    }
+
+    let result;
+    try {
+      result = await runtime.runWorkflow(workflow, input, {
+        signal: controller.signal,
+        workspace,
+      });
+    } finally {
+      if (deps.signal) deps.signal.removeEventListener('abort', onSignal);
+      else process.removeListener('SIGINT', onSignal);
+    }
+
+    const state = outcome.workflow;
+    const status = result.ok
+      ? (state?.status ?? 'completed')
+      : result.error instanceof WorkflowCancelledError
+        ? 'cancelled'
+        : 'failed';
+    const code =
+      outcome.errorCode ??
+      (!result.ok && result.error instanceof WorkflowError
+        ? result.error.code
+        : null);
+
+    if (options.json) {
+      out(
+        JSON.stringify(
+          {
+            workflow,
+            status,
+            runId: state?.id ?? null,
+            output: result.ok ? result.value : null,
+            errorCode: result.ok ? null : code,
+            error: result.ok ? null : result.error.message,
+            fallbackUsed: state?.fallbackUsed ?? false,
+            tokens: outcome.tokens,
+          },
+          null,
+          2
+        )
+      );
+    } else if (result.ok) {
+      out(toText(result.value));
+    } else {
+      err(
+        color(
+          'red',
+          `✗ Workflow "${workflow}" ${status}${code ? ` (${code})` : ''}: ${result.error.message}`
+        )
+      );
+    }
+
+    if (result.ok) return RUN_EXIT.OK;
+    if (result.error instanceof WorkflowCancelledError)
+      return RUN_EXIT.CANCELLED;
+    if (result.error instanceof WorkflowConfigurationError)
+      return RUN_EXIT.USAGE;
+    return RUN_EXIT.FAILED;
+  } catch (error) {
+    if (
+      error instanceof UsageError ||
+      error instanceof WorkflowConfigurationError
+    ) {
+      err(color('red', `Error: ${error.message}`));
+      return RUN_EXIT.USAGE;
+    }
+    err(
+      color(
+        'red',
+        `Runtime error: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
+    return RUN_EXIT.FAILED;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              CONFIGURATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+function selectWorkflow(
+  statements: readonly { kind: string }[],
+  options: RunOptions
+): string {
+  const names = statements
+    .filter((s): s is WorkflowDeclaration => s.kind === 'WorkflowDeclaration')
+    .map((declaration) => declaration.id.name);
+
+  if (options.workflow !== undefined) {
+    if (!names.includes(options.workflow)) {
+      throw new UsageError(
+        `Workflow "${options.workflow}" is not declared${
+          names.length > 0 ? `; available: ${names.join(', ')}` : ''
+        }`
+      );
+    }
+    return options.workflow;
+  }
+  if (names.length === 1) return names[0];
+  if (names.length === 0) {
+    throw new UsageError(
+      'The file declares no workflow to run; use "pcl check" to validate personas and teams'
+    );
+  }
+  throw new UsageError(
+    `The file declares several workflows: choose one with --workflow (${names.join(', ')})`
+  );
+}
+
+function readInput(options: RunOptions, cwd: string): string {
+  if (options.input !== undefined && options.inputFile !== undefined) {
+    throw new UsageError('Use either --input or --input-file, not both');
+  }
+  if (options.inputFile !== undefined) {
+    const path = resolve(cwd, options.inputFile);
+    if (!existsSync(path) || !statSync(path).isFile()) {
+      throw new UsageError(`Input file not found: ${options.inputFile}`);
+    }
+    return readFileSync(path, 'utf-8');
+  }
+  return options.input ?? '';
+}
+
+export function parseTierModels(mappings: readonly string[]): TierModels {
+  const tiers: Partial<Record<PersonaTier, { model: string }>> = {};
+  for (const mapping of mappings) {
+    const separator = mapping.indexOf('=');
+    const tier = mapping.slice(0, separator).trim();
+    const model = mapping.slice(separator + 1).trim();
+    if (separator < 0 || model === '') {
+      throw new UsageError(
+        `Invalid --tier "${mapping}": expected <tier>=<model>, e.g. fast=claude-haiku-4-5`
+      );
+    }
+    if (!(PERSONA_TIERS as readonly string[]).includes(tier)) {
+      throw new UsageError(
+        `Invalid tier "${tier}" in --tier: expected one of ${PERSONA_TIERS.join(', ')}`
+      );
+    }
+    if (tiers[tier as PersonaTier]) {
+      throw new UsageError(`Tier "${tier}" is mapped more than once`);
+    }
+    tiers[tier as PersonaTier] = { model };
+  }
+  return tiers;
+}
+
+function resolveWorkspace(workspace: string | undefined, cwd: string): string {
+  const path = resolve(cwd, workspace ?? '.');
+  if (!existsSync(path) || !statSync(path).isDirectory()) {
+    throw new UsageError(`Workspace is not a directory: ${workspace}`);
+  }
+  return path;
+}
+
+export function selectProvider(
+  requested: string | undefined,
+  env: NodeJS.ProcessEnv
+): ProviderName {
+  const has = (name: ProviderName) =>
+    Boolean(env[PROVIDER_API_KEY_ENV[name]]?.trim());
+
+  if (requested !== undefined) {
+    if (requested !== 'anthropic' && requested !== 'openai') {
+      throw new UsageError(
+        `Unknown provider "${requested}": expected anthropic or openai`
+      );
+    }
+    if (!has(requested)) {
+      throw new UsageError(
+        `Provider "${requested}" requires the ${PROVIDER_API_KEY_ENV[requested]} environment variable`
+      );
+    }
+    return requested;
+  }
+  if (has('anthropic')) return 'anthropic';
+  if (has('openai')) return 'openai';
+  throw new UsageError(
+    'No AI provider configured: set ANTHROPIC_API_KEY or OPENAI_API_KEY (API keys are never read from arguments)'
+  );
+}
+
+function createSdkProvider(
+  name: ProviderName,
+  config: { readonly apiKey: string; readonly model?: string }
+): AIProvider {
+  return name === 'anthropic'
+    ? new AnthropicProvider({
+        apiKey: config.apiKey,
+        defaultModel: config.model,
+      })
+    : new OpenAIProvider({ apiKey: config.apiKey, defaultModel: config.model });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              VERIFIER CONFIGURATION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const positiveInt = z.number().int().positive();
+
+const processVerifierSchema = z
+  .object({
+    id: z.string(),
+    type: z.literal('process'),
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    cwd: z.string().min(1).optional(),
+    env: z.record(z.string()).optional(),
+    inheritEnv: z.array(z.string()).optional(),
+    passSubjectOnStdin: z.boolean().optional(),
+    timeoutMs: positiveInt.optional(),
+    maxOutputBytes: positiveInt.optional(),
+    passExitCodes: z.array(z.number().int()).min(1).optional(),
+  })
+  .strict();
+
+const containerVerifierSchema = z
+  .object({
+    id: z.string(),
+    type: z.literal('container'),
+    image: z.string().min(1),
+    command: z.array(z.string()).min(1),
+    engine: z.string().min(1).optional(),
+    allowUnpinnedImage: z.boolean().optional(),
+    mountPath: z.string().optional(),
+    memory: z.string().optional(),
+    cpus: z.string().optional(),
+    pidsLimit: positiveInt.optional(),
+    user: z.string().optional(),
+    tmpfsSize: z.string().optional(),
+    inheritEnv: z.array(z.string()).optional(),
+    timeoutMs: positiveInt.optional(),
+    maxOutputBytes: positiveInt.optional(),
+    passExitCodes: z.array(z.number().int()).min(1).optional(),
+  })
+  .strict();
+
+const verifierConfigSchema = z
+  .object({
+    verifiers: z.array(
+      z.discriminatedUnion('type', [
+        processVerifierSchema,
+        containerVerifierSchema,
+      ])
+    ),
+  })
+  .strict();
+
+/**
+ * Loads the verifier allowlist from a JSON file. Relative `cwd` values of
+ * process verifiers are resolved against the configuration file's directory.
+ */
+export function loadVerifierConfig(path: string): VerifierRegistry {
+  if (!existsSync(path)) {
+    throw new UsageError(`Verifier configuration not found: ${path}`);
+  }
+
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(path, 'utf-8'));
+  } catch (error) {
+    throw new UsageError(
+      `Invalid verifier configuration ${path}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  const parsed = verifierConfigSchema.safeParse(json);
+  if (!parsed.success) {
+    const issues = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    throw new UsageError(`Invalid verifier configuration ${path}: ${issues}`);
+  }
+
+  const baseDir = dirname(path);
+  try {
+    return new VerifierRegistry(
+      parsed.data.verifiers.map((entry): Verifier => {
+        if (entry.type === 'process') {
+          const { type: _type, cwd, ...rest } = entry;
+          return createProcessVerifier({
+            ...rest,
+            cwd:
+              cwd === undefined || cwd === 'workspace'
+                ? cwd
+                : resolve(baseDir, cwd),
+          });
+        }
+        const { type: _type, ...rest } = entry;
+        return createContainerVerifier(rest);
+      })
+    );
+  } catch (error) {
+    throw new UsageError(
+      `Invalid verifier configuration ${path}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              OUTPUT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+interface RunOutcome {
+  /** Final workflow state, from the terminal workflow event. */
+  workflow: WorkflowState | null;
+  errorCode: string | null;
+  readonly tokens: {
+    prompt: number;
+    completion: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+  };
+}
+
+function createRunOutcome(): RunOutcome {
+  return {
+    workflow: null,
+    errorCode: null,
+    tokens: { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+function trackOutcome(outcome: RunOutcome, event: RuntimeEvent): void {
+  switch (event.type) {
+    case 'workflow:completed':
+    case 'workflow:skipped':
+      outcome.workflow = event.workflow;
+      break;
+    case 'workflow:failed':
+      outcome.workflow = event.workflow;
+      outcome.errorCode = event.errorCode ?? null;
+      break;
+    case 'persona:response': {
+      const usage = event.response.metadata.usage;
+      if (usage) {
+        outcome.tokens.prompt += usage.promptTokens;
+        outcome.tokens.completion += usage.completionTokens;
+        outcome.tokens.cacheRead += usage.cacheReadTokens ?? 0;
+        outcome.tokens.cacheWrite += usage.cacheWriteTokens ?? 0;
+        outcome.tokens.total += usage.totalTokens;
+      }
+      break;
+    }
+  }
+}
+
+function printProgress(event: RuntimeEvent, err: (line: string) => void): void {
+  const { level, message } = describeRuntimeEvent(event);
+  switch (level) {
+    case 'debug':
+      return;
+    case 'info':
+      err(color('dim', `· ${message}`));
+      return;
+    case 'warn':
+      err(color('yellow', `! ${message}`));
+      return;
+    case 'error':
+      err(color('red', `✗ ${message}`));
+      return;
+  }
+}
+
+function toText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  return JSON.stringify(value, null, 2) ?? '';
+}

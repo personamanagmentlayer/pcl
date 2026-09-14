@@ -12,6 +12,7 @@ which describes what PCL files can declare.
 - [Registering verifiers](#registering-verifiers)
 - [Mapping tiers to models](#mapping-tiers-to-models)
 - [Running a workflow](#running-a-workflow)
+- [Running from the command line](#running-from-the-command-line)
 - [Evaluating workflows offline](#evaluating-workflows-offline)
 - [Tracing](#tracing)
 - [Isolating repository changes](#isolating-repository-changes)
@@ -176,6 +177,65 @@ Events to monitor (`runtime.on(handler)`):
 | `workflow:iteration-limit` | a loop stopped at its bound                                                           |
 
 Step records and workflow events contain no step input or output.
+
+---
+
+## Running from the command line
+
+`pcl run` compiles a file and runs one of its workflows with the SDK
+providers:
+
+```bash
+export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY
+pcl run review.pcl --workflow SafeRefactor \
+  --input-file task.md \
+  --tier fast=claude-haiku-4-5 --tier deep=claude-opus-5 \
+  --verifiers verifiers.json --workspace ./checkout
+```
+
+- **Workflow**: the only workflow of the file, or `--workflow <name>`.
+- **Input**: `--input <text>` or `--input-file <path>` (empty by default).
+- **Provider**: API keys are read only from `ANTHROPIC_API_KEY` or
+  `OPENAI_API_KEY`, never from arguments. With both set, Anthropic is used
+  unless `--provider openai`. `--model` sets the provider's default model;
+  `--tier <tier>=<model>` maps a tier (repeatable).
+- **Verifiers**: `--verifiers` names a JSON allowlist. Unknown keys are
+  rejected; relative process `cwd` values resolve against the file's
+  directory, and `"cwd": "workspace"` uses `--workspace`.
+
+  ```json
+  {
+    "verifiers": [
+      {
+        "id": "typescript.typecheck",
+        "type": "process",
+        "command": "node",
+        "args": ["node_modules/typescript/bin/tsc", "--noEmit"],
+        "cwd": "workspace"
+      },
+      {
+        "id": "typescript.test",
+        "type": "container",
+        "image": "registry.example.com/ci/node@sha256:<64 hex digits>",
+        "command": ["npm", "test", "--", "--run"],
+        "timeoutMs": 300000
+      }
+    ]
+  }
+  ```
+
+  The fields are those of `createProcessVerifier` and
+  `createContainerVerifier`. Process verifiers run with the privileges of the
+  user running `pcl run`: review the file like a script.
+
+- **Output**: progress (content-free event summaries) on stderr, the workflow
+  output on stdout. `--json` prints `{ workflow, status, runId, output,
+errorCode, error, fallbackUsed, tokens }` and no progress; `--quiet` hides
+  progress. `--strict` refuses a file with compiler warnings.
+- **Cancellation**: Ctrl+C aborts in-flight model calls and verifiers.
+- **Exit codes**: `0` completed or skipped, `1` compile error or failed run,
+  `2` usage or configuration error (missing key, unknown workflow, unmapped
+  tier, unregistered verifier), `130` cancelled.
 
 ---
 

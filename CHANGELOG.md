@@ -53,8 +53,17 @@ complete the governed execution toolchain. See the
   (Claude 3.x removed from the catalogs; legacy prices kept for cost
   records); the SDK provider defaults to `claude-opus-5` and
   `setDefaultModel()` accepts any identifier.
+- **`pcl run` executes a workflow.** It previously only loaded the file and
+  printed persona counts. It now requires a workflow (`--workflow` when the
+  file declares several) and a provider key in `ANTHROPIC_API_KEY` or
+  `OPENAI_API_KEY`, and exits with `2` on usage or configuration errors and
+  `130` when cancelled. `--verbose` has no effect on it.
 
 ### Added (governed execution)
+
+- `pcl run` options: `--workflow`, `--input`, `--input-file`, `--provider`,
+  `--model`, `--tier <tier>=<model>`, `--verifiers <json>`, `--workspace`,
+  `--json`; progress on stderr, output on stdout, Ctrl+C cancels
 
 - `gates { name: "verifier.id" }` and `gate(a, b)` steps; `VerifierRegistry`,
   `runVerifier`, `workflow:gate` events with evidence digests

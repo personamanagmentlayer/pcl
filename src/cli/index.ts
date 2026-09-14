@@ -19,10 +19,10 @@ import {
 } from '../codegen';
 import { tokenize } from '../lexer';
 import { parse } from '../parser';
-import { createRuntime } from '../runtime';
 import type { PCLError } from '../types';
 import { checkCommand } from './commands/check';
 import { evalCommand } from './commands/eval';
+import { RUN_EXIT, runCommand } from './commands/run';
 import { setColorEnabled } from './utils/colors';
 import { formatDiagnostic, reportDiagnostics } from './utils/diagnostics';
 import { format as formatCode, isFormatted } from '../formatter';
@@ -79,7 +79,7 @@ Commands:
   check <file>       Type check a PCL file (semantic analysis)
   fmt <file>         Format a PCL file (auto-formatting with standard style)
   gen <file>         Generate code from a PCL file
-  run <file>         Load and run a PCL file
+  run <file>         Run a workflow with a provider from the environment
   eval <suite.json>  Run an offline evaluation suite (--json for the full report)
   repl               Start interactive REPL
 
@@ -123,6 +123,19 @@ Options:
   -v, --verbose          Verbose output
   --no-color             Disable colored output
   --strict               Treat warnings as errors
+  --json                 Machine-readable output (eval, run)
+
+  Run Options:
+  --workflow <name>      Workflow to run (required if the file declares several)
+  --input <text>         Workflow input
+  --input-file <path>    Read the workflow input from a file
+  --provider <name>      anthropic or openai (default: the one whose API key is set)
+  --model <model>        Default model of the provider
+  --tier <tier>=<model>  Map a persona tier to a model (repeatable)
+  --verifiers <path>     JSON verifier configuration for gate(...) steps
+  --workspace <dir>      Directory handed to verifiers (default: current directory)
+                         API keys come only from ANTHROPIC_API_KEY or OPENAI_API_KEY.
+                         Exit codes: 0 done, 1 failed, 2 usage/configuration, 130 cancelled.
 
   Registry Options:
   --backend <type>       Backend to use (memory, json-file, sqlite, postgres)
@@ -153,7 +166,8 @@ Examples:
   pcl gen main.pcl --target typescript -o output.ts
   pcl gen main.pcl --target prompt
   pcl fmt main.pcl -o formatted.pcl
-  pcl run main.pcl
+  pcl run main.pcl --input "Review this patch" --tier fast=claude-haiku-4-5
+  pcl run main.pcl --workflow Release --verifiers verifiers.json --json
   pcl repl
 
   pcl init
@@ -272,9 +286,29 @@ interface CommandOptions {
   production?: boolean;
   // Completion options
   shell?: 'bash' | 'zsh' | 'fish' | 'powershell';
-  /** Machine-readable output (pcl eval). */
+  /** Machine-readable output (pcl eval, pcl run). */
   json?: boolean;
+  // Run options
+  workflow?: string;
+  input?: string;
+  inputFile?: string;
+  provider?: string;
+  model?: string;
+  tiers?: string[];
+  verifiers?: string;
+  workspace?: string;
 }
+
+/** Options of `pcl run` that take a value. */
+const RUN_VALUE_OPTIONS = {
+  '--workflow': 'workflow',
+  '--input': 'input',
+  '--input-file': 'inputFile',
+  '--provider': 'provider',
+  '--model': 'model',
+  '--verifiers': 'verifiers',
+  '--workspace': 'workspace',
+} as const satisfies Record<string, keyof CommandOptions>;
 
 /**
  * Parse command - parse a PCL file and display AST
@@ -446,76 +480,6 @@ function commandGen(file: string, options: CommandOptions): number {
       color(
         'red',
         `Generation error: ${error instanceof Error ? error.message : String(error)}`
-      )
-    );
-    return 1;
-  }
-}
-
-/**
- * Run command - load and run a PCL file
- */
-function commandRun(file: string, options: CommandOptions): number {
-  if (!existsSync(file)) {
-    console.error(color('red', `Error: File not found: ${file}`));
-    return 1;
-  }
-
-  const source = readFileSync(file, 'utf-8');
-  const parseResult = parse(source, { source: file });
-
-  if (!parseResult.ok) {
-    for (const error of parseResult.error) {
-      console.error(formatError(error, source, file));
-    }
-    return 1;
-  }
-
-  // The parser drops invalid declarations: never load a partial program
-  if (parseResult.value.errors.length > 0) {
-    reportDiagnostics(parseResult.value, source, file);
-    return 1;
-  }
-
-  // Create runtime and load program
-  const runtime = createRuntime({
-    enableTracing: options.verbose ?? false,
-  });
-
-  try {
-    runtime.load(parseResult.value.program);
-
-    // Show loaded entities
-    const personas = runtime.getAllPersonas();
-    const teams = runtime.getAllTeams();
-
-    console.log(color('green', `✓ Loaded ${file}`));
-    console.log(color('dim', `  Personas: ${personas.length}`));
-    console.log(color('dim', `  Teams: ${teams.length}`));
-
-    // List personas
-    if (options.verbose) {
-      for (const persona of personas) {
-        const state = persona.getState();
-        console.log(
-          color(
-            'cyan',
-            `  - ${state.name}: ${state.config.intent || '(no intent)'}`
-          )
-        );
-      }
-    }
-
-    console.log(
-      color('dim', '\nUse the REPL to interact with loaded personas.')
-    );
-
-    return 0;
-  } catch (error) {
-    console.error(
-      color(
-        'red',
-        `Runtime error: ${error instanceof Error ? error.message : String(error)}`
       )
     );
     return 1;
@@ -847,6 +811,18 @@ async function main(): Promise<number> {
       options.shell = args[++i] as any;
     } else if (arg === '--json') {
       options.json = true;
+    } else if (arg in RUN_VALUE_OPTIONS || arg === '--tier') {
+      const value = args[++i];
+      if (value === undefined) {
+        console.error(color('red', `Error: ${arg} requires a value`));
+        return RUN_EXIT.USAGE;
+      }
+      if (arg === '--tier') {
+        options.tiers = [...(options.tiers ?? []), value];
+      } else {
+        options[RUN_VALUE_OPTIONS[arg as keyof typeof RUN_VALUE_OPTIONS]] =
+          value;
+      }
     } else if (!arg.startsWith('-')) {
       positional.push(arg);
     }
@@ -889,9 +865,21 @@ async function main(): Promise<number> {
     case 'run':
       if (!file) {
         console.error(color('red', 'Error: No file specified'));
-        return 1;
+        return RUN_EXIT.USAGE;
       }
-      return commandRun(resolve(file), options);
+      return runCommand(file, {
+        workflow: options.workflow,
+        input: options.input,
+        inputFile: options.inputFile,
+        provider: options.provider,
+        model: options.model,
+        tiers: options.tiers,
+        verifiers: options.verifiers,
+        workspace: options.workspace,
+        json: options.json,
+        quiet: options.quiet,
+        strict: options.strict,
+      });
 
     case 'eval':
       if (!file) {
