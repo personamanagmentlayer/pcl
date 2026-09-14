@@ -22,20 +22,19 @@ describe('initTelemetry signal flags', () => {
   beforeEach(async () => {
     if (isInitialized_()) await shutdown();
     vi.mocked(NodeSDK).mockReset();
-    vi.mocked(NodeSDK).mockImplementation(
-      () =>
-        ({
-          start: vi.fn(),
-          shutdown: vi.fn().mockResolvedValue(undefined),
-        }) as never
-    );
-    vi.mocked(PrometheusExporter).mockImplementation(
-      () =>
-        ({
-          startServer: vi.fn(),
-          shutdown: vi.fn().mockResolvedValue(undefined),
-        }) as never
-    );
+    // Constructed with `new`: Vitest 4 requires a function, not an arrow.
+    vi.mocked(NodeSDK).mockImplementation(function () {
+      return {
+        start: vi.fn(),
+        shutdown: vi.fn().mockResolvedValue(undefined),
+      } as never;
+    });
+    vi.mocked(PrometheusExporter).mockImplementation(function () {
+      return {
+        startServer: vi.fn(),
+        shutdown: vi.fn().mockResolvedValue(undefined),
+      } as never;
+    });
     vi.mocked(resourceFromAttributes).mockReturnValue({} as never);
     vi.mocked(getNodeAutoInstrumentations).mockReturnValue([] as never);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);

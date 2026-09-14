@@ -10,7 +10,7 @@ This guide will walk you through installing PCL, writing your first persona, and
 
 Make sure you have:
 
-- **Node.js 20.0.0 or higher** ([download here](https://nodejs.org/))
+- **Node.js 22.13 or higher (LTS: 22 or 24)** ([download here](https://nodejs.org/))
 - **npm** (comes with Node.js)
 - **A code editor** (VS Code recommended)
 

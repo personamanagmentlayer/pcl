@@ -315,7 +315,9 @@ export abstract class BaseProvider implements Provider {
     try {
       return (await response.json()) as T;
     } catch (error) {
-      throw new Error(`Failed to parse JSON response: ${error}`);
+      throw new Error(`Failed to parse JSON response: ${error}`, {
+        cause: error,
+      });
     }
   }
 

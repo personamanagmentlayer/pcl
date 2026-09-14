@@ -20,7 +20,7 @@ PCL is currently in **Phase 1 completion** with these working features:
 
 ## Prerequisites
 
-- **Node.js 20.0.0 or higher** ([download](https://nodejs.org/))
+- **Node.js 22.13 or higher (LTS: 22 or 24)** ([download](https://nodejs.org/))
 - **npm** (comes with Node.js)
 - **Git** (optional, for cloning)
 

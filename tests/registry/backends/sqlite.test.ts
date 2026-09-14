@@ -36,7 +36,10 @@ const mockStatement = {
 };
 
 vi.mock('better-sqlite3', () => ({
-  default: vi.fn(() => mockDb),
+  // Constructed with `new`: Vitest 4 requires a function, not an arrow.
+  default: vi.fn(function () {
+    return mockDb;
+  }),
 }));
 
 describe('SQLiteBackend', () => {

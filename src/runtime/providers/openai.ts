@@ -103,7 +103,7 @@ export class OpenAIProvider implements AIProvider {
       return this.parseResponse(response);
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`OpenAI API error: ${error.message}`);
+        throw new Error(`OpenAI API error: ${error.message}`, { cause: error });
       }
       throw error;
     }
@@ -177,7 +177,9 @@ export class OpenAIProvider implements AIProvider {
       }
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`OpenAI streaming error: ${error.message}`);
+        throw new Error(`OpenAI streaming error: ${error.message}`, {
+          cause: error,
+        });
       }
       throw error;
     }

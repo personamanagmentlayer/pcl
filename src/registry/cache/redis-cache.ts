@@ -96,7 +96,8 @@ export class RedisCache implements CacheBackend {
     } catch (error) {
       this.stats.errors++;
       throw new Error(
-        `Failed to connect to Redis: ${(error as Error).message}`
+        `Failed to connect to Redis: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }
@@ -115,7 +116,8 @@ export class RedisCache implements CacheBackend {
     } catch (error) {
       this.stats.errors++;
       throw new Error(
-        `Failed to disconnect from Redis: ${(error as Error).message}`
+        `Failed to disconnect from Redis: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }

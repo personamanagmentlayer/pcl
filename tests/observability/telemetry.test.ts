@@ -53,16 +53,18 @@ describe('Telemetry Initialization', () => {
       start: vi.fn(),
       shutdown: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(NodeSDK).mockImplementation(() => mockNodeSDK as any);
+    vi.mocked(NodeSDK).mockImplementation(function () {
+      return mockNodeSDK as any;
+    });
 
     // Mock PrometheusExporter
     mockPrometheusExporter = {
       startServer: vi.fn(),
       shutdown: vi.fn().mockResolvedValue(undefined),
     };
-    vi.mocked(PrometheusExporter).mockImplementation(
-      () => mockPrometheusExporter as any
-    );
+    vi.mocked(PrometheusExporter).mockImplementation(function () {
+      return mockPrometheusExporter as any;
+    });
 
     // Mock resourceFromAttributes
     vi.mocked(resourceFromAttributes).mockReturnValue({} as any);
@@ -488,6 +490,14 @@ describe('Telemetry Initialization', () => {
         'Error during telemetry shutdown:',
         error
       );
+
+      // A failed shutdown keeps telemetry initialized so it can be retried.
+      // vi.restoreAllMocks() no longer resets vi.fn() implementations
+      // (Vitest 3+), so let the retry succeed before the next test.
+      expect(isInitialized_()).toBe(true);
+      mockNodeSDK.shutdown.mockResolvedValue(undefined);
+      await shutdown();
+      expect(isInitialized_()).toBe(false);
     });
 
     it('should allow reinitialization after shutdown', async () => {

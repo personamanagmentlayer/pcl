@@ -9,11 +9,13 @@ import { OllamaProvider } from '../../../src/runtime/providers/ollama';
 // Mock Ollama SDK
 vi.mock('ollama', () => {
   return {
-    Ollama: vi.fn().mockImplementation(() => ({
-      chat: vi.fn(),
-      list: vi.fn(),
-      pull: vi.fn(),
-    })),
+    Ollama: vi.fn().mockImplementation(function () {
+      return {
+        chat: vi.fn(),
+        list: vi.fn(),
+        pull: vi.fn(),
+      };
+    }),
   };
 });
 

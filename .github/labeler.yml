@@ -62,7 +62,7 @@
           - '.vscode/**/*'
           - '.editorconfig'
           - '.prettierrc'
-          - '.eslintrc*'
+          - 'eslint.config.*'
 
 'priority:high':
   - changed-files:

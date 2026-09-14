@@ -122,7 +122,8 @@ export class DeepSeekProvider implements AIProvider {
       };
     } catch (error) {
       throw new Error(
-        `DeepSeek generation failed: ${(error as Error).message}`
+        `DeepSeek generation failed: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }
@@ -166,7 +167,10 @@ export class DeepSeekProvider implements AIProvider {
         };
       }
     } catch (error) {
-      throw new Error(`DeepSeek streaming failed: ${(error as Error).message}`);
+      throw new Error(
+        `DeepSeek streaming failed: ${(error as Error).message}`,
+        { cause: error }
+      );
     }
   }
 

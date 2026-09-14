@@ -32,7 +32,9 @@ const mockPool = {
 };
 
 vi.mock('pg', () => ({
-  Pool: vi.fn(() => mockPool),
+  Pool: vi.fn(function () {
+    return mockPool;
+  }),
 }));
 
 describe('PostgreSQLBackend', () => {

@@ -19,7 +19,6 @@ export default defineConfig({
         ? []
         : ['tests/benchmarks/**/*.test.ts']),
     ],
-    globalTeardown: './tests/setup/global-teardown.ts',
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],
@@ -60,7 +59,7 @@ export default defineConfig({
         // - 80% once src/http is covered by the main suite
         // - 90% comprehensive coverage
       },
-      all: true,
+      // Files matched by `include` are reported even when no test loads them.
       clean: true,
       // Always emit the report, including when tests fail — otherwise a single
       // failing test leaves you with no coverage data at all.
@@ -70,11 +69,6 @@ export default defineConfig({
     hookTimeout: 10000,
     teardownTimeout: 10000,
     pool: 'forks', // Use process isolation to prevent hanging
-    poolOptions: {
-      forks: {
-        singleFork: false,
-      },
-    },
   },
   resolve: {
     alias: {
@@ -83,8 +77,5 @@ export default defineConfig({
       '@pcl/lexer': resolve(__dirname, './src/lexer'),
       '@pcl/parser': resolve(__dirname, './src/parser'),
     },
-  },
-  esbuild: {
-    target: 'es2022',
   },
 });

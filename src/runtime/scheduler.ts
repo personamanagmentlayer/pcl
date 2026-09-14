@@ -68,9 +68,7 @@ const DEFAULT_OPTIONS: SchedulerOptions = {
  */
 export class TaskScheduler {
   private readonly options: SchedulerOptions;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly queue: ScheduledTask<any>[] = [];
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private readonly running = new Set<ScheduledTask<any>>();
   private stats = {
     completed: 0,
@@ -183,7 +181,6 @@ export class TaskScheduler {
     });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async executeTask(task: ScheduledTask<any>): Promise<void> {
     try {
       // Execute with timeout and abort signal

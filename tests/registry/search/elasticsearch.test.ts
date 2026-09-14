@@ -20,7 +20,9 @@ const mockElasticClient = {
 };
 
 vi.mock('@elastic/elasticsearch', () => ({
-  Client: vi.fn(() => mockElasticClient),
+  Client: vi.fn(function () {
+    return mockElasticClient;
+  }),
 }));
 
 describe('ElasticsearchBackend', () => {

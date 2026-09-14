@@ -145,7 +145,8 @@ export class AzureOpenAIProvider implements AIProvider {
       };
     } catch (error) {
       throw new Error(
-        `Azure OpenAI generation failed: ${(error as Error).message}`
+        `Azure OpenAI generation failed: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }
@@ -191,7 +192,8 @@ export class AzureOpenAIProvider implements AIProvider {
       }
     } catch (error) {
       throw new Error(
-        `Azure OpenAI streaming failed: ${(error as Error).message}`
+        `Azure OpenAI streaming failed: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }

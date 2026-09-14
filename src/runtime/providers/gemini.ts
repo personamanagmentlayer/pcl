@@ -111,7 +111,9 @@ export class GeminiProvider implements AIProvider {
         },
       };
     } catch (error) {
-      throw new Error(`Gemini generation failed: ${(error as Error).message}`);
+      throw new Error(`Gemini generation failed: ${(error as Error).message}`, {
+        cause: error,
+      });
     }
   }
 
@@ -160,7 +162,9 @@ export class GeminiProvider implements AIProvider {
         finishReason: 'stop',
       };
     } catch (error) {
-      throw new Error(`Gemini streaming failed: ${(error as Error).message}`);
+      throw new Error(`Gemini streaming failed: ${(error as Error).message}`, {
+        cause: error,
+      });
     }
   }
 

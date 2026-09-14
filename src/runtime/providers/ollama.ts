@@ -119,7 +119,9 @@ export class OllamaProvider implements AIProvider {
         },
       };
     } catch (error) {
-      throw new Error(`Ollama generation failed: ${(error as Error).message}`);
+      throw new Error(`Ollama generation failed: ${(error as Error).message}`, {
+        cause: error,
+      });
     }
   }
 
@@ -160,7 +162,9 @@ export class OllamaProvider implements AIProvider {
         };
       }
     } catch (error) {
-      throw new Error(`Ollama streaming failed: ${(error as Error).message}`);
+      throw new Error(`Ollama streaming failed: ${(error as Error).message}`, {
+        cause: error,
+      });
     }
   }
 
@@ -242,7 +246,8 @@ export class OllamaProvider implements AIProvider {
       return response.models.map((m) => m.name);
     } catch (error) {
       throw new Error(
-        `Failed to list Ollama models: ${(error as Error).message}`
+        `Failed to list Ollama models: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }
@@ -255,7 +260,8 @@ export class OllamaProvider implements AIProvider {
       await this.client.pull({ model, stream: false });
     } catch (error) {
       throw new Error(
-        `Failed to pull Ollama model '${model}': ${(error as Error).message}`
+        `Failed to pull Ollama model '${model}': ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }

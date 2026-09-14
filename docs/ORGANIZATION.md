@@ -14,18 +14,18 @@ This document describes the organization of PCL documentation to make it easy to
 
 The root directory contains only essential project files:
 
-| File | Purpose |
-|------|---------|
-| `README.md` | Project overview and quick start |
-| `CHANGELOG.md` | Version history and changes |
-| `CONTRIBUTING.md` | How to contribute to PCL |
-| `SECURITY.md` | Security policy and vulnerability reporting |
-| `LICENSE` | Apache 2.0 license |
-| `package.json` | NPM package configuration |
-| `.gitignore` | Git ignore rules |
-| `.editorconfig` | Editor configuration |
-| `.prettierrc` | Code formatting rules |
-| `.eslintrc.json` | Linting configuration |
+| File               | Purpose                                     |
+| ------------------ | ------------------------------------------- |
+| `README.md`        | Project overview and quick start            |
+| `CHANGELOG.md`     | Version history and changes                 |
+| `CONTRIBUTING.md`  | How to contribute to PCL                    |
+| `SECURITY.md`      | Security policy and vulnerability reporting |
+| `LICENSE`          | Apache 2.0 license                          |
+| `package.json`     | NPM package configuration                   |
+| `.gitignore`       | Git ignore rules                            |
+| `.editorconfig`    | Editor configuration                        |
+| `.prettierrc`      | Code formatting rules                       |
+| `eslint.config.js` | Linting configuration                       |
 
 All other documentation is organized in the `docs/` directory.
 
@@ -95,6 +95,7 @@ docs/
 ### I'm New to PCL
 
 Start here in order:
+
 1. [Root README](../README.md) - Project overview
 2. [Quickstart Guide](quickref/QUICKSTART.md) - Get started in 5 minutes
 3. [Getting Started Guide](guides/GETTING-STARTED-CURRENT.md) - Full tutorial
@@ -103,6 +104,7 @@ Start here in order:
 ### I Want to Build Something
 
 Build system resources:
+
 1. [Build Quick Reference](quickref/BUILD-QUICK-REF.md) - Commands overview
 2. [Build System Guide](BUILD-SYSTEM.md) - Complete guide
 3. [Phase 2.4 Complete](phases/PHASE-2.4-COMPLETE.md) - Build system details
@@ -110,6 +112,7 @@ Build system resources:
 ### I Want to Use Skills
 
 Skills resources:
+
 1. [Skills CLI Quick Reference](quickref/SKILLS-CLI-QUICK-REF.md) - Commands overview
 2. [Skills CLI Usage](skills/CLI-USAGE.md) - Complete guide
 3. [Claude Code Compatibility](skills/CLAUDE-CODE-COMPATIBILITY.md) - Claude Code integration
@@ -118,6 +121,7 @@ Skills resources:
 ### I'm Using an IDE
 
 IDE integration:
+
 1. [VSCode Setup](guides/VSCODE-SETUP.md) - VSCode extension setup
 2. [Phase 2.1 Complete](../.roadmap/status/PHASE-2.1-COMPLETE.md) - LSP features
 3. [Phase 2.5-2.7 Plan](phases/PHASE-2.5-2.7-PLAN.md) - JetBrains/Neovim plans
@@ -125,6 +129,7 @@ IDE integration:
 ### I Need API Documentation
 
 API references:
+
 1. [Parser API](api/PARSER.md) - Parsing PCL code
 2. [Semantic API](api/SEMANTIC.md) - Type checking
 3. [Codegen API](api/CODEGEN.md) - Code generation
@@ -133,6 +138,7 @@ API references:
 ### I Want to Contribute
 
 Contributing resources:
+
 1. [Contributing Guide](../CONTRIBUTING.md) - How to contribute
 2. [Project Structure](PROJECT-STRUCTURE.md) - Codebase organization
 3. [Phase Documentation](phases/) - Current development status
@@ -140,6 +146,7 @@ Contributing resources:
 ### I Found a Security Issue
 
 Security resources:
+
 1. [Security Policy](../SECURITY.md) - Vulnerability reporting
 2. [Security Hardening](SECURITY_HARDENING.md) - Best practices
 3. [Security Bootstrap](SECURITY_BOOTSTRAP.md) - Security setup
@@ -151,6 +158,7 @@ Security resources:
 ### 1. Quick References (`quickref/`)
 
 Fast, actionable guides:
+
 - Command syntax
 - Common patterns
 - Cheat sheets
@@ -161,6 +169,7 @@ Fast, actionable guides:
 ### 2. Guides (`guides/`)
 
 Step-by-step tutorials:
+
 - Getting started
 - Feature deep-dives
 - Best practices
@@ -171,6 +180,7 @@ Step-by-step tutorials:
 ### 3. API Documentation (`api/`)
 
 Technical reference:
+
 - Function signatures
 - Class interfaces
 - Return types
@@ -181,6 +191,7 @@ Technical reference:
 ### 4. Phase Documents (`phases/`)
 
 Development tracking:
+
 - Feature completion
 - Implementation plans
 - Progress updates
@@ -191,6 +202,7 @@ Development tracking:
 ### 5. Session Summaries (`sessions/`)
 
 Development sessions:
+
 - What was built
 - Decisions made
 - Problems solved
@@ -262,6 +274,7 @@ Development sessions:
 ### Documentation Index
 
 The [Documentation Index](INDEX.md) is the master catalog:
+
 - Organized by topic
 - Links to all documents
 - Quick reference tables
@@ -270,6 +283,7 @@ The [Documentation Index](INDEX.md) is the master catalog:
 ### Full-Text Search
 
 Use GitHub's search:
+
 1. Navigate to repository
 2. Press `/` to open search
 3. Search within: `path:docs/`
@@ -278,6 +292,7 @@ Use GitHub's search:
 ### Directory Listing
 
 Each category has its own folder:
+
 - `ls docs/guides/` - List all guides
 - `ls docs/api/` - List all API docs
 - `ls docs/phases/` - List phase documents
@@ -304,15 +319,15 @@ Each category has its own folder:
 
 ## Quick Links
 
-| Documentation | Location |
-|--------------|----------|
-| **Main Index** | [docs/INDEX.md](INDEX.md) |
-| **Quickstart** | [docs/quickref/QUICKSTART.md](quickref/QUICKSTART.md) |
+| Documentation       | Location                                                                    |
+| ------------------- | --------------------------------------------------------------------------- |
+| **Main Index**      | [docs/INDEX.md](INDEX.md)                                                   |
+| **Quickstart**      | [docs/quickref/QUICKSTART.md](quickref/QUICKSTART.md)                       |
 | **Getting Started** | [docs/guides/GETTING-STARTED-CURRENT.md](guides/GETTING-STARTED-CURRENT.md) |
-| **Build System** | [docs/BUILD-SYSTEM.md](BUILD-SYSTEM.md) |
-| **Skills CLI** | [docs/skills/CLI-USAGE.md](skills/CLI-USAGE.md) |
-| **API Reference** | [docs/api/](api/) |
-| **Contributing** | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| **Build System**    | [docs/BUILD-SYSTEM.md](BUILD-SYSTEM.md)                                     |
+| **Skills CLI**      | [docs/skills/CLI-USAGE.md](skills/CLI-USAGE.md)                             |
+| **API Reference**   | [docs/api/](api/)                                                           |
+| **Contributing**    | [CONTRIBUTING.md](../CONTRIBUTING.md)                                       |
 
 ---
 

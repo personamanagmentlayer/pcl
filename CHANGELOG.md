@@ -171,6 +171,11 @@ complete the governed execution toolchain. See the
   reference workflows.
 - CLI diagnostics are written to stderr; the marker under the reported span is
   correctly positioned and sized.
+- **Node.js 22.13 or later is required** (`engines`: `^22.13.0 || >=24.0.0`);
+  Node.js 20 reached end of life in April 2026. CI tests Node.js 22 and 24.
+- Development tooling moves off end-of-life releases: ESLint 10 with a flat
+  configuration (`eslint.config.js` replaces `.eslintrc.json`) and
+  typescript-eslint 8.70, Vitest 4.1 and `@vitest/coverage-v8` 4.1.
 
 ### Deprecated
 

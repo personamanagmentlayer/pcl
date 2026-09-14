@@ -9,9 +9,11 @@ import type { GenerationRequest } from '../../../src/runtime/providers';
 // Mock AWS SDK
 vi.mock('@aws-sdk/client-bedrock-runtime', () => {
   return {
-    BedrockRuntimeClient: vi.fn().mockImplementation(() => ({
-      send: vi.fn(),
-    })),
+    BedrockRuntimeClient: vi.fn().mockImplementation(function () {
+      return {
+        send: vi.fn(),
+      };
+    }),
     InvokeModelCommand: vi.fn(),
     InvokeModelWithResponseStreamCommand: vi.fn(),
   };

@@ -34,7 +34,4 @@ export default defineConfig({
       '@pcl/parser': resolve(__dirname, './src/parser'),
     },
   },
-  esbuild: {
-    target: 'es2022',
-  },
 });

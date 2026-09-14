@@ -24,7 +24,7 @@
 - `vitest.config.ts` - Test framework configuration
 - `.gitignore` - Git ignore rules
 - `.editorconfig` - Editor configuration
-- `.eslintrc.json` - ESLint configuration
+- `eslint.config.js` - ESLint configuration (flat config)
 - `.prettierrc` - Prettier configuration
 - `.gitleaks.toml` - Secret scanning configuration
 

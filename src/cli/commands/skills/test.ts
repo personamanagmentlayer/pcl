@@ -418,7 +418,7 @@ function displayBenchmarkResults(
 
   // Performance rating
   const totalTime = compileTime + exampleTime;
-  let rating = '';
+  let rating: string;
   if (totalTime < 50) {
     rating = '⚡ Excellent';
   } else if (totalTime < 100) {

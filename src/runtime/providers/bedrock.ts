@@ -128,7 +128,8 @@ export class BedrockProvider implements AIProvider {
       };
     } catch (error) {
       throw new Error(
-        `AWS Bedrock generation failed: ${(error as Error).message}`
+        `AWS Bedrock generation failed: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }
@@ -182,7 +183,8 @@ export class BedrockProvider implements AIProvider {
       }
     } catch (error) {
       throw new Error(
-        `AWS Bedrock streaming failed: ${(error as Error).message}`
+        `AWS Bedrock streaming failed: ${(error as Error).message}`,
+        { cause: error }
       );
     }
   }

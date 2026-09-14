@@ -78,7 +78,9 @@ Instructions here.
         },
       }),
     };
-    vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+    vi.mocked(SkillCompiler).mockImplementation(function () {
+      return mockCompiler as any;
+    });
   });
 
   afterEach(() => {
@@ -111,7 +113,9 @@ Instructions here.
           skill: null,
         }),
       };
-      vi.mocked(SkillCompiler).mockImplementation(() => mockCompiler as any);
+      vi.mocked(SkillCompiler).mockImplementation(function () {
+        return mockCompiler as any;
+      });
 
       await expect(skillTestCommand('/path/to/skill.md', {})).rejects.toThrow(
         'process.exit(1)'

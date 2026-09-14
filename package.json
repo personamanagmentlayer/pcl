@@ -94,7 +94,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "scripts": {
     "prepare": "husky",
@@ -113,8 +113,8 @@
     "test:http": "vitest run --config vitest.http.config.ts",
     "test:benchmarks": "vitest run --config vitest.benchmarks.config.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src --ext .ts",
-    "lint:fix": "eslint src --ext .ts --fix",
+    "lint": "eslint src",
+    "lint:fix": "eslint src --fix",
     "format": "prettier --write \"src/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\"",
     "clean": "rm -rf dist coverage .turbo",
@@ -131,6 +131,7 @@
   },
   "devDependencies": {
     "@elastic/elasticsearch": "^9.3.4",
+    "@eslint/js": "^10.0.1",
     "@types/bcrypt": "^6.0.0",
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.19",
@@ -138,16 +139,15 @@
     "@types/glob": "^8.1.0",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/markdown-it": "^14.1.2",
-    "@types/node": "^20.19.30",
+    "@types/node": "^22.20.2",
     "@types/proper-lockfile": "^4.1.4",
     "@types/semver": "^7.7.1",
     "@types/supertest": "^6.0.3",
     "@types/swagger-ui-express": "^4.1.8",
     "@types/vscode": "^1.108.1",
-    "@typescript-eslint/eslint-plugin": "^8.57.2",
-    "@typescript-eslint/parser": "^8.53.0",
-    "@vitest/coverage-v8": "^1.6.1",
-    "eslint": "^8.55.0",
+    "@vitest/coverage-v8": "^4.1.11",
+    "eslint": "^10.10.0",
+    "globals": "^17.12.0",
     "husky": "^9.1.7",
     "lint-staged": "^16.4.0",
     "prettier": "^3.1.0",
@@ -156,7 +156,8 @@
     "tsup": "^8.0.1",
     "tsx": "^4.6.2",
     "typescript": "^5.3.3",
-    "vitest": "^1.0.4",
+    "typescript-eslint": "^8.70.0",
+    "vitest": "^4.1.11",
     "vscode-languageclient": "^9.0.1",
     "yaml": "^2.8.3"
   },
