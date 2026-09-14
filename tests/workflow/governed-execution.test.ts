@@ -598,9 +598,25 @@ workflow W {
     });
   });
 
-  // `A :: B` with two names reads as the qualified name A::B (ADR-002 debt):
-  // compositions parenthesize the right operand.
   describe('composition by name', () => {
+    it('composes personas written as bare names (A :: B)', async () => {
+      const { result, provider } = await run(
+        `workflow W {\n  steps: Developer :: Reviewer\n}`,
+        {
+          script: {
+            Developer: [{ content: 'patch' }],
+            Reviewer: [{ content: 'approved' }],
+          },
+        }
+      );
+
+      expect(result.ok && result.value).toBe('approved');
+      expect(scripted(provider).requests.map((r) => r.prompt)).toEqual([
+        'task',
+        'patch',
+      ]);
+    });
+
     it('runs a composed workflow with its own gates', async () => {
       const tests = verifier('typescript.test', [{ status: 'pass' }]);
       const { result, of } = await run(
@@ -610,7 +626,7 @@ workflow Build {
   steps: Developer -> gate(tests)
 }
 workflow W {
-  steps: Build :: (Reviewer)
+  steps: Build :: Reviewer
 }`,
         {
           script: {
@@ -650,7 +666,7 @@ workflow Build {
   steps: gate(tests)
 }
 workflow W {
-  steps: Developer -> (Build :: (Reviewer))
+  steps: Developer -> Build :: Reviewer
 }`,
         { script: { Developer: [{ content: 'patch' }] } }
       );

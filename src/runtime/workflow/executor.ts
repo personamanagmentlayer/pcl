@@ -51,6 +51,7 @@ import { buildFailureReport } from './failure-report';
 import {
   collectGateReferences,
   personaReferenceName,
+  qualifiedCompositionParts,
   resolveWorkflowPolicies,
   type WorkflowPolicies,
 } from './policies';
@@ -279,7 +280,9 @@ export class WorkflowExecutor {
     visiting: Set<string>
   ): void {
     // Workflows composed by name are checked too, before anything runs.
-    for (const name of new Set(collectComposedNames(policies.steps))) {
+    const namesOf = (operand: AST.Identifier | AST.WorkflowExpression) =>
+      this.composedNames(operand);
+    for (const name of new Set(collectComposedNames(policies.steps, namesOf))) {
       if (this.personas.has(name) || this.teams.has(name)) continue;
       const nested = this.workflows.get(name);
       if (!nested) {
@@ -511,28 +514,63 @@ export class WorkflowExecutor {
   ): Promise<unknown> {
     let current = input;
     for (const operand of expr.workflows) {
-      const name = composedName(operand);
-      if (name !== null && !this.personas.has(name) && !this.teams.has(name)) {
-        const nested = this.workflows.get(name);
-        if (!nested) {
-          throw new WorkflowConfigurationError(
-            `Unknown persona, team or workflow: ${name}`
-          );
-        }
-        current = await this.executeNestedWorkflow(nested, current);
-      } else if (operand.kind === 'Identifier') {
-        const stepName = operand.name;
-        current = await this.runStep(
-          this.stepKindOf(stepName),
-          stepName,
-          current,
-          (value, stepId) => this.invoke(stepName, value, stepId)
+      const names = this.composedNames(operand);
+      if (names === null) {
+        current = await this.executeExpression(
+          operand as AST.WorkflowExpression,
+          current
         );
-      } else {
-        current = await this.executeExpression(operand, current);
+        continue;
+      }
+      for (const name of names) {
+        current = await this.executeNamed(name, current);
       }
     }
     return current;
+  }
+
+  /** Runs a persona, team or workflow referenced by name. */
+  private executeNamed(name: string, input: unknown): Promise<unknown> {
+    if (this.personas.has(name) || this.teams.has(name)) {
+      return this.runStep(this.stepKindOf(name), name, input, (value, stepId) =>
+        this.invoke(name, value, stepId)
+      );
+    }
+    const nested = this.workflows.get(name);
+    if (!nested) {
+      return Promise.reject(
+        new WorkflowConfigurationError(
+          `Unknown persona, team or workflow: ${name}`
+        )
+      );
+    }
+    return this.executeNestedWorkflow(nested, input);
+  }
+
+  /** True for a loaded persona, team or workflow. */
+  private isNamedStep(name: string): boolean {
+    return (
+      this.personas.has(name) ||
+      this.teams.has(name) ||
+      this.workflows.has(name)
+    );
+  }
+
+  /**
+   * Names a `::` operand refers to: one name, the parts of a qualified
+   * reference that denotes a composition (`A :: B`), or null for an
+   * expression operand.
+   */
+  private composedNames(
+    operand: AST.Identifier | AST.WorkflowExpression
+  ): readonly string[] | null {
+    if (operand.kind === 'Identifier') return [operand.name];
+    if (operand.kind !== 'WorkflowPersonaRef') return null;
+    return (
+      qualifiedCompositionParts(operand.ref, (name) =>
+        this.isNamedStep(name)
+      ) ?? [personaReferenceName(operand.ref)]
+    );
   }
 
   /**
@@ -708,10 +746,22 @@ export class WorkflowExecutor {
     return results;
   }
 
-  private executePersonaRef(
+  private async executePersonaRef(
     expr: AST.WorkflowPersonaRef,
     input: unknown
   ): Promise<unknown> {
+    // `A :: B` between bare names is parsed as a qualified reference.
+    const parts = qualifiedCompositionParts(expr.ref, (name) =>
+      this.isNamedStep(name)
+    );
+    if (parts) {
+      let current = input;
+      for (const name of parts) {
+        current = await this.executeNamed(name, current);
+      }
+      return current;
+    }
+
     const name = personaReferenceName(expr.ref);
     return this.runStep(this.stepKindOf(name), name, input, (current, stepId) =>
       this.invoke(name, current, stepId)
@@ -1144,55 +1194,63 @@ function resolveIterationBound(expr: AST.WorkflowBidirectionalExpr): number {
 }
 
 /** Name of a `::` operand that refers to something by name, or null. */
-function composedName(
-  operand: AST.Identifier | AST.WorkflowExpression
-): string | null {
-  if (operand.kind === 'Identifier') return operand.name;
-  if (operand.kind === 'WorkflowPersonaRef')
-    return personaReferenceName(operand.ref);
-  return null;
-}
-
-/** Names used as `::` operands anywhere in a workflow expression. */
+/**
+ * Names referenced by composition anywhere in a workflow expression: `::`
+ * operands, and qualified references that denote `A :: B`. `namesOf` resolves
+ * an operand to the names it refers to, or null for an expression operand.
+ */
 function collectComposedNames(
   expr: AST.WorkflowExpression,
+  namesOf: (
+    operand: AST.Identifier | AST.WorkflowExpression
+  ) => readonly string[] | null,
   into: string[] = []
 ): string[] {
+  const visit = (node: AST.WorkflowExpression) =>
+    collectComposedNames(node, namesOf, into);
+
   switch (expr.kind) {
     case 'WorkflowComposeExpr':
       for (const operand of expr.workflows) {
-        const name = composedName(operand);
-        if (name !== null) into.push(name);
-        else if (operand.kind !== 'Identifier')
-          collectComposedNames(operand, into);
+        const names = namesOf(operand);
+        if (names) into.push(...names);
+        else visit(operand as AST.WorkflowExpression);
       }
       break;
+    case 'WorkflowPersonaRef': {
+      // A plain step is checked when invoked (a branch that never runs must
+      // not fail the run); only qualified references can be compositions.
+      if (expr.ref?.ref?.type !== 'qualified') break;
+      const names = namesOf(expr);
+      if (names && names.length > 1) into.push(...names);
+      break;
+    }
     case 'WorkflowSequenceExpr':
     case 'WorkflowAccumulateExpr':
-      for (const step of expr.steps) collectComposedNames(step, into);
+      expr.steps.forEach(visit);
       break;
     case 'WorkflowParallelExpr':
     case 'WorkflowChoiceExpr':
-      for (const branch of expr.branches) collectComposedNames(branch, into);
+      expr.branches.forEach(visit);
       break;
     case 'WorkflowGroupExpr':
-      collectComposedNames(expr.expr, into);
+      visit(expr.expr);
       break;
     case 'WorkflowConditionalExpr':
-      collectComposedNames(expr.then, into);
-      if (expr.else) collectComposedNames(expr.else, into);
+      visit(expr.then);
+      if (expr.else) visit(expr.else);
       break;
     case 'WorkflowLoopExpr':
-      collectComposedNames(expr.body, into);
+      visit(expr.body);
       break;
     case 'WorkflowAsyncPipeExpr':
     case 'WorkflowBidirectionalExpr':
-      collectComposedNames(expr.left, into);
-      collectComposedNames(expr.right, into);
+      visit(expr.left);
+      visit(expr.right);
       break;
     case 'WorkflowTransformExpr':
-      collectComposedNames(expr.input, into);
-      collectComposedNames(expr.output, into);
+      visit(expr.input);
+      visit(expr.output);
       break;
     default:
       break;

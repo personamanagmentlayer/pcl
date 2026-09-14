@@ -493,8 +493,11 @@ its right. A composed workflow runs with its own gates, retry, `on_failure`,
 `timeout` (scoped to that workflow), `when` and `fallback`. Composition cycles
 and nesting deeper than 10 levels are refused before the run starts.
 
-> `A :: B` with two bare names reads as the qualified name `A::B`: parenthesize
-> the right operand.
+`A :: B` between two bare names is resolved by name: when `A::B` is not itself
+a known name and `A` is a persona, team or workflow, it is a composition;
+otherwise it is a qualified reference, e.g. `std::Reviewer` from an imported
+namespace. The compiler and the runtime apply the same rule, and an unknown
+segment is reported by name (`Unknown persona: B`).
 
 ### Persona Tiers and Prompt Caching
 

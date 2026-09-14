@@ -3081,11 +3081,7 @@ export class SemanticAnalyzer {
           if (operand.kind === 'Identifier') {
             this.checkWorkflowStepName(operand.name, operand.span, true);
           } else if (operand.kind === 'WorkflowPersonaRef') {
-            this.checkWorkflowStepName(
-              this.getPersonaRefName(operand.ref),
-              operand.span,
-              true
-            );
+            this.checkNamedStep(operand, true);
           } else {
             this.checkWorkflowExpression(operand);
           }
@@ -3096,11 +3092,7 @@ export class SemanticAnalyzer {
         this.checkWorkflowExpression(expr.output);
         break;
       case 'WorkflowPersonaRef':
-        this.checkWorkflowStepName(
-          this.getPersonaRefName(expr.ref),
-          expr.span,
-          false
-        );
+        this.checkNamedStep(expr, false);
         break;
       case 'WorkflowGateExpr':
         for (const gate of expr.gates) {
@@ -3126,6 +3118,41 @@ export class SemanticAnalyzer {
         void unhandled;
       }
     }
+  }
+
+  /**
+   * Checks a persona reference used as a workflow step. A qualified reference
+   * whose joined name is unknown and whose first segment is a step is the
+   * composition `A :: B` between bare names (same rule as the runtime, see
+   * `qualifiedCompositionParts`): every segment is then a composed step.
+   */
+  private checkNamedStep(
+    expr: AST.WorkflowPersonaRef,
+    allowWorkflow: boolean
+  ): void {
+    const ref = expr.ref;
+    if (ref.ref.type === 'qualified') {
+      const parts = ref.ref.path.parts.map((part) => part.name);
+      const isStep = (name: string) => {
+        const type = this.currentScope.lookup(name)?.type;
+        return (
+          type instanceof PersonaType ||
+          type instanceof TeamType ||
+          type instanceof WorkflowType
+        );
+      };
+      if (parts.length > 1 && !isStep(parts.join('::')) && isStep(parts[0])) {
+        ref.ref.path.parts.forEach((part) =>
+          this.checkWorkflowStepName(part.name, part.span, true)
+        );
+        return;
+      }
+    }
+    this.checkWorkflowStepName(
+      this.getPersonaRefName(ref),
+      expr.span,
+      allowWorkflow
+    );
   }
 
   /**

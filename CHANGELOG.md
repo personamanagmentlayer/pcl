@@ -83,6 +83,12 @@ complete the governed execution toolchain. See the
 
 ### Fixed (governed execution)
 
+- `A :: B` between two bare names was read as the qualified name `A::B`, so
+  the composition failed with an unknown persona unless the right operand was
+  parenthesized. The compiler and the runtime now resolve it by name: a
+  composition when `A` is a persona, team or workflow and `A::B` is not a known
+  name; a qualified reference (`std::Reviewer`) otherwise.
+
 - The message being processed was sent twice to providers (as history and as
   prompt).
 - History messages received from a workflow or from the host were sent as

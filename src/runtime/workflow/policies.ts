@@ -208,6 +208,29 @@ export function personaReferenceName(ref: AST.PersonaReference): string {
   }
 }
 
+/**
+ * `A :: B` between two bare names lexes like the qualified name `A::B`
+ * (`module::Persona`). A qualified reference is a composition when the joined
+ * name is not a step and its first segment is a persona, team or workflow —
+ * never an import namespace. Returns the composed names, or null when the
+ * reference is an ordinary (qualified or simple) name.
+ *
+ * The semantic analyzer and the runtime apply this same rule.
+ */
+export function qualifiedCompositionParts(
+  ref: AST.PersonaReference,
+  isStep: (name: string) => boolean
+): readonly string[] | null {
+  // ASTs can be built programmatically: a malformed reference is not a
+  // composition, and is reported as such when its step runs.
+  if (ref?.ref?.type !== 'qualified') return null;
+  const parts = ref.ref.path.parts.map((part) => part.name);
+  if (parts.length < 2 || isStep(parts.join('::')) || !isStep(parts[0])) {
+    return null;
+  }
+  return parts;
+}
+
 function resolveRetry(
   workflow: string,
   decl: AST.WorkflowRetryDeclaration

@@ -430,4 +430,36 @@ describe('Governed workflows (ADR-003)', () => {
       );
     });
   });
+
+  describe('composition between bare names', () => {
+    const BUILD = '\nworkflow Build {\n  steps: Developer\n}';
+
+    it('accepts A :: B between personas and workflows without parentheses', () => {
+      const { errors } = analyzeSource(
+        workflow('  steps: Build :: Reviewer :: Debugger', BUILD)
+      );
+      expect(errors).toEqual([]);
+    });
+
+    it('accepts A :: B as a step outside a composition chain', () => {
+      const { errors } = analyzeSource(
+        workflow('  steps: Developer -> Build :: Reviewer', BUILD)
+      );
+      expect(errors).toEqual([]);
+    });
+
+    it('reports the unknown segment of a composition by name', () => {
+      const { errors } = analyzeSource(
+        workflow('  steps: Build :: Ghost', BUILD)
+      );
+      expect(headlines(errors)).toEqual(['Unknown persona: Ghost']);
+    });
+
+    it('keeps names whose first segment is not a step qualified', () => {
+      const { errors } = analyzeSource(
+        workflow('  steps: std::Reviewer -> Developer')
+      );
+      expect(headlines(errors)).toEqual(['Unknown persona: std::Reviewer']);
+    });
+  });
 });
