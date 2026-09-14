@@ -1,0 +1,127 @@
+{
+  "name": "governed-review",
+  "cases": [
+    {
+      "name": "checks pass on the first attempt",
+      "file": "governed-review.pcl",
+      "workflow": "GovernedReview",
+      "input": "Add input validation to the signup endpoint",
+      "script": {
+        "Developer": [{ "content": "patch v1" }],
+        "Reviewer": [
+          {
+            "content": "Approved: validation covers empty and malformed emails"
+          }
+        ],
+        "Formatter": [
+          { "content": "summary draft" },
+          { "content": "Approved." }
+        ]
+      },
+      "verifiers": {
+        "typescript.typecheck": [{ "status": "pass" }],
+        "typescript.test": [{ "status": "pass" }]
+      },
+      "tierModels": {
+        "fast": "claude-haiku-4-5",
+        "balanced": "claude-sonnet-5",
+        "deep": "claude-opus-5"
+      },
+      "expect": {
+        "status": "completed",
+        "output": { "equals": "Approved." },
+        "invocations": 4,
+        "eventCounts": { "workflow:gate": 2, "workflow:escalation": 0 },
+        "maxCostUsd": 0.01
+      }
+    },
+    {
+      "name": "a failing test is diagnosed and fixed within the escalation bound",
+      "file": "governed-review.pcl",
+      "workflow": "GovernedReview",
+      "input": "Add input validation to the signup endpoint",
+      "script": {
+        "Developer": [{ "content": "patch v1" }],
+        "Debugger": [{ "content": "patch v2" }],
+        "Reviewer": [{ "content": "Approved after fix" }],
+        "Formatter": [
+          { "content": "draft" },
+          { "content": "Approved after fix." }
+        ]
+      },
+      "verifiers": {
+        "typescript.typecheck": [{ "status": "pass" }, { "status": "pass" }],
+        "typescript.test": [
+          {
+            "status": "fail",
+            "summary": "signup.test.ts: expected 400, received 500"
+          },
+          { "status": "pass" }
+        ]
+      },
+      "tierModels": {
+        "fast": "claude-haiku-4-5",
+        "balanced": "claude-sonnet-5",
+        "deep": "claude-opus-5"
+      },
+      "expect": {
+        "status": "completed",
+        "invocations": 5,
+        "eventCounts": { "workflow:escalation": 1, "workflow:gate": 4 }
+      }
+    },
+    {
+      "name": "persistent test failures stop the workflow",
+      "file": "governed-review.pcl",
+      "workflow": "GovernedReview",
+      "input": "Add input validation to the signup endpoint",
+      "script": {
+        "Developer": [{ "content": "patch v1" }],
+        "Debugger": [{ "content": "patch v2" }, { "content": "patch v3" }]
+      },
+      "verifiers": {
+        "typescript.typecheck": [
+          { "status": "pass" },
+          { "status": "pass" },
+          { "status": "pass" }
+        ],
+        "typescript.test": [
+          { "status": "fail" },
+          { "status": "fail" },
+          { "status": "fail" }
+        ]
+      },
+      "tierModels": {
+        "fast": "claude-haiku-4-5",
+        "balanced": "claude-sonnet-5",
+        "deep": "claude-opus-5"
+      },
+      "expect": {
+        "status": "failed",
+        "errorCode": "GATE_FAILED",
+        "invocations": 3,
+        "eventCounts": { "workflow:escalation": 2 }
+      }
+    },
+    {
+      "name": "an empty request is skipped without any model call",
+      "file": "governed-review.pcl",
+      "workflow": "GovernedReview",
+      "input": "",
+      "script": {},
+      "verifiers": {
+        "typescript.typecheck": [],
+        "typescript.test": []
+      },
+      "tierModels": {
+        "fast": "claude-haiku-4-5",
+        "balanced": "claude-sonnet-5",
+        "deep": "claude-opus-5"
+      },
+      "expect": {
+        "status": "skipped",
+        "invocations": 0
+      }
+    }
+  ]
+}

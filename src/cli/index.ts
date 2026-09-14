@@ -22,6 +22,7 @@ import { parse } from '../parser';
 import { createRuntime } from '../runtime';
 import type { PCLError } from '../types';
 import { checkCommand } from './commands/check';
+import { evalCommand } from './commands/eval';
 import { setColorEnabled } from './utils/colors';
 import { formatDiagnostic, reportDiagnostics } from './utils/diagnostics';
 import { format as formatCode, isFormatted } from '../formatter';
@@ -79,6 +80,7 @@ Commands:
   fmt <file>         Format a PCL file (auto-formatting with standard style)
   gen <file>         Generate code from a PCL file
   run <file>         Load and run a PCL file
+  eval <suite.json>  Run an offline evaluation suite (--json for the full report)
   repl               Start interactive REPL
 
   Project Commands:
@@ -270,6 +272,8 @@ interface CommandOptions {
   production?: boolean;
   // Completion options
   shell?: 'bash' | 'zsh' | 'fish' | 'powershell';
+  /** Machine-readable output (pcl eval). */
+  json?: boolean;
 }
 
 /**
@@ -841,6 +845,8 @@ async function main(): Promise<number> {
       options.production = true;
     } else if (arg === '--shell') {
       options.shell = args[++i] as any;
+    } else if (arg === '--json') {
+      options.json = true;
     } else if (!arg.startsWith('-')) {
       positional.push(arg);
     }
@@ -886,6 +892,13 @@ async function main(): Promise<number> {
         return 1;
       }
       return commandRun(resolve(file), options);
+
+    case 'eval':
+      if (!file) {
+        console.error(color('red', 'Error: No evaluation suite specified'));
+        return 2;
+      }
+      return evalCommand(resolve(file), { json: options.json });
 
     case 'fmt':
     case 'format':
