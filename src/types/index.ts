@@ -1109,6 +1109,7 @@ export const ErrorCode = {
   SEMANTIC_INVALID_FAILURE_POLICY: 'E_SEMANTIC_019',
   SEMANTIC_INVALID_TIER: 'E_SEMANTIC_020',
   SEMANTIC_PROPERTY_NOT_APPLIED: 'E_SEMANTIC_021',
+  SEMANTIC_UNSUPPORTED_LOOP_CONTROL: 'E_SEMANTIC_022',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -1146,15 +1147,27 @@ export const VERIFIER_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 export const PERSONA_TIERS = ['fast', 'balanced', 'deep'] as const;
 export type PersonaTier = (typeof PERSONA_TIERS)[number];
 
+/**
+ * Units a duration literal may carry. The unit is mandatory in the grammar:
+ * a bare number is rejected rather than assumed.
+ */
+export const DURATION_UNITS = ['ms', 's', 'm', 'h', 'd'] as const;
+export type DurationUnit = (typeof DURATION_UNITS)[number];
+
+const DURATION_FACTOR_MS: Readonly<Record<DurationUnit, number>> = {
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
 /** Converts a duration literal to milliseconds. */
 export function durationToMs(duration: {
   readonly value: number;
-  readonly unit: 'ms' | 's' | 'm' | 'h' | 'd';
+  readonly unit: DurationUnit;
 }): number {
-  const factor = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[
-    duration.unit
-  ];
-  return duration.value * factor;
+  return duration.value * DURATION_FACTOR_MS[duration.unit];
 }
 
 /** Create PCL error */

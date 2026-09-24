@@ -24,7 +24,13 @@ import type {
   Result,
   Span,
 } from '../types';
-import { Err, ErrorCode, Ok, PCLError as createError } from '../types';
+import {
+  DURATION_UNITS,
+  Err,
+  ErrorCode,
+  Ok,
+  PCLError as createError,
+} from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PARSER OPTIONS
@@ -2790,18 +2796,39 @@ export class Parser {
 
   private parseDurationLiteral(): AST.DurationLiteral {
     const start = this.peek().span.start;
+    const numberSpan = this.peek().span;
     const num = this.parseNumberLiteral();
 
-    // Check for duration suffix
+    // The unit is mandatory. A bare number used to be read as seconds, which is
+    // invisible in the source and disagrees with the runtime options of the same
+    // name, where a number means milliseconds.
     const unitToken = this.peek();
-    let unit: 'ms' | 's' | 'm' | 'h' | 'd' = 's';
+    let unit: 'ms' | 's' | 'm' | 'h' | 'd' | null = null;
 
     if (unitToken.type === TokenType.IDENTIFIER) {
       const u = unitToken.value.toLowerCase();
-      if (['ms', 's', 'm', 'h', 'd'].includes(u)) {
+      if (DURATION_UNITS.includes(u as (typeof DURATION_UNITS)[number])) {
         unit = u as 'ms' | 's' | 'm' | 'h' | 'd';
         this.advance();
       }
+    }
+
+    if (unit === null) {
+      // An uppercase suffix lexes as a persona id, so say what went wrong
+      // rather than leaving the author with "no unit" next to what looks like one.
+      const suffix = unitToken.value.toLowerCase();
+      const looksLikeUnit =
+        unitToken.type === TokenType.PERSONA_ID &&
+        DURATION_UNITS.includes(suffix as (typeof DURATION_UNITS)[number]);
+
+      this.errorAt(
+        looksLikeUnit
+          ? `Duration unit '${unitToken.value}' must be lowercase: write ${num.value}${suffix}`
+          : `Duration '${num.value}' has no unit: write ${DURATION_UNITS.map(
+              (u) => `${num.value}${u}`
+            ).join(', ')}`,
+        this.makeSpan(numberSpan.start, this.previous().span.end)
+      );
     }
 
     return {

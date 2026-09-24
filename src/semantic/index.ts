@@ -1209,6 +1209,10 @@ export class SemanticAnalyzer {
   // Type narrowing context for control flow analysis
   private narrowingContext: NarrowingContext | null = null;
 
+  // Enclosing `for`/`while` statements, so `break` and `continue` outside one
+  // are rejected instead of parsing into a statement nothing can execute.
+  private loopDepth = 0;
+
   constructor(options: AnalyzerOptions = {}) {
     this.source = options.source ?? '<anonymous>';
     this.sourceCode = options.sourceCode;
@@ -2012,6 +2016,41 @@ export class SemanticAnalyzer {
       case 'BlockStatement':
         this.checkBlock(stmt as AST.BlockStatement);
         break;
+      case 'BreakStatement':
+      case 'ContinueStatement':
+        this.checkLoopControl(stmt);
+        break;
+    }
+  }
+
+  /**
+   * `break` and `continue` only mean something inside a `for` or `while` body.
+   * Anywhere else — at the top level of a file, or in a function body with no
+   * loop — nothing can execute them, so the file is reported as invalid rather
+   * than compiled into a statement that silently does nothing.
+   */
+  private checkLoopControl(
+    stmt: AST.BreakStatement | AST.ContinueStatement
+  ): void {
+    const keyword = stmt.kind === 'BreakStatement' ? 'break' : 'continue';
+
+    if (this.loopDepth === 0) {
+      this.error(
+        `'${keyword}' is outside a loop`,
+        stmt.span,
+        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
+        `Put it inside a 'for' or 'while' body, or remove it. A workflow step uses 'loop Body until <condition>' instead`
+      );
+      return;
+    }
+
+    if (stmt.label) {
+      this.error(
+        `Labelled '${keyword}' is not supported`,
+        stmt.span,
+        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
+        `Remove the label '${stmt.label.name}': ${keyword} applies to the innermost enclosing loop`
+      );
     }
   }
 
@@ -3107,10 +3146,24 @@ export class SemanticAnalyzer {
           }
         }
         break;
+      case 'WorkflowBreakStmt':
+      case 'WorkflowContinueStmt': {
+        // The grammar accepts these so the error can be located precisely, but
+        // the workflow language is declarative: a step describes what runs, not
+        // how control leaves a loop. The runtime has no semantics for them, so
+        // rejecting here turns a mid-execution failure into a compile error.
+        const keyword =
+          expr.kind === 'WorkflowBreakStmt' ? 'break' : 'continue';
+        this.error(
+          `'${keyword}' has no meaning in a workflow: PCL workflows are declarative and have no imperative loop control`,
+          expr.span,
+          ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
+          `State the exit condition instead: 'loop Body until <condition>' stops when the condition holds, 'loop Body while <condition>' runs while it holds, and 'loop Body times N' runs a fixed number of times`
+        );
+        break;
+      }
       case 'WorkflowCallExpr':
       case 'WorkflowMergeExpr':
-      case 'WorkflowBreakStmt':
-      case 'WorkflowContinueStmt':
         // No semantic rules for these constructs yet.
         break;
       default: {
@@ -3311,8 +3364,12 @@ export class SemanticAnalyzer {
       ? this.resolveTypeNode(decl.returnType)
       : BuiltinTypes.Void;
 
-    // Check body
+    // Check body. A loop outside the function does not enclose its statements,
+    // so `break` inside it needs a loop of its own.
+    const savedLoopDepth = this.loopDepth;
+    this.loopDepth = 0;
     this.checkBlock(decl.body);
+    this.loopDepth = savedLoopDepth;
 
     this.returnType = savedReturnType;
     this.currentScope = savedScope;
@@ -3458,7 +3515,7 @@ export class SemanticAnalyzer {
       }
     }
 
-    this.checkBlock(stmt.body);
+    this.checkLoopBody(stmt.body);
     this.currentScope = savedScope;
   }
 
@@ -3468,7 +3525,17 @@ export class SemanticAnalyzer {
       this.warning(`While condition should be boolean`, stmt.test.span);
     }
 
-    this.checkBlock(stmt.body);
+    this.checkLoopBody(stmt.body);
+  }
+
+  /** Checks a loop body with `break` and `continue` in scope. */
+  private checkLoopBody(body: AST.BlockStatement): void {
+    this.loopDepth++;
+    try {
+      this.checkBlock(body);
+    } finally {
+      this.loopDepth--;
+    }
   }
 
   private checkTryStatement(stmt: AST.TryStatement): void {

@@ -409,10 +409,20 @@ export class WorkflowExecutor {
       case 'WorkflowComposeExpr':
         return this.executeCompose(expr, input);
 
-      case 'WorkflowCallExpr':
-      case 'WorkflowTransformExpr':
       case 'WorkflowBreakStmt':
       case 'WorkflowContinueStmt':
+        // Unreachable for any workflow that went through analyze(), which
+        // rejects these with E_SEMANTIC_022. Kept so an AST built by hand, or
+        // loaded past the analyzer, fails closed instead of silently skipping
+        // a step the author meant to control the loop with.
+        throw new WorkflowConfigurationError(
+          `'${expr.kind === 'WorkflowBreakStmt' ? 'break' : 'continue'}' has no meaning in a workflow: ` +
+            `PCL workflows are declarative and have no imperative loop control. ` +
+            `State the exit condition instead — 'loop Body until <condition>' (E_SEMANTIC_022)`
+        );
+
+      case 'WorkflowCallExpr':
+      case 'WorkflowTransformExpr':
         throw new WorkflowConfigurationError(
           `Workflow construct ${expr.kind} is not supported by the runtime`
         );
