@@ -331,6 +331,11 @@ compile time, and an unbounded one is E_SEMANTIC_011.
 - [reference/ERROR-CODES.md](./reference/ERROR-CODES.md) — every diagnostic
 - [PROVIDERS.md](./PROVIDERS.md) — the supported providers
 - [guides/VSCODE-SETUP.md](./guides/VSCODE-SETUP.md) — editor support
-- [`examples/`](../examples/) — files that run as-is
+- [`examples/eval`](../examples/eval/) and
+  [`examples/personas/simple-assistant.pcl`](../examples/personas/simple-assistant.pcl)
+  — checked by the test suite, so they compile against this version. The
+  other files under `examples/personas` and `examples/workflows` predate the
+  current grammar and do not compile; they are listed as legacy in
+  `tests/examples/examples-compile.test.ts`.
 
 Issues and questions: <https://github.com/pcl-lang/pcl/issues>.
