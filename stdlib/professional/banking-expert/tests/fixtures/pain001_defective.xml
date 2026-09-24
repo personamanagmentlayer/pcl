@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  pain001_defective.xml : a customer credit transfer initiation with two
+  transactions, exercising the multi-transaction path that pacs.008 does not.
+
+  The group header is wrong while the payment-information block is right, which
+  is the realistic shape of this defect: the per-block totals are computed at
+  serialisation and the group totals are carried over from upstream.
+-->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>PAIN-20260910-0001</MsgId>
+      <CreDtTm>2026-09-10T08:02:41+02:00</CreDtTm>
+      <!-- I02: NbOfTxs says 5, the message carries 2 transaction blocks -->
+      <NbOfTxs>5</NbOfTxs>
+      <!-- I02: CtrlSum says 1000.00, the instructed amounts sum to 3700.00 -->
+      <CtrlSum>1000.00</CtrlSum>
+      <InitgPty>
+        <Nm>Muster Handels GmbH</Nm>
+      </InitgPty>
+    </GrpHdr>
+
+    <PmtInf>
+      <PmtInfId>PMTINF-20260910-A</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <!-- these two are correct, and are meant to be: only the group totals lie -->
+      <NbOfTxs>2</NbOfTxs>
+      <CtrlSum>3700.00</CtrlSum>
+      <PmtTpInf>
+        <SvcLvl>
+          <Cd>SEPA</Cd>
+        </SvcLvl>
+      </PmtTpInf>
+      <ReqdExctnDt>
+        <Dt>2026-09-15</Dt>
+      </ReqdExctnDt>
+      <Dbtr>
+        <Nm>Muster Handels GmbH</Nm>
+        <!-- I10: unstructured postal address, AdrLine only -->
+        <PstlAdr>
+          <AdrLine>Koenigsallee 42</AdrLine>
+          <AdrLine>40212 Duesseldorf, Germany</AdrLine>
+        </PstlAdr>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>DE89370400440532013000</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BICFI>DEUTDEFF</BICFI>
+        </FinInstnId>
+      </DbtrAgt>
+
+      <CdtTrfTxInf>
+        <PmtId>
+          <InstrId>INSTR-A</InstrId>
+          <EndToEndId>E2E-20260910-0001</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">1500.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>BNPAFRPP</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Fournitures Industrielles Lyon SAS</Nm>
+          <PstlAdr>
+            <StrtNm>Rue de la Republique</StrtNm>
+            <BldgNb>12</BldgNb>
+            <PstCd>69002</PstCd>
+            <TwnNm>Lyon</TwnNm>
+            <Ctry>FR</Ctry>
+          </PstlAdr>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>FR4830006000111123456789741</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Office supplies August 2026</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+
+      <CdtTrfTxInf>
+        <PmtId>
+          <!-- I01: InstrId duplicates the first transaction's InstrId -->
+          <InstrId>INSTR-A</InstrId>
+          <EndToEndId>E2E-20260910-0002</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">2200.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>ABNANL2A</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Nordwind Logistik AG</Nm>
+          <PstlAdr>
+            <StrtNm>Keizersgracht</StrtNm>
+            <BldgNb>281</BldgNb>
+            <PstCd>1016 ED</PstCd>
+            <TwnNm>Amsterdam</TwnNm>
+            <Ctry>NL</Ctry>
+          </PstlAdr>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <!-- I04: IBAN is 19 characters, but country NL requires 18 -->
+            <IBAN>NL91ABNA04171643001</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Freight charges week 36</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

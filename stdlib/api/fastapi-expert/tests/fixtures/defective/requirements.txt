@@ -1,0 +1,5 @@
+# DEFECTIVE FIXTURE -- pinned below known security floors
+starlette==0.46.0
+python-multipart==0.0.9
+h11==0.14.0
+fastapi-slim==0.115.0

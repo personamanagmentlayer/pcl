@@ -1,0 +1,46 @@
+[project]
+name = "service-starter"
+version = "0.1.0"
+description = "Production-grade FastAPI service skeleton (fastapi-expert asset)"
+requires-python = ">=3.10"
+dependencies = [
+  # FastAPI is 0.x: minor releases carry breaking changes. Bound the minor, upgrade deliberately.
+  "fastapi[standard]>=0.141.0,<0.142.0",
+  "sqlalchemy[asyncio]>=2.0.36,<2.1",
+  "asyncpg>=0.30",
+  "pydantic-settings>=2.6",
+  "pyjwt[crypto]>=2.10",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "anyio>=4.6",
+  "asgi-lifespan>=2.1",
+  "aiosqlite>=0.20",
+  "httpx2",            # Starlette >= 1.2 TestClient prefers it over httpx; tests fall back to httpx
+  "ruff>=0.8",
+  "mypy>=1.13",
+]
+
+[tool.fastapi]
+entrypoint = "app.asgi:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+# ASYNC catches blocking calls in async functions; S is bandit; B is bugbear.
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]

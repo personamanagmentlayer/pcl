@@ -1,0 +1,55 @@
+{
+  "entity": "Pinnacle Financial Group Inc. (US GSIB holding company, consolidated; USD millions)",
+  "reporting_date": "2026-06-30",
+  "currency": "USD",
+  "jurisdiction": "us",
+
+  "capital": {
+    "cet1": "230000",
+    "at1": "25000",
+    "tier2": "35000",
+    "deductions": "15000",
+    "tier1_total": "240000",
+    "total_capital": "275000"
+  },
+
+  "rwa": {
+    "credit_sa": "380000",
+    "credit_irb": "900000",
+    "market": "180000",
+    "operational": "140000",
+    "cva": "20000",
+    "total_internal": "1620000",
+    "total_standardised": "1750000"
+  },
+
+  "buffers": {
+    "ccyb_rate": "0",
+    "o_sii_rate": "0",
+    "g_sii_rate": "0.0350",
+    "systemic_risk_rate": "0",
+    "p2r_rate": "0",
+    "p2g_rate": "0",
+    "method1_gsib_surcharge": "0.0250",
+    "ccob_rate": "0.0320"
+  },
+
+  "leverage": {
+    "tier1": "240000",
+    "total_exposure_measure": "5000000",
+    "is_gsib": true,
+    "is_idi": false
+  },
+
+  "liquidity": {
+    "hqla": "700000",
+    "net_outflows_30d": "600000",
+    "available_stable_funding": "3100000",
+    "required_stable_funding": "2850000"
+  },
+
+  "distributions": {
+    "planned_distributions": "12000",
+    "distributable_profits": "30000"
+  }
+}

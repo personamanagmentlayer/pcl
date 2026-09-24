@@ -1,0 +1,5 @@
+# CLEAN FIXTURE -- a development compose file may use the reloader
+services:
+  api:
+    build: .
+    command: fastapi dev --host 0.0.0.0
