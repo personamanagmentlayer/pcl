@@ -71,14 +71,17 @@ export class WeightAdapter {
       newWeights.set(personaId, newWeight);
     }
 
-    // Normalize weights to sum to member count
+    // Normalize so the weights sum to the member count. A set that sums to
+    // zero has no proportions to preserve: scaling it would yield NaN or
+    // Infinity weights and silently corrupt every later merge, so it falls back
+    // to equal weights.
     const sum = Array.from(newWeights.values()).reduce((a, b) => a + b, 0);
     const memberCount = newWeights.size;
-    const scale = memberCount / sum;
+    const scale = sum > 0 ? memberCount / sum : 0;
 
     const normalizedWeights = new Map<string, number>();
     for (const [personaId, weight] of newWeights) {
-      normalizedWeights.set(personaId, weight * scale);
+      normalizedWeights.set(personaId, sum > 0 ? weight * scale : 1);
     }
 
     // Record adjustment event

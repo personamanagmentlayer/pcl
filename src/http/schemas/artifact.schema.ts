@@ -86,7 +86,10 @@ export type CreateArtifactInput = z.infer<typeof CreateArtifactSchema>;
  * Update artifact request schema
  */
 export const UpdateArtifactSchema = z.object({
-  metadata: ArtifactMetadataSchema.partial(),
+  // Optional, like every other field: a PATCH that only changes the source or
+  // the published flag carries no metadata, and the service already treats an
+  // absent `metadata` as "leave it alone".
+  metadata: ArtifactMetadataSchema.partial().optional(),
   source: z
     .string()
     .min(10, 'Source code must be at least 10 characters')

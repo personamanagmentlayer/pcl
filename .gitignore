@@ -65,7 +65,10 @@ lerna-debug.log*
 # ============================================
 dist/
 build/
+# Source and tests, not build output: the pattern above is unanchored and
+# matches a `build` directory at any depth.
 !src/build/
+!tests/build/
 out/
 lib/
 
