@@ -172,6 +172,35 @@ jobs:
           node dist/cli/index.js --version || echo "CLI binary exists"
 
   # ═══════════════════════════════════════════════════════════════════════════
+  #                              ISOLATED VERIFIERS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  verifiers:
+    name: Container Verifier
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📥 Checkout code
+        uses: actions/checkout@v6
+
+      - name: 🔧 Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 📦 Install dependencies
+        run: npm ci
+
+      # The runner ships a Docker daemon. These tests assert the isolation the
+      # gate promises -- no network, read-only root, unprivileged user, enforced
+      # timeout -- which only a real engine can establish.
+      - name: 🧪 Run the container verifier against Docker
+        env:
+          PCL_CONTAINER_TESTS: '1'
+        run: npx vitest run tests/verifiers --maxWorkers=2
+
+  # ═══════════════════════════════════════════════════════════════════════════
   #                              STANDARD LIBRARY
   # ═══════════════════════════════════════════════════════════════════════════
 
@@ -211,7 +240,7 @@ jobs:
   ci-success:
     name: ✅ CI Success
     runs-on: ubuntu-latest
-    needs: [build, test, package, stdlib]
+    needs: [build, test, package, stdlib, verifiers]
     if: always()
 
     steps:
@@ -220,7 +249,8 @@ jobs:
           if [ "${{ needs.build.result }}" != "success" ] || \
              [ "${{ needs.test.result }}" != "success" ] || \
              [ "${{ needs.package.result }}" != "success" ] || \
-             [ "${{ needs.stdlib.result }}" != "success" ]; then
+             [ "${{ needs.stdlib.result }}" != "success" ] || \
+             [ "${{ needs.verifiers.result }}" != "success" ]; then
             echo "❌ CI pipeline failed"
             exit 1
           fi
