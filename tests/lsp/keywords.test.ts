@@ -293,20 +293,32 @@ describe('PCL Keywords Database', () => {
         expect(PERSONA_PROPERTIES).toContain('metadata');
       });
 
-      it('should include config property', () => {
-        expect(PERSONA_PROPERTIES).toContain('config');
-      });
-
-      it('should include prompts property', () => {
-        expect(PERSONA_PROPERTIES).toContain('prompts');
-      });
-
       it('should include skills property', () => {
         expect(PERSONA_PROPERTIES).toContain('skills');
       });
 
-      it('should include includes property', () => {
-        expect(PERSONA_PROPERTIES).toContain('includes');
+      it('offers the properties the runtime actually applies', () => {
+        for (const property of [
+          'intent',
+          'tone',
+          'depth',
+          'verbosity',
+          'output_format',
+          'tier',
+          'temperature',
+          'max_tokens',
+          'prompt_cache',
+        ]) {
+          expect(PERSONA_PROPERTIES).toContain(property);
+        }
+      });
+
+      it('offers nothing the grammar does not accept', () => {
+        // `config`, `prompts` and `includes` were offered for a long time and
+        // are not persona members at all: a file using them does not parse.
+        for (const property of ['config', 'prompts', 'includes']) {
+          expect(PERSONA_PROPERTIES).not.toContain(property);
+        }
       });
     });
 

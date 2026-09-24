@@ -289,10 +289,12 @@ describe('Completion Items Generator', () => {
 
       expect(items.length).toBeGreaterThan(0);
       const labels = items.map((item) => item.label);
+      expect(labels).toContain('intent');
+      expect(labels).toContain('tier');
       expect(labels).toContain('name');
       expect(labels).toContain('version');
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).not.toContain('config');
+      expect(labels).not.toContain('prompts');
       expect(labels).toContain('skills');
     });
 

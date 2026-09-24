@@ -175,14 +175,32 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
 /**
  * Property keywords for different declaration types
  */
+/**
+ * Offered when completing inside a `persona` block. The runtime-applied
+ * properties come first because they are what a persona is written for; the
+ * rest are published as registry metadata. Keep this in step with
+ * `checkRuntimePersonaProperty` in the semantic analyzer, which warns about a
+ * property nothing reads.
+ */
 export const PERSONA_PROPERTIES: string[] = [
+  'intent',
+  'tone',
+  'depth',
+  'verbosity',
+  'output_format',
+  'tier',
+  'temperature',
+  'max_tokens',
+  'prompt_cache',
+  'skills',
+  'constraints',
+  'tags',
   'name',
   'version',
+  'description',
+  'author',
+  'license',
   'metadata',
-  'config',
-  'prompts',
-  'skills',
-  'includes',
 ];
 
 export const TEAM_PROPERTIES: string[] = [

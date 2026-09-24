@@ -168,8 +168,22 @@ export const Span = (
 /**
  * Tone styles for personas
  */
+/**
+ * How a persona speaks. The value reaches the system prompt as written, so the
+ * set is a vocabulary for catching typos rather than a switch over behaviour.
+ *
+ * `balanced` and `concise` are here because the standard library ships them;
+ * they overlap the `tier` and `verbosity` axes and are candidates for
+ * deprecation once that content moves off them.
+ */
 export type Tone =
   | 'formal'
+  | 'professional'
+  | 'friendly'
+  | 'creative'
+  | 'critical'
+  | 'balanced'
+  | 'concise'
   | 'direct'
   | 'casual'
   | 'socratic'
@@ -190,6 +204,12 @@ export type Tone =
 
 export const TONES: readonly Tone[] = [
   'formal',
+  'professional',
+  'friendly',
+  'creative',
+  'critical',
+  'balanced',
+  'concise',
   'direct',
   'casual',
   'socratic',

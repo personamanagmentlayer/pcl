@@ -390,7 +390,7 @@ export CodeReviewer
 persona Support {
   intent: "Assist customers with product questions"
   tone: empathetic
-  depth: balanced
+  depth: standard
 
   skills {
     "Product knowledge"

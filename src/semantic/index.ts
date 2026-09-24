@@ -12,11 +12,15 @@
 import * as AST from '../ast';
 import type { ComparisonOp, PCLError, Result, Span } from '../types';
 import {
+  DEPTH_LEVELS,
   durationToMs,
   ErrorCode,
   Ok,
+  OUTPUT_FORMATS,
   PCLError as createError,
   PERSONA_TIERS,
+  TONES,
+  VERBOSITY_LEVELS,
   SUPPORTED_BACKOFF_STRATEGIES,
   VERIFIER_ID_PATTERN,
   WORKFLOW_ESCALATION_LIMITS,
@@ -1188,6 +1192,36 @@ export interface NarrowingContext {
  * - Scope management
  * - Type narrowing and control flow analysis
  */
+/**
+ * Persona properties the runtime applies (`Runtime.load`). Blocks — `skills`,
+ * `constraints`, `tags` — are members, not properties, and are handled apart.
+ */
+const PERSONA_RUNTIME_PROPERTIES: ReadonlySet<string> = new Set([
+  'intent',
+  'tone',
+  'depth',
+  'verbosity',
+  'output_format',
+  'outputFormat',
+  'temperature',
+  'max_tokens',
+  'maxTokens',
+  'tier',
+  'prompt_cache',
+]);
+
+/** Persona properties `pcl registry create` publishes as artifact metadata. */
+const PERSONA_PUBLISHED_PROPERTIES: ReadonlySet<string> = new Set([
+  'name',
+  'version',
+  'description',
+  'author',
+  'authorEmail',
+  'organization',
+  'license',
+  'slug',
+]);
+
 export class SemanticAnalyzer {
   private symbolTable: SymbolTable;
   private globalScope: Scope;
@@ -1212,6 +1246,11 @@ export class SemanticAnalyzer {
   // Enclosing `for`/`while` statements, so `break` and `continue` outside one
   // are rejected instead of parsing into a statement nothing can execute.
   private loopDepth = 0;
+
+  // Fields the persona being collected constrains (`constraints { style == … }`).
+  // Such a property is the reference value the analyzer verifies against, so it
+  // is read even though the runtime never applies it.
+  private constrainedFields: ReadonlySet<string> = new Set();
 
   constructor(options: AnalyzerOptions = {}) {
     this.source = options.source ?? '<anonymous>';
@@ -1342,6 +1381,19 @@ export class SemanticAnalyzer {
     const exprConstraints: ConstraintExpression[] = [];
     let intent = '';
 
+    // Which fields the constraints talk about, before any property is checked:
+    // a constrained property is read by the analyzer even when the runtime
+    // ignores it, so it must not be reported as unread.
+    const constrained = new Set<string>();
+    for (const member of decl.body.members) {
+      if (member.kind !== 'ConstraintBlock') continue;
+      for (const item of (member as AST.ConstraintBlock).items) {
+        if (item.kind === 'ExprConstraint') constrained.add(item.field.name);
+      }
+    }
+    const previousConstrainedFields = this.constrainedFields;
+    this.constrainedFields = constrained;
+
     for (const member of decl.body.members) {
       if (member.kind === 'SkillBlock') {
         for (const item of (member as AST.SkillBlock).items) {
@@ -1389,6 +1441,8 @@ export class SemanticAnalyzer {
       }
     }
 
+    this.constrainedFields = previousConstrainedFields;
+
     const type = new PersonaType(
       name,
       intent,
@@ -1423,8 +1477,13 @@ export class SemanticAnalyzer {
     const value = prop.initializer;
 
     // A typed field without a value (`model: String`) is a user-defined field
-    // supplied by configuration, not a setting the runtime reads.
-    if (!value) return;
+    // supplied by configuration, not a setting the runtime reads — except when
+    // the "type" is in fact an uppercase enum value: `output_format: ADR`
+    // parses as a type reference, so the setting would be silently dropped.
+    if (!value) {
+      this.checkEnumValueMistakenForType(prop);
+      return;
+    }
 
     switch (name) {
       case 'tier': {
@@ -1493,6 +1552,35 @@ export class SemanticAnalyzer {
         }
         return;
       }
+      // Severity follows the consequence. `tone`, `depth` and `verbosity` reach
+      // the system prompt as written, so an unknown value still has an effect
+      // and is most likely a typo: a warning, fatal under --strict. An unknown
+      // `output_format` maps to no guidance at all, so it silently does
+      // nothing: an error.
+      case 'tone':
+        this.checkEnumProperty(prop, TONES, 'tone', 'warning');
+        return;
+      case 'depth':
+        this.checkEnumProperty(prop, DEPTH_LEVELS, 'depth', 'warning');
+        return;
+      case 'verbosity':
+        this.checkEnumProperty(prop, VERBOSITY_LEVELS, 'verbosity', 'warning');
+        return;
+      case 'output_format':
+      case 'outputFormat':
+        this.checkEnumProperty(prop, OUTPUT_FORMATS, 'output_format', 'error');
+        return;
+      case 'intent':
+        if (value.kind !== 'StringLiteral') {
+          this.warning(
+            `'intent' is applied only when it is a string literal`,
+            value.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `Write the intent inline, e.g. intent: "Review a patch for security"`
+          );
+        }
+        return;
+
       case 'model':
       case 'provider':
         this.warning(
@@ -1502,7 +1590,92 @@ export class SemanticAnalyzer {
           `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels })`
         );
         return;
+
+      default:
+        this.checkUnreadPersonaProperty(prop);
     }
+  }
+
+  /**
+   * `output_format: ADR` has no initializer: an uppercase identifier in a value
+   * position is a type reference, so the property becomes a typed field and the
+   * setting never reaches the runtime. Caught here rather than left silent.
+   */
+  private checkEnumValueMistakenForType(prop: AST.PropertyDeclaration): void {
+    const enums: Readonly<Record<string, readonly string[]>> = {
+      tone: TONES,
+      depth: DEPTH_LEVELS,
+      verbosity: VERBOSITY_LEVELS,
+      output_format: OUTPUT_FORMATS,
+      outputFormat: OUTPUT_FORMATS,
+      tier: PERSONA_TIERS,
+    };
+    const allowed = enums[prop.name.name];
+    if (!allowed || !prop.type) return;
+
+    if (prop.type.kind !== 'TypeReference') return;
+    const parts = (prop.type as AST.TypeReference).typeName.parts;
+    const written = parts.length === 1 ? parts[0].name : null;
+    if (!written || !allowed.includes(written)) return;
+
+    this.error(
+      `'${prop.name.name}: ${written}' declares a field of type ${written}, not the value ${written}`,
+      prop.span,
+      ErrorCode.SEMANTIC_TYPE_MISMATCH,
+      `An uppercase name in a value position is read as a type: quote it — ${prop.name.name}: "${written}"`
+    );
+  }
+
+  /** One of a closed set of identifiers, e.g. `tone: direct`. */
+  private checkEnumProperty(
+    prop: AST.PropertyDeclaration,
+    allowed: readonly string[],
+    label: string,
+    severity: 'error' | 'warning'
+  ): void {
+    const value = prop.initializer;
+    const given =
+      value?.kind === 'Identifier'
+        ? (value as AST.Identifier).name
+        : value?.kind === 'StringLiteral'
+          ? (value as AST.StringLiteral).value
+          : null;
+
+    if (given !== null && allowed.includes(given)) return;
+
+    const report = severity === 'error' ? this.error : this.warning;
+    report.call(
+      this,
+      `Invalid ${label}${given ? ` '${given}'` : ''}: expected one of ${allowed.join(', ')}`,
+      value?.span ?? prop.span,
+      ErrorCode.SEMANTIC_TYPE_MISMATCH,
+      `Write one of the accepted values, e.g. ${label}: ${allowed[0]}`
+    );
+  }
+
+  /**
+   * A persona property nothing reads. The grammar accepts any name, so without
+   * this an ARAL-style manifest — `seniority`, `autonomy_profile`, whole
+   * governance blocks — compiles green while the runtime applies none of it.
+   * A warning rather than an error: a file may legitimately carry fields for a
+   * host that reads the AST itself, and `--strict` turns it into a failure.
+   */
+  private checkUnreadPersonaProperty(prop: AST.PropertyDeclaration): void {
+    const name = prop.name.name;
+    if (
+      PERSONA_RUNTIME_PROPERTIES.has(name) ||
+      PERSONA_PUBLISHED_PROPERTIES.has(name) ||
+      this.constrainedFields.has(name)
+    ) {
+      return;
+    }
+
+    this.warning(
+      `'${name}' is not read by the runtime or published to the registry`,
+      prop.span,
+      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      `The runtime applies intent, tone, depth, verbosity, output_format, temperature, max_tokens, tier and prompt_cache, plus the skills, constraints and tags blocks; the registry publishes name, version, description, author, authorEmail, organization, license and slug. Remove it, or keep it knowingly as documentation`
+    );
   }
 
   private collectTeam(decl: AST.TeamDeclaration): void {
@@ -2064,6 +2237,18 @@ export class SemanticAnalyzer {
           this.error(`Unknown persona: ${parentName}`, ext.span);
         } else if (!(parent.type instanceof PersonaType)) {
           this.error(`${parentName} is not a persona`, ext.span);
+        } else {
+          // `Runtime.load` builds a persona from its own members only: the
+          // parent is never merged, so an inherited intent, tier or constraint
+          // would be silently absent at run time. Inheritance semantics are a
+          // language decision, not something to infer here, so the declaration
+          // is refused rather than honoured by halves.
+          this.error(
+            `Persona inheritance is not implemented: '${decl.id.name}' would not receive anything from '${parentName}'`,
+            ext.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `Declare the properties on '${decl.id.name}' itself, or share the common part as a skill both personas list`
+          );
         }
       }
     }

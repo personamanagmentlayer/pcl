@@ -1805,6 +1805,18 @@ export class Runtime {
             config.verbosity = (prop.initializer as AST.Identifier)
               .name as Verbosity;
           }
+          if (
+            (prop.name.name === 'output_format' ||
+              prop.name.name === 'outputFormat') &&
+            (prop.initializer?.kind === 'Identifier' ||
+              prop.initializer?.kind === 'StringLiteral')
+          ) {
+            config.outputFormat = (
+              prop.initializer.kind === 'Identifier'
+                ? (prop.initializer as AST.Identifier).name
+                : (prop.initializer as AST.StringLiteral).value
+            ) as OutputFormat;
+          }
           break;
         }
 

@@ -244,13 +244,25 @@ function getPropertyDocumentation(
 ): string {
   const docs: Record<string, Record<string, string>> = {
     persona: {
-      name: 'Display name of the persona',
+      intent: 'What the persona is for; goes into its system prompt',
+      tone: 'Communication tone, e.g. direct, rigorous, formal',
+      depth: 'shallow, standard, detailed, thorough or exhaustive',
+      verbosity: 'minimal, concise, normal, detailed or verbose',
+      output_format:
+        'Shape of the answer, e.g. markdown, json, RFC, ADR (default: prose)',
+      tier: 'Model class the persona needs: fast, balanced or deep',
+      temperature: 'Sampling temperature, 0 to 2',
+      max_tokens: 'Maximum tokens of one response',
+      prompt_cache: 'Cache the system prompt across calls of this persona',
+      skills: 'skills { "..." } block listing what the persona brings',
+      constraints: 'constraints { "..." } block added to the system prompt',
+      tags: 'tags { ... } block used for routing and search',
+      name: 'Display name published to the registry',
       version: 'Semantic version (e.g., "1.0.0")',
+      description: 'Short description published to the registry',
+      author: 'Author published to the registry',
+      license: 'License published to the registry',
       metadata: 'Metadata block with category, description, tags, etc.',
-      config: 'Configuration block with model, temperature, etc.',
-      prompts: 'System and user prompts for the persona',
-      skills: 'List of skill names the persona possesses',
-      includes: 'Include other persona definitions',
     },
     team: {
       name: 'Display name of the team',
