@@ -233,8 +233,16 @@ export class PostgreSQLBackend implements IBackend {
     }
 
     try {
-      // Lazy-load pg to avoid requiring it as a dependency
-      const { Pool } = await import('pg');
+      // `pg` is an optional peer dependency: this backend is only reachable
+      // when the host installed it, so the import stays lazy.
+      const { Pool } = await import('pg').catch((cause: unknown) => {
+        throw new Error(
+          "The PostgreSQL registry backend needs the 'pg' driver, which is an " +
+            'optional peer dependency: run `npm install pg`, or choose another ' +
+            `registry backend. (${cause instanceof Error ? cause.message : String(cause)})`,
+          { cause }
+        );
+      });
 
       this.pool = new Pool({
         host: this.config.host,

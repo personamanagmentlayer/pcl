@@ -7,7 +7,8 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { resolve } from 'path';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import type { PersonaDeclaration, Program } from '../ast';
 import type { GeneratorTarget } from '../codegen';
 import {
@@ -56,7 +57,32 @@ import { initTelemetry } from '../observability/telemetry.js';
 //                              CLI CONFIGURATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const VERSION = '1.0.0-alpha';
+/**
+ * The published version, read from the package manifest rather than pinned in
+ * the source: a hardcoded copy drifts, and `pcl --version` is what a user
+ * quotes in a bug report.
+ */
+const VERSION: string = readVersion();
+
+function readVersion(): string {
+  // dist/cli/index.js and src/cli/index.ts both sit two levels below the root.
+  const manifest = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../package.json'
+  );
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(manifest, 'utf8'));
+    const version =
+      typeof parsed === 'object' && parsed !== null
+        ? (parsed as { version?: unknown }).version
+        : undefined;
+    return typeof version === 'string' && version.length > 0
+      ? version
+      : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
 const BANNER = `
 ╔═══════════════════════════════════════════════════════════════════════════════╗
 ║                                                                               ║
@@ -65,7 +91,7 @@ const BANNER = `
 ║   ██████╔╝██║     ██║              for AI Persona Management                  ║
 ║   ██╔═══╝ ██║     ██║                                                         ║
 ║   ██║     ╚██████╗███████╗                                                    ║
-║   ╚═╝      ╚═════╝╚══════╝    v${VERSION}                                     ║
+║   ╚═╝      ╚═════╝╚══════╝    ${`v${VERSION}`.padEnd(48)}║
 ║                                                                               ║
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 `;
@@ -752,11 +778,19 @@ async function main(): Promise<number> {
   // Parse options
   const options: CommandOptions = {};
   const positional: string[] = [];
+  // Anything starting with "-" never becomes the command, so the long forms
+  // are captured here: `-v` stays `--verbose`, as the help says.
+  let showVersion = false;
+  let showHelp = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
 
-    if (arg === '--no-color') {
+    if (arg === '--version') {
+      showVersion = true;
+    } else if (arg === '-h' || arg === '--help') {
+      showHelp = true;
+    } else if (arg === '--no-color') {
       useColors = false;
       setColorEnabled(false);
     } else if (arg === '-o' || arg === '--output') {
@@ -830,6 +864,16 @@ async function main(): Promise<number> {
 
   const command = positional[0];
   const file = positional[1];
+
+  if (showVersion && !command) {
+    console.log(`PCL ${VERSION}`);
+    return 0;
+  }
+  if (showHelp && !command) {
+    console.log(BANNER);
+    console.log(HELP);
+    return 0;
+  }
 
   switch (command) {
     case 'parse':
@@ -1149,13 +1193,10 @@ async function main(): Promise<number> {
     }
 
     case 'version':
-    case '-v':
-    case '--version':
       console.log(`PCL ${VERSION}`);
       return 0;
 
     case 'help':
-    case '-h':
     case '--help':
       console.log(BANNER);
       console.log(HELP);

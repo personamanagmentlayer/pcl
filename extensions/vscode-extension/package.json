@@ -5,7 +5,7 @@
   "version": "26.2.2",
   "publisher": "personalayer",
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages"
@@ -80,11 +80,11 @@
     "package": "vsce package"
   },
   "dependencies": {
-    "vscode-languageclient": "^8.1.0"
+    "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
-    "@types/node": "^18.0.0",
-    "@types/vscode": "^1.75.0",
+    "@types/node": "^22.20.2",
+    "@types/vscode": "^1.82.0",
     "typescript": "^5.0.0",
     "@vscode/vsce": "^2.19.0"
   }

@@ -207,9 +207,17 @@
     "zod": "^3.25.76"
   },
   "peerDependencies": {
+    "better-sqlite3": ">=11.0.0",
+    "pg": ">=8.11.0",
     "typescript": ">=5.0.0"
   },
   "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
     "typescript": {
       "optional": true
     }

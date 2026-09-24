@@ -204,6 +204,32 @@ class SQLiteTransaction implements Transaction {
  * - ACID transactions
  * - Optimized indexes for fast queries
  */
+type SqliteDriver = new (
+  filename: string,
+  options?: { verbose?: (message?: unknown) => void; timeout?: number }
+) => unknown;
+
+/**
+ * Loads the optional `better-sqlite3` driver. It is a peer dependency, so it is
+ * absent from a plain install and has no types here; a host that reaches this
+ * backend without it is told what to install rather than handed a bare
+ * module-resolution error.
+ */
+async function importSqliteDriver(): Promise<{ default: SqliteDriver }> {
+  try {
+    // @ts-expect-error - optional peer dependency, resolved at runtime
+    return (await import('better-sqlite3')) as { default: SqliteDriver };
+  } catch (cause) {
+    throw new Error(
+      "The SQLite registry backend needs the 'better-sqlite3' driver, which is " +
+        'an optional peer dependency: run `npm install better-sqlite3`, or ' +
+        'choose another registry backend. ' +
+        `(${cause instanceof Error ? cause.message : String(cause)})`,
+      { cause }
+    );
+  }
+}
+
 export class SQLiteBackend implements IBackend {
   private db: SQLiteDatabase | null = null;
   private connected = false;
@@ -232,9 +258,10 @@ export class SQLiteBackend implements IBackend {
     }
 
     try {
-      // Lazy-load better-sqlite3 to avoid requiring it as a dependency
-      // @ts-expect-error - better-sqlite3 is an optional dependency
-      const Database = (await import('better-sqlite3')).default;
+      // `better-sqlite3` is an optional peer dependency: this backend is only
+      // reachable when the host installed it, so the import stays lazy.
+      const driver = await importSqliteDriver();
+      const Database = driver.default;
 
       this.db = new Database(this.config.filename, {
         verbose: this.config.verbose ? console.log : undefined,
