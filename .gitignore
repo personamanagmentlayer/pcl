@@ -235,6 +235,8 @@ __marimo__/
 # Project Management
 .roadmap/
 
-# Python bytecode from the stdlib maintenance scripts
+# Python bytecode and test caches from the stdlib maintenance scripts and the
+# skill harnesses under stdlib/*/*/tests
 __pycache__/
 *.py[cod]
+.pytest_cache/
