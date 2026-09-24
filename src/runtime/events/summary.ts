@@ -108,6 +108,23 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
+    case 'team:member-failed':
+      return summary(
+        event.willRetry ? 'warn' : 'error',
+        event.willRetry
+          ? `Team "${event.team.name}" member "${event.member}" failed, retrying in ${event.delayMs}ms`
+          : `Team "${event.team.name}" member "${event.member}" failed and will not be retried`,
+        {
+          teamId: event.team.id,
+          team: event.team.name,
+          member: event.member,
+          attempt: event.attempt,
+          maxRetries: event.maxRetries,
+          delayMs: event.delayMs,
+          errorCode: event.errorCode,
+        }
+      );
+
     case 'workflow:started':
       return summary(
         'info',

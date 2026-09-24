@@ -64,6 +64,7 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'team:formed': 'Team Formed',
     'team:disbanded': 'Team Disbanded',
     'team:merge': 'Team Responses Merged',
+    'team:member-failed': 'Team Member Failed',
     'workflow:started': 'Workflow Started',
     'workflow:step': 'Workflow Step',
     'workflow:completed': 'Workflow Completed',

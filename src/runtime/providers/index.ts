@@ -623,7 +623,11 @@ export {
   setDefaultProvider,
   type RuntimeProviderConfig,
 } from './integrated-providers';
-export { createProviderAdapter } from './provider-adapter';
+export {
+  createProviderAdapter,
+  createProviderAdapterWithModels,
+  ProviderAdapter,
+} from './provider-adapter';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Registry Enhancements

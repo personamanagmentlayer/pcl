@@ -18,7 +18,7 @@ import {
   type ProviderConfig,
 } from '../../providers';
 
-import { createProviderAdapter } from './provider-adapter';
+import { createProviderAdapterWithModels } from './provider-adapter';
 import { providers as runtimeRegistry } from './index';
 import type { AIProvider, RateLimiterConfig } from './index';
 
@@ -49,8 +49,9 @@ async function registerProvider(
   const provider = new ProviderClass();
   await provider.initialize(config);
 
-  // Wrap with adapter
-  const adapter = createProviderAdapter(provider, {
+  // Wrap with adapter, reading the model catalogue now so `capabilities`
+  // reports the real models and context window rather than an empty list.
+  const adapter = await createProviderAdapterWithModels(provider, {
     defaultModel: config.defaultModel,
   });
 

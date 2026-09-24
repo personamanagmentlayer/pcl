@@ -35,12 +35,17 @@ import type {
   TokenUsage,
 } from './providers';
 import {
+  isRetryable,
   ProviderInvocationError,
+  TeamMemberTimeoutError,
   TeamQuorumError,
   WorkflowCancelledError,
   WorkflowConfigurationError,
+  WorkflowError,
   WorkflowTimeoutError,
 } from './workflow/errors';
+import { computeBackoffDelay } from './workflow/backoff';
+import type { RetryPolicy } from './workflow/policies';
 import {
   WorkflowExecutor as WorkflowExecutorImpl,
   type WorkflowRunOptions,
@@ -174,7 +179,14 @@ export interface TeamConfig {
   readonly conflictOrder: readonly string[];
   readonly weights: Map<string, number>;
   readonly topic: string | null;
+  /** Per-attempt budget for one member, in milliseconds. */
   readonly timeout: number;
+  /**
+   * Retry policy applied to each member independently. A member that fails a
+   * transient failure is tried again before the quorum is evaluated, so one
+   * flaky provider does not silently shrink the team. `count: 0` disables it.
+   */
+  readonly retry: RetryPolicy;
 }
 
 export interface TeamStats {
@@ -245,6 +257,21 @@ export type RuntimeEvent =
       team: TeamState;
       responses: Response[];
       merged: Response;
+    }
+  | {
+      /**
+       * One member did not answer. Emitted for every failed attempt, so a team
+       * that quietly runs short of one opinion is visible. `willRetry` says
+       * whether the member is tried again after `delayMs`.
+       */
+      type: 'team:member-failed';
+      team: TeamState;
+      member: string;
+      attempt: number;
+      maxRetries: number;
+      willRetry: boolean;
+      delayMs: number;
+      errorCode: string;
     }
   | { type: 'workflow:started'; workflow: WorkflowState }
   | { type: 'workflow:step'; workflow: WorkflowState; step: WorkflowStepState }
@@ -870,6 +897,15 @@ export class PersonaInstance {
 /**
  * Default team configuration
  */
+/** No retry by default: the policy is opt-in, like the workflow one. */
+const DEFAULT_TEAM_RETRY: RetryPolicy = {
+  count: 0,
+  strategy: 'exponential',
+  delayMs: 1_000,
+  maxDelayMs: 30_000,
+  jitter: true,
+};
+
 const DEFAULT_TEAM_CONFIG: TeamConfig = {
   mergeMode: 'primary',
   quorum: null,
@@ -877,6 +913,7 @@ const DEFAULT_TEAM_CONFIG: TeamConfig = {
   weights: new Map(),
   topic: null,
   timeout: 30000,
+  retry: DEFAULT_TEAM_RETRY,
 };
 
 /**
@@ -967,33 +1004,16 @@ export class TeamInstance {
   ): Promise<Response[]> {
     const quorum = this.state.config.quorum;
     const requiredCount = quorum ? quorum.required : members.length;
-    const timeout = this.state.config.timeout;
 
     type MemberOutcome =
       | { readonly ok: true; readonly response: Response }
       | { readonly ok: false; readonly error: unknown };
 
     const outcomes = await Promise.all(
-      members.map(async (member): Promise<MemberOutcome> => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const response = await Promise.race([
-            member.process(message, options),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(new Error(`Team member timed out after ${timeout}ms`)),
-                timeout
-              );
-            }),
-          ]);
-          return { ok: true, response };
-        } catch (error) {
-          return { ok: false, error };
-        } finally {
-          clearTimeout(timer);
-        }
-      })
+      members.map(
+        async (member): Promise<MemberOutcome> =>
+          this.collectFromMember(member, message, options)
+      )
     );
 
     // Misconfiguration and cancellation are not "a member that did not
@@ -1022,6 +1042,92 @@ export class TeamInstance {
     }
 
     return responses;
+  }
+
+  /**
+   * Runs one member, retrying transient failures under the team retry policy.
+   * A member that never answers is reported, not silently dropped: the quorum
+   * check downstream decides whether the team can proceed without it.
+   */
+  private async collectFromMember(
+    member: PersonaInstance,
+    message: Message,
+    options: InvocationOptions
+  ): Promise<
+    | { readonly ok: true; readonly response: Response }
+    | { readonly ok: false; readonly error: unknown }
+  > {
+    const { retry, timeout } = this.state.config;
+    const maxRetries = Math.max(0, retry.count);
+    const name = member.getState().name;
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await this.processWithTimeout(
+          member,
+          name,
+          message,
+          options,
+          timeout
+        );
+        return { ok: true, response };
+      } catch (error) {
+        // A misconfigured or cancelled run is not a flaky member: let it out
+        // untouched so collectResponses can rethrow it.
+        if (
+          error instanceof WorkflowConfigurationError ||
+          error instanceof WorkflowCancelledError ||
+          error instanceof WorkflowTimeoutError
+        ) {
+          return { ok: false, error };
+        }
+
+        const willRetry = attempt < maxRetries && isRetryable(error);
+        const delayMs = willRetry ? computeBackoffDelay(retry, attempt + 1) : 0;
+
+        this.emit({
+          type: 'team:member-failed',
+          team: this.state,
+          member: name,
+          attempt: attempt + 1,
+          maxRetries,
+          willRetry,
+          delayMs,
+          errorCode:
+            error instanceof WorkflowError ? error.code : 'UNCLASSIFIED',
+        });
+
+        if (!willRetry) return { ok: false, error };
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+
+  /** One attempt, bounded by the team timeout. */
+  private async processWithTimeout(
+    member: PersonaInstance,
+    name: string,
+    message: Message,
+    options: InvocationOptions,
+    timeout: number
+  ): Promise<Response> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        member.process(message, options),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new TeamMemberTimeoutError(this.state.name, name, timeout)
+              ),
+            timeout
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async mergeResponses(responses: Response[]): Promise<Response> {

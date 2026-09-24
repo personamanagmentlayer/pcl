@@ -11,6 +11,7 @@ import type {
   CompletionResponse,
   StreamChunk,
   Message as NewMessage,
+  ModelInfo,
   ToolDefinition,
   TokenUsage as ProviderTokenUsage,
 } from '../../providers/provider-interface';
@@ -39,6 +40,14 @@ export interface ProviderAdapterOptions {
  * Adapter that wraps a new Provider to work with the runtime AIProvider interface
  */
 export class ProviderAdapter implements AIProvider {
+  /**
+   * Model catalogue, once `refreshModels()` has read it. `capabilities` is a
+   * synchronous member of `AIProvider`, so it can only report what is already
+   * known: until the catalogue is loaded it reports the provider's own declared
+   * limits and no model list, rather than a list that fills in later.
+   */
+  private modelCatalogue: readonly ModelInfo[] | null = null;
+
   constructor(
     private readonly provider: Provider,
     private readonly options: ProviderAdapterOptions = {}
@@ -48,26 +57,32 @@ export class ProviderAdapter implements AIProvider {
     return this.provider.name;
   }
 
+  /** True once the model catalogue has been read. */
+  get modelsLoaded(): boolean {
+    return this.modelCatalogue !== null;
+  }
+
+  /**
+   * Reads the provider's model catalogue so `capabilities` can report the model
+   * ids and the largest context window across them. Call it once after
+   * construction; a failure is the caller's to handle, not swallowed here.
+   */
+  async refreshModels(): Promise<void> {
+    this.modelCatalogue = await this.provider.getModels();
+  }
+
   get capabilities(): RuntimeCapabilities {
     const caps = this.provider.getCapabilities();
+    const catalogue = this.modelCatalogue ?? [];
 
-    // Get all models to find the one with the largest context window
-    let maxContextWindow = caps.maxContextTokens;
-    let maxTokens = caps.maxOutputTokens;
-    const models: string[] = [];
-
-    // Async call in sync context - we'll use a cached value
-    // The provider should have been initialized with models already
-    this.provider.getModels().then((modelList) => {
-      modelList.forEach((model) => {
-        models.push(model.id);
-        maxContextWindow = Math.max(
-          maxContextWindow,
-          model.capabilities.maxContextTokens
-        );
-        maxTokens = Math.max(maxTokens, model.capabilities.maxOutputTokens);
-      });
-    });
+    const maxContextWindow = catalogue.reduce(
+      (widest, model) => Math.max(widest, model.capabilities.maxContextTokens),
+      caps.maxContextTokens
+    );
+    const maxTokens = catalogue.reduce(
+      (largest, model) => Math.max(largest, model.capabilities.maxOutputTokens),
+      caps.maxOutputTokens
+    );
 
     return {
       streaming: caps.streaming,
@@ -75,7 +90,7 @@ export class ProviderAdapter implements AIProvider {
       vision: caps.vision,
       maxTokens,
       maxContextWindow,
-      models,
+      models: catalogue.map((model) => model.id),
     };
   }
 
@@ -228,11 +243,30 @@ export class ProviderAdapter implements AIProvider {
 }
 
 /**
- * Create an AIProvider adapter from a new Provider instance
+ * Create an AIProvider adapter from a new Provider instance.
+ *
+ * The returned adapter reports the provider's declared limits and no model
+ * list. To have `capabilities.models` populated, use
+ * {@link createProviderAdapterWithModels}, or call `refreshModels()` on a
+ * `ProviderAdapter` you construct yourself.
  */
 export function createProviderAdapter(
   provider: Provider,
   options: ProviderAdapterOptions = {}
 ): AIProvider {
   return new ProviderAdapter(provider, options);
+}
+
+/**
+ * Same adapter, with the model catalogue already read, so `capabilities`
+ * reports the model ids and the widest context window from the first call.
+ * Rejects if the provider cannot list its models.
+ */
+export async function createProviderAdapterWithModels(
+  provider: Provider,
+  options: ProviderAdapterOptions = {}
+): Promise<AIProvider> {
+  const adapter = new ProviderAdapter(provider, options);
+  await adapter.refreshModels();
+  return adapter;
 }

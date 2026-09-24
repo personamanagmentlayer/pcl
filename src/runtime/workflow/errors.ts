@@ -10,6 +10,7 @@
  * | ------------------------------ | ----- | -------- | -------- |
  * | ProviderInvocationError        | yes   | yes      | yes      |
  * | TeamQuorumError                | yes   | yes      | yes      |
+ * | TeamMemberTimeoutError         | yes   | yes      | yes      |
  * | GateFailedError                | no    | yes      | **no**   |
  * | WorkflowTimeoutError           | no    | no       | no       |
  * | WorkflowCancelledError         | no    | no       | no       |
@@ -28,6 +29,7 @@
 export type WorkflowErrorCode =
   | 'PROVIDER_INVOCATION'
   | 'TEAM_QUORUM'
+  | 'TEAM_MEMBER_TIMEOUT'
   | 'GATE_FAILED'
   | 'WORKFLOW_TIMEOUT'
   | 'WORKFLOW_CANCELLED'
@@ -70,6 +72,26 @@ export class TeamQuorumError extends WorkflowError {
   ) {
     super(
       `Quorum not met for team "${team}": ${received}/${required} member responses`
+    );
+  }
+}
+
+/**
+ * One team member did not answer within the team timeout. This is a member-level
+ * failure, not a run-level one: the team's retry policy may try that member
+ * again, and the quorum decides whether the team can proceed without it. It
+ * deliberately does not extend `WorkflowTimeoutError`, which ends the run.
+ */
+export class TeamMemberTimeoutError extends WorkflowError {
+  readonly code = 'TEAM_MEMBER_TIMEOUT' as const;
+
+  constructor(
+    readonly team: string,
+    readonly member: string,
+    readonly timeoutMs: number
+  ) {
+    super(
+      `Member "${member}" of team "${team}" did not answer within ${timeoutMs}ms`
     );
   }
 }
@@ -122,7 +144,9 @@ export class WorkflowConfigurationError extends WorkflowError {
 /** Failures worth retrying: transient execution failures of a persona or team. */
 export function isRetryable(error: unknown): boolean {
   return (
-    error instanceof ProviderInvocationError || error instanceof TeamQuorumError
+    error instanceof ProviderInvocationError ||
+    error instanceof TeamQuorumError ||
+    error instanceof TeamMemberTimeoutError
   );
 }
 
