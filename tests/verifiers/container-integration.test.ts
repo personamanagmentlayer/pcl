@@ -140,24 +140,39 @@ describeMaybe('createContainerVerifier against a real engine', () => {
       '/workspace/written-by-the-gate',
     ]).run(context(workspace));
     expect(writable.status).toBe('fail');
+    // The mount refuses the write, not the uid: an unprivileged user writing to
+    // a writable mount would be told "Permission denied" instead.
+    expect(writable.summary).toContain('Read-only file system');
   }, 180_000);
 
-  it('gives the check no network', async () => {
+  it('gives the check no network interface but loopback', async () => {
     skipUnlessAvailable();
-    // A plain TCP connect, which an unprivileged user may make: it fails for
-    // lack of a route, not for lack of a capability. An IP literal keeps DNS
-    // out of the picture, so the assertion is about the network namespace.
+    // Asserting the namespace rather than reachability: a host that cannot
+    // reach the internet anyway would make a "the request failed" assertion
+    // pass whether or not --network=none was applied. On the default network
+    // this same command also lists eth0.
+    const result = await verifier(['ip', '-o', 'link']).run(context(workspace));
+
+    expect(result.status).toBe('pass');
+    expect(result.summary).toContain('lo');
+    expect(result.summary).not.toContain('eth0');
+  }, 120_000);
+
+  it('reports an unreachable network, not a timeout, on a connect', async () => {
+    skipUnlessAvailable();
+    // An IP literal keeps DNS out of it. ENETUNREACH comes from the empty
+    // namespace; a firewalled host with a network would time out instead.
     const result = await verifier([
       'wget',
       '-T',
       '3',
-      '-q',
       '-O',
       '-',
       'http://1.1.1.1/',
     ]).run(context(workspace));
 
     expect(result.status).toBe('fail');
+    expect(result.summary).toContain('Network is unreachable');
   }, 120_000);
 
   it('runs with a read-only root filesystem', async () => {
@@ -167,6 +182,9 @@ describeMaybe('createContainerVerifier against a real engine', () => {
     );
 
     expect(result.status).toBe('fail');
+    // Same distinction as the workspace: without --read-only this uid is told
+    // "Permission denied", so the wording is what proves the flag took effect.
+    expect(result.summary).toContain('Read-only file system');
   }, 120_000);
 
   it('still offers a writable tmpfs', async () => {
