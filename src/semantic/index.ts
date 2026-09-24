@@ -10,6 +10,13 @@
  */
 
 import * as AST from '../ast';
+import {
+  ARAL_ENUMS,
+  ARAL_PERSONA_SECTIONS,
+  ARAL_REQUIRED_METADATA,
+  isAralDiscriminator,
+  isAralSection,
+} from './aral-persona';
 import type { ComparisonOp, PCLError, Result, Span } from '../types';
 import {
   DEPTH_LEVELS,
@@ -1192,6 +1199,25 @@ export interface NarrowingContext {
  * - Scope management
  * - Type narrowing and control flow analysis
  */
+/** Plain `key: value` entries of an object literal, keyed by name. */
+function objectFields(
+  object: AST.ObjectExpression
+): Map<string, AST.Expression> {
+  const fields = new Map<string, AST.Expression>();
+  for (const property of object.properties) {
+    if (property.kind !== 'ObjectKeyValueProperty') continue;
+    const key = property.key;
+    const name =
+      key.kind === 'Identifier'
+        ? (key as AST.Identifier).name
+        : key.kind === 'StringLiteral'
+          ? (key as AST.StringLiteral).value
+          : null;
+    if (name !== null) fields.set(name, property.value);
+  }
+  return fields;
+}
+
 /**
  * Persona properties the runtime applies (`Runtime.load`). Blocks — `skills`,
  * `constraints`, `tags` — are members, not properties, and are handled apart.
@@ -1665,8 +1691,13 @@ export class SemanticAnalyzer {
     if (
       PERSONA_RUNTIME_PROPERTIES.has(name) ||
       PERSONA_PUBLISHED_PROPERTIES.has(name) ||
-      this.constrainedFields.has(name)
+      this.constrainedFields.has(name) ||
+      isAralSection(name) ||
+      isAralDiscriminator(name)
     ) {
+      // An ARAL manifest section is a declaration, not a stray property. It is
+      // validated below and summarised once per persona, rather than reported
+      // property by property.
       return;
     }
 
@@ -2227,6 +2258,93 @@ export class SemanticAnalyzer {
     }
   }
 
+  /**
+   * A persona written in the ARAL manifest shape. PCL can express every section
+   * but acts on few of them, so the sections it will not honour are listed once
+   * — a declaration that changes nothing must never pass unremarked.
+   */
+  private checkAralManifest(decl: AST.PersonaDeclaration): void {
+    const sections = new Map<string, AST.PropertyDeclaration>();
+    for (const member of decl.body.members) {
+      if (member.kind !== 'PropertyDeclaration') continue;
+      const prop = member as AST.PropertyDeclaration;
+      if (isAralSection(prop.name.name)) sections.set(prop.name.name, prop);
+    }
+    if (sections.size === 0) return;
+
+    for (const [name, prop] of sections) {
+      this.checkAralSectionShape(name, prop);
+    }
+
+    const carried = [...sections.keys()]
+      .filter((name) => ARAL_PERSONA_SECTIONS.get(name)?.status === 'carried')
+      .sort();
+    if (carried.length === 0) return;
+
+    this.warning(
+      `${carried.length} ARAL section(s) are carried but not honoured by PCL: ${carried.join(', ')}`,
+      decl.id.span,
+      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      carried
+        .map((name) => `${name}: ${ARAL_PERSONA_SECTIONS.get(name)!.note}`)
+        .join('; ')
+    );
+  }
+
+  /** Required fields and closed vocabularies inside one ARAL section. */
+  private checkAralSectionShape(
+    section: string,
+    prop: AST.PropertyDeclaration
+  ): void {
+    const value = prop.initializer;
+    if (!value) return;
+
+    if (value.kind !== 'ObjectExpression') {
+      this.error(
+        `ARAL section '${section}' must be an object`,
+        value.span,
+        ErrorCode.SEMANTIC_TYPE_MISMATCH,
+        `Write it as ${section}: { … }`
+      );
+      return;
+    }
+
+    const fields = objectFields(value as AST.ObjectExpression);
+
+    if (section === 'metadata') {
+      for (const required of ARAL_REQUIRED_METADATA) {
+        if (!fields.has(required)) {
+          this.warning(
+            `ARAL metadata is missing '${required}'`,
+            value.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `aral.persona.v1 requires id, name and version in metadata`
+          );
+        }
+      }
+    }
+
+    for (const [field, entry] of fields) {
+      const allowed = ARAL_ENUMS.get(`${section}.${field}`);
+      if (!allowed) continue;
+
+      const given =
+        entry.kind === 'StringLiteral'
+          ? (entry as AST.StringLiteral).value
+          : entry.kind === 'Identifier'
+            ? (entry as AST.Identifier).name
+            : null;
+      if (given !== null && allowed.includes(given)) continue;
+
+      this.error(
+        `Invalid ${section}.${field}${given ? ` '${given}'` : ''}: expected one of ${allowed.join(', ')}`,
+        entry.span,
+        ErrorCode.SEMANTIC_TYPE_MISMATCH,
+        `aral.persona.v1 fixes this vocabulary, e.g. ${field}: "${allowed[0]}"`
+      );
+    }
+  }
+
   private checkPersona(decl: AST.PersonaDeclaration): void {
     // Check that parent persona exists
     if (decl.extends) {
@@ -2252,6 +2370,8 @@ export class SemanticAnalyzer {
         }
       }
     }
+
+    this.checkAralManifest(decl);
 
     // Check methods
     for (const member of decl.body.members) {

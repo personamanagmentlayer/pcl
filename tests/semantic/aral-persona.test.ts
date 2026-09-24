@@ -1,0 +1,293 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — PERSONA CONTROL LANGUAGE
+ * Semantic Tests: the ARAL persona manifest shape
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * `aral.persona.v1` is a set of named sections. PCL can now express all of them
+ * — structured values are writable after a colon — and acts on few. The rule is
+ * that a declaration never passes unremarked: recognised sections are validated
+ * in shape and the ones PCL will not honour are listed once per persona, with
+ * what to write instead where an equivalent exists.
+ */
+
+import { parse } from '../../src/parser';
+import { analyze } from '../../src/semantic';
+import {
+  ARAL_PERSONA_SECTIONS,
+  ARAL_REQUIRED_METADATA,
+} from '../../src/semantic/aral-persona';
+import { ErrorCode, type PCLError } from '../../src/types';
+
+function analyzeSource(source: string) {
+  const parsed = parse(source);
+  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  expect(parsed.value.errors).toEqual([]);
+
+  const analysis = analyze(parsed.value.program);
+  if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+  return analysis.value;
+}
+
+const persona = (body: string) =>
+  analyzeSource(`persona Architect {\n${body}\n}`);
+
+const headlines = (diagnostics: readonly PCLError[]) =>
+  diagnostics.map((d) => d.message.split('\n')[0]);
+
+const METADATA =
+  '  metadata: { id: "persona://o/d/n", name: "N", version: "1.0.0" }';
+
+describe('ARAL persona manifest', () => {
+  describe('what the grammar accepts', () => {
+    it('takes a nested section after a colon', () => {
+      const { errors } = persona(
+        '  identity: { canonical_name: "A", domain: { primary: "AI", secondary: ["a", "b"] } }'
+      );
+
+      expect(errors).toEqual([]);
+    });
+
+    it('takes a list of objects', () => {
+      const { errors } = persona(
+        '  capabilities: { skills: { core: [{ id: "systems_architecture", level: "expert" }] } }'
+      );
+
+      expect(errors).toEqual([]);
+    });
+
+    it('takes booleans and numbers', () => {
+      const { errors } = persona(
+        '  evaluation: { metrics: [{ id: "role_fidelity_score", threshold: 0.9 }], profile: { required: true } }'
+      );
+
+      expect(errors).toEqual([]);
+    });
+
+    it('still reads an uppercase name after a colon as a type', () => {
+      // The disambiguation must not swallow type annotations.
+      const parsed = parse('persona P { budget: Number }');
+      if (!parsed.ok) throw new Error('parse failed');
+      const prop = (parsed.value.program.statements[0] as any).body.members[0];
+
+      expect(prop.type?.kind).toBe('TypeReference');
+      expect(prop.initializer).toBeNull();
+    });
+
+    it('still reads an object type as a type', () => {
+      const parsed = parse('persona P { shape: { id: String; n: Int } }');
+      if (!parsed.ok) throw new Error('parse failed');
+      const prop = (parsed.value.program.statements[0] as any).body.members[0];
+
+      expect(prop.type?.kind).toBe('ObjectType');
+    });
+
+    it('still reads a tuple type as a type', () => {
+      const parsed = parse('persona P { pair: [String, Int] }');
+      if (!parsed.ok) throw new Error('parse failed');
+      const prop = (parsed.value.program.statements[0] as any).body.members[0];
+
+      expect(prop.type?.kind).toBe('TupleType');
+    });
+  });
+
+  describe('what PCL says it will not honour', () => {
+    it('lists the carried sections once, not property by property', () => {
+      const { warnings } = persona(
+        [
+          '  identity: { role: "Architect" }',
+          '  purpose: { non_goals: ["none"] }',
+          '  tools: { tool_policy: { enabled: true } }',
+        ].join('\n')
+      );
+
+      expect(warnings).toHaveLength(1);
+      expect(headlines(warnings)[0]).toContain(
+        '3 ARAL section(s) are carried but not honoured'
+      );
+      expect(headlines(warnings)[0]).toContain('identity, purpose, tools');
+    });
+
+    it('says what to write instead where PCL has an equivalent', () => {
+      const { warnings } = persona('  identity: { mission: "Design systems" }');
+
+      expect(warnings[0].message).toContain('`intent`');
+    });
+
+    it('is explicit that a tool allowlist binds to nothing', () => {
+      const { warnings } = persona(
+        '  tools: { allowlist: [{ id: "web.search" }] }'
+      );
+
+      expect(warnings[0].message).toContain('invokes no tool');
+    });
+
+    it('is explicit that a signature requirement is not checked', () => {
+      const { warnings } = persona(
+        '  security: { authentication: { persona_signature_required: true } }'
+      );
+
+      expect(warnings[0].message).toContain('no signature verification');
+    });
+
+    it('stays silent on a manifest with only published sections', () => {
+      const { errors, warnings } = persona(METADATA);
+
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual([]);
+    });
+
+    it('does not report a section as an unread property', () => {
+      const { warnings } = persona(
+        '  governance: { change_management: { semantic_versioning: true } }'
+      );
+
+      expect(headlines(warnings)).not.toContainEqual(
+        expect.stringContaining('is not read by the runtime')
+      );
+    });
+
+    it('accepts the manifest discriminators without comment', () => {
+      const { errors, warnings } = persona(
+        '  aral_version: "1.0"\n  kind: "Persona"\n  schema: "aral.persona.v1"\n' +
+          METADATA
+      );
+
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual([]);
+    });
+
+    it('covers every section the standard defines', () => {
+      for (const section of ARAL_PERSONA_SECTIONS.keys()) {
+        const { errors } = persona(`  ${section}: { a: "b" }`);
+        expect(errors, `${section} was rejected`).toEqual([]);
+      }
+    });
+  });
+
+  describe('the block keywords beside the sections', () => {
+    it('reads a skills list as the skills block', () => {
+      const parsed = parse('persona P { skills: ["a", "b"] }');
+      if (!parsed.ok) throw new Error('parse failed');
+      const member = (parsed.value.program.statements[0] as any).body
+        .members[0];
+
+      expect(member.kind).toBe('SkillBlock');
+      expect(member.items.map((i: { value: string }) => i.value)).toEqual([
+        'a',
+        'b',
+      ]);
+    });
+
+    it.each([
+      ['tags', 'TagBlock'],
+      ['constraints', 'ConstraintBlock'],
+    ])('reads a %s list as the %s', (keyword, kind) => {
+      const parsed = parse(`persona P { ${keyword}: ["x"] }`);
+      if (!parsed.ok) throw new Error('parse failed');
+      const member = (parsed.value.program.statements[0] as any).body
+        .members[0];
+
+      expect(member.kind).toBe(kind);
+    });
+
+    it('keeps the brace form working', () => {
+      const parsed = parse(
+        ['persona P {', '  skills {', '    "a"', '  }', '}'].join(
+          String.fromCharCode(10)
+        )
+      );
+      if (!parsed.ok) throw new Error('parse failed');
+      const member = (parsed.value.program.statements[0] as any).body
+        .members[0];
+
+      expect(member.kind).toBe('SkillBlock');
+    });
+
+    it('reads constraints with an object as the manifest section', () => {
+      const parsed = parse(
+        'persona P { constraints: { hard_constraints: [{ id: "no_side_effects" }] } }'
+      );
+      if (!parsed.ok) throw new Error('parse failed');
+      const member = (parsed.value.program.statements[0] as any).body
+        .members[0];
+
+      expect(member.kind).toBe('PropertyDeclaration');
+      expect(member.initializer.kind).toBe('ObjectExpression');
+    });
+
+    it('rejects a non-string in an inline list', () => {
+      const parsed = parse('persona P { skills: [42] }');
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+
+      expect(parsed.value.errors).not.toEqual([]);
+      expect(parsed.value.errors[0].message).toContain('skills');
+    });
+  });
+
+  describe('shape validation', () => {
+    it.each(ARAL_REQUIRED_METADATA)('reports metadata missing %s', (field) => {
+      const complete: Record<string, string> = {
+        id: '"persona://o/d/n"',
+        name: '"N"',
+        version: '"1.0.0"',
+      };
+      delete complete[field];
+      const body = Object.entries(complete)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(', ');
+
+      const { warnings } = persona(`  metadata: { ${body} }`);
+
+      expect(headlines(warnings)).toContainEqual(
+        expect.stringContaining(`ARAL metadata is missing '${field}'`)
+      );
+    });
+
+    it.each([
+      ['metadata.status', 'status', 'wip', 'draft'],
+      ['metadata.maturity', 'maturity', 'alpha', 'experimental'],
+    ])('rejects an invalid %s', (_label, field, bad, good) => {
+      const { errors } = persona(
+        `  metadata: { id: "x", name: "N", version: "1.0.0", ${field}: "${bad}" }`
+      );
+
+      expect(errors.map((e) => e.code)).toContain(
+        ErrorCode.SEMANTIC_TYPE_MISMATCH
+      );
+      expect(headlines(errors)[0]).toContain(bad);
+      expect(errors[0].message).toContain(good);
+    });
+
+    it('rejects an invalid identity.persona_class', () => {
+      const { errors } = persona('  identity: { persona_class: "wizard" }');
+
+      expect(headlines(errors)[0]).toContain("'wizard'");
+      expect(errors[0].message).toContain('orchestrator');
+    });
+
+    it('accepts every value of a closed vocabulary', () => {
+      for (const status of [
+        'draft',
+        'review',
+        'approved',
+        'active',
+        'deprecated',
+        'revoked',
+      ]) {
+        const { errors } = persona(
+          `  metadata: { id: "x", name: "N", version: "1.0.0", status: "${status}" }`
+        );
+        expect(errors, `status ${status} was rejected`).toEqual([]);
+      }
+    });
+
+    it('requires a section to be an object', () => {
+      const { errors } = persona('  governance: "yes"');
+
+      expect(headlines(errors)[0]).toBe(
+        "ARAL section 'governance' must be an object"
+      );
+    });
+  });
+});

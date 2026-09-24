@@ -67,6 +67,19 @@ export interface ParseResult {
  * Implements a recursive descent parser with Pratt parsing for expressions.
  * Supports error recovery for better developer experience.
  */
+/**
+ * Tokens that can only begin a value, never a type. Used to tell an object or
+ * array value from an object or tuple type in a property position.
+ */
+const VALUE_START_TOKENS: ReadonlySet<TokenType> = new Set([
+  TokenType.STRING,
+  TokenType.NUMBER_INT,
+  TokenType.NUMBER_FLOAT,
+  TokenType.LBRACE,
+  TokenType.LBRACKET,
+  TokenType.MINUS,
+]);
+
 export class Parser {
   private tokens: Token[] = [];
   private current: number = 0;
@@ -346,18 +359,28 @@ export class Parser {
       return this.parseHookDeclaration(decorators[0]);
     }
 
-    // Skills block
-    if (this.checkKeyword('skills')) {
-      return this.parseSkillBlock();
-    }
+    // `skills`, `constraints` and `tags` are blocks — `skills { "a" }` — and
+    // also names an ARAL manifest uses as sections. The colon form decides:
+    // a list is the block written inline, an object is a manifest section.
+    if (
+      this.checkKeyword('skills') ||
+      this.checkKeyword('constraints') ||
+      this.checkKeyword('tags')
+    ) {
+      const keyword = this.peek().value;
+      const next = this.peekNext();
 
-    // Constraints block
-    if (this.checkKeyword('constraints')) {
-      return this.parseConstraintBlock();
-    }
+      if (next?.type === TokenType.COLON) {
+        const after = this.tokens[this.current + 2];
+        if (after?.type === TokenType.LBRACKET) {
+          return this.parseInlineBlock(keyword);
+        }
+        // `constraints: { … }` and the like: a manifest section.
+        return this.parsePropertyDeclaration(decorators, modifiers);
+      }
 
-    // Tags block
-    if (this.checkKeyword('tags')) {
+      if (keyword === 'skills') return this.parseSkillBlock();
+      if (keyword === 'constraints') return this.parseConstraintBlock();
       return this.parseTagBlock();
     }
 
@@ -414,8 +437,12 @@ export class Parser {
     let initializer: AST.Expression | null = null;
 
     if (this.match(TokenType.COLON)) {
-      // Could be type or value
-      if (this.isTypeStart()) {
+      // Could be a type annotation or a value. `{` and `[` are ambiguous —
+      // `{ a: String }` is an object type, `{ a: "x" }` an object value — so
+      // they are disambiguated by looking at what is inside rather than
+      // always reading them as a type, which made every nested value
+      // unwritable after a colon.
+      if (this.isTypeStart() && !this.looksLikeStructuredValue()) {
         type = this.parseType();
       } else {
         initializer = this.parseExpression();
@@ -573,6 +600,68 @@ export class Parser {
       kind: 'ConstraintBlock',
       items,
       span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `skills: ["a", "b"]`, `constraints: [...]`, `tags: [...]` — the same node as
+   * the brace form, so the runtime applies them identically. Without this the
+   * list spelling would parse as an unread property and silently do nothing.
+   */
+  private parseInlineBlock(
+    keyword: string
+  ): AST.SkillBlock | AST.ConstraintBlock | AST.TagBlock {
+    const start = this.peek().span.start;
+    this.advance(); // keyword
+    this.expect(TokenType.COLON, 'Expected ":"');
+    this.expect(TokenType.LBRACKET, 'Expected "["');
+
+    const values: { value: string; span: Span }[] = [];
+    while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+      if (this.check(TokenType.STRING)) {
+        const token = this.advance();
+        values.push({ value: token.value, span: token.span });
+      } else {
+        this.error(`Expected a string in the "${keyword}" list`);
+        break;
+      }
+      this.match(TokenType.COMMA);
+    }
+    this.expect(TokenType.RBRACKET, 'Expected "]"');
+    this.consumeOptionalSemicolon();
+
+    const span = this.makeSpan(start, this.previous().span.end);
+
+    if (keyword === 'skills') {
+      return {
+        kind: 'SkillBlock',
+        items: values.map((v) => ({
+          kind: 'StringSkill' as const,
+          value: v.value,
+          span: v.span,
+        })),
+        span,
+      };
+    }
+    if (keyword === 'constraints') {
+      return {
+        kind: 'ConstraintBlock',
+        items: values.map((v) => ({
+          kind: 'StringConstraint' as const,
+          value: v.value,
+          span: v.span,
+        })),
+        span,
+      };
+    }
+    return {
+      kind: 'TagBlock',
+      items: values.map((v) => ({
+        kind: 'StringTag' as const,
+        value: v.value,
+        span: v.span,
+      })),
+      span,
     };
   }
 
@@ -3185,9 +3274,59 @@ export class Parser {
     };
   }
 
-  private isTypeStart(): boolean {
-    const token = this.peek();
+  /**
+   * At a `{` or `[` in a property position, whether it opens a value rather
+   * than a type. A type lists types (`{ id: String }`, `[String, Int]`); a
+   * value lists values (`{ id: "x" }`, `["a", "b"]`). Lookahead only: nothing
+   * is consumed, and the caller falls back to `parseType` when unsure.
+   */
+  private looksLikeStructuredValue(at: number = this.current): boolean {
+    const open = this.tokens[at]?.type;
+    if (open === TokenType.LBRACKET) return this.bracketHoldsValues(at);
+    if (open === TokenType.LBRACE) return this.braceHoldsValues(at);
+    return false;
+  }
 
+  private bracketHoldsValues(at: number): boolean {
+    const next = this.tokens[at + 1];
+    if (!next) return false;
+    // `[]` is an empty list; an empty tuple type says nothing.
+    if (next.type === TokenType.RBRACKET) return true;
+    // A nested opener is decided on its own contents.
+    if (next.type === TokenType.LBRACE || next.type === TokenType.LBRACKET) {
+      return this.looksLikeStructuredValue(at + 1);
+    }
+    return VALUE_START_TOKENS.has(next.type);
+  }
+
+  private braceHoldsValues(at: number): boolean {
+    const first = this.tokens[at + 1];
+    if (!first) return false;
+    // `{}` is an empty object; an empty object type says nothing.
+    if (first.type === TokenType.RBRACE) return true;
+    // A quoted key is a value: object types take bare identifiers.
+    if (first.type === TokenType.STRING) return true;
+
+    const separator = this.tokens[at + 2];
+    if (!separator) return false;
+    // `{ a, b }` is shorthand, only meaningful in a value.
+    if (separator.type === TokenType.COMMA) return true;
+    if (separator.type !== TokenType.COLON) return false;
+
+    const after = this.tokens[at + 3];
+    if (!after) return false;
+    if (after.type === TokenType.RBRACE) return false;
+    if (after.type === TokenType.LBRACE || after.type === TokenType.LBRACKET) {
+      return this.looksLikeStructuredValue(at + 3);
+    }
+    return !this.isTypeStartToken(after);
+  }
+
+  private isTypeStart(): boolean {
+    return this.isTypeStartToken(this.peek());
+  }
+
+  private isTypeStartToken(token: Token): boolean {
     // Type keywords
     if (token.type === TokenType.KEYWORD) {
       return [

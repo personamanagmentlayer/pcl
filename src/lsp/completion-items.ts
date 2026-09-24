@@ -262,7 +262,28 @@ function getPropertyDocumentation(
       description: 'Short description published to the registry',
       author: 'Author published to the registry',
       license: 'License published to the registry',
-      metadata: 'Metadata block with category, description, tags, etc.',
+      metadata:
+        'ARAL manifest metadata; name, version, description, author, license and slug reach the registry',
+      identity: 'ARAL: role, mission, domain, seniority — carried, not applied',
+      purpose: 'ARAL: objectives, success criteria, non-goals — documentary',
+      behavior_contract:
+        'ARAL: stance, reasoning, output contract — carried; use tone/depth/verbosity/output_format to affect the prompt',
+      capabilities: 'ARAL: skills and supported tasks — carried',
+      knowledge: 'ARAL: retrieval and grounding policy — carried, no RAG layer',
+      policies:
+        'ARAL: decision policies — carried; workflow when/retry/gates are the enforced ones',
+      tools:
+        'ARAL: tool policy and allowlist — carried, the runtime invokes no tool',
+      security:
+        'ARAL: trust model, signature, authorization — carried, not verified',
+      governance: 'ARAL: owner, approvals, change management — carried',
+      evaluation: 'ARAL: suites and thresholds — carried; use pcl eval',
+      runtime: 'ARAL: runtime profile and loading contract — carried',
+      interoperability: 'ARAL: protocols and formats — documentary',
+      audit:
+        'ARAL: auditability settings — carried; PCL records runs on its own',
+      compliance: 'ARAL: profile and claims — documentary',
+      training: 'ARAL: fine-tuning readiness — documentary',
     },
     team: {
       name: 'Display name of the team',

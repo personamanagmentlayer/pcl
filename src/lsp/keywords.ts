@@ -201,6 +201,23 @@ export const PERSONA_PROPERTIES: string[] = [
   'author',
   'license',
   'metadata',
+  // ARAL manifest sections (aral.persona.v1). PCL parses and validates them;
+  // most are carried rather than applied, and `pcl check` says which.
+  'identity',
+  'purpose',
+  'behavior_contract',
+  'capabilities',
+  'knowledge',
+  'policies',
+  'tools',
+  'security',
+  'governance',
+  'evaluation',
+  'runtime',
+  'interoperability',
+  'audit',
+  'compliance',
+  'training',
 ];
 
 export const TEAM_PROPERTIES: string[] = [

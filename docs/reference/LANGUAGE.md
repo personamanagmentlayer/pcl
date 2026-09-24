@@ -175,10 +175,24 @@ Extends ::= 'extends' TypeReference (',' TypeReference)*
 
 PersonaMember ::=
   | Assignment
+  | StructuredAssignment
   | SkillBlock
   | ConstraintBlock
+  | TagBlock
   | MethodDeclaration
+
+Assignment           ::= Identifier ('=' | ':') Expression
+StructuredAssignment ::= Identifier ':' (ObjectValue | ArrayValue)
+ObjectValue          ::= '{' (Key ':' Value (',')?)* '}'
+ArrayValue           ::= '[' (Value (',')?)* ']'
+Value                ::= StringLiteral | Number | Boolean
+                       | ObjectValue | ArrayValue
 ```
+
+`extends` parses and is **refused by the analyzer** (E_SEMANTIC_021): the
+runtime builds a persona from its own members and never merges a parent, so an
+inherited property would be silently absent. Declare the properties on the
+persona itself, or share the common part as a skill both personas list.
 
 #### Examples
 
@@ -190,18 +204,32 @@ persona Assistant {
 }
 ```
 
-**With inheritance:**
+**Structured values.** After a colon, `{` and `[` open a _value_ when their
+contents are values, and a _type_ when their contents are types. Both spellings
+remain available:
 
 ```pcl
-persona SecurityExpert extends Expert {
-  intent = "Provide security analysis"
+persona Reviewer {
+  shape: { id: String; count: Int }        // object type
+  domain: { primary: "security" }          // object value
+  pair: [String, Int]                      // tuple type
+  regions: ["eu-west-1", "eu-central-1"]   // array value
 }
+```
+
+**Inline block forms.** `skills`, `constraints` and `tags` accept a list after a
+colon, producing exactly the block the runtime applies:
+
+```pcl
+skills: ["Threat modeling", "Code review"]   // same as skills { … }
+tags: ["security", "review"]
+constraints: ["Always assume breach"]
 ```
 
 **Full example:**
 
 ```pcl
-persona SecurityExpert extends Expert {
+persona SecurityExpert {
   // Assignments
   intent = "Security analysis and threat modeling"
   maxTokens = 4096
@@ -223,6 +251,33 @@ persona SecurityExpert extends Expert {
   }
 }
 ```
+
+### ARAL manifest sections
+
+A persona may be written in the shape of an
+[ARAL](https://github.com/personamanagmentlayer/aral-standard) persona manifest
+(`aral.persona.v1`). PCL parses and validates every section; it _acts_ on few.
+
+| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required |
+| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                      |
+| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                      |
+| `capabilities`                                                                                                                                                               | carried — a `skills` block reaches the system prompt; PCL invokes no capability                                                                                                                                                                |
+| `constraints`                                                                                                                                                                | as a section, carried; as a block or list, reaches the system prompt, and an expression constraint is verified at compile time                                                                                                                 |
+| `policies`                                                                                                                                                                   | carried — workflow `when`, `retry`, `on_failure` and `gates` are the enforced policies                                                                                                                                                         |
+| `tools`                                                                                                                                                                      | carried — the runtime invokes no tool for a persona                                                                                                                                                                                            |
+| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                    |
+| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                        |
+
+`pcl check` reports the carried sections **once per persona**, naming what to
+write instead where an equivalent exists. A section is never silently inert, and
+`identity.persona_class` and the `metadata` vocabularies are checked.
+
+`examples/personas/aral-manifest.pcl` is a complete manifest that compiles.
+
+> PCL declares **no ARAL conformance profile**. ARAL-CF-003 forbids claiming
+> partial conformance, and PCL satisfies no profile's MUST set.
 
 ### Skill Block
 
@@ -651,7 +706,7 @@ let isEnabled: Bool = true
 ### Persona Declaration (Complete Reference)
 
 ```pcl
-persona PersonaName [extends ParentName] {
+persona PersonaName {
   // Property assignments
   property1 = value1
   property2: Type = value2
@@ -930,7 +985,7 @@ persona Test {
 
 ```pcl
 // Security expert persona with full configuration
-persona SecurityExpert extends Expert {
+persona SecurityExpert {
   // Basic properties
   intent = "Provide comprehensive security analysis"
   id = "SEC-001"
@@ -969,7 +1024,11 @@ persona SecurityExpert extends Expert {
 }
 ```
 
-### Multiple Personas with Inheritance
+### Several personas sharing a base
+
+Inheritance is refused (see _Persona Declaration_): the runtime never merges a
+parent. Share the common part as a skill each persona lists, and declare the
+rest on the persona itself.
 
 ```pcl
 // Base expert persona
@@ -987,7 +1046,7 @@ persona Expert {
 }
 
 // Specialized security expert
-persona SecurityExpert extends Expert {
+persona SecurityExpert {
   intent = "Security analysis"
 
   skills {
@@ -1001,7 +1060,7 @@ persona SecurityExpert extends Expert {
 }
 
 // Specialized data expert
-persona DataExpert extends Expert {
+persona DataExpert {
   intent = "Data analysis and insights"
 
   skills {
