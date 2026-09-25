@@ -177,6 +177,25 @@ export function allEvents(): RuntimeEvent[] {
       mode: 'incremental',
       reason: 'streaming',
     },
+    {
+      type: 'command:executed',
+      command: 'activation:activate',
+      summary: 'activated Auditor',
+      changed: true,
+    },
+    {
+      // A command that changed nothing is a distinct case, not a variant: a
+      // reader reconstructing a session needs to tell them apart.
+      type: 'command:executed',
+      command: 'activation:clear',
+      summary: 'No persona was active',
+      changed: false,
+    },
+    {
+      type: 'command:failed',
+      command: 'activation:activate',
+      summary: 'Unknown persona: Nobody',
+    },
     { type: 'team:formed', team },
     { type: 'team:disbanded', team },
     {

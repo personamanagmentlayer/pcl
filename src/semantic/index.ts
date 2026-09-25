@@ -2231,7 +2231,28 @@ export class SemanticAnalyzer {
       case 'ContinueStatement':
         this.checkLoopControl(stmt);
         break;
+      case 'CommandStatement':
+        this.checkCommandStatement(stmt as AST.CommandStatement);
+        break;
     }
+  }
+
+  /**
+   * A command in a `.pcl` file is refused (ADR-007 D1).
+   *
+   * The grammar accepts one — it always has — but a command is an operation on
+   * a live runtime, and a file that activated and reconfigured as it loaded
+   * would make *loading* an action. That is the property the language exists
+   * not to have: `pcl check` can say what a file means precisely because
+   * reading it does nothing.
+   */
+  private checkCommandStatement(stmt: AST.CommandStatement): void {
+    this.error(
+      'A command cannot appear in a PCL file',
+      stmt.span,
+      ErrorCode.SEMANTIC_COMMAND_IN_FILE,
+      'Commands drive a live runtime: run it with `pcl repl`, `pcl run`, or Runtime.execute(). A file declares; it does not act'
+    );
   }
 
   /**

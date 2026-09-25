@@ -77,6 +77,8 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'workflow:escalation': 'Step Escalated',
     'workflow:fallback': 'Workflow Fallback Used',
     'workflow:iteration-limit': 'Iteration Limit Reached',
+    'command:executed': 'Command Executed',
+    'command:failed': 'Command Failed',
     error: 'Runtime Error',
   };
 

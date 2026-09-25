@@ -10,6 +10,7 @@
  */
 
 import type * as AST from '../ast';
+import { parseCommandBody } from '../commands/parse';
 import {
   Lexer,
   Token,
@@ -3976,34 +3977,41 @@ export class Parser {
     };
   }
 
+  /**
+   * A command (ADR-007). The body is parsed by `@pcl/commands/parse`, so this
+   * 4700-line grammar file does not grow a second language inside itself.
+   *
+   * What this replaces mattered: the previous implementation consumed the
+   * prefix, threw away everything the user typed and returned a `HelpCommand`.
+   * Fifteen families looked supported and none was.
+   */
   private parseCommandStatement(): AST.CommandStatement {
     const start = this.peek().span.start;
     const prefix = this.check(TokenType.AT) ? '@' : '/';
 
     if (prefix === '@') {
       this.advance();
-    } else {
-      // Already consumed '/' as part of COMMAND_PREFIX
+      // `@persona clear` — the family word after `@` is part of the prefix.
+      if (this.check(TokenType.KEYWORD) && this.peek().value === 'persona') {
+        this.advance();
+      }
+    } else if (this.check(TokenType.COMMAND_PREFIX)) {
+      this.advance();
     }
 
-    // For now, return a simplified command statement
-    // Full implementation would parse all command variants
-    const commandToken = this.check(TokenType.COMMAND_PREFIX)
-      ? this.advance()
-      : this.peek();
+    const result = parseCommandBody(this.tokens, this.current);
+    this.current = result.next;
+    for (const error of result.errors) this.errors.push(error);
 
-    // Parse command body based on the command type
-    // This is simplified - full implementation would handle all command types
+    const span = this.makeSpan(start, this.previous().span.end);
 
     return {
       kind: 'CommandStatement',
       prefix: prefix as '/' | '@',
-      command: {
-        kind: 'HelpCommand',
-        topic: null,
-        span: commandToken.span,
-      },
-      span: this.makeSpan(start, this.previous().span.end),
+      // A body that did not parse is reported above; `help` stands in so the
+      // AST stays well-formed for a caller collecting several diagnostics.
+      command: result.body ?? { kind: 'HelpCommand', topic: null, span },
+      span,
     };
   }
 

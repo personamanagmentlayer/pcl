@@ -283,6 +283,22 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
+    case 'command:executed':
+      return summary(
+        'info',
+        // The `changed` flag is carried, not just the prose: a reader
+        // reconstructing a session needs to know which commands were no-ops.
+        `Command ${event.command}: ${truncate(event.summary)}`,
+        compact({ command: event.command, changed: event.changed })
+      );
+
+    case 'command:failed':
+      return summary(
+        'warn',
+        `Command ${event.command} refused: ${truncate(event.summary)}`,
+        compact({ command: event.command })
+      );
+
     case 'error':
       return summary(
         'error',

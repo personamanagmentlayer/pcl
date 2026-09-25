@@ -1077,6 +1077,8 @@ export const ErrorCode = {
   PARSE_INVALID_FIELD_TYPE: 'E_PARSE_012',
   PARSE_CONFLICTING_FIELD: 'E_PARSE_013',
   PARSE_MISSING_FIELD: 'E_PARSE_014',
+  /** A command that does not parse, or a family not implemented (ADR-007). */
+  PARSE_INVALID_COMMAND: 'E_PARSE_015',
 
   // Type errors (E_TYPE_*)
   TYPE_MISMATCH: 'E_TYPE_001',
@@ -1144,6 +1146,8 @@ export const ErrorCode = {
   SEMANTIC_DUPLICATE_PERSONA_CONTRACT: 'E_SEMANTIC_023',
   SEMANTIC_INVALID_REGENERATE_BOUND: 'E_SEMANTIC_024',
   SEMANTIC_UNKNOWN_CONSTRAINT_CONTRACT: 'E_SEMANTIC_025',
+  /** A command in a `.pcl` file: the grammar allows it, ADR-007 D1 does not. */
+  SEMANTIC_COMMAND_IN_FILE: 'E_SEMANTIC_026',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

@@ -29,6 +29,7 @@ import { Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import { runVerifier } from './gates';
+import { CommandExecutor, type CommandResult } from '../commands/executor';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { extractAralEnforcement } from '../semantic/aral-persona';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
@@ -387,6 +388,24 @@ export type RuntimeEvent =
        * contract or the provider could not deliver incrementally. Announced
        * rather than left silent.
        */
+      type: 'command:executed';
+      /** What the operator typed, as the executor understood it. */
+      readonly command: string;
+      readonly summary: string;
+      /** False when the command was valid and the runtime is as it was. */
+      readonly changed: boolean;
+    }
+  | {
+      /**
+       * A command that could not be carried out (ADR-007 D2). A refusal is an
+       * event, not a silence: an operator who typed something that did nothing
+       * must be able to see it in the stream, not only in a return value.
+       */
+      type: 'command:failed';
+      readonly command: string;
+      readonly summary: string;
+    }
+  | {
       type: 'persona:stream-mode';
       persona: PersonaState;
       mode: 'incremental' | 'buffered';
@@ -2311,6 +2330,52 @@ export class Runtime {
   }
 
   /**
+   * Run a command against this runtime (ADR-007 D2).
+   *
+   * This is the single mutation path for the command language: `pcl repl` and
+   * `pcl <command>` are thin wrappers over it, so neither can acquire
+   * behaviour of its own.
+   *
+   * The statement comes from `parseCommand`, which a **host** calls on text a
+   * **user** typed. PCL never reads a command out of a model's output, and
+   * nothing wires a provider response to this method.
+   */
+  execute(statement: AST.CommandStatement): CommandResult {
+    const executor = new CommandExecutor(this);
+    const label = describeCommand(statement);
+
+    let result: CommandResult;
+    try {
+      result = executor.execute(statement);
+    } catch (error) {
+      // Fail closed and classified: a thrown executor is a refusal, never a
+      // half-applied command reported as success.
+      result = {
+        ok: false,
+        summary: `Command failed: ${error instanceof Error ? error.message : String(error)}`,
+        changed: false,
+      };
+    }
+
+    this.emit(
+      result.ok
+        ? {
+            type: 'command:executed',
+            command: label,
+            summary: result.summary,
+            changed: result.changed,
+          }
+        : {
+            type: 'command:failed',
+            command: label,
+            summary: result.summary,
+          }
+    );
+
+    return result;
+  }
+
+  /**
    * Clear all state
    */
   reset(): void {
@@ -2819,3 +2884,10 @@ export type {
 } from './workflow/policies.js';
 export { computeBackoffDelay } from './workflow/backoff.js';
 export type { BackoffPolicy, BackoffStrategy } from './workflow/backoff.js';
+
+/** A command named for the event stream: the family and its sub-command. */
+function describeCommand(statement: AST.CommandStatement): string {
+  const body = statement.command;
+  const sub = 'subKind' in body ? `:${String(body.subKind)}` : '';
+  return `${body.kind.replace('Command', '').toLowerCase()}${sub}`;
+}
