@@ -19,6 +19,62 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added (persona definitions in YAML, JSON and Markdown, ADR-006)
+
+- **A persona can be defined in `.pcl`, `.yaml`/`.yml`, `.json` or `.md`.** The
+  formats are front ends onto one grammar: each is read into the same AST, so
+  semantic analysis, `pcl check`, code generation and the runtime never learn
+  which format a persona came from — and every refusal the analyzer makes for
+  `.pcl` it makes for the others. See
+  [Persona Formats](docs/reference/PERSONA-FORMATS.md).
+- **Two schemas, discriminated and never guessed.** A document declaring
+  `aral_version`, `kind` or `schema` is read as an `aral.persona.v1` manifest,
+  which inherits every ARAL validation and every enforcement of ADR-005 6.6;
+  anything else is the PCL-native schema, which carries what ARAL has no notion
+  of — `verify`, `on_violation`, `on_stream`, `tier`, expression constraints,
+  and the binding of a constraint to a contract. Both may sit in one document.
+- **Markdown is frontmatter plus a body**, and the body is the `intent`.
+  Declaring the intent in both is an error, not a silent merge.
+- **Diagnostics keep a line, a column and a source frame** in every format:
+  each value carries the position it was written at. Document-level failures
+  have their own `E_PARSE_007…014` family, so a YAML problem is never reported
+  as a PCL syntax error.
+- **Unknown keys are refused, never ignored**, in both schemas and inside
+  nested mappings.
+- **`pcl check`, `pcl build` and `pcl run` accept all four extensions**; the
+  default build include becomes `**/*.{pcl,yaml,yml,json,md}`.
+- A persona is **never named after its file**: a document that declares no name
+  is refused rather than named by its path.
+
+### Fixed (ADR-006)
+
+- **`generateJSON` and `generateYAML` were lossy and are now exact.** They
+  carried a fixed subset and silently dropped `verify`, `on_violation`,
+  `tier`, `prompt_cache`, every ARAL section and the arrow of a bound
+  constraint. That was incompleteness while YAML and JSON were output-only;
+  it would be **silent data loss** now that they are inputs — export,
+  re-import, and a governed persona would come back ungoverned. Read → write →
+  read is now a fixed point with a test behind it, and a member with no
+  document spelling (`fn`, hooks, nested personas, `extends`) is reported by
+  `unwritableMembers` rather than dropped quietly.
+- **A `.json` file is held to JSON's grammar**, not YAML's. YAML is a superset,
+  so `{ "name": }`, trailing commas and duplicate keys are valid YAML and were
+  being accepted in files claiming to be JSON.
+
+### Security (ADR-006 D7)
+
+The document reader treats a persona file as potentially hostile, and each of
+these is a test rather than a sentence:
+
+- **anchors and aliases are refused outright**, not bounded — nothing is ever
+  expanded, so the "billion laughs" amplification cannot begin;
+- **no custom tags**: the core schema only, so no document can name a type for
+  the reader to construct;
+- `__proto__`, `constructor` and `prototype` are refused as keys;
+- duplicate keys are refused rather than resolved silently;
+- document size (2 MiB) and nesting depth (32) are bounded, and exceeding
+  either is a diagnostic rather than a stack overflow.
+
 ### Added (verified persona contract, ADR-005)
 
 - **`verify { }` on a persona.** A local contract name bound to a

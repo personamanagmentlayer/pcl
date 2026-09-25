@@ -24,7 +24,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
 import type { WorkflowDeclaration } from '../../ast';
-import { parse } from '../../parser';
+import { parseSource } from '../../loader';
 import {
   createRuntime,
   type RuntimeEvent,
@@ -123,7 +123,7 @@ export async function runCommand(
     }
     const source = readFileSync(path, 'utf-8');
 
-    const parsed = parse(source, { source: file });
+    const parsed = parseSource(source, { file });
     if (!parsed.ok) {
       reportDiagnostics({ errors: parsed.error, warnings: [] }, source, file);
       return RUN_EXIT.FAILED;

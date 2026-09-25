@@ -136,8 +136,10 @@ describe('PCL Build Command', () => {
 
       await buildCommand();
 
+      // Every format a persona can be defined in (ADR-006). A project keeping
+      // its personas in YAML used to build to nothing and report success.
       expect(glob).toHaveBeenCalledWith(
-        '**/*.pcl',
+        '**/*.{pcl,yaml,yml,json,md}',
         expect.objectContaining({
           cwd: join(mockCwd, 'src'),
         })

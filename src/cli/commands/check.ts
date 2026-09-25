@@ -9,7 +9,7 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
-import { parse } from '../../parser';
+import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
 import { color } from '../utils/colors';
 import { reportDiagnostics } from '../utils/diagnostics';
@@ -36,7 +36,9 @@ export function checkCommand(file: string, options: CheckOptions = {}): number {
   }
 
   const source = readFileSync(file, 'utf-8');
-  const parsed = parse(source, { source: file });
+  // The format follows the extension: `.pcl`, `.yaml`, `.yml`, `.json`,
+  // `.md` (ADR-006). Everything past this line is format-blind.
+  const parsed = parseSource(source, { file });
   if (!parsed.ok) {
     reportDiagnostics({ errors: parsed.error, warnings: [] }, source, file);
     return 1;

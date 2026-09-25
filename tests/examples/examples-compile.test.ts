@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { globSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from '../../src/parser';
+import { parseSource } from '../../src/loader';
 import { analyze } from '../../src/semantic';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -47,8 +47,12 @@ const LEGACY: Readonly<Record<string, string>> = {
 function compiles(file: string): { ok: boolean; firstError: string } {
   const source = readFileSync(resolve(ROOT, file), 'utf8');
 
-  const parsed = parse(source);
-  if (!parsed.ok) return { ok: false, firstError: 'parse() returned Err' };
+  // Through the multi-format front end (ADR-006): a YAML or Markdown example is
+  // held to exactly the same bar as a `.pcl` one, or the formats would ship
+  // with examples nothing checks.
+  const parsed = parseSource(source, { file });
+  if (!parsed.ok)
+    return { ok: false, firstError: 'parseSource() returned Err' };
   if (parsed.value.errors.length > 0) {
     return { ok: false, firstError: parsed.value.errors[0].message };
   }
@@ -62,7 +66,17 @@ function compiles(file: string): { ok: boolean; firstError: string } {
   return { ok: true, firstError: '' };
 }
 
-const files = globSync('examples/**/*.pcl', { cwd: ROOT })
+// `.pcl` anywhere under examples/; the document formats only under
+// examples/personas/, where persona definitions live. The alternative — "a .md
+// with frontmatter is a persona" — would let a *broken* persona document slip
+// past this guard by losing its frontmatter, which is the failure this file
+// exists to catch.
+const files = [
+  ...globSync('examples/**/*.pcl', { cwd: ROOT }),
+  ...globSync('examples/personas/**/*.{yaml,yml,json,md}', {
+    cwd: ROOT,
+  }).filter((f) => !/README\.md$/i.test(f)),
+]
   .map((f) => relative('', f).split('\\').join('/'))
   .sort();
 

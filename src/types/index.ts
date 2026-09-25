@@ -1066,6 +1066,17 @@ export const ErrorCode = {
   PARSE_INVALID_ESCAPE: 'E_PARSE_004',
   PARSE_UNTERMINATED_STRING: 'E_PARSE_005',
   PARSE_DEPRECATED_SYNTAX: 'E_PARSE_006',
+  // Document-level failures of the YAML / JSON / Markdown front end (ADR-006).
+  // Kept apart from E_PARSE_001…006 so a YAML problem is never reported as a
+  // PCL syntax error, which would send an author looking at the wrong grammar.
+  PARSE_DOCUMENT_INVALID: 'E_PARSE_007',
+  PARSE_DOCUMENT_TOO_LARGE: 'E_PARSE_008',
+  PARSE_DOCUMENT_TOO_DEEP: 'E_PARSE_009',
+  PARSE_MISSING_FRONTMATTER: 'E_PARSE_010',
+  PARSE_UNKNOWN_FIELD: 'E_PARSE_011',
+  PARSE_INVALID_FIELD_TYPE: 'E_PARSE_012',
+  PARSE_CONFLICTING_FIELD: 'E_PARSE_013',
+  PARSE_MISSING_FIELD: 'E_PARSE_014',
 
   // Type errors (E_TYPE_*)
   TYPE_MISMATCH: 'E_TYPE_001',

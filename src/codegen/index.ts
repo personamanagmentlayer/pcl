@@ -17,6 +17,10 @@
 
 import type * as AST from '../ast';
 import { constraintText } from '../ast';
+import { stringify as stringifyYAML } from 'yaml';
+// The loader's writer is the single mapping a persona document uses, in
+// both directions. Sharing it is what keeps the round trip a fixed point.
+import { personaToNative, type PlainObject } from '../loader/writer';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -739,83 +743,22 @@ class JSONGenerator {
       : JSON.stringify(config, null, this.options.indentSize);
   }
 
+  /**
+   * One persona, in the PCL-native document schema (ADR-006 D6).
+   *
+   * Delegating to the loader's writer is what makes this export **lossless**:
+   * the emitter used to carry a fixed subset and silently drop `verify`,
+   * `on_violation`, `tier`, the ARAL sections and the arrow of a bound
+   * constraint. That was incompleteness while YAML and JSON were output-only,
+   * and silent data loss the moment they became inputs.
+   */
   private addPersona(target: any, decl: AST.PersonaDeclaration): void {
-    const persona: any = {
-      id: decl.id.name,
-    };
+    const persona: PlainObject = personaToNative(decl);
 
-    // Add extends
     if (decl.extends.length > 0) {
       persona.extends = decl.extends.map((e) =>
         e.typeName.parts.map((p) => p.name).join('::')
       );
-    }
-
-    // Extract members
-    for (const member of decl.body.members) {
-      switch (member.kind) {
-        case 'PropertyDeclaration': {
-          const prop = member as AST.PropertyDeclaration;
-          const value = this.extractValue(prop.initializer);
-          if (value !== undefined) {
-            persona[prop.name.name] = value;
-          }
-          break;
-        }
-
-        case 'SkillBlock': {
-          const block = member;
-          persona.skills = block.items
-            .map((item) => {
-              if (item.kind === 'StringSkill') {
-                return (item as { value: string }).value;
-              }
-              if (item.kind === 'IdentifierSkill') {
-                return (item as { name: AST.Identifier }).name.name;
-              }
-              return null;
-            })
-            .filter(Boolean);
-          break;
-        }
-
-        case 'ConstraintBlock': {
-          const block = member;
-          persona.constraints = block.items
-            .map((item) => constraintText(item))
-            .filter(Boolean);
-          break;
-        }
-
-        case 'TagBlock': {
-          const block = member;
-          persona.tags = block.items
-            .map((item) => {
-              if (item.kind === 'StringTag') {
-                return (item as { value: string }).value;
-              }
-              if (item.kind === 'IdentifierTag') {
-                return (item as { name: AST.Identifier }).name.name;
-              }
-              return null;
-            })
-            .filter(Boolean);
-          break;
-        }
-
-        case 'MethodDeclaration': {
-          const method = member;
-          if (!persona.methods) persona.methods = {};
-          persona.methods[method.name.name] = {
-            async: method.async,
-            parameters: method.parameters.map((p) => ({
-              name: p.name.kind === 'Identifier' ? p.name.name : null,
-              optional: p.optional,
-            })),
-          };
-          break;
-        }
-      }
     }
 
     target[decl.id.name] = persona;
@@ -1298,126 +1241,29 @@ class YAMLGenerator {
     return lines.join('\n').trim() + '\n';
   }
 
+  /**
+   * One persona as YAML, through the same lossless mapping the JSON emitter
+   * uses (ADR-006 D6) and the document reader accepts back.
+   */
   private generatePersona(decl: AST.PersonaDeclaration): string[] {
-    const lines: string[] = [];
-    const indent = this.getIndent();
+    const persona: PlainObject = personaToNative(decl);
 
-    lines.push(`${indent}${decl.id.name}:`);
-    this.indentLevel++;
-    const innerIndent = this.getIndent();
-
-    // ID
-    lines.push(`${innerIndent}id: ${decl.id.name}`);
-
-    // Extends
     if (decl.extends.length > 0) {
-      lines.push(`${innerIndent}extends:`);
-      for (const ext of decl.extends) {
-        const extName = ext.typeName.parts.map((p) => p.name).join('::');
-        lines.push(`${innerIndent}  - ${extName}`);
-      }
+      persona.extends = decl.extends.map((e) =>
+        e.typeName.parts.map((p) => p.name).join('::')
+      );
     }
 
-    // Extract members
-    for (const member of decl.body.members) {
-      switch (member.kind) {
-        case 'PropertyDeclaration': {
-          const prop = member as AST.PropertyDeclaration;
-          const value = this.extractValue(prop.initializer);
-          if (value !== undefined) {
-            lines.push(
-              `${innerIndent}${prop.name.name}: ${this.formatValue(value)}`
-            );
-          }
-          break;
-        }
+    const indent = this.getIndent();
+    const body = stringifyYAML(
+      { [decl.id.name]: persona },
+      { indent: this.options.indentSize || 2, lineWidth: 0 }
+    );
 
-        case 'SkillBlock': {
-          const block = member as AST.SkillBlock;
-          const skills = block.items
-            .map((item) => {
-              if (item.kind === 'StringSkill') {
-                return (item as { value: string }).value;
-              }
-              if (item.kind === 'IdentifierSkill') {
-                return (item as { name: AST.Identifier }).name.name;
-              }
-              return null;
-            })
-            .filter(Boolean);
-
-          if (skills.length > 0) {
-            lines.push(`${innerIndent}skills:`);
-            for (const skill of skills) {
-              lines.push(`${innerIndent}  - ${this.formatValue(skill)}`);
-            }
-          }
-          break;
-        }
-
-        case 'ConstraintBlock': {
-          const block = member as AST.ConstraintBlock;
-          const constraints = block.items
-            .map((item) => constraintText(item))
-            .filter(Boolean);
-
-          if (constraints.length > 0) {
-            lines.push(`${innerIndent}constraints:`);
-            for (const constraint of constraints) {
-              lines.push(`${innerIndent}  - ${this.formatValue(constraint)}`);
-            }
-          }
-          break;
-        }
-
-        case 'TagBlock': {
-          const block = member as AST.TagBlock;
-          const tags = block.items
-            .map((item) => {
-              if (item.kind === 'StringTag') {
-                return (item as { value: string }).value;
-              }
-              if (item.kind === 'IdentifierTag') {
-                return (item as { name: AST.Identifier }).name.name;
-              }
-              return null;
-            })
-            .filter(Boolean);
-
-          if (tags.length > 0) {
-            lines.push(`${innerIndent}tags:`);
-            for (const tag of tags) {
-              lines.push(`${innerIndent}  - ${this.formatValue(tag)}`);
-            }
-          }
-          break;
-        }
-
-        case 'MethodDeclaration': {
-          const method = member as AST.MethodDeclaration;
-          if (!lines.find((l) => l.includes('methods:'))) {
-            lines.push(`${innerIndent}methods:`);
-          }
-          lines.push(`${innerIndent}  ${method.name.name}:`);
-          lines.push(`${innerIndent}    async: ${method.async}`);
-          if (method.parameters.length > 0) {
-            lines.push(`${innerIndent}    parameters:`);
-            for (const param of method.parameters) {
-              const paramName =
-                param.name.kind === 'Identifier'
-                  ? (param.name as AST.Identifier).name
-                  : 'unknown';
-              lines.push(`${innerIndent}      - name: ${paramName}`);
-              lines.push(`${innerIndent}        optional: ${param.optional}`);
-            }
-          }
-          break;
-        }
-      }
-    }
-
-    this.indentLevel--;
-    return lines;
+    return body
+      .trimEnd()
+      .split('\n')
+      .map((line) => (line === '' ? line : `${indent}${line}`));
   }
 
   private generateTeam(decl: AST.TeamDeclaration): string[] {

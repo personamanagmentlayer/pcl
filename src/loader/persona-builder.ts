@@ -1,0 +1,874 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — Building a persona AST from a document
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Turns the spanned value tree of `./document` into the **same**
+ * `AST.PersonaDeclaration` the PCL parser produces (ADR-006 D1). Everything
+ * downstream — semantic analysis, `pcl check`, codegen, `Runtime.load`, the
+ * verified contract of ADR-005 — then runs unchanged and never learns which
+ * format the persona came from.
+ *
+ * Two schemas, discriminated and never guessed (D3):
+ *
+ * - a document declaring `aral_version`, `kind` or `schema` is an **ARAL
+ *   manifest**; its sections become the manifest properties a `.pcl` persona
+ *   already writes, so they inherit every ARAL validation of ADR-005 6.6 with
+ *   no new code;
+ * - anything else is the **PCL-native schema**, one key per persona member,
+ *   including what ARAL has no notion of: `verify`, `on_violation`,
+ *   `on_stream`, `tier`, `prompt_cache`, expression constraints, and the
+ *   binding of a constraint to a contract.
+ *
+ * Both may appear in one document. An ARAL manifest may carry PCL-native keys
+ * beside its sections, exactly as `examples/personas/aral-manifest.pcl` does —
+ * which is what makes "all of the advanced ARAL model" and "parity with .pcl"
+ * compatible rather than exclusive.
+ *
+ * **Nothing declared is ignored.** A key neither schema knows is an error, not
+ * a shrug: an unread key is the defect this project exists to remove.
+ *
+ * @module @pcl/loader/persona-builder
+ */
+
+import * as AST from '../ast';
+import type { ComparisonOp, PCLError, Span } from '../types';
+import { ErrorCode } from '../types';
+import {
+  ARAL_DISCRIMINATORS,
+  isAralDiscriminator,
+  isAralSection,
+} from '../semantic/aral-persona';
+import type { DocMap, DocSeq, DocValue } from './document';
+import { entry, field } from './document';
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              THE PCL-NATIVE SCHEMA
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Persona members the native schema spells, each mapping to exactly one member
+ * of the `.pcl` grammar. This table is the single list the writers of ADR-006
+ * D6 also read, so a member added to the grammar and forgotten here fails the
+ * round-trip test rather than disappearing from an export.
+ */
+export const NATIVE_PERSONA_KEYS: readonly string[] = [
+  'name',
+  'intent',
+  'tone',
+  'depth',
+  'verbosity',
+  'output_format',
+  'temperature',
+  'max_tokens',
+  'tier',
+  'prompt_cache',
+  'skills',
+  'constraints',
+  'tags',
+  'verify',
+  'on_violation',
+  'on_stream',
+];
+
+/** Native keys whose value is a plain scalar property of the persona. */
+const SCALAR_KEYS: ReadonlyMap<
+  string,
+  'string' | 'number' | 'boolean' | 'word'
+> = new Map([
+  ['intent', 'string'],
+  ['tone', 'word'],
+  ['depth', 'word'],
+  ['verbosity', 'word'],
+  ['output_format', 'word'],
+  ['temperature', 'number'],
+  ['max_tokens', 'number'],
+  ['tier', 'word'],
+  ['prompt_cache', 'boolean'],
+]);
+
+const COMPARISON_OPERATORS: readonly string[] = [
+  '==',
+  '!=',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  'matches',
+  'in',
+];
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              ENTRY POINT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export interface BuildOptions {
+  /** Markdown body, which becomes the intent (ADR-006 D5). */
+  readonly body?: string | null;
+  /** Reported in diagnostics so an author knows which schema they are held to. */
+  readonly file?: string;
+}
+
+export interface BuildResult {
+  readonly persona: AST.PersonaDeclaration | null;
+  readonly errors: readonly PCLError[];
+  /** Which schema the document was read as — named in diagnostics (D3). */
+  readonly schema: 'aral' | 'native';
+}
+
+/** Reads one persona document into a persona declaration. */
+export function buildPersona(
+  root: DocMap,
+  options: BuildOptions = {}
+): BuildResult {
+  const errors: PCLError[] = [];
+  const schema = detectSchema(root);
+  const builder = new PersonaBuilder(root, schema, options, errors);
+  const persona = builder.build();
+  return { persona, errors, schema };
+}
+
+/**
+ * ARAL manifest or PCL-native, decided by the discriminators the codebase
+ * already knows (`aral_version`, `kind`, `schema`). Read before anything else,
+ * so the rest of the document is interpreted under one rule rather than
+ * key by key.
+ */
+export function detectSchema(root: DocMap): 'aral' | 'native' {
+  return root.entries.some((item) => isAralDiscriminator(item.key))
+    ? 'aral'
+    : 'native';
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              BUILDER
+// ═══════════════════════════════════════════════════════════════════════════════
+
+class PersonaBuilder {
+  private readonly members: AST.PersonaMember[] = [];
+
+  constructor(
+    private readonly root: DocMap,
+    private readonly schema: 'aral' | 'native',
+    private readonly options: BuildOptions,
+    private readonly errors: PCLError[]
+  ) {}
+
+  build(): AST.PersonaDeclaration | null {
+    const name = this.readName();
+    if (name === null) return null;
+
+    for (const item of this.root.entries) {
+      this.readMember(item.key, item.value, item.keySpan);
+    }
+
+    this.readBody();
+
+    if (this.errors.length > 0) return null;
+
+    return {
+      kind: 'PersonaDeclaration',
+      decorators: [],
+      modifiers: [],
+      id: name,
+      typeParameters: [],
+      extends: [],
+      implements: [],
+      capabilities: [],
+      body: {
+        kind: 'PersonaBody',
+        members: this.members,
+        span: this.root.span,
+      },
+      span: this.root.span,
+    };
+  }
+
+  // ── name ─────────────────────────────────────────────────────────────────
+
+  /**
+   * `name:` in the native schema, `metadata.name` or `identity.canonical_name`
+   * in a manifest.
+   *
+   * A persona is named by what it declares, never by its filename: making the
+   * meaning of a file depend on what it is called is how a rename becomes a
+   * silent behaviour change.
+   */
+  private readName(): AST.Identifier | null {
+    const candidates: [DocValue | undefined, string][] =
+      this.schema === 'aral'
+        ? [
+            [
+              this.path('identity', 'canonical_name'),
+              'identity.canonical_name',
+            ],
+            [this.path('metadata', 'name'), 'metadata.name'],
+            [field(this.root, 'name'), 'name'],
+          ]
+        : [[field(this.root, 'name'), 'name']];
+
+    for (const [value, label] of candidates) {
+      if (value === undefined) continue;
+      const text = this.asString(value, label);
+      if (text === null) return null;
+
+      const identifier = toIdentifier(text);
+      if (identifier === null) {
+        this.error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${text}" cannot be a persona name`,
+          value.span,
+          'A name starts with a letter or "_" and continues with letters, digits or "_", e.g. Architecte_PARACLE'
+        );
+        return null;
+      }
+      return { kind: 'Identifier', name: identifier, span: value.span };
+    }
+
+    this.error(
+      ErrorCode.PARSE_MISSING_FIELD,
+      'The document declares no persona name',
+      this.root.span,
+      this.schema === 'aral'
+        ? 'Write metadata.name, or identity.canonical_name'
+        : 'Write name: MyPersona'
+    );
+    return null;
+  }
+
+  // ── members ──────────────────────────────────────────────────────────────
+
+  private readMember(key: string, value: DocValue, keySpan: Span): void {
+    if (key === 'name') return; // already read
+    if (isAralDiscriminator(key)) {
+      this.members.push(this.property(key, this.expression(value), keySpan));
+      return;
+    }
+
+    if (this.schema === 'aral' && isAralSection(key)) {
+      // Carried into the AST as the manifest property a `.pcl` persona writes,
+      // so ADR-005 6.6 validates it with no new code.
+      this.members.push(this.property(key, this.expression(value), keySpan));
+      return;
+    }
+
+    const scalar = SCALAR_KEYS.get(key);
+    if (scalar) {
+      const expression = this.scalarProperty(key, value, scalar);
+      if (expression)
+        this.members.push(this.property(key, expression, keySpan));
+      return;
+    }
+
+    switch (key) {
+      case 'skills':
+        this.readSkills(value);
+        return;
+      case 'tags':
+        this.readTags(value);
+        return;
+      case 'constraints':
+        this.readConstraints(value);
+        return;
+      case 'verify':
+        this.readVerify(value);
+        return;
+      case 'on_violation':
+        this.readOnViolation(value);
+        return;
+      case 'on_stream':
+        this.readOnStream(value);
+        return;
+    }
+
+    this.error(
+      ErrorCode.PARSE_UNKNOWN_FIELD,
+      `Unknown field "${key}" in a ${this.schemaLabel()} persona document`,
+      keySpan,
+      this.schema === 'aral'
+        ? `A manifest carries the aral.persona.v1 sections and the PCL keys: ${NATIVE_PERSONA_KEYS.join(', ')}`
+        : `Known fields: ${NATIVE_PERSONA_KEYS.join(', ')}. To write an ARAL manifest instead, declare one of ${ARAL_DISCRIMINATORS.join(', ')}`
+    );
+  }
+
+  // ── the Markdown body (ADR-006 D5) ───────────────────────────────────────
+
+  private readBody(): void {
+    const body = this.options.body;
+    if (body === null || body === undefined) return;
+
+    const declared =
+      field(this.root, 'intent') ?? this.path('identity', 'mission');
+
+    if (body === '') {
+      if (declared !== undefined) return;
+      this.error(
+        ErrorCode.PARSE_MISSING_FIELD,
+        'The document declares no intent',
+        this.root.span,
+        'Write the intent in the Markdown body, below the frontmatter, or as an intent: field'
+      );
+      return;
+    }
+
+    if (declared !== undefined) {
+      // Two sources for one field, reconciled quietly, is how an author ships
+      // the one they did not mean (ADR-006 D5).
+      this.error(
+        ErrorCode.PARSE_CONFLICTING_FIELD,
+        'The intent is declared twice: in the frontmatter and in the Markdown body',
+        declared.span,
+        'Keep one. The body is the intent of a Markdown persona; remove the frontmatter field, or empty the body'
+      );
+      return;
+    }
+
+    this.members.push(
+      this.property(
+        'intent',
+        {
+          kind: 'StringLiteral',
+          value: body,
+          raw: JSON.stringify(body),
+          span: this.root.span,
+        },
+        this.root.span
+      )
+    );
+  }
+
+  // ── blocks ───────────────────────────────────────────────────────────────
+
+  private readSkills(value: DocValue): void {
+    const items = this.asStringList(value, 'skills');
+    if (items === null) return;
+
+    this.members.push({
+      kind: 'SkillBlock',
+      items: items.map((item) => ({
+        kind: 'StringSkill' as const,
+        value: item.value,
+        span: item.span,
+      })),
+      span: value.span,
+    });
+  }
+
+  private readTags(value: DocValue): void {
+    const items = this.asStringList(value, 'tags');
+    if (items === null) return;
+
+    this.members.push({
+      kind: 'TagBlock',
+      items: items.map((item) => ({
+        kind: 'StringTag' as const,
+        value: item.value,
+        span: item.span,
+      })),
+      span: value.span,
+    });
+  }
+
+  /**
+   * `constraints:` — a list mixing three shapes:
+   *
+   * ```yaml
+   * constraints:
+   *   - "prefer short answers"                  # prose
+   *   - text: "no credential"                   # prose bound to a contract
+   *     contract: secrets
+   *   - field: temperature                      # an expression constraint
+   *     op: "<="
+   *     value: 1.0
+   * ```
+   *
+   * A bare string is **never** scanned for an arrow: `"a -> b"` is the sentence
+   * `a -> b`, not a binding. Reading structure out of punctuation inside prose
+   * is the overreach ADR-005 D7 refuses (ADR-006 D4).
+   */
+  private readConstraints(value: DocValue): void {
+    if (value.kind !== 'seq') {
+      this.errorType('constraints', 'a list', value);
+      return;
+    }
+
+    const items: AST.ConstraintItem[] = [];
+    for (const item of value.items) {
+      if (item.kind === 'scalar') {
+        const text = this.asString(item, 'constraints');
+        if (text === null) continue;
+        items.push({ kind: 'StringConstraint', value: text, span: item.span });
+        continue;
+      }
+      if (item.kind !== 'map') {
+        this.errorType('constraints', 'a string or a mapping', item);
+        continue;
+      }
+
+      const parsed = this.constraintEntry(item);
+      if (parsed) items.push(parsed);
+    }
+
+    this.members.push({ kind: 'ConstraintBlock', items, span: value.span });
+  }
+
+  private constraintEntry(item: DocMap): AST.ConstraintItem | null {
+    const text = field(item, 'text');
+    const fieldName = field(item, 'field');
+
+    if (text !== undefined && fieldName !== undefined) {
+      this.error(
+        ErrorCode.PARSE_CONFLICTING_FIELD,
+        'A constraint is either prose ("text") or an expression ("field"), not both',
+        item.span
+      );
+      return null;
+    }
+
+    if (text !== undefined) return this.proseConstraint(item, text);
+    if (fieldName !== undefined) {
+      return this.expressionConstraint(item, fieldName);
+    }
+
+    this.error(
+      ErrorCode.PARSE_MISSING_FIELD,
+      'A constraint mapping needs "text" (prose) or "field" (an expression)',
+      item.span,
+      'Write { text: "…" } or { text: "…", contract: name } or { field: temperature, op: "<=", value: 1.0 }'
+    );
+    return null;
+  }
+
+  private proseConstraint(
+    item: DocMap,
+    text: DocValue
+  ): AST.ConstraintItem | null {
+    const sentence = this.asString(text, 'constraints[].text');
+    if (sentence === null) return null;
+
+    this.rejectUnknown(item, ['text', 'contract'], 'a prose constraint');
+
+    const contract = field(item, 'contract');
+    if (contract === undefined) {
+      return { kind: 'StringConstraint', value: sentence, span: item.span };
+    }
+
+    const name = this.asString(contract, 'constraints[].contract');
+    if (name === null) return null;
+
+    const identifier = toIdentifier(name);
+    if (identifier === null) {
+      this.error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        `"${name}" cannot name a contract`,
+        contract.span,
+        'A contract name is an identifier declared in the verify block, e.g. secrets'
+      );
+      return null;
+    }
+
+    return {
+      kind: 'BoundConstraint',
+      value: sentence,
+      contract: { kind: 'Identifier', name: identifier, span: contract.span },
+      span: item.span,
+    };
+  }
+
+  private expressionConstraint(
+    item: DocMap,
+    fieldName: DocValue
+  ): AST.ConstraintItem | null {
+    this.rejectUnknown(
+      item,
+      ['field', 'op', 'value'],
+      'an expression constraint'
+    );
+
+    const name = this.asString(fieldName, 'constraints[].field');
+    const operator = field(item, 'op');
+    const value = field(item, 'value');
+
+    if (name === null) return null;
+    const identifier = toIdentifier(name);
+    if (identifier === null) {
+      this.error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        `"${name}" cannot name a field`,
+        fieldName.span
+      );
+      return null;
+    }
+    if (operator === undefined || value === undefined) {
+      this.error(
+        ErrorCode.PARSE_MISSING_FIELD,
+        'An expression constraint needs "op" and "value"',
+        item.span,
+        `Operators: ${COMPARISON_OPERATORS.join(', ')}`
+      );
+      return null;
+    }
+
+    const op = this.asString(operator, 'constraints[].op');
+    if (op === null) return null;
+    if (!COMPARISON_OPERATORS.includes(op)) {
+      this.error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        `Unknown comparison operator "${op}"`,
+        operator.span,
+        `Expected one of ${COMPARISON_OPERATORS.join(', ')}`
+      );
+      return null;
+    }
+
+    return {
+      kind: 'ExprConstraint',
+      field: { kind: 'Identifier', name: identifier, span: fieldName.span },
+      op: op as ComparisonOp,
+      value: this.expression(value),
+      span: item.span,
+    };
+  }
+
+  /** `verify: { name: "verifier.id" }` (ADR-005 D1). */
+  private readVerify(value: DocValue): void {
+    if (value.kind !== 'map') {
+      this.errorType(
+        'verify',
+        'a mapping of contract names to verifier ids',
+        value
+      );
+      return;
+    }
+
+    const bindings: AST.PersonaVerifyBinding[] = [];
+    for (const item of value.entries) {
+      const identifier = toIdentifier(item.key);
+      if (identifier === null) {
+        this.error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${item.key}" cannot name a contract`,
+          item.keySpan
+        );
+        continue;
+      }
+      const id = this.asString(item.value, `verify.${item.key}`);
+      if (id === null) continue;
+
+      bindings.push({
+        kind: 'PersonaVerifyBinding',
+        name: { kind: 'Identifier', name: identifier, span: item.keySpan },
+        verifier: {
+          kind: 'StringLiteral',
+          value: id,
+          raw: JSON.stringify(id),
+          span: item.value.span,
+        },
+        span: item.value.span,
+      });
+    }
+
+    this.members.push({
+      kind: 'PersonaVerifyDeclaration',
+      bindings,
+      span: value.span,
+    });
+  }
+
+  /**
+   * `on_violation: fail` or `on_violation: { regenerate: 2 }` (ADR-005 D4b).
+   *
+   * The bound stays a literal in the AST, so the analyzer's refusal of an
+   * unbounded or out-of-range regeneration applies to a YAML persona exactly as
+   * it does to a `.pcl` one.
+   */
+  private readOnViolation(value: DocValue): void {
+    if (value.kind === 'scalar' && value.value === 'fail') {
+      this.members.push({
+        kind: 'PersonaOnViolationDeclaration',
+        policy: { kind: 'ViolationPolicyFail', span: value.span },
+        span: value.span,
+      });
+      return;
+    }
+
+    if (value.kind === 'map') {
+      const attempts = field(value, 'regenerate');
+      if (attempts !== undefined) {
+        const number =
+          attempts.kind === 'scalar' && typeof attempts.value === 'number'
+            ? attempts.value
+            : null;
+
+        this.members.push({
+          kind: 'PersonaOnViolationDeclaration',
+          policy: {
+            kind: 'ViolationPolicyRegenerate',
+            attempts:
+              number === null
+                ? null
+                : {
+                    kind: 'NumberLiteral',
+                    value: number,
+                    raw: String(number),
+                    span: attempts.span,
+                  },
+            span: value.span,
+          },
+          span: value.span,
+        });
+        return;
+      }
+    }
+
+    this.errorType(
+      'on_violation',
+      'either fail, or { regenerate: N }',
+      value,
+      'The bound is what caps the cost: each attempt re-runs the model'
+    );
+  }
+
+  private readOnStream(value: DocValue): void {
+    const mode = this.asString(value, 'on_stream');
+    if (mode === null) return;
+
+    if (mode !== 'auto' && mode !== 'buffer' && mode !== 'refuse') {
+      this.errorType('on_stream', 'auto, buffer or refuse', value);
+      return;
+    }
+
+    this.members.push({
+      kind: 'PersonaOnStreamDeclaration',
+      mode,
+      span: value.span,
+    });
+  }
+
+  // ── values ───────────────────────────────────────────────────────────────
+
+  private scalarProperty(
+    key: string,
+    value: DocValue,
+    expected: 'string' | 'number' | 'boolean' | 'word'
+  ): AST.Expression | null {
+    if (value.kind !== 'scalar') {
+      this.errorType(
+        key,
+        `a ${expected === 'word' ? 'word' : expected}`,
+        value
+      );
+      return null;
+    }
+
+    if (expected === 'number') {
+      if (typeof value.value !== 'number') {
+        this.errorType(key, 'a number', value);
+        return null;
+      }
+      return {
+        kind: 'NumberLiteral',
+        value: value.value,
+        raw: String(value.value),
+        span: value.span,
+      };
+    }
+
+    if (expected === 'boolean') {
+      if (typeof value.value !== 'boolean') {
+        this.errorType(key, 'true or false', value);
+        return null;
+      }
+      return { kind: 'BooleanLiteral', value: value.value, span: value.span };
+    }
+
+    if (typeof value.value !== 'string') {
+      this.errorType(key, 'a string', value);
+      return null;
+    }
+
+    if (expected === 'string') {
+      return {
+        kind: 'StringLiteral',
+        value: value.value,
+        raw: JSON.stringify(value.value),
+        span: value.span,
+      };
+    }
+
+    // `tone: rigorous` is a bare word in `.pcl`, and the analyzer validates it
+    // against the enumeration. An Identifier keeps that check working.
+    const identifier = toIdentifier(value.value);
+    if (identifier === null) {
+      this.errorType(key, 'a single word', value);
+      return null;
+    }
+    return { kind: 'Identifier', name: identifier, span: value.span };
+  }
+
+  /** Any document value as a generic expression — used for ARAL sections. */
+  private expression(value: DocValue): AST.Expression {
+    if (value.kind === 'scalar') {
+      const scalar = value.value;
+      if (scalar === null) return { kind: 'NullLiteral', span: value.span };
+      if (typeof scalar === 'boolean') {
+        return { kind: 'BooleanLiteral', value: scalar, span: value.span };
+      }
+      if (typeof scalar === 'number') {
+        return {
+          kind: 'NumberLiteral',
+          value: scalar,
+          raw: String(scalar),
+          span: value.span,
+        };
+      }
+      return {
+        kind: 'StringLiteral',
+        value: scalar,
+        raw: JSON.stringify(scalar),
+        span: value.span,
+      };
+    }
+
+    if (value.kind === 'seq') {
+      return {
+        kind: 'ArrayExpression',
+        elements: (value as DocSeq).items.map((item) => this.expression(item)),
+        span: value.span,
+      };
+    }
+
+    return {
+      kind: 'ObjectExpression',
+      properties: value.entries.map((item) => ({
+        kind: 'ObjectKeyValueProperty' as const,
+        key: {
+          kind: 'Identifier' as const,
+          name: item.key,
+          span: item.keySpan,
+        },
+        value: this.expression(item.value),
+        span: item.keySpan,
+      })),
+      span: value.span,
+    };
+  }
+
+  // ── helpers ──────────────────────────────────────────────────────────────
+
+  private path(section: string, key: string): DocValue | undefined {
+    const value = field(this.root, section);
+    if (value === undefined || value.kind !== 'map') return undefined;
+    return field(value, key);
+  }
+
+  private asString(value: DocValue, label: string): string | null {
+    if (value.kind === 'scalar' && typeof value.value === 'string') {
+      return value.value;
+    }
+    this.errorType(label, 'a string', value);
+    return null;
+  }
+
+  private asStringList(
+    value: DocValue,
+    label: string
+  ): { value: string; span: Span }[] | null {
+    if (value.kind !== 'seq') {
+      this.errorType(label, 'a list of strings', value);
+      return null;
+    }
+
+    const items: { value: string; span: Span }[] = [];
+    for (const item of value.items) {
+      const text = this.asString(item, label);
+      if (text !== null) items.push({ value: text, span: item.span });
+    }
+    return items;
+  }
+
+  /** Refuses a key inside a nested mapping that the shape does not define. */
+  private rejectUnknown(
+    map: DocMap,
+    known: readonly string[],
+    what: string
+  ): void {
+    for (const item of map.entries) {
+      if (known.includes(item.key)) continue;
+      this.error(
+        ErrorCode.PARSE_UNKNOWN_FIELD,
+        `Unknown field "${item.key}" in ${what}`,
+        item.keySpan,
+        `Known fields: ${known.join(', ')}`
+      );
+    }
+  }
+
+  private property(
+    name: string,
+    initializer: AST.Expression,
+    span: Span
+  ): AST.PropertyDeclaration {
+    return {
+      kind: 'PropertyDeclaration',
+      decorators: [],
+      modifiers: [],
+      name: { kind: 'Identifier', name, span },
+      optional: false,
+      type: null,
+      initializer,
+      span,
+    };
+  }
+
+  private schemaLabel(): string {
+    return this.schema === 'aral' ? 'aral.persona.v1' : 'PCL-native';
+  }
+
+  private errorType(
+    label: string,
+    expected: string,
+    value: DocValue,
+    suggestion?: string
+  ): void {
+    this.error(
+      ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      `"${label}" must be ${expected}`,
+      value.span,
+      suggestion
+    );
+  }
+
+  private error(
+    code: string,
+    message: string,
+    span: Span,
+    suggestion?: string
+  ): void {
+    this.errors.push({
+      code,
+      message: suggestion ? `${message}\n\nSuggestion: ${suggestion}` : message,
+      span,
+    });
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              NAMES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * A PCL identifier, or null.
+ *
+ * A manifest name like `"Architecte PARACLE"` is not one; the file must say
+ * which identifier it means rather than have one invented from its prose, so
+ * nothing is transliterated here.
+ */
+export function toIdentifier(text: string): string | null {
+  return IDENTIFIER.test(text) ? text : null;
+}
+
+/** Exported for the round-trip writers of ADR-006 D6. */
+export { entry as documentEntry };

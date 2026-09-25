@@ -16,7 +16,7 @@ import {
   generatePrompt,
   generateTypeScript,
 } from '../../codegen';
-import { parse } from '../../parser';
+import { parseSource } from '../../loader';
 
 // Color utilities
 const colors = {
@@ -74,7 +74,10 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
     : pkg.build?.targets || ['prompt', 'json'];
 
   // Find all PCL files
-  const include = pkg.build?.include || ['**/*.pcl'];
+  // Every format a persona can be defined in (ADR-006 12.9), not just
+  // `.pcl`: a project that keeps its personas in YAML would otherwise
+  // build to nothing and say it succeeded.
+  const include = pkg.build?.include || ['**/*.{pcl,yaml,yml,json,md}'];
   const exclude = pkg.build?.exclude || ['node_modules/**', 'dist/**'];
 
   // Convert include to a single pattern string
@@ -109,7 +112,7 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
     try {
       // Parse file
       const source = await readFile(inputPath, 'utf-8');
-      const parseResult = parse(source, { source: relativePath });
+      const parseResult = parseSource(source, { file: relativePath });
 
       if (!parseResult.ok) {
         console.error(color('red', `✗ ${relativePath}: Parse error`));

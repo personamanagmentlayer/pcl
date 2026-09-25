@@ -143,6 +143,7 @@ Complete technical documentation:
 Detailed specifications:
 
 - **[Language Reference](./reference/LANGUAGE.md)** - PCL syntax and semantics
+- **[Persona Formats](./reference/PERSONA-FORMATS.md)** - Defining a persona in `.pcl`, YAML, JSON or Markdown
 - **[Type System](./reference/TYPE-SYSTEM.md)** - Type definitions and rules
 - **[Error Codes](./reference/ERROR-CODES.md)** - Error reference guide
 
@@ -594,6 +595,7 @@ PCL is released under the MIT License. See [LICENSE](../LICENSE) for details.
 ### Reference
 
 - [Language Reference](./reference/LANGUAGE.md)
+- [Persona Formats](./reference/PERSONA-FORMATS.md)
 - [Type System](./reference/TYPE-SYSTEM.md)
 - [Error Codes](./reference/ERROR-CODES.md)
 
