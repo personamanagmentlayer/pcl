@@ -14,6 +14,7 @@
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import {
+  ARAL_DISCRIMINATORS,
   ARAL_PERSONA_SECTIONS,
   ARAL_REQUIRED_METADATA,
 } from '../../src/semantic/aral-persona';
@@ -157,11 +158,56 @@ describe('ARAL persona manifest', () => {
       expect(warnings).toEqual([]);
     });
 
-    it('covers every section the standard defines', () => {
+    it('accepts every section it recognises', () => {
       for (const section of ARAL_PERSONA_SECTIONS.keys()) {
         const { errors } = persona(`  ${section}: { a: "b" }`);
         expect(errors, `${section} was rejected`).toEqual([]);
       }
+    });
+
+    it('recognises exactly the top level of aral.persona.v1', () => {
+      // Written out from the manifest rather than derived from the
+      // implementation: iterating the table against itself would still pass
+      // with a section missing from it.
+      const MANIFEST_TOP_LEVEL = [
+        'aral_version',
+        'kind',
+        'schema',
+        'metadata',
+        'identity',
+        'purpose',
+        'behavior_contract',
+        'capabilities',
+        'knowledge',
+        'constraints',
+        'policies',
+        'tools',
+        'security',
+        'governance',
+        'evaluation',
+        'runtime',
+        'interoperability',
+        'audit',
+        'compliance',
+        'training',
+        'documentation',
+        'distribution',
+        'examples',
+        'annexes',
+      ];
+
+      const recognised = new Set([
+        ...ARAL_PERSONA_SECTIONS.keys(),
+        ...ARAL_DISCRIMINATORS,
+      ]);
+
+      const missing = MANIFEST_TOP_LEVEL.filter((k) => !recognised.has(k));
+      const extra = [...recognised].filter(
+        (k) => !MANIFEST_TOP_LEVEL.includes(k)
+      );
+
+      expect(missing, `not recognised: ${missing.join(', ')}`).toEqual([]);
+      expect(extra, `not in the manifest: ${extra.join(', ')}`).toEqual([]);
     });
   });
 
