@@ -133,6 +133,8 @@ export type PersonaMember =
   | SkillBlock
   | ConstraintBlock
   | TagBlock
+  | PersonaVerifyDeclaration
+  | PersonaOnViolationDeclaration
   | HookDeclaration
   | PersonaDeclaration; // Nested persona
 
@@ -221,6 +223,42 @@ export type TagItem =
       readonly name: Identifier;
       readonly span: Span;
     };
+
+/**
+ * `verify { secrets: "output.no-secrets" }` binds local contract names to
+ * verifier identifiers registered by the host. The persona's output is checked
+ * against every binding before it reaches any caller (ADR-005 D1, D2). Never a
+ * command, a path or a script — like the workflow `gates` block.
+ */
+export interface PersonaVerifyDeclaration extends ASTNode {
+  readonly kind: 'PersonaVerifyDeclaration';
+  readonly bindings: readonly PersonaVerifyBinding[];
+}
+
+export interface PersonaVerifyBinding extends ASTNode {
+  readonly kind: 'PersonaVerifyBinding';
+  readonly name: Identifier;
+  readonly verifier: StringLiteral;
+}
+
+/**
+ * `on_violation: fail` or `on_violation: regenerate(N)` (ADR-005 D4b).
+ * `attempts` is null only when the source omits the bound; the semantic
+ * analyzer rejects that, so a regeneration is never unbounded.
+ */
+export interface PersonaOnViolationDeclaration extends ASTNode {
+  readonly kind: 'PersonaOnViolationDeclaration';
+  readonly policy: ViolationPolicyFail | ViolationPolicyRegenerate;
+}
+
+export interface ViolationPolicyFail extends ASTNode {
+  readonly kind: 'ViolationPolicyFail';
+}
+
+export interface ViolationPolicyRegenerate extends ASTNode {
+  readonly kind: 'ViolationPolicyRegenerate';
+  readonly attempts: NumberLiteral | null;
+}
 
 export interface HookDeclaration extends ASTNode {
   readonly kind: 'HookDeclaration';

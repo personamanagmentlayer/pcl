@@ -25,6 +25,7 @@ import {
   Ok,
   OUTPUT_FORMATS,
   PCLError as createError,
+  PERSONA_REGENERATE_LIMITS,
   PERSONA_TIERS,
   TONES,
   VERBOSITY_LEVELS,
@@ -2372,6 +2373,7 @@ export class SemanticAnalyzer {
     }
 
     this.checkAralManifest(decl);
+    this.checkPersonaContract(decl);
 
     // Check methods
     for (const member of decl.body.members) {
@@ -2384,6 +2386,125 @@ export class SemanticAnalyzer {
     const symbol = this.currentScope.lookup(decl.id.name);
     if (symbol?.type instanceof PersonaType) {
       this.validateConstraints(decl, symbol.type);
+    }
+  }
+
+  /**
+   * Validate `verify { }` and `on_violation:` on a persona (ADR-005 D1, D4b).
+   *
+   * The verifier identifier is checked for shape here; that it is *registered*
+   * is checked by the runtime when the persona is loaded, because the host
+   * allowlist does not exist at compile time. Both refusals happen before the
+   * first invocation.
+   */
+  private checkPersonaContract(decl: AST.PersonaDeclaration): void {
+    const contracts = new Map<string, AST.PersonaVerifyBinding>();
+    let verifyBlock: AST.PersonaVerifyDeclaration | null = null;
+    let onViolation: AST.PersonaOnViolationDeclaration | null = null;
+
+    for (const member of decl.body.members) {
+      if (member.kind === 'PersonaVerifyDeclaration') {
+        const block = member as AST.PersonaVerifyDeclaration;
+        if (verifyBlock) {
+          this.error(
+            `Duplicate verify block in persona '${decl.id.name}'`,
+            block.span,
+            ErrorCode.SEMANTIC_DUPLICATE_PERSONA_CONTRACT,
+            'Declare every contract in a single verify block'
+          );
+          continue;
+        }
+        verifyBlock = block;
+      } else if (member.kind === 'PersonaOnViolationDeclaration') {
+        const block = member as AST.PersonaOnViolationDeclaration;
+        if (onViolation) {
+          this.error(
+            `Duplicate on_violation in persona '${decl.id.name}'`,
+            block.span,
+            ErrorCode.SEMANTIC_DUPLICATE_PERSONA_CONTRACT,
+            'Declare a single violation policy'
+          );
+          continue;
+        }
+        onViolation = block;
+      }
+    }
+
+    if (verifyBlock) {
+      if (verifyBlock.bindings.length === 0) {
+        this.error(
+          `Empty verify block in persona '${decl.id.name}'`,
+          verifyBlock.span,
+          ErrorCode.SEMANTIC_UNKNOWN_GATE,
+          'Bind at least one contract, e.g. verify { secrets: "output.no-secrets" }, or remove the block'
+        );
+      }
+
+      for (const binding of verifyBlock.bindings) {
+        const name = binding.name.name;
+        if (contracts.has(name)) {
+          this.error(
+            `Duplicate contract '${name}' in persona '${decl.id.name}'`,
+            binding.span,
+            ErrorCode.SEMANTIC_DUPLICATE_PERSONA_CONTRACT,
+            'Give each contract a distinct name'
+          );
+          continue;
+        }
+        contracts.set(name, binding);
+
+        const id = binding.verifier.value;
+        if (id.length > 128 || !VERIFIER_ID_PATTERN.test(id)) {
+          this.error(
+            `Invalid verifier identifier "${id}" for contract '${name}': expected lowercase segments separated by "." or "-"`,
+            binding.verifier.span,
+            ErrorCode.SEMANTIC_INVALID_VERIFIER_ID,
+            'Reference a verifier registered by the host application, e.g. "output.no-secrets". A contract never contains a command or a path'
+          );
+        }
+      }
+    }
+
+    if (!onViolation) return;
+
+    // A violation policy with no contract to apply to is declared and inert:
+    // nothing would ever consult it (ADR-004 D2, ADR-005 D4b).
+    if (!verifyBlock) {
+      this.error(
+        `Persona '${decl.id.name}' declares on_violation without a verify block: no contract can be violated`,
+        onViolation.span,
+        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+        'Add a verify block, e.g. verify { secrets: "output.no-secrets" }, or remove on_violation'
+      );
+      return;
+    }
+
+    if (onViolation.policy.kind !== 'ViolationPolicyRegenerate') return;
+
+    const { min, max } = PERSONA_REGENERATE_LIMITS;
+    const attempts = onViolation.policy.attempts;
+
+    if (!attempts) {
+      this.error(
+        `Unbounded regeneration: "regenerate" requires an explicit number of additional attempts`,
+        onViolation.policy.span,
+        ErrorCode.SEMANTIC_INVALID_REGENERATE_BOUND,
+        `Declare the bound, e.g. regenerate(2). Each attempt re-runs the model, so the bound is what caps the cost`
+      );
+      return;
+    }
+
+    if (
+      !Number.isInteger(attempts.value) ||
+      attempts.value < min ||
+      attempts.value > max
+    ) {
+      this.error(
+        `Invalid regeneration bound ${attempts.raw}: expected an integer between ${min} and ${max}`,
+        attempts.span,
+        ErrorCode.SEMANTIC_INVALID_REGENERATE_BOUND,
+        `A regeneration re-runs the model, multiplying worst-case cost by N + 1; use a small number such as regenerate(2)`
+      );
     }
   }
 

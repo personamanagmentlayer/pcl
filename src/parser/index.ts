@@ -384,6 +384,16 @@ export class Parser {
       return this.parseTagBlock();
     }
 
+    // `verify { … }` and `on_violation: …` are contextual: neither word is
+    // reserved, so a persona that uses them as property names still parses.
+    if (this.checkContextual('verify', TokenType.LBRACE)) {
+      return this.parsePersonaVerifyDeclaration();
+    }
+
+    if (this.checkContextual('on_violation', TokenType.COLON)) {
+      return this.parsePersonaOnViolationDeclaration();
+    }
+
     // Method (fn keyword)
     if (this.checkKeyword('fn') || this.checkKeyword('async')) {
       const isAsync = this.matchKeyword('async');
@@ -703,6 +713,96 @@ export class Parser {
     return {
       kind: 'TagBlock',
       items,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `verify { name: "verifier.id" ... }` (ADR-005 D1) */
+  private parsePersonaVerifyDeclaration(): AST.PersonaVerifyDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `verify`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "verify"');
+
+    const bindings: AST.PersonaVerifyBinding[] = [];
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const bindingStart = this.peek().span.start;
+      const name = this.parseIdentifier();
+      this.expect(
+        TokenType.COLON,
+        `Expected ":" after contract name "${name.name}"`
+      );
+      if (!this.check(TokenType.STRING)) {
+        this.error(
+          `Expected a verifier identifier string for contract "${name.name}", e.g. ${name.name}: "output.no-secrets"`
+        );
+      }
+      const verifier = this.parseStringLiteral();
+      bindings.push({
+        kind: 'PersonaVerifyBinding',
+        name,
+        verifier,
+        span: this.makeSpan(bindingStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) {
+        this.consumeOptionalSemicolon();
+      }
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the verify block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaVerifyDeclaration',
+      bindings,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `on_violation: fail` or `on_violation: regenerate(N)` (ADR-005 D4b) */
+  private parsePersonaOnViolationDeclaration(): AST.PersonaOnViolationDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `on_violation`
+    this.expect(TokenType.COLON, 'Expected ":" after "on_violation"');
+
+    const policyStart = this.peek().span.start;
+    const token = this.peek();
+    let policy: AST.ViolationPolicyFail | AST.ViolationPolicyRegenerate;
+
+    if (token.type === TokenType.IDENTIFIER && token.value === 'fail') {
+      this.advance();
+      policy = {
+        kind: 'ViolationPolicyFail',
+        span: this.makeSpan(policyStart, this.previous().span.end),
+      };
+    } else if (
+      token.type === TokenType.IDENTIFIER &&
+      token.value === 'regenerate'
+    ) {
+      this.advance();
+      this.expect(TokenType.LPAREN, 'Expected "(" after "regenerate"');
+      // A missing bound parses so the analyzer can report it with a span and a
+      // fix; the runtime never sees an unbounded policy either way.
+      const attempts = this.check(TokenType.RPAREN)
+        ? null
+        : this.parseNumberLiteral();
+      this.expect(
+        TokenType.RPAREN,
+        'Expected ")" after the regeneration bound, e.g. regenerate(2)'
+      );
+      policy = {
+        kind: 'ViolationPolicyRegenerate',
+        attempts,
+        span: this.makeSpan(policyStart, this.previous().span.end),
+      };
+    } else {
+      this.error('Expected a violation policy: "fail" or "regenerate(N)"');
+    }
+
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaOnViolationDeclaration',
+      policy,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }

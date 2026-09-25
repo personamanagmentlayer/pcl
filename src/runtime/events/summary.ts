@@ -86,6 +86,39 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       );
     }
 
+    case 'persona:contract-failed':
+      return summary(
+        // A rejected generation followed by another attempt is a warning; the
+        // attempt that exhausts the budget is the error the caller will see.
+        event.willRegenerate ? 'warn' : 'error',
+        `Persona "${event.persona.name}" violated contract "${event.contract}" (${event.verifier}) ` +
+          `on attempt ${event.attempt}/${event.maxAttempts}`,
+        compact({
+          personaId: event.persona.id,
+          persona: event.persona.name,
+          contract: event.contract,
+          verifier: event.verifier,
+          status: event.status,
+          attempt: event.attempt,
+          maxAttempts: event.maxAttempts,
+          willRegenerate: event.willRegenerate,
+          evidenceDigest: event.evidenceDigest ?? undefined,
+          durationMs: event.durationMs,
+        })
+      );
+
+    case 'persona:stream-mode':
+      return summary(
+        'info',
+        `Persona "${event.persona.name}" streamed in ${event.mode} mode (${event.reason})`,
+        {
+          personaId: event.persona.id,
+          persona: event.persona.name,
+          mode: event.mode,
+          reason: event.reason,
+        }
+      );
+
     case 'team:formed':
     case 'team:disbanded': {
       const state = event.type === 'team:formed' ? 'formed' : 'disbanded';

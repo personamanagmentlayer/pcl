@@ -584,3 +584,24 @@ function validateCommand(command: string): void {
     );
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              PURE VERIFIERS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * `output.no-secrets` inspects text in-process: no child process, no
+ * container. It is re-exported here so hosts have one place to look for
+ * reference verifiers, but it can be imported directly from
+ * `./no-secrets` by a host that does not want this module's `child_process`
+ * dependency.
+ */
+export {
+  assertBoundedRules,
+  createNoSecretsVerifier,
+  findSecrets,
+  MAX_MATCH_LENGTH,
+  SECRET_RULES,
+  type SecretFinding,
+  type SecretRule,
+} from './no-secrets';

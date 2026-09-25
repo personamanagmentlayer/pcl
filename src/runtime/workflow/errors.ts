@@ -12,12 +12,15 @@
  * | TeamQuorumError                | yes   | yes      | yes      |
  * | TeamMemberTimeoutError         | yes   | yes      | yes      |
  * | GateFailedError                | no    | yes      | **no**   |
+ * | PersonaContractError           | no    | yes      | **no**   |
  * | WorkflowTimeoutError           | no    | no       | no       |
  * | WorkflowCancelledError         | no    | no       | no       |
  * | WorkflowConfigurationError     | no    | no       | no       |
  *
  * A gate failure is never recovered by `fallback`: a fallback that ran after a
- * failed verification would let unverified work through.
+ * failed verification would let unverified work through. The same holds for a
+ * persona contract failure (ADR-005 D4), whose bounded second attempt is a
+ * regeneration handled inside `PersonaInstance`, never a policy applied here.
  *
  * Messages never embed provider response bodies or tool output verbatim; the
  * details of a gate failure travel in `GateFailedError.summary`, already
@@ -31,6 +34,7 @@ export type WorkflowErrorCode =
   | 'TEAM_QUORUM'
   | 'TEAM_MEMBER_TIMEOUT'
   | 'GATE_FAILED'
+  | 'PERSONA_CONTRACT'
   | 'WORKFLOW_TIMEOUT'
   | 'WORKFLOW_CANCELLED'
   | 'WORKFLOW_CONFIGURATION';
@@ -114,6 +118,40 @@ export class GateFailedError extends WorkflowError {
   }
 }
 
+/**
+ * A persona's output did not satisfy its own `verify { }` contract, after any
+ * declared regeneration budget was spent (ADR-005 D4).
+ *
+ * Deliberately not a {@link ProviderInvocationError}: the provider answered,
+ * and the answer is what failed. Deliberately not retryable and not
+ * fallback-eligible — a retry would re-roll a stochastic model until the check
+ * happened to pass, and a fallback persona need not carry the same contract.
+ * A bounded, declared second attempt is handled inside `PersonaInstance`
+ * before this error is ever constructed.
+ */
+export class PersonaContractError extends WorkflowError {
+  readonly code = 'PERSONA_CONTRACT' as const;
+
+  constructor(
+    readonly persona: string,
+    /** Local contract name from the persona's `verify` block. */
+    readonly contract: string,
+    readonly verifier: string,
+    readonly status: 'fail' | 'error',
+    /** Sanitized, truncated verifier output. Untrusted content. */
+    readonly summary: string,
+    readonly evidenceDigest: string | null,
+    /** Generations produced in total, including the first. */
+    readonly attempts: number
+  ) {
+    super(
+      `Persona "${persona}" violated contract "${contract}" (${verifier}): ` +
+        `${status === 'fail' ? 'output rejected' : 'contract could not be evaluated'}` +
+        `${attempts > 1 ? ` after ${attempts} attempts` : ''}`
+    );
+  }
+}
+
 /** The run exceeded the `timeout` declared by the workflow. */
 export class WorkflowTimeoutError extends WorkflowError {
   readonly code = 'WORKFLOW_TIMEOUT' as const;
@@ -152,7 +190,11 @@ export function isRetryable(error: unknown): boolean {
 
 /** Failures a diagnosis persona may address (`on_failure: escalate`). */
 export function isEscalatable(error: unknown): boolean {
-  return isRetryable(error) || error instanceof GateFailedError;
+  return (
+    isRetryable(error) ||
+    error instanceof GateFailedError ||
+    error instanceof PersonaContractError
+  );
 }
 
 /** Failures after which a declared `fallback` persona may run. */

@@ -61,6 +61,8 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'persona:deactivated': 'Persona Deactivated',
     'persona:message': 'Persona Message Received',
     'persona:response': 'Persona Responded',
+    'persona:contract-failed': 'Persona Contract Violated',
+    'persona:stream-mode': 'Persona Stream Mode',
     'team:formed': 'Team Formed',
     'team:disbanded': 'Team Disbanded',
     'team:merge': 'Team Responses Merged',

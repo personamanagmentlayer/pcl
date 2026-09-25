@@ -27,7 +27,8 @@ import type {
 } from '../types';
 import { Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
-import type { VerifierRegistry } from './gates';
+import type { GateOutcome, VerifierRegistry } from './gates';
+import { runVerifier } from './gates';
 import type {
   AIProvider,
   GenerationRequest,
@@ -36,6 +37,7 @@ import type {
 } from './providers';
 import {
   isRetryable,
+  PersonaContractError,
   ProviderInvocationError,
   TeamMemberTimeoutError,
   TeamQuorumError,
@@ -135,6 +137,34 @@ export interface PersonaConfig {
   readonly model: string | null;
   /** Ask providers to cache the system prompt (`prompt_cache: true`). */
   readonly promptCache: boolean;
+  /**
+   * Verified output contract: `verify { name: "verifier.id" }` (ADR-005 D1).
+   * Empty for a persona that declares none, which then runs exactly as before.
+   */
+  readonly verify: readonly PersonaContractBinding[];
+  /** What happens when the contract is violated (ADR-005 D4b). */
+  readonly onViolation: ViolationPolicy;
+}
+
+/** One `verify` binding: a local contract name and the verifier it names. */
+export interface PersonaContractBinding {
+  readonly name: string;
+  readonly verifier: string;
+}
+
+/**
+ * `fail` refuses the output. `regenerate` re-samples the model up to
+ * `attempts` extra times, each sample verified independently; the bound is
+ * checked at compile time and re-checked here, so it is never unbounded.
+ */
+export type ViolationPolicy =
+  | { readonly kind: 'fail' }
+  | { readonly kind: 'regenerate'; readonly attempts: number };
+
+/** The first binding a generation failed, with the verifier's outcome. */
+interface ContractViolation {
+  readonly outcome: GateOutcome;
+  readonly status: 'fail' | 'error';
 }
 
 /** Concrete model (and optionally provider) a host assigns to a tier. */
@@ -250,6 +280,43 @@ export type RuntimeEvent =
   | { type: 'persona:deactivated'; persona: PersonaState }
   | { type: 'persona:message'; persona: PersonaState; message: Message }
   | { type: 'persona:response'; persona: PersonaState; response: Response }
+  | {
+      /**
+       * A generation failed the persona's `verify` contract (ADR-005 D2).
+       * Emitted for every attempt, so a persona that quietly needs several
+       * samples to satisfy its own contract is visible. `willRegenerate` says
+       * whether another sample follows. No `persona:response` is emitted for
+       * the rejected output.
+       *
+       * Like `workflow:gate`, this carries the evidence *digest* and not the
+       * verifier's summary: the summary is untrusted text that may quote the
+       * output, so it travels only in `PersonaContractError`, to the caller
+       * already receiving the failure.
+       */
+      type: 'persona:contract-failed';
+      persona: PersonaState;
+      contract: string;
+      verifier: string;
+      status: 'fail' | 'error';
+      attempt: number;
+      maxAttempts: number;
+      willRegenerate: boolean;
+      /** SHA-256 of the verifier evidence; the evidence is not in the event. */
+      evidenceDigest: string | null;
+      durationMs: number;
+    }
+  | {
+      /**
+       * Which streaming regime an invocation of `processStream` actually ran
+       * in (ADR-005 D3). `buffered` means the caller receives one chunk: the
+       * contract or the provider could not deliver incrementally. Announced
+       * rather than left silent.
+       */
+      type: 'persona:stream-mode';
+      persona: PersonaState;
+      mode: 'incremental' | 'buffered';
+      reason: 'streaming' | 'contract' | 'provider' | 'no-provider';
+    }
   | { type: 'team:formed'; team: TeamState }
   | { type: 'team:disbanded'; team: TeamState }
   | {
@@ -368,6 +435,8 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   tier: null,
   model: null,
   promptCache: false,
+  verify: [],
+  onViolation: { kind: 'fail' },
 };
 
 /**
@@ -381,6 +450,8 @@ export class PersonaInstance {
   private provider: AIProvider | null = null;
   /** A tier the persona declares but the host did not map (fail closed). */
   private unresolvedTier: PersonaTier | null = null;
+  /** Host allowlist backing the `verify` contract; null when none applies. */
+  private verifiers: VerifierRegistry | null = null;
 
   constructor(
     id: string,
@@ -443,6 +514,15 @@ export class PersonaInstance {
   }
 
   /**
+   * Supplies the host allowlist the `verify` contract resolves against. The
+   * same registry gates use: a persona contract never gets a second, laxer
+   * one (ADR-005 D1).
+   */
+  setVerifiers(registry: VerifierRegistry | null): void {
+    this.verifiers = registry;
+  }
+
+  /**
    * Activate the persona
    */
   activate(): void {
@@ -476,7 +556,12 @@ export class PersonaInstance {
   }
 
   /**
-   * Process a message and generate a response
+   * Process a message and generate a response.
+   *
+   * This is the single point where a persona's `verify` contract is enforced
+   * (ADR-005 D2). `Runtime.send`, the workflow persona step and the team
+   * member all reach the provider through here, so the contract covers the
+   * three paths by construction rather than by three copies of the check.
    */
   async process(
     message: Message,
@@ -491,16 +576,140 @@ export class PersonaInstance {
 
     this.emit({ type: 'persona:message', persona: this.state, message });
 
-    // Generate response using provider
-    const response = await this.generateResponse(message, history, options);
-
-    // Update stats
-    const duration = Date.now() - startTime;
-    this.updateStats(duration);
+    const response = await this.generateVerified(
+      message,
+      history,
+      options,
+      startTime
+    );
 
     this.emit({ type: 'persona:response', persona: this.state, response });
 
     return response;
+  }
+
+  /**
+   * Generate, and enforce the contract before anything is returned.
+   *
+   * A persona with no `verify` block runs no verifier and costs nothing extra.
+   * Under a contract, each generation is verified on its own; a rejected one
+   * is never returned, never emitted as `persona:response` and never written
+   * to memory (only the input message is). Its tokens are still counted, by
+   * `generateResponse`, so accounting does not hide rejected work.
+   */
+  private async generateVerified(
+    message: Message,
+    history: readonly Message[],
+    options: InvocationOptions,
+    startTime: number
+  ): Promise<Response> {
+    const contract = this.state.config.verify;
+
+    if (contract.length === 0) {
+      const response = await this.generateResponse(message, history, options);
+      this.updateStats(Date.now() - startTime);
+      return response;
+    }
+
+    const policy = this.state.config.onViolation;
+    const maxAttempts = policy.kind === 'regenerate' ? policy.attempts + 1 : 1;
+
+    let violation: ContractViolation | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const response = await this.generateResponse(message, history, options);
+      violation = await this.checkContract(response, contract, options);
+
+      if (!violation) {
+        this.updateStats(Date.now() - startTime);
+        return response;
+      }
+
+      const willRegenerate = attempt < maxAttempts;
+      this.emit({
+        type: 'persona:contract-failed',
+        persona: this.state,
+        contract: violation.outcome.gate,
+        verifier: violation.outcome.verifier,
+        status: violation.status,
+        attempt,
+        maxAttempts,
+        willRegenerate,
+        evidenceDigest: violation.outcome.evidenceDigest,
+        durationMs: violation.outcome.durationMs,
+      });
+    }
+
+    // Stats are updated on the way out too: the invocation happened, took
+    // time and spent tokens, and an average that ignored rejections would
+    // understate what the persona actually costs.
+    this.updateStats(Date.now() - startTime);
+
+    /* c8 ignore next 3 -- the loop always assigns a violation before exiting */
+    if (!violation) {
+      throw new Error('Contract verification produced no outcome');
+    }
+
+    throw new PersonaContractError(
+      this.state.name,
+      violation.outcome.gate,
+      violation.outcome.verifier,
+      violation.status,
+      violation.outcome.summary,
+      violation.outcome.evidenceDigest,
+      maxAttempts
+    );
+  }
+
+  /**
+   * Runs every bound verifier over one generation, in declaration order,
+   * stopping at the first that does not pass. Returns null when the output
+   * satisfies the whole contract.
+   *
+   * The subject is model output: untrusted data, handed to the verifier as
+   * data and never as a command (ADR-005 D5). An unregistered verifier is a
+   * configuration error, not a skipped check — but `Runtime.load` refuses the
+   * persona before this point, so reaching it means the instance was built by
+   * hand.
+   */
+  private async checkContract(
+    response: Response,
+    contract: readonly PersonaContractBinding[],
+    options: InvocationOptions
+  ): Promise<ContractViolation | null> {
+    const registry = this.verifiers;
+    // Cancelling the run cancels the verification with it; without a caller
+    // signal the verifier's own timeout is the only bound, as for a gate.
+    const signal = options.signal ?? new AbortController().signal;
+
+    for (const binding of contract) {
+      const verifier = registry?.get(binding.verifier);
+      if (!verifier) {
+        throw new WorkflowConfigurationError(
+          `Persona "${this.state.name}" binds contract "${binding.name}" to unregistered verifier "${binding.verifier}"`
+        );
+      }
+
+      const outcome = await runVerifier(
+        verifier,
+        {
+          workflow: this.state.name,
+          runId: options.metadata?.runId ?? response.id,
+          stepId: options.metadata?.stepId ?? response.id,
+          gate: binding.name,
+          verifier: binding.verifier,
+          subject: response.content,
+          origin: { kind: 'persona-contract', persona: this.state.name },
+        },
+        signal
+      );
+
+      if (outcome.status !== 'pass') {
+        return { outcome, status: outcome.status };
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -523,25 +732,41 @@ export class PersonaInstance {
 
     this.assertTierResolved();
 
-    // If no provider, yield single chunk with placeholder
-    if (!this.provider) {
-      const response = this.placeholderResponse(
+    // Which streaming regime this invocation can actually run in, and why
+    // (ADR-005 D3). A contract needs the whole output before any of it may
+    // leave, so it buffers; so does a provider that cannot stream. Either way
+    // the caller is told, instead of silently receiving a single chunk.
+    const mode = this.resolveStreamMode();
+
+    if (mode.mode === 'buffered') {
+      this.emit({
+        type: 'persona:stream-mode',
+        persona: this.state,
+        mode: 'buffered',
+        reason: mode.reason,
+      });
+      // Same path as `process`: the contract is enforced, stats are updated
+      // and `persona:response` is emitted — which the previous non-streaming
+      // fallback did neither of.
+      const response = await this.generateVerified(
         message,
-        Date.now() - startTime
+        history,
+        options,
+        startTime
       );
+      this.emit({ type: 'persona:response', persona: this.state, response });
       yield { chunk: response.content, done: true, response };
       return;
     }
 
-    // Check if provider supports streaming
-    if (!this.provider.capabilities.streaming) {
-      // Fall back to non-streaming
-      const response = await this.generateResponse(message, history, options);
-      yield { chunk: response.content, done: true, response };
-      return;
-    }
+    this.emit({
+      type: 'persona:stream-mode',
+      persona: this.state,
+      mode: 'incremental',
+      reason: 'streaming',
+    });
 
-    const provider = this.provider;
+    const provider = this.provider as AIProvider;
     let fullContent = '';
 
     try {
@@ -605,6 +830,31 @@ export class PersonaInstance {
         cause: error,
       });
     }
+  }
+
+  /**
+   * Decides the streaming regime of one `processStream` invocation.
+   *
+   * A `verify` contract forces `buffered` for now: deciding a contract on a
+   * prefix requires every bound verifier to declare a hold-back window
+   * (`Verifier.streaming`), and the incremental path that would consume it is
+   * not implemented yet. Until it is, buffering is the regime that enforces
+   * the contract without ever releasing an unverified byte.
+   */
+  private resolveStreamMode():
+    | { mode: 'incremental' }
+    | {
+        mode: 'buffered';
+        reason: 'contract' | 'provider' | 'no-provider';
+      } {
+    if (!this.provider) return { mode: 'buffered', reason: 'no-provider' };
+    if (this.state.config.verify.length > 0) {
+      return { mode: 'buffered', reason: 'contract' };
+    }
+    if (!this.provider.capabilities.streaming) {
+      return { mode: 'buffered', reason: 'provider' };
+    }
+    return { mode: 'incremental' };
   }
 
   /**
@@ -1696,6 +1946,22 @@ export class Runtime {
     // Extract configuration from declaration
     const config = this.extractPersonaConfig(decl);
 
+    // A contract bound to a verifier the host never registered is refused
+    // here, at load, rather than at the invocation that would have run it: a
+    // missing check must never be a check that silently does not happen
+    // (ADR-005 D1, D5).
+    for (const binding of config.verify ?? []) {
+      if (!this.config.verifiers?.has(binding.verifier)) {
+        const known = this.config.verifiers?.ids() ?? [];
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" binds contract "${binding.name}" to verifier "${binding.verifier}", which the host has not registered. ` +
+            (known.length > 0
+              ? `Registered verifiers: ${known.join(', ')}.`
+              : 'No verifier is registered: pass a VerifierRegistry as RuntimeConfig.verifiers.')
+        );
+      }
+    }
+
     // Provider resolution: explicit per-persona provider, then the tier
     // mapping, then the default provider. A declared tier the host did not
     // map fails at invocation instead of silently using the default model.
@@ -1715,6 +1981,8 @@ export class Runtime {
     if (!explicit && config.tier && !binding) {
       instance.setUnresolvedTier(config.tier);
     }
+
+    instance.setVerifiers(this.config.verifiers ?? null);
 
     // Forward events
     instance.on((event) => this.emit(event));
@@ -1738,6 +2006,8 @@ export class Runtime {
       tags?: string[];
       tier?: PersonaTier | null;
       promptCache?: boolean;
+      verify?: PersonaContractBinding[];
+      onViolation?: ViolationPolicy;
     } = {};
 
     for (const member of decl.body.members) {
@@ -1845,6 +2115,28 @@ export class Runtime {
           );
           break;
         }
+
+        case 'PersonaVerifyDeclaration': {
+          const block = member as AST.PersonaVerifyDeclaration;
+          config.verify = block.bindings.map((binding) => ({
+            name: binding.name.name,
+            verifier: binding.verifier.value,
+          }));
+          break;
+        }
+
+        case 'PersonaOnViolationDeclaration': {
+          const block = member as AST.PersonaOnViolationDeclaration;
+          // The analyzer refuses a regeneration without a literal bound; a
+          // declaration that reached here without one is still refused rather
+          // than defaulted, so no path produces an unbounded policy.
+          config.onViolation =
+            block.policy.kind === 'ViolationPolicyRegenerate' &&
+            block.policy.attempts
+              ? { kind: 'regenerate', attempts: block.policy.attempts.value }
+              : { kind: 'fail' };
+          break;
+        }
       }
     }
 
@@ -1862,6 +2154,7 @@ export class Runtime {
     const memberNames: string[] = [];
     let mergeMode: MergeMode = 'primary';
     let primaryName: string | null = null;
+    let quorum: { required: number; total: number } | null = null;
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -1888,6 +2181,21 @@ export class Runtime {
           }
           break;
         }
+
+        case 'TeamQuorumDeclaration': {
+          // Until this was read, a declared `quorum: 1/2` was dropped and
+          // `collectResponses` fell back to requiring every member — so the
+          // declaration changed nothing, and a team that meant to tolerate a
+          // missing opinion did not. ADR-005 D4 depends on it: a member whose
+          // contract fails counts as absent, and only the quorum decides
+          // whether the team can proceed without it.
+          const quorumDecl = member as AST.TeamQuorumDeclaration;
+          quorum = {
+            required: quorumDecl.required.value,
+            total: quorumDecl.total.value,
+          };
+          break;
+        }
       }
     }
 
@@ -1896,8 +2204,22 @@ export class Runtime {
       .map((n) => this.personas.get(n))
       .filter((p): p is PersonaInstance => p !== undefined);
 
+    // The analyzer refuses a quorum that exceeds the member count or its own
+    // total (E_SEMANTIC_003). Re-checked here because a Runtime can be handed
+    // an AST that never went through it, and a quorum nobody can satisfy must
+    // fail loudly rather than turn every run into a quorum error.
+    if (
+      quorum &&
+      (quorum.required < 1 || quorum.required > memberNames.length)
+    ) {
+      throw new WorkflowConfigurationError(
+        `Team "${name}" declares quorum ${quorum.required}/${quorum.total}, which ${memberNames.length} member(s) cannot satisfy`
+      );
+    }
+
     const teamConfig: Partial<TeamConfig> = {
       mergeMode,
+      ...(quorum ? { quorum } : {}),
     };
 
     const instance = new TeamInstance(name, name, memberInstances, teamConfig);

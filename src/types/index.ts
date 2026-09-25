@@ -1130,6 +1130,8 @@ export const ErrorCode = {
   SEMANTIC_INVALID_TIER: 'E_SEMANTIC_020',
   SEMANTIC_PROPERTY_NOT_APPLIED: 'E_SEMANTIC_021',
   SEMANTIC_UNSUPPORTED_LOOP_CONTROL: 'E_SEMANTIC_022',
+  SEMANTIC_DUPLICATE_PERSONA_CONTRACT: 'E_SEMANTIC_023',
+  SEMANTIC_INVALID_REGENERATE_BOUND: 'E_SEMANTIC_024',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
@@ -1143,6 +1145,19 @@ export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
 
 /** Allowed values of `retry: N` / `retry: { count: N }` (additional attempts). */
 export const WORKFLOW_RETRY_LIMITS = { min: 0, max: 10 } as const;
+
+/**
+ * Allowed values of `on_violation: regenerate(N)` — additional generations
+ * attempted after a persona contract violation (ADR-005 D4b).
+ *
+ * The ceiling is deliberately lower than {@link WORKFLOW_RETRY_LIMITS} and
+ * unrelated to {@link WORKFLOW_ITERATION_LIMITS}: a regeneration re-runs the
+ * model, so worst-case cost and latency are multiplied by `N + 1` on *every*
+ * invocation of the persona, not once per workflow. A persona that needs more
+ * than three samples to satisfy its own contract has a prompt problem that a
+ * larger bound would only hide.
+ */
+export const PERSONA_REGENERATE_LIMITS = { min: 1, max: 3 } as const;
 
 /** Allowed values of the round bound in `on_failure: escalate(Persona, N)`. */
 export const WORKFLOW_ESCALATION_LIMITS = { min: 1, max: 10 } as const;

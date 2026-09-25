@@ -24,8 +24,21 @@ import { WorkflowCancelledError } from '../workflow/errors';
 
 export type VerifierStatus = 'pass' | 'fail' | 'error';
 
+/**
+ * What this verification belongs to. A verifier that behaves the same either
+ * way can ignore it; one that reports or logs should not have to guess, and
+ * must not read `workflow` as though it were always a workflow name.
+ */
+export type VerifierOrigin =
+  | { readonly kind: 'workflow-gate' }
+  | { readonly kind: 'persona-contract'; readonly persona: string };
+
 export interface VerifierContext {
-  /** Name of the workflow being executed. */
+  /**
+   * Name of the workflow being executed — or, when `origin.kind` is
+   * `persona-contract`, the name of the persona whose output is under
+   * verification (ADR-005 D2). Correlation label, never a path or a command.
+   */
   readonly workflow: string;
   /** Identifier of the workflow run. */
   readonly runId: string;
@@ -42,6 +55,8 @@ export interface VerifierContext {
   readonly subject: string;
   /** Host-provided working directory (e.g. a transaction worktree). */
   readonly workspace?: string;
+  /** Defaults to a workflow gate, which is what every caller was before. */
+  readonly origin?: VerifierOrigin;
   /** Aborted on timeout or when the run is cancelled. */
   readonly signal: AbortSignal;
 }
@@ -54,11 +69,27 @@ export interface VerifierResult {
   readonly evidence?: unknown;
 }
 
+/**
+ * Whether a verifier can decide on a prefix of the output (ADR-005 D3).
+ *
+ * `'whole'` — the verdict does not exist before the output is complete: schema
+ * conformance, required structure, citation completeness, a token budget.
+ *
+ * `{ holdBackChars }` — the verifier is decidable over a prefix *and monotone
+ * in violations*: once a violation appears in a prefix it never disappears,
+ * and any detectable span is at most `holdBackChars` characters long. The host
+ * makes that claim and owns it, exactly as it owns the verifier's correctness;
+ * no test here can check it.
+ */
+export type VerifierStreaming = 'whole' | { readonly holdBackChars: number };
+
 export interface Verifier {
   /** Identifier referenced by PCL files, e.g. `typescript.typecheck`. */
   readonly id: string;
   /** Per-verifier timeout; defaults to {@link DEFAULT_VERIFIER_TIMEOUT_MS}. */
   readonly timeoutMs?: number;
+  /** Streaming capability; defaults to `'whole'` (ADR-005 D3). */
+  readonly streaming?: VerifierStreaming;
   run(context: VerifierContext): Promise<VerifierResult>;
 }
 
@@ -98,6 +129,15 @@ export class VerifierRegistry {
       throw new Error(
         `Invalid timeout for verifier "${verifier.id}": expected a positive integer number of milliseconds`
       );
+    }
+    const streaming = verifier.streaming;
+    if (streaming !== undefined && streaming !== 'whole') {
+      const holdBack = streaming.holdBackChars;
+      if (!Number.isInteger(holdBack) || holdBack <= 0) {
+        throw new Error(
+          `Invalid streaming capability for verifier "${verifier.id}": holdBackChars must be a positive integer, or declare "whole"`
+        );
+      }
     }
     this.verifiers.set(verifier.id, verifier);
     return this;
