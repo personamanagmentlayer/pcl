@@ -5,8 +5,8 @@ A persona can be written in **`.pcl`**, **`.yaml` / `.yml`**, **`.json`** or
 grammar, not four dialects. Semantic analysis, `pcl check`, code generation and
 the runtime never learn which format a persona came from.
 
-Decided by [ADR-006](https://github.com/…/ADR-006) — `.pcl` is the reference
-grammar, and where two spellings disagree, `.pcl` decides.
+`.pcl` is the reference grammar: where two spellings disagree, `.pcl` decides,
+and a divergence in a document reader is a bug rather than a dialect.
 
 ```bash
 pcl check personas/auditor.yaml
