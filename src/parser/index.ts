@@ -394,6 +394,10 @@ export class Parser {
       return this.parsePersonaOnViolationDeclaration();
     }
 
+    if (this.checkContextual('on_stream', TokenType.COLON)) {
+      return this.parsePersonaOnStreamDeclaration();
+    }
+
     // Method (fn keyword)
     if (this.checkKeyword('fn') || this.checkKeyword('async')) {
       const isAsync = this.matchKeyword('async');
@@ -803,6 +807,31 @@ export class Parser {
     return {
       kind: 'PersonaOnViolationDeclaration',
       policy,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `on_stream: auto | buffer | refuse` (ADR-005 D3) */
+  private parsePersonaOnStreamDeclaration(): AST.PersonaOnStreamDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `on_stream`
+    this.expect(TokenType.COLON, 'Expected ":" after "on_stream"');
+
+    const token = this.peek();
+    const modes = ['auto', 'buffer', 'refuse'] as const;
+    const mode = modes.find(
+      (m) => token.type === TokenType.IDENTIFIER && token.value === m
+    );
+
+    if (!mode) {
+      this.error('Expected a streaming policy: "auto", "buffer" or "refuse"');
+    }
+    this.advance();
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaOnStreamDeclaration',
+      mode,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }

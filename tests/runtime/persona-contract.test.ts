@@ -21,6 +21,11 @@ import {
   type RuntimeEvent,
   type Verifier,
 } from '../../src/runtime';
+import type {
+  AIProvider,
+  GenerationChunk,
+  GenerationResponse,
+} from '../../src/runtime/providers';
 import {
   PersonaContractError,
   WorkflowConfigurationError,
@@ -53,6 +58,7 @@ function subjectVerifier(
 interface Options {
   readonly script?: Script;
   readonly verifiers?: readonly Verifier[];
+  readonly provider?: AIProvider;
 }
 
 function build(source: string, options: Options = {}) {
@@ -63,7 +69,7 @@ function build(source: string, options: Options = {}) {
   const verifiers = new VerifierRegistry(options.verifiers ?? []);
   const runtime = createRuntime({ verifiers });
   runtime.setDefaultProvider(
-    new ScriptedProvider({ script: options.script ?? {} })
+    options.provider ?? new ScriptedProvider({ script: options.script ?? {} })
   );
 
   const events: RuntimeEvent[] = [];
@@ -532,5 +538,415 @@ describe('streaming under contract (ADR-005 D3)', () => {
     expect(of('persona:stream-mode').map((e) => [e.mode, e.reason])).toEqual([
       ['incremental', 'streaming'],
     ]);
+  });
+});
+
+/**
+ * A provider that really streams: `ScriptedProvider` yields the whole answer
+ * as one chunk, which would make every hold-back assertion below pass without
+ * exercising the window at all.
+ */
+class ChunkedProvider implements AIProvider {
+  readonly name = 'chunked';
+  readonly capabilities = {
+    streaming: true,
+    toolCalling: false,
+    vision: false,
+    maxTokens: 1_000_000,
+    maxContextWindow: 1_000_000,
+    models: [],
+  };
+
+  constructor(
+    private readonly content: string,
+    private readonly size = 3
+  ) {}
+
+  generateResponse(): Promise<GenerationResponse> {
+    return Promise.resolve({
+      content: this.content,
+      finishReason: 'stop' as const,
+      usage: {
+        promptTokens: 1,
+        completionTokens: 1,
+        totalTokens: 2,
+      },
+    });
+  }
+
+  async *streamResponse(): AsyncIterable<GenerationChunk> {
+    const pieces: string[] = [];
+    for (let i = 0; i < this.content.length; i += this.size) {
+      pieces.push(this.content.slice(i, i + this.size));
+    }
+    for (const [index, content] of pieces.entries()) {
+      const last = index === pieces.length - 1;
+      yield {
+        content,
+        done: last,
+        ...(last
+          ? {
+              finishReason: 'stop' as const,
+              usage: {
+                promptTokens: 1,
+                completionTokens: 1,
+                totalTokens: 2,
+              },
+            }
+          : {}),
+      };
+    }
+  }
+
+  countTokens(text: string): number {
+    return Math.ceil(text.length / 4);
+  }
+}
+
+/** A prefix-decidable verifier: fails as soon as `needle` appears. */
+function prefixVerifier(
+  id: string,
+  needle: string,
+  holdBackChars: number
+): Verifier & { subjects: string[] } {
+  const subjects: string[] = [];
+  return {
+    id,
+    subjects,
+    streaming: { holdBackChars },
+    run(context) {
+      subjects.push(context.subject);
+      return Promise.resolve(
+        context.subject.includes(needle)
+          ? { status: 'fail', summary: 'forbidden token' }
+          : { status: 'pass', summary: 'ok' }
+      );
+    },
+  };
+}
+
+const streamOf = (runtime: ReturnType<typeof build>['runtime'], name: string) =>
+  runtime.getPersona(name)!.processStream({
+    id: 'm1',
+    from: null,
+    to: name,
+    content: 'hello',
+    metadata: {},
+    timestamp: new Date(),
+  });
+
+async function drain(stream: ReturnType<typeof streamOf>) {
+  const chunks: string[] = [];
+  for (
+    let next = await stream.next();
+    next.done !== true;
+    next = await stream.next()
+  ) {
+    chunks.push(next.value.chunk);
+    if (next.value.done) break;
+  }
+  return chunks;
+}
+
+describe('incremental streaming under contract (ADR-005 D3)', () => {
+  const source = (policy = '') => `
+persona Guarded {
+  intent: "answer"
+  verify { clean: "demo.prefix" }
+${policy}
+}
+`;
+
+  it('streams incrementally when every verifier decides on a prefix', async () => {
+    const { runtime, of } = build(source(), {
+      provider: new ChunkedProvider('hello world, all fine here'),
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+    });
+    runtime.activate('Guarded');
+
+    const chunks = await drain(streamOf(runtime, 'Guarded'));
+
+    expect(chunks.join('')).toBe('hello world, all fine here');
+    // Really incremental: more than the single chunk a buffered stream yields.
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(of('persona:stream-mode').map((e) => [e.mode, e.reason])).toEqual([
+      ['incremental', 'contract'],
+    ]);
+    expect(of('persona:stream-mode')[0].holdBackChars).toBe(4);
+  });
+
+  it('never releases the bytes carrying a violation', async () => {
+    const { runtime, of } = build(source(), {
+      provider: new ChunkedProvider(
+        'a long clean opening that streams first, then BAD, then a tail'
+      ),
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+    });
+    runtime.activate('Guarded');
+
+    const stream = streamOf(runtime, 'Guarded');
+    const released: string[] = [];
+    await expect(
+      (async () => {
+        for (
+          let next = await stream.next();
+          next.done !== true;
+          next = await stream.next()
+        ) {
+          released.push(next.value.chunk);
+          if (next.value.done) break;
+        }
+      })()
+    ).rejects.toBeInstanceOf(PersonaContractError);
+
+    // Discriminating on both sides: the stream had really begun delivering
+    // before the violation appeared, and the violating bytes still never left.
+    expect(released.length).toBeGreaterThan(1);
+    expect(released.join('')).toContain('a long clean opening');
+    expect(released.join('')).not.toContain('BAD');
+    expect(of('persona:response')).toEqual([]);
+    expect(of('persona:contract-failed')).toHaveLength(1);
+  });
+
+  it('holds back the window even when the output ends clean', async () => {
+    // The tail withheld during the stream must still be delivered once the
+    // complete output is verified, or the caller silently loses characters.
+    const { runtime } = build(source(), {
+      provider: new ChunkedProvider('abcdefghijklmnop'),
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 6)],
+    });
+    runtime.activate('Guarded');
+
+    expect((await drain(streamOf(runtime, 'Guarded'))).join('')).toBe(
+      'abcdefghijklmnop'
+    );
+  });
+
+  it('a contract violation stays a contract failure, not a provider failure', async () => {
+    const { runtime } = build(source(), {
+      provider: new ChunkedProvider('BAD'),
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+    });
+    runtime.activate('Guarded');
+
+    await expect(drain(streamOf(runtime, 'Guarded'))).rejects.toSatisfy(
+      (e: unknown) => e instanceof PersonaContractError
+    );
+  });
+
+  it('buffers instead when a verifier needs the whole output', async () => {
+    const { runtime, of } = build(source(), {
+      script: { Guarded: [{ content: 'fine' }] },
+      verifiers: [subjectVerifier('demo.prefix', () => 'pass')],
+    });
+    runtime.activate('Guarded');
+
+    await drain(streamOf(runtime, 'Guarded'));
+    expect(of('persona:stream-mode').map((e) => [e.mode, e.reason])).toEqual([
+      ['buffered', 'contract'],
+    ]);
+  });
+
+  it('buffers when a regeneration policy is declared, so the policy still works', async () => {
+    // An incremental stream cannot withdraw bytes, so it would silently
+    // disable `regenerate`.
+    const { runtime, of } = build(source('  on_violation: regenerate(1)'), {
+      script: { Guarded: [{ content: 'fine' }] },
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+    });
+    runtime.activate('Guarded');
+
+    await drain(streamOf(runtime, 'Guarded'));
+    expect(of('persona:stream-mode').map((e) => [e.mode, e.reason])).toEqual([
+      ['buffered', 'regenerate'],
+    ]);
+  });
+
+  it('buffers on demand with on_stream: buffer', async () => {
+    const { runtime, of } = build(source('  on_stream: buffer'), {
+      script: { Guarded: [{ content: 'fine' }] },
+      verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+    });
+    runtime.activate('Guarded');
+
+    await drain(streamOf(runtime, 'Guarded'));
+    expect(of('persona:stream-mode').map((e) => [e.mode, e.reason])).toEqual([
+      ['buffered', 'declared'],
+    ]);
+  });
+});
+
+describe('on_stream: refuse (ADR-005 D3)', () => {
+  it('fails rather than buffering when the contract cannot stream', async () => {
+    const { runtime } = build(
+      `
+persona Guarded {
+  intent: "answer"
+  verify { clean: "demo.clean" }
+  on_stream: refuse
+}
+`,
+      {
+        script: { Guarded: [{ content: 'fine' }] },
+        verifiers: [subjectVerifier('demo.clean', () => 'pass')],
+      }
+    );
+    runtime.activate('Guarded');
+
+    await expect(drain(streamOf(runtime, 'Guarded'))).rejects.toThrow(
+      /declares on_stream: refuse and cannot stream incrementally \(contract\)/
+    );
+  });
+
+  it('still streams when the contract is prefix-decidable', async () => {
+    const { runtime, of } = build(
+      `
+persona Guarded {
+  intent: "answer"
+  verify { clean: "demo.prefix" }
+  on_stream: refuse
+}
+`,
+      {
+        script: { Guarded: [{ content: 'all fine' }] },
+        verifiers: [prefixVerifier('demo.prefix', 'BAD', 4)],
+      }
+    );
+    runtime.activate('Guarded');
+
+    expect((await drain(streamOf(runtime, 'Guarded'))).join('')).toBe(
+      'all fine'
+    );
+    expect(of('persona:stream-mode')[0].mode).toBe('incremental');
+  });
+});
+
+describe('team conflict order (wired with its consumer)', () => {
+  // `conflict: A > B` was inert at both ends: never extracted by
+  // `Runtime.load`, never read by `TeamInstance`. Wiring the declaration
+  // alone would have produced another inert field, so the selecting merges
+  // consult it and `TeamStats.conflictsResolved` — a stat the MCP server
+  // reports and nothing ever incremented — now counts.
+  const team = (merge: string, conflict = 'conflict: B > A') => `
+persona A { intent: "a" }
+persona B { intent: "b" }
+team T {
+  members: [A, B]
+  merge: ${merge}
+  ${conflict}
+}
+`;
+
+  const equallyConfident = {
+    A: [{ content: 'from A' }],
+    B: [{ content: 'from B' }],
+  };
+
+  it('carries the declared order into the team config', () => {
+    const { runtime } = build(team('primary'));
+    expect(runtime.getTeam('T')!.getState().config.conflictOrder).toEqual([
+      'B',
+      'A',
+    ]);
+  });
+
+  it('decides who stands in when the primary member drops out', async () => {
+    // `merge: primary` consults the order only when the primary is absent —
+    // here because its contract failed — instead of falling back to the
+    // arbitrary arrival order.
+    const { runtime } = build(
+      `
+persona A { intent: "a" verify { clean: "demo.clean" } }
+persona B { intent: "b" }
+persona C { intent: "c" }
+team T {
+  members: [A, B, C]
+  merge: primary
+  quorum: 2/3
+  conflict: C > B > A
+}
+`,
+      {
+        script: {
+          A: [{ content: 'from A' }],
+          B: [{ content: 'from B' }],
+          C: [{ content: 'from C' }],
+        },
+        verifiers: [subjectVerifier('demo.clean', () => 'fail')],
+      }
+    );
+    for (const name of ['A', 'B', 'C']) runtime.activate(name);
+
+    const result = await runtime.sendToTeam('T', 'hello');
+    if (!result.ok) throw result.error;
+    expect(result.value.content).toBe('from C');
+  });
+
+  it('defers to the declared primary rather than the first member listed', async () => {
+    // `primary: B` was computed by the loader and thrown away, so the team
+    // deferred to whichever member came first.
+    const { runtime } = build(
+      `
+persona A { intent: "a" }
+persona B { intent: "b" }
+team T { members: [A, B] primary: B merge: primary }
+`,
+      { script: equallyConfident }
+    );
+    runtime.activate('A');
+    runtime.activate('B');
+
+    const result = await runtime.sendToTeam('T', 'hello');
+    if (!result.ok) throw result.error;
+    expect(result.value.content).toBe('from B');
+  });
+
+  it('breaks a confidence tie in majority', async () => {
+    const { runtime } = build(team('majority'), { script: equallyConfident });
+    runtime.activate('A');
+    runtime.activate('B');
+
+    const result = await runtime.sendToTeam('T', 'hello');
+    if (!result.ok) throw result.error;
+    expect(result.value.content).toBe('from B');
+  });
+
+  it('counts a resolved conflict in the team stats', async () => {
+    const { runtime } = build(team('majority'), { script: equallyConfident });
+    runtime.activate('A');
+    runtime.activate('B');
+    await runtime.sendToTeam('T', 'hello');
+
+    expect(runtime.getTeam('T')!.getState().stats.conflictsResolved).toBe(1);
+  });
+
+  it('counts nothing when the order agrees with arrival order', async () => {
+    const { runtime } = build(team('majority', 'conflict: A > B'), {
+      script: equallyConfident,
+    });
+    runtime.activate('A');
+    runtime.activate('B');
+
+    const result = await runtime.sendToTeam('T', 'hello');
+    if (!result.ok) throw result.error;
+    expect(result.value.content).toBe('from A');
+    expect(runtime.getTeam('T')!.getState().stats.conflictsResolved).toBe(0);
+  });
+
+  it('keeps arrival order when no conflict is declared', async () => {
+    const { runtime } = build(
+      `
+persona A { intent: "a" }
+persona B { intent: "b" }
+team T { members: [A, B] merge: majority }
+`,
+      { script: equallyConfident }
+    );
+    runtime.activate('A');
+    runtime.activate('B');
+
+    const result = await runtime.sendToTeam('T', 'hello');
+    if (!result.ok) throw result.error;
+    expect(result.value.content).toBe('from A');
   });
 });

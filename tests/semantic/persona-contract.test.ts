@@ -203,3 +203,38 @@ describe('verify block — analysis (ADR-005 D1, D4b)', () => {
     }
   });
 });
+
+describe('on_stream (ADR-005 D3)', () => {
+  it.each(['auto', 'buffer', 'refuse'] as const)('parses %s', (mode) => {
+    const program = parseSource(persona(`  on_stream: ${mode}`)).program;
+    const decl = program.statements[0] as AST.PersonaDeclaration;
+    const member = decl.body.members.find(
+      (m): m is AST.PersonaOnStreamDeclaration =>
+        m.kind === 'PersonaOnStreamDeclaration'
+    );
+    expect(member?.mode).toBe(mode);
+  });
+
+  it('refuses an unknown streaming policy', () => {
+    const parsed = parseSource(persona('  on_stream: incremental'));
+    expect(headlines(parsed.errors)[0]).toContain(
+      'Expected a streaming policy: "auto", "buffer" or "refuse"'
+    );
+  });
+
+  it('refuses two on_stream declarations', () => {
+    const { errors } = analyzeSource(
+      persona('  on_stream: buffer\n  on_stream: refuse')
+    );
+    expect(codes(errors)).toContain(
+      ErrorCode.SEMANTIC_DUPLICATE_PERSONA_CONTRACT
+    );
+  });
+
+  it('is meaningful without a contract, so it is not reported as inert', () => {
+    // Unlike on_violation: a provider that cannot stream makes `refuse`
+    // consequential even when the persona verifies nothing.
+    const { errors } = analyzeSource(persona('  on_stream: refuse'));
+    expect(errors).toEqual([]);
+  });
+});

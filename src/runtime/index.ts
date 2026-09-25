@@ -144,7 +144,17 @@ export interface PersonaConfig {
   readonly verify: readonly PersonaContractBinding[];
   /** What happens when the contract is violated (ADR-005 D4b). */
   readonly onViolation: ViolationPolicy;
+  /** How `processStream` behaves when it cannot stream incrementally. */
+  readonly onStream: StreamPolicy;
 }
+
+/**
+ * `auto` streams incrementally whenever every bound verifier can decide on a
+ * prefix, and buffers otherwise. `buffer` forces whole-output verification.
+ * `refuse` fails rather than buffer, for a caller that would rather not wait
+ * for the whole generation (ADR-005 D3).
+ */
+export type StreamPolicy = 'auto' | 'buffer' | 'refuse';
 
 /** One `verify` binding: a local contract name and the verifier it names. */
 export interface PersonaContractBinding {
@@ -166,6 +176,19 @@ interface ContractViolation {
   readonly outcome: GateOutcome;
   readonly status: 'fail' | 'error';
 }
+
+/** Regime one `processStream` invocation runs in, and why (ADR-005 D3). */
+type StreamMode =
+  | { readonly mode: 'incremental'; readonly holdBackChars: number }
+  | {
+      readonly mode: 'buffered';
+      readonly reason:
+        | 'contract'
+        | 'regenerate'
+        | 'declared'
+        | 'provider'
+        | 'no-provider';
+    };
 
 /** Concrete model (and optionally provider) a host assigns to a tier. */
 export interface TierModelBinding {
@@ -315,7 +338,15 @@ export type RuntimeEvent =
       type: 'persona:stream-mode';
       persona: PersonaState;
       mode: 'incremental' | 'buffered';
-      reason: 'streaming' | 'contract' | 'provider' | 'no-provider';
+      reason:
+        | 'streaming'
+        | 'contract'
+        | 'regenerate'
+        | 'declared'
+        | 'provider'
+        | 'no-provider';
+      /** Characters emission lags by, so a violation is caught before release. */
+      holdBackChars?: number;
     }
   | { type: 'team:formed'; team: TeamState }
   | { type: 'team:disbanded'; team: TeamState }
@@ -437,6 +468,7 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   promptCache: false,
   verify: [],
   onViolation: { kind: 'fail' },
+  onStream: 'auto',
 };
 
 /**
@@ -662,9 +694,10 @@ export class PersonaInstance {
   }
 
   /**
-   * Runs every bound verifier over one generation, in declaration order,
-   * stopping at the first that does not pass. Returns null when the output
-   * satisfies the whole contract.
+   * Runs every bound verifier over one subject — a complete generation, or a
+   * prefix of a streaming one — in declaration order, stopping at the first
+   * that does not pass. Returns null when the subject satisfies the whole
+   * contract.
    *
    * The subject is model output: untrusted data, handed to the verifier as
    * data and never as a command (ADR-005 D5). An unregistered verifier is a
@@ -673,7 +706,7 @@ export class PersonaInstance {
    * hand.
    */
   private async checkContract(
-    response: Response,
+    subject: { readonly id: string; readonly content: string },
     contract: readonly PersonaContractBinding[],
     options: InvocationOptions
   ): Promise<ContractViolation | null> {
@@ -694,11 +727,11 @@ export class PersonaInstance {
         verifier,
         {
           workflow: this.state.name,
-          runId: options.metadata?.runId ?? response.id,
-          stepId: options.metadata?.stepId ?? response.id,
+          runId: options.metadata?.runId ?? subject.id,
+          stepId: options.metadata?.stepId ?? subject.id,
           gate: binding.name,
           verifier: binding.verifier,
-          subject: response.content,
+          subject: subject.content,
           origin: { kind: 'persona-contract', persona: this.state.name },
         },
         signal
@@ -739,6 +772,17 @@ export class PersonaInstance {
     const mode = this.resolveStreamMode();
 
     if (mode.mode === 'buffered') {
+      // `refuse`: the caller asked for incremental output and said it would
+      // rather fail than wait for the whole generation. Honouring that is the
+      // point of the policy; buffering anyway would be the silent degradation
+      // the announcement exists to prevent.
+      if (this.state.config.onStream === 'refuse') {
+        throw new WorkflowConfigurationError(
+          `Persona "${this.state.name}" declares on_stream: refuse and cannot stream incrementally (${mode.reason}). ` +
+            'Use on_stream: auto to accept a buffered stream, or bind contracts to verifiers that declare a hold-back window.'
+        );
+      }
+
       this.emit({
         type: 'persona:stream-mode',
         persona: this.state,
@@ -759,15 +803,21 @@ export class PersonaInstance {
       return;
     }
 
+    const contract = this.state.config.verify;
+    const holdBack = mode.holdBackChars;
+
     this.emit({
       type: 'persona:stream-mode',
       persona: this.state,
       mode: 'incremental',
-      reason: 'streaming',
+      reason: contract.length > 0 ? 'contract' : 'streaming',
+      ...(holdBack > 0 ? { holdBackChars: holdBack } : {}),
     });
 
     const provider = this.provider as AIProvider;
     let fullContent = '';
+    /** Characters already handed to the caller. Never un-sendable. */
+    let released = 0;
 
     try {
       for await (const chunk of provider.streamResponse(
@@ -775,8 +825,25 @@ export class PersonaInstance {
       )) {
         fullContent += chunk.content;
 
+        // Verify the accumulated prefix *before* releasing anything from it.
+        // Every bound verifier bounds its matches by `holdBackChars`, so a
+        // violating span is complete — and therefore visible here — by the
+        // time the bytes carrying it would become eligible for release.
+        if (contract.length > 0) {
+          await this.assertPrefixSatisfiesContract(
+            fullContent,
+            contract,
+            options
+          );
+        }
+
         if (!chunk.done) {
-          yield { chunk: chunk.content, done: false };
+          const safeEnd = Math.max(0, fullContent.length - holdBack);
+          if (safeEnd > released) {
+            const release = fullContent.slice(released, safeEnd);
+            released = safeEnd;
+            yield { chunk: release, done: false };
+          }
           continue;
         }
 
@@ -822,9 +889,16 @@ export class PersonaInstance {
           response,
         });
 
-        yield { chunk: chunk.content, done: true, response };
+        // Whatever the hold-back window withheld is released now that the
+        // complete output has been verified.
+        yield { chunk: fullContent.slice(released), done: true, response };
+        released = fullContent.length;
       }
     } catch (error) {
+      // A classified failure keeps its class: wrapping a contract violation
+      // in a provider error would say the provider failed, when it answered
+      // and the answer is what was refused (ADR-005 D4).
+      if (error instanceof WorkflowError) throw error;
       // Fail closed: a broken stream is an error, not a response.
       throw new ProviderInvocationError(this.state.name, provider.name, {
         cause: error,
@@ -833,28 +907,96 @@ export class PersonaInstance {
   }
 
   /**
-   * Decides the streaming regime of one `processStream` invocation.
+   * Verifies a prefix of a streaming generation, throwing on the first
+   * binding it violates.
    *
-   * A `verify` contract forces `buffered` for now: deciding a contract on a
-   * prefix requires every bound verifier to declare a hold-back window
-   * (`Verifier.streaming`), and the incremental path that would consume it is
-   * not implemented yet. Until it is, buffering is the regime that enforces
-   * the contract without ever releasing an unverified byte.
+   * No regeneration here, by construction: bytes already released cannot be
+   * withdrawn, which is why `resolveStreamMode` buffers whenever a
+   * `regenerate` policy is declared.
    */
-  private resolveStreamMode():
-    | { mode: 'incremental' }
-    | {
-        mode: 'buffered';
-        reason: 'contract' | 'provider' | 'no-provider';
-      } {
+  private async assertPrefixSatisfiesContract(
+    prefix: string,
+    contract: readonly PersonaContractBinding[],
+    options: InvocationOptions
+  ): Promise<void> {
+    const violation = await this.checkContract(
+      {
+        id: options.metadata?.stepId ?? this.state.id,
+        content: prefix,
+      },
+      contract,
+      options
+    );
+
+    if (!violation) return;
+
+    this.emit({
+      type: 'persona:contract-failed',
+      persona: this.state,
+      contract: violation.outcome.gate,
+      verifier: violation.outcome.verifier,
+      status: violation.status,
+      attempt: 1,
+      maxAttempts: 1,
+      willRegenerate: false,
+      evidenceDigest: violation.outcome.evidenceDigest,
+      durationMs: violation.outcome.durationMs,
+    });
+
+    throw new PersonaContractError(
+      this.state.name,
+      violation.outcome.gate,
+      violation.outcome.verifier,
+      violation.status,
+      violation.outcome.summary,
+      violation.outcome.evidenceDigest,
+      1
+    );
+  }
+
+  /**
+   * Decides the streaming regime of one `processStream` invocation (ADR-005
+   * D3). The invariant is not "a contract forbids streaming", it is that no
+   * chunk leaves before a verifier could have seen it.
+   *
+   * A contract streams incrementally when **every** bound verifier declares a
+   * hold-back window, which is its host's claim that it decides on a prefix
+   * and that a violation, once present, never disappears. Emission then lags
+   * by the widest declared window, so a violating span is always complete —
+   * and caught — before the bytes carrying it are released.
+   *
+   * A declared `regenerate` policy forces buffering: once a byte is out it
+   * cannot be withdrawn, so an incremental stream would silently disable the
+   * policy the persona declared.
+   */
+  private resolveStreamMode(): StreamMode {
+    const declared = this.state.config.onStream;
+
     if (!this.provider) return { mode: 'buffered', reason: 'no-provider' };
-    if (this.state.config.verify.length > 0) {
-      return { mode: 'buffered', reason: 'contract' };
-    }
     if (!this.provider.capabilities.streaming) {
       return { mode: 'buffered', reason: 'provider' };
     }
-    return { mode: 'incremental' };
+    if (declared === 'buffer') {
+      return { mode: 'buffered', reason: 'declared' };
+    }
+
+    const contract = this.state.config.verify;
+    if (contract.length === 0) return { mode: 'incremental', holdBackChars: 0 };
+
+    if (this.state.config.onViolation.kind === 'regenerate') {
+      return { mode: 'buffered', reason: 'regenerate' };
+    }
+
+    let holdBackChars = 0;
+    for (const binding of contract) {
+      const streaming = this.verifiers?.get(binding.verifier)?.streaming;
+      if (streaming === undefined || streaming === 'whole') {
+        return { mode: 'buffered', reason: 'contract' };
+      }
+      holdBackChars = Math.max(holdBackChars, streaming.holdBackChars);
+    }
+
+    return { mode: 'incremental', holdBackChars };
   }
 
   /**
@@ -1177,15 +1319,26 @@ export class TeamInstance {
     id: string,
     name: string,
     members: PersonaInstance[],
-    config: Partial<TeamConfig> = {}
+    config: Partial<TeamConfig> = {},
+    /**
+     * Member the team defers to under `merge: primary`. Before this existed,
+     * `Runtime.load` computed the declared `primary:` and threw it away, so
+     * `primary: B` silently deferred to whichever member happened to be
+     * listed first.
+     */
+    primaryName?: string
   ) {
+    const declaredPrimary = primaryName
+      ? members.find((m) => m.getState().name === primaryName)
+      : undefined;
+
     this.state = {
       id,
       name,
       members: members.map((m) => m.getState()),
       primary:
         config.mergeMode === 'primary' && members.length > 0
-          ? members[0].getState()
+          ? (declaredPrimary ?? members[0]).getState()
           : null,
       config: { ...DEFAULT_TEAM_CONFIG, ...config },
       stats: {
@@ -1403,15 +1556,75 @@ export class TeamInstance {
       case 'random':
         return this.mergeRandom(responses);
       default:
-        return responses[0];
+        // Modes without their own selection rule still have to pick one
+        // answer; the declared conflict order is that rule.
+        return this.resolveConflict(responses);
     }
   }
 
+  /**
+   * Orders responses by the team's declared `conflict: A > B > C` precedence.
+   *
+   * This is what makes a declared conflict order do something: every merge
+   * that has to pick **one** answer consults it — as the tie-break when its
+   * own rule leaves two candidates equal, and as the choice of last resort
+   * where the code previously took `responses[0]`, which is arrival order and
+   * therefore arbitrary. Members the order does not name keep their relative
+   * position, after those it does.
+   *
+   * Merges that combine every answer (`append`, `consensus`, `debate`) have no
+   * winner to pick and are untouched, and `random` deliberately keeps its own
+   * rule.
+   */
+  private preferByConflict(responses: Response[]): Response[] {
+    const order = this.state.config.conflictOrder;
+    if (order.length === 0) return responses;
+
+    const rank = (response: Response) => {
+      const index = order.indexOf(response.personaId);
+      return index === -1 ? order.length : index;
+    };
+
+    // `sort` is stable, so equal ranks keep arrival order.
+    return [...responses].sort((a, b) => rank(a) - rank(b));
+  }
+
+  /**
+   * Picks the winner among candidates the merge rule considers equal, and
+   * records that the declared order actually decided something — which is
+   * what `TeamStats.conflictsResolved` counts.
+   */
+  private resolveConflict(candidates: Response[]): Response {
+    const preferred = this.preferByConflict(candidates)[0];
+
+    if (candidates.length > 1 && preferred !== candidates[0]) {
+      this.state = {
+        ...this.state,
+        stats: {
+          ...this.state.stats,
+          conflictsResolved: this.state.stats.conflictsResolved + 1,
+        },
+      };
+    }
+
+    return preferred;
+  }
+
+  /** Candidates a selecting merge considers equal, by its own score. */
+  private topScoring(
+    responses: Response[],
+    score: (response: Response) => number
+  ): Response[] {
+    const best = Math.max(...responses.map(score));
+    return responses.filter((r) => score(r) === best);
+  }
+
   private mergePrimary(responses: Response[]): Response {
-    // Return primary persona's response, or first if no primary
+    // Return primary persona's response, or the one the declared conflict
+    // order prefers when the team has no primary (or the primary is absent).
     const primaryId = this.state.primary?.id;
     const primaryResponse = responses.find((r) => r.personaId === primaryId);
-    const selectedResponse = primaryResponse ?? responses[0];
+    const selectedResponse = primaryResponse ?? this.resolveConflict(responses);
 
     // Return response marked as coming from the team
     return {
@@ -1446,10 +1659,11 @@ export class TeamInstance {
   }
 
   private mergeMajority(responses: Response[]): Response {
-    // Simple majority voting (by content similarity)
-    // For now, just return most confident response
-    const sorted = [...responses].sort((a, b) => b.confidence - a.confidence);
-    const selectedResponse = sorted[0];
+    // Most confident answer wins; equal confidence is a conflict, and the
+    // declared order decides it rather than arrival order.
+    const selectedResponse = this.resolveConflict(
+      this.topScoring(responses, (r) => r.confidence)
+    );
 
     return {
       ...selectedResponse,
@@ -1500,17 +1714,14 @@ export class TeamInstance {
     // Weight by configured weights
     const weights = this.state.config.weights;
 
-    // Score each response
-    const scored = responses.map((r) => ({
-      response: r,
-      score: (weights.get(r.personaId) ?? 1) * r.confidence,
-    }));
-
-    // Sort by score
-    scored.sort((a, b) => b.score - a.score);
-
-    // Return highest scored
-    const selectedResponse = scored[0].response;
+    // Highest weighted score wins; a tie is a conflict, decided by the
+    // declared order rather than by arrival.
+    const selectedResponse = this.resolveConflict(
+      this.topScoring(
+        responses,
+        (r) => (weights.get(r.personaId) ?? 1) * r.confidence
+      )
+    );
     return {
       ...selectedResponse,
       personaId: 'team:' + this.state.id,
@@ -2008,6 +2219,7 @@ export class Runtime {
       promptCache?: boolean;
       verify?: PersonaContractBinding[];
       onViolation?: ViolationPolicy;
+      onStream?: StreamPolicy;
     } = {};
 
     for (const member of decl.body.members) {
@@ -2125,6 +2337,11 @@ export class Runtime {
           break;
         }
 
+        case 'PersonaOnStreamDeclaration': {
+          config.onStream = (member as AST.PersonaOnStreamDeclaration).mode;
+          break;
+        }
+
         case 'PersonaOnViolationDeclaration': {
           const block = member as AST.PersonaOnViolationDeclaration;
           // The analyzer refuses a regeneration without a literal bound; a
@@ -2155,6 +2372,7 @@ export class Runtime {
     let mergeMode: MergeMode = 'primary';
     let primaryName: string | null = null;
     let quorum: { required: number; total: number } | null = null;
+    let conflictOrder: string[] = [];
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -2179,6 +2397,19 @@ export class Runtime {
           if (mergeDecl.mode.kind === 'SimpleMergeMode') {
             mergeMode = mergeDecl.mode.mode;
           }
+          break;
+        }
+
+        case 'TeamConflictDeclaration': {
+          // Until this was read, `conflict: A > B` was dropped by the loader
+          // *and* unread by `TeamInstance`: inert at both ends. It is wired
+          // here together with its consumer (`preferByConflict`), never on
+          // its own — a declaration without a consumer is the defect, not
+          // the fix.
+          const conflictDecl = member as AST.TeamConflictDeclaration;
+          conflictOrder = conflictDecl.order
+            .map((ref) => this.getPersonaRefName(ref))
+            .filter((n): n is string => n !== null);
           break;
         }
 
@@ -2220,9 +2451,16 @@ export class Runtime {
     const teamConfig: Partial<TeamConfig> = {
       mergeMode,
       ...(quorum ? { quorum } : {}),
+      ...(conflictOrder.length > 0 ? { conflictOrder } : {}),
     };
 
-    const instance = new TeamInstance(name, name, memberInstances, teamConfig);
+    const instance = new TeamInstance(
+      name,
+      name,
+      memberInstances,
+      teamConfig,
+      primaryName ?? undefined
+    );
 
     // Forward events
     instance.on((event) => this.emit(event));

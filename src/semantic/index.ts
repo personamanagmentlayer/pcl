@@ -2401,6 +2401,7 @@ export class SemanticAnalyzer {
     const contracts = new Map<string, AST.PersonaVerifyBinding>();
     let verifyBlock: AST.PersonaVerifyDeclaration | null = null;
     let onViolation: AST.PersonaOnViolationDeclaration | null = null;
+    let onStream: AST.PersonaOnStreamDeclaration | null = null;
 
     for (const member of decl.body.members) {
       if (member.kind === 'PersonaVerifyDeclaration') {
@@ -2427,6 +2428,18 @@ export class SemanticAnalyzer {
           continue;
         }
         onViolation = block;
+      } else if (member.kind === 'PersonaOnStreamDeclaration') {
+        const block = member as AST.PersonaOnStreamDeclaration;
+        if (onStream) {
+          this.error(
+            `Duplicate on_stream in persona '${decl.id.name}'`,
+            block.span,
+            ErrorCode.SEMANTIC_DUPLICATE_PERSONA_CONTRACT,
+            'Declare a single streaming policy'
+          );
+          continue;
+        }
+        onStream = block;
       }
     }
 

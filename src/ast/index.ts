@@ -135,6 +135,7 @@ export type PersonaMember =
   | TagBlock
   | PersonaVerifyDeclaration
   | PersonaOnViolationDeclaration
+  | PersonaOnStreamDeclaration
   | HookDeclaration
   | PersonaDeclaration; // Nested persona
 
@@ -258,6 +259,20 @@ export interface ViolationPolicyFail extends ASTNode {
 export interface ViolationPolicyRegenerate extends ASTNode {
   readonly kind: 'ViolationPolicyRegenerate';
   readonly attempts: NumberLiteral | null;
+}
+
+/**
+ * `on_stream: auto | buffer | refuse` (ADR-005 D3).
+ *
+ * `auto` (the default) lets the runtime stream incrementally whenever every
+ * bound verifier can decide on a prefix, and buffer otherwise. `buffer` forces
+ * whole-output verification even when incremental would be sound. `refuse`
+ * fails the invocation rather than buffering, for a caller that would rather
+ * not wait for the whole generation.
+ */
+export interface PersonaOnStreamDeclaration extends ASTNode {
+  readonly kind: 'PersonaOnStreamDeclaration';
+  readonly mode: 'auto' | 'buffer' | 'refuse';
 }
 
 export interface HookDeclaration extends ASTNode {

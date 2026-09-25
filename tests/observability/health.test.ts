@@ -51,6 +51,13 @@ const throwingCheck = (): ComponentHealth => {
 //                              HEALTH AGGREGATOR
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/** Wall-clock duration of one awaited call, in milliseconds. */
+async function measured(run: () => Promise<unknown>): Promise<number> {
+  const start = Date.now();
+  await run();
+  return Date.now() - start;
+}
+
 describe('HealthAggregator', () => {
   let aggregator: HealthAggregator;
 
@@ -321,23 +328,26 @@ describe('HealthAggregator', () => {
     });
 
     it('should run all checks in parallel', async () => {
-      const startTime = Date.now();
-
       const slowCheck = async (): Promise<ComponentHealth> => {
         await new Promise((resolve) => setTimeout(resolve, 100));
         return { status: 'healthy' };
       };
 
+      // Calibrate against one check rather than against the wall clock: an
+      // absolute millisecond threshold measures how loaded the machine is as
+      // much as it measures concurrency, and fails on a busy CI runner while
+      // proving nothing extra on an idle one.
+      const single = await measured(() => slowCheck());
+
       aggregator.registerCheck('slow1', slowCheck);
       aggregator.registerCheck('slow2', slowCheck);
       aggregator.registerCheck('slow3', slowCheck);
 
-      await aggregator.checkAll();
+      const all = await measured(() => aggregator.checkAll());
 
-      const duration = Date.now() - startTime;
-
-      // Should be ~100ms (parallel), not ~300ms (sequential)
-      expect(duration).toBeLessThan(200);
+      // Parallel is ~1x one check; sequential would be ~3x. The bound stays
+      // discriminating under any load because it scales with it.
+      expect(all).toBeLessThan(single * 2);
     });
 
     it('should handle mixed sync and async checks', async () => {
