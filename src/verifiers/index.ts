@@ -590,12 +590,24 @@ function validateCommand(command: string): void {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * `output.no-secrets` inspects text in-process: no child process, no
- * container. It is re-exported here so hosts have one place to look for
- * reference verifiers, but it can be imported directly from
- * `./no-secrets` by a host that does not want this module's `child_process`
- * dependency.
+ * `output.no-secrets` and `output.tool-allowlist` inspect text in-process: no
+ * child process, no container. They are re-exported here so hosts have one
+ * place to look for reference verifiers, but each can be imported directly
+ * from its own module by a host that does not want this module's
+ * `child_process` dependency.
  */
+export {
+  assertEnforceablePolicy,
+  buildToolPolicyPrompt,
+  createToolAllowlistVerifier,
+  findForbiddenToolCalls,
+  MAX_TOOL_ID_LENGTH,
+  TOOL_ANNOUNCEMENT_MAX_CHARS,
+  TOOL_ANNOUNCEMENT_PATTERN,
+  type ToolFinding,
+  type ToolPolicy,
+} from './tool-allowlist';
+
 export {
   assertBoundedRules,
   createNoSecretsVerifier,

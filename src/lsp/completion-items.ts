@@ -255,7 +255,8 @@ function getPropertyDocumentation(
       max_tokens: 'Maximum tokens of one response',
       prompt_cache: 'Cache the system prompt across calls of this persona',
       skills: 'skills { "..." } block listing what the persona brings',
-      constraints: 'constraints { "..." } block added to the system prompt',
+      constraints:
+        'constraints { "..." } block added to the system prompt; "..." -> name binds one to a verify contract, which enforces it',
       tags: 'tags { ... } block used for routing and search',
       name: 'Display name published to the registry',
       version: 'Semantic version (e.g., "1.0.0")',

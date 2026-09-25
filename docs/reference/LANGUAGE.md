@@ -258,21 +258,37 @@ A persona may be written in the shape of an
 [ARAL](https://github.com/personamanagmentlayer/aral-standard) persona manifest
 (`aral.persona.v1`). PCL parses and validates every section; it _acts_ on few.
 
-| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required |
-| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                      |
-| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                      |
-| `capabilities`                                                                                                                                                               | carried — a `skills` block reaches the system prompt; PCL invokes no capability                                                                                                                                                                |
-| `constraints`                                                                                                                                                                | as a section, carried; as a block or list, reaches the system prompt, and an expression constraint is verified at compile time                                                                                                                 |
-| `policies`                                                                                                                                                                   | carried — workflow `when`, `retry`, `on_failure` and `gates` are the enforced policies                                                                                                                                                         |
-| `tools`                                                                                                                                                                      | carried — the runtime invokes no tool for a persona                                                                                                                                                                                            |
-| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                    |
-| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                        |
+| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required                             |
+| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                                                  |
+| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                                                  |
+| `capabilities`                                                                                                                                                               | carried — a `skills` block reaches the system prompt; PCL invokes no capability                                                                                                                                                                                            |
+| `constraints`                                                                                                                                                                | **applied** for `hard_constraints`, `soft_constraints` and `prohibited_behaviors`: each description reaches the system prompt, as a block entry does. The remaining keys are carried                                                                                       |
+| `policies`                                                                                                                                                                   | **applied** for `privacy_policies.credential_exposure: "forbidden"`, which binds `output.no-secrets` to every invocation. The rest is carried — `ask_before_action`, `verify_before_claim` and `cite_when_external` are measured by `pcl eval`, not decided per invocation |
+| `tools`                                                                                                                                                                      | **applied** for `allowlist` and `denylist`: the ids reach the system prompt and bind `output.tool-allowlist`. `tool_policy`, `execution_rules` and `tool_bindings` are carried                                                                                             |
+| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                                                |
+| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                                                    |
 
 `pcl check` reports the carried sections **once per persona**, naming what to
-write instead where an equivalent exists. A section is never silently inert, and
-`identity.persona_class` and the `metadata` vocabularies are checked.
+write instead where an equivalent exists, and names the keys it does apply. A
+section is never silently inert, and `identity.persona_class` and the `metadata`
+vocabularies are checked.
+
+A section moves from carried to applied **one key at a time**, and only for a
+key a shipped verifier enforces with a test that fails if the enforcement is
+removed (ADR-005 D8).
+
+#### What a tool policy decides
+
+PCL invokes no tool, so it cannot decide that a tool _was_ called. A persona
+carrying `tools.allowlist` is told in its system prompt to announce every tool
+use as `[[tool:<id>]]`, and an output that announces an id outside the policy is
+refused in full. **A pass therefore means "this output announced no forbidden
+tool", never "this persona used no forbidden tool"** — the model can still omit
+the announcement. The check constrains a claim, which is worth having (a claimed
+call to a denylisted tool is exactly what a governed persona must never emit)
+and is not worth overselling.
 
 `examples/personas/aral-manifest.pcl` is a complete manifest that compiles.
 
@@ -303,9 +319,12 @@ ConstraintBlock ::= 'constraints' '{' Constraint* '}'
 
 Constraint ::=
   | StringConstraint
+  | BoundConstraint
   | ExprConstraint
 
 StringConstraint ::= StringLiteral
+
+BoundConstraint ::= StringLiteral '->' Identifier
 
 ExprConstraint ::= Identifier ComparisonOp Expression
 ```
@@ -313,23 +332,45 @@ ExprConstraint ::= Identifier ComparisonOp Expression
 **Examples:**
 
 ```pcl
-constraints {
-  // String constraints
-  "Always assume breach"
-  "Apply least privilege"
+persona Auditor {
+  verify { secrets: "output.no-secrets" }
 
-  // Expression constraints
-  maxTokens <= 8000
-  maxTokens >= 1000
-  temperature >= 0.0
-  temperature <= 1.0
+  constraints {
+    // Bound: enforced by the contract it names
+    "never put a credential in the answer" -> secrets
+
+    // String constraints: guidance for the model
+    "Always assume breach"
+    "Apply least privilege"
+
+    // Expression constraints: checked by the compiler
+    maxTokens <= 8000
+    maxTokens >= 1000
+    temperature >= 0.0
+    temperature <= 1.0
+  }
 }
 ```
 
 **Enforcement:**
 
+- **Bound constraints** (`"..." -> name`) are controls. `name` must be a
+  contract of the persona's `verify { }` block; a binding to a name that block
+  does not declare is an error
+  ([E_SEMANTIC_025](ERROR-CODES.md#e_semantic_025-unknown-constraint-contract)).
+  The sentence still reaches the system prompt, stated as verified, and the
+  contract it names refuses any output that fails it.
+
+  PCL never turns prose into a check by reading it: **a constraint becomes a
+  control only where an author wrote the arrow** (ADR-005 D7). Inferring a
+  verifier from a sentence would manufacture a guarantee nobody wrote.
+
 - **String constraints** are guidance for the model: code generators and the
-  runtime inject them into the system prompt. They are not verified.
+  runtime inject them into the system prompt. They are not verified, and the
+  system prompt says so rather than presenting them as rules the runtime
+  enforces. A persona that declares a `verify { }` block and leaves constraints
+  unbound is told once, as a warning
+  ([E_SEMANTIC_014](ERROR-CODES.md#e_semantic_014-constraint-not-enforced)).
 - **Expression constraints** are checked only by the compiler; the runtime does
   not evaluate them. When the field has a literal value and the constraint
   compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`, the

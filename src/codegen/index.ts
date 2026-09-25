@@ -16,6 +16,7 @@
  */
 
 import type * as AST from '../ast';
+import { constraintText } from '../ast';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -508,9 +509,8 @@ class PromptGenerator {
         case 'ConstraintBlock': {
           const block = member;
           for (const item of block.items) {
-            if (item.kind === 'StringConstraint') {
-              constraints.push((item as { value: string }).value);
-            }
+            const text = constraintText(item);
+            if (text !== null) constraints.push(text);
           }
           break;
         }
@@ -782,12 +782,7 @@ class JSONGenerator {
         case 'ConstraintBlock': {
           const block = member;
           persona.constraints = block.items
-            .map((item) => {
-              if (item.kind === 'StringConstraint') {
-                return (item as { value: string }).value;
-              }
-              return null;
-            })
+            .map((item) => constraintText(item))
             .filter(Boolean);
           break;
         }
@@ -1363,12 +1358,7 @@ class YAMLGenerator {
         case 'ConstraintBlock': {
           const block = member as AST.ConstraintBlock;
           const constraints = block.items
-            .map((item) => {
-              if (item.kind === 'StringConstraint') {
-                return (item as { value: string }).value;
-              }
-              return null;
-            })
+            .map((item) => constraintText(item))
             .filter(Boolean);
 
           if (constraints.length > 0) {
@@ -2019,9 +2009,8 @@ class TypeScriptGenerator {
       }
       if (member.kind === 'ConstraintBlock') {
         for (const item of (member as AST.ConstraintBlock).items) {
-          if (item.kind === 'StringConstraint') {
-            constraints.push((item as { value: string }).value);
-          }
+          const text = constraintText(item);
+          if (text !== null) constraints.push(text);
         }
       }
       if (member.kind === 'TagBlock') {
@@ -2858,8 +2847,8 @@ class MarkdownGenerator {
           break;
         case 'ConstraintBlock':
           for (const item of (member as AST.ConstraintBlock).items) {
-            if (item.kind === 'StringConstraint')
-              constraints.push((item as { value: string }).value);
+            const text = constraintText(item);
+            if (text !== null) constraints.push(text);
           }
           break;
         case 'TagBlock':

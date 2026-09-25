@@ -565,7 +565,12 @@ Suggestion: Change 'temperature' to a value that satisfies the constraint, or re
 
 **Severity**: Warning
 
-**Description**: An expression constraint cannot be verified at compile time, and nothing enforces it at runtime: the runtime does not evaluate expression constraints. This happens when the field has no literal value (for example a typed field supplied by configuration), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
+**Description**: A constraint is not enforced by anything. Two cases share the code:
+
+1. An **expression constraint** cannot be verified at compile time, and nothing enforces it at runtime: the runtime does not evaluate expression constraints.
+2. A persona that declares a `verify { }` block leaves **textual constraints unbound**. They reach the system prompt as guidance and no verifier decides them; bind one with `"..." -> contract` to make it a control (ADR-005 D7). Reported once per persona. A persona with no `verify` block is not reported: it has no contract to bind to, and the system prompt already presents its constraints as guidance.
+
+For case 1: This happens when the field has no literal value (for example a typed field supplied by configuration), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
 
 **Example**:
 
@@ -754,6 +759,84 @@ persona Assistant {
 ```
 
 **Quick Fix**: Declare the model class with `tier` and map it in the host with `createRuntime({ tierModels })`. Write `temperature` and `max_tokens` as literals.
+
+It is also the code of the **ARAL manifest report**: a persona written in the `aral.persona.v1` shape is told, once, which sections PCL carries without honouring — and which keys it does apply (ADR-005 D8). See [LANGUAGE.md](LANGUAGE.md#aral-manifest-sections).
+
+---
+
+### E_SEMANTIC_022: Unsupported Loop Control
+
+**Severity**: Error
+
+**Description**: `break` or `continue` appears outside a loop, or carries a label. PCL has no labelled loop control: the keyword applies to the innermost enclosing loop.
+
+**Quick Fix**: Put the statement inside a `for` or `while` body and remove the label. A workflow step uses `loop Body until <condition>` instead.
+
+---
+
+### E_SEMANTIC_023: Duplicate Persona Contract
+
+**Severity**: Error
+
+**Description**: A persona declares two `verify` blocks, two `on_violation` policies, two `on_stream` policies, or two contracts of the same name (ADR-005 D1).
+
+**Example**:
+
+```pcl
+persona Auditor {
+  verify { secrets: "output.no-secrets" }
+  verify { shape: "output.json-schema" }
+}
+```
+
+**Quick Fix**: Declare every contract in a single `verify` block, each with a distinct name, and a single policy of each kind.
+
+---
+
+### E_SEMANTIC_024: Invalid Regeneration Bound
+
+**Severity**: Error
+
+**Description**: `on_violation: regenerate(N)` has no literal bound, or a bound outside `PERSONA_REGENERATE_LIMITS` (1 to 3). A regeneration re-runs the model, multiplying worst-case cost by N + 1, so the bound is what caps it and it is never implicit (ADR-005 D4b).
+
+**Example**:
+
+```pcl
+persona Auditor {
+  verify { shape: "output.json-schema" }
+  on_violation: regenerate      // ⛔ no bound
+}
+```
+
+**Quick Fix**: Declare the bound, e.g. `regenerate(2)`. The default, `fail`, regenerates nothing.
+
+---
+
+### E_SEMANTIC_025: Unknown Constraint Contract
+
+**Severity**: Error
+
+**Description**: A constraint is bound with `"..." -> name` to a contract the persona's `verify { }` block does not declare — or the persona declares no `verify` block at all. A binding that resolves to nothing is a check that would silently never run (ADR-005 D7).
+
+**Example**:
+
+```pcl
+persona Auditor {
+  verify { secrets: "output.no-secrets" }
+  constraints {
+    "cite your sources" -> citations    // ⛔ no contract named 'citations'
+  }
+}
+```
+
+**Rich Error Message**:
+
+```
+Constraint is bound to unknown contract 'citations' in persona 'Auditor'
+  Bind it to one of: secrets, or drop the arrow to keep the sentence as guidance
+```
+
+**Quick Fix**: Bind it to a contract the `verify` block declares, add that contract, or drop the arrow — an unbound sentence is guidance to the model, and the system prompt says so.
 
 ---
 

@@ -27,8 +27,17 @@ import type {
 } from '../types';
 import { Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
-import type { GateOutcome, VerifierRegistry } from './gates';
+import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import { runVerifier } from './gates';
+import type { AralToolPolicy } from '../semantic/aral-persona';
+import { extractAralEnforcement } from '../semantic/aral-persona';
+// The leaf verifier modules, not `../verifiers`: that barrel pulls in
+// `child_process`, which the runtime entry point deliberately stays free of.
+import { createNoSecretsVerifier } from '../verifiers/no-secrets';
+import {
+  buildToolPolicyPrompt,
+  createToolAllowlistVerifier,
+} from '../verifiers/tool-allowlist';
 import type {
   AIProvider,
   GenerationRequest,
@@ -129,7 +138,19 @@ export interface PersonaConfig {
   readonly maxTokens: number;
   readonly temperature: number;
   readonly skills: readonly string[];
-  readonly constraints: readonly string[];
+  /**
+   * Textual constraints, each knowing whether a contract enforces it
+   * (ADR-005 D7). The system prompt states which is which: a sentence nothing
+   * checks is guidance, and saying otherwise to the model would be the same
+   * false guarantee the binding exists to avoid.
+   */
+  readonly constraints: readonly PersonaConstraint[];
+  /**
+   * What the persona's ARAL sections bind the runtime to (ADR-005 D8). Plain
+   * data, so a persona state stays serialisable; `PersonaInstance` turns it
+   * into verifiers at construction.
+   */
+  readonly manifestPolicy: PersonaManifestPolicy | null;
   readonly tags: readonly string[];
   /** Model class requested by the persona (`tier: fast | balanced | deep`). */
   readonly tier: PersonaTier | null;
@@ -160,6 +181,37 @@ export type StreamPolicy = 'auto' | 'buffer' | 'refuse';
 export interface PersonaContractBinding {
   readonly name: string;
   readonly verifier: string;
+}
+
+/**
+ * One textual constraint and the contract that enforces it, if any.
+ *
+ * `contract` names an entry of the persona's `verify { }` block, written as
+ * `constraints { "…" -> name }`. PCL never fills it in by reading the words.
+ */
+export interface PersonaConstraint {
+  readonly text: string;
+  readonly contract: string | null;
+  /**
+   * `rule` is stated as binding, `guidance` as a preference, `prohibition` as
+   * something never to do — the three the ARAL `constraints` section
+   * distinguishes (`hard_constraints`, `soft_constraints`,
+   * `prohibited_behaviors`). A `constraints { }` entry is a `rule`.
+   */
+  readonly kind: 'rule' | 'guidance' | 'prohibition';
+}
+
+/** The ARAL keys the runtime enforces, extracted from the manifest sections. */
+export interface PersonaManifestPolicy {
+  readonly toolPolicy: AralToolPolicy | null;
+  readonly forbidCredentialExposure: boolean;
+}
+
+/** A contract resolved to the verifier that will run it. */
+interface ResolvedContract {
+  readonly name: string;
+  readonly id: string;
+  readonly verifier: Verifier;
 }
 
 /**
@@ -462,6 +514,7 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   temperature: 0.7,
   skills: [],
   constraints: [],
+  manifestPolicy: null,
   tags: [],
   tier: null,
   model: null,
@@ -470,6 +523,53 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   onViolation: { kind: 'fail' },
   onStream: 'auto',
 };
+
+/**
+ * Turns the ARAL keys PCL honours into the contracts that enforce them
+ * (ADR-005 D8, ROADMAP 6.6).
+ *
+ * This function is the whole reason `tools.allowlist` and
+ * `policies.privacy_policies.credential_exposure` are marked `applied` in
+ * `semantic/aral-persona.ts`. Delete it and both statuses become false — which
+ * is what `tests/runtime/aral-enforcement.test.ts` exists to notice.
+ */
+function buildManifestContracts(
+  policy: PersonaManifestPolicy | null
+): readonly ResolvedContract[] {
+  if (!policy) return [];
+
+  const contracts: ResolvedContract[] = [];
+
+  if (policy.toolPolicy) {
+    // The analyzer refuses an unenforceable id, so this only fires for an
+    // instance built by hand. Fail closed and classified rather than with a
+    // bare Error from the verifier factory.
+    let verifier: Verifier;
+    try {
+      verifier = createToolAllowlistVerifier(policy.toolPolicy);
+    } catch (error) {
+      throw new WorkflowConfigurationError(
+        `Tool policy cannot be enforced: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    contracts.push({
+      name: 'aral.tools',
+      id: verifier.id,
+      verifier,
+    });
+  }
+
+  if (policy.forbidCredentialExposure) {
+    const verifier = createNoSecretsVerifier();
+    contracts.push({
+      name: 'aral.credential-exposure',
+      id: verifier.id,
+      verifier,
+    });
+  }
+
+  return contracts;
+}
 
 /**
  * Persona instance - represents a running persona
@@ -484,6 +584,17 @@ export class PersonaInstance {
   private unresolvedTier: PersonaTier | null = null;
   /** Host allowlist backing the `verify` contract; null when none applies. */
   private verifiers: VerifierRegistry | null = null;
+  /**
+   * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
+   *
+   * They carry their verifier rather than naming one, because the host cannot
+   * register what it has not read: the allowlist these enforce is written in
+   * the file. Both are pure in-process text checks — no process, no container,
+   * no network — so no host allowlist is being bypassed; a declaration-derived
+   * command or path would be ADR-001's rejected design, and is impossible here
+   * because neither verifier can express one.
+   */
+  private manifestContracts: readonly ResolvedContract[];
 
   constructor(
     id: string,
@@ -513,6 +624,10 @@ export class PersonaInstance {
     if (provider) {
       this.provider = provider;
     }
+
+    this.manifestContracts = buildManifestContracts(
+      this.state.config.manifestPolicy
+    );
   }
 
   /**
@@ -635,7 +750,7 @@ export class PersonaInstance {
     options: InvocationOptions,
     startTime: number
   ): Promise<Response> {
-    const contract = this.state.config.verify;
+    const contract = this.resolveContracts();
 
     if (contract.length === 0) {
       const response = await this.generateResponse(message, history, options);
@@ -700,37 +815,26 @@ export class PersonaInstance {
    * contract.
    *
    * The subject is model output: untrusted data, handed to the verifier as
-   * data and never as a command (ADR-005 D5). An unregistered verifier is a
-   * configuration error, not a skipped check — but `Runtime.load` refuses the
-   * persona before this point, so reaching it means the instance was built by
-   * hand.
+   * data and never as a command (ADR-005 D5).
    */
   private async checkContract(
     subject: { readonly id: string; readonly content: string },
-    contract: readonly PersonaContractBinding[],
+    contract: readonly ResolvedContract[],
     options: InvocationOptions
   ): Promise<ContractViolation | null> {
-    const registry = this.verifiers;
     // Cancelling the run cancels the verification with it; without a caller
     // signal the verifier's own timeout is the only bound, as for a gate.
     const signal = options.signal ?? new AbortController().signal;
 
-    for (const binding of contract) {
-      const verifier = registry?.get(binding.verifier);
-      if (!verifier) {
-        throw new WorkflowConfigurationError(
-          `Persona "${this.state.name}" binds contract "${binding.name}" to unregistered verifier "${binding.verifier}"`
-        );
-      }
-
+    for (const entry of contract) {
       const outcome = await runVerifier(
-        verifier,
+        entry.verifier,
         {
           workflow: this.state.name,
           runId: options.metadata?.runId ?? subject.id,
           stepId: options.metadata?.stepId ?? subject.id,
-          gate: binding.name,
-          verifier: binding.verifier,
+          gate: entry.name,
+          verifier: entry.id,
           subject: subject.content,
           origin: { kind: 'persona-contract', persona: this.state.name },
         },
@@ -743,6 +847,40 @@ export class PersonaInstance {
     }
 
     return null;
+  }
+
+  /**
+   * Every contract this invocation must satisfy: the ones the persona's ARAL
+   * sections bind (ADR-005 D8) and then the ones its `verify { }` block names,
+   * in declaration order.
+   *
+   * The manifest ones come first because they are the cheap, in-process safety
+   * checks: no reason to pay for a container gate to discover the output leaks
+   * a credential.
+   *
+   * An unregistered verifier is a configuration error, not a skipped check —
+   * `Runtime.load` refuses the persona before this point, so reaching it means
+   * the instance was built by hand.
+   */
+  private resolveContracts(): readonly ResolvedContract[] {
+    const declared = this.state.config.verify;
+    if (declared.length === 0) return this.manifestContracts;
+
+    const resolved: ResolvedContract[] = [...this.manifestContracts];
+    for (const binding of declared) {
+      const verifier = this.verifiers?.get(binding.verifier);
+      if (!verifier) {
+        throw new WorkflowConfigurationError(
+          `Persona "${this.state.name}" binds contract "${binding.name}" to unregistered verifier "${binding.verifier}"`
+        );
+      }
+      resolved.push({
+        name: binding.name,
+        id: binding.verifier,
+        verifier,
+      });
+    }
+    return resolved;
   }
 
   /**
@@ -803,7 +941,7 @@ export class PersonaInstance {
       return;
     }
 
-    const contract = this.state.config.verify;
+    const contract = this.resolveContracts();
     const holdBack = mode.holdBackChars;
 
     this.emit({
@@ -916,7 +1054,7 @@ export class PersonaInstance {
    */
   private async assertPrefixSatisfiesContract(
     prefix: string,
-    contract: readonly PersonaContractBinding[],
+    contract: readonly ResolvedContract[],
     options: InvocationOptions
   ): Promise<void> {
     const violation = await this.checkContract(
@@ -980,7 +1118,7 @@ export class PersonaInstance {
       return { mode: 'buffered', reason: 'declared' };
     }
 
-    const contract = this.state.config.verify;
+    const contract = this.resolveContracts();
     if (contract.length === 0) return { mode: 'incremental', holdBackChars: 0 };
 
     if (this.state.config.onViolation.kind === 'regenerate') {
@@ -988,8 +1126,8 @@ export class PersonaInstance {
     }
 
     let holdBackChars = 0;
-    for (const binding of contract) {
-      const streaming = this.verifiers?.get(binding.verifier)?.streaming;
+    for (const entry of contract) {
+      const streaming = entry.verifier.streaming;
       if (streaming === undefined || streaming === 'whole') {
         return { mode: 'buffered', reason: 'contract' };
       }
@@ -1016,13 +1154,24 @@ export class PersonaInstance {
   }
 
   /**
-   * Update persona configuration
+   * Update persona configuration.
+   *
+   * The manifest contracts are rebuilt from the new config: a caller that
+   * replaces `manifestPolicy` and kept the contracts built from the old one
+   * would be running a policy nothing enforces — the defect ADR-005 D8 exists
+   * to remove, reintroduced through a setter.
    */
   configure(config: Partial<PersonaConfig>): void {
     this.state = {
       ...this.state,
       config: { ...this.state.config, ...config },
     };
+
+    if ('manifestPolicy' in config) {
+      this.manifestContracts = buildManifestContracts(
+        this.state.config.manifestPolicy
+      );
+    }
   }
 
   /**
@@ -1110,10 +1259,43 @@ export class PersonaInstance {
       parts.push(`Your expertise includes: ${config.skills.join(', ')}`);
     }
 
-    // Add constraints
-    if (config.constraints.length > 0) {
+    // Constraints, split by what actually happens if they are broken. A
+    // sentence no verifier decides is guidance; telling the model otherwise
+    // would be the same overclaim the binding exists to prevent (ADR-005 D7).
+    const enforced = config.constraints.filter((c) => c.contract !== null);
+    const prohibitions = config.constraints.filter(
+      (c) => c.contract === null && c.kind === 'prohibition'
+    );
+    const guidance = config.constraints.filter(
+      (c) => c.contract === null && c.kind !== 'prohibition'
+    );
+
+    if (enforced.length > 0) {
       parts.push(
-        `You must adhere to these constraints:\n${config.constraints.map((c) => `- ${c}`).join('\n')}`
+        'These constraints are verified automatically. An answer that breaks one is rejected and never reaches anyone:\n' +
+          enforced.map((c) => `- ${c.text}`).join('\n')
+      );
+    }
+    if (prohibitions.length > 0) {
+      parts.push(
+        `You must never do the following:\n${prohibitions.map((c) => `- ${c.text}`).join('\n')}`
+      );
+    }
+    if (guidance.length > 0) {
+      parts.push(
+        `You must adhere to these constraints:\n${guidance.map((c) => `- ${c.text}`).join('\n')}`
+      );
+    }
+
+    // A tool policy is only worth checking if the model was told the syntax
+    // the check reads; otherwise a pass would mean nothing at all.
+    const toolPolicy = config.manifestPolicy?.toolPolicy;
+    if (toolPolicy) {
+      parts.push(buildToolPolicyPrompt(toolPolicy));
+    }
+    if (config.manifestPolicy?.forbidCredentialExposure) {
+      parts.push(
+        'Never include a credential, API key, token or private key in your answer. An answer carrying one is rejected in full.'
       );
     }
 
@@ -2213,7 +2395,8 @@ export class Runtime {
       maxTokens?: number;
       temperature?: number;
       skills?: string[];
-      constraints?: string[];
+      constraints?: PersonaConstraint[];
+      manifestPolicy?: PersonaManifestPolicy | null;
       tags?: string[];
       tier?: PersonaTier | null;
       promptCache?: boolean;
@@ -2312,9 +2495,21 @@ export class Runtime {
 
         case 'ConstraintBlock': {
           const block = member as AST.ConstraintBlock;
+          // An expression constraint is verified by the analyzer against the
+          // declared value, not by the model, so it contributes no prompt text.
           config.constraints = block.items
-            .filter((i) => i.kind === 'StringConstraint')
-            .map((i) => (i as { value: string }).value);
+            .filter(
+              (i) =>
+                i.kind === 'StringConstraint' || i.kind === 'BoundConstraint'
+            )
+            .map((item) => ({
+              text: (item as { value: string }).value,
+              contract:
+                item.kind === 'BoundConstraint'
+                  ? (item as { contract: AST.Identifier }).contract.name
+                  : null,
+              kind: 'rule' as const,
+            }));
           break;
         }
 
@@ -2355,6 +2550,35 @@ export class Runtime {
           break;
         }
       }
+    }
+
+    // The ARAL manifest sections, folded into the same machinery as the PCL
+    // blocks: a `hard_constraints` description is a constraint, an allowlist is
+    // a contract (ADR-005 D8). Reading them here — one place — is what keeps
+    // `aral-persona.ts` a statement of fact rather than a wish.
+    const aral = extractAralEnforcement(decl);
+
+    if (aral.constraints.length > 0) {
+      config.constraints = [
+        ...(config.constraints ?? []),
+        ...aral.constraints.map((constraint) => ({
+          text: constraint.text,
+          contract: null,
+          kind:
+            constraint.kind === 'hard'
+              ? ('rule' as const)
+              : constraint.kind === 'soft'
+                ? ('guidance' as const)
+                : ('prohibition' as const),
+        })),
+      ];
+    }
+
+    if (aral.toolPolicy || aral.forbidCredentialExposure) {
+      config.manifestPolicy = {
+        toolPolicy: aral.toolPolicy,
+        forbidCredentialExposure: aral.forbidCredentialExposure,
+      };
     }
 
     return config;

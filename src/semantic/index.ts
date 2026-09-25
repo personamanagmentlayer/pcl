@@ -14,6 +14,9 @@ import {
   ARAL_ENUMS,
   ARAL_PERSONA_SECTIONS,
   ARAL_REQUIRED_METADATA,
+  aralKeyStatus,
+  extractAralEnforcement,
+  unreadableAppliedKeys,
   isAralDiscriminator,
   isAralSection,
 } from './aral-persona';
@@ -1430,8 +1433,11 @@ export class SemanticAnalyzer {
         }
       } else if (member.kind === 'ConstraintBlock') {
         for (const item of (member as AST.ConstraintBlock).items) {
-          if (item.kind === 'StringConstraint') {
-            constraints.push(item.value);
+          const text = AST.constraintText(item);
+          if (text !== null) {
+            // A bound constraint is still the same sentence in the system
+            // prompt; the binding adds a check, it does not replace the words.
+            constraints.push(text);
           } else if (item.kind === 'ExprConstraint') {
             // Collect expression constraint metadata
             exprConstraints.push({
@@ -2277,19 +2283,90 @@ export class SemanticAnalyzer {
       this.checkAralSectionShape(name, prop);
     }
 
-    const carried = [...sections.keys()]
-      .filter((name) => ARAL_PERSONA_SECTIONS.get(name)?.status === 'carried')
-      .sort();
-    if (carried.length === 0) return;
+    // A key PCL applies, declared in a shape PCL cannot read, would extract to
+    // nothing and leave the persona running with no enforcement at all. Fail
+    // closed: a governance declaration that cannot be honoured is an error, not
+    // a shrug (ADR-005 D8).
+    for (const problem of unreadableAppliedKeys(decl)) {
+      const headline =
+        problem.kind === 'partial'
+          ? `Some entries of ARAL '${problem.key}' cannot be read, and would be dropped without enforcement`
+          : problem.kind === 'invalid-id'
+            ? `ARAL '${problem.key}' contains an id PCL could never enforce`
+            : `ARAL '${problem.key}' is declared in a shape PCL cannot read, so it would enforce nothing`;
+
+      this.error(
+        headline,
+        problem.span,
+        ErrorCode.SEMANTIC_TYPE_MISMATCH,
+        `PCL applies this key, so it must be enforceable: write ${problem.expected}`
+      );
+    }
+
+    // A section is reported key by key, never en bloc (ADR-005 D8): what this
+    // *file* gets enforcement for depends on the values it wrote, so the
+    // report is built from the extraction the runtime will perform, not from
+    // the section names alone.
+    const applied = new Set(extractAralEnforcement(decl).appliedKeys);
+
+    const carried: string[] = [];
+    const details: string[] = [];
+
+    for (const [name, prop] of sections) {
+      const entry = ARAL_PERSONA_SECTIONS.get(name)!;
+      const appliedHere = [...applied]
+        .filter((key) => key.startsWith(`${name}.`))
+        .sort();
+
+      for (const key of appliedHere) {
+        const status = aralKeyStatus(name, key.slice(name.length + 1));
+        details.push(`${key} is applied: ${status!.note}`);
+      }
+
+      // Only the keys this file declared and that nothing honours make the
+      // section carried. A `tools:` section reduced to an enforced allowlist
+      // is not "carried", and saying so would be as wrong as the reverse.
+      const unhonoured = this.declaredAralKeys(prop).filter(
+        (key) =>
+          !applied.has(`${name}.${key}`) &&
+          ![...applied].some((path) => path.startsWith(`${name}.${key}.`))
+      );
+      if (entry.status !== 'carried' || unhonoured.length === 0) continue;
+
+      carried.push(name);
+      details.push(`${name} (${unhonoured.join(', ')}): ${entry.note}`);
+    }
+
+    if (details.length === 0) return;
+
+    const headline =
+      carried.length > 0
+        ? `${carried.length} ARAL section(s) are carried but not honoured by PCL: ${carried.join(', ')}`
+        : 'Every ARAL section this persona declares is honoured by PCL';
 
     this.warning(
-      `${carried.length} ARAL section(s) are carried but not honoured by PCL: ${carried.join(', ')}`,
+      headline,
       decl.id.span,
       ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      carried
-        .map((name) => `${name}: ${ARAL_PERSONA_SECTIONS.get(name)!.note}`)
-        .join('; ')
+      details.join('; ')
     );
+  }
+
+  /** Top-level field names a section declares, in source order. */
+  private declaredAralKeys(prop: AST.PropertyDeclaration): string[] {
+    const value = prop.initializer;
+    if (value?.kind !== 'ObjectExpression') return [];
+
+    const keys: string[] = [];
+    for (const property of (value as AST.ObjectExpression).properties) {
+      if (property.kind !== 'ObjectKeyValueProperty') continue;
+      const key = property.key;
+      if (key.kind === 'Identifier') keys.push((key as AST.Identifier).name);
+      else if (key.kind === 'StringLiteral') {
+        keys.push((key as AST.StringLiteral).value);
+      }
+    }
+    return keys;
   }
 
   /** Required fields and closed vocabularies inside one ARAL section. */
@@ -2478,6 +2555,8 @@ export class SemanticAnalyzer {
       }
     }
 
+    this.checkConstraintBindings(decl, contracts);
+
     if (!onViolation) return;
 
     // A violation policy with no contract to apply to is declared and inert:
@@ -2529,6 +2608,67 @@ export class SemanticAnalyzer {
    * the field's declared value and the bound are literals; otherwise it is
    * only type-checked and a warning says that nothing enforces it.
    */
+  /**
+   * `constraints { "…" -> contract }` — the link that turns prose into a
+   * control (ADR-005 D7, ROADMAP 6.5).
+   *
+   * PCL never infers a check from a sentence: inferring one would manufacture
+   * a guarantee nobody wrote. So the only thing to validate here is that the
+   * link the author *did* write points at a contract that exists — a binding
+   * to a name with no `verify` entry is a check that would silently never run,
+   * which is the one outcome ADR-005 refuses everywhere.
+   */
+  private checkConstraintBindings(
+    decl: AST.PersonaDeclaration,
+    contracts: ReadonlyMap<string, AST.PersonaVerifyBinding>
+  ): void {
+    const unbound: AST.ConstraintItem[] = [];
+    let sawBinding = false;
+
+    for (const member of decl.body.members) {
+      if (member.kind !== 'ConstraintBlock') continue;
+
+      for (const item of (member as AST.ConstraintBlock).items) {
+        if (item.kind === 'StringConstraint') {
+          unbound.push(item);
+          continue;
+        }
+        if (item.kind !== 'BoundConstraint') continue;
+
+        sawBinding = true;
+        const name = item.contract.name;
+        if (contracts.has(name)) continue;
+
+        const known = [...contracts.keys()].sort();
+        this.error(
+          contracts.size === 0
+            ? `Constraint is bound to contract '${name}', but persona '${decl.id.name}' declares no verify block`
+            : `Constraint is bound to unknown contract '${name}' in persona '${decl.id.name}'`,
+          item.contract.span,
+          ErrorCode.SEMANTIC_UNKNOWN_CONSTRAINT_CONTRACT,
+          known.length > 0
+            ? `Bind it to one of: ${known.join(', ')}, or drop the arrow to keep the sentence as guidance`
+            : `Add the contract, e.g. verify { ${name}: "output.no-secrets" }, or drop the arrow to keep the sentence as guidance`
+        );
+      }
+    }
+
+    // Reported only when the persona has contracts to bind to, and once for
+    // all of them. A persona with no `verify` block has nothing actionable to
+    // do about a sentence a verifier could not decide anyway, and a warning it
+    // cannot act on is how a project teaches people to ignore warnings. What
+    // every persona does get, contract or not, is a system prompt that states
+    // which constraints are verified and which are guidance.
+    if (unbound.length === 0 || (contracts.size === 0 && !sawBinding)) return;
+
+    this.warning(
+      `${unbound.length} constraint(s) of persona '${decl.id.name}' reach the system prompt and are enforced by nothing`,
+      unbound[0].span,
+      ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
+      `Bind a constraint a verifier can decide with an arrow, e.g. "no credential in the answer" -> ${[...contracts.keys()][0] ?? 'secrets'}. Leave the rest unbound: they are guidance to the model, and the system prompt says so`
+    );
+  }
+
   private validateConstraints(
     decl: AST.PersonaDeclaration,
     personaType: PersonaType

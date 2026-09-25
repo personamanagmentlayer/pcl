@@ -204,6 +204,17 @@ export type ConstraintItem =
       readonly value: string;
       readonly span: Span;
     }
+  /**
+   * `"never leak a credential" -> secrets` — prose bound to a contract of the
+   * persona's `verify { }` block (ADR-005 D7). The binding is what turns the
+   * sentence into a control; PCL never infers one from the words.
+   */
+  | {
+      readonly kind: 'BoundConstraint';
+      readonly value: string;
+      readonly contract: Identifier;
+      readonly span: Span;
+    }
   | {
       readonly kind: 'ExprConstraint';
       readonly field: Identifier;
@@ -211,6 +222,21 @@ export type ConstraintItem =
       readonly value: Expression;
       readonly span: Span;
     };
+
+/**
+ * The sentence a constraint item carries, or null for an expression constraint
+ * — which the analyzer verifies against the declared value and which therefore
+ * contributes no text.
+ *
+ * Every consumer goes through this: filtering on `'StringConstraint'` by hand
+ * is how a bound constraint would silently vanish from a compilation target
+ * the day the kind was added.
+ */
+export function constraintText(item: ConstraintItem): string | null {
+  return item.kind === 'StringConstraint' || item.kind === 'BoundConstraint'
+    ? item.value
+    : null;
+}
 
 export interface TagBlock extends ASTNode {
   readonly kind: 'TagBlock';

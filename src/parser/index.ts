@@ -579,11 +579,24 @@ export class Parser {
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
       if (this.check(TokenType.STRING)) {
         const token = this.advance();
-        items.push({
-          kind: 'StringConstraint',
-          value: token.value,
-          span: token.span,
-        });
+        // `"…" -> contract` binds the sentence to a `verify { }` contract, so
+        // the runtime enforces it instead of only asking the model for it
+        // (ADR-005 D7). Without the arrow it stays prose, and says so.
+        if (this.match(TokenType.ARROW)) {
+          const contract = this.parseIdentifier();
+          items.push({
+            kind: 'BoundConstraint',
+            value: token.value,
+            contract,
+            span: this.makeSpan(token.span.start, contract.span.end),
+          });
+        } else {
+          items.push({
+            kind: 'StringConstraint',
+            value: token.value,
+            span: token.span,
+          });
+        }
       } else if (
         this.check(TokenType.IDENTIFIER) ||
         this.check(TokenType.PERSONA_ID) ||

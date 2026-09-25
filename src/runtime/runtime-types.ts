@@ -76,7 +76,16 @@ export interface PersonaConfig {
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly skills?: readonly string[];
-  readonly constraints?: readonly string[];
+  /**
+   * Mirrors `PersonaConstraint` of `@pcl/runtime`: a sentence, and the
+   * `verify { }` contract that enforces it when the author bound one
+   * (ADR-005 D7). A bare string list would no longer describe the real
+   * config, and this interface exists to describe it.
+   */
+  readonly constraints?: readonly {
+    readonly text: string;
+    readonly contract: string | null;
+  }[];
   readonly tags?: readonly string[];
   readonly [key: string]: unknown;
 }

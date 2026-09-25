@@ -19,6 +19,52 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added (verified persona contract, ADR-005)
+
+- **`verify { }` on a persona.** A local contract name bound to a
+  host-registered verifier identifier, shaped exactly like the workflow
+  `gates { }` block. It is enforced in `PersonaInstance.process`, so `send`, the
+  workflow persona step and the team member are covered by construction. A
+  failing output is never returned, never emitted as `persona:response` and
+  never written to memory; `PersonaContractError` (`PERSONA_CONTRACT`) is
+  escalatable but never retryable and never recovered by `fallback`. An
+  unregistered verifier is refused at load, not at the invocation that would
+  have run it.
+- **`on_violation: fail | regenerate(N)`** — bounded at compile time to 1–3
+  (`E_SEMANTIC_024`), every attempt counted and announced, default `fail`.
+- **Streaming under contract**, in both regimes, with the mode announced as
+  `persona:stream-mode`. A verifier that declares `streaming:
+{ holdBackChars: N }` keeps the stream incremental, emission lagging by the
+  widest declared window; anything else buffers. `on_stream: auto | buffer |
+refuse` lets a persona choose. The pre-existing _silent_ fallback for
+  providers without streaming is announced under the same event.
+- **Bound textual constraints**: `constraints { "…" -> contract }` turns a
+  sentence into a control by pointing it at a `verify` contract. The system
+  prompt now states which constraints are verified — and which are only
+  guidance — instead of presenting all of them as rules. A binding that
+  resolves to nothing is an error (`E_SEMANTIC_025`); unbound constraints in a
+  contracted persona are reported once (`E_SEMANTIC_014`). PCL never infers a
+  check from prose.
+- **ARAL manifest keys that are actually applied.** Section statuses are now
+  per key, and six moved from carried to applied, each with a test that fails
+  if the enforcement is removed: `tools.allowlist` and `tools.denylist` (new
+  reference verifier `output.tool-allowlist`),
+  `policies.privacy_policies.credential_exposure: "forbidden"` (binds
+  `output.no-secrets`), and `constraints.hard_constraints`,
+  `soft_constraints`, `prohibited_behaviors` (they reach the system prompt).
+  `pcl check` names the applied keys as well as the carried ones.
+
+  A tool policy decides **what an output announces, not what ran**: PCL invokes
+  no tool. A persona under one is instructed to announce tool use as
+  `[[tool:<id>]]`, and an announcement outside the policy is refused. The
+  remaining `policies` keys stay carried — `ask_before_action`,
+  `verify_before_claim` and `cite_when_external` are not decidable per
+  invocation and are measured by `pcl eval` instead.
+
+- **Reference verifiers** `output.no-secrets` and `output.tool-allowlist`:
+  pure in-process text checks, no process and no container, safe to run on
+  every invocation.
+
 ### ⚠️ Breaking Changes (governed execution)
 
 - **Provider failures fail the step.** `PersonaInstance.process()` and
@@ -46,6 +92,10 @@ complete the governed execution toolchain. See the
   output.
 - **Team quorum failures throw `TeamQuorumError`**; configuration errors and
   cancellations of members propagate instead of counting as missing answers.
+- **`PersonaConfig.constraints` is a list of objects**, not of strings: each
+  entry is `{ text, contract, kind }`, where `contract` names the `verify`
+  binding that enforces it or is `null`. A host reading `config.constraints`
+  reads `.text` for the sentence.
 - **`Runtime.maxWorkflows`** is enforced as the number of concurrent runs.
 - **`createProviderAdapter()`** requires a model (tier mapping or
   `{ defaultModel }`) instead of sending `"default"` to the API.
