@@ -4788,6 +4788,42 @@ export function parseExpression(
 }
 
 /**
+ * Parse a workflow step expression on its own, e.g. `Auditor -> Critic`.
+ *
+ * The command language needs it for `/persona workflow A -> B`: an inline
+ * pipeline is the same grammar as a declared one, and re-implementing the
+ * operators in the command parser is how two dialects of `->` start existing.
+ * The expression is wrapped in a workflow so the real parser reads it.
+ */
+export function parseWorkflowSteps(
+  source: string,
+  options?: ParserOptions
+): Result<AST.WorkflowExpression, PCLError[]> {
+  const parser = new Parser(
+    `workflow __inline {\n  steps: ${source}\n}`,
+    options
+  );
+  const result = parser.parse();
+  if (!result.ok) return result;
+  if (result.value.errors.length > 0) return Err([...result.value.errors]);
+
+  const stmt = result.value.program.statements[0];
+  if (stmt?.kind === 'WorkflowDeclaration') {
+    for (const member of stmt.body.members) {
+      if (member.kind === 'WorkflowStepsDeclaration') return Ok(member.steps);
+    }
+  }
+
+  return Err([
+    createError(
+      ErrorCode.PARSE_INVALID_SYNTAX,
+      'Expected a workflow step expression',
+      {}
+    ),
+  ]);
+}
+
+/**
  * Parse a type annotation
  */
 export function parseType(

@@ -196,6 +196,20 @@ export function allEvents(): RuntimeEvent[] {
       command: 'activation:activate',
       summary: 'Unknown persona: Nobody',
     },
+    {
+      type: 'persona:spawned',
+      persona: 'Auditor',
+      count: 2,
+      instances: ['Auditor#2', 'Auditor#3'],
+    },
+    { type: 'persona:despawned', persona: 'Auditor', count: 2 },
+    { type: 'session:marker', name: 'checkpoint' },
+    {
+      type: 'team:delegated',
+      team,
+      topic: 'security',
+      member: 'Auditor',
+    },
     { type: 'team:formed', team },
     { type: 'team:disbanded', team },
     {

@@ -41,6 +41,24 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       });
     }
 
+    case 'persona:spawned':
+      return summary(
+        'info',
+        `Spawned ${event.count} extra instance(s) of "${event.persona}"`,
+        {
+          persona: event.persona,
+          count: event.count,
+          instances: event.instances,
+        }
+      );
+
+    case 'persona:despawned':
+      return summary(
+        'info',
+        `Removed ${event.count} extra instance(s) of "${event.persona}"`,
+        { persona: event.persona, count: event.count }
+      );
+
     case 'persona:message':
       return summary(
         'debug',
@@ -128,6 +146,21 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         members: event.team.members.length,
       });
     }
+
+    case 'session:marker':
+      return summary('info', `Marker "${event.name}"`, { marker: event.name });
+
+    case 'team:delegated':
+      return summary(
+        'info',
+        `Team "${event.team.name}" delegated "${event.topic}" to ${event.member}`,
+        {
+          teamId: event.team.id,
+          team: event.team.name,
+          topic: event.topic,
+          member: event.member,
+        }
+      );
 
     case 'team:merge':
       return summary(

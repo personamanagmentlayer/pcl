@@ -34,7 +34,15 @@ export const colors = {
   bgWhite: '\x1b[47m',
 } as const;
 
-let useColors = process.stdout.isTTY !== false;
+/**
+ * Colour only when stdout is a terminal.
+ *
+ * This read `isTTY !== false`, and Node leaves `isTTY` **undefined** on a pipe
+ * — so every redirected or captured run was coloured, and escape codes ended
+ * up in files, logs and test assertions. `NO_COLOR` is honoured as well, as the
+ * convention expects.
+ */
+let useColors = process.stdout.isTTY === true && !process.env.NO_COLOR;
 
 /**
  * Enable or disable color output

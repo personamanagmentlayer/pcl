@@ -11,47 +11,23 @@ import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import type { PersonaDeclaration, Program } from '../ast';
 import type { GeneratorTarget } from '../codegen';
-import {
-  generate,
-  generateJSON,
-  generateMarkdown,
-  generatePrompt,
-  generateTypeScript,
-} from '../codegen';
-import { tokenize } from '../lexer';
-import { parse } from '../parser';
 import type { PCLError } from '../types';
-import { checkCommand } from './commands/check';
-import { evalCommand } from './commands/eval';
-import { RUN_EXIT, runCommand } from './commands/run';
-import { setColorEnabled } from './utils/colors';
+import { color, setColorEnabled } from './utils/colors';
 import { formatDiagnostic, reportDiagnostics } from './utils/diagnostics';
-import { format as formatCode, isFormatted } from '../formatter';
-import {
-  createCommand,
-  searchCommand,
-  listCommand,
-  infoCommand,
-  publishCommand,
-  deleteCommand,
-  initCommand,
-  exportCommand as registryExportCommand,
-  importCommand as registryImportCommand,
-} from './commands/registry';
-import {
-  importCommand as skillImportCommand,
-  exportCommand as skillExportCommand,
-  validateCommand as skillValidateCommand,
-  listCommand as skillListCommand,
-  infoCommand as skillInfoCommand,
-} from './commands/skills';
-import { skillWizardCommand } from './commands/skills/wizard';
-import { skillLintCommand } from './commands/skills/lint';
-import { initCommand as projectInitCommand } from './commands/init';
-import { buildCommand as projectBuildCommand } from './commands/build';
-import { installCommand as projectInstallCommand } from './commands/install';
-import { completionCommand } from './commands/completion';
-import { initTelemetry } from '../observability/telemetry.js';
+
+/**
+ * Every sub-command below is loaded with `await import()` at the moment it
+ * runs.
+ *
+ * Statically, this file imported the parser, the lexer, the code generator, the
+ * loader, the registry, the runtime and the evaluation harness at the top —
+ * so `pcl version` loaded the whole compiler to print a number, and the test
+ * that asserts it does so timed out under load. The command language adds two
+ * more sub-commands to the same file, which is why the fix belongs with it.
+ *
+ * `colors` and `diagnostics` stay static: both are a few dozen lines with no
+ * dependencies, and every path uses them.
+ */
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              CLI CONFIGURATION
@@ -107,7 +83,9 @@ Commands:
   gen <file>         Generate code from a PCL file
   run <file>         Run a workflow with a provider from the environment
   eval <suite.json>  Run an offline evaluation suite (--json for the full report)
-  repl               Start interactive REPL
+  repl [file]        Start an interactive session (commands and PCL source)
+  cmd <command>      Run one command and exit (exit 1 if it is refused)
+  /persona <...>     Same thing, written as the command itself
 
   Project Commands:
   init               Initialize a new PCL project
@@ -150,6 +128,11 @@ Options:
   --no-color             Disable colored output
   --strict               Treat warnings as errors
   --json                 Machine-readable output (eval, run)
+
+  Session Options (repl, cmd):
+  --file <path>          Program to load before the first command
+  --json                 Print the whole CommandResult (cmd)
+                         Exit codes: 0 done, 1 refused, 2 usage/configuration.
 
   Run Options:
   --workflow <name>      Workflow to run (required if the file declares several)
@@ -194,7 +177,9 @@ Examples:
   pcl fmt main.pcl -o formatted.pcl
   pcl run main.pcl --input "Review this patch" --tier fast=claude-haiku-4-5
   pcl run main.pcl --workflow Release --verifiers verifiers.json --json
-  pcl repl
+  pcl repl team.pcl
+  pcl cmd "/persona status" --file team.pcl
+  pcl "/persona workflow run Review with 'a diff'" --file team.pcl --json
 
   pcl init
   pcl build
@@ -230,24 +215,10 @@ Examples:
 //                              COLOR UTILITIES
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const colors = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  blue: '\x1b[34m',
-  magenta: '\x1b[35m',
-  cyan: '\x1b[36m',
-  white: '\x1b[37m',
-};
-
-let useColors = process.stdout.isTTY !== false;
-
-function color(c: keyof typeof colors, text: string): string {
-  return useColors ? `${colors[c]}${text}${colors.reset}` : text;
-}
+// Colour comes from `./utils/colors`, not from a second copy here: this file
+// kept its own table and its own `useColors` flag, so `--no-color` called
+// `setColorEnabled` on a module it never read from — and every line the CLI
+// printed itself stayed coloured.
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ERROR FORMATTING
@@ -323,6 +294,8 @@ interface CommandOptions {
   tiers?: string[];
   verifiers?: string;
   workspace?: string;
+  /** Program a session loads before its first command (`pcl cmd`, `pcl repl`). */
+  file?: string;
 }
 
 /** Options of `pcl run` that take a value. */
@@ -334,18 +307,23 @@ const RUN_VALUE_OPTIONS = {
   '--model': 'model',
   '--verifiers': 'verifiers',
   '--workspace': 'workspace',
+  '--file': 'file',
 } as const satisfies Record<string, keyof CommandOptions>;
 
 /**
  * Parse command - parse a PCL file and display AST
  */
-function commandParse(file: string, options: CommandOptions): number {
+async function commandParse(
+  file: string,
+  options: CommandOptions
+): Promise<number> {
   if (!existsSync(file)) {
     console.error(color('red', `Error: File not found: ${file}`));
     return 1;
   }
 
   const source = readFileSync(file, 'utf-8');
+  const { parse } = await import('../parser/index.js');
   const result = parse(source, { source: file });
 
   if (!result.ok) {
@@ -384,13 +362,17 @@ function commandParse(file: string, options: CommandOptions): number {
 /**
  * Lex command - tokenize a PCL file
  */
-function commandLex(file: string, options: CommandOptions): number {
+async function commandLex(
+  file: string,
+  options: CommandOptions
+): Promise<number> {
   if (!existsSync(file)) {
     console.error(color('red', `Error: File not found: ${file}`));
     return 1;
   }
 
   const source = readFileSync(file, 'utf-8');
+  const { tokenize } = await import('../lexer/index.js');
   const result = tokenize(source, { source: file });
 
   if (!result.ok) {
@@ -429,20 +411,28 @@ function commandLex(file: string, options: CommandOptions): number {
 /**
  * Check command - parse and semantically analyze a PCL file
  */
-function commandCheck(file: string, options: CommandOptions): number {
+async function commandCheck(
+  file: string,
+  options: CommandOptions
+): Promise<number> {
+  const { checkCommand } = await import('./commands/check.js');
   return checkCommand(file, { strict: options.strict });
 }
 
 /**
  * Gen command - generate code from a PCL file
  */
-function commandGen(file: string, options: CommandOptions): number {
+async function commandGen(
+  file: string,
+  options: CommandOptions
+): Promise<number> {
   if (!existsSync(file)) {
     console.error(color('red', `Error: File not found: ${file}`));
     return 1;
   }
 
   const source = readFileSync(file, 'utf-8');
+  const { parse } = await import('../parser/index.js');
   const parseResult = parse(source, { source: file });
 
   if (!parseResult.ok) {
@@ -459,6 +449,14 @@ function commandGen(file: string, options: CommandOptions): number {
   }
 
   const target = options.target || 'prompt';
+
+  const {
+    generate,
+    generateJSON,
+    generateMarkdown,
+    generatePrompt,
+    generateTypeScript,
+  } = await import('../codegen/index.js');
 
   try {
     let output: string;
@@ -515,7 +513,10 @@ function commandGen(file: string, options: CommandOptions): number {
 /**
  * Format command - format a PCL file
  */
-function commandFmt(file: string, options: CommandOptions): number {
+async function commandFmt(
+  file: string,
+  options: CommandOptions
+): Promise<number> {
   if (!existsSync(file)) {
     console.error(color('red', `Error: File not found: ${file}`));
     return 1;
@@ -524,6 +525,7 @@ function commandFmt(file: string, options: CommandOptions): number {
   const source = readFileSync(file, 'utf-8');
 
   // Parse to check for errors
+  const { parse } = await import('../parser/index.js');
   const result = parse(source, { source: file });
 
   if (!result.ok) {
@@ -535,6 +537,8 @@ function commandFmt(file: string, options: CommandOptions): number {
 
   // Format the source
   try {
+    const { format: formatCode, isFormatted } =
+      await import('../formatter/index.js');
     const formatted = formatCode(source, {
       tabSize: 2,
       insertSpaces: true,
@@ -573,98 +577,6 @@ function commandFmt(file: string, options: CommandOptions): number {
     );
     return 1;
   }
-}
-
-/**
- * REPL command - interactive read-eval-print loop
- */
-async function commandRepl(): Promise<number> {
-  console.log(BANNER);
-  console.log('Type ".help" for available commands, ".exit" to quit.\n');
-
-  const readline = await import('readline');
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-    prompt: color('cyan', 'pcl> '),
-  });
-
-  const history: string[] = [];
-
-  rl.prompt();
-
-  rl.on('line', (line: string) => {
-    const input = line.trim();
-
-    if (input === '.exit' || input === '.quit' || input === '.q') {
-      console.log(color('dim', 'Goodbye!'));
-      rl.close();
-      return;
-    }
-
-    if (input === '.help' || input === '.h') {
-      console.log(`
-REPL Commands:
-  .help, .h     Show this help
-  .exit, .q     Exit the REPL
-  .clear, .c    Clear the screen
-  .history      Show command history
-  .ast          Show AST for last input
-  .tokens       Show tokens for last input
-
-Enter PCL code to parse and evaluate.
-      `);
-      rl.prompt();
-      return;
-    }
-
-    if (input === '.clear' || input === '.c') {
-      console.clear();
-      console.log(BANNER);
-      rl.prompt();
-      return;
-    }
-
-    if (input === '.history') {
-      history.forEach((h, i) => console.log(`${i + 1}: ${h}`));
-      rl.prompt();
-      return;
-    }
-
-    if (input === '') {
-      rl.prompt();
-      return;
-    }
-
-    history.push(input);
-
-    // Try to parse
-    const result = parse(input, { source: '<repl>' });
-
-    if (!result.ok) {
-      for (const error of result.error) {
-        console.error(color('red', `Error: ${error.message}`));
-      }
-    } else {
-      console.log(
-        color(
-          'green',
-          `✓ Parsed ${result.value.program.statements.length} statement(s)`
-        )
-      );
-
-      // Show brief summary
-      for (const stmt of result.value.program.statements) {
-        console.log(color('dim', `  ${stmt.kind}`));
-      }
-    }
-
-    rl.prompt();
-  });
-
-  return new Promise((resolve) => {
-    rl.on('close', () => resolve(0));
-  });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -755,6 +667,7 @@ function prettyPrintAST(node: unknown, indent: number = 0): string {
 async function main(): Promise<number> {
   // Initialize observability for CLI
   if (process.env.TELEMETRY_ENABLED === 'true') {
+    const { initTelemetry } = await import('../observability/telemetry.js');
     initTelemetry({
       serviceName: 'pcl-cli',
       environment: process.env.NODE_ENV || 'development',
@@ -791,7 +704,6 @@ async function main(): Promise<number> {
     } else if (arg === '-h' || arg === '--help') {
       showHelp = true;
     } else if (arg === '--no-color') {
-      useColors = false;
       setColorEnabled(false);
     } else if (arg === '-o' || arg === '--output') {
       options.output = args[++i];
@@ -849,7 +761,9 @@ async function main(): Promise<number> {
       const value = args[++i];
       if (value === undefined) {
         console.error(color('red', `Error: ${arg} requires a value`));
-        return RUN_EXIT.USAGE;
+        // The one constant shared with `pcl run`, imported rather than copied:
+        // a second spelling of "usage error" is a second thing to keep right.
+        return (await import('./commands/run.js')).RUN_EXIT.USAGE;
       }
       if (arg === '--tier') {
         options.tiers = [...(options.tiers ?? []), value];
@@ -906,7 +820,8 @@ async function main(): Promise<number> {
       }
       return commandGen(resolve(file), options);
 
-    case 'run':
+    case 'run': {
+      const { RUN_EXIT, runCommand } = await import('./commands/run.js');
       if (!file) {
         console.error(color('red', 'Error: No file specified'));
         return RUN_EXIT.USAGE;
@@ -924,13 +839,16 @@ async function main(): Promise<number> {
         quiet: options.quiet,
         strict: options.strict,
       });
+    }
 
-    case 'eval':
+    case 'eval': {
       if (!file) {
         console.error(color('red', 'Error: No evaluation suite specified'));
         return 2;
       }
+      const { evalCommand } = await import('./commands/eval.js');
       return evalCommand(resolve(file), { json: options.json });
+    }
 
     case 'fmt':
     case 'format':
@@ -940,8 +858,27 @@ async function main(): Promise<number> {
       }
       return commandFmt(resolve(file), options);
 
-    case 'repl':
-      return commandRepl();
+    case 'repl': {
+      const { replCommand } = await import('./commands/session.js');
+      return replCommand(
+        sessionOptions(options, positional[1] ?? options.file)
+      );
+    }
+
+    case 'cmd': {
+      const line = positional.slice(1).join(' ');
+      if (line === '') {
+        console.error(
+          color(
+            'red',
+            'Error: pcl cmd needs a command, e.g. pcl cmd "/persona status"'
+          )
+        );
+        return 2;
+      }
+      const { commandCommand } = await import('./commands/session.js');
+      return commandCommand(line, sessionOptions(options, options.file));
+    }
 
     case 'init': {
       const buildOptions: any = {};
@@ -952,6 +889,8 @@ async function main(): Promise<number> {
       // Additional options from positional args
       if (positional[1]) buildOptions.name = positional[1];
 
+      const { initCommand: projectInitCommand } =
+        await import('./commands/init.js');
       await projectInitCommand(buildOptions);
       return 0;
     }
@@ -963,6 +902,8 @@ async function main(): Promise<number> {
       if (options.verbose) buildOptions.verbose = options.verbose;
       if (options.target) buildOptions.target = options.target;
 
+      const { buildCommand: projectBuildCommand } =
+        await import('./commands/build.js');
       await projectBuildCommand(buildOptions);
       return 0;
     }
@@ -978,11 +919,24 @@ async function main(): Promise<number> {
       // Collect packages to install (everything after 'install')
       const packages = positional.slice(1);
 
+      const { installCommand: projectInstallCommand } =
+        await import('./commands/install.js');
       await projectInstallCommand(packages, installOptions);
       return 0;
     }
 
     case 'registry': {
+      const {
+        createCommand,
+        searchCommand,
+        listCommand,
+        infoCommand,
+        publishCommand,
+        deleteCommand,
+        initCommand,
+        exportCommand: registryExportCommand,
+        importCommand: registryImportCommand,
+      } = await import('./commands/registry/index.js');
       const subcommand = positional[1];
       const registryArg = positional[2];
 
@@ -1105,6 +1059,13 @@ async function main(): Promise<number> {
     }
 
     case 'skill': {
+      const {
+        importCommand: skillImportCommand,
+        exportCommand: skillExportCommand,
+        validateCommand: skillValidateCommand,
+        listCommand: skillListCommand,
+        infoCommand: skillInfoCommand,
+      } = await import('./commands/skills.js');
       const subcommand = positional[1];
       const skillArg = positional[2];
 
@@ -1156,18 +1117,24 @@ async function main(): Promise<number> {
           await skillInfoCommand(skillArg, skillOptions);
           return 0;
 
-        case 'wizard':
+        case 'wizard': {
+          const { skillWizardCommand } =
+            await import('./commands/skills/wizard.js');
           await skillWizardCommand();
           return 0;
+        }
 
-        case 'lint':
+        case 'lint': {
           if (!skillArg) {
             console.error(color('red', 'Error: No skill file specified'));
             return 1;
           }
           if (options.strict) skillOptions.strict = options.strict;
+          const { skillLintCommand } =
+            await import('./commands/skills/lint.js');
           await skillLintCommand(skillArg, skillOptions);
           return 0;
+        }
 
         default:
           console.error(
@@ -1188,6 +1155,7 @@ async function main(): Promise<number> {
       if (options.shell) completionOptions.shell = options.shell;
       if (options.verbose) completionOptions.verbose = options.verbose;
 
+      const { completionCommand } = await import('./commands/completion.js');
       await completionCommand(completionOptions);
       return 0;
     }
@@ -1208,10 +1176,44 @@ async function main(): Promise<number> {
         console.log(HELP);
         return 0;
       }
+      // `pcl /persona status`, `pcl +Auditor --file team.pcl`: a line that
+      // starts like a command is one (ADR-007 D2 names this surface
+      // `pcl <command>`, and an operator types the command, not a wrapper).
+      if (/^[/@+-]/.test(command) && !command.startsWith('--')) {
+        const { commandCommand } = await import('./commands/session.js');
+        return commandCommand(
+          positional.join(' '),
+          sessionOptions(options, options.file)
+        );
+      }
       console.error(color('red', `Error: Unknown command: ${command}`));
       console.log(HELP);
       return 1;
   }
+}
+
+/** The session options both command surfaces take, from the parsed flags. */
+function sessionOptions(
+  options: CommandOptions,
+  file: string | undefined
+): {
+  file?: string;
+  verifiers?: string;
+  tiers?: readonly string[];
+  provider?: string;
+  model?: string;
+  json?: boolean;
+  quiet?: boolean;
+} {
+  return {
+    ...(file ? { file } : {}),
+    ...(options.verifiers ? { verifiers: options.verifiers } : {}),
+    ...(options.tiers ? { tiers: options.tiers } : {}),
+    ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.json ? { json: options.json } : {}),
+    ...(options.quiet ? { quiet: options.quiet } : {}),
+  };
 }
 
 main()

@@ -360,6 +360,16 @@ export interface LexerOptions {
   source?: string;
   /** Starting position */
   startPosition?: Position;
+  /**
+   * Read PCL's reserved words (`delete`, `this`, `super`, …) as ordinary
+   * identifiers.
+   *
+   * For the **command language** only (ADR-007): a command line is not a PCL
+   * file, and `/persona team delete Review` must be spellable. Reserving a word
+   * for a future declarative construct is no reason to make an operator unable
+   * to type it at a prompt. Left off, the file grammar is unchanged.
+   */
+  reservedAsIdentifiers?: boolean;
 }
 
 /**
@@ -370,6 +380,8 @@ export class Lexer {
   private readonly source: string;
   private readonly includeWhitespace: boolean;
   private readonly includeComments: boolean;
+  /** Command-language mode: reserved words read as ordinary identifiers. */
+  private readonly reservedAsIdentifiers: boolean;
 
   private pos: number = 0;
   private line: number = 1;
@@ -393,6 +405,7 @@ export class Lexer {
     this.source = options.source ?? '<anonymous>';
     this.includeWhitespace = options.includeWhitespace ?? false;
     this.includeComments = options.includeComments ?? false;
+    this.reservedAsIdentifiers = options.reservedAsIdentifiers ?? false;
 
     if (options.startPosition) {
       this.line = options.startPosition.line;
@@ -1195,7 +1208,7 @@ export class Lexer {
     }
 
     // Check for reserved words
-    if (RESERVED.has(value)) {
+    if (RESERVED.has(value) && !this.reservedAsIdentifiers) {
       return this.errorToken(
         `Reserved word '${value}' cannot be used as identifier`
       );

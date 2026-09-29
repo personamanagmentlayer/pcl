@@ -371,7 +371,12 @@ export function selectProvider(
   );
 }
 
-function createSdkProvider(
+/**
+ * Builds the SDK provider for a name and a key. Exported so `pcl repl` and
+ * `pcl <command>` attach a provider exactly as `pcl run` does, rather than
+ * growing a second construction that can drift from it.
+ */
+export function createSdkProvider(
   name: ProviderName,
   config: { readonly apiKey: string; readonly model?: string }
 ): AIProvider {

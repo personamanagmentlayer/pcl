@@ -13,166 +13,84 @@
  *
  * What a command may never do (ADR-007 D7): change a persona's `verify`,
  * `on_violation` or `on_stream`. A contract is declared in a file and altered
- * by editing that file, so a session cannot quietly ungovern a persona.
+ * by editing that file, so a session cannot quietly ungovern a persona. Nor
+ * may it grant a capability: `security allowlist add` is refused for the same
+ * reason, and says so.
  *
  * @module @pcl/commands/executor
  */
 
 import type * as AST from '../ast';
+import type { Runtime } from '../runtime';
+import {
+  DEPTH_BY_LEVEL,
+  MERGE_MODES,
+  OUTPUT_FORMATS,
+  SPAWN_LIMITS,
+  TONES,
+  VERBOSITY_BY_LEVEL,
+  CONTEXT_SIZE_VALUES,
+  languageName,
+} from '../runtime/cognitive';
+import type { ContextSize, MergeMode, OutputFormat, Tone } from '../types';
+import { executeDebug } from './families/debug';
+import { executeEvent, executeObservability } from './families/observability';
+import { executeQuery } from './families/query';
+import {
+  executeModule,
+  executeRegistry,
+  executeTest,
+} from './families/ecosystem';
+import { executeSecurity } from './families/security';
+import { executeState } from './families/state';
+import { executeTeam, executeWorkflow } from './families/orchestration';
 import { identifierOf } from './parse';
+import { done, failed, noop, type CommandResult } from './result';
+import { CommandSession } from './session';
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              RESULT
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export interface CommandResult {
-  readonly ok: boolean;
-  /** One line, in the operator's terms, naming what happened. */
-  readonly summary: string;
-  /** False when the command was valid but the runtime is as it was. */
-  readonly changed: boolean;
-  readonly data?: Readonly<Record<string, unknown>>;
-  /** Present when `ok` is false: why, and what to do instead. */
-  readonly suggestion?: string;
-}
-
-function done(
-  summary: string,
-  data?: Readonly<Record<string, unknown>>
-): CommandResult {
-  return { ok: true, summary, changed: true, ...(data ? { data } : {}) };
-}
-
-function noop(
-  summary: string,
-  data?: Readonly<Record<string, unknown>>
-): CommandResult {
-  return { ok: true, summary, changed: false, ...(data ? { data } : {}) };
-}
-
-function failed(summary: string, suggestion?: string): CommandResult {
-  return {
-    ok: false,
-    summary,
-    changed: false,
-    ...(suggestion ? { suggestion } : {}),
-  };
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              THE RUNTIME IT DRIVES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/** A persona, as the executor needs it. */
-export interface CommandPersona {
-  getState(): { readonly name: string; readonly active: boolean };
-  activate(): void;
-  deactivate(): void;
-  configure(config: Record<string, unknown>): void;
-}
-
-/** A team, as the executor needs it. */
-export interface CommandTeam {
-  getState(): { readonly name: string };
-  configure(config: Record<string, unknown>): void;
-}
+export type { CommandResult } from './result';
+export { SPAWN_LIMITS } from '../runtime/cognitive';
 
 /**
- * The slice of `Runtime` a command touches.
- *
- * Declared here rather than imported so the runtime keeps depending on the
- * commands and not the reverse; `Runtime` satisfies it structurally.
+ * Everything a family needs: the runtime it drives and the session state it
+ * accumulates. Passed rather than reached for, so a family module cannot grow
+ * its own connection to either.
  */
-export interface CommandRuntime {
-  getPersona(name: string): CommandPersona | undefined;
-  getTeam(name: string): CommandTeam | undefined;
-  getAllPersonas(): CommandPersona[];
-  getAllTeams(): CommandTeam[];
-  getActivePersonas(): CommandPersona[];
-  reset(): void;
+export interface CommandContext {
+  readonly runtime: Runtime;
+  readonly session: CommandSession;
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              COGNITIVE VOCABULARY
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * `depth=N` and `verbosity=N` are documented as numbers; the runtime uses
- * words. The mapping is fixed here so a number and a word mean the same thing.
- */
-const DEPTH_BY_LEVEL: readonly string[] = [
-  'shallow',
-  'standard',
-  'detailed',
-  'thorough',
-  'exhaustive',
-];
-
-const VERBOSITY_BY_LEVEL: readonly string[] = [
-  'minimal',
-  'concise',
-  'normal',
-  'detailed',
-  'verbose',
-];
-
-const TONES = new Set([
-  'formal',
-  'casual',
-  'technical',
-  'creative',
-  'balanced',
-  'rigorous',
-  'direct',
-  'socratic',
-  'academic',
-  'professional',
-]);
-
-const OUTPUT_FORMATS = new Set([
-  'prose',
-  'markdown',
-  'json',
-  'yaml',
-  'code',
-  'table',
-  'RFC',
-  'PRD',
-  'ADR',
-  'C4',
-  'mermaid',
-  'plantuml',
-  'openapi',
-  'executive',
-  'structured',
-]);
-
-const MERGE_MODES = new Set([
-  'primary',
-  'consensus',
-  'majority',
-  'dissent',
-  'compare',
-  'append',
-  'weighted',
-  'debate',
-  'chain',
-  'parallel',
-]);
-
-/** Upper bound on `spawn N`, for the reason ADR-002 bounds every iteration. */
-export const SPAWN_LIMITS = { min: 1, max: 10 } as const;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              EXECUTOR
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export class CommandExecutor {
-  constructor(private readonly runtime: CommandRuntime) {}
+  private readonly session = new CommandSession();
+  private readonly context: CommandContext;
 
-  execute(statement: AST.CommandStatement): CommandResult {
+  constructor(private readonly runtime: Runtime) {
+    this.context = { runtime, session: this.session };
+    this.session.attach((handler) => runtime.on(handler));
+  }
+
+  async execute(statement: AST.CommandStatement): Promise<CommandResult> {
     const body = statement.command;
 
+    const result = await this.dispatch(body);
+
+    this.session.remember({
+      command: describe(body),
+      at: new Date().toISOString(),
+      ok: result.ok,
+      changed: result.changed,
+      summary: result.summary,
+    });
+
+    return result;
+  }
+
+  private async dispatch(body: AST.CommandBody): Promise<CommandResult> {
     switch (body.kind) {
       case 'ActivationCommand':
         return this.activation(body);
@@ -181,16 +99,29 @@ export class CommandExecutor {
       case 'ConfigurationCommand':
         return this.configuration(body);
       case 'StateCommand':
-        return this.state(body);
+        return executeState(this.context, body);
+      case 'TeamCommand':
+        return executeTeam(this.context, body);
+      case 'WorkflowCommand':
+        return executeWorkflow(this.context, body);
+      case 'EventCommand':
+        return executeEvent(this.context, body);
+      case 'ObservabilityCommand':
+        return executeObservability(this.context, body);
+      case 'RegistryCommand':
+        return executeRegistry(this.context, body);
+      case 'ModuleCommand':
+        return executeModule(this.context, body);
+      case 'TestCommand':
+        return executeTest(this.context, body);
+      case 'QueryCommand':
+        return executeQuery(this.context, body);
+      case 'DebugCommand':
+        return executeDebug(this.context, body);
+      case 'SecurityCommand':
+        return executeSecurity(this.context, body);
       case 'HelpCommand':
         return this.help(body);
-      default:
-        // Unreachable while the parser refuses unimplemented families by name
-        // (ADR-007 D3); a hand-built AST reaches it, and fails closed.
-        return failed(
-          `The ${body.kind} family has no executor`,
-          'It is refused at parse time; this AST was built by hand'
-        );
     }
   }
 
@@ -218,7 +149,9 @@ export class CommandExecutor {
     active: boolean
   ): CommandResult {
     const verb = active ? 'activate' : 'deactivate';
-    const names = command.targets.map((t) => identifierOf(t).name);
+    const names = command.targets.map((t) =>
+      this.resolve(identifierOf(t).name)
+    );
 
     const unknown = names.filter((n) => !this.runtime.getPersona(n));
     if (unknown.length > 0) {
@@ -272,17 +205,17 @@ export class CommandExecutor {
   }
 
   /**
-   * `spawn 3xAuditor` — several instances of one persona.
+   * `spawn 3xAuditor` — several instances of one persona, each with its own
+   * memory (ROADMAP 7.3).
    *
-   * Refused rather than approximated: `Runtime` holds one instance per name,
-   * so spawning would need `PersonaCompositionState.spawned`/`instances` to be
-   * consumed, which nothing does yet. Returning "spawned 3" while creating one
-   * would be a lie the event stream would repeat.
+   * `spawn 1xAuditor` is the way back: one instance is the declared one, so
+   * asking for one removes the extras. There is no `despawn` keyword to learn,
+   * and the count means the same thing in both directions.
    */
   private spawn(command: AST.ActivationCommand): CommandResult {
     const count = command.count?.value ?? 0;
     const name = command.targets[0]
-      ? identifierOf(command.targets[0]).name
+      ? this.resolve(identifierOf(command.targets[0]).name)
       : '';
 
     if (
@@ -299,23 +232,46 @@ export class CommandExecutor {
       return failed(`Unknown persona: ${name}`, this.knownPersonas());
     }
 
-    return failed(
-      `spawn is not implemented: the runtime holds one instance per persona`,
-      'It needs PersonaCompositionState.spawned and .instances to be consumed (roadmap 7.3). Until then /persona +' +
-        name +
-        ' activates the single instance'
+    if (count === 1) {
+      const removed = this.runtime.despawn(name);
+      if (!removed.ok) return failed(removed.error.message);
+      return removed.value === 0
+        ? noop(`${name} already had a single instance`, { persona: name })
+        : done(`Removed ${removed.value} extra instance(s) of ${name}`, {
+            persona: name,
+            removed: removed.value,
+          });
+    }
+
+    const spawned = this.runtime.spawn(name, count);
+    if (!spawned.ok) return failed(spawned.error.message);
+
+    if (spawned.value.length === 0) {
+      return noop(`${name} already had ${count} instance(s)`, {
+        persona: name,
+        instances: Object.keys(this.runtime.getInstances()).filter(
+          (key) => key === name || key.startsWith(`${name}#`)
+        ),
+      });
+    }
+
+    return done(
+      `Spawned ${spawned.value.length} extra instance(s) of ${name}: ${spawned.value.join(', ')}`,
+      { persona: name, instances: spawned.value, total: count }
     );
   }
 
   /**
    * `isolate ID` — focus mode: this persona active, every other one not.
    *
-   * The keyword existed in the lexer and the AST with no semantics at all
-   * (roadmap 7.5). This is the semantics: a reversible narrowing of what is
-   * active, expressible in terms the runtime already has.
+   * The keyword existed in the lexer and the AST with no semantics at all.
+   * This is the semantics: a reversible narrowing of what is active,
+   * expressible in terms the runtime already has.
    */
   private isolate(command: AST.ActivationCommand): CommandResult {
-    const names = command.targets.map((t) => identifierOf(t).name);
+    const names = command.targets.map((t) =>
+      this.resolve(identifierOf(t).name)
+    );
     const unknown = names.filter((n) => !this.runtime.getPersona(n));
     if (unknown.length > 0) {
       return failed(
@@ -355,7 +311,8 @@ export class CommandExecutor {
   // ── cognitive ────────────────────────────────────────────────────────────
 
   /**
-   * `depth=4`, `tone=formal`, … applied to every active persona.
+   * `depth=4`, `tone=formal`, `lang=fr`, `context=compact`, … applied to every
+   * active persona.
    *
    * With no active persona the command changes nothing and says so, rather
    * than succeeding silently against an empty set.
@@ -399,8 +356,9 @@ export class CommandExecutor {
         return this.level('depth', text, DEPTH_BY_LEVEL);
       case 'verbosity':
         return this.level('verbosity', text, VERBOSITY_BY_LEVEL);
+
       case 'tone':
-        return typeof text === 'string' && TONES.has(text)
+        return typeof text === 'string' && TONES.has(text as Tone)
           ? { key: 'tone', value: text }
           : {
               error: failed(
@@ -408,8 +366,10 @@ export class CommandExecutor {
                 `One of: ${[...TONES].join(', ')}`
               ),
             };
+
       case 'output':
-        return typeof text === 'string' && OUTPUT_FORMATS.has(text)
+        return typeof text === 'string' &&
+          OUTPUT_FORMATS.has(text as OutputFormat)
           ? { key: 'outputFormat', value: text }
           : {
               error: failed(
@@ -417,14 +377,32 @@ export class CommandExecutor {
                 `One of: ${[...OUTPUT_FORMATS].join(', ')}`
               ),
             };
-      case 'lang':
+
+      case 'lang': {
+        // Validated by whether the tag can be named: the setting's only effect
+        // is an instruction naming the language, so a tag nobody can name has
+        // no effect and must not be accepted (ROADMAP 7.4).
+        const name = typeof text === 'string' ? languageName(text) : null;
+        return name === null
+          ? {
+              error: failed(
+                `Unknown language tag "${String(text)}"`,
+                'Write a BCP-47 tag, e.g. lang=fr, lang=pt-BR, lang=ja'
+              ),
+            }
+          : { key: 'language', value: text };
+      }
+
       case 'context':
-        return {
-          error: failed(
-            `"${command.subKind}" has no runtime effect`,
-            'The runtime has no language or context setting on a persona; declare the intent in the file instead. Removing the keyword is roadmap 7.4'
-          ),
-        };
+        return typeof text === 'string' &&
+          CONTEXT_SIZE_VALUES.has(text as ContextSize)
+          ? { key: 'contextSize', value: text }
+          : {
+              error: failed(
+                `Unknown context size "${String(text)}"`,
+                `One of: ${[...CONTEXT_SIZE_VALUES].join(', ')}`
+              ),
+            };
     }
   }
 
@@ -460,15 +438,26 @@ export class CommandExecutor {
   // ── configuration ────────────────────────────────────────────────────────
 
   /**
-   * Team configuration. Every sub-command needs a team, and with none loaded
-   * the command fails rather than appearing to configure nothing.
+   * Team configuration and composition.
+   *
+   * `compose`, `chain` and `parallel` may create a team; everything else
+   * configures one that exists, and with none loaded the command fails rather
+   * than appearing to configure nothing.
    */
   private configuration(command: AST.ConfigurationCommand): CommandResult {
+    if (
+      command.subKind === 'compose' ||
+      command.subKind === 'chain' ||
+      command.subKind === 'parallel'
+    ) {
+      return this.composition(command);
+    }
+
     const teams = this.runtime.getAllTeams();
     if (teams.length === 0) {
       return failed(
         `"${command.subKind}" configures a team, and no team is loaded`,
-        'Declare a team in the file and load it first'
+        'Declare a team in the file and load it first, or compose one: /persona compose Auditor,Critic'
       );
     }
     if (teams.length > 1) {
@@ -476,7 +465,9 @@ export class CommandExecutor {
       // meant, and a guess that mutates is worse than a refusal.
       return failed(
         `${teams.length} teams are loaded, so "${command.subKind}" is ambiguous`,
-        `Name the team: ${teams.map((t) => t.getState().name).join(', ')}`
+        `Name the team: /persona team edit <name> ${command.subKind}=… — loaded: ${teams
+          .map((t) => t.getState().name)
+          .join(', ')}`
       );
     }
 
@@ -492,52 +483,113 @@ export class CommandExecutor {
     switch (command.subKind) {
       case 'primary': {
         if (text === null) return failed('primary needs a persona');
-        if (!this.runtime.getPersona(text)) {
-          return failed(`Unknown persona: ${text}`, this.knownPersonas());
+        const name = this.resolve(text);
+        if (!this.runtime.getPersona(name)) {
+          return failed(`Unknown persona: ${name}`, this.knownPersonas());
         }
-        team.configure({ primary: text });
-        return done(`primary: ${text}`, {
-          team: team.getState().name,
-          primary: text,
-        });
+        if (!team.getState().members.some((m) => m.name === name)) {
+          return failed(
+            `${name} is not a member of ${team.getState().name}`,
+            `Members: ${team
+              .getState()
+              .members.map((m) => m.name)
+              .join(', ')}`
+          );
+        }
+        team.setMembers(
+          team.getState().members.map((m) => this.runtime.getPersona(m.name)!),
+          name
+        );
+        const mode = team.getState().config.mergeMode;
+        return done(
+          `primary: ${name}` +
+            (mode === 'primary'
+              ? ''
+              : `, which only decides under merge: primary (this team merges by ${mode})`),
+          { team: team.getState().name, primary: name, merge: mode }
+        );
       }
 
       case 'merge': {
-        if (text === null || !MERGE_MODES.has(text)) {
+        if (text === null || !MERGE_MODES.has(text as MergeMode)) {
           return failed(
             `Unknown merge mode "${text ?? ''}"`,
             `One of: ${[...MERGE_MODES].join(', ')}`
           );
         }
-        team.configure({ mergeMode: text });
+        team.configure({ mergeMode: text as MergeMode });
         return done(`merge: ${text}`, {
           team: team.getState().name,
           merge: text,
         });
       }
 
+      case 'topic': {
+        if (text === null) return failed('topic needs a value');
+        team.configure({ topic: text });
+        return done(`topic: ${text}`, {
+          team: team.getState().name,
+          topic: text,
+        });
+      }
+
       case 'weights': {
-        const weights: Record<string, number> = {};
+        const weights = new Map<string, number>();
         for (const option of command.options) {
-          const name = option.name.name;
+          const name = this.resolve(option.name.name);
           if (!this.runtime.getPersona(name)) {
             return failed(`Unknown persona: ${name}`, this.knownPersonas());
           }
           const literal = option.value;
-          weights[name] =
+          weights.set(
+            name,
             literal && literal.kind === 'NumberLiteral'
               ? (literal as AST.NumberLiteral).value
-              : 1;
+              : 1
+          );
         }
-        if (Object.keys(weights).length === 0) {
+        if (weights.size === 0) {
           return failed('weights needs at least one persona');
         }
         team.configure({ weights });
         return done(
-          `weights: ${Object.entries(weights)
-            .map(([n, w]) => `${n}=${w}`)
+          `weights: ${[...weights].map(([n, w]) => `${n}=${w}`).join(', ')}`,
+          { team: team.getState().name, weights: Object.fromEntries(weights) }
+        );
+      }
+
+      case 'delegate': {
+        const members = new Set(team.getState().members.map((m) => m.name));
+        const delegates: Record<string, string> = {
+          ...team.getState().config.delegates,
+        };
+
+        for (const option of command.options) {
+          const persona = this.resolve(
+            option.value && 'name' in option.value
+              ? (option.value as AST.Identifier).name
+              : ''
+          );
+          // A delegate that is not a member would route work outside the team,
+          // which is an escalation wearing the word "delegate".
+          if (!members.has(persona)) {
+            return failed(
+              `${persona || '(none)'} is not a member of ${team.getState().name}`,
+              `Members: ${[...members].join(', ')}`
+            );
+          }
+          delegates[option.name.name] = persona;
+        }
+
+        if (Object.keys(delegates).length === 0) {
+          return failed('delegate needs at least one subject=persona pair');
+        }
+        team.configure({ delegates });
+        return done(
+          `delegate: ${Object.entries(delegates)
+            .map(([subject, persona]) => `${subject}→${persona}`)
             .join(', ')}`,
-          { team: team.getState().name, weights }
+          { team: team.getState().name, delegates }
         );
       }
 
@@ -549,6 +601,13 @@ export class CommandExecutor {
             'Write N/M, e.g. quorum=2/3, or a bare count'
           );
         }
+        const size = team.getState().members.length;
+        if (parsed.required > size) {
+          return failed(
+            `Quorum ${parsed.required} cannot be met by ${size} member(s)`,
+            `Team ${team.getState().name} has ${size} member(s)`
+          );
+        }
         team.configure({ quorum: parsed });
         return done(`quorum: ${text}`, {
           team: team.getState().name,
@@ -557,7 +616,10 @@ export class CommandExecutor {
       }
 
       case 'conflict': {
-        const order = (text ?? '').split('>').filter(Boolean);
+        const order = (text ?? '')
+          .split('>')
+          .filter(Boolean)
+          .map((name) => this.resolve(name));
         if (order.length < 2) {
           return failed(
             'conflict needs an order of at least two personas',
@@ -578,44 +640,65 @@ export class CommandExecutor {
         });
       }
 
+      // `compose`, `chain` and `parallel` were routed away above.
       default:
-        return failed(
-          `"${command.subKind}" is not implemented`,
-          'Composition commands (delegate, compose, chain, parallel, topic) are roadmap 7.5'
-        );
+        return failed(`"${command.subKind}" is not a configuration command`);
     }
   }
 
-  // ── state ────────────────────────────────────────────────────────────────
-
   /**
-   * Snapshots and sessions are bound to `SnapshotManager`/`RestoreManager` in
-   * roadmap 7.6. Until that wiring lands, these refuse by name rather than
-   * pretending to save anything — a snapshot that silently did not exist is
-   * the worst possible failure for this family.
+   * `compose A,B`, `chain A>B>C`, `parallel A,B` — form or reshape a team.
+   *
+   * `chain` also sets the merge mode, because a chain is an execution shape,
+   * not only a membership: the members run in order and each reads the
+   * previous answer. `parallel` states the shape it already had — concurrent
+   * members — and appends their answers, which is the only merge that keeps
+   * every one of them.
    */
-  private state(command: AST.StateCommand): CommandResult {
-    if (command.subKind === 'status') {
-      const personas = this.runtime.getAllPersonas();
-      const active = this.runtime
-        .getActivePersonas()
-        .map((p) => p.getState().name);
-      const teams = this.runtime.getAllTeams().map((t) => t.getState().name);
-
-      return noop(
-        `${personas.length} persona(s), ${active.length} active${active.length > 0 ? ` (${active.join(', ')})` : ''}; ${teams.length} team(s)`,
-        {
-          personas: personas.map((p) => p.getState().name),
-          active,
-          teams,
-        }
+  private composition(command: AST.ConfigurationCommand): CommandResult {
+    const kind = command.subKind as 'compose' | 'chain' | 'parallel';
+    const members = command.options.map((option) =>
+      this.resolve(option.name.name)
+    );
+    if (members.length === 0) {
+      return failed(
+        `"${kind}" needs personas`,
+        kind === 'chain'
+          ? 'e.g. /persona chain Auditor>Critic'
+          : `e.g. /persona ${kind} Auditor,Critic`
       );
     }
 
-    return failed(
-      `"${command.subKind}" is not wired yet`,
-      'Snapshots and sessions are bound to SnapshotManager in roadmap 7.6. /persona status works today'
+    const declaredName =
+      command.value && 'name' in command.value
+        ? (command.value as AST.Identifier).name
+        : null;
+    const name = declaredName ?? defaultTeamName(kind);
+
+    const mergeMode: MergeMode | undefined =
+      kind === 'chain' ? 'chain' : kind === 'parallel' ? 'append' : undefined;
+
+    const composed = this.runtime.composeTeam(
+      name,
+      members,
+      mergeMode ? { mergeMode } : {}
     );
+    if (!composed.ok) {
+      return failed(composed.error.message, this.knownPersonas());
+    }
+
+    const shape =
+      kind === 'chain'
+        ? `${members.join(' → ')}, each reading the previous answer`
+        : kind === 'parallel'
+          ? `${members.join(', ')} concurrently, answers appended`
+          : members.join(', ');
+
+    return done(`Team ${name}: ${shape}`, {
+      team: name,
+      members,
+      ...(mergeMode ? { merge: mergeMode } : {}),
+    });
   }
 
   // ── help ─────────────────────────────────────────────────────────────────
@@ -624,31 +707,56 @@ export class CommandExecutor {
     const topic = command.topic;
     const name = topic && 'name' in topic ? topic.name : null;
 
-    const lines = [
-      'Activation    /persona +ID   -ID   clear   reset   isolate ID',
-      'Cognitive     /persona depth=1-5   verbosity=1-5   tone=WORD   output=FORMAT',
-      'Configuration /persona primary=ID   merge=MODE   weights A=1,B=2   quorum=N/M   conflict=A>B>C',
-      'State         /persona status',
-    ];
+    const lines: Readonly<Record<string, string>> = {
+      activation:
+        'activation    +ID  -ID  clear  reset  isolate ID  spawn 3xID (spawn 1xID undoes it)',
+      cognitive:
+        'cognitive     depth=1-5  verbosity=1-5  tone=WORD  output=FORMAT  lang=fr  context=SIZE',
+      configuration:
+        'configuration primary=ID  merge=MODE  weights A=1,B=2  quorum=N/M  conflict=A>B  topic=X  delegate s=ID  compose A,B  chain A>B  parallel A,B',
+      team: 'team          team list|show N|load N|unload N|delete N|create N [A,B] merge=M|edit N merge=M',
+      workflow:
+        'workflow      workflow list|show N|graph N|run N with "x"|pause|resume|cancel|status|save N|delete N|export N|import "p"  — or an inline pipeline: workflow A -> B as N',
+      state:
+        'state         status  snapshot save|load|list|delete N  session save|load|list|delete N  export "p"  import "p"  convert P to yaml  pack  template persona',
+      event: 'event         event emit N|on N|off N|list|watch N|unwatch N',
+      observability:
+        'observability trace on|off  audit on|off  metrics [reset]  profile  history [N]  explain P  diff A B',
+      registry:
+        'registry      registry list|show N|search "q"|add N|remove N|sync|auth|publish N|install N|update N|remote',
+      module:
+        'module        module list|create N|import "p" as NS|export N|deps|namespace [N]|alias A=B',
+      test: 'test          test run "suite"|create N|assert EXPR|mock N|coverage|benchmark "suite"|report|watch "suite"',
+      query:
+        'query         SELECT * FROM personas|teams|workflows|skills|registries [WHERE …] [ORDER BY …] [LIMIT n]  •  query save N …|run N|list|explain',
+      debug:
+        'debug         debug enable|disable|inspect P|stack|watch EXPR|unwatch N|eval EXPR  (breakpoint/step refuse: no step debugger)',
+      security:
+        'security      security audit|scan [P]|allowlist list  (sign/verify/encrypt/decrypt refuse: phase 11 and key management)',
+      help: 'help          help [topic] — this list, or one line of it',
+    };
 
     if (name === null) {
-      return noop(lines.join('\n'), {
-        topics: ['activation', 'cognitive', 'configuration', 'state'],
+      return noop(Object.values(lines).join('\n'), {
+        topics: Object.keys(lines),
       });
     }
 
-    const line = lines.find((l) =>
-      l.toLowerCase().startsWith(name.toLowerCase())
-    );
+    const line = lines[name.toLowerCase()];
     return line
       ? noop(line, { topic: name })
       : failed(
           `No help for "${name}"`,
-          'Topics: activation, cognitive, configuration, state'
+          `Topics: ${Object.keys(lines).join(', ')}`
         );
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
+
+  /** A declared alias resolves to what it names; anything else is itself. */
+  private resolve(name: string): string {
+    return this.session.aliases.get(name) ?? name;
+  }
 
   private knownPersonas(): string {
     const names = this.runtime.getAllPersonas().map((p) => p.getState().name);
@@ -658,16 +766,33 @@ export class CommandExecutor {
   }
 }
 
-/** `2/3` or `2` → the number of members that must answer. */
-function parseQuorum(text: string | null): number | null {
+/** `2/3` or `2` → the members that must answer, and the total expected. */
+function parseQuorum(
+  text: string | null
+): { required: number; total: number } | null {
   if (text === null) return null;
   const fraction = /^(\d+)\/(\d+)$/.exec(text);
   if (fraction) {
     const [, numerator, denominator] = fraction;
     const n = Number(numerator);
     const m = Number(denominator);
-    return n >= 1 && n <= m ? n : null;
+    return n >= 1 && n <= m ? { required: n, total: m } : null;
   }
   const bare = /^\d+$/.test(text) ? Number(text) : null;
-  return bare !== null && bare >= 1 ? bare : null;
+  return bare !== null && bare >= 1 ? { required: bare, total: bare } : null;
+}
+
+/** The team an unnamed composition forms, one per shape. */
+function defaultTeamName(kind: 'compose' | 'chain' | 'parallel'): string {
+  return kind === 'compose'
+    ? 'Composed'
+    : kind === 'chain'
+      ? 'Chain'
+      : 'Parallel';
+}
+
+/** What the history records for one command. */
+function describe(body: AST.CommandBody): string {
+  const sub = 'subKind' in body ? `:${String(body.subKind)}` : '';
+  return `${body.kind.replace('Command', '').toLowerCase()}${sub}`;
 }

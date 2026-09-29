@@ -144,7 +144,8 @@ Detailed specifications:
 
 - **[Language Reference](./reference/LANGUAGE.md)** - PCL syntax and semantics
 - **[Persona Formats](./reference/PERSONA-FORMATS.md)** - Defining a persona in `.pcl`, YAML, JSON or Markdown
-- **[Type System](./reference/TYPE-SYSTEM.md)** - Type definitions and rules
+- **[Command Reference](./reference/COMMANDS.md)** - Driving a live runtime: `pcl repl`, `pcl cmd`, `Runtime.execute`
+- **[Syntax](./reference/SYNTAX.md)** - Grammar summary
 - **[Error Codes](./reference/ERROR-CODES.md)** - Error reference guide
 
 ### Skills & Governance (NEW - v2.0.0)
@@ -596,7 +597,8 @@ PCL is released under the MIT License. See [LICENSE](../LICENSE) for details.
 
 - [Language Reference](./reference/LANGUAGE.md)
 - [Persona Formats](./reference/PERSONA-FORMATS.md)
-- [Type System](./reference/TYPE-SYSTEM.md)
+- [Command Reference](./reference/COMMANDS.md)
+- [Syntax](./reference/SYNTAX.md)
 - [Error Codes](./reference/ERROR-CODES.md)
 
 ### Project

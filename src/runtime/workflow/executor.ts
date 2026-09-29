@@ -97,6 +97,8 @@ export class WorkflowExecutor {
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
   private readonly evaluator = new ExpressionEvaluator();
   private abortController: AbortController | null = null;
+  /** Set while the run is held at a step boundary; `release` lets it through. */
+  private paused: { gate: Promise<void>; release: () => void } | null = null;
 
   private readonly verifiers: VerifierRegistry | undefined;
   private readonly random: () => number;
@@ -153,6 +155,7 @@ export class WorkflowExecutor {
     this.teams = teams;
     this.workspace = options.workspace;
     this.stepSequence = 0;
+    this.paused = null;
     this.policies = null;
     this.workflows = options.workflows ?? new Map();
     this.workflowStack = [workflow.id.name];
@@ -243,6 +246,55 @@ export class WorkflowExecutor {
     } finally {
       clearTimeout(timer);
       external?.removeEventListener('abort', onExternalAbort);
+      // A finished run is not a paused run: leaving the gate set would make
+      // `status` report a run that is over as held.
+      this.clearPause();
+    }
+  }
+
+  /**
+   * Holds the run at the next step boundary (`/persona workflow pause`).
+   *
+   * Idempotent, and a no-op once the run is aborted: pausing a cancelled run
+   * would suspend a run that can never continue, which is a deadlock wearing
+   * the word "paused".
+   */
+  pause(): boolean {
+    if (this.paused !== null || this.isAborted()) return false;
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.paused = { gate, release };
+    return true;
+  }
+
+  /** Lets a paused run continue. False when it was not paused. */
+  resume(): boolean {
+    const paused = this.paused;
+    if (paused === null) return false;
+    this.paused = null;
+    paused.release();
+    return true;
+  }
+
+  isPaused(): boolean {
+    return this.paused !== null;
+  }
+
+  private clearPause(): void {
+    const paused = this.paused;
+    this.paused = null;
+    paused?.release();
+  }
+
+  /**
+   * Waits while the run is paused, and stops waiting if it is cancelled —
+   * otherwise `cancel` on a paused run would never take effect.
+   */
+  private async awaitResume(): Promise<void> {
+    while (this.paused !== null) {
+      await this.raceAbort(this.paused.gate);
     }
   }
 
@@ -860,6 +912,10 @@ export class WorkflowExecutor {
     attempt: (input: unknown, stepId: string) => Promise<unknown>,
     options: { escalate: boolean } = { escalate: true }
   ): Promise<unknown> {
+    // A pause holds the run at a step boundary, never inside a step: stopping
+    // mid-invocation would leave a provider call in flight with nothing
+    // waiting for it, and its cost paid for an answer nobody reads.
+    await this.awaitResume();
     const index = ++this.stepSequence;
     const stepId = `${this.state!.id}:${index}`;
     const startTime = new Date(this.now());

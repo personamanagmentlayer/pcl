@@ -17,6 +17,7 @@
 
 import type * as AST from '../ast';
 import type {
+  ContextSize,
   Depth,
   MergeMode,
   OutputFormat,
@@ -28,8 +29,17 @@ import type {
 import { Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
+import type { IRegistry } from '../registry/interfaces';
 import { runVerifier } from './gates';
-import { CommandExecutor, type CommandResult } from '../commands/executor';
+// Type-only: the executor is loaded on the first command, so a host that never
+// runs one never pays for the command language — and the runtime keeps no
+// static dependency on a module that depends on it.
+import type { CommandExecutor, CommandResult } from '../commands/executor';
+import {
+  CONTEXT_WINDOW_MESSAGES,
+  languageName,
+  SPAWN_LIMITS,
+} from './cognitive';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { extractAralEnforcement } from '../semantic/aral-persona';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
@@ -136,6 +146,19 @@ export interface PersonaConfig {
   readonly depth: Depth;
   readonly verbosity: Verbosity;
   readonly outputFormat: OutputFormat;
+  /**
+   * Language every answer must be written in, as a BCP-47 tag (`fr`, `pt-BR`),
+   * or null for "whatever the model chooses". Set by `/persona lang=…`; there
+   * is no file spelling, so a session never silently overrides a declaration.
+   */
+  readonly language: string | null;
+  /**
+   * How much conversation a persona carries. It bounds `memory.shortTerm`, so
+   * the setting is observable rather than advisory: `minimal` keeps the last
+   * exchange, `full` keeps the operational maximum (ADR-002 — every bound is
+   * finite).
+   */
+  readonly contextSize: ContextSize;
   readonly maxTokens: number;
   readonly temperature: number;
   readonly skills: readonly string[];
@@ -259,6 +282,18 @@ export interface PersonaMemory {
   readonly facts: Map<string, unknown>;
 }
 
+/**
+ * What {@link PersonaInstance.restore} reads. Structurally the `PersonaSnapshot`
+ * of `./snapshot`, declared here so the runtime does not import the snapshot
+ * module — the dependency runs the other way.
+ */
+export interface PersonaRestoreInput {
+  readonly state: PersonaState;
+  readonly shortTermMemory: readonly Message[];
+  readonly contextData: Record<string, unknown>;
+  readonly factsData: Record<string, unknown>;
+}
+
 export interface PersonaStats {
   readonly messagesProcessed: number;
   readonly tokensUsed: number;
@@ -285,6 +320,15 @@ export interface TeamConfig {
   readonly conflictOrder: readonly string[];
   readonly weights: Map<string, number>;
   readonly topic: string | null;
+  /**
+   * Subject → member: a message whose `metadata.topic` matches a key is
+   * answered by that member alone (`/persona delegate security=Auditor`).
+   *
+   * This is what `CompositionState.delegate` described and nothing read. It is
+   * a narrowing, never an escalation: a delegate must already be a member, so
+   * a session cannot route work to a persona the team does not contain.
+   */
+  readonly delegates: Readonly<Record<string, string>>;
   /** Per-attempt budget for one member, in milliseconds. */
   readonly timeout: number;
   /**
@@ -354,6 +398,23 @@ export interface WorkflowStepState {
 export type RuntimeEvent =
   | { type: 'persona:activated'; persona: PersonaState }
   | { type: 'persona:deactivated'; persona: PersonaState }
+  | {
+      /**
+       * `spawn N x P` created `count` extra instances of `P` (ROADMAP 7.3).
+       * `instances` names them, so an operator can address one directly; each
+       * carries its own memory and statistics.
+       */
+      type: 'persona:spawned';
+      persona: string;
+      count: number;
+      instances: readonly string[];
+    }
+  | {
+      /** The extra instances of a spawned persona were removed. */
+      type: 'persona:despawned';
+      persona: string;
+      count: number;
+    }
   | { type: 'persona:message'; persona: PersonaState; message: Message }
   | { type: 'persona:response'; persona: PersonaState; response: Response }
   | {
@@ -421,6 +482,17 @@ export type RuntimeEvent =
     }
   | { type: 'team:formed'; team: TeamState }
   | { type: 'team:disbanded'; team: TeamState }
+  | {
+      /**
+       * A declared `delegate` routed one subject to a single member, so no
+       * merge happened. Emitted instead of `team:merge`, never beside it: a
+       * team that consulted one member must not look like a team that agreed.
+       */
+      type: 'team:delegated';
+      team: TeamState;
+      topic: string;
+      member: string;
+    }
   | {
       type: 'team:merge';
       team: TeamState;
@@ -504,6 +576,17 @@ export type RuntimeEvent =
       limit: number;
     }
   | {
+      /**
+       * A marker an operator placed in the stream (`/persona event emit x`).
+       *
+       * The command language may not emit a runtime event — a forged
+       * `workflow:completed` in an audit record would be worse than no record —
+       * so what it can place is this, which nothing but a session produces.
+       */
+      type: 'session:marker';
+      name: string;
+    }
+  | {
       type: 'error';
       error: Error;
       /** Where the error happened, e.g. the event whose handler failed. */
@@ -529,6 +612,8 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   depth: 'standard',
   verbosity: 'normal',
   outputFormat: 'prose',
+  language: null,
+  contextSize: 'standard',
   maxTokens: 4096,
   temperature: 0.7,
   skills: [],
@@ -542,6 +627,10 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   onViolation: { kind: 'fail' },
   onStream: 'auto',
 };
+
+function contextWindow(config: PersonaConfig): number {
+  return CONTEXT_WINDOW_MESSAGES[config.contextSize];
+}
 
 /**
  * Turns the ARAL keys PCL honours into the contracts that enforce them
@@ -1186,11 +1275,80 @@ export class PersonaInstance {
       config: { ...this.state.config, ...config },
     };
 
+    // A narrower context window applies now, not at the next message: a
+    // setting whose effect waits for traffic is one an operator cannot verify.
+    const window = contextWindow(this.state.config);
+    if (this.state.memory.shortTerm.length > window) {
+      this.state = {
+        ...this.state,
+        memory: {
+          ...this.state.memory,
+          shortTerm: this.state.memory.shortTerm.slice(-window),
+        },
+      };
+    }
+
     if ('manifestPolicy' in config) {
       this.manifestContracts = buildManifestContracts(
         this.state.config.manifestPolicy
       );
     }
+  }
+
+  /**
+   * Reinstates a persona's configuration, memory and statistics from a
+   * snapshot (ROADMAP 7.6).
+   *
+   * `SnapshotManager` could serialise a persona long before anything could put
+   * one back: `RestoreManager` returns maps of snapshots and never touches an
+   * instance. This is the missing half, and it is deliberately narrow — the
+   * identity (`id`, `name`) and the **contract** are not restorable. A snapshot
+   * that could rewrite `verify`, `on_violation` or `on_stream` would be a file
+   * edit performed by a session, which ADR-007 D7 forbids.
+   */
+  restore(snapshot: PersonaRestoreInput): Result<void, Error> {
+    const incoming = snapshot.state;
+    if (incoming.name !== this.state.name) {
+      return Err(
+        new Error(
+          `Snapshot belongs to persona "${incoming.name}", not "${this.state.name}"`
+        )
+      );
+    }
+
+    const contract = this.state.config;
+    this.state = {
+      ...this.state,
+      active: incoming.active,
+      config: {
+        ...contract,
+        ...incoming.config,
+        // Restored from the file, never from the snapshot (ADR-007 D7).
+        verify: contract.verify,
+        onViolation: contract.onViolation,
+        onStream: contract.onStream,
+        manifestPolicy: contract.manifestPolicy,
+      },
+      memory: {
+        shortTerm: [...snapshot.shortTermMemory],
+        context: new Map(Object.entries(snapshot.contextData)),
+        facts: new Map(Object.entries(snapshot.factsData)),
+      },
+      stats: { ...incoming.stats },
+    };
+
+    const window = contextWindow(this.state.config);
+    if (this.state.memory.shortTerm.length > window) {
+      this.state = {
+        ...this.state,
+        memory: {
+          ...this.state.memory,
+          shortTerm: this.state.memory.shortTerm.slice(-window),
+        },
+      };
+    }
+
+    return Ok(undefined);
   }
 
   /**
@@ -1223,14 +1381,12 @@ export class PersonaInstance {
 
   private addToMemory(message: Message): void {
     const shortTerm = [...this.state.memory.shortTerm, message];
-    // Keep only last 100 messages
-    const trimmed = shortTerm.slice(-100);
 
     this.state = {
       ...this.state,
       memory: {
         ...this.state.memory,
-        shortTerm: trimmed,
+        shortTerm: shortTerm.slice(-contextWindow(this.state.config)),
       },
     };
   }
@@ -1272,6 +1428,15 @@ export class PersonaInstance {
       verbose: 'Be thorough and elaborate in your responses.',
     };
     parts.push(verbosityGuidance[config.verbosity]);
+
+    // Language, when a session asked for one. Named, not tagged: a model reads
+    // "French" more reliably than "fr", and the tag was validated on the way in.
+    if (config.language !== null) {
+      const name = languageName(config.language);
+      parts.push(
+        `Write every response in ${name ?? config.language}, whatever language the request is in.`
+      );
+    }
 
     // Add skills
     if (config.skills.length > 0) {
@@ -1505,6 +1670,7 @@ const DEFAULT_TEAM_CONFIG: TeamConfig = {
   conflictOrder: [],
   weights: new Map(),
   topic: null,
+  delegates: {},
   timeout: 30000,
   retry: DEFAULT_TEAM_RETRY,
 };
@@ -1533,14 +1699,20 @@ export class TeamInstance {
       ? members.find((m) => m.getState().name === primaryName)
       : undefined;
 
+    // A named lead is kept whatever the merge mode; only the *default* lead
+    // (the first member) is specific to `merge: primary`. Dropping a declared
+    // one because the mode is something else would silently lose it, which is
+    // what `primary:` already suffered from once.
+    const fallback =
+      config.mergeMode === 'primary' && members.length > 0
+        ? members[0]
+        : undefined;
+
     this.state = {
       id,
       name,
       members: members.map((m) => m.getState()),
-      primary:
-        config.mergeMode === 'primary' && members.length > 0
-          ? (declaredPrimary ?? members[0]).getState()
-          : null,
+      primary: (declaredPrimary ?? fallback)?.getState() ?? null,
       config: { ...DEFAULT_TEAM_CONFIG, ...config },
       stats: {
         requestsProcessed: 0,
@@ -1568,8 +1740,32 @@ export class TeamInstance {
   ): Promise<Response> {
     const startTime = Date.now();
 
-    // Collect responses from all members
-    const responses = await this.collectResponses(message, members, options);
+    // A delegated subject bypasses the merge entirely: one member answers, and
+    // there is nothing to reconcile. Announced, because a team that quietly
+    // consulted one of its five members would be indistinguishable from a bug.
+    const delegate = this.resolveDelegate(message, members);
+    if (delegate) {
+      const outcome = await this.collectFromMember(delegate, message, options);
+      if (!outcome.ok) throw outcome.error;
+
+      const duration = Date.now() - startTime;
+      this.updateStats(duration, [outcome.response]);
+      this.emit({
+        type: 'team:delegated',
+        team: this.state,
+        topic: message.metadata.topic ?? '',
+        member: delegate.getState().name,
+      });
+      return outcome.response;
+    }
+
+    // `chain` transforms: each member reads what the previous one wrote. Run
+    // concurrently it would be `parallel` wearing another mode's name, which
+    // is what it was until this existed.
+    const responses =
+      this.state.config.mergeMode === 'chain'
+        ? await this.runChain(message, members, options)
+        : await this.collectResponses(message, members, options);
 
     // Merge responses based on mode
     const merged = await this.mergeResponses(responses);
@@ -1581,6 +1777,87 @@ export class TeamInstance {
     this.emit({ type: 'team:merge', team: this.state, responses, merged });
 
     return merged;
+  }
+
+  /**
+   * Replaces the team's members, and its lead with them.
+   *
+   * `/persona compose`, `chain` and `parallel` need it: they are composition
+   * commands, and composition changes who is in the team, not only how the
+   * answers combine.
+   */
+  setMembers(members: PersonaInstance[], primaryName?: string): void {
+    const declaredPrimary = primaryName
+      ? members.find((m) => m.getState().name === primaryName)
+      : undefined;
+
+    // An explicitly named lead is honoured whatever the merge mode: it is only
+    // *consulted* under `merge: primary`, and dropping it because the mode is
+    // something else would make `/persona primary=X` then `merge=primary` lose
+    // the first of the two commands.
+    const fallback =
+      this.state.config.mergeMode === 'primary' && members.length > 0
+        ? members[0]
+        : undefined;
+
+    this.state = {
+      ...this.state,
+      members: members.map((m) => m.getState()),
+      primary: (declaredPrimary ?? fallback)?.getState() ?? null,
+    };
+  }
+
+  /** The member a declared delegate routes this message's topic to. */
+  private resolveDelegate(
+    message: Message,
+    members: PersonaInstance[]
+  ): PersonaInstance | null {
+    const topic = message.metadata.topic;
+    if (topic === undefined) return null;
+
+    const delegates = this.state.config.delegates;
+    const key = Object.keys(delegates).find(
+      (candidate) => candidate.toLowerCase() === topic.toLowerCase()
+    );
+    if (key === undefined) return null;
+
+    return (
+      members.find((m) => m.getState().name === delegates[key]) ??
+      // A delegate that is no longer a member is not silently ignored: the
+      // team answers as a team, and the mismatch is visible in the event.
+      null
+    );
+  }
+
+  /**
+   * `merge: chain` — member *i* reads member *i-1*'s answer.
+   *
+   * Every link is required: a chain missing a transformation is not a smaller
+   * chain, so the quorum does not apply and a failed member fails the run.
+   */
+  private async runChain(
+    message: Message,
+    members: PersonaInstance[],
+    options: InvocationOptions
+  ): Promise<Response[]> {
+    const responses: Response[] = [];
+    let current = message;
+
+    for (const member of members) {
+      const outcome = await this.collectFromMember(member, current, options);
+      if (!outcome.ok) throw outcome.error;
+
+      responses.push(outcome.response);
+      current = {
+        ...message,
+        id: generateId(),
+        from: member.getState().name,
+        content: outcome.response.content,
+        timestamp: new Date(),
+      };
+    }
+
+    return responses;
   }
 
   /**
@@ -1756,6 +2033,18 @@ export class TeamInstance {
         return this.mergeWeighted(responses);
       case 'random':
         return this.mergeRandom(responses);
+      case 'chain':
+        // The last transformation is the result; the intermediates travel in
+        // the `team:merge` event for anyone auditing the chain.
+        return responses[responses.length - 1];
+      case 'dissent':
+        return this.mergeDissent(responses);
+      case 'compare':
+        return this.mergeCompare(responses);
+      case 'vote':
+        return this.mergeVote(responses);
+      case 'roundrobin':
+        return this.mergeRoundRobin(responses);
       default:
         // Modes without their own selection rule still have to pick one
         // answer; the declared conflict order is that rule.
@@ -1956,6 +2245,135 @@ export class TeamInstance {
     };
   }
 
+  /**
+   * `merge: dissent` — the agreed answer, then what each member disagreed with.
+   *
+   * These four modes were declarable and unimplemented: `mergeResponses` fell
+   * through to `resolveConflict`, so `dissent`, `compare`, `vote` and
+   * `roundrobin` all silently meant "pick one". Three of the four are supposed
+   * to show the disagreement, which is the opposite of picking one.
+   */
+  private mergeDissent(responses: Response[]): Response {
+    const lead = this.resolveConflict(responses);
+    const others = responses.filter((r) => r.id !== lead.id);
+
+    const content =
+      others.length === 0
+        ? lead.content
+        : `${lead.content}\n\n---\n\nDissenting views:\n\n` +
+          others.map((r) => `**${r.personaId}**: ${r.content}`).join('\n\n');
+
+    return {
+      id: generateId(),
+      personaId: 'team:' + this.state.id,
+      content,
+      confidence: this.calculateAverageConfidence(responses),
+      metadata: {
+        context: {
+          merged: true,
+          mode: 'dissent',
+          lead: lead.personaId,
+          dissenting: others.map((r) => r.personaId),
+        },
+      },
+      timestamp: new Date(),
+    };
+  }
+
+  /** `merge: compare` — every answer, side by side, nothing chosen. */
+  private mergeCompare(responses: Response[]): Response {
+    const ordered = this.preferByConflict(responses);
+    const content = ordered
+      .map(
+        (r) =>
+          `### ${r.personaId}\n\n${r.content}\n\n_confidence: ${r.confidence.toFixed(2)}_`
+      )
+      .join('\n\n');
+
+    return {
+      id: generateId(),
+      personaId: 'team:' + this.state.id,
+      content,
+      confidence: this.calculateAverageConfidence(responses),
+      metadata: {
+        context: {
+          merged: true,
+          mode: 'compare',
+          compared: ordered.map((r) => r.personaId),
+        },
+      },
+      timestamp: new Date(),
+    };
+  }
+
+  /**
+   * `merge: vote` — one answer per member, most-voted wins.
+   *
+   * Members vote with their content: identical answers (normalised for case
+   * and whitespace) are one option. A tie is a conflict, decided by the
+   * declared order, never by arrival.
+   */
+  private mergeVote(responses: Response[]): Response {
+    const tally = new Map<string, Response[]>();
+    for (const response of this.preferByConflict(responses)) {
+      const key = response.content.trim().toLowerCase().replace(/\s+/g, ' ');
+      const bucket = tally.get(key);
+      if (bucket) bucket.push(response);
+      else tally.set(key, [response]);
+    }
+
+    const best = Math.max(...[...tally.values()].map((b) => b.length));
+    const winners = [...tally.values()].filter((b) => b.length === best);
+    const winner = this.resolveConflict(winners.map((b) => b[0]));
+    const votes =
+      tally
+        .get(winner.content.trim().toLowerCase().replace(/\s+/g, ' '))
+        ?.map((r) => r.personaId) ?? [];
+
+    return {
+      ...winner,
+      personaId: 'team:' + this.state.id,
+      metadata: {
+        ...winner.metadata,
+        context: {
+          ...winner.metadata.context,
+          team: this.state.id,
+          mode: 'vote',
+          votes,
+          options: tally.size,
+        },
+      },
+    };
+  }
+
+  /**
+   * `merge: roundrobin` — leadership rotates, one request at a time.
+   *
+   * The rotation is driven by the request counter, so it is deterministic and
+   * reproducible: request *n* is led by member *n mod size*. `updateStats` has
+   * not run yet for this request, which is why the count is used as-is.
+   */
+  private mergeRoundRobin(responses: Response[]): Response {
+    const ordered = this.preferByConflict(responses);
+    const index = this.state.stats.requestsProcessed % ordered.length;
+    const lead = ordered[index];
+
+    return {
+      ...lead,
+      personaId: 'team:' + this.state.id,
+      metadata: {
+        ...lead.metadata,
+        context: {
+          ...lead.metadata.context,
+          team: this.state.id,
+          mode: 'roundrobin',
+          turn: index,
+          lead: lead.personaId,
+        },
+      },
+    };
+  }
+
   private calculateAverageConfidence(responses: Response[]): number {
     if (responses.length === 0) return 0;
     const sum = responses.reduce((acc, r) => acc + r.confidence, 0);
@@ -2015,6 +2433,12 @@ export interface RuntimeConfig {
   readonly verifiers?: VerifierRegistry;
   /** Concrete models (and providers) assigned to persona tiers. */
   readonly tierModels?: TierModels;
+  /**
+   * Artifact registry the `registry` commands drive. The host supplies it —
+   * the runtime never opens a backend of its own, so a session cannot reach a
+   * database the host did not hand it.
+   */
+  readonly registry?: IRegistry;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -2038,7 +2462,17 @@ export class Runtime {
     new Map();
   private readonly workflowDeclarations: Map<string, AST.WorkflowDeclaration> =
     new Map();
+  /**
+   * Declarations kept so an instance can be built again: `spawn` needs to
+   * construct a second `Auditor` exactly as the first one was constructed,
+   * contract included, rather than copying a live instance's state.
+   */
+  private readonly personaDeclarations: Map<string, AST.PersonaDeclaration> =
+    new Map();
+  /** Extra instances per persona name, `Auditor` → 2 for `Auditor#2`, `#3`. */
+  private readonly spawnedCounts: Map<string, number> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
+  private commandExecutor: CommandExecutor | null = null;
   private defaultProvider: AIProvider | null = null;
   private readonly providerMap: Map<string, AIProvider> = new Map();
   private workflowRunSequence = 0;
@@ -2087,19 +2521,145 @@ export class Runtime {
    * Load a program into the runtime
    */
   load(program: AST.Program): void {
-    for (const stmt of program.statements) {
+    this.loadStatements(program.statements, '');
+  }
+
+  /**
+   * Loads a run of statements, prefixing declared names with `namespace`.
+   *
+   * A `module A { persona P … }` used to be **dropped entirely** by the loader:
+   * the semantic analyzer scoped it, `pcl check` accepted it, and the runtime
+   * then had no `P` of any spelling. The declarations inside a module now load
+   * as `A::P`, which is the spelling `getPersonaRefName` already produces for a
+   * qualified reference, so a workflow naming `A::P` resolves.
+   */
+  private loadStatements(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
       switch (stmt.kind) {
         case 'PersonaDeclaration':
-          this.loadPersona(stmt as AST.PersonaDeclaration);
+          this.loadPersona(stmt as AST.PersonaDeclaration, namespace);
           break;
         case 'TeamDeclaration':
-          this.loadTeam(stmt as AST.TeamDeclaration);
+          this.loadTeam(stmt as AST.TeamDeclaration, namespace);
           break;
         case 'WorkflowDeclaration':
-          this.loadWorkflow(stmt as AST.WorkflowDeclaration);
+          this.loadWorkflow(stmt as AST.WorkflowDeclaration, namespace);
           break;
+        case 'ModuleDeclaration': {
+          const module = stmt as AST.ModuleDeclaration;
+          const name = module.id.parts.map((p) => p.name).join('::');
+          this.loadStatements(
+            module.body,
+            namespace === '' ? name : `${namespace}::${name}`
+          );
+          break;
+        }
       }
     }
+  }
+
+  /**
+   * Creates `count - 1` additional instances of a persona (ROADMAP 7.3).
+   *
+   * `spawn 3xAuditor` means three participants, so the declared instance counts
+   * as the first and the extras are named `Auditor#2` and `Auditor#3`. Each has
+   * its own memory, context, facts and statistics — the isolation is the whole
+   * point of spawning, and it comes from constructing from the declaration
+   * rather than copying a live instance.
+   */
+  spawn(name: string, count: number): Result<string[], Error> {
+    if (
+      !Number.isInteger(count) ||
+      count < SPAWN_LIMITS.min ||
+      count > SPAWN_LIMITS.max
+    ) {
+      return Err(
+        new Error(
+          `Invalid spawn count ${count}: expected an integer between ${SPAWN_LIMITS.min} and ${SPAWN_LIMITS.max}`
+        )
+      );
+    }
+
+    const declaration = this.personaDeclarations.get(name);
+    if (!declaration) {
+      return Err(
+        new Error(
+          this.personas.has(name)
+            ? `Persona "${name}" was not loaded from a declaration, so it cannot be spawned`
+            : `Unknown persona: ${name}`
+        )
+      );
+    }
+
+    const existing = this.spawnedCounts.get(name) ?? 0;
+    const wanted = count - 1;
+    if (wanted <= existing) {
+      return Ok([]);
+    }
+
+    if (this.personas.size + (wanted - existing) > this.config.maxPersonas) {
+      return Err(
+        new Error(
+          `Spawning ${wanted - existing} instance(s) of "${name}" would exceed maxPersonas (${this.config.maxPersonas})`
+        )
+      );
+    }
+
+    const created: string[] = [];
+    for (let index = existing + 2; index <= wanted + 1; index++) {
+      const instanceName = `${name}#${index}`;
+      this.loadPersona(declaration, '', instanceName);
+      created.push(instanceName);
+    }
+    this.spawnedCounts.set(name, wanted);
+
+    this.emit({
+      type: 'persona:spawned',
+      persona: name,
+      count: created.length,
+      instances: created,
+    });
+
+    return Ok(created);
+  }
+
+  /** Removes the extra instances of a spawned persona. */
+  despawn(name: string): Result<number, Error> {
+    const extras = this.spawnedCounts.get(name) ?? 0;
+    if (extras === 0) {
+      return this.personas.has(name)
+        ? Ok(0)
+        : Err(new Error(`Unknown persona: ${name}`));
+    }
+
+    for (let index = 2; index <= extras + 1; index++) {
+      const instance = this.personas.get(`${name}#${index}`);
+      instance?.deactivate();
+      this.personas.delete(`${name}#${index}`);
+    }
+    this.spawnedCounts.delete(name);
+
+    this.emit({ type: 'persona:despawned', persona: name, count: extras });
+    return Ok(extras);
+  }
+
+  /**
+   * Extra instances per persona — the `spawned` half of the composition state
+   * the language declared and nothing produced.
+   */
+  getSpawned(): Readonly<Record<string, number>> {
+    return Object.fromEntries(this.spawnedCounts);
+  }
+
+  /**
+   * Every instance by the name it answers to, spawned instances included — the
+   * `instances` half of that same state.
+   */
+  getInstances(): Readonly<Record<string, PersonaInstance>> {
+    return Object.fromEntries(this.personas);
   }
 
   /**
@@ -2340,13 +2900,19 @@ export class Runtime {
    * **user** typed. PCL never reads a command out of a model's output, and
    * nothing wires a provider response to this method.
    */
-  execute(statement: AST.CommandStatement): CommandResult {
-    const executor = new CommandExecutor(this);
+  async execute(statement: AST.CommandStatement): Promise<CommandResult> {
+    // One executor for the life of the runtime: a session has state of its own
+    // — snapshots, watches, saved queries, command history — and rebuilding it
+    // per command would make every one of those silently forget.
+    if (this.commandExecutor === null) {
+      const { CommandExecutor } = await import('../commands/executor');
+      this.commandExecutor = new CommandExecutor(this);
+    }
     const label = describeCommand(statement);
 
     let result: CommandResult;
     try {
-      result = executor.execute(statement);
+      result = await this.commandExecutor.execute(statement);
     } catch (error) {
       // Fail closed and classified: a thrown executor is a refusal, never a
       // half-applied command reported as success.
@@ -2392,10 +2958,18 @@ export class Runtime {
     this.teams.clear();
     this.runningWorkflows.clear();
     this.workflowDeclarations.clear();
+    this.personaDeclarations.clear();
+    this.spawnedCounts.clear();
   }
 
-  private loadPersona(decl: AST.PersonaDeclaration): void {
-    const name = decl.id.name;
+  private loadPersona(
+    decl: AST.PersonaDeclaration,
+    namespace = '',
+    instanceName?: string
+  ): void {
+    const declared =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    const name = instanceName ?? declared;
 
     if (this.personas.size >= this.config.maxPersonas) {
       throw new Error(`Maximum personas reached: ${this.config.maxPersonas}`);
@@ -2423,7 +2997,9 @@ export class Runtime {
     // Provider resolution: explicit per-persona provider, then the tier
     // mapping, then the default provider. A declared tier the host did not
     // map fails at invocation instead of silently using the default model.
-    const explicit = this.providerMap.get(name);
+    // Keyed by the declared name: a spawned instance answers to `Auditor#2`
+    // but is the same persona, so it uses the provider the host set for it.
+    const explicit = this.providerMap.get(declared);
     const binding =
       !explicit && config.tier
         ? this.config.tierModels?.[config.tier]
@@ -2446,6 +3022,11 @@ export class Runtime {
     instance.on((event) => this.emit(event));
 
     this.personas.set(name, instance);
+    // Only the declared instance owns the declaration: spawning from a spawned
+    // instance's name would produce `Auditor#2#2`, which nothing can address.
+    if (instanceName === undefined) {
+      this.personaDeclarations.set(name, decl);
+    }
   }
 
   private extractPersonaConfig(
@@ -2649,15 +3230,16 @@ export class Runtime {
     return config;
   }
 
-  private loadTeam(decl: AST.TeamDeclaration): void {
-    const name = decl.id.name;
+  private loadTeam(decl: AST.TeamDeclaration, namespace = ''): void {
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
 
     if (this.teams.size >= this.config.maxTeams) {
       throw new Error(`Maximum teams reached: ${this.config.maxTeams}`);
     }
 
     // Collect team members
-    const memberNames: string[] = [];
+    let memberNames: string[] = [];
     let mergeMode: MergeMode = 'primary';
     let primaryName: string | null = null;
     let quorum: { required: number; total: number } | null = null;
@@ -2719,6 +3301,18 @@ export class Runtime {
       }
     }
 
+    // Inside a module, `members: [P]` names the module's own `P`, which loaded
+    // as `A::P`. Resolve the qualified spelling first, then the bare one, so a
+    // module can still name a persona declared outside it.
+    const resolve = (member: string): string =>
+      namespace !== '' && this.personas.has(`${namespace}::${member}`)
+        ? `${namespace}::${member}`
+        : member;
+
+    memberNames = memberNames.map(resolve);
+    conflictOrder = conflictOrder.map(resolve);
+    if (primaryName !== null) primaryName = resolve(primaryName);
+
     // Get persona instances
     const memberInstances = memberNames
       .map((n) => this.personas.get(n))
@@ -2758,12 +3352,144 @@ export class Runtime {
     this.emit({ type: 'team:formed', team: instance.getState() });
   }
 
-  private loadWorkflow(decl: AST.WorkflowDeclaration): void {
-    const name = decl.id.name;
+  private loadWorkflow(decl: AST.WorkflowDeclaration, namespace = ''): void {
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
     if (this.workflowDeclarations.has(name)) {
       throw new Error(`Duplicate workflow: ${name}`);
     }
     this.workflowDeclarations.set(name, decl);
+  }
+
+  /**
+   * Registers or replaces a workflow declaration (`/persona workflow save`).
+   *
+   * Distinct from loading a program, which refuses a duplicate: saving is an
+   * explicit overwrite, and the return value says which it was so the command
+   * can report "saved" or "replaced" rather than a uniform success.
+   */
+  saveWorkflow(decl: AST.WorkflowDeclaration): { replaced: boolean } {
+    const replaced = this.workflowDeclarations.has(decl.id.name);
+    this.workflowDeclarations.set(decl.id.name, decl);
+    return { replaced };
+  }
+
+  /** Forgets a workflow declaration. False when there was none. */
+  deleteWorkflow(name: string): boolean {
+    return this.workflowDeclarations.delete(name);
+  }
+
+  /** Executors of the runs currently in progress, keyed by `name#sequence`. */
+  getRunningWorkflows(): ReadonlyMap<string, WorkflowExecutorImpl> {
+    return this.runningWorkflows;
+  }
+
+  /**
+   * The declaration a persona was loaded from, when it was loaded from one.
+   *
+   * `/persona convert` and `/persona module export` re-emit a persona in
+   * another format, and the only faithful source for that is the declaration —
+   * a live instance carries session settings the file never had.
+   */
+  getPersonaDeclaration(name: string): AST.PersonaDeclaration | undefined {
+    return this.personaDeclarations.get(name);
+  }
+
+  /** Every persona declaration the runtime holds, by name. */
+  getPersonaDeclarations(): ReadonlyMap<string, AST.PersonaDeclaration> {
+    return this.personaDeclarations;
+  }
+
+  /**
+   * Identifiers of the verifiers the host allowed, sorted.
+   *
+   * Read-only on purpose: the registry itself stays out of reach, so nothing
+   * that can see this list can add to it (ADR-007 D7).
+   */
+  getVerifierIds(): string[] {
+    return this.config.verifiers?.ids() ?? [];
+  }
+
+  /** The artifact registry the host configured, if any. */
+  getRegistry(): IRegistry | null {
+    return this.config.registry ?? null;
+  }
+
+  /**
+   * Places a named marker in the event stream (`/persona event emit x`).
+   *
+   * Bounded to 200 characters: a marker is a label, and an unbounded one would
+   * be a way to write arbitrary text into every log sink the host attached.
+   */
+  emitMarker(name: string): void {
+    this.emit({ type: 'session:marker', name: name.slice(0, 200) });
+  }
+
+  /** Unloads a team. False when no team of that name was loaded. */
+  unloadTeam(name: string): boolean {
+    const team = this.teams.get(name);
+    if (!team) return false;
+    this.teams.delete(name);
+    this.emit({ type: 'team:disbanded', team: team.getState() });
+    return true;
+  }
+
+  /**
+   * Registers a team built outside a declaration.
+   *
+   * The instance is constructed by the caller; the runtime owns registration
+   * and event forwarding.
+   */
+  registerTeam(team: TeamInstance): void {
+    team.on((event) => this.emit(event));
+    this.teams.set(team.getState().name, team);
+    this.emit({ type: 'team:formed', team: team.getState() });
+  }
+
+  /**
+   * Forms or reshapes a team from persona names (`/persona compose`, `chain`,
+   * `parallel`, `/persona team create`).
+   *
+   * Every member must already be loaded: composing a team is arranging
+   * personas the program declared, never conjuring one. An unknown name fails
+   * the whole call rather than producing a smaller team than was asked for.
+   */
+  composeTeam(
+    name: string,
+    memberNames: readonly string[],
+    config: Partial<TeamConfig> = {},
+    primaryName?: string
+  ): Result<TeamInstance, Error> {
+    if (memberNames.length === 0) {
+      return Err(new Error(`Team "${name}" needs at least one member`));
+    }
+
+    const unknown = memberNames.filter((member) => !this.personas.has(member));
+    if (unknown.length > 0) {
+      return Err(new Error(`Unknown persona: ${unknown.join(', ')}`));
+    }
+    if (primaryName !== undefined && !memberNames.includes(primaryName)) {
+      return Err(
+        new Error(`Primary "${primaryName}" is not a member of "${name}"`)
+      );
+    }
+
+    const members = memberNames.map((member) => this.personas.get(member)!);
+    const existing = this.teams.get(name);
+
+    if (existing) {
+      existing.configure(config);
+      existing.setMembers(members, primaryName);
+      return Ok(existing);
+    }
+
+    if (this.teams.size >= this.config.maxTeams) {
+      return Err(new Error(`Maximum teams reached: ${this.config.maxTeams}`));
+    }
+
+    const team = new TeamInstance(name, name, members, config, primaryName);
+    this.registerTeam(team);
+    return Ok(team);
   }
 
   private getPersonaRefName(ref: AST.PersonaReference): string | null {
@@ -2835,9 +3561,17 @@ export function createTeam(
   id: string,
   name: string,
   members: PersonaInstance[],
-  config?: Partial<TeamConfig>
+  config?: Partial<TeamConfig>,
+  /**
+   * Member the team defers to under `merge: primary`.
+   *
+   * The factory did not take it, so a caller using `createTeam` could not
+   * express a declared lead at all — `TeamInstance` has accepted one since the
+   * loader started reading `primary:`.
+   */
+  primaryName?: string
 ): TeamInstance {
-  return new TeamInstance(id, name, members, config);
+  return new TeamInstance(id, name, members, config, primaryName);
 }
 
 // Export async & concurrency utilities

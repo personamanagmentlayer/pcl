@@ -27,11 +27,12 @@ export {
 export {
   CommandExecutor,
   SPAWN_LIMITS,
+  type CommandContext,
   type CommandResult,
-  type CommandRuntime,
-  type CommandPersona,
-  type CommandTeam,
 } from './executor';
+
+export { CommandSession, SESSION_LIMITS } from './session';
+export { MAX_ROWS } from './families/query';
 
 /**
  * Parses one command line.
@@ -43,7 +44,9 @@ export {
 export function parseCommand(
   text: string
 ): Result<AST.CommandStatement, PCLError[]> {
-  const lexed = tokenize(text);
+  // Reserved words are reserved for the declarative grammar; at a prompt,
+  // `delete` is just a word (ADR-007 D1 - a command is not part of a file).
+  const lexed = tokenize(text, { reservedAsIdentifiers: true });
   if (!lexed.ok) return lexed;
 
   const tokens = lexed.value;
@@ -68,7 +71,7 @@ export function parseCommand(
     ]);
   }
 
-  const result = parseCommandBody(tokens, index);
+  const result = parseCommandBody(tokens, index, text);
   if (result.errors.length > 0) return Err([...result.errors]);
   if (result.body === null) {
     return Err([
