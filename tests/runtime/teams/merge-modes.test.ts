@@ -24,7 +24,7 @@ import {
   type TeamInstance,
 } from '../../../src/runtime';
 import type { MergeMode } from '../../../src/types';
-import { MERGE_MODES } from '../../../src/runtime/cognitive';
+import { MERGE_MODE_SET } from '../../../src/runtime/cognitive';
 
 const MESSAGE: Message = {
   id: 'm1',
@@ -76,7 +76,7 @@ function teamOf(
 
 describe('the declared modes and the implemented modes are the same set', () => {
   it('produces an answer for every mode the vocabulary accepts', async () => {
-    for (const mode of MERGE_MODES) {
+    for (const mode of MERGE_MODE_SET) {
       const a = member('Alpha', 'answer from Alpha', 0.9);
       const b = member('Beta', 'answer from Beta', 0.4);
       const { team } = teamOf([a.instance, b.instance], mode);

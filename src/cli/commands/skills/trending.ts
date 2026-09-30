@@ -10,7 +10,7 @@ import type { SkillCategory } from '../../../registry/skill-metadata';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 
 export interface SkillTrendingOptions {
@@ -18,7 +18,7 @@ export interface SkillTrendingOptions {
   category?: SkillCategory;
   period?: 'day' | 'week' | 'month' | 'year';
   limit?: number;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
 }
 
 /**

@@ -69,7 +69,10 @@ describe('pcl check', () => {
 
     expect(checkCommand(file)).toBe(1);
     const output = stderr.join('\n');
-    expect(output).toContain('error[E_PARSE_003]');
+    // E_PARSE_001, not the generic E_PARSE_003: a chained operator is an
+    // unexpected *token*, and since 2026-09-30 the parser distinguishes that
+    // from an unexpected end of file, because the fix differs.
+    expect(output).toContain('error[E_PARSE_001]');
     expect(output).toContain('Chained "<->" operators are ambiguous');
     expect(output).toContain('semantic analysis skipped');
   });

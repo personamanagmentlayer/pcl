@@ -11,12 +11,12 @@ import { parseSkillMd } from '../../../skills/skill-loader';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 
 export interface SkillListOptions {
   directory?: string;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   verbose?: boolean;
 }
 

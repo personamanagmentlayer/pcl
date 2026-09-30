@@ -13,7 +13,7 @@
  *    nothing. Silent degradation of an error case, which is the one thing this
  *    codebase may not do.
  * 2. **The vocabulary had more than one declaration.** `runtime/cognitive.ts`
- *    restated `TONES` and listed twelve of the twenty-four tones `Tone`
+ *    restated `TONE_SET` and listed twelve of the twenty-four tones `Tone`
  *    declares, so `tone: rigorous` — which the shipped examples use and the
  *    LSP offers in completion — was refused by the command language.
  */
@@ -21,9 +21,9 @@
 import { createRuntime } from '../../src/runtime';
 import {
   CONTEXT_SIZE_VALUES,
-  MERGE_MODES,
-  OUTPUT_FORMATS,
-  TONES,
+  MERGE_MODE_SET,
+  OUTPUT_FORMAT_SET,
+  TONE_SET,
   DEPTH_BY_LEVEL,
   VERBOSITY_BY_LEVEL,
 } from '../../src/runtime/cognitive';
@@ -51,9 +51,9 @@ function load(source: string) {
 
 describe('the vocabularies the runtime reads are the ones the language declares', () => {
   it.each([
-    ['TONES', [...TONES], types.TONES],
-    ['OUTPUT_FORMATS', [...OUTPUT_FORMATS], types.OUTPUT_FORMATS],
-    ['MERGE_MODES', [...MERGE_MODES], types.MERGE_MODES],
+    ['TONE_SET', [...TONE_SET], types.TONES],
+    ['OUTPUT_FORMAT_SET', [...OUTPUT_FORMAT_SET], types.OUTPUT_FORMATS],
+    ['MERGE_MODE_SET', [...MERGE_MODE_SET], types.MERGE_MODES],
     ['CONTEXT_SIZES', [...CONTEXT_SIZE_VALUES], types.CONTEXT_SIZES],
     ['DEPTH_LEVELS', DEPTH_BY_LEVEL, types.DEPTH_LEVELS],
     ['VERBOSITY_LEVELS', VERBOSITY_BY_LEVEL, types.VERBOSITY_LEVELS],
@@ -64,9 +64,9 @@ describe('the vocabularies the runtime reads are the ones the language declares'
   });
 
   it('holds every tone, not the first handful of them', () => {
-    expect(TONES.size).toBe(types.TONES.length);
-    expect(TONES.has('rigorous')).toBe(true);
-    expect(TONES.has('cautious')).toBe(true);
+    expect(TONE_SET.size).toBe(types.TONES.length);
+    expect(TONE_SET.has('rigorous')).toBe(true);
+    expect(TONE_SET.has('cautious')).toBe(true);
   });
 });
 

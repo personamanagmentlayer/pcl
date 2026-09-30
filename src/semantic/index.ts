@@ -20,7 +20,13 @@ import {
   isAralDiscriminator,
   isAralSection,
 } from './aral-persona';
-import type { ComparisonOp, PCLError, Result, Span } from '../types';
+import type {
+  ComparisonOp,
+  ErrorCodeType,
+  PCLError,
+  Result,
+  Span,
+} from '../types';
 import {
   DEPTH_LEVELS,
   durationToMs,
@@ -3284,7 +3290,9 @@ export class SemanticAnalyzer {
     if (visited.has(teamName)) {
       this.error(
         `Circular team reference detected: ${Array.from(visited).join(' -> ')} -> ${teamName}`,
-        span
+        span,
+        ErrorCode.SEMANTIC_CIRCULAR_REFERENCE,
+        'A team cannot contain itself, directly or through another team'
       );
       return true;
     }
@@ -4147,7 +4155,8 @@ export class SemanticAnalyzer {
           if (!initType.isAssignableTo(declaredType)) {
             this.error(
               `Type '${initType.toString()}' is not assignable to type '${declaredType.toString()}'`,
-              declarator.span
+              declarator.span,
+              ErrorCode.TYPE_NOT_ASSIGNABLE
             );
           }
         }
@@ -4299,7 +4308,8 @@ export class SemanticAnalyzer {
       if (this.returnType && !returnedType.isAssignableTo(this.returnType)) {
         this.error(
           `Type '${returnedType.toString()}' is not assignable to return type '${this.returnType.toString()}'`,
-          stmt.span
+          stmt.span,
+          ErrorCode.TYPE_NOT_ASSIGNABLE
         );
       }
     } else if (
@@ -4579,7 +4589,8 @@ export class SemanticAnalyzer {
         if (!argType.isAssignableTo(paramType)) {
           this.error(
             `Argument type '${argType.toString()}' is not assignable to parameter type '${paramType.toString()}'`,
-            expr.arguments[i].span
+            expr.arguments[i].span,
+            ErrorCode.TYPE_NOT_ASSIGNABLE
           );
         }
       }
@@ -4609,7 +4620,8 @@ export class SemanticAnalyzer {
 
       this.error(
         `Property '${propertyName}' does not exist on type`,
-        expr.span
+        expr.span,
+        ErrorCode.TYPE_MISSING_PROPERTY
       );
       return BuiltinTypes.Any;
     }
@@ -4799,7 +4811,8 @@ export class SemanticAnalyzer {
     if (!rightType.isAssignableTo(leftType)) {
       this.error(
         `Type '${rightType.toString()}' is not assignable to type '${leftType.toString()}'`,
-        expr.span
+        expr.span,
+        ErrorCode.TYPE_NOT_ASSIGNABLE
       );
     }
 
@@ -5357,7 +5370,7 @@ export class SemanticAnalyzer {
   private error(
     message: string,
     span?: Span,
-    code: string = ErrorCode.TYPE_MISMATCH,
+    code: ErrorCodeType = ErrorCode.TYPE_MISMATCH,
     suggestion?: string
   ): void {
     const richMessage = this.formatErrorWithContext(message, span, suggestion);
@@ -5367,7 +5380,7 @@ export class SemanticAnalyzer {
   private warning(
     message: string,
     span?: Span,
-    code: string = ErrorCode.TYPE_MISMATCH,
+    code: ErrorCodeType = ErrorCode.TYPE_MISMATCH,
     suggestion?: string
   ): void {
     const richMessage = this.formatErrorWithContext(message, span, suggestion);

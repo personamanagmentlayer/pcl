@@ -10,14 +10,14 @@ import {
   formatArtifactDetails,
   formatError,
   formatOutput,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 import { chalk } from '../../utils/colors';
 
 export interface InfoOptions {
   backend?: string;
   version?: string;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   showSource?: boolean;
 }
 

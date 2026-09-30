@@ -9,7 +9,7 @@ import { createRegistry } from '../../config/registry';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 import type {
   ArtifactType,
@@ -25,7 +25,7 @@ export interface SearchOptions {
   published?: boolean;
   limit?: number;
   offset?: number;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   fields?: string;
 }
 

@@ -32,7 +32,7 @@
  */
 
 import * as AST from '../ast';
-import type { ComparisonOp, PCLError, Span } from '../types';
+import type { ComparisonOp, ErrorCodeType, PCLError, Span } from '../types';
 import { ErrorCode } from '../types';
 import {
   ARAL_DISCRIMINATORS,
@@ -840,7 +840,7 @@ class PersonaBuilder {
   }
 
   private error(
-    code: string,
+    code: ErrorCodeType,
     message: string,
     span: Span,
     suggestion?: string

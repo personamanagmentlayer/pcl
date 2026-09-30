@@ -40,10 +40,10 @@ import {
   CONTEXT_WINDOW_MESSAGES,
   DEPTH_BY_LEVEL,
   languageName,
-  OUTPUT_FORMATS,
+  OUTPUT_FORMAT_SET,
   SESSION_SETTABLE_KEYS,
   SPAWN_LIMITS,
-  TONES,
+  TONE_SET,
   VERBOSITY_BY_LEVEL,
   type SessionSettableKey,
 } from './cognitive';
@@ -4217,10 +4217,10 @@ function assertDeclaredVocabulary(
     string,
     readonly string[],
   ][] = [
-    ['tone', 'tone', [...TONES]],
+    ['tone', 'tone', [...TONE_SET]],
     ['depth', 'depth', DEPTH_BY_LEVEL],
     ['verbosity', 'verbosity', VERBOSITY_BY_LEVEL],
-    ['outputFormat', 'output_format', [...OUTPUT_FORMATS]],
+    ['outputFormat', 'output_format', [...OUTPUT_FORMAT_SET]],
     ['contextSize', 'context', [...CONTEXT_SIZE_VALUES]],
   ];
 

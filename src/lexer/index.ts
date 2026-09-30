@@ -11,6 +11,32 @@
 
 import type { PCLError, Position, Result, Span } from '../types';
 import { Err, ErrorCode, Ok, PCLError as createError } from '../types';
+import type { ErrorCodeType } from '../types';
+
+/**
+ * Every escape sequence a PCL string may contain.
+ *
+ * Listed so a refusal can name them. An unknown escape used to be kept as the
+ * bare character, so `\q` silently became `q` and a typo in an escape changed a
+ * persona's prompt with nothing reported (E_PARSE_004).
+ */
+const VALID_ESCAPES = [
+  String.raw`\n`,
+  String.raw`\t`,
+  String.raw`\r`,
+  String.raw`\0`,
+  String.raw`\b`,
+  String.raw`\f`,
+  String.raw`\v`,
+  String.raw`\\`,
+  String.raw`\'`,
+  String.raw`\"`,
+  '\\`',
+  String.raw`\$`,
+  String.raw`\xHH`,
+  String.raw`\uHHHH`,
+  String.raw`\u{H…}`,
+] as const;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TOKEN TYPES
@@ -806,7 +832,10 @@ export class Lexer {
       const c = this.peek();
 
       if (c === '\n') {
-        return this.errorToken('Unterminated string literal');
+        return this.errorToken(
+          'Unterminated string literal',
+          ErrorCode.PARSE_UNTERMINATED_STRING
+        );
       }
 
       if (c === '\\') {
@@ -819,7 +848,7 @@ export class Lexer {
 
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
         }
         escaped.push(result.value!);
       } else {
@@ -830,7 +859,10 @@ export class Lexer {
     }
 
     if (this.isAtEnd()) {
-      return this.errorToken('Unterminated string literal');
+      return this.errorToken(
+        'Unterminated string literal',
+        ErrorCode.PARSE_UNTERMINATED_STRING
+      );
     }
 
     // Consume closing quote
@@ -919,7 +951,7 @@ export class Lexer {
         this.advance();
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
         }
         parts.push(result.value!);
         continue;
@@ -974,7 +1006,7 @@ export class Lexer {
         this.advance();
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error);
+          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
         }
         parts.push(result.value!);
       } else {
@@ -1063,8 +1095,13 @@ export class Lexer {
           return { value: String.fromCodePoint(Number.parseInt(unicode4, 16)) };
         }
       default:
-        // Unknown escape - return as-is (permissive)
-        return { value: c };
+        // Refused, not kept: `\q` used to become `q` silently, so a typo in an
+        // escape changed a persona's prompt with nothing reported.
+        return {
+          error:
+            `Unknown escape sequence: \\${c}. ` +
+            `Valid escapes are ${VALID_ESCAPES.join(' ')}`,
+        };
     }
   }
 
@@ -1295,13 +1332,16 @@ export class Lexer {
     return createToken(type, value, span);
   }
 
-  private errorToken(message: string): Token {
+  private errorToken(
+    message: string,
+    code: ErrorCodeType = ErrorCode.PARSE_INVALID_SYNTAX
+  ): Token {
     const token = this.makeToken(
       TokenType.ERROR,
       this.input.slice(this.startPos, this.pos)
     );
 
-    const error = createError(ErrorCode.PARSE_INVALID_SYNTAX, message, {
+    const error = createError(code, message, {
       span: token.span,
     });
     this.errors.push(error);

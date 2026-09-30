@@ -9,7 +9,7 @@ import { createRegistry } from '../../config/registry';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 import type { ArtifactType, Query } from '../../../registry/interfaces';
 
@@ -20,7 +20,7 @@ export interface ListOptions {
   order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   published?: boolean;
 }
 

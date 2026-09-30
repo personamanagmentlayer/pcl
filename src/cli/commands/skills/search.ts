@@ -14,7 +14,7 @@ import type {
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 
 export interface SkillSearchOptions {
@@ -26,7 +26,7 @@ export interface SkillSearchOptions {
   tags?: string;
   limit?: number;
   offset?: number;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   trending?: boolean;
 }
 

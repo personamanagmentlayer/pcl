@@ -35,9 +35,13 @@ export interface ServerConfig {
 }
 
 /**
- * Position utilities type
+ * A position as the Language Server Protocol counts them: **0-based** lines and
+ * characters.
+ *
+ * Distinct from `Position` in `src/types`, which is 1-based, as a compiler
+ * diagnostic is written. One name for both is a conversion someone forgets.
  */
-export interface Position {
+export interface LspPosition {
   line: number;
   character: number;
 }
@@ -46,6 +50,6 @@ export interface Position {
  * Range type
  */
 export interface Range {
-  start: Position;
-  end: Position;
+  start: LspPosition;
+  end: LspPosition;
 }

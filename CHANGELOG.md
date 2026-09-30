@@ -19,6 +19,91 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Removed (BREAKING — the rest of the unconsumed public surface)
+
+`src/types` is re-exported wholesale by the package entry point, so everything
+in it is public. It held **143 exports, 96 of which were imported nowhere.**
+After the state model went (below), 62 more are gone, each for a stated reason:
+
+- **A second entity model.** `Persona`, `PersonaMetadata`, `PersonaRef`, `Team`,
+  `TeamMetadata`, `Quorum`, `Workflow`, `WorkflowOp`, `WorkflowExpr` and its
+  nine node interfaces, `RetryConfig`, `Duration`, `SkillDefinition`,
+  `SharedSkillCategory`, `SkillRef`, `Constraint`, `ConstraintType`,
+  `Visibility`, `HOOK_TYPES` — the same objects `src/ast` describes, which is
+  what PCL actually parses into.
+- **Duplicates of live subsystems.** `PCLPack`/`PCLPackMetadata` against
+  `PCLPackage` (`src/build/package-format.ts`); `RegistryConfig`,
+  `RegistryAuth`, `RegistryFilter`, `RegistryBackendType`, `SyncResult`,
+  `SyncConflict`; `ProviderCapabilities`, `ProviderConfig`, `ProviderResponse`,
+  `ToolCall`, `ProviderChunk` against `src/runtime/providers`; and `CacheConfig`
+  against `src/runtime/cache/types.ts`.
+- **A second result idiom.** `Option`, `Some`, `None`, `isSome`, `isNone` — PCL
+  returns `Result` everywhere — and `isOk`/`isErr`, which nothing called.
+- **No producer.** `ModuleId`, `RegistryId`, `URLString`.
+- **Unused type utilities.** `DeepPartial`, `DeepReadonly`, `PartialBy`,
+  `RequiredBy`, `KeysOfType`, `ValueOf`.
+
+`src/types` now exports 48 names, every one of them consumed.
+
+### Changed (BREAKING — one name, one meaning)
+
+Seven names were declared twice, in two modules, with two meanings. That is the
+condition that let the entry point serve the wrong `PersonaState`, so each is
+now named for what it is:
+
+| Was                                                                   | Is now                                            | Why                                                                                                                                                                |
+| --------------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BackoffStrategy` (`src/types`)                                       | `DeclaredBackoffStrategy`                         | Five strategies a file may write. The runtime computes three, under the same name in `src/runtime/workflow/backoff.ts`; the analyzer refuses the other two by name |
+| `Position` (`src/lsp/types.ts`)                                       | `LspPosition`                                     | LSP counts lines from 0, a PCL diagnostic from 1                                                                                                                   |
+| `OutputFormat` (`src/cli/utils/output.ts`)                            | `CliOutputFormat`                                 | How the CLI renders a result, not what a persona is asked to produce                                                                                               |
+| `TONES`, `OUTPUT_FORMATS`, `MERGE_MODES` (`src/runtime/cognitive.ts`) | `TONE_SET`, `OUTPUT_FORMAT_SET`, `MERGE_MODE_SET` | `Set`s derived from the arrays of the same name in `src/types`                                                                                                     |
+
+### Changed (BREAKING — the error vocabulary is closed in both directions)
+
+`PCLError.code` was an open `string`, and the consequences were symmetrical:
+
+- **Declared and never emitted:** 24 codes — the whole `E_RUNTIME_*`,
+  `E_REGISTRY_*`, `E_WORKFLOW_*`, `E_VALIDATION_*` and `E_SECURITY_*` families,
+  plus `E_TYPE_005` — were declared and some were **documented**, while nothing
+  produced them. Those layers already have live vocabularies: thrown workflow
+  failures carry `WorkflowErrorCode`, and registry results carry the operational
+  codes below. They are removed.
+- **Emitted and never declared:** fourteen operational codes
+  (`CONNECTION_ERROR`, `REGISTRY_ERROR`, `TRANSACTION_ERROR`, `NOT_FOUND`,
+  `FILE_NOT_FOUND`, `DUPLICATE`, `VALIDATION_ERROR`, `IO_ERROR`,
+  `IMPORT_ERROR`, `INVALID_IMPORT`, `EXPORT_ERROR`, `NOT_IMPLEMENTED`,
+  `RUNTIME_ERROR`, `CODEGEN_ERROR`) were produced without being in the
+  vocabulary. They are declared, and `PCLError.code` is now `ErrorCodeType`.
+
+Seven codes that were declared, documented and merely unused because the
+compiler reported their condition under a generic code are now emitted where
+that condition is detected:
+
+- `E_PARSE_001` unexpected token and `E_PARSE_002` unexpected end of file,
+  which both used to report as `E_PARSE_003`;
+- `E_PARSE_004` invalid escape and `E_PARSE_005` unterminated string;
+- `E_SEMANTIC_004` circular team reference, which reported as `E_TYPE_001`;
+- `E_TYPE_003` not assignable and `E_TYPE_004` missing property.
+
+### Fixed (an unknown escape sequence was kept silently)
+
+`"\q"` produced `q`: the lexer's escape reader ended in a `default` branch
+that returned the bare character, so a typo in an escape changed a persona's
+prompt with nothing reported. An unknown escape is now `E_PARSE_004` and names
+the valid sequences.
+
+### Added (three guards, so none of this can return quietly)
+
+- `tests/public-surface.test.ts` — every export of `src/types` has an importer,
+  and no name is declared in two modules. It resolves import specifiers rather
+  than pattern-matching them: a first attempt treated any path ending in
+  `types` as this module, which made three dead exports look alive.
+- `tests/error-vocabulary.test.ts` — every declared code is emitted, every
+  emitted code is declared, the two vocabularies do not overlap, and each keeps
+  its shape.
+- `tests/public-api.types.ts` + `tsconfig.public-api.json` — compile-time
+  assertions on the entry point, run by `npm run typecheck`.
+
 ### Removed (BREAKING — the archive's runtime state model)
 
 `src/types` carried a complete state model — `PCLState` and the interfaces

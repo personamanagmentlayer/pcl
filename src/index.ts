@@ -202,7 +202,7 @@ import { createRuntime, Runtime, type RuntimeEventHandler } from './runtime';
 import type { AnalysisResult } from './semantic';
 import { analyze as analyzeProgram } from './semantic';
 import type { PCLError, Result } from './types';
-import { Err, Ok } from './types';
+import { Err, ErrorCode, Ok, PCLError as PCLErrorOf } from './types';
 
 /**
  * Compile PCL source code
@@ -270,10 +270,10 @@ export async function execute(
     return Ok(runtime);
   } catch (error) {
     return Err([
-      {
-        code: 'RUNTIME_ERROR',
-        message: error instanceof Error ? error.message : String(error),
-      } as PCLError,
+      PCLErrorOf(
+        ErrorCode.RUNTIME_ERROR,
+        error instanceof Error ? error.message : String(error)
+      ),
     ]);
   }
 }
@@ -295,10 +295,10 @@ export function transpile(
     return Ok(output);
   } catch (error) {
     return Err([
-      {
-        code: 'CODEGEN_ERROR',
-        message: error instanceof Error ? error.message : String(error),
-      } as PCLError,
+      PCLErrorOf(
+        ErrorCode.CODEGEN_ERROR,
+        error instanceof Error ? error.message : String(error)
+      ),
     ]);
   }
 }

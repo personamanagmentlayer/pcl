@@ -8,7 +8,7 @@
  * (`CONTEXT_WINDOW_MESSAGES`, {@link languageName}).
  *
  * The vocabularies are **re-exported from `../types`**, never restated. They
- * were restated once, and the copy was wrong within a day: `TONES` here listed
+ * were restated once, and the copy was wrong within a day: `TONE_SET` here listed
  * twelve of the twenty-four tones `Tone` declares, so `tone: rigorous` — which
  * the shipped examples use and the LSP offers in completion — was refused by
  * the command language. A closed vocabulary must have exactly one
@@ -49,14 +49,14 @@ export const DEPTH_BY_LEVEL: readonly Depth[] = DEPTH_LEVELS;
 export const VERBOSITY_BY_LEVEL: readonly Verbosity[] = VERBOSITY_LEVELS;
 
 /** Every `Tone` of the language, as a set a command can test against. */
-export const TONES: ReadonlySet<Tone> = new Set(TONE_LIST);
+export const TONE_SET: ReadonlySet<Tone> = new Set(TONE_LIST);
 
-export const OUTPUT_FORMATS: ReadonlySet<OutputFormat> = new Set(
+export const OUTPUT_FORMAT_SET: ReadonlySet<OutputFormat> = new Set(
   OUTPUT_FORMAT_LIST
 );
 
 /** Every merge mode `TeamInstance.mergeResponses` implements. */
-export const MERGE_MODES: ReadonlySet<MergeMode> = new Set(MERGE_MODE_LIST);
+export const MERGE_MODE_SET: ReadonlySet<MergeMode> = new Set(MERGE_MODE_LIST);
 
 export const CONTEXT_SIZE_VALUES: ReadonlySet<ContextSize> = new Set(
   CONTEXT_SIZES

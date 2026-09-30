@@ -10,7 +10,7 @@
  */
 
 import type {
-  BackoffStrategy,
+  DeclaredBackoffStrategy,
   ComparisonOp,
   HookType,
   MergeMode,
@@ -460,7 +460,7 @@ export interface RetryConfigNode extends ASTNode {
   readonly kind: 'RetryConfigNode';
   readonly count: NumberLiteral;
   readonly delay: DurationLiteral | null;
-  readonly backoff: BackoffStrategy | null;
+  readonly backoff: DeclaredBackoffStrategy | null;
   readonly maxDelay: DurationLiteral | null;
   readonly jitter: boolean;
 }

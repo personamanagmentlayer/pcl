@@ -19,7 +19,7 @@ import {
   isAssignmentOperator,
 } from '../lexer';
 import type {
-  BackoffStrategy,
+  DeclaredBackoffStrategy,
   PCLError,
   Position,
   Result,
@@ -1269,7 +1269,7 @@ export class Parser {
 
     let count: AST.NumberLiteral | null = null;
     let delay: AST.DurationLiteral | null = null;
-    let backoff: BackoffStrategy | null = null;
+    let backoff: DeclaredBackoffStrategy | null = null;
     let maxDelay: AST.DurationLiteral | null = null;
     // Full jitter is the default: synchronized retries of concurrent runs
     // would otherwise hit a recovering provider at the same instants.
@@ -4698,8 +4698,12 @@ export class Parser {
 
   private error(message: string): never {
     const token = this.peek();
+    // Distinguished, because the fix differs: a wrong token is edited where it
+    // is, a truncated file is finished. Both used to report E_PARSE_003.
     const error = createError(
-      ErrorCode.PARSE_INVALID_SYNTAX,
+      this.isAtEnd()
+        ? ErrorCode.PARSE_UNEXPECTED_EOF
+        : ErrorCode.PARSE_UNEXPECTED_TOKEN,
       `${message} at ${token.span.start.line}:${token.span.start.column}`,
       { span: token.span, details: { found: token.value } }
     );
@@ -4710,7 +4714,7 @@ export class Parser {
   /** Like `error`, but reports the given span instead of the current token. */
   private errorAt(message: string, span: Span): never {
     const error = createError(
-      ErrorCode.PARSE_INVALID_SYNTAX,
+      ErrorCode.PARSE_UNEXPECTED_TOKEN,
       `${message} at ${span.start.line}:${span.start.column}`,
       { span }
     );

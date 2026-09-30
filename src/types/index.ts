@@ -33,16 +33,13 @@ export type WorkflowId = Brand<string, 'WorkflowId'>;
 export type SkillId = Brand<string, 'SkillId'>;
 
 /** Unique identifier for modules */
-export type ModuleId = Brand<string, 'ModuleId'>;
 
 /** Unique identifier for registries */
-export type RegistryId = Brand<string, 'RegistryId'>;
 
 /** Semantic version string */
 export type SemVer = Brand<string, 'SemVer'>;
 
 /** URL string */
-export type URLString = Brand<string, 'URLString'>;
 
 /** UUID string */
 export type UUID = Brand<string, 'UUID'>;
@@ -53,8 +50,6 @@ export const PersonaId = (id: string): PersonaId =>
 export const TeamId = (id: string): TeamId => id as TeamId;
 export const WorkflowId = (id: string): WorkflowId => id as WorkflowId;
 export const SkillId = (id: string): SkillId => id as SkillId;
-export const ModuleId = (id: string): ModuleId => id as ModuleId;
-export const RegistryId = (id: string): RegistryId => id as RegistryId;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RESULT TYPES
@@ -73,38 +68,12 @@ export const Ok = <T>(value: T): Result<T, never> => ({ ok: true, value });
 export const Err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 /** Type guard for Ok result */
-export const isOk = <T, E>(
-  result: Result<T, E>
-): result is { ok: true; value: T } => result.ok === true;
 
 /** Type guard for Err result */
-export const isErr = <T, E>(
-  result: Result<T, E>
-): result is { ok: false; error: E } => result.ok === false;
-
-/**
- * Option type for nullable values
- * Inspired by Rust's Option<T>
- */
-export type Option<T> = Some<T> | None;
-
-export interface Some<T> {
-  readonly _tag: 'Some';
-  readonly value: T;
-}
-
-export interface None {
-  readonly _tag: 'None';
-}
 
 /** Constructors for Option */
-export const Some = <T>(value: T): Option<T> => ({ _tag: 'Some', value });
-export const None: Option<never> = { _tag: 'None' };
 
 /** Type guards for Option */
-export const isSome = <T>(opt: Option<T>): opt is Some<T> =>
-  opt._tag === 'Some';
-export const isNone = <T>(opt: Option<T>): opt is None => opt._tag === 'None';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              SOURCE LOCATION
@@ -353,30 +322,16 @@ export type HookType =
   | 'onTimeout'
   | 'onRetry';
 
-export const HOOK_TYPES: readonly HookType[] = [
-  'onActivate',
-  'onDeactivate',
-  'onError',
-  'onMessage',
-  'onStep',
-  'onComplete',
-  'beforeMerge',
-  'afterMerge',
-  'onSpawn',
-  'onDespawn',
-  'onTimeout',
-  'onRetry',
-] as const;
-
 /**
- * Visibility modifiers
+ * Backoff strategies a `retry { backoff: … }` clause may name.
+ *
+ * Wider than what the runtime computes: `fibonacci` and `random` parse so the
+ * analyzer can refuse them by name instead of the parser rejecting the word
+ * with no explanation. What the runtime implements is `BackoffStrategy` in
+ * `src/runtime/workflow/backoff.ts` — a different, narrower set, which is why
+ * the two no longer share a name.
  */
-export type Visibility = 'pub' | 'priv';
-
-/**
- * Backoff strategies for retries
- */
-export type BackoffStrategy =
+export type DeclaredBackoffStrategy =
   | 'linear'
   | 'exponential'
   | 'constant'
@@ -384,55 +339,8 @@ export type BackoffStrategy =
   | 'random';
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//                              SKILL DEFINITIONS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Shared skill category
- */
-export interface SharedSkillCategory {
-  readonly id: SkillId;
-  readonly category: string;
-  readonly skills: readonly string[];
-  readonly description?: string;
-}
-
-/**
- * Skill reference - can be a string or a reference to a shared skill
- */
-export type SkillRef =
-  | { readonly kind: 'inline'; readonly value: string }
-  | { readonly kind: 'shared'; readonly id: SkillId }
-  | {
-      readonly kind: 'qualified';
-      readonly module: ModuleId;
-      readonly id: SkillId;
-    };
-
-/**
- * Skill definition for personas
- */
-export interface SkillDefinition {
-  readonly id: SkillId;
-  readonly name: string;
-  readonly category?: string;
-  readonly items: readonly string[];
-  readonly metadata?: Record<string, unknown>;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 //                              CONSTRAINT DEFINITIONS
 // ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Constraint types
- */
-export type ConstraintType =
-  | 'text' // Simple text constraint
-  | 'comparison' // value op expression
-  | 'assertion' // boolean expression
-  | 'limit' // resource limit
-  | 'pattern'; // regex pattern
 
 /**
  * Comparison operators for constraints
@@ -447,304 +355,11 @@ export type ComparisonOp =
   | 'in'
   | 'matches';
 
-/**
- * Constraint definition
- */
-export type Constraint =
-  | { readonly kind: 'text'; readonly value: string }
-  | {
-      readonly kind: 'comparison';
-      readonly field: string;
-      readonly op: ComparisonOp;
-      readonly value: unknown;
-    }
-  | { readonly kind: 'assertion'; readonly expression: string }
-  | {
-      readonly kind: 'limit';
-      readonly resource: string;
-      readonly max: number;
-      readonly unit?: string;
-    }
-  | {
-      readonly kind: 'pattern';
-      readonly field: string;
-      readonly pattern: string;
-    };
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PERSONA DEFINITIONS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/**
- * Complete persona definition
- */
-export interface Persona {
-  // Identity
-  readonly id: PersonaId;
-  readonly name: string;
-  readonly version?: SemVer;
-
-  // Core
-  readonly intent: string;
-  readonly capabilities?: readonly string[];
-  readonly tone: Tone;
-
-  // Skills
-  readonly sharedSkills?: readonly SkillId[];
-  readonly specializedSkills?: readonly string[];
-  readonly skills?: readonly SkillRef[];
-
-  // Constraints
-  readonly constraints?: readonly Constraint[];
-
-  // Tags for semantic routing
-  readonly tags?: readonly string[];
-
-  // Metadata
-  readonly metadata?: PersonaMetadata;
-
-  // Source location (for error reporting)
-  readonly span?: Span;
-}
-
-/**
- * Persona metadata
- */
-export interface PersonaMetadata {
-  readonly author?: string;
-  readonly license?: string;
-  readonly source?: URLString;
-  readonly description?: string;
-  readonly documentation?: URLString;
-  readonly repository?: URLString;
-  readonly homepage?: URLString;
-  readonly keywords?: readonly string[];
-  readonly deprecated?: boolean | string;
-  readonly since?: SemVer;
-  readonly recommendedLLM?: string;
-  readonly [key: string]: unknown;
-}
-
-/**
- * Lightweight persona reference for state
- */
-export interface PersonaRef {
-  readonly kind: 'id' | 'tag' | 'skill' | 'qualified' | 'spawn';
-  readonly id?: PersonaId;
-  readonly tag?: string;
-  readonly skill?: string;
-  readonly module?: ModuleId;
-  readonly count?: number; // For spawn
-}
-
 /** Create persona reference helpers */
-export const PersonaRef = {
-  id: (id: PersonaId): PersonaRef => ({ kind: 'id', id }),
-  tag: (tag: string): PersonaRef => ({ kind: 'tag', tag }),
-  skill: (skill: string): PersonaRef => ({ kind: 'skill', skill }),
-  qualified: (module: ModuleId, id: PersonaId): PersonaRef => ({
-    kind: 'qualified',
-    module,
-    id,
-  }),
-  spawn: (id: PersonaId, count: number): PersonaRef => ({
-    kind: 'spawn',
-    id,
-    count,
-  }),
-};
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              TEAM DEFINITIONS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Team definition
- */
-export interface Team {
-  // Identity
-  readonly id: TeamId;
-  readonly name: string;
-  readonly version?: SemVer;
-
-  // Composition
-  readonly members: readonly PersonaRef[];
-  readonly defaultPrimary?: PersonaRef;
-  readonly defaultMerge?: MergeMode;
-
-  // Configuration
-  readonly quorum?: Quorum;
-  readonly conflictOrder?: readonly PersonaRef[];
-  readonly weights?: Record<string, number>;
-
-  // Metadata
-  readonly description?: string;
-  readonly tags?: readonly string[];
-  readonly metadata?: TeamMetadata;
-
-  // Source location
-  readonly span?: Span;
-}
-
-/**
- * Team metadata
- */
-export interface TeamMetadata {
-  readonly author?: string;
-  readonly domain?: string;
-  readonly escalation?: string;
-  readonly [key: string]: unknown;
-}
-
-/**
- * Quorum configuration
- */
-export interface Quorum {
-  readonly required: number;
-  readonly total: number;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              WORKFLOW DEFINITIONS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Workflow operators
- */
-export type WorkflowOp =
-  | '->' // Sequential
-  | '||' // Parallel
-  | '|' // Choice
-  | '=>' // Transform
-  | '~>' // Async pipe
-  | '<->' // Bidirectional
-  | '>>>'; // Accumulate
-
-/**
- * Workflow expression types
- */
-export type WorkflowExpr =
-  | WorkflowPersonaRef
-  | WorkflowSequence
-  | WorkflowParallel
-  | WorkflowChoice
-  | WorkflowTransform
-  | WorkflowGroup
-  | WorkflowConditional
-  | WorkflowLoop
-  | WorkflowCall
-  | WorkflowMerge;
-
-export interface WorkflowPersonaRef {
-  readonly kind: 'persona';
-  readonly ref: PersonaRef;
-}
-
-export interface WorkflowSequence {
-  readonly kind: 'sequence';
-  readonly steps: readonly WorkflowExpr[];
-}
-
-export interface WorkflowParallel {
-  readonly kind: 'parallel';
-  readonly branches: readonly WorkflowExpr[];
-  readonly sync?: boolean;
-}
-
-export interface WorkflowChoice {
-  readonly kind: 'choice';
-  readonly branches: readonly WorkflowExpr[];
-  readonly condition?: string;
-}
-
-export interface WorkflowTransform {
-  readonly kind: 'transform';
-  readonly input: WorkflowExpr;
-  readonly output: WorkflowExpr;
-}
-
-export interface WorkflowGroup {
-  readonly kind: 'group';
-  readonly expr: WorkflowExpr;
-}
-
-export interface WorkflowConditional {
-  readonly kind: 'conditional';
-  readonly condition: string;
-  readonly then: WorkflowExpr;
-  readonly else?: WorkflowExpr;
-}
-
-export interface WorkflowLoop {
-  readonly kind: 'loop';
-  readonly body: WorkflowExpr;
-  readonly loopType: 'times' | 'while' | 'until' | 'for';
-  readonly count?: number;
-  readonly condition?: string;
-  readonly variable?: string;
-  readonly iterable?: string;
-}
-
-export interface WorkflowCall {
-  readonly kind: 'call';
-  readonly workflow: WorkflowId;
-  readonly args?: readonly unknown[];
-}
-
-export interface WorkflowMerge {
-  readonly kind: 'merge';
-  readonly mode: MergeMode;
-  readonly topic?: string;
-}
-
-/**
- * Retry configuration
- */
-export interface RetryConfig {
-  readonly count: number;
-  readonly delay?: Duration;
-  readonly backoff?: BackoffStrategy;
-  readonly retryOn?: readonly string[]; // Error codes
-}
-
-/**
- * Duration value
- */
-export interface Duration {
-  readonly value: number;
-  readonly unit: 'ms' | 's' | 'm' | 'h' | 'd';
-}
-
-/**
- * Workflow definition
- */
-export interface Workflow {
-  // Identity
-  readonly id: WorkflowId;
-  readonly name?: string;
-  readonly version?: SemVer;
-
-  // Type parameters
-  readonly inputType?: string;
-  readonly outputType?: string;
-
-  // Steps
-  readonly steps: WorkflowExpr;
-
-  // Configuration
-  readonly timeout?: Duration;
-  readonly retry?: RetryConfig | number;
-  readonly fallback?: PersonaRef;
-  readonly when?: string; // Condition expression
-
-  // Metadata
-  readonly description?: string;
-  readonly tags?: readonly string[];
-  readonly metadata?: Record<string, unknown>;
-
-  // Source location
-  readonly span?: Span;
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ERROR TYPES
@@ -754,7 +369,7 @@ export interface Workflow {
  * Base PCL error
  */
 export interface PCLError {
-  readonly code: string;
+  readonly code: ErrorCodeType;
   readonly message: string;
   readonly span?: Span;
   readonly cause?: PCLError | Error;
@@ -791,40 +406,15 @@ export const ErrorCode = {
   TYPE_UNKNOWN: 'E_TYPE_002',
   TYPE_NOT_ASSIGNABLE: 'E_TYPE_003',
   TYPE_MISSING_PROPERTY: 'E_TYPE_004',
-  TYPE_CIRCULAR: 'E_TYPE_005',
 
-  // Runtime errors (E_RUNTIME_*)
-  PERSONA_NOT_FOUND: 'E_RUNTIME_001',
-  TEAM_NOT_FOUND: 'E_RUNTIME_002',
-  WORKFLOW_NOT_FOUND: 'E_RUNTIME_003',
-  ALREADY_ACTIVE: 'E_RUNTIME_004',
-  NOT_ACTIVE: 'E_RUNTIME_005',
-  INVALID_STATE: 'E_RUNTIME_006',
-  MAX_PERSONAS_EXCEEDED: 'E_RUNTIME_007',
-
-  // Registry errors (E_REGISTRY_*)
-  REGISTRY_NOT_FOUND: 'E_REGISTRY_001',
-  REGISTRY_NETWORK: 'E_REGISTRY_002',
-  REGISTRY_SCHEMA: 'E_REGISTRY_003',
-  REGISTRY_AUTH: 'E_REGISTRY_004',
-  REGISTRY_CONFLICT: 'E_REGISTRY_005',
-
-  // Workflow errors (E_WORKFLOW_*)
-  WORKFLOW_TIMEOUT: 'E_WORKFLOW_001',
-  WORKFLOW_CANCELLED: 'E_WORKFLOW_002',
-  WORKFLOW_FAILED: 'E_WORKFLOW_003',
-  WORKFLOW_INVALID: 'E_WORKFLOW_004',
-
-  // Validation errors (E_VALIDATION_*)
-  VALIDATION_REQUIRED: 'E_VALIDATION_001',
-  VALIDATION_FORMAT: 'E_VALIDATION_002',
-  VALIDATION_RANGE: 'E_VALIDATION_003',
-  VALIDATION_CONSTRAINT: 'E_VALIDATION_004',
-
-  // Security errors (E_SECURITY_*)
-  SECURITY_FORBIDDEN: 'E_SECURITY_001',
-  SECURITY_SIGNATURE: 'E_SECURITY_002',
-  SECURITY_SANDBOX: 'E_SECURITY_003',
+  // Removed on 2026-09-30: the `E_RUNTIME_*`, `E_REGISTRY_*`, `E_WORKFLOW_*`,
+  // `E_VALIDATION_*` and `E_SECURITY_*` families — 23 codes nothing ever
+  // emitted, some of them documented. The layers they named already have live
+  // vocabularies of their own: thrown workflow failures carry
+  // `WorkflowErrorCode` (`src/runtime/workflow/errors.ts`), and the registry's
+  // results carry the operational codes below. Two vocabularies for one
+  // condition is how both stop being checked.
+  // `tests/error-vocabulary.test.ts` now fails on a code with no emitter.
 
   // Phase 1.0: Semantic errors (E_SEMANTIC_*)
   SEMANTIC_DUPLICATE_MEMBER: 'E_SEMANTIC_001',
@@ -866,8 +456,59 @@ export const ErrorCode = {
   SEMANTIC_DUPLICATE_DELEGATE: 'E_SEMANTIC_029',
   /** A `delegate` entry names a persona the team does not contain. */
   SEMANTIC_DELEGATE_NOT_MEMBER: 'E_SEMANTIC_030',
+
+  // ── Operational errors ───────────────────────────────────────────────────
+  // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
+  // is a **diagnostic** — it names a defect in a source file and carries a
+  // span. The codes below are **operational**: a backend was unreachable, a
+  // record was absent, a write collided. They have no source position, and a
+  // caller handles them rather than a developer fixing a file.
+  //
+  // They are listed here because they are emitted (registry backends, the
+  // transaction layer) and `PCLError.code` is this union: a code the registry
+  // does not know is a code no document can describe, which is how a closed
+  // vocabulary becomes a suggestion.
+  /** `compile()` parsed the program but `Runtime.load` refused it. */
+  RUNTIME_ERROR: 'RUNTIME_ERROR',
+  /** `transpile()` parsed the program but code generation threw. */
+  CODEGEN_ERROR: 'CODEGEN_ERROR',
+  /** A backend could not be reached, or its connection dropped. */
+  CONNECTION_ERROR: 'CONNECTION_ERROR',
+  /** The registry refused an operation for a reason of its own. */
+  REGISTRY_ERROR: 'REGISTRY_ERROR',
+  /** A transaction could not be started, committed or rolled back. */
+  TRANSACTION_ERROR: 'TRANSACTION_ERROR',
+  /** The requested entry does not exist. */
+  NOT_FOUND: 'NOT_FOUND',
+  /** A file the operation needs is absent from disk. */
+  FILE_NOT_FOUND: 'FILE_NOT_FOUND',
+  /** An entry with that identity already exists. */
+  DUPLICATE: 'DUPLICATE',
+  /** The payload failed the backend's own validation. */
+  VALIDATION_ERROR: 'VALIDATION_ERROR',
+  /** Reading or writing failed below the backend. */
+  IO_ERROR: 'IO_ERROR',
+  /** An import could not be read or parsed. */
+  IMPORT_ERROR: 'IMPORT_ERROR',
+  /** The imported document is not a registry export. */
+  INVALID_IMPORT: 'INVALID_IMPORT',
+  /** An export could not be produced. */
+  EXPORT_ERROR: 'EXPORT_ERROR',
+  /**
+   * The backend does not implement this operation.
+   *
+   * Returned rather than thrown, and never silently treated as success: a
+   * capability a backend lacks is a refusal the caller can see.
+   */
+  NOT_IMPLEMENTED: 'NOT_IMPLEMENTED',
 } as const;
 
+/**
+ * Every code `PCLError.code` may carry.
+ *
+ * Closed on purpose: `code` used to be an open `string`, so a typo produced an
+ * error nobody could match on and no document described.
+ */
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
 
 /**
@@ -941,7 +582,7 @@ export function durationToMs(duration: {
 
 /** Create PCL error */
 export const PCLError = (
-  code: string,
+  code: ErrorCodeType,
   message: string,
   options?: {
     span?: Span;
@@ -959,218 +600,6 @@ export const PCLError = (
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              REGISTRY TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Registry backend types
- */
-export type RegistryBackendType =
-  | 'memory'
-  | 'file'
-  | 'sqlite'
-  | 'http'
-  | 'indexeddb'
-  | 'hybrid';
-
-/**
- * Registry configuration
- */
-export interface RegistryConfig {
-  readonly type: RegistryBackendType;
-  readonly path?: string;
-  readonly url?: URLString;
-  readonly auth?: RegistryAuth;
-  readonly cache?: CacheConfig;
-  readonly readonly?: boolean;
-}
-
-export interface RegistryAuth {
-  readonly type: 'none' | 'token' | 'basic' | 'oauth';
-  readonly token?: string;
-  readonly username?: string;
-  readonly password?: string;
-}
-
-export interface CacheConfig {
-  readonly enabled: boolean;
-  readonly ttl: number; // seconds
-  readonly maxSize: number;
-}
-
-/**
- * Registry search filter
- */
-export interface RegistryFilter {
-  readonly query?: string;
-  readonly tags?: readonly string[];
-  readonly skills?: readonly string[];
-  readonly tone?: Tone;
-  readonly domain?: string;
-  readonly limit?: number;
-  readonly offset?: number;
-}
-
-/**
- * Registry sync result
- */
-export interface SyncResult {
-  readonly added: number;
-  readonly updated: number;
-  readonly removed: number;
-  readonly conflicts: readonly SyncConflict[];
-}
-
-export interface SyncConflict {
-  readonly id: PersonaId | TeamId | WorkflowId;
-  readonly type: 'persona' | 'team' | 'workflow';
-  readonly local: unknown;
-  readonly remote: unknown;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PCLPACK FORMAT
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * PCLPack - package format for distributing personas, teams, and workflows
- */
-export interface PCLPack {
-  // Header
-  readonly kind: 'PCLPack';
-  readonly version: SemVer;
-  readonly specVersion: SemVer;
-
-  // Metadata
-  readonly metadata: PCLPackMetadata;
-
-  // Content
-  readonly sharedSkills?: readonly SharedSkillCategory[];
-  readonly personas?: readonly Persona[];
-  readonly teams?: readonly Team[];
-  readonly workflows?: readonly Workflow[];
-
-  // Registry configuration
-  readonly registry?: RegistryConfig;
-}
-
-export interface PCLPackMetadata {
-  readonly name: string;
-  readonly description?: string;
-  readonly author?: string;
-  readonly license?: string;
-  readonly homepage?: URLString;
-  readonly repository?: URLString;
-  readonly documentation?: URLString;
-  readonly keywords?: readonly string[];
-  readonly dependencies?: Record<string, string>;
-  readonly peerDependencies?: Record<string, string>;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              PROVIDER TYPES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Provider capabilities
- */
-export interface ProviderCapabilities {
-  readonly streaming: boolean;
-  readonly multiTurn: boolean;
-  readonly systemPrompt: boolean;
-  readonly tools: boolean;
-  readonly vision: boolean;
-  readonly audio: boolean;
-  readonly maxTokens: number;
-  readonly contextWindow: number;
-  readonly mcp?: boolean;
-}
-
-/**
- * Provider configuration
- */
-export interface ProviderConfig {
-  readonly id: string;
-  readonly apiKey?: string;
-  readonly baseUrl?: URLString;
-  readonly model?: string;
-  readonly temperature?: number;
-  readonly maxTokens?: number;
-  readonly timeout?: number;
-  readonly headers?: Record<string, string>;
-}
-
-/**
- * Provider response
- */
-export interface ProviderResponse {
-  readonly id: string;
-  readonly model: string;
-  readonly content: string;
-  readonly usage: {
-    readonly promptTokens: number;
-    readonly completionTokens: number;
-    readonly totalTokens: number;
-  };
-  readonly finishReason: 'stop' | 'length' | 'tool_use' | 'error';
-  readonly toolCalls?: readonly ToolCall[];
-}
-
-export interface ToolCall {
-  readonly id: string;
-  readonly name: string;
-  readonly arguments: Record<string, unknown>;
-}
-
-/**
- * Streaming chunk
- */
-export interface ProviderChunk {
-  readonly id: string;
-  readonly delta: string;
-  readonly finishReason?: 'stop' | 'length' | 'tool_use';
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              UTILITY TYPES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Deep partial type
- */
-export type DeepPartial<T> = T extends object
-  ? { [P in keyof T]?: DeepPartial<T[P]> }
-  : T;
-
-/**
- * Deep readonly type
- */
-export type DeepReadonly<T> = T extends (infer U)[]
-  ? ReadonlyArray<DeepReadonly<U>>
-  : T extends object
-    ? { readonly [P in keyof T]: DeepReadonly<T[P]> }
-    : T;
-
-/**
- * Make specific properties optional
- */
-export type PartialBy<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
-
-/**
- * Make specific properties required
- */
-export type RequiredBy<T, K extends keyof T> = Omit<T, K> &
-  Required<Pick<T, K>>;
-
-/**
- * Extract keys of a certain type
- */
-export type KeysOfType<T, U> = {
-  [K in keyof T]: T[K] extends U ? K : never;
-}[keyof T];
-
-/**
- * Value of a record
- */
-export type ValueOf<T> = T[keyof T];
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              EXPORTS

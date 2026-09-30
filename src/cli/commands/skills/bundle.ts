@@ -10,13 +10,13 @@ import type { SkillCategory } from '../../../registry/skill-metadata';
 import {
   formatOutput,
   formatError,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 
 export interface SkillBundleListOptions {
   backend?: string;
   category?: SkillCategory;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
 }
 
 export interface SkillBundleCreateOptions {

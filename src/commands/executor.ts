@@ -24,10 +24,10 @@ import type * as AST from '../ast';
 import type { Runtime } from '../runtime';
 import {
   DEPTH_BY_LEVEL,
-  MERGE_MODES,
-  OUTPUT_FORMATS,
+  MERGE_MODE_SET,
+  OUTPUT_FORMAT_SET,
   SPAWN_LIMITS,
-  TONES,
+  TONE_SET,
   VERBOSITY_BY_LEVEL,
   CONTEXT_SIZE_VALUES,
   languageName,
@@ -358,23 +358,23 @@ export class CommandExecutor {
         return this.level('verbosity', text, VERBOSITY_BY_LEVEL);
 
       case 'tone':
-        return typeof text === 'string' && TONES.has(text as Tone)
+        return typeof text === 'string' && TONE_SET.has(text as Tone)
           ? { key: 'tone', value: text }
           : {
               error: failed(
                 `Unknown tone "${String(text)}"`,
-                `One of: ${[...TONES].join(', ')}`
+                `One of: ${[...TONE_SET].join(', ')}`
               ),
             };
 
       case 'output':
         return typeof text === 'string' &&
-          OUTPUT_FORMATS.has(text as OutputFormat)
+          OUTPUT_FORMAT_SET.has(text as OutputFormat)
           ? { key: 'outputFormat', value: text }
           : {
               error: failed(
                 `Unknown output format "${String(text)}"`,
-                `One of: ${[...OUTPUT_FORMATS].join(', ')}`
+                `One of: ${[...OUTPUT_FORMAT_SET].join(', ')}`
               ),
             };
 
@@ -511,10 +511,10 @@ export class CommandExecutor {
       }
 
       case 'merge': {
-        if (text === null || !MERGE_MODES.has(text as MergeMode)) {
+        if (text === null || !MERGE_MODE_SET.has(text as MergeMode)) {
           return failed(
             `Unknown merge mode "${text ?? ''}"`,
-            `One of: ${[...MERGE_MODES].join(', ')}`
+            `One of: ${[...MERGE_MODE_SET].join(', ')}`
           );
         }
         team.configure({ mergeMode: text as MergeMode });

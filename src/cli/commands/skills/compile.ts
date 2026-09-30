@@ -10,12 +10,12 @@ import { SkillCompiler } from '../../../skills/skill-compiler';
 import {
   formatError,
   formatOutput,
-  type OutputFormat,
+  type CliOutputFormat,
 } from '../../utils/output';
 
 export interface SkillCompileOptions {
   output?: string;
-  format?: OutputFormat;
+  format?: CliOutputFormat;
   verbose?: boolean;
 }
 
