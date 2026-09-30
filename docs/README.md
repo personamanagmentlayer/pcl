@@ -13,6 +13,7 @@ PCL is a domain-specific language for defining, managing, and deploying AI perso
 - 🌍 **[Multi-Language Integration](./guides/MULTI-LANGUAGE.md)** - Use PCL with Python, Go, Rust, and more
 - 🔒 **[Governed Execution](./guides/GOVERNED-EXECUTION.md)** - Gates, verifiers and persona contracts
 - 🔁 **[Hot Reload](./guides/HOT-RELOAD.md)** - Edit a persona, save, keep the conversation
+- 🧩 **[Composition](./guides/COMPOSITION.md)** - Share instructions, constraints and verifiers with `requires(...)`
 - 📚 **[API Reference](#api-reference)** - Complete API documentation
 - 💡 **[Examples](../examples/)** - Real-world examples and templates
 
@@ -590,6 +591,7 @@ PCL is released under the MIT License. See [LICENSE](../LICENSE) for details.
 - [Multi-Language Integration](./guides/MULTI-LANGUAGE.md)
 - [Governed Execution](./guides/GOVERNED-EXECUTION.md)
 - [Hot Reload](./guides/HOT-RELOAD.md)
+- [Composition](./guides/COMPOSITION.md)
 
 ### API Reference
 

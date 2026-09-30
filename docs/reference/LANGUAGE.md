@@ -29,7 +29,7 @@ Reserved words in PCL:
 
 ```
 persona     team        workflow    skill
-extends     if          else        while
+requires    if          else        while
 for         in          return      import
 export      from        as          true
 false       null        let         const
@@ -169,9 +169,9 @@ Statement ::=
 
 ```ebnf
 PersonaDeclaration ::=
-  'persona' Identifier Extends? '{' PersonaMember* '}'
+  'persona' Identifier Requires? '{' PersonaMember* '}'
 
-Extends ::= 'extends' TypeReference (',' TypeReference)*
+Requires ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
 
 PersonaMember ::=
   | Assignment
@@ -189,10 +189,21 @@ Value                ::= StringLiteral | Number | Boolean
                        | ObjectValue | ArrayValue
 ```
 
-`extends` parses and is **refused by the analyzer** (E_SEMANTIC_021): the
-runtime builds a persona from its own members and never merges a parent, so an
-inherited property would be silently absent. Declare the properties on the
-persona itself, or share the common part as a skill both personas list.
+`requires(...)` **composes** skill fragments into the persona: each named
+`skill` contributes its `instructions`, `items`, `constraints` and `verify`
+bindings, and every contribution is attributed to the fragment it came from
+(`/persona explain` prints the attribution).
+
+Composition is a union that is **monotonic on checks**: a fragment can add a
+contract binding, never replace one. Two fragments binding the same contract
+name to different verifiers is refused (`E_SEMANTIC_028`) rather than resolved
+by declaration order, and a fragment whose `tools` fall outside the persona's
+own tool policy is refused too — composition never widens a capability.
+
+`extends` and `implements` are **refused at parse** and name `requires(...)` as
+their replacement. Inheritance has no answer to "does the child inherit the
+parent's `verify` block" that keeps governance both readable and unlaunderable,
+so PCL composes instead (ADR-009).
 
 #### Examples
 
@@ -312,6 +323,50 @@ skills {
 }
 ```
 
+### Skill Declaration
+
+A `skill` is a **contract fragment**: the reusable part of a persona, composed
+with `requires(...)`. It is not a SKILL.md file — see
+[SKILL-AUTHORING-GUIDE](../SKILL-AUTHORING-GUIDE.md) for those.
+
+```ebnf
+SkillDeclaration ::= 'skill' Identifier '{' SkillMember* '}'
+
+SkillMember ::=
+  | 'items'        ':' '[' StringLiteral* ']'
+  | 'category'     ':' StringLiteral
+  | 'instructions' ':' StringLiteral
+  | 'examples'     ':' '[' SkillExample* ']'
+  | 'tools'        ':' '[' StringLiteral* ']'
+  | 'dependencies' ':' '[' StringLiteral* ']'
+  | ConstraintBlock
+  | PersonaVerify
+  | Assignment
+```
+
+`constraints { }` and `verify { }` are the persona's own blocks, parsed by the
+same code: what a skill shares can be **checked**, not only described.
+
+**Example:**
+
+```pcl
+skill Careful {
+  instructions: "State what you verified, and how."
+  items: ["review"]
+  tools: ["doc.read"]
+
+  constraints {
+    "Never state a number you did not check" -> honest
+  }
+
+  verify { honest: "output.no-unsourced-numbers" }
+}
+
+persona Auditor requires(Careful) {
+  intent: "Audit a change"
+}
+```
+
 ### Constraint Block
 
 ```ebnf
@@ -384,31 +439,48 @@ persona Auditor {
 
 ### Team Declaration
 
-⚠️ **Note:** Parser support limited, full support coming.
-
 ```ebnf
 TeamDeclaration ::=
   'team' Identifier '{' TeamMember* '}'
 
 TeamMember ::=
-  | 'members' '{' Identifier* '}'
-  | 'primary' Identifier
-  | 'quorum' IntLiteral
-  | 'merge' Identifier
+  | 'members'  ':' '[' PersonaReference (',' PersonaReference)* ']'
+  | 'primary'  ':' PersonaReference
+  | 'merge'    ':' MergeMode
+  | 'quorum'   ':' IntLiteral '/' IntLiteral
+  | 'conflict' ':' PersonaReference ('>' PersonaReference)*
+  | 'delegate' '{' DelegateEntry* '}'
+  | Assignment
+
+DelegateEntry ::= (Identifier | StringLiteral) ':' PersonaReference
+
+PersonaReference ::= Identifier
+                   | QualifiedIdentifier
+                   | IntLiteral 'x' Identifier   (* spawn: 3xAuditor *)
 ```
+
+`delegate { subject: Member }` routes a message whose `metadata.topic` matches
+the subject to that member alone — a narrowing, never an escalation: the
+analyzer refuses a delegate that is not a team member
+(`E_SEMANTIC_030`) and a subject delegated twice (`E_SEMANTIC_029`), matching
+subjects case-insensitively as the runtime does.
+
+`conflict:` declares precedence: every merge that has to pick one answer
+consults it, as a tie-break and as the choice of last resort.
 
 **Example:**
 
 ```pcl
 team SecurityReview {
-  members {
-    SecurityExpert
-    Auditor
-    Architect
+  members: [SecurityExpert, Auditor, Architect]
+  primary: SecurityExpert
+  merge: consensus
+  quorum: 2/3
+  conflict: SecurityExpert > Auditor > Architect
+  delegate {
+    security: SecurityExpert
+    "release-notes": Architect
   }
-  primary SecurityExpert
-  quorum 2
-  merge Consensus
 }
 ```
 
@@ -914,9 +986,11 @@ return
 break
 continue
 
-// Modifiers
+// Reserved, refused at parse in favour of `requires(...)`
 extends
 implements
+
+// Modifiers
 pub
 private
 
@@ -1067,9 +1141,9 @@ persona SecurityExpert {
 
 ### Several personas sharing a base
 
-Inheritance is refused (see _Persona Declaration_): the runtime never merges a
-parent. Share the common part as a skill each persona lists, and declare the
-rest on the persona itself.
+Inheritance is refused at parse (see _Persona Declaration_). Share the common
+part as a `skill` and compose it with `requires(...)`, which carries its
+instructions, constraints and verifiers into each persona, attributed.
 
 ```pcl
 // Base expert persona
@@ -1156,8 +1230,8 @@ Statement          ::= PersonaDeclaration
                      | VariableDeclaration
 
 (* Persona *)
-PersonaDeclaration ::= 'persona' Identifier Extends? '{' PersonaMember* '}'
-Extends            ::= 'extends' TypeReference (',' TypeReference)*
+PersonaDeclaration ::= 'persona' Identifier Requires? '{' PersonaMember* '}'
+Requires           ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
 PersonaMember      ::= Assignment
                      | SkillBlock
                      | ConstraintBlock

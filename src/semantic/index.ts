@@ -2455,6 +2455,23 @@ export class SemanticAnalyzer {
    * be refused in this same place (ADR-009 D1 removed it from the grammar).
    */
   private checkRequiredSkills(decl: AST.PersonaDeclaration): void {
+    // The persona's own bindings are the starting point: composition adds
+    // checks, it never replaces them (ADR-009 D4).
+    const bound = new Map<string, { verifier: string; from: string | null }>();
+    for (const member of decl.body.members) {
+      if (member.kind === 'PersonaVerifyDeclaration') {
+        for (const binding of (member as AST.PersonaVerifyDeclaration)
+          .bindings) {
+          bound.set(binding.name.name, {
+            verifier: binding.verifier.value,
+            from: null,
+          });
+        }
+      }
+    }
+
+    const composed = new Set<string>();
+
     for (const fragment of decl.requires) {
       const name = fragment.typeName.parts.map((part) => part.name).join('::');
       const symbol = this.currentScope.lookup(name);
@@ -2466,13 +2483,51 @@ export class SemanticAnalyzer {
           ErrorCode.SEMANTIC_UNKNOWN_SKILL,
           `'${decl.id.name}' requires a skill that is not declared. Declare skill ${name} { … }, or remove it from requires(...)`
         );
-      } else if (symbol.kind !== 'skill') {
+        continue;
+      }
+      if (symbol.kind !== 'skill') {
         this.error(
           `${name} is not a skill`,
           fragment.span,
           ErrorCode.SEMANTIC_TYPE_MISMATCH,
           `requires(...) composes skill fragments; ${name} is a ${symbol.kind}`
         );
+        continue;
+      }
+
+      // `requires(A, A)` composes A once, so its bindings are not compared
+      // against themselves.
+      if (composed.has(name)) continue;
+      composed.add(name);
+
+      const declaration = symbol.declaration;
+      if (declaration?.kind !== 'SkillDeclaration') continue;
+
+      for (const member of (declaration as AST.SkillDeclaration).body.members) {
+        if (member.kind !== 'PersonaVerifyDeclaration') continue;
+        for (const binding of (member as AST.PersonaVerifyDeclaration)
+          .bindings) {
+          const contract = binding.name.name;
+          const existing = bound.get(contract);
+
+          if (existing && existing.verifier !== binding.verifier.value) {
+            // Decidable, and therefore refused: two verifiers under one
+            // contract name would have to be resolved by declaration order,
+            // and whichever lost would be a check that stopped running without
+            // anyone editing it (ADR-009 D5).
+            this.error(
+              `Conflicting fragments: '${decl.id.name}' binds contract '${contract}' twice`,
+              fragment.span,
+              ErrorCode.SEMANTIC_CONFLICTING_FRAGMENTS,
+              `${existing.from === null ? `'${decl.id.name}' itself` : `'${existing.from}'`} binds it to '${existing.verifier}' and '${name}' binds it to '${binding.verifier.value}'. Rename one contract, or require only one of the two fragments`
+            );
+          } else if (!existing) {
+            bound.set(contract, {
+              verifier: binding.verifier.value,
+              from: name,
+            });
+          }
+        }
       }
     }
   }
@@ -2992,6 +3047,7 @@ export class SemanticAnalyzer {
     const memberList: string[] = [];
     let quorumDecl: AST.TeamQuorumDeclaration | null = null;
     let conflictDecl: AST.TeamConflictDeclaration | null = null;
+    const delegateDecls: AST.TeamDelegateDeclaration[] = [];
 
     for (const member of decl.body.members) {
       if (member.kind === 'TeamMembersDeclaration') {
@@ -3066,6 +3122,8 @@ export class SemanticAnalyzer {
         quorumDecl = member as AST.TeamQuorumDeclaration;
       } else if (member.kind === 'TeamConflictDeclaration') {
         conflictDecl = member as AST.TeamConflictDeclaration;
+      } else if (member.kind === 'TeamDelegateDeclaration') {
+        delegateDecls.push(member as AST.TeamDelegateDeclaration);
       }
     }
 
@@ -3079,8 +3137,63 @@ export class SemanticAnalyzer {
       this.validateTeamConflict(conflictDecl, memberList, decl.span);
     }
 
+    this.validateTeamDelegates(delegateDecls, memberList);
+
     // Note: Circular reference detection is done in a separate pass
     // after all teams are collected (see detectAllCircularReferences)
+  }
+
+  /**
+   * `delegate { subject: Member }` — the subject is claimed once, and the
+   * member is one of the team's own (ROADMAP 9.4).
+   *
+   * Both refusals exist because the runtime's fallback is deliberately quiet:
+   * `resolveDelegate` routes to the whole team when a delegate is not a member,
+   * which is right at run time — a member can be swapped out — and wrong for a
+   * file, where it would mean a declared delegation that never once applies.
+   */
+  private validateTeamDelegates(
+    declarations: readonly AST.TeamDelegateDeclaration[],
+    memberList: readonly string[]
+  ): void {
+    // Matched case-insensitively, as `TeamInstance.resolveDelegate` matches an
+    // incoming topic: `security` and `Security` are one subject, so declaring
+    // both is one of them silently losing.
+    const claimed = new Map<string, string>();
+
+    for (const declaration of declarations) {
+      for (const entry of declaration.entries) {
+        const topic =
+          entry.topic.kind === 'Identifier'
+            ? entry.topic.name
+            : entry.topic.value;
+        const key = topic.toLowerCase();
+        const member = this.getPersonaRefName(entry.member);
+
+        const previous = claimed.get(key);
+        if (previous !== undefined) {
+          this.error(
+            `Subject '${topic}' is delegated twice`,
+            entry.span,
+            ErrorCode.SEMANTIC_DUPLICATE_DELEGATE,
+            `It is already delegated to '${previous}'. A subject has one delegate, so keep the entry you meant and remove the other`
+          );
+          continue;
+        }
+        claimed.set(key, member);
+
+        if (!memberList.includes(member)) {
+          this.error(
+            `Delegate '${member}' is not a team member`,
+            entry.member.span,
+            ErrorCode.SEMANTIC_DELEGATE_NOT_MEMBER,
+            memberList.length > 0
+              ? `Add '${member}' to the members list, or delegate '${topic}' to one of: ${memberList.join(', ')}`
+              : `Declare the team's members before delegating a subject to one`
+          );
+        }
+      }
+    }
   }
 
   /**

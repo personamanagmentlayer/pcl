@@ -840,6 +840,96 @@ Constraint is bound to unknown contract 'citations' in persona 'Auditor'
 
 ---
 
+### E_SEMANTIC_026: Command in a File
+
+**Severity**: Error
+
+**Description**: A `/persona …` or `@…` command appears in a `.pcl` file. Commands drive a live runtime; a file declares and does not act.
+
+**Quick Fix**: Run the command with `pcl repl`, `pcl run`, or `Runtime.execute()`.
+
+---
+
+### E_SEMANTIC_027: Unknown Skill
+
+**Severity**: Error
+
+**Description**: `persona P requires(X)` names a skill that is not declared. A `requires` that resolves to nothing would be a persona composed of nothing, reported as composed (ADR-009 D2).
+
+**Example**:
+
+```pcl
+persona Auditor requires(Careful) {   // ⛔ no skill Careful is declared
+  intent: "Audit a change"
+}
+```
+
+**Quick Fix**: Declare `skill Careful { … }`, or remove it from `requires(...)`. A host may also supply the fragment as `RuntimeConfig.skills` (see the [composition guide](../guides/COMPOSITION.md)).
+
+---
+
+### E_SEMANTIC_028: Conflicting Fragments
+
+**Severity**: Error
+
+**Description**: Two composed fragments — or a fragment and the persona itself — bind the same contract name to different verifiers. Resolving it by declaration order would mean one of two checks silently stopped running, so the composition is refused (ADR-009 D5).
+
+**Example**:
+
+```pcl
+skill Left  { verify { tone: "output.formal" } }
+skill Right { verify { tone: "output.plain" } }
+
+persona Agent requires(Left, Right) {   // ⛔ two verifiers for 'tone'
+  intent: "answer"
+}
+```
+
+**Quick Fix**: Rename one of the contracts, or require only one of the two fragments. Two fragments naming the _same_ verifier agree, and compose to a single check.
+
+---
+
+### E_SEMANTIC_029: Duplicate Delegate
+
+**Severity**: Error
+
+**Description**: A team's `delegate { }` block claims the same subject twice. Subjects are matched case-insensitively, as the runtime matches an incoming topic, so `security` and `Security` are one subject and declaring both would silently drop one.
+
+**Example**:
+
+```pcl
+team Review {
+  members: [Auditor, Writer]
+  delegate {
+    security: Auditor
+    Security: Writer    // ⛔ same subject
+  }
+}
+```
+
+**Quick Fix**: Keep the entry you meant and remove the other.
+
+---
+
+### E_SEMANTIC_030: Delegate Is Not a Team Member
+
+**Severity**: Error
+
+**Description**: A `delegate { }` entry names a persona the team does not contain. At run time a non-member delegate falls back to the whole team — correct there, since membership can change — but in a file it means a declared delegation that never applies once.
+
+**Example**:
+
+```pcl
+team Review {
+  members: [Auditor]
+  delegate { security: Outsider }   // ⛔ Outsider is not a member
+}
+```
+
+**Quick Fix**: Add the persona to `members:`, or delegate the subject to one of the team's own members.
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

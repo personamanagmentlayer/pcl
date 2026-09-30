@@ -339,6 +339,7 @@ export type TeamMember =
   | TeamMergeDeclaration
   | TeamQuorumDeclaration
   | TeamConflictDeclaration
+  | TeamDelegateDeclaration
   | PropertyDeclaration
   | HookDeclaration;
 
@@ -366,6 +367,25 @@ export interface TeamQuorumDeclaration extends ASTNode {
 export interface TeamConflictDeclaration extends ASTNode {
   readonly kind: 'TeamConflictDeclaration';
   readonly order: readonly PersonaReference[];
+}
+
+/**
+ * `delegate { security: Auditor }` — a subject one member answers alone.
+ *
+ * `TeamConfig.delegates` has honoured this since ROADMAP 7.5, but only when a
+ * host or a command set it: there was no way to *declare* a delegation, so a
+ * team's routing lived outside the file that describes the team (ROADMAP 9.4).
+ */
+export interface TeamDelegateDeclaration extends ASTNode {
+  readonly kind: 'TeamDelegateDeclaration';
+  readonly entries: readonly TeamDelegateEntry[];
+}
+
+export interface TeamDelegateEntry extends ASTNode {
+  readonly kind: 'TeamDelegateEntry';
+  /** A bare word, or a string when the subject is not an identifier. */
+  readonly topic: Identifier | StringLiteral;
+  readonly member: PersonaReference;
 }
 
 export interface PersonaReference extends ASTNode {
@@ -868,6 +888,11 @@ export type SkillMember =
   | SkillExamplesDeclaration
   | SkillToolsDeclaration
   | SkillDependenciesDeclaration
+  // A skill is a **contract fragment** (ADR-009 D3): it may carry the same two
+  // blocks a persona carries, so what it shares can be checked and not only
+  // described. The nodes are the persona's own — one grammar, one meaning.
+  | ConstraintBlock
+  | PersonaVerifyDeclaration
   | PropertyDeclaration;
 
 export interface SkillItemsDeclaration extends ASTNode {

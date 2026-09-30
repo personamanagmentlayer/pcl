@@ -392,19 +392,37 @@ function explain(
     `  verified:    ${
       config.verify.length === 0
         ? '(nothing — this persona has no contract)'
-        : config.verify.map((v) => `${v.name} → ${v.verifier}`).join(', ')
+        : config.verify
+            .map((v) => `${v.name} → ${v.verifier}${origin(v.from)}`)
+            .join(', ')
     }`,
+    // Composition is reported, not inferred from a longer constraint list: a
+    // persona is governed by what its fragments carry, and an operator reading
+    // `explain` has to be able to go and read them (ADR-009 D4).
+    ...(config.composedFrom.length > 0
+      ? [`  composed of: ${config.composedFrom.join(', ')}`]
+      : []),
+    ...(config.fragmentInstructions.length > 0
+      ? [
+          '  instructions from fragments:',
+          ...config.fragmentInstructions.map(
+            (i) => `    · ${i.from}: ${i.text}`
+          ),
+        ]
+      : []),
     `  on violation:${config.onViolation.kind === 'fail' ? ' fail' : ` regenerate(${config.onViolation.attempts})`}`,
     ...(verified.length > 0
       ? [
           '  constraints that are checked:',
-          ...verified.map((c) => `    ✓ ${c.text} (${c.contract})`),
+          ...verified.map(
+            (c) => `    ✓ ${c.text} (${c.contract})${origin(c.from)}`
+          ),
         ]
       : []),
     ...(guidance.length > 0
       ? [
           '  constraints that are only instructions to the model:',
-          ...guidance.map((c) => `    · ${c.text}`),
+          ...guidance.map((c) => `    · ${c.text}${origin(c.from)}`),
         ]
       : []),
   ];
@@ -414,7 +432,13 @@ function explain(
     verified: config.verify.map((v) => v.name),
     checkedConstraints: verified.length,
     unverifiedConstraints: guidance.length,
+    composedFrom: [...config.composedFrom],
   });
+}
+
+/** ` [from X]`, or nothing when the persona declared the item itself. */
+function origin(from: string | null | undefined): string {
+  return from === null || from === undefined ? '' : ` [from ${from}]`;
 }
 
 /** `diff A B` — what differs between two personas' effective configuration. */

@@ -166,6 +166,7 @@ function upsertTeam(
       ...(settings.conflictOrder
         ? { conflictOrder: settings.conflictOrder }
         : {}),
+      ...(settings.delegates ? { delegates: settings.delegates } : {}),
     },
     settings.primary
   );
@@ -189,6 +190,8 @@ interface TeamSettings {
   readonly primary?: string;
   readonly quorum?: { required: number; total: number };
   readonly conflictOrder?: string[];
+  /** Subject → member, from a `delegate { }` block (ROADMAP 9.4). */
+  readonly delegates?: Record<string, string>;
 }
 
 function readTeamBody(
@@ -200,6 +203,7 @@ function readTeamBody(
     primary?: string;
     quorum?: { required: number; total: number };
     conflictOrder?: string[];
+    delegates?: Record<string, string>;
   } = {};
 
   for (const member of body.members) {
@@ -223,6 +227,16 @@ function readTeamBody(
         break;
       case 'TeamConflictDeclaration':
         settings.conflictOrder = member.order.map(personaName);
+        break;
+      case 'TeamDelegateDeclaration':
+        settings.delegates = Object.fromEntries(
+          member.entries.map((entry) => [
+            entry.topic.kind === 'Identifier'
+              ? entry.topic.name
+              : entry.topic.value,
+            personaName(entry.member),
+          ])
+        );
         break;
       default:
         break;

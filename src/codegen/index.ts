@@ -694,6 +694,37 @@ export function generateJSON(
   return generator.generate(program);
 }
 
+/**
+ * `delegate { subject: Member }` as a plain record.
+ *
+ * Shared by every target: a subject spelled one way in JSON and another in YAML
+ * would make the two outputs disagree about who answers what.
+ */
+/** A persona reference as a name: `P`, `A::P`, or `3xP` for a spawn. */
+function personaRefName(ref: AST.PersonaReference): string {
+  if (ref.ref.type === 'id') return ref.ref.id.name;
+  if (ref.ref.type === 'qualified') {
+    return ref.ref.path.parts.map((part) => part.name).join('::');
+  }
+  if (ref.ref.type === 'spawn') {
+    return `${ref.ref.count.value}x${ref.ref.persona.name}`;
+  }
+  return '';
+}
+
+function delegateEntries(
+  declaration: AST.TeamDelegateDeclaration,
+  refToString: (ref: AST.PersonaReference) => string
+): Record<string, string> {
+  const entries: Record<string, string> = {};
+  for (const entry of declaration.entries) {
+    const topic =
+      entry.topic.kind === 'Identifier' ? entry.topic.name : entry.topic.value;
+    entries[topic] = refToString(entry.member);
+  }
+  return entries;
+}
+
 class JSONGenerator {
   private readonly options: Required<GeneratorOptions>;
 
@@ -808,6 +839,14 @@ class JSONGenerator {
           const conflictDecl = member as AST.TeamConflictDeclaration;
           team.conflictOrder = conflictDecl.order.map((ref) =>
             this.personaRefToString(ref)
+          );
+          break;
+        }
+
+        case 'TeamDelegateDeclaration': {
+          team.delegates = delegateEntries(
+            member as AST.TeamDelegateDeclaration,
+            (ref) => this.personaRefToString(ref)
           );
           break;
         }
@@ -1319,6 +1358,18 @@ class YAMLGenerator {
           lines.push(`${innerIndent}conflictOrder:`);
           for (const ref of conflictDecl.order) {
             lines.push(`${innerIndent}  - ${this.personaRefToString(ref)}`);
+          }
+          break;
+        }
+
+        case 'TeamDelegateDeclaration': {
+          const entries = delegateEntries(
+            member as AST.TeamDelegateDeclaration,
+            (ref) => this.personaRefToString(ref)
+          );
+          lines.push(`${innerIndent}delegates:`);
+          for (const [topic, delegate] of Object.entries(entries)) {
+            lines.push(`${innerIndent}  ${topic}: ${delegate}`);
           }
           break;
         }
@@ -2051,6 +2102,8 @@ class TypeScriptGenerator {
     let primary: string | null = null;
     let mergeMode = 'primary';
     let quorum: { required: number; total: number } | null = null;
+    let conflictOrder: string[] = [];
+    let delegates: Record<string, string> = {};
     const topic: string | null = null;
     const timeout = 30000;
 
@@ -2073,6 +2126,17 @@ class TypeScriptGenerator {
         if (merge.mode.kind === 'SimpleMergeMode') {
           mergeMode = merge.mode.mode;
         }
+      }
+      if (member.kind === 'TeamConflictDeclaration') {
+        conflictOrder = (member as AST.TeamConflictDeclaration).order.map(
+          personaRefName
+        );
+      }
+      if (member.kind === 'TeamDelegateDeclaration') {
+        delegates = delegateEntries(
+          member as AST.TeamDelegateDeclaration,
+          personaRefName
+        );
       }
       if (member.kind === 'TeamQuorumDeclaration') {
         const q = member as AST.TeamQuorumDeclaration;
@@ -2104,6 +2168,12 @@ class TypeScriptGenerator {
     } else {
       this.line(`quorum: null,`);
     }
+    if (conflictOrder.length > 0) {
+      this.line(`conflictOrder: ${JSON.stringify(conflictOrder)},`);
+    }
+    if (Object.keys(delegates).length > 0) {
+      this.line(`delegates: ${JSON.stringify(delegates)},`);
+    }
     if (topic) {
       this.line(`topic: ${JSON.stringify(topic)},`);
     } else {
@@ -2133,6 +2203,12 @@ class TypeScriptGenerator {
     this.line(`mergeMode: ${name}Config.mergeMode,`);
     if (quorum) {
       this.line(`quorum: ${name}Config.quorum,`);
+    }
+    if (conflictOrder.length > 0) {
+      this.line(`conflictOrder: ${name}Config.conflictOrder,`);
+    }
+    if (Object.keys(delegates).length > 0) {
+      this.line(`delegates: ${name}Config.delegates,`);
     }
     if (topic) {
       this.line(`topic: ${name}Config.topic,`);
@@ -2778,6 +2854,7 @@ class MarkdownGenerator {
     let primary: string | null = null;
     let mergeMode = 'primary';
     let quorum: { required: number; total: number } | null = null;
+    let delegates: Record<string, string> = {};
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -2811,6 +2888,12 @@ class MarkdownGenerator {
             total: (member as AST.TeamQuorumDeclaration).total.value,
           };
           break;
+        case 'TeamDelegateDeclaration':
+          delegates = delegateEntries(
+            member as AST.TeamDelegateDeclaration,
+            personaRefName
+          );
+          break;
       }
     }
 
@@ -2826,6 +2909,15 @@ class MarkdownGenerator {
 
     if (quorum) {
       this.line(`**Quorum:** ${quorum.required}/${quorum.total}`);
+      this.blank();
+    }
+
+    const delegated = Object.entries(delegates);
+    if (delegated.length > 0) {
+      this.h4('Delegated subjects');
+      for (const [topic, member] of delegated) {
+        this.line(`- \`${topic}\` → ${member}`);
+      }
       this.blank();
     }
 

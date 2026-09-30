@@ -198,7 +198,7 @@ persona. Round-trip is a compiler invariant with a test behind it.
 > governed persona would come back ungoverned.
 
 Members with **no document spelling** — methods (`fn`), hooks, nested personas,
-`extends` — are reported rather than dropped quietly. A persona using them
+`requires(...)` — are reported rather than dropped quietly. A persona using them
 should stay in `.pcl`.
 
 ---

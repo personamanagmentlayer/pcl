@@ -195,6 +195,16 @@ export interface PersonaConfig {
    * Empty for a persona that declares none, which then runs exactly as before.
    */
   readonly verify: readonly PersonaContractBinding[];
+  /** Fragments composed into this persona, in declaration order (ADR-009). */
+  readonly composedFrom: readonly string[];
+  /**
+   * `instructions` of each composed fragment, attributed (ADR-009 D3).
+   *
+   * Kept apart from `intent` and from `constraints`: a fragment's prose is
+   * neither the persona's purpose nor a rule anything checks, and folding it
+   * into either would misreport what governs the persona.
+   */
+  readonly fragmentInstructions: readonly FragmentInstruction[];
   /** What happens when the contract is violated (ADR-005 D4b). */
   readonly onViolation: ViolationPolicy;
   /** How `processStream` behaves when it cannot stream incrementally. */
@@ -213,6 +223,33 @@ export type StreamPolicy = 'auto' | 'buffer' | 'refuse';
 export interface PersonaContractBinding {
   readonly name: string;
   readonly verifier: string;
+  /** Skill fragment this binding came from, or null if the persona's own. */
+  readonly from?: string | null;
+}
+
+/**
+ * A reusable piece of a persona: instructions, constraints, verifiers, tools
+ * (ADR-009 D3).
+ *
+ * Plain data, so a fragment can come from a `skill { }` in the program or from
+ * a registry the **host** supplies — the runtime does no I/O to obtain one.
+ */
+export interface SkillFragment {
+  readonly name: string;
+  /** Prose added to the system prompt, attributed to this fragment. */
+  readonly instructions: string | null;
+  /** Expertise labels, as a persona's own `skills:` list holds. */
+  readonly items: readonly string[];
+  readonly constraints: readonly PersonaConstraint[];
+  readonly verify: readonly PersonaContractBinding[];
+  readonly tools: readonly string[];
+}
+
+/** Prose one composed fragment contributes to the system prompt. */
+export interface FragmentInstruction {
+  /** Fragment the text came from — printed with it, so a reader can go look. */
+  readonly from: string;
+  readonly text: string;
 }
 
 /**
@@ -224,6 +261,15 @@ export interface PersonaContractBinding {
 export interface PersonaConstraint {
   readonly text: string;
   readonly contract: string | null;
+  /**
+   * Skill fragment this constraint came from, or null when the persona wrote it
+   * itself (ADR-009 D4).
+   *
+   * Attribution is not decoration: `explain` and `security audit` report which
+   * controls a persona is under, and a composed control whose origin is unknown
+   * is a control nobody can go and read.
+   */
+  readonly from?: string | null;
   /**
    * `rule` is stated as binding, `guidance` as a preference, `prohibition` as
    * something never to do — the three the ARAL `constraints` section
@@ -681,9 +727,78 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   model: null,
   promptCache: false,
   verify: [],
+  composedFrom: [],
+  fragmentInstructions: [],
   onViolation: { kind: 'fail' },
   onStream: 'auto',
 };
+
+/**
+ * Reads a `constraints { }` block, whether it sits in a persona or in a skill.
+ *
+ * One reader, because it is one block with one meaning (ADR-009 D3). An
+ * expression constraint is decided by the analyzer against the declared value,
+ * not by the model, so it contributes no prompt text.
+ */
+function constraintsFromBlock(
+  block: AST.ConstraintBlock,
+  from: string | null
+): PersonaConstraint[] {
+  return block.items
+    .filter(
+      (item) =>
+        item.kind === 'StringConstraint' || item.kind === 'BoundConstraint'
+    )
+    .map((item) => ({
+      text: (item as { value: string }).value,
+      contract:
+        item.kind === 'BoundConstraint'
+          ? (item as { contract: AST.Identifier }).contract.name
+          : null,
+      from,
+      kind: 'rule' as const,
+    }));
+}
+
+/** Reads a skill declaration as the fragment `requires(...)` will compose. */
+function fragmentFromDeclaration(
+  decl: AST.SkillDeclaration,
+  name: string
+): SkillFragment {
+  let instructions: string | null = null;
+  const items: string[] = [];
+  const constraints: PersonaConstraint[] = [];
+  const verify: PersonaContractBinding[] = [];
+  const tools: string[] = [];
+
+  for (const member of decl.body.members) {
+    switch (member.kind) {
+      case 'SkillInstructionsDeclaration':
+        instructions = member.instructions.value;
+        break;
+      case 'SkillItemsDeclaration':
+        items.push(...member.items.map((item) => item.value));
+        break;
+      case 'SkillToolsDeclaration':
+        tools.push(...member.tools.map((tool) => tool.value));
+        break;
+      case 'ConstraintBlock':
+        constraints.push(...constraintsFromBlock(member, name));
+        break;
+      case 'PersonaVerifyDeclaration':
+        verify.push(
+          ...member.bindings.map((binding) => ({
+            name: binding.name.name,
+            verifier: binding.verifier.value,
+            from: name,
+          }))
+        );
+        break;
+    }
+  }
+
+  return { name, instructions, items, constraints, verify, tools };
+}
 
 function contextWindow(config: PersonaConfig): number {
   return CONTEXT_WINDOW_MESSAGES[config.contextSize];
@@ -1535,6 +1650,13 @@ export class PersonaInstance {
     // Add skills
     if (config.skills.length > 0) {
       parts.push(`Your expertise includes: ${config.skills.join(', ')}`);
+    }
+
+    // A composed fragment's prose, attributed. The attribution is in the
+    // prompt on purpose: the model is told which skill each instruction comes
+    // from, so two fragments giving nearby advice stay distinguishable.
+    for (const fragment of config.fragmentInstructions) {
+      parts.push(`From the ${fragment.from} skill: ${fragment.text}`);
     }
 
     // Constraints, split by what actually happens if they are broken. A
@@ -2533,6 +2655,16 @@ export interface RuntimeConfig {
    * database the host did not hand it.
    */
   readonly registry?: IRegistry;
+  /**
+   * Skill fragments available to `requires(...)` beyond those the program
+   * declares (ADR-009 D7).
+   *
+   * Host-supplied for the same reason the verifier allowlist is: resolving a
+   * fragment from a SKILL.md file is I/O, and persona construction is
+   * synchronous and deliberately free of it. The host reads, the runtime
+   * composes.
+   */
+  readonly skills?: ReadonlyMap<string, SkillFragment>;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -2563,6 +2695,16 @@ export class Runtime {
    */
   private readonly personaDeclarations: Map<string, AST.PersonaDeclaration> =
     new Map();
+  /**
+   * Fragments the loaded program declares, keyed by qualified name.
+   *
+   * Separate from `personas`: a skill is not an executable entity, it is a
+   * piece of one. The host's `RuntimeConfig.skills` is consulted after this
+   * map, so a program can shadow a host fragment by declaring one — and never
+   * the other way round, which would let a registry silently change what a
+   * file says a persona is bound by.
+   */
+  private readonly skillFragments: Map<string, SkillFragment> = new Map();
   /** Extra instances per persona name, `Auditor` → 2 for `Auditor#2`, `#3`. */
   private readonly spawnedCounts: Map<string, number> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
@@ -2623,7 +2765,176 @@ export class Runtime {
    * Load a program into the runtime
    */
   load(program: AST.Program): void {
+    // Fragments first, in a pass of their own: `requires(...)` must resolve
+    // whatever the declaration order in the file is. A forward reference that
+    // failed only because of line order would be a rule nobody can predict.
+    this.collectFragments(program.statements, '');
     this.loadStatements(program.statements, '');
+  }
+
+  /** Registers every `skill { }` in a run of statements, modules included. */
+  private collectFragments(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
+      if (stmt.kind === 'SkillDeclaration') {
+        const decl = stmt as AST.SkillDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        this.skillFragments.set(name, fragmentFromDeclaration(decl, name));
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        this.collectFragments(
+          module.body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+      }
+    }
+  }
+
+  /**
+   * Resolves one `requires(...)` entry: the enclosing module first, then the
+   * top level, then the fragments the host supplied.
+   */
+  private resolveFragment(
+    name: string,
+    namespace: string
+  ): SkillFragment | null {
+    const qualified = namespace === '' ? name : `${namespace}::${name}`;
+    return (
+      this.skillFragments.get(qualified) ??
+      this.skillFragments.get(name) ??
+      this.config.skills?.get(name) ??
+      null
+    );
+  }
+
+  /** Names of the fragments available to `requires(...)`, program then host. */
+  getSkillFragment(name: string): SkillFragment | null {
+    return this.resolveFragment(name, '');
+  }
+
+  /**
+   * Unions the fragments a persona requires into its configuration
+   * (ADR-009 D4).
+   *
+   * Monotonic on checks: a fragment can add a contract binding, never replace
+   * one. Two different verifiers under one contract name is a conflict PCL can
+   * decide, so it is refused (D5) rather than resolved by declaration order —
+   * "last one wins" is how a check quietly stops being the check that runs.
+   */
+  private composeFragments(
+    decl: AST.PersonaDeclaration,
+    personaName: string,
+    namespace: string,
+    config: Partial<PersonaConfig>
+  ): Partial<PersonaConfig> {
+    if (decl.requires.length === 0) return config;
+
+    const composedFrom: string[] = [];
+    const fragmentInstructions: FragmentInstruction[] = [];
+    const skills: string[] = [...(config.skills ?? [])];
+    const constraints: PersonaConstraint[] = [...(config.constraints ?? [])];
+    const bindings = new Map<string, PersonaContractBinding>();
+    for (const own of config.verify ?? []) {
+      bindings.set(own.name, { ...own, from: own.from ?? null });
+    }
+
+    for (const reference of decl.requires) {
+      const name = reference.typeName.parts.map((part) => part.name).join('::');
+
+      const fragment = this.resolveFragment(name, namespace);
+      if (!fragment) {
+        // Fail closed: a `requires` that resolved to nothing would be a
+        // persona composed of nothing, reported as composed.
+        const known = [
+          ...this.skillFragments.keys(),
+          ...(this.config.skills?.keys() ?? []),
+        ];
+        throw new WorkflowConfigurationError(
+          `Persona "${personaName}" requires skill "${name}", which is not declared in the program and was not supplied as RuntimeConfig.skills. ` +
+            (known.length > 0
+              ? `Available fragments: ${known.join(', ')}.`
+              : 'No skill fragment is available.')
+        );
+      }
+
+      // `requires(A, A)` composes A once: the second mention adds nothing, and
+      // duplicating its constraints would double every prompt line.
+      if (composedFrom.includes(fragment.name)) continue;
+      composedFrom.push(fragment.name);
+
+      if (fragment.instructions !== null) {
+        fragmentInstructions.push({
+          from: fragment.name,
+          text: fragment.instructions,
+        });
+      }
+      for (const item of fragment.items) {
+        if (!skills.includes(item)) skills.push(item);
+      }
+      constraints.push(
+        ...fragment.constraints.map((constraint) => ({
+          ...constraint,
+          from: fragment.name,
+        }))
+      );
+
+      for (const binding of fragment.verify) {
+        const existing = bindings.get(binding.name);
+        if (existing && existing.verifier !== binding.verifier) {
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" cannot compose "${fragment.name}": contract "${binding.name}" is already bound to verifier "${existing.verifier}" ` +
+              `${existing.from === null || existing.from === undefined ? 'by the persona itself' : `by "${existing.from}"`}, and "${fragment.name}" binds it to "${binding.verifier}". ` +
+              `Rename one of the contracts, or require only one of the two fragments — a composed persona never keeps one of two checks silently (E_SEMANTIC_028).`
+          );
+        }
+        if (!existing) bindings.set(binding.name, { ...binding });
+      }
+
+      this.assertFragmentToolsAllowed(personaName, fragment, config);
+    }
+
+    return {
+      ...config,
+      skills,
+      constraints,
+      verify: [...bindings.values()],
+      composedFrom,
+      fragmentInstructions,
+    };
+  }
+
+  /**
+   * A fragment never widens a tool boundary (ADR-009 D5).
+   *
+   * Composition adds instructions and checks; letting it add a permitted tool
+   * would make `requires(...)` a way to grant a capability the persona's own
+   * manifest denies. A fragment that needs a denied tool is refused, so the
+   * alternative — running it without the tool it says it needs — never happens
+   * unannounced.
+   */
+  private assertFragmentToolsAllowed(
+    personaName: string,
+    fragment: SkillFragment,
+    config: Partial<PersonaConfig>
+  ): void {
+    const policy = config.manifestPolicy?.toolPolicy;
+    if (!policy || fragment.tools.length === 0) return;
+
+    for (const tool of fragment.tools) {
+      const denied = policy.denylist.includes(tool);
+      const outside =
+        policy.allowlist !== null && !policy.allowlist.includes(tool);
+      if (denied || outside) {
+        throw new WorkflowConfigurationError(
+          `Persona "${personaName}" cannot compose "${fragment.name}": the fragment declares tool "${tool}", which the persona's tool policy ${denied ? 'denies' : 'does not allow'}. ` +
+            `Composition never widens a tool policy: allow the tool on "${personaName}" if it should have it, or drop the fragment.`
+        );
+      }
+    }
   }
 
   /**
@@ -3067,6 +3378,7 @@ export class Runtime {
     this.runningWorkflows.clear();
     this.workflowDeclarations.clear();
     this.personaDeclarations.clear();
+    this.skillFragments.clear();
     this.spawnedCounts.clear();
     this.breakpoints.clear();
   }
@@ -3120,8 +3432,16 @@ export class Runtime {
     name: string,
     declaredName: string
   ): PersonaInstance {
-    // Extract configuration from declaration
-    const config = this.extractPersonaConfig(decl);
+    // Extract configuration from declaration, then union in what the persona
+    // requires. Composed before the contract check below, so a fragment's
+    // `verify` binding is held to exactly the rule a persona's own is.
+    const namespace = declaredName.split('::').slice(0, -1).join('::');
+    const config = this.composeFragments(
+      decl,
+      name,
+      namespace,
+      this.extractPersonaConfig(decl)
+    );
 
     // A contract bound to a verifier the host never registered is refused
     // here, at load, rather than at the invocation that would have run it: a
@@ -3444,22 +3764,10 @@ export class Runtime {
         }
 
         case 'ConstraintBlock': {
-          const block = member as AST.ConstraintBlock;
-          // An expression constraint is verified by the analyzer against the
-          // declared value, not by the model, so it contributes no prompt text.
-          config.constraints = block.items
-            .filter(
-              (i) =>
-                i.kind === 'StringConstraint' || i.kind === 'BoundConstraint'
-            )
-            .map((item) => ({
-              text: (item as { value: string }).value,
-              contract:
-                item.kind === 'BoundConstraint'
-                  ? (item as { contract: AST.Identifier }).contract.name
-                  : null,
-              kind: 'rule' as const,
-            }));
+          config.constraints = constraintsFromBlock(
+            member as AST.ConstraintBlock,
+            null
+          );
           break;
         }
 
@@ -3548,6 +3856,7 @@ export class Runtime {
     let primaryName: string | null = null;
     let quorum: { required: number; total: number } | null = null;
     let conflictOrder: string[] = [];
+    let delegates: Record<string, string> = {};
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -3588,6 +3897,21 @@ export class Runtime {
           break;
         }
 
+        case 'TeamDelegateDeclaration': {
+          // `delegates` existed and only a host or a command could set it, so
+          // a team's routing could not be written in the file that describes
+          // the team (ROADMAP 9.4).
+          for (const entry of (member as AST.TeamDelegateDeclaration).entries) {
+            const topic =
+              entry.topic.kind === 'Identifier'
+                ? entry.topic.name
+                : entry.topic.value;
+            const delegate = this.getPersonaRefName(entry.member);
+            if (delegate !== null) delegates[topic] = delegate;
+          }
+          break;
+        }
+
         case 'TeamQuorumDeclaration': {
           // Until this was read, a declared `quorum: 1/2` was dropped and
           // `collectResponses` fell back to requiring every member — so the
@@ -3615,6 +3939,12 @@ export class Runtime {
 
     memberNames = memberNames.map(resolve);
     conflictOrder = conflictOrder.map(resolve);
+    delegates = Object.fromEntries(
+      Object.entries(delegates).map(([topic, member]) => [
+        topic,
+        resolve(member),
+      ])
+    );
     if (primaryName !== null) primaryName = resolve(primaryName);
 
     // Get persona instances
@@ -3639,6 +3969,7 @@ export class Runtime {
       mergeMode,
       ...(quorum ? { quorum } : {}),
       ...(conflictOrder.length > 0 ? { conflictOrder } : {}),
+      ...(Object.keys(delegates).length > 0 ? { delegates } : {}),
     };
 
     const instance = new TeamInstance(

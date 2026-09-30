@@ -944,6 +944,10 @@ export class Parser {
       return this.parseTeamConflictDeclaration();
     }
 
+    if (this.checkKeyword('delegate')) {
+      return this.parseTeamDelegateDeclaration();
+    }
+
     // Property
     return this.parsePropertyDeclaration(decorators, []);
   }
@@ -1035,6 +1039,39 @@ export class Parser {
     return {
       kind: 'TeamConflictDeclaration',
       order,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  private parseTeamDelegateDeclaration(): AST.TeamDelegateDeclaration {
+    const start = this.peek().span.start;
+    this.expectKeyword('delegate');
+    this.expect(TokenType.LBRACE, 'Expected "{" after "delegate"');
+
+    const entries: AST.TeamDelegateEntry[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const entryStart = this.peek().span.start;
+      const topic = this.check(TokenType.STRING)
+        ? this.parseStringLiteral()
+        : this.parseIdentifier();
+      this.expect(TokenType.COLON, 'Expected ":" after the delegated subject');
+      const member = this.parsePersonaReference();
+      entries.push({
+        kind: 'TeamDelegateEntry',
+        topic,
+        member,
+        span: this.makeSpan(entryStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) this.consumeOptionalSemicolon();
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" after the delegate block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'TeamDelegateDeclaration',
+      entries,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -4164,7 +4201,7 @@ export class Parser {
     const members: AST.SkillMember[] = [];
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-      if (this.checkKeyword('items')) {
+      if (this.checkContextual('items', TokenType.COLON)) {
         const itemsStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -4181,7 +4218,7 @@ export class Parser {
           items,
           span: this.makeSpan(itemsStart, this.previous().span.end),
         });
-      } else if (this.checkKeyword('category')) {
+      } else if (this.checkContextual('category', TokenType.COLON)) {
         const catStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -4192,7 +4229,13 @@ export class Parser {
           category,
           span: this.makeSpan(catStart, this.previous().span.end),
         });
-      } else if (this.checkKeyword('instructions')) {
+      } else if (this.checkKeyword('constraints')) {
+        // The persona's own parser: a skill's constraints are a persona's
+        // constraints, including the `"…" -> contract` arrow (ADR-009 D3).
+        members.push(this.parseConstraintBlock());
+      } else if (this.checkContextual('verify', TokenType.LBRACE)) {
+        members.push(this.parsePersonaVerifyDeclaration());
+      } else if (this.checkContextual('instructions', TokenType.COLON)) {
         const instrStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -4203,7 +4246,7 @@ export class Parser {
           instructions,
           span: this.makeSpan(instrStart, this.previous().span.end),
         });
-      } else if (this.checkKeyword('examples')) {
+      } else if (this.checkContextual('examples', TokenType.COLON)) {
         const exStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -4250,7 +4293,7 @@ export class Parser {
           examples,
           span: this.makeSpan(exStart, this.previous().span.end),
         });
-      } else if (this.checkKeyword('tools')) {
+      } else if (this.checkContextual('tools', TokenType.COLON)) {
         const toolsStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -4267,7 +4310,7 @@ export class Parser {
           tools,
           span: this.makeSpan(toolsStart, this.previous().span.end),
         });
-      } else if (this.checkKeyword('dependencies')) {
+      } else if (this.checkContextual('dependencies', TokenType.COLON)) {
         const depsStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');

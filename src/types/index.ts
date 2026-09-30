@@ -1156,6 +1156,10 @@ export const ErrorCode = {
    * another (ADR-009 D5).
    */
   SEMANTIC_CONFLICTING_FRAGMENTS: 'E_SEMANTIC_028',
+  /** Two `delegate` entries claim the same subject (ROADMAP 9.4). */
+  SEMANTIC_DUPLICATE_DELEGATE: 'E_SEMANTIC_029',
+  /** A `delegate` entry names a persona the team does not contain. */
+  SEMANTIC_DELEGATE_NOT_MEMBER: 'E_SEMANTIC_030',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
