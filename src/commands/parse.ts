@@ -1111,18 +1111,24 @@ class CommandParser {
       }
     }
 
-    // `workflow save N = A -> B` is the inline form under another spelling, so
-    // it goes down the same path rather than being a sub-command that parses
-    // and can only ever refuse.
+    // `workflow save N = A -> B` reads the pipeline with the real parser and
+    // keeps its **own** sub-command. Routing it to `inline` would leave the
+    // `save` member of the AST built by nothing, which is the defect this whole
+    // phase exists to remove.
     if (word === 'save' && target !== null && this.match(TokenType.EQ)) {
       const inline = this.parseWorkflowInline(startSpan);
       if (inline === null) return null;
+      const pipeline = inline as AST.WorkflowCommand;
       return {
-        ...(inline as AST.WorkflowCommand),
+        kind: 'WorkflowCommand',
+        subKind: 'save',
+        target: pipeline.target,
+        options: [],
         saveAs:
           target.kind === 'Identifier'
             ? target
             : { kind: 'Identifier', name: target.value, span: target.span },
+        span: this.spanFrom(startSpan),
       };
     }
 

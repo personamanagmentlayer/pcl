@@ -1578,8 +1578,7 @@ export interface ConfigurationCommand extends ASTNode {
     | 'delegate'
     | 'compose'
     | 'chain'
-    | 'parallel'
-    | 'context';
+    | 'parallel';
   readonly value: Expression | PersonaReference | MergeModeNode | null;
   readonly options: readonly CommandOption[];
 }

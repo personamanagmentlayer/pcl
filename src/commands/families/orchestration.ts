@@ -269,12 +269,14 @@ export async function executeWorkflow(
     case 'status':
       return runStatus(context, command);
     case 'save':
-      // `workflow save N = A -> B` is read as an inline pipeline with a name,
-      // so the only way to reach this is `save N` with nothing to save.
-      return failed(
-        'workflow save needs a pipeline',
-        'Write it: /persona workflow save Review = Auditor -> Critic, or /persona workflow Auditor -> Critic as Review'
-      );
+      // With a pipeline it is the same registration `inline … as N` performs;
+      // without one there is nothing to save, and it says how to write it.
+      return command.saveAs !== null && command.target !== null
+        ? inlineWorkflow(context, command)
+        : failed(
+            'workflow save needs a pipeline',
+            'Write it: /persona workflow save Review = Auditor -> Critic, or /persona workflow Auditor -> Critic as Review'
+          );
     case 'delete': {
       const name = targetName(command)!;
       return context.runtime.deleteWorkflow(name)
