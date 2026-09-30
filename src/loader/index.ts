@@ -233,3 +233,16 @@ export {
   NATIVE_PERSONA_KEYS,
   type BuildResult,
 } from './persona-builder';
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              HOT RELOAD
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export {
+  createHotReloader,
+  HOT_RELOAD_DEBOUNCE_MS,
+  type HotReloader,
+  type HotReloadOptions,
+  type HotReloadOutcome,
+  type HotReloadRefusal,
+} from './hot-reload';

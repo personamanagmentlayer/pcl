@@ -30,15 +30,22 @@ import { Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import type { IRegistry } from '../registry/interfaces';
-import { runVerifier } from './gates';
+import { digestEvidence, runVerifier } from './gates';
 // Type-only: the executor is loaded on the first command, so a host that never
 // runs one never pays for the command language — and the runtime keeps no
 // static dependency on a module that depends on it.
 import type { CommandExecutor, CommandResult } from '../commands/executor';
 import {
+  CONTEXT_SIZE_VALUES,
   CONTEXT_WINDOW_MESSAGES,
+  DEPTH_BY_LEVEL,
   languageName,
+  OUTPUT_FORMATS,
+  SESSION_SETTABLE_KEYS,
   SPAWN_LIMITS,
+  TONES,
+  VERBOSITY_BY_LEVEL,
+  type SessionSettableKey,
 } from './cognitive';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { extractAralEnforcement } from '../semantic/aral-persona';
@@ -284,6 +291,29 @@ export interface PersonaMemory {
 }
 
 /**
+ * What a hot swap did (ADR-008). Carried by `persona:swapped` and returned by
+ * {@link Runtime.replacePersona}, so a host does not have to diff two states to
+ * find out what changed.
+ */
+export interface PersonaSwap {
+  readonly persona: string;
+  /** SHA-256 of the previous declaration, spans excluded. Null if unknown. */
+  readonly from: string | null;
+  /** SHA-256 of the new declaration, spans excluded. */
+  readonly to: string;
+  /** Declared settings the new file changed. */
+  readonly changed: readonly string[];
+  /** Session settings kept, because the declaration did not change them. */
+  readonly preserved: readonly string[];
+  /** Session settings dropped, because the declaration now disagrees. */
+  readonly overridden: readonly string[];
+  /** Teams rebuilt so their member states stop describing the old persona. */
+  readonly teams: readonly string[];
+  readonly messagesKept: number;
+  readonly active: boolean;
+}
+
+/**
  * What {@link PersonaInstance.restore} reads. Structurally the `PersonaSnapshot`
  * of `./snapshot`, declared here so the runtime does not import the snapshot
  * module — the dependency runs the other way.
@@ -416,6 +446,17 @@ export type RuntimeEvent =
       persona: string;
       count: number;
     }
+  | ({
+      /**
+       * A loaded persona was replaced by a new declaration (ADR-008).
+       *
+       * Carries the digests of both declarations, what the file changed, and
+       * which session settings survived — so a reader of the stream can tell a
+       * reformat (no event at all) from a real edit, and a preserved `depth=5`
+       * from one the new file overrode.
+       */
+      type: 'persona:swapped';
+    } & PersonaSwap)
   | { type: 'persona:message'; persona: PersonaState; message: Message }
   | { type: 'persona:response'; persona: PersonaState; response: Response }
   | {
@@ -700,6 +741,15 @@ function buildManifestContracts(
  */
 export class PersonaInstance {
   private state: PersonaState;
+  /**
+   * The configuration this instance was **declared** with.
+   *
+   * Kept beside the effective one so a hot swap can tell "the operator set
+   * `depth=5`" from "the file says `depth: exhaustive`". Without the
+   * distinction a reload has to choose between silently undoing every command
+   * and silently ignoring the file (ADR-008 D2).
+   */
+  private readonly declared: PersonaConfig;
   // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
   private readonly handlers: Map<string, Function> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
@@ -749,9 +799,32 @@ export class PersonaInstance {
       this.provider = provider;
     }
 
+    this.declared = this.state.config;
     this.manifestContracts = buildManifestContracts(
       this.state.config.manifestPolicy
     );
+  }
+
+  /** The configuration the declaration asked for, before any command. */
+  getDeclaredConfig(): PersonaConfig {
+    return this.declared;
+  }
+
+  /**
+   * Settings a session changed away from the declaration, and their values.
+   *
+   * Only the six keys a command can reach are considered: everything else in a
+   * `PersonaConfig` comes from the file, so a difference there would not be a
+   * session override but a bug.
+   */
+  sessionOverrides(): Partial<Record<SessionSettableKey, unknown>> {
+    const overrides: Partial<Record<SessionSettableKey, unknown>> = {};
+    for (const key of SESSION_SETTABLE_KEYS) {
+      if (this.state.config[key] !== this.declared[key]) {
+        overrides[key] = this.state.config[key];
+      }
+    }
+    return overrides;
   }
 
   /**
@@ -1433,7 +1506,11 @@ export class PersonaInstance {
       exhaustive:
         'Provide exhaustive analysis covering all aspects and implications.',
     };
-    parts.push(depthGuidance[config.depth]);
+    // Indexed, then checked: a value outside `Depth` has no entry, and pushing
+    // `undefined` produced a prompt with a blank section where the depth
+    // instruction should have been — silent, and invisible in the output.
+    const depthLine = depthGuidance[config.depth];
+    if (depthLine !== undefined) parts.push(depthLine);
 
     // Add verbosity guidance
     const verbosityGuidance = {
@@ -1443,7 +1520,8 @@ export class PersonaInstance {
       detailed: 'Provide comprehensive explanations.',
       verbose: 'Be thorough and elaborate in your responses.',
     };
-    parts.push(verbosityGuidance[config.verbosity]);
+    const verbosityLine = verbosityGuidance[config.verbosity];
+    if (verbosityLine !== undefined) parts.push(verbosityLine);
 
     // Language, when a session asked for one. Named, not tagged: a model reads
     // "French" more reliably than "fr", and the tag was validated on the way in.
@@ -2872,8 +2950,13 @@ export class Runtime {
       return await executor.execute(
         declaration,
         input,
-        this.personas,
-        this.teams,
+        // A **copy** of the cast, fixed at the start of the run (ADR-008 D4).
+        // Handed the live maps, a hot swap halfway through would give the
+        // second half of a run a different persona from the first — and a run
+        // whose participants change under it is not reproducible, which is the
+        // property the whole workflow engine is built on.
+        new Map(this.personas),
+        new Map(this.teams),
         {
           ...options,
           workflows: options.workflows ?? this.workflowDeclarations,
@@ -2997,10 +3080,46 @@ export class Runtime {
       namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
     const name = instanceName ?? declared;
 
+    // Re-declaring a persona is a **swap**, not a fresh instance: loading the
+    // same program twice used to overwrite the entry and drop its memory,
+    // statistics and active state without a word (ADR-008 D1). Spawned
+    // instances are excluded — they are copies, not declarations.
+    if (instanceName === undefined && this.personas.has(name)) {
+      const swapped = this.replacePersona(decl, namespace);
+      if (!swapped.ok) throw swapped.error;
+      return;
+    }
+
     if (this.personas.size >= this.config.maxPersonas) {
       throw new Error(`Maximum personas reached: ${this.config.maxPersonas}`);
     }
 
+    const instance = this.buildPersona(decl, name, declared);
+
+    // Forward events
+    instance.on((event) => this.emit(event));
+
+    this.personas.set(name, instance);
+    // Only the declared instance owns the declaration: spawning from a spawned
+    // instance's name would produce `Auditor#2#2`, which nothing can address.
+    if (instanceName === undefined) {
+      this.personaDeclarations.set(name, decl);
+    }
+  }
+
+  /**
+   * Builds one persona instance from its declaration, without registering it.
+   *
+   * Shared by loading and swapping, so a replaced persona is constructed by
+   * exactly the path that built the first one — contract check, provider
+   * resolution and tier included. A second construction path would be a second
+   * set of rules, and the one that gets forgotten is always the swap.
+   */
+  private buildPersona(
+    decl: AST.PersonaDeclaration,
+    name: string,
+    declaredName: string
+  ): PersonaInstance {
     // Extract configuration from declaration
     const config = this.extractPersonaConfig(decl);
 
@@ -3025,12 +3144,19 @@ export class Runtime {
     // map fails at invocation instead of silently using the default model.
     // Keyed by the declared name: a spawned instance answers to `Auditor#2`
     // but is the same persona, so it uses the provider the host set for it.
-    const explicit = this.providerMap.get(declared);
+    const explicit = this.providerMap.get(declaredName);
     const binding =
       !explicit && config.tier
         ? this.config.tierModels?.[config.tier]
         : undefined;
     const provider = explicit ?? binding?.provider ?? this.defaultProvider;
+
+    // A closed vocabulary is checked here too, not only by the analyzer: a
+    // `Runtime` can be handed an AST that never went through it (a
+    // document loader, a host building one, a test). An invalid value
+    // used to flow straight into the system prompt, and an invalid
+    // `depth` silently removed the depth instruction altogether.
+    assertDeclaredVocabulary(name, config);
 
     const instance = new PersonaInstance(
       name,
@@ -3043,16 +3169,168 @@ export class Runtime {
     }
 
     instance.setVerifiers(this.config.verifiers ?? null);
+    return instance;
+  }
 
-    // Forward events
-    instance.on((event) => this.emit(event));
-
-    this.personas.set(name, instance);
-    // Only the declared instance owns the declaration: spawning from a spawned
-    // instance's name would produce `Auditor#2#2`, which nothing can address.
-    if (instanceName === undefined) {
-      this.personaDeclarations.set(name, decl);
+  /**
+   * Replaces a loaded persona with a new declaration, keeping what the
+   * declaration does not own (ADR-008).
+   *
+   * Carried over: short-term memory, context, facts, statistics and whether the
+   * persona is active — none of which the file states. Taken from the new
+   * declaration: everything it does state, **contract included** (`verify`,
+   * `on_violation`, `on_stream`, the ARAL policy). A swap that kept the old
+   * contract would be a way to edit a file and not be governed by it.
+   *
+   * Session settings survive only where the declaration did not change them
+   * (D2): an operator who set `depth=5` keeps it if the new file still says
+   * what the old one said about depth, and loses it if the file now disagrees.
+   * Both outcomes are reported in `persona:swapped` rather than left to be
+   * discovered.
+   *
+   * Fails closed: if the new declaration cannot be built — a contract bound to
+   * a verifier the host never registered, say — **nothing changes** and the old
+   * persona stays in place.
+   */
+  /**
+   * Would {@link replacePersona} succeed? Builds the new instance and throws it
+   * away, changing nothing.
+   *
+   * A caller replacing several personas from one file needs this: without a dry
+   * run it can only find out that the third declaration is broken after the
+   * first two have already been swapped, leaving a runtime in a state the file
+   * never described (ADR-008 D5).
+   */
+  canReplacePersona(
+    decl: AST.PersonaDeclaration,
+    namespace = ''
+  ): Result<void, Error> {
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    if (!this.personas.has(name)) {
+      return Err(new Error(`Unknown persona: ${name}`));
     }
+    try {
+      this.buildPersona(decl, name, name);
+      return Ok(undefined);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  replacePersona(
+    decl: AST.PersonaDeclaration,
+    namespace = ''
+  ): Result<PersonaSwap, Error> {
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    const old = this.personas.get(name);
+    if (!old) {
+      return Err(new Error(`Unknown persona: ${name}`));
+    }
+
+    const before = old.getState();
+    const from = declarationDigest(this.personaDeclarations.get(name) ?? null);
+    const to = declarationDigest(decl)!;
+
+    let replacement: PersonaInstance;
+    try {
+      // Built before anything is touched: a declaration that does not load must
+      // leave the runtime exactly as it was.
+      replacement = this.buildPersona(decl, name, name);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    // What the declaration itself changed, session settings excluded.
+    const changed = describeConfigChange(
+      old.getDeclaredConfig(),
+      replacement.getDeclaredConfig()
+    );
+
+    // Session settings: kept where the declaration is unchanged, dropped where
+    // it now says something else.
+    const overrides = old.sessionOverrides();
+    const preserved: string[] = [];
+    const overridden: string[] = [];
+    const carried: Record<string, unknown> = {};
+
+    for (const key of SESSION_SETTABLE_KEYS) {
+      if (!(key in overrides)) continue;
+      if (
+        old.getDeclaredConfig()[key] === replacement.getDeclaredConfig()[key]
+      ) {
+        carried[key] = overrides[key];
+        preserved.push(key);
+      } else {
+        overridden.push(key);
+      }
+    }
+    if (preserved.length > 0) replacement.configure(carried);
+
+    // State the file does not own, through the same restore path a snapshot
+    // uses — one way to put a persona's memory back, not two (ADR-008 D3).
+    const restored = replacement.restore({
+      state: {
+        ...before,
+        // The identity is the instance's own; the configuration is the new
+        // one's. `restore` refuses a snapshot of another persona, which is the
+        // check that makes this safe rather than a blind copy.
+        config: replacement.getState().config,
+      },
+      shortTermMemory: before.memory.shortTerm,
+      contextData: Object.fromEntries(before.memory.context),
+      factsData: Object.fromEntries(before.memory.facts),
+    });
+    if (!restored.ok) return restored as Result<PersonaSwap, Error>;
+
+    replacement.on((event) => this.emit(event));
+    this.personas.set(name, replacement);
+    this.personaDeclarations.set(name, decl);
+
+    // Teams hold a copy of each member's state, so one that contains this
+    // persona would keep showing the old declaration until it is rebuilt
+    // (ADR-008 D4).
+    const teams = this.refreshTeams(name);
+
+    const swap: PersonaSwap = {
+      persona: name,
+      from,
+      to,
+      changed,
+      preserved,
+      overridden,
+      teams,
+      messagesKept: before.memory.shortTerm.length,
+      active: before.active,
+    };
+
+    this.emit({ type: 'persona:swapped', ...swap });
+    return Ok(swap);
+  }
+
+  /**
+   * Rebuilds every team that contains `persona`, so its member states stop
+   * describing a declaration that is gone. Returns the teams it touched.
+   */
+  private refreshTeams(persona: string): string[] {
+    const touched: string[] = [];
+
+    for (const team of this.teams.values()) {
+      const state = team.getState();
+      if (!state.members.some((member) => member.name === persona)) continue;
+
+      const members = state.members
+        .map((member) => this.personas.get(member.name))
+        .filter(
+          (instance): instance is PersonaInstance => instance !== undefined
+        );
+
+      team.setMembers(members, state.primary?.name);
+      touched.push(state.name);
+    }
+
+    return touched;
   }
 
   private extractPersonaConfig(
@@ -3590,6 +3868,85 @@ export class Runtime {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let idCounter = 0;
+
+/**
+ * Refuses a persona whose cognitive settings are not in their vocabulary.
+ *
+ * Fail closed, for the reason the contract check fails closed: a setting the
+ * runtime cannot apply must not be accepted and then quietly not applied. The
+ * analyzer reports the same thing at compile time; this is the check for the
+ * ASTs that never went through it.
+ */
+function assertDeclaredVocabulary(
+  name: string,
+  config: Partial<PersonaConfig>
+): void {
+  const vocabularies: readonly [
+    keyof PersonaConfig,
+    string,
+    readonly string[],
+  ][] = [
+    ['tone', 'tone', [...TONES]],
+    ['depth', 'depth', DEPTH_BY_LEVEL],
+    ['verbosity', 'verbosity', VERBOSITY_BY_LEVEL],
+    ['outputFormat', 'output_format', [...OUTPUT_FORMATS]],
+    ['contextSize', 'context', [...CONTEXT_SIZE_VALUES]],
+  ];
+
+  for (const [key, label, allowed] of vocabularies) {
+    const value = config[key];
+    if (value === undefined || value === null) continue;
+    if (allowed.includes(value as string)) continue;
+
+    throw new WorkflowConfigurationError(
+      `Persona "${name}" declares ${label}: ${String(value)}, which is not one of ${allowed.join(', ')}`
+    );
+  }
+}
+
+/**
+ * SHA-256 of a declaration, **spans excluded**.
+ *
+ * Reformatting a file moves every offset in it. Hashing the tree with its spans
+ * would make a reformat look like a change, and a hot reload would swap every
+ * persona on every save — which is the difference between a digest that means
+ * "this declaration differs" and one that means "this file was touched".
+ */
+function declarationDigest(decl: AST.PersonaDeclaration | null): string | null {
+  if (decl === null) return null;
+  return digestEvidence(
+    JSON.parse(
+      JSON.stringify(decl, (key, value) => (key === 'span' ? undefined : value))
+    )
+  );
+}
+
+/**
+ * Declared settings that differ between two configurations.
+ *
+ * Compared key by key, and by value for the members that are lists or records,
+ * because a new declaration always produces new arrays: comparing by reference
+ * would report every key as changed on every swap.
+ */
+function describeConfigChange(
+  before: PersonaConfig,
+  after: PersonaConfig
+): string[] {
+  const changed: string[] = [];
+
+  for (const key of Object.keys(after) as (keyof PersonaConfig)[]) {
+    const a = before[key];
+    const b = after[key];
+    const same =
+      a === b ||
+      (typeof a === 'object' &&
+        typeof b === 'object' &&
+        JSON.stringify(a) === JSON.stringify(b));
+    if (!same) changed.push(key);
+  }
+
+  return changed.sort();
+}
 
 function generateId(): string {
   return `${Date.now()}-${++idCounter}`;

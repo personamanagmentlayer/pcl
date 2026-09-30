@@ -14,7 +14,7 @@
 
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
-import { ErrorCode, type PCLError } from '../../src/types';
+import { ErrorCode, TONES, type PCLError } from '../../src/types';
 
 function analyzeSource(source: string) {
   const parsed = parse(source);
@@ -137,33 +137,47 @@ describe('Persona properties', () => {
   });
 
   describe('enum-valued properties', () => {
+    // These three were **warnings** until 2026-09-30, on the recorded grounds
+    // that an invalid `output_format` "maps to nothing" while an invalid tone,
+    // depth or verbosity "still reaches the prompt". Measured, that premise is
+    // false for two of the three: `depthGuidance` and `verbosityGuidance` have
+    // no entry for a value outside their union either, so the instruction
+    // silently disappeared — exactly the reason `output_format` was an error.
+    // And what an invalid tone does reach the prompt with is a typo presented
+    // to a model as an instruction. Four closed vocabularies, one severity.
     it.each([
       ['tone', 'profesional'],
       ['depth', 'deeep'],
       ['verbosity', 'chatty'],
-    ])(
-      'warns about an invalid %s, which still reaches the prompt',
-      (property, value) => {
-        const { errors, warnings } = persona(`  ${property}: ${value}`);
-
-        expect(errors).toEqual([]);
-        expect(codes(warnings)).toContain(ErrorCode.SEMANTIC_TYPE_MISMATCH);
-        expect(headlines(warnings)[0]).toContain(value);
-      }
-    );
-
-    it('rejects an invalid output_format, which maps to nothing', () => {
-      const { errors } = persona('  output_format: mardown');
+      ['output_format', 'mardown'],
+    ])('rejects an invalid %s', (property, value) => {
+      const { errors, warnings } = persona(`  ${property}: ${value}`);
 
       expect(codes(errors)).toContain(ErrorCode.SEMANTIC_TYPE_MISMATCH);
-      expect(headlines(errors)[0]).toContain('mardown');
+      expect(headlines(errors)[0]).toContain(value);
+      expect(codes(warnings)).not.toContain(ErrorCode.SEMANTIC_TYPE_MISMATCH);
     });
 
     it('lists the accepted values', () => {
-      const { warnings } = persona('  tone: profesional');
+      const { errors } = persona('  tone: profesional');
 
-      expect(warnings[0].message).toContain('formal');
-      expect(warnings[0].message).toContain('rigorous');
+      expect(errors[0].message).toContain('formal');
+      // `rigorous` is one of the twenty-four tones `Tone` declares. A second
+      // list that held twelve of them refused it for a day.
+      expect(errors[0].message).toContain('rigorous');
+    });
+
+    it('accepts every tone the language declares, not a subset of them', () => {
+      // The vocabulary has one declaration (`TONES` in `src/types`). A copy of
+      // it in `runtime/cognitive.ts` listed half, and `tone: rigorous` — used
+      // by the standard library — stopped being accepted.
+      for (const tone of TONES) {
+        const { errors } = persona(`  tone: ${tone}`);
+        expect(codes(errors), tone).not.toContain(
+          ErrorCode.SEMANTIC_TYPE_MISMATCH
+        );
+      }
+      expect(TONES.length).toBeGreaterThan(20);
     });
 
     it('accepts the tones the standard library ships', () => {

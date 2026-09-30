@@ -1591,13 +1591,13 @@ export class SemanticAnalyzer {
       // `output_format` maps to no guidance at all, so it silently does
       // nothing: an error.
       case 'tone':
-        this.checkEnumProperty(prop, TONES, 'tone', 'warning');
+        this.checkEnumProperty(prop, TONES, 'tone', 'error');
         return;
       case 'depth':
-        this.checkEnumProperty(prop, DEPTH_LEVELS, 'depth', 'warning');
+        this.checkEnumProperty(prop, DEPTH_LEVELS, 'depth', 'error');
         return;
       case 'verbosity':
-        this.checkEnumProperty(prop, VERBOSITY_LEVELS, 'verbosity', 'warning');
+        this.checkEnumProperty(prop, VERBOSITY_LEVELS, 'verbosity', 'error');
         return;
       case 'output_format':
       case 'outputFormat':
@@ -1659,7 +1659,16 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** One of a closed set of identifiers, e.g. `tone: direct`. */
+  /**
+   * One of a closed set of identifiers, e.g. `tone: direct`.
+   *
+   * All four vocabularies report as **errors**. `output_format` already did;
+   * `tone`, `depth` and `verbosity` were warnings, and the runtime accepted
+   * whatever they said — `tone: nonsense` reached the system prompt verbatim,
+   * and an invalid `depth` made the depth instruction **disappear**, because the
+   * guidance table has no entry for a value that is not a `Depth`. A closed set
+   * that is only a suggestion is not a closed set.
+   */
   private checkEnumProperty(
     prop: AST.PropertyDeclaration,
     allowed: readonly string[],

@@ -84,6 +84,7 @@ Commands:
   run <file>         Run a workflow with a provider from the environment
   eval <suite.json>  Run an offline evaluation suite (--json for the full report)
   repl [file]        Start an interactive session (commands and PCL source)
+                     --watch reloads the file on every save
   cmd <command>      Run one command and exit (exit 1 if it is refused)
   /persona <...>     Same thing, written as the command itself
 
@@ -131,6 +132,7 @@ Options:
 
   Session Options (repl, cmd):
   --file <path>          Program to load before the first command
+  --watch                Hot-reload that file on every save (repl)
   --json                 Print the whole CommandResult (cmd)
                          Exit codes: 0 done, 1 refused, 2 usage/configuration.
 
@@ -1204,6 +1206,7 @@ function sessionOptions(
   model?: string;
   json?: boolean;
   quiet?: boolean;
+  watch?: boolean;
 } {
   return {
     ...(file ? { file } : {}),
@@ -1213,6 +1216,7 @@ function sessionOptions(
     ...(options.model ? { model: options.model } : {}),
     ...(options.json ? { json: options.json } : {}),
     ...(options.quiet ? { quiet: options.quiet } : {}),
+    ...(options.watch ? { watch: options.watch } : {}),
   };
 }
 

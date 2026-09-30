@@ -203,6 +203,18 @@ export function allEvents(): RuntimeEvent[] {
       instances: ['Auditor#2', 'Auditor#3'],
     },
     { type: 'persona:despawned', persona: 'Auditor', count: 2 },
+    {
+      type: 'persona:swapped',
+      persona: 'Auditor',
+      from: 'a'.repeat(64),
+      to: 'b'.repeat(64),
+      changed: ['intent'],
+      preserved: ['depth'],
+      overridden: ['tone'],
+      teams: ['Review'],
+      messagesKept: 4,
+      active: true,
+    },
     { type: 'session:marker', name: 'checkpoint' },
     {
       type: 'workflow:paused',

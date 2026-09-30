@@ -48,6 +48,13 @@ export interface SessionOptions {
   readonly model?: string;
   readonly json?: boolean;
   readonly quiet?: boolean;
+  /**
+   * Hot-reload the loaded program on every save (`pcl repl --watch`).
+   *
+   * Only meaningful with a file, and only in the REPL: a one-shot command has
+   * nothing to reload into.
+   */
+  readonly watch?: boolean;
 }
 
 /**
@@ -232,6 +239,47 @@ export async function replCommand(
     );
   }
 
+  // ROADMAP 8.4. The path comes from `--file`, i.e. from the operator's own
+  // argument list — never from a command, which would make a session able to
+  // watch an arbitrary file.
+  let reloader: { stop(): void } | null = null;
+  if (options.watch && options.file !== undefined) {
+    const { createHotReloader } = await import('../../loader/hot-reload.js');
+    reloader = createHotReloader({
+      runtime,
+      file: resolve(process.cwd(), options.file),
+      onSwap: (swap) => {
+        console.log(
+          color(
+            'green',
+            `± ${swap.persona} reloaded` +
+              (swap.changed.length > 0 ? `: ${swap.changed.join(', ')}` : '') +
+              (swap.overridden.length > 0
+                ? `; the file overrode ${swap.overridden.join(', ')}`
+                : '') +
+              (swap.preserved.length > 0
+                ? `; kept ${swap.preserved.join(', ')}`
+                : '') +
+              `; ${swap.messagesKept} message(s) kept`
+          )
+        );
+      },
+      onRefused: (reason) => {
+        // The old persona is still in place, and saying so is the point: a
+        // refused reload that looked like a reload would leave an operator
+        // debugging the wrong version of their file.
+        console.log(
+          color('red', `✗ not reloaded (${reason.stage}): ${reason.message}`)
+        );
+      },
+    });
+    if (!options.quiet) {
+      console.log(
+        color('dim', `Watching ${options.file}; a save reloads what changed.`)
+      );
+    }
+  }
+
   const readline = await import('node:readline');
   const rl = readline.createInterface({
     input: process.stdin,
@@ -268,6 +316,7 @@ export async function replCommand(
   }
 
   rl.close();
+  reloader?.stop();
   if (!options.quiet) console.log(color('dim', 'Goodbye.'));
   return SESSION_EXIT.OK;
 }

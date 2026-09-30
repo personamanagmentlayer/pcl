@@ -52,6 +52,32 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
+    case 'persona:swapped':
+      return summary(
+        'info',
+        `Persona "${event.persona}" swapped` +
+          (event.changed.length > 0
+            ? `: ${event.changed.join(', ')} changed`
+            : ' with no declared change') +
+          (event.overridden.length > 0
+            ? `; session ${event.overridden.join(', ')} overridden by the file`
+            : '') +
+          (event.preserved.length > 0
+            ? `; session ${event.preserved.join(', ')} kept`
+            : ''),
+        {
+          persona: event.persona,
+          from: event.from ?? undefined,
+          to: event.to,
+          changed: event.changed,
+          preserved: event.preserved,
+          overridden: event.overridden,
+          teams: event.teams,
+          messagesKept: event.messagesKept,
+          active: event.active,
+        }
+      );
+
     case 'persona:despawned':
       return summary(
         'info',
