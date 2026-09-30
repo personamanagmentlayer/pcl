@@ -113,7 +113,7 @@
     "test:http": "vitest run --config vitest.http.config.ts",
     "test:benchmarks": "vitest run --config vitest.benchmarks.config.ts",
     "measure:prompt-cache": "node scripts/measure-prompt-cache.mjs",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.public-api.json",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
     "format": "prettier --write \"src/**/*.ts\"",

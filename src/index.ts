@@ -79,6 +79,60 @@ export {
   RestoreManager,
 } from './runtime';
 
+/**
+ * The runtime's own types, exported by name.
+ *
+ * `PersonaState` and `WorkflowState` used to resolve, at this entry point, to
+ * two same-named interfaces in `./types` that nothing produced — the archive's
+ * state model, removed on 2026-09-30. The names now mean what
+ * `PersonaInstance.getState()` and a workflow run actually return.
+ *
+ * Listed one by one on purpose: two `export *` providing one name make ESM drop
+ * it silently, which is the failure mode this replaces.
+ */
+export type {
+  FragmentInstruction,
+  InvocationOptions,
+  Message,
+  MessageMetadata,
+  PersonaConfig,
+  PersonaConstraint,
+  PersonaContractBinding,
+  PersonaManifestPolicy,
+  PersonaMemory,
+  PersonaRestoreInput,
+  PersonaState,
+  PersonaStats,
+  PersonaSwap,
+  Response,
+  ResponseMetadata,
+  RuntimeConfig,
+  RuntimeEvent,
+  RuntimeEventHandler,
+  SkillFragment,
+  StreamPolicy,
+  TeamConfig,
+  TeamState,
+  TeamStats,
+  TierModelBinding,
+  TierModels,
+  ViolationPolicy,
+  WorkflowState,
+  WorkflowStatus,
+  WorkflowStepState,
+} from './runtime';
+
+/** Gates and verifiers (ADR-003, ADR-005), from the runtime that runs them. */
+export type {
+  GateOutcome,
+  Verifier,
+  VerifierContext,
+  VerifierResult,
+  VerifierStatus,
+} from './runtime';
+
+export { VerifierRegistry } from './runtime';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PROVIDERS
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -32,12 +32,6 @@ export type WorkflowId = Brand<string, 'WorkflowId'>;
 /** Unique identifier for skills */
 export type SkillId = Brand<string, 'SkillId'>;
 
-/** Unique identifier for snapshots */
-export type SnapshotId = Brand<string, 'SnapshotId'>;
-
-/** Unique identifier for sessions */
-export type SessionId = Brand<string, 'SessionId'>;
-
 /** Unique identifier for modules */
 export type ModuleId = Brand<string, 'ModuleId'>;
 
@@ -46,9 +40,6 @@ export type RegistryId = Brand<string, 'RegistryId'>;
 
 /** Semantic version string */
 export type SemVer = Brand<string, 'SemVer'>;
-
-/** ISO 639-1 language code */
-export type LangCode = Brand<string, 'LangCode'>;
 
 /** URL string */
 export type URLString = Brand<string, 'URLString'>;
@@ -62,8 +53,6 @@ export const PersonaId = (id: string): PersonaId =>
 export const TeamId = (id: string): TeamId => id as TeamId;
 export const WorkflowId = (id: string): WorkflowId => id as WorkflowId;
 export const SkillId = (id: string): SkillId => id as SkillId;
-export const SnapshotId = (id: string): SnapshotId => id as SnapshotId;
-export const SessionId = (id: string): SessionId => id as SessionId;
 export const ModuleId = (id: string): ModuleId => id as ModuleId;
 export const RegistryId = (id: string): RegistryId => id as RegistryId;
 
@@ -348,72 +337,6 @@ export const VERBOSITY_LEVELS: readonly Verbosity[] = [
 ] as const;
 
 /**
- * Trace levels
- */
-export type TraceLevel =
-  | 'debug'
-  | 'info'
-  | 'warn'
-  | 'error'
-  | 'events'
-  | 'reasoning'
-  | 'full';
-
-export const TRACE_LEVELS: readonly TraceLevel[] = [
-  'debug',
-  'info',
-  'warn',
-  'error',
-  'events',
-  'reasoning',
-  'full',
-] as const;
-
-/**
- * Audit modes
- */
-export type AuditMode = 'off' | 'on' | 'strict';
-
-export const AUDIT_MODES: readonly AuditMode[] = [
-  'off',
-  'on',
-  'strict',
-] as const;
-
-/**
- * Runtime status
- */
-export type RuntimeStatus = 'idle' | 'active' | 'workflow' | 'paused' | 'error';
-
-export const RUNTIME_STATUSES: readonly RuntimeStatus[] = [
-  'idle',
-  'active',
-  'workflow',
-  'paused',
-  'error',
-] as const;
-
-/**
- * Workflow step status
- */
-export type StepStatus =
-  | 'pending'
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'skipped'
-  | 'cancelled';
-
-export const STEP_STATUSES: readonly StepStatus[] = [
-  'pending',
-  'running',
-  'completed',
-  'failed',
-  'skipped',
-  'cancelled',
-] as const;
-
-/**
  * Hook types
  */
 export type HookType =
@@ -600,17 +523,6 @@ export interface PersonaMetadata {
   readonly since?: SemVer;
   readonly recommendedLLM?: string;
   readonly [key: string]: unknown;
-}
-
-/**
- * Runtime persona instance
- */
-export interface PersonaInstance {
-  readonly persona: Persona;
-  readonly activatedAt: Date;
-  readonly weight: number;
-  readonly spawnIndex?: number; // For spawned instances
-  readonly context?: Record<string, unknown>;
 }
 
 /**
@@ -834,212 +746,6 @@ export interface Workflow {
   readonly span?: Span;
 }
 
-/**
- * Workflow execution state
- */
-export interface WorkflowExecution {
-  readonly id: UUID;
-  readonly workflow: WorkflowId;
-  readonly status:
-    | 'pending'
-    | 'running'
-    | 'completed'
-    | 'failed'
-    | 'cancelled'
-    | 'paused';
-  readonly startedAt: Date;
-  readonly completedAt?: Date;
-  readonly currentStep?: number;
-  readonly steps: readonly WorkflowStepExecution[];
-  readonly input?: unknown;
-  readonly output?: unknown;
-  readonly error?: PCLError;
-}
-
-export interface WorkflowStepExecution {
-  readonly index: number;
-  readonly persona?: PersonaRef;
-  readonly status: StepStatus;
-  readonly startedAt?: Date;
-  readonly completedAt?: Date;
-  readonly duration?: number;
-  readonly output?: unknown;
-  readonly error?: PCLError;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              RUNTIME STATE
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Complete PCL runtime state
- */
-export interface PCLState {
-  // System
-  readonly system: SystemState;
-
-  // Personas
-  readonly personas: PersonaState;
-
-  // Composition
-  readonly composition: CompositionState;
-
-  // Teams
-  readonly teamsLoaded: readonly TeamId[];
-
-  // Workflows
-  readonly workflows: WorkflowState;
-
-  // Cognitive parameters
-  readonly cognitive: CognitiveState;
-
-  // Observability
-  readonly observability: ObservabilityState;
-
-  // Snapshots
-  readonly snapshots: Record<string, Snapshot>;
-
-  // Context variables
-  readonly context: Record<string, unknown>;
-}
-
-export interface SystemState {
-  readonly version: SemVer;
-  readonly status: RuntimeStatus;
-  readonly sessionId: SessionId;
-  readonly startedAt: Date;
-}
-
-export interface PersonaState {
-  readonly active: readonly PersonaId[];
-  readonly primary: PersonaId | null;
-  readonly weights: Record<string, number>;
-  readonly spawned: Record<string, number>;
-  readonly instances: Record<string, PersonaInstance>;
-  readonly calibration: Record<string, CalibrationConfig>;
-}
-
-export interface CalibrationConfig {
-  readonly strategy: 'single' | 'ensemble' | 'voting';
-  readonly weights: Record<string, number>;
-}
-
-export interface CompositionState {
-  readonly mergeMode: MergeMode;
-  readonly quorum: Quorum;
-  readonly conflictOrder: readonly PersonaId[];
-  readonly topic: string | null;
-  readonly delegate: Record<string, PersonaId>;
-}
-
-export interface WorkflowState {
-  readonly active: WorkflowExecution | null;
-  readonly saved: Record<string, Workflow>;
-  readonly history: readonly WorkflowExecution[];
-}
-
-export interface CognitiveState {
-  readonly depth: number; // 1-5
-  readonly verbosity: number; // 0-3
-  readonly tone: Tone;
-  readonly output: OutputFormat;
-  readonly context: ContextSize;
-  readonly lang: LangCode;
-}
-
-export interface ObservabilityState {
-  readonly trace: boolean;
-  readonly traceLevel: TraceLevel;
-  readonly audit: AuditMode;
-  readonly metrics: Metrics;
-  readonly history: readonly CommandExecution[];
-}
-
-export interface Metrics {
-  readonly activations: number;
-  readonly deactivations: number;
-  readonly workflowsRun: number;
-  readonly commandsExecuted: number;
-  readonly errors: number;
-  readonly avgResponseTime: number;
-}
-
-export interface CommandExecution {
-  readonly command: string;
-  readonly timestamp: Date;
-  readonly duration: number;
-  readonly success: boolean;
-  readonly error?: string;
-}
-
-export interface Snapshot {
-  readonly id: SnapshotId;
-  readonly name: string;
-  readonly createdAt: Date;
-  readonly state: PCLState;
-  readonly description?: string;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              DEFAULT STATE
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export const DEFAULT_COGNITIVE: CognitiveState = {
-  depth: 3,
-  verbosity: 2,
-  tone: 'formal',
-  output: 'markdown',
-  context: 'standard',
-  lang: 'en' as LangCode,
-};
-
-export const DEFAULT_STATE: PCLState = {
-  system: {
-    version: '1.0.0' as SemVer,
-    status: 'idle',
-    sessionId: '' as SessionId,
-    startedAt: new Date(),
-  },
-  personas: {
-    active: [],
-    primary: null,
-    weights: {},
-    spawned: {},
-    instances: {},
-    calibration: {},
-  },
-  composition: {
-    mergeMode: 'primary',
-    quorum: { required: 0, total: 0 },
-    conflictOrder: [],
-    topic: null,
-    delegate: {},
-  },
-  teamsLoaded: [],
-  workflows: {
-    active: null,
-    saved: {},
-    history: [],
-  },
-  cognitive: DEFAULT_COGNITIVE,
-  observability: {
-    trace: false,
-    traceLevel: 'events',
-    audit: 'off',
-    metrics: {
-      activations: 0,
-      deactivations: 0,
-      workflowsRun: 0,
-      commandsExecuted: 0,
-      errors: 0,
-      avgResponseTime: 0,
-    },
-    history: [],
-  },
-  snapshots: {},
-  context: {},
-};
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ERROR TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1251,87 +957,6 @@ export const PCLError = (
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//                              EVENTS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Event types emitted by the runtime
- */
-export type PCLEventType =
-  // Persona events
-  | 'persona:activated'
-  | 'persona:deactivated'
-  | 'persona:spawned'
-  | 'persona:despawned'
-  // Composition events
-  | 'primary:changed'
-  | 'merge:changed'
-  | 'weights:changed'
-  | 'topic:changed'
-  // Team events
-  | 'team:loaded'
-  | 'team:unloaded'
-  // Workflow events
-  | 'workflow:started'
-  | 'workflow:step'
-  | 'workflow:completed'
-  | 'workflow:failed'
-  | 'workflow:cancelled'
-  | 'workflow:paused'
-  | 'workflow:resumed'
-  // State events
-  | 'state:reset'
-  | 'state:cleared'
-  | 'snapshot:saved'
-  | 'snapshot:restored'
-  // Cognitive events
-  | 'cognitive:changed'
-  // Error events
-  | 'error'
-  // Custom events
-  | `custom:${string}`;
-
-/**
- * Event payload types
- */
-export interface PCLEventMap {
-  'persona:activated': { personas: readonly PersonaId[] };
-  'persona:deactivated': { personas: readonly PersonaId[] };
-  'persona:spawned': { persona: PersonaId; count: number };
-  'persona:despawned': { persona: PersonaId };
-  'primary:changed': { previous: PersonaId | null; current: PersonaId | null };
-  'merge:changed': { previous: MergeMode; current: MergeMode };
-  'weights:changed': { weights: Record<string, number> };
-  'topic:changed': { topic: string | null };
-  'team:loaded': { team: TeamId };
-  'team:unloaded': { team: TeamId };
-  'workflow:started': { execution: WorkflowExecution };
-  'workflow:step': {
-    execution: WorkflowExecution;
-    step: WorkflowStepExecution;
-  };
-  'workflow:completed': { execution: WorkflowExecution };
-  'workflow:failed': { execution: WorkflowExecution; error: PCLError };
-  'workflow:cancelled': { execution: WorkflowExecution };
-  'workflow:paused': { execution: WorkflowExecution };
-  'workflow:resumed': { execution: WorkflowExecution };
-  'state:reset': Record<string, never>;
-  'state:cleared': Record<string, never>;
-  'snapshot:saved': { snapshot: Snapshot };
-  'snapshot:restored': { snapshot: Snapshot };
-  'cognitive:changed': { changes: Partial<CognitiveState> };
-  error: { error: PCLError };
-  [key: `custom:${string}`]: unknown;
-}
-
-/**
- * Event handler type
- */
-export type PCLEventHandler<T extends PCLEventType> = (
-  event: T extends keyof PCLEventMap ? PCLEventMap[T] : unknown
-) => void | Promise<void>;
-
-// ═══════════════════════════════════════════════════════════════════════════════
 //                              REGISTRY TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1425,9 +1050,6 @@ export interface PCLPack {
 
   // Registry configuration
   readonly registry?: RegistryConfig;
-
-  // Initial state (optional)
-  readonly initialState?: Partial<PCLState>;
 }
 
 export interface PCLPackMetadata {

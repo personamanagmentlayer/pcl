@@ -19,6 +19,66 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Removed (BREAKING — the archive's runtime state model)
+
+`src/types` carried a complete state model — `PCLState` and the interfaces
+reachable from it — written before the runtime existed and **never produced,
+read or imported by anything**. PCL's real state is distributed and live:
+`PersonaInstance.getState()`, `TeamInstance.getState()`, `CommandSession`,
+`SnapshotManager`, and the `RuntimeEvent` union.
+
+Two of those names actively misled. `export * from './types'` at the package
+entry point meant that
+
+```ts
+import type { PersonaState } from '@pcl/sdk';
+```
+
+resolved to the interface nothing produced, while the shape
+`PersonaInstance.getState()` returns lived under another declaration of the same
+name in `src/runtime`. ESM drops a name provided by two `export *` clauses in
+silence rather than reporting it, so nothing ever objected. The same held for
+`WorkflowState`, and the `PersonaInstance` _interface_ shadowed the class of the
+same name on the `@pcl/sdk/types` subpath.
+
+**Removed (30 exports):** `PCLState`, `SystemState`, `PersonaState`,
+`CompositionState`, `WorkflowState`, `CognitiveState`, `ObservabilityState`,
+`CalibrationConfig`, `Metrics`, `CommandExecution`, `Snapshot`,
+`WorkflowExecution`, `WorkflowStepExecution`, the `PersonaInstance` interface,
+`PCLEventType`, `PCLEventMap`, `PCLEventHandler`, `StepStatus` /
+`STEP_STATUSES`, `TraceLevel` / `TRACE_LEVELS`, `AuditMode` / `AUDIT_MODES`,
+`RuntimeStatus` / `RUNTIME_STATUSES`, `SessionId`, `SnapshotId`, `LangCode`,
+`DEFAULT_STATE` and `DEFAULT_COGNITIVE`. `PCLPack` loses its `initialState`
+field, which referenced the removed `PCLState`.
+
+**Migration.** Every one of these names had zero readers in this repository, so
+nothing here changed. For a consumer outside it:
+
+| Removed                                             | Use instead                                                                                   |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `PersonaState` (table of personas)                  | `Runtime.getInstances()`, and `PersonaState` from `@pcl/sdk` — now the runtime's, one persona |
+| `WorkflowState` (table of runs)                     | `WorkflowState` from `@pcl/sdk` — now one run; `Runtime.getRunningWorkflows()` for the set    |
+| `CompositionState`                                  | `TeamInstance.getState().config` (`mergeMode`, `quorum`, `conflictOrder`, `delegates`)        |
+| `CognitiveState`                                    | `PersonaInstance.getState().config`                                                           |
+| `ObservabilityState`, `Metrics`, `CommandExecution` | `CommandSession` (trace, audit, history) and `@pcl/sdk/observability`                         |
+| `Snapshot`, `SnapshotId`                            | `SnapshotManager` and `RuntimeSnapshot`                                                       |
+| `PCLEventMap`, `PCLEventType`, `PCLEventHandler`    | the `RuntimeEvent` union and `RuntimeEventHandler`                                            |
+| `PCLState`, `DEFAULT_STATE`                         | no replacement: PCL has no single state object                                                |
+
+### Changed (the entry point exports the types the runtime produces)
+
+`src/index.ts` now re-exports the runtime's own types **by name** —
+`PersonaState`, `PersonaConfig`, `PersonaConstraint`, `PersonaContractBinding`,
+`SkillFragment`, `FragmentInstruction`, `TeamConfig`, `TeamState`,
+`WorkflowState`, `RuntimeEvent`, `RuntimeConfig`, `Verifier` and the rest.
+Listed one by one rather than with `export *`, so that a future ambiguity fails
+to compile instead of being dropped in silence.
+
+Guarded by `tests/public-api.types.ts`, checked by `tsconfig.public-api.json`
+(`npm run typecheck` runs it), and by `tests/public-api.test.ts`, which asserts
+the shapes at run time. Both were verified by mutation: reintroducing the
+competing declaration _and_ removing the re-export makes three assertions fail.
+
 ### Added (persona definitions in YAML, JSON and Markdown, ADR-006)
 
 - **A persona can be defined in `.pcl`, `.yaml`/`.yml`, `.json` or `.md`.** The
