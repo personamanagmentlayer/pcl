@@ -205,6 +205,12 @@ export function allEvents(): RuntimeEvent[] {
     { type: 'persona:despawned', persona: 'Auditor', count: 2 },
     { type: 'session:marker', name: 'checkpoint' },
     {
+      type: 'workflow:paused',
+      workflow: workflow('running'),
+      step: 'Critic',
+      reason: 'breakpoint',
+    },
+    {
       type: 'team:delegated',
       team,
       topic: 'security',

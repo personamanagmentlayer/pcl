@@ -730,9 +730,9 @@ export class CommandExecutor {
       query:
         'query         SELECT * FROM personas|teams|workflows|skills|registries [WHERE …] [ORDER BY …] [LIMIT n]  •  query save N …|run N|list|explain',
       debug:
-        'debug         debug enable|disable|inspect P|stack|watch EXPR|unwatch N|eval EXPR  (breakpoint/step refuse: no step debugger)',
+        'debug         debug enable|disable|inspect P|stack|watch EXPR|unwatch N|eval EXPR|breakpoint [S|remove S|list]|step',
       security:
-        'security      security audit|scan [P]|allowlist list  (sign/verify/encrypt/decrypt refuse: phase 11 and key management)',
+        'security      security audit|scan [P]|allowlist list  (sign/verify refuse: persona identity is phase 11)',
       help: 'help          help [topic] — this list, or one line of it',
     };
 

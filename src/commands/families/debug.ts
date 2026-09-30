@@ -4,10 +4,16 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * `inspect`, `stack`, `watch`, `unwatch` and `eval` read state that already
- * exists. `breakpoint` and `step` refuse, naming what they would need — a step
- * debugger over the runtime is a subsystem, not a command, and ADR-007 D6
- * recorded that as a decision rather than letting the pair parse and do
- * nothing.
+ * exists. `breakpoint` and `step` hold a run and advance it one step at a time.
+ *
+ * ADR-007 D6 refused those two, on the grounds that a step debugger is a
+ * subsystem rather than a command. That was true when the ADR was written:
+ * `workflow pause`/`resume` (ROADMAP 7.7) has since built the subsystem, and
+ * what was left is the part a command can carry — a set of step names to hold
+ * at, and a single-step release. The **granularity** is the honest limit: a
+ * breakpoint stops *before a step*, never inside one, because stopping inside
+ * means suspending a provider call already in flight and paying for an answer
+ * nobody waits for (ADR-007 A9).
  *
  * **`eval` evaluates a PCL expression** against the runtime's state, through
  * the same strict evaluator workflow conditions use — the one that refuses
@@ -49,20 +55,15 @@ export function executeDebug(
       return evaluate(context, command);
 
     case 'breakpoint':
+      return breakpoint(context, command);
+
     case 'step':
-      // ADR-007 D6: named, not faked. A breakpoint needs a stepper that can
-      // hold *inside* a step and inspect its frame; the runtime can hold
-      // between steps (`workflow pause`) and nothing more.
-      return failed(
-        `"debug ${command.subKind}" is not implemented`,
-        'It needs a step debugger over the runtime — holding inside a step, not between two (ADR-007 D6). ' +
-          '`/persona workflow pause` holds a run at the next step boundary, and `/persona debug inspect` reads state'
-      );
+      return step(context);
   }
 }
 
 function toggle(context: CommandContext, enabled: boolean): CommandResult {
-  const { session } = context;
+  const { session, runtime } = context;
   if (session.debugging === enabled) {
     return noop(`Debugging was already ${enabled ? 'on' : 'off'}`, {
       debugging: enabled,
@@ -70,14 +71,178 @@ function toggle(context: CommandContext, enabled: boolean): CommandResult {
   }
 
   session.debugging = enabled;
-  if (!enabled) session.debugWatches.clear();
+  let cleared = 0;
+  if (!enabled) {
+    session.debugWatches.clear();
+    // A breakpoint that survived `debug disable` would hold a run nobody is
+    // debugging any more, which reads as a hang rather than as a breakpoint.
+    cleared = runtime.clearBreakpoints();
+    session.breakpoints.clear();
+  }
 
   return done(
     enabled
-      ? 'Debugging on; watched expressions are evaluated by /persona debug watch'
-      : 'Debugging off; watched expressions were cleared',
-    { debugging: enabled }
+      ? 'Debugging on; arm a breakpoint with /persona debug breakpoint <step>'
+      : `Debugging off; watched expressions and ${cleared} breakpoint(s) cleared`,
+    { debugging: enabled, breakpointsCleared: cleared }
   );
+}
+
+/**
+ * `debug breakpoint <step>` arms, `remove <step>` disarms, `list` lists.
+ *
+ * A breakpoint names a **step** — a persona, a team or a gate as the workflow
+ * names it — because a step is what the executor can stop between. It applies
+ * to the run in progress and to every later one: an operator arms one to catch
+ * what happens next, not what has already gone past.
+ */
+function breakpoint(
+  context: CommandContext,
+  command: AST.DebugCommand
+): CommandResult {
+  const { runtime, session } = context;
+  const name = targetName(command);
+
+  switch (command.action) {
+    case 'add': {
+      if (
+        !session.breakpoints.has(name) &&
+        session.breakpoints.size >= SESSION_LIMITS.watches
+      ) {
+        return failed(
+          `A session holds at most ${SESSION_LIMITS.watches} breakpoints`,
+          'Drop one: /persona debug breakpoint remove <step>'
+        );
+      }
+
+      // Refused rather than armed on a name nothing will ever reach: a
+      // breakpoint that silently never fires is indistinguishable from a
+      // debugger that does not work.
+      const known = stepNames(context);
+      if (known.size > 0 && !known.has(name)) {
+        return failed(
+          `No step named "${name}" in any loaded workflow`,
+          `Steps: ${[...known].sort().join(', ')}`
+        );
+      }
+
+      if (!runtime.addBreakpoint(name)) {
+        return noop(`Already holding at ${name}`, { breakpoint: name });
+      }
+      session.breakpoints.add(name);
+      return done(`Holding at ${name} before it runs`, {
+        breakpoint: name,
+        breakpoints: runtime.getBreakpoints(),
+      });
+    }
+
+    case 'remove': {
+      if (name === '') {
+        const count = runtime.clearBreakpoints();
+        session.breakpoints.clear();
+        return count === 0
+          ? noop('No breakpoint was armed')
+          : done(`Cleared ${count} breakpoint(s)`, { cleared: count });
+      }
+      session.breakpoints.delete(name);
+      return runtime.removeBreakpoint(name)
+        ? done(`No longer holding at ${name}`, {
+            breakpoints: runtime.getBreakpoints(),
+          })
+        : noop(`No breakpoint at ${name}`, {
+            breakpoints: runtime.getBreakpoints(),
+          });
+    }
+
+    default: {
+      const armed = runtime.getBreakpoints();
+      return noop(
+        armed.length === 0
+          ? 'No breakpoint is armed'
+          : `Holding at: ${armed.join(', ')}`,
+        { breakpoints: armed }
+      );
+    }
+  }
+}
+
+/**
+ * `debug step` — let every held run advance exactly one step, then hold again.
+ *
+ * Refused when nothing is held: stepping a run that is not stopped would do
+ * nothing, and reporting success for it would be worse than refusing.
+ */
+function step(context: CommandContext): CommandResult {
+  const held = [...context.runtime.getRunningWorkflows()].filter(
+    ([, executor]) => executor.isPaused()
+  );
+
+  if (held.length === 0) {
+    return failed(
+      'No run is held, so there is nothing to step',
+      'Hold one first: /persona debug breakpoint <step>, or /persona workflow pause'
+    );
+  }
+
+  const stepped = held
+    .filter(([, executor]) => executor.step())
+    .map(([id]) => id);
+
+  return stepped.length === 0
+    ? noop('No held run could be stepped', { runs: held.map(([id]) => id) })
+    : done(`Stepped ${stepped.join(', ')}`, { runs: stepped });
+}
+
+/** Every step name the loaded workflows mention, for validating a breakpoint. */
+function stepNames(context: CommandContext): Set<string> {
+  const names = new Set<string>();
+
+  const walk = (expr: AST.WorkflowExpression): void => {
+    switch (expr.kind) {
+      case 'WorkflowPersonaRef': {
+        const ref = expr.ref.ref;
+        names.add(
+          ref.type === 'id'
+            ? ref.id.name
+            : ref.type === 'spawn'
+              ? ref.persona.name
+              : ref.path.parts.map((part) => part.name).join('::')
+        );
+        return;
+      }
+      case 'WorkflowGateExpr':
+        for (const gate of expr.gates) names.add(gate.name);
+        return;
+      case 'WorkflowSequenceExpr':
+        expr.steps.forEach(walk);
+        return;
+      case 'WorkflowParallelExpr':
+        expr.branches.forEach(walk);
+        return;
+      case 'WorkflowGroupExpr':
+        walk(expr.expr);
+        return;
+      case 'WorkflowConditionalExpr':
+        walk(expr.then);
+        if (expr.else) walk(expr.else);
+        return;
+      case 'WorkflowLoopExpr':
+        walk(expr.body);
+        return;
+      default:
+        return;
+    }
+  };
+
+  for (const workflow of context.runtime.getWorkflowNames()) {
+    const declaration = context.runtime.getWorkflow(workflow);
+    if (!declaration) continue;
+    for (const member of declaration.body.members) {
+      if (member.kind === 'WorkflowStepsDeclaration') walk(member.steps);
+    }
+  }
+
+  return names;
 }
 
 /** `debug inspect X` — a persona, a team or a workflow, whichever `X` names. */
@@ -158,6 +323,7 @@ function stack(context: CommandContext): CommandResult {
       workflow: state?.name ?? '(unknown)',
       status: state?.status ?? 'unknown',
       paused: executor.isPaused(),
+      heldBy: executor.pauseReason(),
       step: current?.name ?? null,
       stepStatus: current?.status ?? null,
       index: state?.currentStep ?? 0,
@@ -167,7 +333,7 @@ function stack(context: CommandContext): CommandResult {
   return noop(
     frames
       .map((frame) =>
-        `${frame.run} (${frame.workflow}) ${frame.status}${frame.paused ? ' paused' : ''} at #${frame.index} ${frame.step ?? ''} ${frame.stepStatus ?? ''}`.trimEnd()
+        `${frame.run} (${frame.workflow}) ${frame.status}${frame.paused ? ` held by ${frame.heldBy}` : ''} at #${frame.index} ${frame.step ?? ''} ${frame.stepStatus ?? ''}`.trimEnd()
       )
       .join('\n'),
     { frames }

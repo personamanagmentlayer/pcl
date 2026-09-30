@@ -147,6 +147,18 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       });
     }
 
+    case 'workflow:paused':
+      return summary(
+        'info',
+        `Workflow "${event.workflow.name}" held before "${event.step}" (${event.reason})`,
+        {
+          runId: event.workflow.id,
+          workflow: event.workflow.name,
+          step: event.step,
+          reason: event.reason,
+        }
+      );
+
     case 'session:marker':
       return summary('info', `Marker "${event.name}"`, { marker: event.name });
 

@@ -1692,19 +1692,19 @@ export interface DebugCommand extends ASTNode {
     | 'watch'
     | 'unwatch'
     | 'eval';
+  /**
+   * `add`, `remove` or `list`, for `breakpoint` — armed, disarmed or listed.
+   *
+   * Shaped like `SecurityCommand.action` rather than inventing a second way to
+   * spell the same three operations.
+   */
+  readonly action: 'add' | 'remove' | 'list' | null;
   readonly target: PersonaReference | Identifier | Expression | null;
 }
 
 export interface SecurityCommand extends ASTNode {
   readonly kind: 'SecurityCommand';
-  readonly subKind:
-    | 'audit'
-    | 'scan'
-    | 'allowlist'
-    | 'sign'
-    | 'verify'
-    | 'encrypt'
-    | 'decrypt';
+  readonly subKind: 'audit' | 'scan' | 'allowlist' | 'sign' | 'verify';
   readonly action: 'add' | 'remove' | 'list' | null;
   readonly target: PersonaReference | StringLiteral | null;
 }

@@ -83,6 +83,9 @@ export interface WorkflowRunOptions {
 
 type StepKind = 'persona' | 'team' | 'gate';
 
+/** Why a run is held at a step boundary. */
+export type PauseReason = 'pause' | 'breakpoint' | 'step';
+
 /** Maximum depth of workflows composed by name. */
 export const MAX_WORKFLOW_NESTING = 10;
 
@@ -99,6 +102,12 @@ export class WorkflowExecutor {
   private abortController: AbortController | null = null;
   /** Set while the run is held at a step boundary; `release` lets it through. */
   private paused: { gate: Promise<void>; release: () => void } | null = null;
+  /** Why the run is held, for the event and for `status`. */
+  private pausedReason: PauseReason = 'pause';
+  /** Step names the run holds at, set by `/persona debug breakpoint`. */
+  private breakpoints: ReadonlySet<string> = new Set();
+  /** Hold again at the very next boundary: `/persona debug step`. */
+  private stepping = false;
 
   private readonly verifiers: VerifierRegistry | undefined;
   private readonly random: () => number;
@@ -156,6 +165,7 @@ export class WorkflowExecutor {
     this.workspace = options.workspace;
     this.stepSequence = 0;
     this.paused = null;
+    this.stepping = false;
     this.policies = null;
     this.workflows = options.workflows ?? new Map();
     this.workflowStack = [workflow.id.name];
@@ -260,26 +270,76 @@ export class WorkflowExecutor {
    * the word "paused".
    */
   pause(): boolean {
+    return this.hold('pause');
+  }
+
+  /**
+   * Lets a paused run continue to the end, or to the next breakpoint.
+   *
+   * Clears single-stepping: `resume` means "run on", and leaving the flag set
+   * would make the next boundary stop again for no reason the operator gave.
+   */
+  resume(): boolean {
+    this.stepping = false;
+    return this.release();
+  }
+
+  /**
+   * Lets a paused run advance **exactly one step**, then hold again
+   * (`/persona debug step`).
+   *
+   * A step is the smallest unit the runtime can stop between. Stopping inside
+   * one would mean suspending a provider call already in flight, and paying for
+   * an answer nobody is waiting for — which is why `pause` holds at boundaries
+   * and why this does too.
+   */
+  step(): boolean {
+    if (this.paused === null) return false;
+    // Set before releasing: the awaiting loop may run as soon as the gate
+    // resolves, and it must already know to hold at the next boundary.
+    this.stepping = true;
+    return this.release();
+  }
+
+  isPaused(): boolean {
+    return this.paused !== null;
+  }
+
+  /** Why the run is currently held. Null when it is running. */
+  pauseReason(): PauseReason | null {
+    return this.paused === null ? null : this.pausedReason;
+  }
+
+  /**
+   * Step names this run holds at. Supplied by the host for the run's whole
+   * life, so a breakpoint armed before the run applies from its first step.
+   */
+  setBreakpoints(names: Iterable<string>): void {
+    this.breakpoints = new Set(names);
+  }
+
+  breakpointNames(): string[] {
+    return [...this.breakpoints].sort();
+  }
+
+  /** Arms the hold, unless the run is already held or cancelled. */
+  private hold(reason: PauseReason): boolean {
     if (this.paused !== null || this.isAborted()) return false;
     let release = (): void => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     this.paused = { gate, release };
+    this.pausedReason = reason;
     return true;
   }
 
-  /** Lets a paused run continue. False when it was not paused. */
-  resume(): boolean {
+  private release(): boolean {
     const paused = this.paused;
     if (paused === null) return false;
     this.paused = null;
     paused.release();
     return true;
-  }
-
-  isPaused(): boolean {
-    return this.paused !== null;
   }
 
   private clearPause(): void {
@@ -915,6 +975,24 @@ export class WorkflowExecutor {
     // A pause holds the run at a step boundary, never inside a step: stopping
     // mid-invocation would leave a provider call in flight with nothing
     // waiting for it, and its cost paid for an answer nobody reads.
+    //
+    // A breakpoint and a single step hold at the same place, for the same
+    // reason. Checked before the hold so `pause` (already armed) wins and the
+    // reason is not overwritten.
+    if (this.stepping) {
+      this.stepping = false;
+      this.hold('step');
+    } else if (this.breakpoints.has(name)) {
+      this.hold('breakpoint');
+    }
+    if (this.paused !== null) {
+      this.emit({
+        type: 'workflow:paused',
+        workflow: this.state!,
+        step: name,
+        reason: this.pausedReason,
+      });
+    }
     await this.awaitResume();
     const index = ++this.stepSequence;
     const stepId = `${this.state!.id}:${index}`;

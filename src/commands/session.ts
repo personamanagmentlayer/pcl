@@ -105,6 +105,12 @@ export class CommandSession {
   readonly savedQueries = new Map<string, AST.PQLStatement>();
   /** `debug watch EXPR` — named by the text the operator typed. */
   readonly debugWatches = new Map<string, AST.Expression>();
+  /**
+   * Step names armed as breakpoints, mirrored here so the session knows what it
+   * asked for. The runtime holds the authoritative set — it is the runtime that
+   * stops a run — and `debug disable` clears both.
+   */
+  readonly breakpoints = new Set<string>();
 
   namespace: string | null = null;
   tracing = false;

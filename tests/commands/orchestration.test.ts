@@ -430,6 +430,163 @@ describe('pause, resume and cancel', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
+//                     THE STEP DEBUGGER (ROADMAP 7.11, ADR-007 A9)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('debug breakpoint and debug step', () => {
+  /** A provider that answers immediately and counts its calls. */
+  function counting() {
+    let calls = 0;
+    const provider = {
+      name: 'counting',
+      async generateResponse(request: { prompt: string }) {
+        calls++;
+        return {
+          content: `answer ${calls} to ${request.prompt}`,
+          finishReason: 'stop' as const,
+        };
+      },
+      capabilities: () => ({ streaming: false }),
+    };
+    return { provider, calls: () => calls };
+  }
+
+  function armed() {
+    const parsed = parse(PROGRAM);
+    if (!parsed.ok) throw new Error('parse');
+    const runtime = createRuntime({});
+    const counter = counting();
+    runtime.setDefaultProvider(counter.provider as never);
+    const events: RuntimeEvent[] = [];
+    runtime.on((event) => events.push(event));
+    runtime.load(parsed.value.program);
+    return { runtime, counter, events };
+  }
+
+  /** Waits until `predicate` holds, or fails the test. */
+  async function until(predicate: () => boolean, what: string) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  }
+
+  it('holds the run before the step it names', async () => {
+    const { runtime, counter, events } = armed();
+    // Pipeline is `Auditor -> Critic`; hold before the second step.
+    await run(runtime, '/persona debug breakpoint Critic');
+
+    const running = runtime.runWorkflow('Pipeline', 'input');
+    await until(() => counter.calls() === 1, 'the first step to finish');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Held *before* Critic: the first step ran, the second has not.
+    expect(counter.calls()).toBe(1);
+
+    const status = await run(runtime, '/persona debug stack');
+    expect(status.summary).toContain('held by breakpoint');
+
+    const paused = events.find((e) => e.type === 'workflow:paused');
+    expect(paused).toMatchObject({ step: 'Critic', reason: 'breakpoint' });
+
+    await run(runtime, '/persona workflow resume');
+    const result = await running;
+    expect(result.ok).toBe(true);
+    expect(counter.calls()).toBe(2);
+  });
+
+  it('step advances exactly one step and holds again', async () => {
+    const { runtime, counter, events } = armed();
+    // Three steps, so there is something left after the single step.
+    const saved = await run(
+      runtime,
+      '/persona workflow save Three = Auditor -> Critic -> Writer'
+    );
+    expect(saved.ok).toBe(true);
+    await run(runtime, '/persona debug breakpoint Critic');
+
+    const running = runtime.runWorkflow('Three', 'input');
+    await until(() => counter.calls() === 1, 'the first step');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(counter.calls()).toBe(1);
+
+    const stepped = await run(runtime, '/persona debug step');
+    expect(stepped.ok).toBe(true);
+    expect(stepped.changed).toBe(true);
+
+    // Exactly one more step ran, and the run is held again — this time by the
+    // step, not by the breakpoint.
+    await until(() => counter.calls() === 2, 'the stepped step');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(counter.calls()).toBe(2);
+
+    const held = events.filter((e) => e.type === 'workflow:paused');
+    expect(held.map((e) => (e as { reason: string }).reason)).toEqual([
+      'breakpoint',
+      'step',
+    ]);
+
+    await run(runtime, '/persona workflow resume');
+    const result = await running;
+    expect(result.ok).toBe(true);
+    expect(counter.calls()).toBe(3);
+  });
+
+  it('resume after a step runs on instead of stopping again', async () => {
+    const { runtime, counter } = armed();
+    await run(
+      runtime,
+      '/persona workflow save Three = Auditor -> Critic -> Writer'
+    );
+    await run(runtime, '/persona debug breakpoint Critic');
+
+    const running = runtime.runWorkflow('Three', 'input');
+    await until(() => counter.calls() === 1, 'the first step');
+    await run(runtime, '/persona debug step');
+    await until(() => counter.calls() === 2, 'the stepped step');
+
+    await run(runtime, '/persona workflow resume');
+    const result = await running;
+
+    // `resume` means run on: the single-step flag must not survive it.
+    expect(result.ok).toBe(true);
+    expect(counter.calls()).toBe(3);
+  });
+
+  it('a breakpoint applies to a run started after it was armed', async () => {
+    const { runtime, counter } = armed();
+    await run(runtime, '/persona debug breakpoint Auditor');
+
+    const running = runtime.runWorkflow('Pipeline', 'input');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Held before the *first* step: nothing has been invoked.
+    expect(counter.calls()).toBe(0);
+
+    await run(runtime, '/persona debug breakpoint remove Auditor');
+    await run(runtime, '/persona workflow resume');
+    expect((await running).ok).toBe(true);
+  });
+
+  it('cancel releases a run held by a breakpoint', async () => {
+    const { runtime, counter } = armed();
+    await run(runtime, '/persona debug breakpoint Critic');
+
+    const running = runtime.runWorkflow('Pipeline', 'input');
+    await until(() => counter.calls() === 1, 'the first step');
+
+    const cancelled = await run(runtime, '/persona workflow cancel');
+    expect(cancelled.changed).toBe(true);
+
+    // A held run that cannot be cancelled is a deadlock wearing the word
+    // "breakpoint".
+    const result = await running;
+    expect(result.ok).toBe(false);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
 //                     IMPORT IS CHECKED AND CONFINED
 // ═══════════════════════════════════════════════════════════════════════════════
 

@@ -329,14 +329,18 @@ conversations: no prompt, no response, no memory content.
 
 ## Debug
 
-| Command                 | What it does                                        |
-| ----------------------- | --------------------------------------------------- |
-| `debug enable\|disable` | debugging mode                                      |
-| `debug inspect X`       | a persona, a team or a workflow                     |
-| `debug stack`           | the runs in progress and the step each is on        |
-| `debug watch EXPR`      | remember an expression and report its value         |
-| `debug unwatch N`       | drop it                                             |
-| `debug eval EXPR`       | evaluate a **PCL** expression against runtime state |
+| Command                       | What it does                                                 |
+| ----------------------------- | ------------------------------------------------------------ |
+| `debug enable\|disable`       | debugging mode; `disable` clears watches and breakpoints     |
+| `debug inspect X`             | a persona, a team or a workflow                              |
+| `debug stack`                 | the runs in progress, the step each is on, and what holds it |
+| `debug watch EXPR`            | remember an expression and report its value                  |
+| `debug unwatch N`             | drop it                                                      |
+| `debug eval EXPR`             | evaluate a **PCL** expression against runtime state          |
+| `debug breakpoint S`          | hold every run before the step named `S`                     |
+| `debug breakpoint list`       | what is armed                                                |
+| `debug breakpoint remove [S]` | disarm one, or all of them                                   |
+| `debug step`                  | let every held run advance **exactly one step**              |
 
 `debug eval` reads a PCL expression through the same strict evaluator workflow
 conditions use — the one that refuses what it does not support rather than
@@ -352,9 +356,31 @@ session.commands, session.tracing, session.auditing, session.snapshots,
 session.watching
 ```
 
-`debug breakpoint` and `debug step` **refuse**: a step debugger — one that
-holds _inside_ a step and inspects its frame — is a subsystem, not a command.
-`workflow pause` holds a run between steps, and `debug inspect` reads state.
+### What a breakpoint is, and is not
+
+A breakpoint holds a run **before a step** — a persona, a team or a gate as the
+workflow names it. It is not a source-level debugger: it cannot stop _inside_ a
+step, because stopping inside means suspending a provider call already in
+flight and paying for an answer nobody waits for. That is the same reason
+`workflow pause` holds at boundaries.
+
+A breakpoint on a step name no loaded workflow contains is **refused**, with the
+names that exist: a breakpoint that silently never fires is indistinguishable
+from a debugger that does not work.
+
+The session reads:
+
+```
+/persona debug breakpoint Critic      # arm
+/persona workflow run Review with "…" # runs, then holds before Critic
+/persona debug stack                  # held by breakpoint, at which step
+/persona debug eval personas.tokens   # inspect
+/persona debug step                   # one step, then hold again
+/persona workflow resume              # run on to the end, or the next breakpoint
+```
+
+`resume` clears single-stepping — it means "run on". `workflow cancel` releases
+a held run rather than deadlocking it.
 
 ---
 
@@ -369,16 +395,21 @@ holds _inside_ a step and inspects its frame — is a subsystem, not a command.
 `security scan` reports by rule and location only. Printing the match would be
 this command leaking the secret it was asked to find.
 
-Four sub-commands refuse, each naming why:
+Two pairs refuse, and each names why:
 
 - `security allowlist add` / `remove` — the verifier allowlist is the **host's**
   statement of what may run. A session that could extend it could grant itself
-  a capability.
+  a capability. This one refuses permanently: it is a boundary, not a gap.
 - `security sign` / `verify` — signing a persona is its own decision: what is
   signed, by whom, verified when. A signature that means nothing is worse than
-  none.
-- `security encrypt` / `decrypt` — needs a key-management decision first. A
-  mechanism that only looks like protection is the worst kind of security debt.
+  none. Planned as its own phase.
+
+`security encrypt` and `decrypt` were **removed** on 2026-09-30 rather than left
+refusing. A persona carries no secret material — secrets come from the host,
+never from the file, and `security scan` exists to catch any that slip in — so
+encrypting one protects nothing the file system does not already protect. The
+rule is implement _or_ delete; a sub-command that refuses forever is one nobody
+decided about.
 
 ---
 
@@ -403,6 +434,7 @@ Four sub-commands refuse, each naming why:
 | audit records                | 500     |
 | command history              | 200     |
 | watched events / expressions | 50      |
+| breakpoints                  | 50      |
 | aliases                      | 100     |
 | saved queries                | 100     |
 | query result rows            | 500     |

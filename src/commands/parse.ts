@@ -160,8 +160,6 @@ const SECURITY_WORDS = new Set([
   'allowlist',
   'sign',
   'verify',
-  'encrypt',
-  'decrypt',
 ]);
 
 const MODULE_WORDS = new Set([
@@ -1435,7 +1433,10 @@ class CommandParser {
 
   // ── debug ────────────────────────────────────────────────────────────────
 
-  /** `debug enable|disable|inspect P|stack|watch EXPR|unwatch NAME|eval EXPR|breakpoint X|step`. */
+  /**
+   * `debug enable|disable|inspect P|stack|watch EXPR|unwatch NAME|eval EXPR`,
+   * `debug breakpoint [NAME|remove NAME|list]` and `debug step`.
+   */
   private parseDebug(startSpan: Span): AST.CommandBody | null {
     const word = this.consumeWord();
     if (word === null || !DEBUG_WORDS.has(word)) {
@@ -1456,9 +1457,26 @@ class CommandParser {
       return {
         kind: 'DebugCommand',
         subKind: word,
+        action: null,
         target: expression,
         span: this.spanFrom(startSpan),
       };
+    }
+
+    // `breakpoint` arms, disarms or lists — the three operations
+    // `security allowlist` already spells this way.
+    let action: 'add' | 'remove' | 'list' | null = null;
+    if (word === 'breakpoint') {
+      const next = this.word();
+      if (next === 'remove' || next === 'clear' || next === 'off') {
+        this.advance();
+        action = 'remove';
+      } else if (next === 'list') {
+        this.advance();
+        action = 'list';
+      } else {
+        action = next === null ? 'list' : 'add';
+      }
     }
 
     let target: AST.PersonaReference | AST.Identifier | null = null;
@@ -1479,9 +1497,19 @@ class CommandParser {
       return null;
     }
 
+    if (word === 'breakpoint' && action === 'add' && target === null) {
+      this.error(
+        '"debug breakpoint" needs a step name',
+        this.peek().span,
+        'e.g. /persona debug breakpoint Critic — or "list", or "remove Critic"'
+      );
+      return null;
+    }
+
     return {
       kind: 'DebugCommand',
       subKind: word as AST.DebugCommand['subKind'],
+      action,
       target,
       span: this.spanFrom(startSpan),
     };
@@ -1527,7 +1555,14 @@ class CommandParser {
 
   // ── security ─────────────────────────────────────────────────────────────
 
-  /** `security audit|scan|allowlist|sign|verify|encrypt|decrypt`. */
+  /**
+   * `security audit|scan|allowlist|sign|verify`.
+   *
+   * `encrypt` and `decrypt` were removed on 2026-09-30: a persona carries no
+   * secret material — secrets come from the host, never from the file — so
+   * encrypting one protects nothing the file system does not already protect.
+   * The project's rule is implement **or** delete, not refuse forever.
+   */
   private parseSecurity(startSpan: Span): AST.CommandBody | null {
     const word = this.consumeWord();
     if (word === null || !SECURITY_WORDS.has(word)) {

@@ -7,18 +7,20 @@
  * secrets in what the program would send to a model, and `allowlist` shows the
  * verifiers the host registered.
  *
- * Four sub-commands refuse, and each names why:
+ * Two pairs refuse, and each names why:
  *
  * - `sign` and `verify` are phase 11 (what is signed, by whom, verified when).
  *   A signature invented here would pre-empt that decision and almost certainly
  *   get it wrong, and a wrong signature is worse than none.
- * - `encrypt` and `decrypt` need a key-management decision — where keys live,
- *   who rotates them, what the threat model is. Inventing one to fill a table
- *   would be a mechanism that only looks like protection.
  * - `allowlist add` and `remove` are refused on principle, not for want of
  *   code: the verifier allowlist is the **host's** statement of what may run.
  *   A session that could extend it could grant itself a capability, which is
  *   the escalation ADR-007 D7 exists to prevent.
+ *
+ * `encrypt` and `decrypt` used to refuse here too. They were **removed** on
+ * 2026-09-30 instead: a persona carries no secret material, so encrypting one
+ * protects nothing the file system does not already protect. A sub-command that
+ * refuses forever is a sub-command nobody decided about.
  *
  * @module @pcl/commands/families/security
  */
@@ -46,14 +48,6 @@ export function executeSecurity(
         `"security ${command.subKind}" is not implemented`,
         'Signing a persona is phase 11: what is signed (the compiled artefact, not the reformatted source), by whom, and when it is verified. ' +
           'A signature invented by a command would pre-empt that decision — and a signature that means nothing is worse than none (ADR-007 D6)'
-      );
-
-    case 'encrypt':
-    case 'decrypt':
-      return failed(
-        `"security ${command.subKind}" is not implemented`,
-        'It needs a key-management decision first: where keys live, who rotates them, what the threat model is. ' +
-          'A mechanism that only looks like protection is the worst kind of security debt (ADR-007 D6)'
       );
   }
 }

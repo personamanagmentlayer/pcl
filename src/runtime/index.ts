@@ -70,6 +70,7 @@ import { computeBackoffDelay } from './workflow/backoff';
 import type { RetryPolicy } from './workflow/policies';
 import {
   WorkflowExecutor as WorkflowExecutorImpl,
+  type PauseReason,
   type WorkflowRunOptions,
 } from './workflow/executor';
 
@@ -567,6 +568,21 @@ export type RuntimeEvent =
       workflow: WorkflowState;
       persona: string;
       errorCode: string;
+    }
+  | {
+      /**
+       * A run is held at a step boundary, and which boundary.
+       *
+       * `pause` is an operator holding the run; `breakpoint` is a step name
+       * they armed; `step` is the single step of a `debug step`. Emitted
+       * **before** the step runs, so what the event names is what has not
+       * happened yet — a held run that reported the step as started would be
+       * unreadable.
+       */
+      type: 'workflow:paused';
+      workflow: WorkflowState;
+      step: string;
+      reason: PauseReason;
     }
   | {
       /** An iterative construct stopped because it reached its bound. */
@@ -2473,6 +2489,14 @@ export class Runtime {
   private readonly spawnedCounts: Map<string, number> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
   private commandExecutor: CommandExecutor | null = null;
+  /**
+   * Step names every run holds at (`/persona debug breakpoint`).
+   *
+   * Held by the runtime rather than by an executor, because a breakpoint armed
+   * before a run has to apply from that run's first step — and an operator
+   * arms one to catch what happens next, not what is already running.
+   */
+  private readonly breakpoints = new Set<string>();
   private defaultProvider: AIProvider | null = null;
   private readonly providerMap: Map<string, AIProvider> = new Map();
   private workflowRunSequence = 0;
@@ -2837,6 +2861,7 @@ export class Runtime {
     const executor = new WorkflowExecutorImpl({
       verifiers: this.config.verifiers,
     });
+    executor.setBreakpoints(this.breakpoints);
     const key = `${declaration.id.name}#${++this.workflowRunSequence}`;
     this.runningWorkflows.set(key, executor);
 
@@ -2960,6 +2985,7 @@ export class Runtime {
     this.workflowDeclarations.clear();
     this.personaDeclarations.clear();
     this.spawnedCounts.clear();
+    this.breakpoints.clear();
   }
 
   private loadPersona(
@@ -3398,6 +3424,44 @@ export class Runtime {
   /** Every persona declaration the runtime holds, by name. */
   getPersonaDeclarations(): ReadonlyMap<string, AST.PersonaDeclaration> {
     return this.personaDeclarations;
+  }
+
+  /**
+   * Arms a breakpoint on a step name, for this run and every later one.
+   *
+   * Returns false when it was already armed, so the command can say "nothing
+   * changed" rather than report a second arming as an action.
+   */
+  addBreakpoint(step: string): boolean {
+    if (this.breakpoints.has(step)) return false;
+    this.breakpoints.add(step);
+    for (const executor of this.runningWorkflows.values()) {
+      executor.setBreakpoints(this.breakpoints);
+    }
+    return true;
+  }
+
+  /** Disarms one breakpoint. False when it was not armed. */
+  removeBreakpoint(step: string): boolean {
+    if (!this.breakpoints.delete(step)) return false;
+    for (const executor of this.runningWorkflows.values()) {
+      executor.setBreakpoints(this.breakpoints);
+    }
+    return true;
+  }
+
+  /** Disarms every breakpoint, and says how many there were. */
+  clearBreakpoints(): number {
+    const count = this.breakpoints.size;
+    this.breakpoints.clear();
+    for (const executor of this.runningWorkflows.values()) {
+      executor.setBreakpoints(this.breakpoints);
+    }
+    return count;
+  }
+
+  getBreakpoints(): string[] {
+    return [...this.breakpoints].sort();
   }
 
   /**

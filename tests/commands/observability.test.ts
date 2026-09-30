@@ -348,17 +348,60 @@ describe('debug', () => {
     expect(dropped.changed).toBe(true);
   });
 
-  it('breakpoint and step refuse, naming the subsystem they need', async () => {
+  it('arms, lists and disarms a breakpoint', async () => {
     const runtime = build();
 
-    for (const sub of ['breakpoint Auditor', 'step']) {
-      const result = await run(runtime, `/persona debug ${sub}`);
-      // ADR-007 D6: a refusal that names the missing piece is not the defect a
-      // silent no-op is.
-      expect(result.ok, sub).toBe(false);
-      expect(result.suggestion).toContain('step debugger');
-      expect(result.suggestion).toContain('workflow pause');
-    }
+    expect((await run(runtime, '/persona debug breakpoint')).summary).toContain(
+      'No breakpoint is armed'
+    );
+
+    const armed = await run(runtime, '/persona debug breakpoint Auditor');
+    expect(armed.ok).toBe(true);
+    expect(armed.changed).toBe(true);
+    expect(runtime.getBreakpoints()).toEqual(['Auditor']);
+
+    const again = await run(runtime, '/persona debug breakpoint Auditor');
+    expect(again.changed).toBe(false);
+
+    expect(
+      (await run(runtime, '/persona debug breakpoint list')).data?.breakpoints
+    ).toEqual(['Auditor']);
+
+    const removed = await run(
+      runtime,
+      '/persona debug breakpoint remove Auditor'
+    );
+    expect(removed.changed).toBe(true);
+    expect(runtime.getBreakpoints()).toEqual([]);
+  });
+
+  it('refuses a breakpoint on a step no workflow has', async () => {
+    const runtime = build();
+    const result = await run(runtime, '/persona debug breakpoint Nowhere');
+
+    // A breakpoint that silently never fires is indistinguishable from a
+    // debugger that does not work.
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain('No step named');
+    expect(result.suggestion).toContain('Auditor');
+  });
+
+  it('debug disable clears the breakpoints it armed', async () => {
+    const runtime = build();
+    await run(runtime, '/persona debug enable');
+    await run(runtime, '/persona debug breakpoint Auditor');
+
+    const off = await run(runtime, '/persona debug disable');
+    expect(off.data?.breakpointsCleared).toBe(1);
+    expect(runtime.getBreakpoints()).toEqual([]);
+  });
+
+  it('refuses to step when no run is held', async () => {
+    const runtime = build();
+    const result = await run(runtime, '/persona debug step');
+
+    expect(result.ok).toBe(false);
+    expect(result.suggestion).toContain('debug breakpoint');
   });
 });
 
@@ -440,15 +483,35 @@ persona Reporter {
     }
   });
 
-  it('sign, verify, encrypt and decrypt refuse by naming their blocker', async () => {
+  it('sign and verify refuse by naming their blocker', async () => {
     const runtime = build();
 
-    const signing = await run(runtime, '/persona security sign Auditor');
-    expect(signing.ok).toBe(false);
-    expect(signing.suggestion).toContain('phase 11');
+    for (const sub of ['sign Auditor', 'verify Auditor']) {
+      const result = await run(runtime, `/persona security ${sub}`);
+      expect(result.ok, sub).toBe(false);
+      expect(result.suggestion).toContain('phase 11');
+    }
+  });
 
-    const crypto = await run(runtime, '/persona security encrypt Auditor');
-    expect(crypto.ok).toBe(false);
-    expect(crypto.suggestion).toContain('key-management');
+  it('has no encrypt or decrypt at all', () => {
+    // Removed rather than left refusing: a persona carries no secret material,
+    // so encrypting one protects nothing the file system does not already
+    // protect. "Implement or delete" — this one was deleted.
+    for (const line of [
+      '/persona security encrypt Auditor',
+      '/persona security decrypt Auditor',
+    ]) {
+      const result = parseCommand(line);
+      expect(result.ok, line).toBe(false);
+      if (!result.ok) {
+        const message = result.error[0].message;
+        expect(message).toContain('Unknown security command');
+        // The word the operator typed is quoted back; the list of real ones
+        // must not offer it.
+        const offered = message.slice(message.indexOf('One of:'));
+        expect(offered).toContain('audit, scan, allowlist, sign, verify');
+        expect(offered).not.toContain('crypt');
+      }
+    }
   });
 });
