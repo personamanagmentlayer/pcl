@@ -14,8 +14,8 @@
  *    codebase may not do.
  * 2. **The vocabulary had more than one declaration.** `runtime/cognitive.ts`
  *    restated `TONES` and listed twelve of the twenty-four tones `Tone`
- *    declares, so `tone: rigorous` — used by the standard library — was refused
- *    by the command language.
+ *    declares, so `tone: rigorous` — which the shipped examples use and the
+ *    LSP offers in completion — was refused by the command language.
  */
 
 import { createRuntime } from '../../src/runtime';

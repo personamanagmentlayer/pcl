@@ -10,9 +10,9 @@
  * The vocabularies are **re-exported from `../types`**, never restated. They
  * were restated once, and the copy was wrong within a day: `TONES` here listed
  * twelve of the twenty-four tones `Tone` declares, so `tone: rigorous` — which
- * the standard library uses — was refused by the command language. A closed
- * vocabulary must have exactly one declaration, and it is the one its type is
- * built from.
+ * the shipped examples use and the LSP offers in completion — was refused by
+ * the command language. A closed vocabulary must have exactly one
+ * declaration, and it is the one its type is built from.
  *
  * A leaf module on purpose: both the runtime and the command language read it,
  * and neither may import the other's implementation to get it. Before it
