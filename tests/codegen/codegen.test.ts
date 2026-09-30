@@ -167,7 +167,8 @@ function createMockPersona(
       members,
       span: createMockSpan(),
     },
-    extends: [], // Empty array instead of undefined
+    // The composition clause, since ADR-009 removed inheritance.
+    requires: [],
     span: createMockSpan(),
   };
 }

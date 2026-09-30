@@ -755,9 +755,9 @@ class JSONGenerator {
   private addPersona(target: any, decl: AST.PersonaDeclaration): void {
     const persona: PlainObject = personaToNative(decl);
 
-    if (decl.extends.length > 0) {
-      persona.extends = decl.extends.map((e) =>
-        e.typeName.parts.map((p) => p.name).join('::')
+    if (decl.requires.length > 0) {
+      persona.requires = decl.requires.map((e) =>
+        e.typeName.parts.map((part) => part.name).join('::')
       );
     }
 
@@ -1248,9 +1248,9 @@ class YAMLGenerator {
   private generatePersona(decl: AST.PersonaDeclaration): string[] {
     const persona: PlainObject = personaToNative(decl);
 
-    if (decl.extends.length > 0) {
-      persona.extends = decl.extends.map((e) =>
-        e.typeName.parts.map((p) => p.name).join('::')
+    if (decl.requires.length > 0) {
+      persona.requires = decl.requires.map((e) =>
+        e.typeName.parts.map((part) => part.name).join('::')
       );
     }
 
@@ -1792,13 +1792,11 @@ class TypeScriptGenerator {
     let outputFormat = 'text';
     let maxTokens = 4096;
     let temperature = 0.7;
-    let parentName: string | null = null;
-
-    // Extract parent if extends
-    if (decl.extends.length > 0) {
-      const firstExtends = decl.extends[0];
-      parentName = firstExtends.typeName.parts.map((p) => p.name).join('.');
-    }
+    // No parent class: PCL has no inheritance (ADR-009 D1). It used to emit
+    // `class BPersona extends APersona` for a construct the runtime never
+    // merged, so the generated code claimed a hierarchy the language did not
+    // have.
+    const parentName: string | null = null;
 
     for (const member of decl.body.members) {
       if (member.kind === 'PropertyDeclaration') {
@@ -2731,11 +2729,11 @@ class MarkdownGenerator {
       this.blank();
     }
 
-    if (decl.extends.length > 0) {
-      const exts = decl.extends.map((e) =>
-        e.typeName.parts.map((p) => p.name).join('::')
+    if (decl.requires.length > 0) {
+      const fragments = decl.requires.map((e) =>
+        e.typeName.parts.map((part) => part.name).join('::')
       );
-      this.line(`**Extends:** ${exts.join(', ')}`);
+      this.line(`**Requires:** ${fragments.join(', ')}`);
       this.blank();
     }
 

@@ -697,9 +697,9 @@ export class RenameProvider {
     switch (node.kind) {
       case 'PersonaDeclaration': {
         const decl = node as AST.PersonaDeclaration;
-        if (decl.extends && decl.extends.length > 0) {
-          for (const ext of decl.extends) {
-            visitor(ext);
+        if (decl.requires.length > 0) {
+          for (const fragment of decl.requires) {
+            visitor(fragment);
           }
         }
         if (

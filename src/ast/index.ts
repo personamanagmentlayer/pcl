@@ -116,9 +116,16 @@ export interface PersonaDeclaration extends ASTNode {
   readonly modifiers: readonly Modifier[];
   readonly id: Identifier;
   readonly typeParameters: readonly TypeParameter[];
-  readonly extends: readonly TypeReference[];
-  readonly implements: readonly TypeReference[];
-  readonly capabilities: readonly TypeReference[];
+  /**
+   * Skill fragments this persona composes: `persona P requires(A, B)`.
+   *
+   * Was called `capabilities`, which collided with ARAL's `capabilities`
+   * **section** — a different thing in the body — and was read by nobody.
+   * `extends` and `implements` were removed with it: inheritance has no answer
+   * to "does the child inherit the parent's `verify` block" that does not
+   * either make governance unreadable or make it launderable (ADR-009 D1).
+   */
+  readonly requires: readonly TypeReference[];
   readonly body: PersonaBody;
 }
 

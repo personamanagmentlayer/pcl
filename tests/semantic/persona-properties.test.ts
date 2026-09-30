@@ -223,36 +223,55 @@ describe('Persona properties', () => {
     });
   });
 
-  describe('inheritance', () => {
-    it('refuses a persona that extends another', () => {
+  describe('composition replaces inheritance', () => {
+    // Until 2026-09-30 `extends` parsed and was refused at analysis. It is out
+    // of the grammar now: inheritance has no answer to "does the child inherit
+    // the parent's `verify` block" that does not either make governance
+    // unreadable or make it launderable (ADR-009 D1).
+    it.each(['extends', 'implements'])(
+      'refuses %s at parse, and names the replacement',
+      (keyword) => {
+        const result = parse(
+          `persona Base { intent: "base" }\npersona Child ${keyword} Base { intent: "child" }`
+        );
+
+        const messages = result.ok
+          ? result.value.errors.map((e) => e.message)
+          : result.error.map((e) => e.message);
+
+        expect(messages.join('\n')).toContain('not part of PCL');
+        expect(messages.join('\n')).toContain('requires(TheSkill)');
+      }
+    );
+
+    it('accepts requires(...) against a declared skill', () => {
       const { errors } = analyzeSource(
-        'persona Base { intent: "base" }\npersona Child extends Base { intent: "child" }'
+        'skill Shared { instructions: "be careful" }\npersona Child requires(Shared) { intent: "child" }'
       );
 
-      expect(codes(errors)).toContain(ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED);
+      expect(codes(errors)).not.toContain(ErrorCode.SEMANTIC_UNKNOWN_SKILL);
+      expect(errors).toEqual([]);
+    });
+
+    it('refuses requires(...) naming something undeclared', () => {
+      const { errors } = analyzeSource('persona Child requires(Ghost) {}');
+
+      // A `requires` that resolves to nothing would be a persona quietly
+      // composed of nothing.
+      expect(codes(errors)).toContain(ErrorCode.SEMANTIC_UNKNOWN_SKILL);
       expect(headlines(errors)).toContainEqual(
-        expect.stringContaining('Persona inheritance is not implemented')
+        expect.stringContaining('Unknown skill: Ghost')
       );
     });
 
-    it('says what the child would silently lose', () => {
+    it('refuses requires(...) naming something that is not a skill', () => {
       const { errors } = analyzeSource(
-        'persona Base { intent: "base" }\npersona Child extends Base {}'
+        'persona Other { intent: "x" }\npersona Child requires(Other) {}'
       );
 
-      const reported = errors.find((e) =>
-        e.message.includes('inheritance is not implemented')
-      );
-      expect(reported?.message).toContain("'Child'");
-      expect(reported?.message).toContain("'Base'");
-      expect(reported?.message).toContain('as a skill both personas list');
-    });
-
-    it('still reports an unknown parent as unknown', () => {
-      const { errors } = analyzeSource('persona Child extends Ghost {}');
-
+      expect(codes(errors)).toContain(ErrorCode.SEMANTIC_TYPE_MISMATCH);
       expect(headlines(errors)).toContainEqual(
-        expect.stringContaining('Unknown persona: Ghost')
+        expect.stringContaining('Other is not a skill')
       );
     });
   });

@@ -1395,15 +1395,8 @@ export class SemanticAnalyzer {
       }
     }
 
-    // Find parent persona
-    let parent: PersonaType | undefined;
-    if (decl.extends && decl.extends.length > 0) {
-      const parentName = decl.extends[0].typeName.parts[0].name;
-      const parentSymbol = this.currentScope.lookup(parentName);
-      if (parentSymbol?.type instanceof PersonaType) {
-        parent = parentSymbol.type;
-      }
-    }
+    // No parent: PCL composes, it does not inherit (ADR-009 D1).
+    const parent: PersonaType | undefined = undefined;
 
     // Collect skills and constraints
     const skills: string[] = [];
@@ -2453,32 +2446,39 @@ export class SemanticAnalyzer {
     }
   }
 
-  private checkPersona(decl: AST.PersonaDeclaration): void {
-    // Check that parent persona exists
-    if (decl.extends) {
-      for (const ext of decl.extends) {
-        const parentName = ext.typeName.parts[0].name;
-        const parent = this.currentScope.lookup(parentName);
-        if (!parent) {
-          this.error(`Unknown persona: ${parentName}`, ext.span);
-        } else if (!(parent.type instanceof PersonaType)) {
-          this.error(`${parentName} is not a persona`, ext.span);
-        } else {
-          // `Runtime.load` builds a persona from its own members only: the
-          // parent is never merged, so an inherited intent, tier or constraint
-          // would be silently absent at run time. Inheritance semantics are a
-          // language decision, not something to infer here, so the declaration
-          // is refused rather than honoured by halves.
-          this.error(
-            `Persona inheritance is not implemented: '${decl.id.name}' would not receive anything from '${parentName}'`,
-            ext.span,
-            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-            `Declare the properties on '${decl.id.name}' itself, or share the common part as a skill both personas list`
-          );
-        }
+  /**
+   * `persona P requires(A, B)` — every fragment must be a declared skill.
+   *
+   * Resolved here rather than at load: a `requires` naming something that does
+   * not exist would otherwise be a persona quietly composed of nothing, which
+   * is the shape of defect this language keeps producing. Inheritance used to
+   * be refused in this same place (ADR-009 D1 removed it from the grammar).
+   */
+  private checkRequiredSkills(decl: AST.PersonaDeclaration): void {
+    for (const fragment of decl.requires) {
+      const name = fragment.typeName.parts.map((part) => part.name).join('::');
+      const symbol = this.currentScope.lookup(name);
+
+      if (!symbol) {
+        this.error(
+          `Unknown skill: ${name}`,
+          fragment.span,
+          ErrorCode.SEMANTIC_UNKNOWN_SKILL,
+          `'${decl.id.name}' requires a skill that is not declared. Declare skill ${name} { … }, or remove it from requires(...)`
+        );
+      } else if (symbol.kind !== 'skill') {
+        this.error(
+          `${name} is not a skill`,
+          fragment.span,
+          ErrorCode.SEMANTIC_TYPE_MISMATCH,
+          `requires(...) composes skill fragments; ${name} is a ${symbol.kind}`
+        );
       }
     }
+  }
 
+  private checkPersona(decl: AST.PersonaDeclaration): void {
+    this.checkRequiredSkills(decl);
     this.checkAralManifest(decl);
     this.checkPersonaContract(decl);
 

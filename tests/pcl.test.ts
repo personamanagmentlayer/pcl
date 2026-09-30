@@ -471,17 +471,19 @@ describe('Parser', () => {
       }
     });
 
-    it('should parse persona with extends', () => {
+    it('should parse persona with requires', () => {
+      // `extends` was removed from the grammar on 2026-09-30 (ADR-009 D1);
+      // `requires(...)` is the composition clause that replaced it.
       const result = parse(`
-        pub persona SEC_V2 extends SEC {
+        pub persona SEC_V2 requires(SEC) {
           intent: "Enhanced security"
         }
       `);
       expect(result.ok).toBe(true);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
-        expect(persona.extends.length).toBe(1);
-        expect(persona.extends[0].typeName.parts[0].name).toBe('SEC');
+        expect(persona.requires.length).toBe(1);
+        expect(persona.requires[0].typeName.parts[0].name).toBe('SEC');
       }
     });
 

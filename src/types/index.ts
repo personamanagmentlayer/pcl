@@ -1148,6 +1148,14 @@ export const ErrorCode = {
   SEMANTIC_UNKNOWN_CONSTRAINT_CONTRACT: 'E_SEMANTIC_025',
   /** A command in a `.pcl` file: the grammar allows it, ADR-007 D1 does not. */
   SEMANTIC_COMMAND_IN_FILE: 'E_SEMANTIC_026',
+  /** `requires(X)` where X is not a declared skill (ADR-009 D5). */
+  SEMANTIC_UNKNOWN_SKILL: 'E_SEMANTIC_027',
+  /**
+   * Two composed fragments bind the same contract name to different verifiers.
+   * Refused rather than resolved: last-wins would silently pick one check over
+   * another (ADR-009 D5).
+   */
+  SEMANTIC_CONFLICTING_FRAGMENTS: 'E_SEMANTIC_028',
 } as const;
 
 export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];

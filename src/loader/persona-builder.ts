@@ -172,9 +172,9 @@ class PersonaBuilder {
       modifiers: [],
       id: name,
       typeParameters: [],
-      extends: [],
-      implements: [],
-      capabilities: [],
+      // A document format has no composition clause yet: `requires(...)` is a
+      // `.pcl` header, and ADR-006's parity note is what records the gap.
+      requires: [],
       body: {
         kind: 'PersonaBody',
         members: this.members,

@@ -153,7 +153,10 @@ export function unwritableMembers(decl: AST.PersonaDeclaration): string[] {
 
 /** True when nothing this persona declares would be lost by a document export. */
 export function canRoundTrip(decl: AST.PersonaDeclaration): boolean {
-  return unwritableMembers(decl).length === 0 && decl.extends.length === 0;
+  // `requires(...)` has no document spelling, so a persona that composes
+  // fragments cannot round-trip through YAML or JSON yet — reported, never
+  // dropped in silence (ADR-006 D-parity, ADR-009 D2).
+  return unwritableMembers(decl).length === 0 && decl.requires.length === 0;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

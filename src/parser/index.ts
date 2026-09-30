@@ -286,30 +286,33 @@ export class Parser {
     const id = this.parseIdentifier();
     const typeParameters = this.parseOptionalTypeParameters();
 
-    // Extends clause
-    const extendsClause: AST.TypeReference[] = [];
-    if (this.matchKeyword('extends')) {
-      do {
-        extendsClause.push(this.parseTypeReference());
-      } while (this.match(TokenType.COMMA));
+    // Inheritance is refused here, at the grammar, and names its replacement.
+    // It used to parse and then be refused at analysis, which meant the file
+    // was read, scoped and type-checked before anyone said the construct does
+    // not exist (ADR-009 D1).
+    for (const keyword of ['extends', 'implements'] as const) {
+      if (this.checkKeyword(keyword)) {
+        this.errorAt(
+          `Persona ${keyword === 'extends' ? 'inheritance' : 'interfaces are'} not part of PCL.
+
+` +
+            'Suggestion: compose instead — share the common part as a skill and ' +
+            `write persona ${id.name} requires(TheSkill) { … }. A skill carries ` +
+            'instructions, constraints and verifiers, and composition can only ' +
+            'add checks, never remove one (ADR-009)',
+          this.peek().span
+        );
+      }
     }
 
-    // Implements clause
-    const implementsClause: AST.TypeReference[] = [];
-    if (this.matchKeyword('implements')) {
-      do {
-        implementsClause.push(this.parseTypeReference());
-      } while (this.match(TokenType.COMMA));
-    }
-
-    // Requires clause (capabilities)
-    const capabilities: AST.TypeReference[] = [];
+    // Requires clause: the skill fragments this persona composes.
+    const requires: AST.TypeReference[] = [];
     if (this.matchKeyword('requires')) {
       this.expect(TokenType.LPAREN, 'Expected "(" after "requires"');
       do {
-        capabilities.push(this.parseTypeReference());
+        requires.push(this.parseTypeReference());
       } while (this.match(TokenType.COMMA));
-      this.expect(TokenType.RPAREN, 'Expected ")" after capabilities');
+      this.expect(TokenType.RPAREN, 'Expected ")" after the required skills');
     }
 
     // Body
@@ -321,9 +324,7 @@ export class Parser {
       modifiers,
       id,
       typeParameters,
-      extends: extendsClause,
-      implements: implementsClause,
-      capabilities,
+      requires,
       body,
       span: this.makeSpan(start, this.previous().span.end),
     };

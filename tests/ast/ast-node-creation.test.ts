@@ -181,9 +181,7 @@ describe('AST Node Creation', () => {
         modifiers: [],
         id: AST.AST.identifier('Test', makeSpan()),
         typeParameters: [],
-        extends: [],
-        implements: [],
-        capabilities: [],
+        requires: [],
         body: {
           kind: 'PersonaBody',
           members: [],
