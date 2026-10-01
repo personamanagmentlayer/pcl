@@ -11,6 +11,7 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { createCommand } from '../../../src/cli/commands/registry/create';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock modules
 vi.mock('fs');
@@ -164,7 +165,7 @@ describe('PCL Registry Create Command', () => {
 
       expect(mockRegistry.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: expect.objectContaining({
             name: 'Developer',
             version: '2.0.0',
@@ -239,7 +240,7 @@ team Reviewers {
 
       expect(mockRegistry.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: 'team',
+          type: ArtifactType.TEAM,
           metadata: expect.objectContaining({ name: 'Reviewers' }),
         })
       );
@@ -255,7 +256,7 @@ team Reviewers {
 
       expect(mockRegistry.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          type: 'workflow',
+          type: ArtifactType.WORKFLOW,
           metadata: expect.objectContaining({ name: 'Pipeline' }),
         })
       );

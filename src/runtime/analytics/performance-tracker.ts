@@ -161,7 +161,7 @@ export class PerformanceTracker {
       avgConfidence:
         dataPoints.reduce((sum, dp) => sum + dp.confidence, 0) /
         dataPoints.length,
-      errorRate: 0, // TODO: Track errors
+      errorRate: errorRateOf(dataPoints),
     };
   }
 
@@ -260,7 +260,7 @@ export class PerformanceTracker {
         totalCost: points.reduce((sum, p) => sum + p.cost, 0),
         avgConfidence:
           points.reduce((sum, p) => sum + p.confidence, 0) / points.length,
-        errorRate: 0, // TODO: Track errors
+        errorRate: errorRateOf(points),
       };
     }
 
@@ -330,4 +330,19 @@ export class PerformanceTracker {
       byPersona: {},
     };
   }
+}
+
+/**
+ * Share of recorded requests that failed, among those that say.
+ *
+ * Points written without `success` are not counted either way: treating an
+ * unrecorded outcome as a success is what made `errorRate` a constant 0.
+ */
+function errorRateOf(
+  points: readonly { readonly success?: boolean }[]
+): number {
+  const recorded = points.filter((p) => p.success !== undefined);
+  if (recorded.length === 0) return 0;
+
+  return recorded.filter((p) => p.success === false).length / recorded.length;
 }

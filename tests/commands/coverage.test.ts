@@ -29,6 +29,7 @@ import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { RegistryManager } from '../../src/registry/manager';
 import { MemoryBackend } from '../../src/registry/backends/memory';
+import { ArtifactType } from '../../src/registry/interfaces';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const WORK = 'pcl-test-coverage';
@@ -288,7 +289,7 @@ async function build(): Promise<Runtime> {
   await backend.connect();
   const registry = new RegistryManager({ backend });
   const created = await registry.create({
-    type: 'persona',
+    type: ArtifactType.PERSONA,
     metadata: { name: 'Stored', version: '1.0.0', tags: [] },
     source: 'persona Stored { intent: "already in the registry" }',
     stats: { downloads: 0, stars: 0, forks: 0, views: 0 },

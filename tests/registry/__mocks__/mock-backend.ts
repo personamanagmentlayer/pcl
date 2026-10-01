@@ -36,12 +36,29 @@ export class MockBackend implements IBackend {
     this.shouldFail = fail;
   }
 
+  /**
+   * The interface requires it, so the mock provides it: a mock that skipped a
+   * method of `IBackend` trained callers against a backend that cannot exist.
+   * Transactions are not what this mock is for, so it refuses rather than
+   * pretending to open one.
+   */
+  async beginTransaction(): Promise<Result<never>> {
+    return Err({
+      code: 'NOT_IMPLEMENTED',
+      message: 'MockBackend does not implement transactions',
+      span: {
+        start: { line: 0, column: 0, offset: 0 },
+        end: { line: 0, column: 0, offset: 0 },
+      },
+    });
+  }
+
   async create(
     artifact: Omit<Artifact, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<Result<Artifact>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -65,7 +82,7 @@ export class MockBackend implements IBackend {
   async read(id: string): Promise<Result<Artifact | null>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -84,7 +101,7 @@ export class MockBackend implements IBackend {
   ): Promise<Result<Artifact>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -120,7 +137,7 @@ export class MockBackend implements IBackend {
   async delete(id: string): Promise<Result<boolean>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -142,7 +159,7 @@ export class MockBackend implements IBackend {
   async purge(id: string): Promise<Result<boolean>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -159,7 +176,7 @@ export class MockBackend implements IBackend {
   async find(query: Query): Promise<Result<Artifact[]>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -236,7 +253,7 @@ export class MockBackend implements IBackend {
   async count(query: Query): Promise<Result<number>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -256,7 +273,7 @@ export class MockBackend implements IBackend {
   async findOne(query: Query): Promise<Result<Artifact | null>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -278,7 +295,7 @@ export class MockBackend implements IBackend {
   ): Promise<Result<Version>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -302,7 +319,7 @@ export class MockBackend implements IBackend {
   async listVersions(artifactId: string): Promise<Result<Version[]>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -321,7 +338,7 @@ export class MockBackend implements IBackend {
   ): Promise<Result<Version | null>> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },
@@ -338,7 +355,7 @@ export class MockBackend implements IBackend {
   async search(criteria: any): Promise<any> {
     if (this.shouldFail) {
       return Err({
-        code: 'BACKEND_ERROR',
+        code: 'CONNECTION_ERROR',
         message: 'Mock backend failure',
         span: {
           start: { line: 0, column: 0, offset: 0 },

@@ -30,6 +30,8 @@ import {
 } from '../../src/skills/skill-compiler';
 import { SkillResolver } from '../../src/skills/skill-resolver';
 import type { PCLSkill } from '../../src/skills/skill-loader';
+import { SkillRefType } from '../../src/skills/skill-resolver';
+import { present } from '../helpers/ast';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                                TEST FIXTURES
@@ -190,7 +192,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -219,7 +221,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -232,7 +234,9 @@ describe('SkillContext - Skill Loading', () => {
     });
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     await context.load('test-skill');
 
@@ -250,7 +254,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -263,7 +267,9 @@ describe('SkillContext - Skill Loading', () => {
     });
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     await context.load('test-skill');
 
@@ -281,7 +287,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -312,7 +318,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -327,7 +333,9 @@ describe('SkillContext - Skill Loading', () => {
     await context.load('test-skill');
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     // Second load
     await context.load('test-skill');
@@ -357,7 +365,9 @@ describe('SkillContext - Skill Loading', () => {
     });
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     await context.load('missing-skill');
 
@@ -374,7 +384,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -401,7 +411,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -413,7 +423,9 @@ describe('SkillContext - Skill Loading', () => {
     });
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     await context.load('bad-skill');
 
@@ -431,7 +443,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -460,7 +472,7 @@ describe('SkillContext - Skill Loading', () => {
       value: {
         skill: mockSkill,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -512,7 +524,7 @@ describe('SkillContext - Batch Loading', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -546,7 +558,7 @@ describe('SkillContext - Batch Loading', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -581,7 +593,7 @@ describe('SkillContext - Batch Loading', () => {
         value: {
           skill: createMockSkill(ref),
           source: 'test',
-          type: 0,
+          type: SkillRefType.LOCAL,
           cached: false,
         },
       };
@@ -623,7 +635,7 @@ describe('SkillContext - Batch Loading', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -666,7 +678,7 @@ describe('SkillContext - State Management', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -840,7 +852,9 @@ describe('SkillContext - State Management', () => {
       context.deactivate('test-skill');
 
       const events: SkillEventData[] = [];
-      context.on((event) => events.push(event));
+      context.on((event) => {
+        events.push(event);
+      });
 
       context.activate('test-skill');
 
@@ -854,7 +868,9 @@ describe('SkillContext - State Management', () => {
       await context.load('test-skill');
 
       const events: SkillEventData[] = [];
-      context.on((event) => events.push(event));
+      context.on((event) => {
+        events.push(event);
+      });
 
       context.activate('test-skill');
 
@@ -892,7 +908,9 @@ describe('SkillContext - State Management', () => {
       await context.load('test-skill');
 
       const events: SkillEventData[] = [];
-      context.on((event) => events.push(event));
+      context.on((event) => {
+        events.push(event);
+      });
 
       context.deactivate('test-skill');
 
@@ -907,7 +925,9 @@ describe('SkillContext - State Management', () => {
       context.deactivate('test-skill');
 
       const events: SkillEventData[] = [];
-      context.on((event) => events.push(event));
+      context.on((event) => {
+        events.push(event);
+      });
 
       context.deactivate('test-skill');
 
@@ -938,7 +958,9 @@ describe('SkillContext - State Management', () => {
       await context.load('test-skill');
 
       const events: SkillEventData[] = [];
-      context.on((event) => events.push(event));
+      context.on((event) => {
+        events.push(event);
+      });
 
       context.remove('test-skill');
 
@@ -1022,7 +1044,7 @@ describe('SkillContext - Caching & LRU Eviction', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1157,7 +1179,9 @@ describe('SkillContext - Caching & LRU Eviction', () => {
     context.get('skill2');
 
     const events: SkillEventData[] = [];
-    context.on((event) => events.push(event));
+    context.on((event) => {
+      events.push(event);
+    });
 
     // This should evict skill1
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1198,7 +1222,7 @@ describe('SkillContext - Event Handling', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1228,17 +1252,18 @@ describe('SkillContext - Event Handling', () => {
   });
 
   it('should receive event data in handler', async () => {
-    let receivedEvent: SkillEventData | null = null;
+    const received: SkillEventData[] = [];
     context.on((event) => {
-      receivedEvent = event;
+      received.push(event);
     });
 
     await context.load('test-skill');
 
-    expect(receivedEvent).not.toBeNull();
-    expect(receivedEvent?.event).toBeDefined();
-    expect(receivedEvent?.skillName).toBeDefined();
-    expect(receivedEvent?.timestamp).toBeInstanceOf(Date);
+    expect(received.length).toBeGreaterThan(0);
+    const [first] = received;
+    expect(first.event).toBeDefined();
+    expect(first.skillName).toBeDefined();
+    expect(first.timestamp).toBeInstanceOf(Date);
   });
 
   it('should unsubscribe event handler', async () => {
@@ -1297,17 +1322,20 @@ describe('SkillContext - Event Handling', () => {
   });
 
   it('should include metadata in events when provided', async () => {
-    let receivedEvent: SkillEventData | null = null;
+    const compiled: SkillEventData[] = [];
     context.on((event) => {
       if (event.event === SkillEvent.COMPILED) {
-        receivedEvent = event;
+        compiled.push(event);
       }
     });
 
     await context.load('test-skill');
 
-    expect(receivedEvent?.metadata).toBeDefined();
-    expect(receivedEvent?.metadata?.hash).toBeDefined();
+    // Asserted rather than optional-chained: `receivedEvent?.metadata` on a
+    // variable TypeScript had narrowed to `null` could not fail.
+    expect(compiled.length).toBeGreaterThan(0);
+    const metadata = present(compiled[0].metadata, 'the compiled metadata');
+    expect(metadata.hash).toBeDefined();
   });
 });
 
@@ -1335,7 +1363,7 @@ describe('SkillContext - Dependency Management', () => {
       value: {
         skill: createMockSkill('test-skill'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1360,7 +1388,7 @@ describe('SkillContext - Dependency Management', () => {
       value: {
         skill: createMockSkill('test-skill'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1391,7 +1419,7 @@ describe('SkillContext - Dependency Management', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1422,7 +1450,7 @@ describe('SkillContext - Dependency Management', () => {
       value: {
         skill: createMockSkill('test-skill'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1466,7 +1494,7 @@ describe('SkillContext - Dependency Management', () => {
         value: {
           skill: createMockSkill(ref),
           source: 'test',
-          type: 0,
+          type: SkillRefType.LOCAL,
           cached: false,
         },
       };
@@ -1505,7 +1533,7 @@ describe('SkillContext - Dependency Management', () => {
         value: {
           skill: createMockSkill(ref),
           source: 'test',
-          type: 0,
+          type: SkillRefType.LOCAL,
           cached: false,
         },
       };
@@ -1552,7 +1580,7 @@ describe('SkillContext - Statistics & Metrics', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1688,7 +1716,7 @@ describe('SkillContext - Preload & Refresh', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1848,7 +1876,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill(longName),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1873,7 +1901,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill(specialName),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1896,7 +1924,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));
@@ -1932,7 +1960,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill('test'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1957,7 +1985,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill('test'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -1985,7 +2013,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: createMockSkill('test'),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -2012,7 +2040,7 @@ describe('SkillContext - Edge Cases', () => {
       value: {
         skill: skillWithoutMetadata,
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     });
@@ -2058,7 +2086,7 @@ describe('SkillContext - Loading Strategy Behavior', () => {
       value: {
         skill: createMockSkill(ref),
         source: 'test',
-        type: 0,
+        type: SkillRefType.LOCAL,
         cached: false,
       },
     }));

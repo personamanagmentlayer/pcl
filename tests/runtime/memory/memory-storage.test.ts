@@ -16,6 +16,7 @@
 import { MemoryStorage } from '../../../src/runtime/memory/memory-storage.js';
 import { existsSync, mkdirSync, rmSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 describe('MemoryStorage', () => {
   const TEST_DISK_PATH = './.pcl/test-memory';
@@ -326,7 +327,7 @@ describe('MemoryStorage', () => {
       });
       storage.store({
         personaId: 'test',
-        type: 'skill',
+        type: ArtifactType.SKILL,
         content: 'S',
         metadata: {},
         importance: 0.8,
@@ -983,7 +984,7 @@ describe('MemoryStorage', () => {
       });
       storage.store({
         personaId: 'test',
-        type: 'skill',
+        type: ArtifactType.SKILL,
         content: 'S1',
         metadata: {},
         importance: 0.7,

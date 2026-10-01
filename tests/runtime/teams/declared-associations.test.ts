@@ -50,7 +50,9 @@ function build(source: string) {
     })
   );
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
   runtime.load(program(source));
   // `sendToTeam` only consults active members, so a team test that skips
   // activation measures nothing.

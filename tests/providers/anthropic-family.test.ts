@@ -421,7 +421,7 @@ describe('AnthropicProvider', () => {
       };
 
       const stream = provider.stream(request);
-      await expect(stream.next()).rejects.toThrow();
+      await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow();
     });
 
     it('should handle malformed SSE events', async () => {

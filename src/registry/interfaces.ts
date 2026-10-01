@@ -64,6 +64,19 @@ export interface ArtifactMetadata {
 /**
  * Artifact statistics
  */
+/**
+ * A partial artifact update.
+ *
+ * `metadata` and `stats` merge field by field, which is what every backend
+ * does and what `UpdateArtifactSchema` accepts; `Partial<Artifact>` said they
+ * had to arrive complete, so changing one field was not expressible in the
+ * type even though it is the operation the code performs.
+ */
+export type ArtifactUpdate = Omit<Partial<Artifact>, 'metadata' | 'stats'> & {
+  readonly metadata?: Partial<ArtifactMetadata>;
+  readonly stats?: Partial<ArtifactStats>;
+};
+
 export interface ArtifactStats {
   /** Download count */
   downloads: number;
@@ -299,7 +312,7 @@ export interface IBackend {
   /**
    * Update an artifact
    */
-  update(id: string, artifact: Partial<Artifact>): Promise<Result<Artifact>>;
+  update(id: string, artifact: ArtifactUpdate): Promise<Result<Artifact>>;
 
   /**
    * Delete an artifact (soft delete)
@@ -620,7 +633,7 @@ export interface IRegistry {
   /**
    * Update an artifact
    */
-  update(id: string, artifact: Partial<Artifact>): Promise<Result<Artifact>>;
+  update(id: string, artifact: ArtifactUpdate): Promise<Result<Artifact>>;
 
   /**
    * Delete an artifact

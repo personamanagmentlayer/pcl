@@ -73,7 +73,9 @@ function build(source: string, options: Options = {}) {
   );
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
   runtime.load(parsed.value.program);
 
   const of = <T extends RuntimeEvent['type']>(type: T) =>

@@ -6,10 +6,7 @@
  */
 
 import { OutcomeTracker } from '../../../src/runtime/teams/outcome-tracker';
-import type {
-  MergeOutcome,
-  MemberResponse,
-} from '../../../src/runtime/teams/types';
+import type { MergeOutcome } from '../../../src/runtime/teams/types';
 
 describe('OutcomeTracker', () => {
   describe('Construction', () => {
@@ -31,22 +28,17 @@ describe('OutcomeTracker', () => {
       const outcome: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: 'Response 1',
+            response: 'Response 1',
             confidence: 0.9,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Response 1',
-          confidence: 0.9,
-          metadata: {},
-        },
-        qualityScore: 0.85,
+        finalResponse: 'Response 1',
+        feedback: { quality: 0.85 },
       };
 
       tracker.recordOutcome(outcome);
@@ -61,43 +53,33 @@ describe('OutcomeTracker', () => {
       const outcome1: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: 'Response 1',
+            response: 'Response 1',
             confidence: 0.8,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Response 1',
-          confidence: 0.8,
-          metadata: {},
-        },
-        qualityScore: 0.7,
+        finalResponse: 'Response 1',
+        feedback: { quality: 0.7 },
       };
 
       const outcome2: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now() + 1000,
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-2',
-            content: 'Response 2',
+            response: 'Response 2',
             confidence: 0.9,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-2',
-          content: 'Response 2',
-          confidence: 0.9,
-          metadata: {},
-        },
-        qualityScore: 0.85,
+        finalResponse: 'Response 2',
+        feedback: { quality: 0.85 },
       };
 
       tracker.recordOutcome(outcome1);
@@ -112,43 +94,33 @@ describe('OutcomeTracker', () => {
       const outcome1: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: 'Response 1',
+            response: 'Response 1',
             confidence: 0.8,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Response 1',
-          confidence: 0.8,
-          metadata: {},
-        },
-        qualityScore: 0.7,
+        finalResponse: 'Response 1',
+        feedback: { quality: 0.7 },
       };
 
       const outcome2: MergeOutcome = {
         teamId: 'team-2',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-2',
-            content: 'Response 2',
+            response: 'Response 2',
             confidence: 0.9,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-2',
-          content: 'Response 2',
-          confidence: 0.9,
-          metadata: {},
-        },
-        qualityScore: 0.85,
+        finalResponse: 'Response 2',
+        feedback: { quality: 0.85 },
       };
 
       tracker.recordOutcome(outcome1);
@@ -179,22 +151,17 @@ describe('OutcomeTracker', () => {
       const outcomes: MergeOutcome[] = Array.from({ length: 10 }, (_, i) => ({
         teamId: 'team-1',
         timestamp: Date.now() + i,
-        mergeStrategy: 'weighted' as const,
+        mergeMode: 'weighted' as const,
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: `Response ${i}`,
+            response: `Response ${i}`,
             confidence: 0.8,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: `Response ${i}`,
-          confidence: 0.8,
-          metadata: {},
-        },
-        qualityScore: 0.7,
+        finalResponse: `Response ${i}`,
+        feedback: { quality: 0.7 },
       }));
 
       outcomes.forEach((outcome) => tracker.recordOutcome(outcome));
@@ -208,30 +175,25 @@ describe('OutcomeTracker', () => {
       const outcomes: MergeOutcome[] = Array.from({ length: 10 }, (_, i) => ({
         teamId: 'team-1',
         timestamp: Date.now() + i * 1000,
-        mergeStrategy: 'weighted' as const,
+        mergeMode: 'weighted' as const,
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: `Response ${i}`,
+            response: `Response ${i}`,
             confidence: 0.8,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: `Response ${i}`,
-          confidence: 0.8,
-          metadata: {},
-        },
-        qualityScore: 0.7,
+        finalResponse: `Response ${i}`,
+        feedback: { quality: 0.7 },
       }));
 
       outcomes.forEach((outcome) => tracker.recordOutcome(outcome));
 
       const history = tracker.getHistory('team-1', 3);
 
-      expect(history[0].selectedResponse.content).toBe('Response 7');
-      expect(history[2].selectedResponse.content).toBe('Response 9');
+      expect(history[0].finalResponse).toBe('Response 7');
+      expect(history[2].finalResponse).toBe('Response 9');
     });
   });
 
@@ -246,22 +208,17 @@ describe('OutcomeTracker', () => {
       const outcome: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: 'Response 1',
+            response: 'Response 1',
             confidence: 0.9,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Response 1',
-          confidence: 0.9,
-          metadata: {},
-        },
-        qualityScore: 0.85,
+        finalResponse: 'Response 1',
+        feedback: { quality: 0.85 },
       };
 
       tracker.recordOutcome(outcome);
@@ -288,28 +245,23 @@ describe('OutcomeTracker', () => {
       const outcome: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [
           {
             personaId: 'persona-1',
-            content: 'Response 1',
+            response: 'Response 1',
             confidence: 0.9,
-            metadata: {},
+            weight: 1,
           },
           {
             personaId: 'persona-2',
-            content: 'Response 2',
+            response: 'Response 2',
             confidence: 0.8,
-            metadata: {},
+            weight: 1,
           },
         ],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Response 1',
-          confidence: 0.9,
-          metadata: {},
-        },
-        qualityScore: 0.85,
+        finalResponse: 'Response 1',
+        feedback: { quality: 0.85 },
       };
 
       tracker.recordOutcome(outcome);
@@ -326,42 +278,32 @@ describe('OutcomeTracker', () => {
         {
           teamId: 'team-1',
           timestamp: Date.now(),
-          mergeStrategy: 'weighted',
+          mergeMode: 'weighted',
           memberResponses: [
             {
               personaId: 'persona-1',
-              content: 'Response 1',
+              response: 'Response 1',
               confidence: 0.9,
-              metadata: {},
+              weight: 1,
             },
           ],
-          selectedResponse: {
-            personaId: 'persona-1',
-            content: 'Response 1',
-            confidence: 0.9,
-            metadata: {},
-          },
-          qualityScore: 0.85,
+          finalResponse: 'Response 1',
+          feedback: { quality: 0.85 },
         },
         {
           teamId: 'team-1',
           timestamp: Date.now() + 1000,
-          mergeStrategy: 'weighted',
+          mergeMode: 'weighted',
           memberResponses: [
             {
               personaId: 'persona-1',
-              content: 'Response 2',
+              response: 'Response 2',
               confidence: 0.7,
-              metadata: {},
+              weight: 1,
             },
           ],
-          selectedResponse: {
-            personaId: 'persona-1',
-            content: 'Response 2',
-            confidence: 0.7,
-            metadata: {},
-          },
-          qualityScore: 0.6,
+          finalResponse: 'Response 2',
+          feedback: { quality: 0.6 },
         },
       ];
 
@@ -387,15 +329,10 @@ describe('OutcomeTracker', () => {
       const outcome: MergeOutcome = {
         teamId: 'team-1',
         timestamp: Date.now(),
-        mergeStrategy: 'weighted',
+        mergeMode: 'weighted',
         memberResponses: [],
-        selectedResponse: {
-          personaId: 'persona-1',
-          content: 'Default',
-          confidence: 0.5,
-          metadata: {},
-        },
-        qualityScore: 0.5,
+        finalResponse: 'Default',
+        feedback: { quality: 0.5 },
       };
 
       tracker.recordOutcome(outcome);
@@ -411,22 +348,17 @@ describe('OutcomeTracker', () => {
         tracker.recordOutcome({
           teamId: 'team-1',
           timestamp: Date.now() + i,
-          mergeStrategy: 'weighted',
+          mergeMode: 'weighted',
           memberResponses: [
             {
               personaId: 'persona-1',
-              content: `Response ${i}`,
+              response: `Response ${i}`,
               confidence: 0.8,
-              metadata: {},
+              weight: 1,
             },
           ],
-          selectedResponse: {
-            personaId: 'persona-1',
-            content: `Response ${i}`,
-            confidence: 0.8,
-            metadata: {},
-          },
-          qualityScore: 0.7,
+          finalResponse: `Response ${i}`,
+          feedback: { quality: 0.7 },
         });
       }
 

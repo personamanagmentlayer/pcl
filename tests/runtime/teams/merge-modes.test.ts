@@ -66,7 +66,9 @@ function teamOf(
 ): { team: TeamInstance; events: RuntimeEvent[] } {
   const team = createTeam('t1', 'Panel', members, { mergeMode, ...config });
   const events: RuntimeEvent[] = [];
-  team.on((event) => events.push(event));
+  team.on((event) => {
+    events.push(event);
+  });
   return { team, events };
 }
 

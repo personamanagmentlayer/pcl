@@ -9,24 +9,31 @@ import type {
   ScoredResponse,
 } from '../../../src/runtime/confidence/types';
 import type { PerformanceDataPoint } from '../../../src/runtime/analytics/types';
+import {
+  executionContext,
+  performancePoint,
+  scoredResponse,
+} from '../../helpers/confidence';
 
 describe('SignalExtractor', () => {
   // Mock response data
-  const mockResponse: ScoredResponse = {
+  const mockResponse: ScoredResponse = scoredResponse({
     content: 'This is a test response with reasonable length and structure.',
     providerConfidence: 0.9,
+    confidence: 0.9,
+    tokens: { input: 100, output: 50 },
+    cost: 0.001,
     metadata: {},
-  };
+  });
 
   // Mock context data
-  const mockContext: ExecutionContext = {
+  const mockContext: ExecutionContext = executionContext({
     personaId: 'test-persona',
     providerId: 'test-provider',
     domain: 'general',
     complexity: 0.5,
     message: {
       content: 'Test message',
-      role: 'user',
     },
     tokens: {
       input: 100,
@@ -34,24 +41,24 @@ describe('SignalExtractor', () => {
     },
     duration: 1000,
     cost: 0.001,
-  };
+  });
 
   // Mock history
   const mockHistory: PerformanceDataPoint[] = [
-    {
+    performancePoint({
       timestamp: Date.now() - 3600000,
       personaId: 'test-persona',
       providerId: 'test-provider',
+      modelId: 'test-model',
       confidence: 0.85,
       latency: 1200,
-      tokensUsed: 150,
+      tokenUsage: { input: 75, output: 75 },
       cost: 0.0015,
-      success: true,
       context: {
         messageType: 'general',
         complexity: 0.5,
       },
-    },
+    }),
   ];
 
   describe('extractSignals', () => {
@@ -101,11 +108,11 @@ describe('SignalExtractor', () => {
 
   describe('response length scoring', () => {
     it('should score optimal length responses highly', () => {
-      const optimalResponse: ScoredResponse = {
+      const optimalResponse: ScoredResponse = scoredResponse({
         content: 'A'.repeat(500), // Optimal range: 100-2000 chars
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         optimalResponse,
@@ -117,11 +124,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very short responses', () => {
-      const shortResponse: ScoredResponse = {
+      const shortResponse: ScoredResponse = scoredResponse({
         content: 'OK',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         shortResponse,
@@ -133,11 +140,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very long responses', () => {
-      const longResponse: ScoredResponse = {
+      const longResponse: ScoredResponse = scoredResponse({
         content: 'A'.repeat(10000),
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         longResponse,
@@ -151,11 +158,11 @@ describe('SignalExtractor', () => {
 
   describe('structure quality assessment', () => {
     it('should detect valid JSON structure', () => {
-      const jsonResponse: ScoredResponse = {
+      const jsonResponse: ScoredResponse = scoredResponse({
         content: '{"status": "success", "data": [1, 2, 3]}',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         jsonResponse,
@@ -167,11 +174,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect markdown formatting', () => {
-      const markdownResponse: ScoredResponse = {
+      const markdownResponse: ScoredResponse = scoredResponse({
         content: '# Title\n\n**Bold text** and `code` example.',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         markdownResponse,
@@ -183,11 +190,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect code blocks', () => {
-      const codeResponse: ScoredResponse = {
+      const codeResponse: ScoredResponse = scoredResponse({
         content: '```typescript\nconst x = 1;\n```',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         codeResponse,
@@ -199,11 +206,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should handle plain text', () => {
-      const plainResponse: ScoredResponse = {
+      const plainResponse: ScoredResponse = scoredResponse({
         content: 'This is plain text without any special formatting.',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         plainResponse,
@@ -218,12 +225,12 @@ describe('SignalExtractor', () => {
 
   describe('coherence assessment', () => {
     it('should detect complete sentences', () => {
-      const coherentResponse: ScoredResponse = {
+      const coherentResponse: ScoredResponse = scoredResponse({
         content:
           'This is a complete sentence. Here is another one. And a third sentence.',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         coherentResponse,
@@ -235,12 +242,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect logical connectors', () => {
-      const logicalResponse: ScoredResponse = {
+      const logicalResponse: ScoredResponse = scoredResponse({
         content:
           'The first point is valid. However, we must consider alternatives. Therefore, the conclusion is clear.',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         logicalResponse,
@@ -252,12 +259,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect paragraph structure', () => {
-      const paragraphResponse: ScoredResponse = {
+      const paragraphResponse: ScoredResponse = scoredResponse({
         content:
           'First paragraph with sufficient content to be meaningful.\n\nSecond paragraph also has enough content.',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         paragraphResponse,
@@ -269,11 +276,11 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize excessive repetition', () => {
-      const repetitiveResponse: ScoredResponse = {
+      const repetitiveResponse: ScoredResponse = scoredResponse({
         content: 'test test test test test test test test test test',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         repetitiveResponse,
@@ -302,22 +309,22 @@ describe('SignalExtractor', () => {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test-provider',
+          modelId: 'test-model',
           confidence: 0.9,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general' },
         },
         {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test-provider',
+          modelId: 'test-model',
           confidence: 0.8,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general' },
         },
       ];
@@ -337,22 +344,22 @@ describe('SignalExtractor', () => {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test-provider',
+          modelId: 'test-model',
           confidence: 0.9,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general' },
         },
         {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'other-provider',
+          modelId: 'test-model',
           confidence: 0.3,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general' },
         },
       ];
@@ -384,22 +391,22 @@ describe('SignalExtractor', () => {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test',
+          modelId: 'test-model',
           confidence: 0.9,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general', complexity: 0.5 },
         },
         {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test',
+          modelId: 'test-model',
           confidence: 0.3,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'other', complexity: 0.5 },
         },
       ];
@@ -419,22 +426,22 @@ describe('SignalExtractor', () => {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test',
+          modelId: 'test-model',
           confidence: 0.9,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general', complexity: 0.5 },
         },
         {
           timestamp: Date.now(),
           personaId: 'test',
           providerId: 'test',
+          modelId: 'test-model',
           confidence: 0.3,
           latency: 1000,
-          tokensUsed: 100,
+          tokenUsage: { input: 50, output: 50 },
           cost: 0.001,
-          success: true,
           context: { messageType: 'general', complexity: 0.9 },
         },
       ];
@@ -451,13 +458,13 @@ describe('SignalExtractor', () => {
 
   describe('token efficiency', () => {
     it('should score optimal ratio highly', () => {
-      const optimalContext: ExecutionContext = {
+      const optimalContext: ExecutionContext = executionContext({
         ...mockContext,
         tokens: {
           input: 100,
           output: 150, // Ratio: 1.5 (optimal range: 0.5-3.0)
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -469,13 +476,13 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very low output', () => {
-      const lowOutputContext: ExecutionContext = {
+      const lowOutputContext: ExecutionContext = executionContext({
         ...mockContext,
         tokens: {
           input: 100,
           output: 5, // Ratio: 0.05
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -487,13 +494,13 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize excessive output', () => {
-      const highOutputContext: ExecutionContext = {
+      const highOutputContext: ExecutionContext = executionContext({
         ...mockContext,
         tokens: {
           input: 100,
           output: 1500, // Ratio: 15
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -505,13 +512,13 @@ describe('SignalExtractor', () => {
     });
 
     it('should handle zero input gracefully', () => {
-      const zeroInputContext: ExecutionContext = {
+      const zeroInputContext: ExecutionContext = executionContext({
         ...mockContext,
         tokens: {
           input: 0,
           output: 100,
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -525,10 +532,10 @@ describe('SignalExtractor', () => {
 
   describe('latency normalization', () => {
     it('should score optimal latency highly', () => {
-      const optimalContext: ExecutionContext = {
+      const optimalContext: ExecutionContext = executionContext({
         ...mockContext,
         duration: 2000, // 2s (optimal: 100ms-5s)
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -540,10 +547,10 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very fast responses as suspicious', () => {
-      const fastContext: ExecutionContext = {
+      const fastContext: ExecutionContext = executionContext({
         ...mockContext,
         duration: 10, // 10ms
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -555,10 +562,10 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very slow responses', () => {
-      const slowContext: ExecutionContext = {
+      const slowContext: ExecutionContext = executionContext({
         ...mockContext,
         duration: 40000, // 40s
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -572,10 +579,10 @@ describe('SignalExtractor', () => {
 
   describe('cost normalization', () => {
     it('should score low cost highly', () => {
-      const lowCostContext: ExecutionContext = {
+      const lowCostContext: ExecutionContext = executionContext({
         ...mockContext,
         cost: 0.001, // $0.001
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -587,10 +594,10 @@ describe('SignalExtractor', () => {
     });
 
     it('should penalize very high cost', () => {
-      const highCostContext: ExecutionContext = {
+      const highCostContext: ExecutionContext = executionContext({
         ...mockContext,
         cost: 15, // $15
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -602,10 +609,10 @@ describe('SignalExtractor', () => {
     });
 
     it('should handle suspiciously cheap responses', () => {
-      const freeCostContext: ExecutionContext = {
+      const freeCostContext: ExecutionContext = executionContext({
         ...mockContext,
         cost: 0.00001, // Too cheap
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -619,13 +626,12 @@ describe('SignalExtractor', () => {
 
   describe('message complexity assessment', () => {
     it('should detect code blocks in message', () => {
-      const complexContext: ExecutionContext = {
+      const complexContext: ExecutionContext = executionContext({
         ...mockContext,
         message: {
           content: '```typescript\nconst x = 1;\n```',
-          role: 'user',
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -637,13 +643,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect math expressions', () => {
-      const mathContext: ExecutionContext = {
+      const mathContext: ExecutionContext = executionContext({
         ...mockContext,
         message: {
           content: 'Calculate $x^2 + y^2 = z^2$',
-          role: 'user',
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -655,13 +660,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect long content', () => {
-      const longContext: ExecutionContext = {
+      const longContext: ExecutionContext = executionContext({
         ...mockContext,
         message: {
           content: 'A'.repeat(3000),
-          role: 'user',
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -673,13 +677,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should detect structured data', () => {
-      const structuredContext: ExecutionContext = {
+      const structuredContext: ExecutionContext = executionContext({
         ...mockContext,
         message: {
           content: '{"key": "value"}',
-          role: 'user',
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -691,13 +694,12 @@ describe('SignalExtractor', () => {
     });
 
     it('should handle simple messages', () => {
-      const simpleContext: ExecutionContext = {
+      const simpleContext: ExecutionContext = executionContext({
         ...mockContext,
         message: {
           content: 'Hello',
-          role: 'user',
         },
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -712,10 +714,10 @@ describe('SignalExtractor', () => {
 
   describe('domain matching', () => {
     it('should score higher when domain is specified', () => {
-      const domainContext: ExecutionContext = {
+      const domainContext: ExecutionContext = executionContext({
         ...mockContext,
         domain: 'code-review',
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,
@@ -727,10 +729,10 @@ describe('SignalExtractor', () => {
     });
 
     it('should score neutral when domain is missing', () => {
-      const noDomainContext: ExecutionContext = {
+      const noDomainContext: ExecutionContext = executionContext({
         ...mockContext,
         domain: undefined,
-      };
+      });
 
       const signals = SignalExtractor.extractSignals(
         mockResponse,

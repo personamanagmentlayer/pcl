@@ -5,6 +5,7 @@
 
 import type { GenerationRequest } from '../../src/runtime/providers/index';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import { message } from '../helpers/result';
 
 describe('MockProvider', () => {
   let provider: MockProvider;
@@ -92,8 +93,8 @@ describe('MockProvider', () => {
       const request: GenerationRequest = {
         prompt: 'What did I say before?',
         history: [
-          { from: 'user', content: 'My name is Alice', timestamp: Date.now() },
-          { from: 'assistant', content: 'Hello Alice!', timestamp: Date.now() },
+          message({ from: 'user', content: 'My name is Alice' }),
+          message({ from: 'assistant', content: 'Hello Alice!' }),
         ],
       };
 

@@ -8,6 +8,7 @@ import type {
   GenerationRequest,
   Tool,
 } from '../../src/runtime/providers/index';
+import { message } from '../helpers/result';
 
 // Skip all tests if API key not configured
 const hasApiKey = !!process.env.OPENAI_API_KEY;
@@ -102,8 +103,8 @@ describeIfApiKey('OpenAIProvider Integration', () => {
       const request: GenerationRequest = {
         prompt: 'What did I say my name was?',
         history: [
-          { from: 'user', content: 'My name is Alice', timestamp: Date.now() },
-          { from: 'assistant', content: 'Hello Alice!', timestamp: Date.now() },
+          message({ from: 'user', content: 'My name is Alice' }),
+          message({ from: 'assistant', content: 'Hello Alice!' }),
         ],
       };
 

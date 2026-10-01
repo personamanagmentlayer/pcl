@@ -6,6 +6,7 @@
 import type { Express } from 'express';
 import request from 'supertest';
 import { HTTPRegistryServer } from '../../src/http/server.js';
+import { ArtifactType } from '../../src/registry/interfaces';
 
 describe('HTTP Registry Integration Tests', () => {
   let server: HTTPRegistryServer;
@@ -151,7 +152,7 @@ describe('HTTP Registry Integration Tests', () => {
         .post('/api/v1/artifacts')
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'Python Expert',
             description: 'Expert Python developer persona for coding tasks',
@@ -181,7 +182,7 @@ describe('HTTP Registry Integration Tests', () => {
       const response = await request(app)
         .post('/api/v1/artifacts')
         .send({
-          type: 'skill',
+          type: ArtifactType.SKILL,
           metadata: {
             name: 'Test Skill',
             description: 'A test skill',
@@ -485,7 +486,7 @@ describe('HTTP Registry Integration Tests', () => {
         .post('/api/v1/artifacts')
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           // Missing required fields
         });
 

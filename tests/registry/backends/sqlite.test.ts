@@ -26,10 +26,15 @@ const mockDb = {
   transaction: vi.fn((fn: any) => fn),
 };
 
+/** One row as the driver returns it: a record of columns, or nothing. */
+type Row = Record<string, unknown> | null | undefined;
+
 const mockStatement = {
   run: vi.fn(() => ({ changes: 1, lastInsertRowid: 1 })),
-  get: vi.fn(() => null),
-  all: vi.fn(() => []),
+  // Annotated, or the mock's return type is inferred as exactly `null` and
+  // `mockReturnValueOnce({ … })` does not type-check.
+  get: vi.fn((): Row => null),
+  all: vi.fn((): Record<string, unknown>[] => []),
   pluck: vi.fn(function (this: any) {
     return this;
   }),
@@ -115,6 +120,7 @@ describe('SQLiteBackend', () => {
     });
 
     it('should handle connection errors', async () => {
+      // @ts-expect-error - optional peer dependency, resolved at runtime
       const Database = (await import('better-sqlite3')).default;
       vi.mocked(Database).mockImplementationOnce(() => {
         throw new Error('Connection failed');
@@ -168,7 +174,7 @@ describe('SQLiteBackend', () => {
     it('should create artifact', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test Persona',
         slug: 'test-persona',
         description: null,
@@ -215,7 +221,7 @@ describe('SQLiteBackend', () => {
     it('should create artifact with tags', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -262,7 +268,7 @@ describe('SQLiteBackend', () => {
     it('should create artifact with skills', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -392,7 +398,7 @@ describe('SQLiteBackend', () => {
     it('should read existing artifact', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: 'test',
         description: 'Test description',
@@ -445,7 +451,7 @@ describe('SQLiteBackend', () => {
     it('should parse custom metadata correctly', async () => {
       mockStatement.get.mockReturnValueOnce({
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -505,7 +511,7 @@ describe('SQLiteBackend', () => {
     it('should update artifact', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -559,7 +565,7 @@ describe('SQLiteBackend', () => {
     it('should build dynamic UPDATE query', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -599,7 +605,7 @@ describe('SQLiteBackend', () => {
     it('should handle update errors', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -925,7 +931,7 @@ describe('SQLiteBackend', () => {
     it('should convert boolean fields correctly', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -965,7 +971,7 @@ describe('SQLiteBackend', () => {
       const now = new Date();
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -1005,7 +1011,7 @@ describe('SQLiteBackend', () => {
     it('should split comma-separated tags correctly', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -1043,7 +1049,7 @@ describe('SQLiteBackend', () => {
     it('should handle empty comma-separated fields', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,

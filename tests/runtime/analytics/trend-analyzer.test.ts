@@ -22,9 +22,10 @@ function createDataPoint(
     tokenUsage: {
       input: 100,
       output: 50,
-      total: 150,
     },
-    success: true,
+    // `context` is required: a data point without it reaches the analyzer with
+    // no message type, which is what it groups by.
+    context: { messageType: 'general', complexity: 0.5 },
     ...overrides,
   };
 }
@@ -196,7 +197,6 @@ describe('TrendAnalyzer', () => {
             tokenUsage: {
               input: 100 + i * 10,
               output: 50 + i * 5,
-              total: 150 + i * 15,
             },
           })
         );

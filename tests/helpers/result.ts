@@ -46,6 +46,28 @@ export function expectOk<T, E>(result: Result<T, E>, what = 'operation'): T {
   return result.value;
 }
 
+/**
+ * A complete `Message`.
+ *
+ * The provider tests built conversation history as `{ from, content }`, while
+ * `Message` also requires `id`, `to`, `metadata` and a `Date` timestamp — and
+ * `timestamp: Date.now()` put a number where a `Date` is read. A provider
+ * calling `.toISOString()` on it would have thrown.
+ */
+export function message(
+  overrides: Partial<import('../../src/runtime').Message> = {}
+): import('../../src/runtime').Message {
+  return {
+    id: `msg_${Math.random().toString(36).slice(2, 10)}`,
+    from: null,
+    to: null,
+    content: 'test message',
+    metadata: {},
+    timestamp: new Date(),
+    ...overrides,
+  };
+}
+
 /** Asserts the result failed and returns its error, typed. */
 export function expectErr<T, E>(result: Result<T, E>, what = 'operation'): E {
   if (result.ok) {

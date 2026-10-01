@@ -5,16 +5,16 @@
 
 import { ConfidenceCalibrator } from '../../../src/runtime/confidence/calibration';
 import type { ExecutionContext } from '../../../src/runtime/confidence/types';
+import { executionContext } from '../../helpers/confidence';
 
 describe('ConfidenceCalibrator', () => {
   let calibrator: ConfidenceCalibrator;
 
-  const mockContext: ExecutionContext = {
+  const mockContext: ExecutionContext = executionContext({
     personaId: 'test-persona',
     providerId: 'test-provider',
     message: {
       content: 'Test message',
-      role: 'user',
     },
     tokens: {
       input: 100,
@@ -22,7 +22,7 @@ describe('ConfidenceCalibrator', () => {
     },
     duration: 1000,
     cost: 0.001,
-  };
+  });
 
   beforeEach(() => {
     calibrator = new ConfidenceCalibrator();
@@ -124,14 +124,14 @@ describe('ConfidenceCalibrator', () => {
     });
 
     it('should be persona-specific', () => {
-      const persona1Context: ExecutionContext = {
+      const persona1Context: ExecutionContext = executionContext({
         ...mockContext,
         personaId: 'persona-1',
-      };
-      const persona2Context: ExecutionContext = {
+      });
+      const persona2Context: ExecutionContext = executionContext({
         ...mockContext,
         personaId: 'persona-2',
-      };
+      });
 
       // Persona 1: underconfident
       for (let i = 0; i < 10; i++) {

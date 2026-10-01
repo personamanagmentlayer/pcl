@@ -82,7 +82,9 @@ async function run(steps: AST.WorkflowExpression, personas: Persona[]) {
 
   const executor = new WorkflowExecutor();
   const events: RuntimeEvent[] = [];
-  executor.on((event) => events.push(event));
+  executor.on((event) => {
+    events.push(event);
+  });
 
   const result = await executor.execute(
     workflow,

@@ -57,7 +57,9 @@ function build(
   runtime.setDefaultProvider(provider);
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
   runtime.load(parsed.value.program);
 
   return { runtime, provider, events };
@@ -262,7 +264,9 @@ persona Guarded {
     runtime.setDefaultProvider(new ChunkedProvider(content));
 
     const events: RuntimeEvent[] = [];
-    runtime.on((event) => events.push(event));
+    runtime.on((event) => {
+      events.push(event);
+    });
     runtime.load(parsed.value.program);
     runtime.activate('Guarded');
 
@@ -284,9 +288,9 @@ persona Guarded {
     let error: unknown = null;
     try {
       for (
-        let next = await stream.next();
+        let next = await stream[Symbol.asyncIterator]().next();
         next.done !== true;
-        next = await stream.next()
+        next = await stream[Symbol.asyncIterator]().next()
       ) {
         chunks.push(next.value.chunk);
         if (next.value.done) break;

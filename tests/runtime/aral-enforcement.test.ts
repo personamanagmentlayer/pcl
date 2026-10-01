@@ -40,7 +40,9 @@ function build(source: string, script: Script = {}) {
   runtime.setDefaultProvider(provider);
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
   runtime.load(parsed.value.program);
 
   return { runtime, provider, events };

@@ -411,7 +411,7 @@ describe('GoogleProvider', () => {
       };
 
       const stream = provider.stream(request);
-      await expect(stream.next()).rejects.toThrow();
+      await expect(stream[Symbol.asyncIterator]().next()).rejects.toThrow();
     });
   });
 

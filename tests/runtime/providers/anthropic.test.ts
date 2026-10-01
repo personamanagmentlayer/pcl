@@ -5,6 +5,7 @@
 
 import { AnthropicProvider } from '../../../src/runtime/providers/anthropic';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { message } from '../../helpers/result';
 
 // Mock Anthropic SDK
 vi.mock('@anthropic-ai/sdk', () => {
@@ -301,8 +302,8 @@ describe('AnthropicProvider', () => {
         prompt: 'Follow-up question',
         systemPrompt: 'You are helpful',
         history: [
-          { from: 'user', content: 'First question', timestamp: Date.now() },
-          { from: 'Claude', content: 'First answer', timestamp: Date.now() },
+          message({ from: 'user', content: 'First question' }),
+          message({ from: 'Claude', content: 'First answer' }),
         ],
         metadata: { persona: 'Claude' },
       });

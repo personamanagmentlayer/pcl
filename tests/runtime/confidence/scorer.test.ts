@@ -11,27 +11,34 @@ import type {
 } from '../../../src/runtime/confidence/types';
 import { DEFAULT_CONFIDENCE_WEIGHTS } from '../../../src/runtime/confidence/types';
 import type { PerformanceDataPoint } from '../../../src/runtime/analytics/types';
+import {
+  executionContext,
+  performancePoint,
+  scoredResponse,
+} from '../../helpers/confidence';
 
 describe('ConfidenceScorer', () => {
   let scorer: ConfidenceScorer;
   let config: ConfidenceConfig;
 
   // Mock response data
-  const mockResponse: ScoredResponse = {
+  const mockResponse: ScoredResponse = scoredResponse({
     content: 'This is a test response with reasonable length and structure.',
     providerConfidence: 0.9,
+    confidence: 0.9,
+    tokens: { input: 100, output: 50 },
+    cost: 0.001,
     metadata: {},
-  };
+  });
 
   // Mock context data
-  const mockContext: ExecutionContext = {
+  const mockContext: ExecutionContext = executionContext({
     personaId: 'test-persona',
     providerId: 'test-provider',
     domain: 'general',
     complexity: 0.5,
     message: {
       content: 'Test message',
-      role: 'user',
     },
     tokens: {
       input: 100,
@@ -39,24 +46,24 @@ describe('ConfidenceScorer', () => {
     },
     duration: 1000,
     cost: 0.001,
-  };
+  });
 
   // Mock history
   const mockHistory: PerformanceDataPoint[] = [
-    {
+    performancePoint({
       timestamp: Date.now() - 3600000,
       personaId: 'test-persona',
       providerId: 'test-provider',
+      modelId: 'test-model',
       confidence: 0.85,
       latency: 1200,
-      tokensUsed: 150,
+      tokenUsage: { input: 75, output: 75 },
       cost: 0.0015,
-      success: true,
       context: {
         messageType: 'general',
         complexity: 0.5,
       },
-    },
+    }),
   ];
 
   beforeEach(() => {
@@ -139,10 +146,10 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle responses with high provider confidence', () => {
-      const highConfResponse: ScoredResponse = {
+      const highConfResponse: ScoredResponse = scoredResponse({
         ...mockResponse,
         providerConfidence: 0.95,
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         highConfResponse,
@@ -165,10 +172,10 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle responses with low provider confidence', () => {
-      const lowConfResponse: ScoredResponse = {
+      const lowConfResponse: ScoredResponse = scoredResponse({
         ...mockResponse,
         providerConfidence: 0.3,
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         lowConfResponse,
@@ -181,11 +188,11 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle very short responses', () => {
-      const shortResponse: ScoredResponse = {
+      const shortResponse: ScoredResponse = scoredResponse({
         content: 'OK',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         shortResponse,
@@ -197,11 +204,11 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle very long responses', () => {
-      const longResponse: ScoredResponse = {
+      const longResponse: ScoredResponse = scoredResponse({
         content: 'A'.repeat(10000),
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         longResponse,
@@ -416,11 +423,11 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle responses with structured content', () => {
-      const structuredResponse: ScoredResponse = {
+      const structuredResponse: ScoredResponse = scoredResponse({
         content: '```json\n{"status": "success"}\n```',
         providerConfidence: 0.9,
         metadata: {},
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         structuredResponse,
@@ -445,14 +452,13 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle high message complexity', () => {
-      const complexContext: ExecutionContext = {
+      const complexContext: ExecutionContext = executionContext({
         ...mockContext,
         complexity: 0.9,
         message: {
           content: '```typescript\nconst x = 1;\n```\n\nComplex message',
-          role: 'user',
         },
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         mockResponse,
@@ -464,12 +470,11 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle missing optional context fields', () => {
-      const minimalContext: ExecutionContext = {
+      const minimalContext: ExecutionContext = executionContext({
         personaId: 'test',
         providerId: 'test',
         message: {
           content: 'test',
-          role: 'user',
         },
         tokens: {
           input: 10,
@@ -477,7 +482,7 @@ describe('ConfidenceScorer', () => {
         },
         duration: 100,
         cost: 0.0001,
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         mockResponse,
@@ -489,13 +494,13 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle zero tokens input', () => {
-      const zeroTokenContext: ExecutionContext = {
+      const zeroTokenContext: ExecutionContext = executionContext({
         ...mockContext,
         tokens: {
           input: 0,
           output: 100,
         },
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         mockResponse,
@@ -507,10 +512,10 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle very high latency', () => {
-      const highLatencyContext: ExecutionContext = {
+      const highLatencyContext: ExecutionContext = executionContext({
         ...mockContext,
         duration: 50000,
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         mockResponse,
@@ -522,10 +527,10 @@ describe('ConfidenceScorer', () => {
     });
 
     it('should handle very high cost', () => {
-      const highCostContext: ExecutionContext = {
+      const highCostContext: ExecutionContext = executionContext({
         ...mockContext,
         cost: 5,
-      };
+      });
 
       const confidence = scorer.computeConfidence(
         mockResponse,

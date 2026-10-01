@@ -59,7 +59,9 @@ async function run(source: string, options: RunOptions = {}) {
   runtime.load(parsed.value.program);
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
 
   const sleeps: number[] = [];
   const executor = new WorkflowExecutor({
@@ -69,7 +71,9 @@ async function run(source: string, options: RunOptions = {}) {
       sleeps.push(ms);
     },
   });
-  executor.on((event) => events.push(event));
+  executor.on((event) => {
+    events.push(event);
+  });
 
   const personas = new Map(
     runtime.getAllPersonas().map((p) => [p.getState().name, p])

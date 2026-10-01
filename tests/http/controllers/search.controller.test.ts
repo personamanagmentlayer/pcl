@@ -9,6 +9,7 @@ import * as searchController from '../../../src/http/controllers/search.controll
 import * as searchService from '../../../src/http/services/search.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
 import { mockResponse } from '../../helpers/http';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock dependencies
 vi.mock('../../../src/http/services/search.service.js');
@@ -102,7 +103,7 @@ describe('Search Controller', () => {
       mockRequest = {
         query: {
           q: 'python expert',
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           fuzzy: 'true',
           highlight: 'true',
           limit: '10',
@@ -203,7 +204,7 @@ describe('Search Controller', () => {
       mockRequest = {
         query: {
           q: 'testing',
-          type: 'skill',
+          type: ArtifactType.SKILL,
         },
       };
 

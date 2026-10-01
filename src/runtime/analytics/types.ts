@@ -37,6 +37,17 @@ export interface PerformanceDataPoint {
   /** Optional user feedback quality score (0-1) */
   quality?: number;
 
+  /**
+   * Whether the request succeeded.
+   *
+   * Absent means "not recorded", which is how every point written before this
+   * existed reads; `errorRate` counts only the points that say.
+   */
+  success?: boolean;
+
+  /** Failure message, when `success` is false. */
+  error?: string;
+
   /** Execution context */
   context: {
     /** Type of message (code, analysis, creative, general) */

@@ -170,7 +170,7 @@ describe('PerformanceTracker', () => {
       const start = now - 1000;
       const end = now + 1000;
 
-      const results = tracker.query({ startTime: start, endTime: end });
+      const results = tracker.query({ timeRange: { start, end } });
 
       expect(results.length).toBeGreaterThan(0);
     });
@@ -214,12 +214,12 @@ describe('PerformanceTracker', () => {
     it('should track token usage', () => {
       tracker.record(
         createDataPoint({
-          tokenUsage: { input: 100, output: 200, total: 300 },
+          tokenUsage: { input: 100, output: 200 },
         })
       );
       tracker.record(
         createDataPoint({
-          tokenUsage: { input: 50, output: 100, total: 150 },
+          tokenUsage: { input: 50, output: 100 },
         })
       );
 

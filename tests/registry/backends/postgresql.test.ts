@@ -186,7 +186,7 @@ describe('PostgreSQLBackend', () => {
     it('should create artifact', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test Persona',
         slug: 'test-persona',
         description: null,
@@ -235,7 +235,7 @@ describe('PostgreSQLBackend', () => {
     it('should create artifact with tags', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -284,7 +284,7 @@ describe('PostgreSQLBackend', () => {
     it('should create artifact with skills', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -334,7 +334,7 @@ describe('PostgreSQLBackend', () => {
     it('should create artifact with keywords', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -465,7 +465,7 @@ describe('PostgreSQLBackend', () => {
     it('should read existing artifact', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: 'test',
         description: 'Test description',
@@ -507,7 +507,7 @@ describe('PostgreSQLBackend', () => {
     it('should use aggregate queries for related data', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -566,7 +566,7 @@ describe('PostgreSQLBackend', () => {
     it('should filter null values from arrays', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -617,7 +617,7 @@ describe('PostgreSQLBackend', () => {
     it('should update artifact', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -678,7 +678,7 @@ describe('PostgreSQLBackend', () => {
     it('should build dynamic UPDATE query', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Original',
         slug: null,
         description: null,
@@ -724,7 +724,7 @@ describe('PostgreSQLBackend', () => {
     it('should handle update errors', async () => {
       const existing = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,
@@ -1067,7 +1067,7 @@ describe('PostgreSQLBackend', () => {
     it('should use parameterized queries for create', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: "'; DROP TABLE artifacts; --",
         slug: null,
         description: null,
@@ -1171,7 +1171,7 @@ describe('PostgreSQLBackend', () => {
     it('should use pool query for non-transaction operations', async () => {
       const mockRow = {
         id: 'test-id',
-        type: 'persona',
+        type: ArtifactType.PERSONA,
         name: 'Test',
         slug: null,
         description: null,

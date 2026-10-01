@@ -13,6 +13,7 @@ import { SearchQuerySchema } from '../../../src/http/schemas/search.schema';
 import type { CreateArtifactInput } from '../../../src/http/schemas/artifact.schema';
 import { TEST_USERNAME } from '../../helpers/http';
 import { present } from '../../helpers/ast';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // ============================================================================
 // Test Data Helpers
@@ -22,7 +23,7 @@ function createTestArtifact(
   overrides?: Partial<CreateArtifactInput>
 ): CreateArtifactInput {
   return {
-    type: 'persona',
+    type: ArtifactType.PERSONA,
     metadata: {
       name: 'Test Persona',
       description: 'A test persona for searching',
@@ -434,7 +435,7 @@ describe('Type Filtering', () => {
     it('should filter by persona type', async () => {
       await createArtifact(
         createTestArtifact({
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             ...createTestArtifact().metadata,
             name: 'Filter Test Persona',
@@ -458,7 +459,7 @@ describe('Type Filtering', () => {
     it('should filter by skill type', async () => {
       await createArtifact(
         createTestArtifact({
-          type: 'skill',
+          type: ArtifactType.SKILL,
           metadata: {
             ...createTestArtifact().metadata,
             name: 'Filter Test Skill',
@@ -481,7 +482,7 @@ describe('Type Filtering', () => {
     it('should filter by workflow type', async () => {
       await createArtifact(
         createTestArtifact({
-          type: 'workflow',
+          type: ArtifactType.WORKFLOW,
           metadata: {
             ...createTestArtifact().metadata,
             name: 'Filter Test Workflow',
@@ -504,7 +505,7 @@ describe('Type Filtering', () => {
     it('should filter by team type', async () => {
       await createArtifact(
         createTestArtifact({
-          type: 'team',
+          type: ArtifactType.TEAM,
           metadata: {
             ...createTestArtifact().metadata,
             name: 'Filter Test Team',
@@ -527,7 +528,7 @@ describe('Type Filtering', () => {
     it('should exclude non-matching types', async () => {
       await createArtifact(
         createTestArtifact({
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             ...createTestArtifact().metadata,
             name: 'Type Exclude Test',

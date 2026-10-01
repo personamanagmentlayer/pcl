@@ -5,6 +5,7 @@
 
 import { BedrockProvider } from '../../../src/runtime/providers/bedrock';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { message } from '../../helpers/result';
 
 // Mock AWS SDK
 vi.mock('@aws-sdk/client-bedrock-runtime', () => {
@@ -186,8 +187,8 @@ describe('BedrockProvider', () => {
       await provider.generateResponse({
         prompt: 'Follow-up question',
         history: [
-          { from: 'user', content: 'First question', timestamp: Date.now() },
-          { from: 'assistant', content: 'First answer', timestamp: Date.now() },
+          message({ from: 'user', content: 'First question' }),
+          message({ from: 'assistant', content: 'First answer' }),
         ],
       });
 

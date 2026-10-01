@@ -15,6 +15,7 @@ import {
 } from '../../../src/cli/utils/output';
 import type { Artifact } from '../../../src/registry/interfaces';
 import { chalk } from '../../../src/cli/utils/colors';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 describe('Output Formatters', () => {
   // Mock console methods
@@ -205,7 +206,7 @@ describe('Output Formatters', () => {
       const artifacts: Artifact[] = [
         {
           id: 'artifact-123456789',
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'Test Persona',
             version: '1.0.0',
@@ -239,7 +240,7 @@ describe('Output Formatters', () => {
       const artifacts: Artifact[] = [
         {
           id: 'id1',
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'Persona',
             version: '1.0.0',
@@ -255,7 +256,7 @@ describe('Output Formatters', () => {
         },
         {
           id: 'id2',
-          type: 'skill',
+          type: ArtifactType.SKILL,
           metadata: {
             name: 'Skill',
             version: '1.0.0',
@@ -407,7 +408,7 @@ describe('Output Formatters', () => {
   describe('formatArtifactDetails', () => {
     const mockArtifact: Artifact = {
       id: 'artifact-12345',
-      type: 'persona',
+      type: ArtifactType.PERSONA,
       metadata: {
         name: 'Test Persona',
         version: '1.0.0',
@@ -518,7 +519,7 @@ describe('Output Formatters', () => {
     test('handles missing optional fields gracefully', () => {
       const minimalArtifact: Artifact = {
         id: 'min-123',
-        type: 'skill',
+        type: ArtifactType.SKILL,
         metadata: {
           name: 'Minimal',
           version: '1.0.0',

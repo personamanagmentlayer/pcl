@@ -5,6 +5,7 @@
 
 import { AzureOpenAIProvider } from '../../../src/runtime/providers/azure';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { message } from '../../helpers/result';
 
 // Mock OpenAI SDK
 vi.mock('openai', () => {
@@ -239,12 +240,8 @@ describe('AzureOpenAIProvider', () => {
         prompt: 'Current message',
         systemPrompt: 'System instructions',
         history: [
-          { from: 'user', content: 'Previous question', timestamp: Date.now() },
-          {
-            from: 'Assistant',
-            content: 'Previous answer',
-            timestamp: Date.now(),
-          },
+          message({ from: 'user', content: 'Previous question' }),
+          message({ from: 'Assistant', content: 'Previous answer' }),
         ],
         metadata: { persona: 'Assistant' },
       });

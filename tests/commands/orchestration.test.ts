@@ -48,7 +48,9 @@ function build(
   runtime.setDefaultProvider(provider);
 
   const events: RuntimeEvent[] = [];
-  runtime.on((event) => events.push(event));
+  runtime.on((event) => {
+    events.push(event);
+  });
   runtime.load(parsed.value.program);
 
   return { runtime, provider, events };
@@ -458,7 +460,9 @@ describe('debug breakpoint and debug step', () => {
     const counter = counting();
     runtime.setDefaultProvider(counter.provider as never);
     const events: RuntimeEvent[] = [];
-    runtime.on((event) => events.push(event));
+    runtime.on((event) => {
+      events.push(event);
+    });
     runtime.load(parsed.value.program);
     return { runtime, counter, events };
   }

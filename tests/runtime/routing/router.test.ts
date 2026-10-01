@@ -83,7 +83,6 @@ describe('LearnedRouter', () => {
 
     it('should select provider for message', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Write a Python function',
         metadata: {},
       };
@@ -102,7 +101,6 @@ describe('LearnedRouter', () => {
 
     it('should include reasoning in decision', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test message',
         metadata: {},
       };
@@ -119,7 +117,6 @@ describe('LearnedRouter', () => {
 
     it('should include timestamp', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -137,7 +134,6 @@ describe('LearnedRouter', () => {
 
     it('should handle multiple providers', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Complex task',
         metadata: {},
       };
@@ -159,7 +155,6 @@ describe('LearnedRouter', () => {
         providerId === 'provider1' ? { state: 'open' } : { state: 'closed' };
 
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -178,7 +173,6 @@ describe('LearnedRouter', () => {
       const allUnhealthy = () => ({ state: 'open' });
 
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -196,7 +190,6 @@ describe('LearnedRouter', () => {
 
     it('should handle single provider', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -229,7 +222,7 @@ describe('LearnedRouter', () => {
         latency: 100,
         success: true,
         error: undefined,
-        tokenUsage: { input: 10, output: 20, total: 30 },
+        tokenUsage: { input: 10, output: 20 },
         cost: 0.001,
       };
 
@@ -250,7 +243,7 @@ describe('LearnedRouter', () => {
           latency: 100 + i,
           success: true,
           error: undefined,
-          tokenUsage: { input: 10, output: 20, total: 30 },
+          tokenUsage: { input: 10, output: 20 },
           cost: 0.001,
         });
       }
@@ -268,7 +261,6 @@ describe('LearnedRouter', () => {
       });
 
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -290,7 +282,6 @@ describe('LearnedRouter', () => {
       });
 
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Test',
         metadata: {},
       };
@@ -315,7 +306,6 @@ describe('LearnedRouter', () => {
 
     it('should handle code-related messages', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Write a Python function to parse JSON',
         metadata: {},
       };
@@ -332,7 +322,6 @@ describe('LearnedRouter', () => {
 
     it('should handle vision-related messages', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'Analyze this image',
         metadata: {},
       };
@@ -349,7 +338,6 @@ describe('LearnedRouter', () => {
 
     it('should handle long context messages', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: 'A'.repeat(5000),
         metadata: {},
       };
@@ -366,7 +354,6 @@ describe('LearnedRouter', () => {
 
     it('should handle empty messages', () => {
       const message: RoutingMessage = {
-        role: 'user',
         content: '',
         metadata: {},
       };

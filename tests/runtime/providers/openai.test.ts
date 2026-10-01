@@ -5,6 +5,7 @@
 
 import { OpenAIProvider } from '../../../src/runtime/providers/openai';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { message } from '../../helpers/result';
 
 // Mock OpenAI SDK
 vi.mock('openai', () => {
@@ -232,8 +233,8 @@ describe('OpenAIProvider', () => {
         prompt: 'Follow-up question',
         systemPrompt: 'System',
         history: [
-          { from: 'user', content: 'First', timestamp: Date.now() },
-          { from: 'Assistant', content: 'Answer', timestamp: Date.now() },
+          message({ from: 'user', content: 'First' }),
+          message({ from: 'Assistant', content: 'Answer' }),
         ],
         metadata: { persona: 'Assistant' },
       });

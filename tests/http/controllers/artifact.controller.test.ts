@@ -9,6 +9,7 @@ import * as artifactController from '../../../src/http/controllers/artifact.cont
 import * as artifactService from '../../../src/http/services/artifact.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
 import { mockResponse, partialUser, testUser } from '../../helpers/http';
+import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock dependencies
 vi.mock('../../../src/http/services/artifact.service.js');
@@ -117,7 +118,7 @@ describe('Artifact Controller', () => {
     it('should handle validation errors from Zod schema', async () => {
       mockRequest = {
         body: {
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           metadata: {
             name: 'X', // Too short
             description: 'Short', // Too short
@@ -592,7 +593,7 @@ describe('Artifact Controller', () => {
     it('should handle query parameters', async () => {
       mockRequest = {
         query: {
-          type: 'persona',
+          type: ArtifactType.PERSONA,
           tags: 'test,coding',
           limit: '10',
           offset: '5',

@@ -37,6 +37,7 @@ describe('AnalyticsStore', () => {
     config = {
       enabled: true,
       retention: 30, // 30 days
+      storage: 'memory',
       maxDataPoints: 1000,
     };
     store = new AnalyticsStore(config);
@@ -49,7 +50,11 @@ describe('AnalyticsStore', () => {
     });
 
     it('should use default max data points', () => {
-      const customStore = new AnalyticsStore({ enabled: true, retention: 0 });
+      const customStore = new AnalyticsStore({
+        enabled: true,
+        retention: 0,
+        storage: 'memory',
+      });
       expect(customStore).toBeDefined();
     });
   });
@@ -66,6 +71,7 @@ describe('AnalyticsStore', () => {
       const disabledStore = new AnalyticsStore({
         enabled: false,
         retention: 0,
+        storage: 'memory',
       });
       const dataPoint = createDataPoint();
 
@@ -86,6 +92,7 @@ describe('AnalyticsStore', () => {
       const smallStore = new AnalyticsStore({
         enabled: true,
         retention: 0,
+        storage: 'memory',
         maxDataPoints: 100,
       });
 
@@ -103,6 +110,7 @@ describe('AnalyticsStore', () => {
       const shortRetentionStore = new AnalyticsStore({
         enabled: true,
         retention: 1, // 1 day
+        storage: 'memory',
         maxDataPoints: 1000,
       });
 
@@ -121,6 +129,7 @@ describe('AnalyticsStore', () => {
       const noRetentionStore = new AnalyticsStore({
         enabled: true,
         retention: 0,
+        storage: 'memory',
         maxDataPoints: 1000,
       });
 
@@ -563,6 +572,7 @@ describe('AnalyticsStore', () => {
       const shortRetentionStore = new AnalyticsStore({
         enabled: true,
         retention: 1,
+        storage: 'memory',
         maxDataPoints: 1000,
       });
 
