@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import * as versionController from '../../../src/http/controllers/version.controller.js';
 import * as versionService from '../../../src/http/services/version.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
+import { mockResponse, testUser } from '../../helpers/http';
 
 // Mock dependencies
 vi.mock('../../../src/http/services/version.service.js');
@@ -15,7 +16,7 @@ vi.mock('../../../src/http/utils/response.js');
 
 describe('Version Controller', () => {
   let mockRequest: Partial<Request>;
-  let mockResponse: Partial<Response>;
+  let mockedResponse: Response;
   let mockNext: NextFunction;
   let statusMock: ReturnType<typeof vi.fn>;
   let jsonMock: ReturnType<typeof vi.fn>;
@@ -23,13 +24,10 @@ describe('Version Controller', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    jsonMock = vi.fn();
-    statusMock = vi.fn().mockReturnValue({ json: jsonMock });
-
-    mockResponse = {
-      status: statusMock,
-      json: jsonMock,
-    };
+    const mocked = mockResponse();
+    jsonMock = mocked.json;
+    statusMock = mocked.status;
+    mockedResponse = mocked.res;
 
     mockNext = vi.fn();
   });
@@ -62,7 +60,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
         body: validVersionData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.createVersion).mockResolvedValue(
@@ -71,7 +69,7 @@ describe('Version Controller', () => {
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -81,7 +79,7 @@ describe('Version Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockCreatedVersion,
         201
       );
@@ -97,7 +95,7 @@ describe('Version Controller', () => {
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -113,7 +111,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { artifactId: ['artifact_123', 'artifact_456'] as any },
         body: validVersionData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.createVersion).mockResolvedValue(
@@ -122,7 +120,7 @@ describe('Version Controller', () => {
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -140,12 +138,12 @@ describe('Version Controller', () => {
           version: 'invalid-version',
           source: 'test source code here',
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -160,12 +158,12 @@ describe('Version Controller', () => {
           version: '1.0.0',
           source: 'short', // Too short
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -182,12 +180,12 @@ describe('Version Controller', () => {
             changelog: 'x'.repeat(2001), // Too long
           },
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -201,12 +199,12 @@ describe('Version Controller', () => {
           version: 'bad',
           source: 'x',
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -219,7 +217,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
         body: validVersionData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const dbError = new Error('Database connection failed');
@@ -227,7 +225,7 @@ describe('Version Controller', () => {
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -238,7 +236,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
         body: validVersionData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const conflictError = new Error('Version already exists');
@@ -246,7 +244,7 @@ describe('Version Controller', () => {
 
       await versionController.create(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -282,7 +280,7 @@ describe('Version Controller', () => {
 
       await versionController.getByVersion(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -291,7 +289,7 @@ describe('Version Controller', () => {
         '1.5.0'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockVersion,
         200
       );
@@ -311,7 +309,7 @@ describe('Version Controller', () => {
 
       await versionController.getByVersion(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -335,7 +333,7 @@ describe('Version Controller', () => {
 
       await versionController.getByVersion(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -357,7 +355,7 @@ describe('Version Controller', () => {
 
       await versionController.getByVersion(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -376,7 +374,7 @@ describe('Version Controller', () => {
 
       await versionController.getByVersion(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -432,7 +430,7 @@ describe('Version Controller', () => {
 
       await versionController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -440,7 +438,7 @@ describe('Version Controller', () => {
         'artifact_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockListResponse,
         200
       );
@@ -457,7 +455,7 @@ describe('Version Controller', () => {
 
       await versionController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -478,12 +476,12 @@ describe('Version Controller', () => {
 
       await versionController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         emptyResponse,
         200
       );
@@ -499,7 +497,7 @@ describe('Version Controller', () => {
 
       await versionController.list(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -538,7 +536,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { versionId: 'version_123' },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.updateVersion).mockResolvedValue(
@@ -547,7 +545,7 @@ describe('Version Controller', () => {
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -557,7 +555,7 @@ describe('Version Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockUpdatedVersion,
         200
       );
@@ -572,7 +570,7 @@ describe('Version Controller', () => {
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -588,7 +586,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { versionId: ['version_123', 'version_456'] as any },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.updateVersion).mockResolvedValue(
@@ -597,7 +595,7 @@ describe('Version Controller', () => {
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -614,12 +612,12 @@ describe('Version Controller', () => {
         body: {
           source: 'x', // Too short
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -634,7 +632,7 @@ describe('Version Controller', () => {
             deprecated: true,
           },
         },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.updateVersion).mockResolvedValue(
@@ -643,7 +641,7 @@ describe('Version Controller', () => {
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -654,7 +652,7 @@ describe('Version Controller', () => {
       mockRequest = {
         params: { versionId: 'version_123' },
         body: updateData,
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const forbiddenError = new Error('Not authorized');
@@ -662,7 +660,7 @@ describe('Version Controller', () => {
 
       await versionController.update(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -674,14 +672,14 @@ describe('Version Controller', () => {
     it('should delete version successfully', async () => {
       mockRequest = {
         params: { versionId: 'version_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.deleteVersion).mockResolvedValue(undefined);
 
       await versionController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -690,7 +688,7 @@ describe('Version Controller', () => {
         'user_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { message: 'Version deleted successfully' },
         200
       );
@@ -704,7 +702,7 @@ describe('Version Controller', () => {
 
       await versionController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -715,14 +713,14 @@ describe('Version Controller', () => {
     it('should handle array params', async () => {
       mockRequest = {
         params: { versionId: ['version_123'] as any },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       vi.mocked(versionService.deleteVersion).mockResolvedValue(undefined);
 
       await versionController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -735,7 +733,7 @@ describe('Version Controller', () => {
     it('should call next on error', async () => {
       mockRequest = {
         params: { versionId: 'version_123' },
-        user: { sub: 'user_123', username: 'testuser' },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
       const error = new Error('Version has dependencies');
@@ -743,7 +741,7 @@ describe('Version Controller', () => {
 
       await versionController.deleteById(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -763,7 +761,7 @@ describe('Version Controller', () => {
 
       await versionController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -771,7 +769,7 @@ describe('Version Controller', () => {
         'version_123'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { message: 'Download tracked' },
         200
       );
@@ -789,7 +787,7 @@ describe('Version Controller', () => {
 
       await versionController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -809,7 +807,7 @@ describe('Version Controller', () => {
 
       await versionController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -828,7 +826,7 @@ describe('Version Controller', () => {
 
       await versionController.download(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -865,7 +863,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -874,7 +872,7 @@ describe('Version Controller', () => {
         true
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockLatestVersion,
         200
       );
@@ -892,7 +890,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -914,7 +912,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -936,7 +934,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -958,7 +956,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -979,7 +977,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -999,7 +997,7 @@ describe('Version Controller', () => {
 
       await versionController.latest(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 

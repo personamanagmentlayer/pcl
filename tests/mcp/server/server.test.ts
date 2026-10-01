@@ -18,6 +18,12 @@ import type {
 } from '../../../src/mcp/types/mcp';
 import { MCP_VERSION, McpMethod } from '../../../src/mcp/types/mcp';
 import { JsonRpcErrorCode } from '../../../src/mcp/types/jsonrpc';
+import {
+  listingOf,
+  resultOf,
+  textOf,
+  toolResultOf,
+} from '../../helpers/jsonrpc';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MOCK TRANSPORT
@@ -360,13 +366,10 @@ describe('PclMcpServer - Initialize Request', () => {
     });
 
     expect(response.id).toBe(1);
-    expect('result' in response).toBe(true);
 
-    if ('result' in response) {
-      expect(response.result).toHaveProperty('protocolVersion', MCP_VERSION);
-      expect(response.result).toHaveProperty('capabilities');
-      expect(response.result).toHaveProperty('serverInfo');
-    }
+    expect(resultOf(response)).toHaveProperty('protocolVersion', MCP_VERSION);
+    expect(resultOf(response)).toHaveProperty('capabilities');
+    expect(resultOf(response)).toHaveProperty('serverInfo');
   });
 
   it('should reject double initialization', async () => {
@@ -488,12 +491,9 @@ describe('PclMcpServer - Tools/List Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result).toHaveProperty('tools');
-      expect(Array.isArray(response.result.tools)).toBe(true);
-      expect(response.result.tools).toHaveLength(0);
-    }
+    // `listingOf` already asserts the payload carries a `tools` array, so
+    // the two assertions it replaced are the same check twice.
+    expect(listingOf(response, 'tools')).toHaveLength(0);
   });
 
   it('should list registered tools', async () => {
@@ -512,11 +512,9 @@ describe('PclMcpServer - Tools/List Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.tools).toHaveLength(1);
-      expect(response.result.tools[0].name).toBe('test-tool');
-    }
+    const tools = listingOf(response, 'tools');
+    expect(tools).toHaveLength(1);
+    expect(tools[0].name).toBe('test-tool');
   });
 
   it('should reject tools/list when not initialized', async () => {
@@ -594,11 +592,8 @@ describe('PclMcpServer - Tools/Call Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toHaveLength(1);
-      expect(response.result.content[0].text).toBe('hello');
-    }
+    expect(toolResultOf(response).content).toHaveLength(1);
+    expect(textOf(response)).toBe('hello');
   });
 
   it('should return error for non-existent tool', async () => {
@@ -707,10 +702,7 @@ describe('PclMcpServer - Resources/List Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.resources).toHaveLength(0);
-    }
+    expect(listingOf(response, 'resources')).toHaveLength(0);
   });
 
   it('should list registered resources', async () => {
@@ -733,11 +725,9 @@ describe('PclMcpServer - Resources/List Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.resources).toHaveLength(1);
-      expect(response.result.resources[0].uri).toBe('test://resource/1');
-    }
+    const resources = listingOf(response, 'resources');
+    expect(resources).toHaveLength(1);
+    expect(resources[0].uri).toBe('test://resource/1');
   });
 
   it('should reject resources/list when not initialized', async () => {
@@ -806,11 +796,12 @@ describe('PclMcpServer - Resources/Read Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.uri).toBe('test://resource/1');
-      expect(response.result.text).toBe('Hello, world!');
-    }
+    const content = resultOf<{ uri: string; text: string }>(
+      response,
+      'resources/read'
+    );
+    expect(content.uri).toBe('test://resource/1');
+    expect(content.text).toBe('Hello, world!');
   });
 
   it('should return error for non-existent resource', async () => {
@@ -894,10 +885,7 @@ describe('PclMcpServer - Shutdown Request', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result).toBeNull();
-    }
+    expect(resultOf(response)).toBeNull();
     expect(transport.isConnected()).toBe(false);
   });
 

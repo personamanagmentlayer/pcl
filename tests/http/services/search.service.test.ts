@@ -9,7 +9,10 @@ import {
 } from '../../../src/http/services/search.service';
 import { createArtifact } from '../../../src/http/services/artifact.service';
 import type { SearchQuery } from '../../../src/http/schemas/search.schema';
+import { SearchQuerySchema } from '../../../src/http/schemas/search.schema';
 import type { CreateArtifactInput } from '../../../src/http/schemas/artifact.schema';
+import { TEST_USERNAME } from '../../helpers/http';
+import { present } from '../../helpers/ast';
 
 // ============================================================================
 // Test Data Helpers
@@ -26,7 +29,8 @@ function createTestArtifact(
       version: '1.0.0',
       tags: ['test', 'search'],
       slug: `test-${Date.now()}-${Math.random().toString(36).substring(7)}`,
-      author: 'testuser',
+      // No `author` in the metadata: the service records the author from its
+      // `username` argument, so a value here was carried by nothing.
       license: 'MIT',
       repository: 'https://github.com/test/repo',
       keywords: ['testing', 'search'],
@@ -53,7 +57,7 @@ const TEST_USER_ID = 'user_search_test';
 // Full-Text Search Tests
 // ============================================================================
 
-describe.skip('Full-Text Search', () => {
+describe('Full-Text Search', () => {
   describe('searchArtifacts - basic search', () => {
     it('should find artifacts by name', async () => {
       await createArtifact(
@@ -64,7 +68,8 @@ describe.skip('Full-Text Search', () => {
             slug: `code-reviewer-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(createSearchQuery({ q: 'code' }));
@@ -83,7 +88,8 @@ describe.skip('Full-Text Search', () => {
             slug: `python-helper-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(createSearchQuery({ q: 'python' }));
@@ -104,7 +110,8 @@ describe.skip('Full-Text Search', () => {
             slug: `js-frontend-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -127,7 +134,8 @@ describe.skip('Full-Text Search', () => {
             slug: `debugger-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -146,7 +154,8 @@ describe.skip('Full-Text Search', () => {
             slug: `data-analyst-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const lowerResult = await searchArtifacts(
@@ -173,7 +182,8 @@ describe.skip('Full-Text Search', () => {
             slug: `expert-reviewer-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -203,7 +213,8 @@ describe.skip('Full-Text Search', () => {
           },
           published: false,
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(createSearchQuery({ q: 'secret' }));
@@ -225,7 +236,8 @@ describe.skip('Full-Text Search', () => {
             slug: `developer-exact-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -244,7 +256,8 @@ describe.skip('Full-Text Search', () => {
             slug: `developer-fuzzy-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -263,7 +276,8 @@ describe.skip('Full-Text Search', () => {
             slug: `analyzer-fuzzy-exact-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -280,7 +294,7 @@ describe.skip('Full-Text Search', () => {
 // Ranking and Scoring Tests
 // ============================================================================
 
-describe.skip('Ranking and Scoring', () => {
+describe('Ranking and Scoring', () => {
   describe('searchArtifacts - score calculation', () => {
     it('should rank name matches highest', async () => {
       await createArtifact(
@@ -292,7 +306,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `name-match-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
       await createArtifact(
         createTestArtifact({
@@ -303,7 +318,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `desc-match-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -325,7 +341,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `exact-test-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
       await createArtifact(
         createTestArtifact({
@@ -335,7 +352,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `partial-test-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(createSearchQuery({ q: 'test' }));
@@ -354,7 +372,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `sample-score-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(createSearchQuery({ q: 'sample' }));
@@ -386,7 +405,8 @@ describe.skip('Ranking and Scoring', () => {
             slug: `tag-boost-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -409,7 +429,7 @@ describe.skip('Ranking and Scoring', () => {
 // Type Filtering Tests
 // ============================================================================
 
-describe.skip('Type Filtering', () => {
+describe('Type Filtering', () => {
   describe('searchArtifacts - type filter', () => {
     it('should filter by persona type', async () => {
       await createArtifact(
@@ -421,7 +441,8 @@ describe.skip('Type Filtering', () => {
             slug: `filter-persona-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -444,7 +465,8 @@ describe.skip('Type Filtering', () => {
             slug: `filter-skill-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -466,7 +488,8 @@ describe.skip('Type Filtering', () => {
             slug: `filter-workflow-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -488,7 +511,8 @@ describe.skip('Type Filtering', () => {
             slug: `filter-team-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -510,7 +534,8 @@ describe.skip('Type Filtering', () => {
             slug: `exclude-persona-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -541,7 +566,8 @@ describe('Pagination', () => {
               slug: `pagination-${i}-${Date.now()}`,
             },
           }),
-          TEST_USER_ID
+          TEST_USER_ID,
+          TEST_USERNAME
         );
       }
 
@@ -571,7 +597,8 @@ describe('Pagination', () => {
               slug: `hasmore-${i}-${Date.now()}`,
             },
           }),
-          TEST_USER_ID
+          TEST_USER_ID,
+          TEST_USERNAME
         );
       }
 
@@ -593,7 +620,8 @@ describe('Pagination', () => {
             slug: `end-test-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -614,21 +642,23 @@ describe('Pagination', () => {
       expect(result.pagination.hasMore).toBe(false);
     });
 
-    it('should use default limit of 20', async () => {
-      const query = createSearchQuery({ q: 'test' });
-      delete query.limit;
+    // The window's defaults are the schema's: `searchArtifacts` takes a query
+    // that has already been validated, and reads `limit`/`offset` from it. The
+    // previous form deleted the field and asserted on the service, which is
+    // the layer that does not decide it.
+    it('defaults the window to 20 from offset 0, at the schema', () => {
+      const parsed = SearchQuerySchema.parse({ q: 'test' });
 
-      const result = await searchArtifacts(query);
-
-      expect(result.pagination.limit).toBe(20);
+      expect(parsed.limit).toBe(20);
+      expect(parsed.offset).toBe(0);
     });
 
-    it('should use default offset of 0', async () => {
-      const query = createSearchQuery({ q: 'test' });
-      delete query.offset;
+    it('honours the window the schema produced', async () => {
+      const result = await searchArtifacts(
+        SearchQuerySchema.parse({ q: 'test', limit: '5', offset: '0' })
+      );
 
-      const result = await searchArtifacts(query);
-
+      expect(result.pagination.limit).toBe(5);
       expect(result.pagination.offset).toBe(0);
     });
   });
@@ -649,7 +679,8 @@ describe('Highlighting', () => {
             slug: `highlight-name-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -679,7 +710,8 @@ describe('Highlighting', () => {
             slug: `highlight-desc-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -704,7 +736,8 @@ describe('Highlighting', () => {
             slug: `highlight-tag-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -729,7 +762,8 @@ describe('Highlighting', () => {
             slug: `no-highlight-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -750,7 +784,8 @@ describe('Highlighting', () => {
             slug: `xss-test-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await searchArtifacts(
@@ -761,10 +796,21 @@ describe('Highlighting', () => {
         r.artifact.metadata.name.includes('script')
       );
 
-      if (found && found.highlights && found.highlights.name) {
-        expect(found.highlights.name[0]).not.toContain('<script>');
-        expect(found.highlights.name[0]).toContain('&lt;script&gt;');
-      }
+      // Asserted, not conditional: `if (found && …)` skipped the whole check
+      // when nothing was found, which was every run while the published filter
+      // was broken.
+      const highlighted = present(
+        found?.highlights?.name?.[0],
+        'the highlighted name'
+      );
+
+      // The search term splits the escaped sequence — the output is
+      // `&lt;<em>script</em>&gt;` — so the assertion is that the only markup
+      // emitted is the emphasis, and every `<` of the input was escaped.
+      expect(highlighted).not.toContain('<script>');
+      expect(highlighted.replace(/<\/?em>/g, '')).not.toContain('<');
+      expect(highlighted).toContain('&lt;');
+      expect(highlighted).toContain('&gt;');
     });
   });
 });
@@ -827,7 +873,7 @@ describe('Performance', () => {
 // Search Suggestions Tests
 // ============================================================================
 
-describe.skip('Search Suggestions', () => {
+describe('Search Suggestions', () => {
   describe('getSearchSuggestions', () => {
     it('should return suggestions from artifact names', async () => {
       await createArtifact(
@@ -838,7 +884,8 @@ describe.skip('Search Suggestions', () => {
             slug: `suggest-name-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await getSearchSuggestions('suggestion');
@@ -856,7 +903,8 @@ describe.skip('Search Suggestions', () => {
             slug: `suggest-tag-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await getSearchSuggestions('unique-suggest');
@@ -874,7 +922,8 @@ describe.skip('Search Suggestions', () => {
             slug: `suggest-keyword-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await getSearchSuggestions('unique-keyword');
@@ -900,7 +949,8 @@ describe.skip('Search Suggestions', () => {
             slug: `case-suggest-${Date.now()}`,
           },
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const lower = await getSearchSuggestions('case');
@@ -932,7 +982,8 @@ describe.skip('Search Suggestions', () => {
           },
           published: false,
         }),
-        TEST_USER_ID
+        TEST_USER_ID,
+        TEST_USERNAME
       );
 
       const result = await getSearchSuggestions('unpublished');
@@ -988,7 +1039,8 @@ describe('Edge Cases', () => {
           slug: `unicode-${Date.now()}`,
         },
       }),
-      TEST_USER_ID
+      TEST_USER_ID,
+      TEST_USERNAME
     );
 
     const result = await searchArtifacts(createSearchQuery({ q: 'café' }));
@@ -1021,7 +1073,8 @@ describe('Edge Cases', () => {
           slug: `no-tags-${Date.now()}`,
         },
       }),
-      TEST_USER_ID
+      TEST_USER_ID,
+      TEST_USERNAME
     );
 
     const result = await searchArtifacts(createSearchQuery({ q: 'test' }));
@@ -1038,7 +1091,7 @@ describe('Edge Cases', () => {
     });
     delete artifactWithoutKeywords.metadata.keywords;
 
-    await createArtifact(artifactWithoutKeywords, TEST_USER_ID);
+    await createArtifact(artifactWithoutKeywords, TEST_USER_ID, TEST_USERNAME);
 
     const result = await searchArtifacts(createSearchQuery({ q: 'test' }));
 

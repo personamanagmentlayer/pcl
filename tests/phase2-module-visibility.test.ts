@@ -13,6 +13,7 @@
 
 import { parse } from '../src/parser';
 import { analyze } from '../src/semantic';
+import { expectOk } from './helpers/result';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MODULE VISIBILITY TESTS
@@ -362,7 +363,7 @@ describe('Phase 2: Module Visibility', () => {
 
       expect(result.ok).toBe(true);
       // Allow some warnings but no errors for complex scenarios
-      expect(result.value.errors).toHaveLength(0);
+      expect(expectOk(result).errors).toHaveLength(0);
     });
 
     it('should handle import and export combinations', () => {
@@ -392,7 +393,7 @@ describe('Phase 2: Module Visibility', () => {
 
       expect(result.ok).toBe(true);
       // Allow some warnings but no errors for import/export combinations
-      expect(result.value.errors).toHaveLength(0);
+      expect(expectOk(result).errors).toHaveLength(0);
     });
   });
 

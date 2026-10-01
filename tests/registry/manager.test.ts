@@ -9,6 +9,7 @@ import { MemoryBackend } from '../../src/registry/backends/memory';
 import type { Artifact } from '../../src/registry/interfaces';
 import { ArtifactType } from '../../src/registry/interfaces';
 import { RegistryManager } from '../../src/registry/manager';
+import { expectOk } from '../helpers/result';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TEST HELPERS
@@ -441,7 +442,7 @@ describe('RegistryManager - CRUD Operations', () => {
     if (createResult.ok) {
       const deleteResult = await manager.delete(createResult.value.id);
       expect(deleteResult.ok).toBe(true);
-      expect(deleteResult.value).toBe(true);
+      expect(expectOk(deleteResult)).toBe(true);
     }
   });
 });

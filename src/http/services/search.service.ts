@@ -10,6 +10,17 @@ import type {
 import { listArtifacts } from './artifact.service.js';
 
 /**
+ * How many published artifacts the full-text search scores in one pass.
+ *
+ * Bounded on purpose: the corpus is read into memory, and an unbounded read
+ * would make a large registry a slow request rather than a reported limit.
+ */
+const SEARCH_CORPUS_LIMIT = 1000;
+
+/** How many published artifacts contribute to the suggestion vocabulary. */
+const SUGGESTION_CORPUS_LIMIT = 100;
+
+/**
  * Calculate fuzzy match score (Levenshtein-based similarity)
  */
 function calculateSimilarity(str1: string, str2: string): number {
@@ -89,10 +100,14 @@ export async function searchArtifacts(
   const startTime = Date.now();
 
   // Get all published artifacts
+  // Typed, not cast: these were `'true' as any` and `'1000' as any`, and the
+  // store compares `a.published === query.published` — so `true === 'true'`
+  // was false for every artifact and full-text search could never return a
+  // single result. Measured on 2026-10-01: searchArtifacts total was always 0.
   const { artifacts } = await listArtifacts({
-    published: 'true' as any,
-    limit: '1000' as any, // Get more for searching
-    offset: '0' as any,
+    published: true,
+    limit: SEARCH_CORPUS_LIMIT,
+    offset: 0,
   });
 
   const searchTerms = query.q
@@ -209,8 +224,10 @@ export async function searchArtifacts(
     .sort((a, b) => b.score - a.score);
 
   // Paginate
-  const limit = query.limit ? parseInt(query.limit as any, 10) : 20;
-  const offset = query.offset ? parseInt(query.offset as any, 10) : 0;
+  // `SearchQuery` leaves these numeric with their own defaults applied, so
+  // there is nothing to parse. `query.limit ? … : 20` also sent `limit: 0` to
+  // the default instead of returning an empty page.
+  const { limit, offset } = query;
   const total = scoredResults.length;
   const paginatedResults = scoredResults.slice(offset, offset + limit);
 
@@ -235,10 +252,12 @@ export async function searchArtifacts(
 export async function getSearchSuggestions(
   query: string
 ): Promise<SearchSuggestions> {
+  // Typed for the same reason as the search corpus above: `'true' as any`
+  // made the published filter match nothing, so suggestions were always empty.
   const { artifacts } = await listArtifacts({
-    published: 'true' as any,
-    limit: '100' as any,
-    offset: '0' as any,
+    published: true,
+    limit: SUGGESTION_CORPUS_LIMIT,
+    offset: 0,
   });
 
   const lowerQuery = query.toLowerCase();

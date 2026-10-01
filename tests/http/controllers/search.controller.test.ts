@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import * as searchController from '../../../src/http/controllers/search.controller.js';
 import * as searchService from '../../../src/http/services/search.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
+import { mockResponse } from '../../helpers/http';
 
 // Mock dependencies
 vi.mock('../../../src/http/services/search.service.js');
@@ -15,7 +16,7 @@ vi.mock('../../../src/http/utils/response.js');
 
 describe('Search Controller', () => {
   let mockRequest: Partial<Request>;
-  let mockResponse: Partial<Response>;
+  let mockedResponse: Response;
   let mockNext: NextFunction;
   let statusMock: ReturnType<typeof vi.fn>;
   let jsonMock: ReturnType<typeof vi.fn>;
@@ -23,13 +24,10 @@ describe('Search Controller', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    jsonMock = vi.fn();
-    statusMock = vi.fn().mockReturnValue({ json: jsonMock });
-
-    mockResponse = {
-      status: statusMock,
-      json: jsonMock,
-    };
+    const mocked = mockResponse();
+    jsonMock = mocked.json;
+    statusMock = mocked.status;
+    mockedResponse = mocked.res;
 
     mockNext = vi.fn();
   });
@@ -85,7 +83,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -93,7 +91,7 @@ describe('Search Controller', () => {
         expect.objectContaining({ q: 'python' })
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockSearchResults,
         200
       );
@@ -118,13 +116,13 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(searchService.searchArtifacts).toHaveBeenCalled();
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockSearchResults,
         200
       );
@@ -144,7 +142,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -165,7 +163,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -194,7 +192,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -215,7 +213,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -237,7 +235,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -257,7 +255,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -271,7 +269,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -286,7 +284,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -300,7 +298,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -317,7 +315,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -334,7 +332,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -351,7 +349,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -368,7 +366,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -385,7 +383,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -415,12 +413,12 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         emptyResults,
         200
       );
@@ -436,7 +434,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -458,7 +456,7 @@ describe('Search Controller', () => {
 
         await searchController.search(
           mockRequest as Request,
-          mockResponse as Response,
+          mockedResponse,
           mockNext
         );
 
@@ -477,7 +475,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -495,7 +493,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -513,7 +511,7 @@ describe('Search Controller', () => {
 
       await searchController.search(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -538,13 +536,13 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(searchService.getSearchSuggestions).toHaveBeenCalledWith('pyth');
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         mockSuggestions,
         200
       );
@@ -563,7 +561,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -582,7 +580,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -596,12 +594,12 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { suggestions: [], query: '' },
         200
       );
@@ -615,12 +613,12 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { suggestions: [], query: '' },
         200
       );
@@ -634,12 +632,12 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { suggestions: [], query: '' },
         200
       );
@@ -658,12 +656,12 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockResponse,
+        mockedResponse,
         { suggestions: [], query: 'zzznonexistent' },
         200
       );
@@ -679,7 +677,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -698,7 +696,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -717,7 +715,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -736,7 +734,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -758,7 +756,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -782,7 +780,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 
@@ -802,7 +800,7 @@ describe('Search Controller', () => {
 
       await searchController.suggestions(
         mockRequest as Request,
-        mockResponse as Response,
+        mockedResponse,
         mockNext
       );
 

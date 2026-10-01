@@ -182,8 +182,7 @@ class ArtifactStore {
     }
 
     // Paginate
-    const limit = query.limit ? Number.parseInt(query.limit as any, 10) : 20;
-    const offset = query.offset ? Number.parseInt(query.offset as any, 10) : 0;
+    const { limit, offset } = query;
     artifacts = artifacts.slice(offset, offset + limit);
 
     return { artifacts, total };
@@ -432,8 +431,7 @@ export async function listArtifacts(
 ): Promise<ListArtifactsResponse> {
   const { artifacts, total } = await artifactStore.list(query);
 
-  const limit = query.limit ? Number.parseInt(query.limit as any, 10) : 20;
-  const offset = query.offset ? Number.parseInt(query.offset as any, 10) : 0;
+  const { limit, offset } = query;
 
   return {
     artifacts: artifacts.map(toArtifactResponse),

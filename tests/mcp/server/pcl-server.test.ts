@@ -15,6 +15,13 @@ import type {
 } from '../../../src/mcp/types/mcp';
 import { MCP_VERSION, McpMethod } from '../../../src/mcp/types/mcp';
 import type { Runtime } from '../../../src/runtime';
+import {
+  listingOf,
+  resourceOf,
+  textOf,
+  toolResultOf,
+} from '../../helpers/jsonrpc';
+import { present } from '../../helpers/ast';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MOCK TRANSPORT
@@ -150,16 +157,13 @@ describe('PclServer - Initialization', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const toolNames = response.result.tools.map((t: any) => t.name);
-      expect(toolNames).toContain('persona/execute');
-      expect(toolNames).toContain('persona/list');
-      expect(toolNames).toContain('persona/get');
-      expect(toolNames).toContain('team/execute');
-      expect(toolNames).toContain('team/list');
-      expect(toolNames).toContain('team/get');
-    }
+    const toolNames = listingOf(response, 'tools').map((entry) => entry.name);
+    expect(toolNames).toContain('persona/execute');
+    expect(toolNames).toContain('persona/list');
+    expect(toolNames).toContain('persona/get');
+    expect(toolNames).toContain('team/execute');
+    expect(toolNames).toContain('team/list');
+    expect(toolNames).toContain('team/get');
   });
 
   it('should register PCL resources automatically', async () => {
@@ -191,12 +195,9 @@ describe('PclServer - Initialization', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const uris = response.result.resources.map((r: any) => r.uri);
-      expect(uris).toContain('pcl://persona/{id}');
-      expect(uris).toContain('pcl://team/{id}');
-    }
+    const uris = listingOf(response, 'resources').map((entry) => entry.uri);
+    expect(uris).toContain('pcl://persona/{id}');
+    expect(uris).toContain('pcl://team/{id}');
   });
 });
 
@@ -246,12 +247,9 @@ describe('PclServer - persona/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-      expect(response.result.content).toHaveLength(1);
-      expect(response.result.content[0].type).toBe('text');
-    }
+    expect(toolResultOf(response).content).toBeDefined();
+    expect(toolResultOf(response).content).toHaveLength(1);
+    expect(toolResultOf(response).content[0].type).toBe('text');
   });
 
   it('should execute persona with context', async () => {
@@ -269,10 +267,7 @@ describe('PclServer - persona/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-    }
+    expect(toolResultOf(response).content).toBeDefined();
   });
 
   it('should return error for non-existent persona', async () => {
@@ -289,11 +284,8 @@ describe('PclServer - persona/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('not found');
   });
 
   it('should activate persona if not active', async () => {
@@ -336,10 +328,7 @@ describe('PclServer - persona/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-    }
+    expect(toolResultOf(response).isError).toBe(true);
   });
 });
 
@@ -386,13 +375,10 @@ describe('PclServer - persona/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toHaveLength(1);
-      const text = response.result.content[0].text;
-      expect(text).toContain('Developer');
-      expect(text).toContain('Analyst');
-    }
+    expect(toolResultOf(response).content).toHaveLength(1);
+    const text = textOf(response);
+    expect(text).toContain('Developer');
+    expect(text).toContain('Analyst');
   });
 
   it('should indicate persona activation status', async () => {
@@ -408,12 +394,9 @@ describe('PclServer - persona/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('active');
-      expect(text).toContain('inactive');
-    }
+    const text = textOf(response);
+    expect(text).toContain('active');
+    expect(text).toContain('inactive');
   });
 
   it('should handle empty persona list', async () => {
@@ -449,12 +432,7 @@ describe('PclServer - persona/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content[0].text).toContain(
-        'No personas available'
-      );
-    }
+    expect(textOf(response)).toContain('No personas available');
   });
 });
 
@@ -503,15 +481,12 @@ describe('PclServer - persona/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Persona');
-      expect(text).toContain('Developer');
-      expect(text).toContain('Status');
-      expect(text).toContain('Tone');
-      expect(text).toContain('Skills');
-    }
+    const text = textOf(response);
+    expect(text).toContain('Persona');
+    expect(text).toContain('Developer');
+    expect(text).toContain('Status');
+    expect(text).toContain('Tone');
+    expect(text).toContain('Skills');
   });
 
   it('should include persona stats', async () => {
@@ -527,12 +502,9 @@ describe('PclServer - persona/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Messages Processed');
-      expect(text).toContain('Tokens Used');
-    }
+    const text = textOf(response);
+    expect(text).toContain('Messages Processed');
+    expect(text).toContain('Tokens Used');
   });
 
   it('should return error for non-existent persona', async () => {
@@ -548,11 +520,8 @@ describe('PclServer - persona/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('not found');
   });
 
   it('should handle personas without intent', async () => {
@@ -580,11 +549,8 @@ describe('PclServer - persona/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('N/A');
-    }
+    const text = textOf(response);
+    expect(text).toContain('N/A');
   });
 });
 
@@ -634,11 +600,8 @@ describe('PclServer - team/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-      expect(response.result.content).toHaveLength(1);
-    }
+    expect(toolResultOf(response).content).toBeDefined();
+    expect(toolResultOf(response).content).toHaveLength(1);
   });
 
   it('should execute team with context', async () => {
@@ -656,10 +619,7 @@ describe('PclServer - team/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toBeDefined();
-    }
+    expect(toolResultOf(response).content).toBeDefined();
   });
 
   it('should return error for non-existent team', async () => {
@@ -676,11 +636,8 @@ describe('PclServer - team/execute Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('not found');
   });
 
   it('should activate team if not active', async () => {
@@ -748,14 +705,11 @@ describe('PclServer - team/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content).toHaveLength(1);
-      const text = response.result.content[0].text;
-      expect(text).toContain('CodeReview');
-      expect(text).toContain('members');
-      expect(text).toContain('merge');
-    }
+    expect(toolResultOf(response).content).toHaveLength(1);
+    const text = textOf(response);
+    expect(text).toContain('CodeReview');
+    expect(text).toContain('members');
+    expect(text).toContain('merge');
   });
 
   it('should show team member counts', async () => {
@@ -769,11 +723,8 @@ describe('PclServer - team/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('2 members');
-    }
+    const text = textOf(response);
+    expect(text).toContain('2 members');
   });
 
   it('should handle empty team list', async () => {
@@ -809,10 +760,7 @@ describe('PclServer - team/list Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.content[0].text).toContain('No teams available');
-    }
+    expect(textOf(response)).toContain('No teams available');
   });
 });
 
@@ -861,14 +809,11 @@ describe('PclServer - team/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Team');
-      expect(text).toContain('CodeReview');
-      expect(text).toContain('Members');
-      expect(text).toContain('Merge Mode');
-    }
+    const text = textOf(response);
+    expect(text).toContain('Team');
+    expect(text).toContain('CodeReview');
+    expect(text).toContain('Members');
+    expect(text).toContain('Merge Mode');
   });
 
   it('should include team stats', async () => {
@@ -884,13 +829,10 @@ describe('PclServer - team/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Requests Processed');
-      expect(text).toContain('Consensus Reached');
-      expect(text).toContain('Conflicts Resolved');
-    }
+    const text = textOf(response);
+    expect(text).toContain('Requests Processed');
+    expect(text).toContain('Consensus Reached');
+    expect(text).toContain('Conflicts Resolved');
   });
 
   it('should return error for non-existent team', async () => {
@@ -906,11 +848,8 @@ describe('PclServer - team/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('not found');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('not found');
   });
 
   it('should show member names', async () => {
@@ -926,12 +865,9 @@ describe('PclServer - team/get Tool', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      const text = response.result.content[0].text;
-      expect(text).toContain('Developer');
-      expect(text).toContain('Analyst');
-    }
+    const text = textOf(response);
+    expect(text).toContain('Developer');
+    expect(text).toContain('Analyst');
   });
 });
 
@@ -977,13 +913,14 @@ describe('PclServer - Persona Resources', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('id', 'Developer');
-      expect(response.result.json).toHaveProperty('name', 'Developer');
-      expect(response.result.json).toHaveProperty('config');
-      expect(response.result.json).toHaveProperty('stats');
-    }
+    const payload = present(
+      resourceOf(response).json,
+      'the structured payload'
+    );
+    expect(payload).toHaveProperty('id', 'Developer');
+    expect(payload).toHaveProperty('name', 'Developer');
+    expect(payload).toHaveProperty('config');
+    expect(payload).toHaveProperty('stats');
   });
 
   it('should return error for invalid persona URI', async () => {
@@ -1027,10 +964,11 @@ describe('PclServer - Persona Resources', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('active', true);
-    }
+    const payload = present(
+      resourceOf(response).json,
+      'the structured payload'
+    );
+    expect(payload).toHaveProperty('active', true);
   });
 });
 
@@ -1076,14 +1014,15 @@ describe('PclServer - Team Resources', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      expect(response.result.json).toHaveProperty('id', 'CodeReview');
-      expect(response.result.json).toHaveProperty('name', 'CodeReview');
-      expect(response.result.json).toHaveProperty('members');
-      expect(response.result.json).toHaveProperty('config');
-      expect(response.result.json).toHaveProperty('stats');
-    }
+    const payload = present(
+      resourceOf(response).json,
+      'the structured payload'
+    );
+    expect(payload).toHaveProperty('id', 'CodeReview');
+    expect(payload).toHaveProperty('name', 'CodeReview');
+    expect(payload).toHaveProperty('members');
+    expect(payload).toHaveProperty('config');
+    expect(payload).toHaveProperty('stats');
   });
 
   it('should return error for invalid team URI', async () => {
@@ -1125,12 +1064,13 @@ describe('PclServer - Team Resources', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response && 'json' in response.result) {
-      const members = response.result.json.members as string[];
-      expect(members).toContain('Developer');
-      expect(members).toContain('Analyst');
-    }
+    const payload = present(
+      resourceOf(response).json,
+      'the structured payload'
+    ) as { members: string[] };
+    const members = payload.members;
+    expect(members).toContain('Developer');
+    expect(members).toContain('Analyst');
   });
 });
 
@@ -1181,13 +1121,8 @@ describe('PclServer - Error Handling', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain(
-        'Error listing personas'
-      );
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('Error listing personas');
   });
 
   it('should handle errors in team/list gracefully', async () => {
@@ -1205,11 +1140,8 @@ describe('PclServer - Error Handling', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-      expect(response.result.content[0].text).toContain('Error listing teams');
-    }
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('Error listing teams');
   });
 
   it('should handle non-Error exceptions', async () => {
@@ -1227,9 +1159,6 @@ describe('PclServer - Error Handling', () => {
       id: 1,
     });
 
-    expect('result' in response).toBe(true);
-    if ('result' in response) {
-      expect(response.result.isError).toBe(true);
-    }
+    expect(toolResultOf(response).isError).toBe(true);
   });
 });

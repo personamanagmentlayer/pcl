@@ -27,6 +27,7 @@ import {
 } from '../../src/registry/skill-metadata';
 import { ArtifactType } from '../../src/registry/interfaces';
 import { MockBackend } from './__mocks__/mock-backend';
+import { expectOk } from '../helpers/result';
 
 describe('SkillRegistry', () => {
   let backend: MockBackend;
@@ -106,7 +107,7 @@ describe('SkillRegistry', () => {
       const result = await registry.searchSkills('typescript');
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
     });
 
     it('should filter skills by category', async () => {
@@ -115,9 +116,9 @@ describe('SkillRegistry', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
       expect(
-        result.value?.every(
+        expectOk(result).every(
           (s) => s.metadata.category === SkillCategory.FRAMEWORK
         )
       ).toBe(true);
@@ -130,7 +131,7 @@ describe('SkillRegistry', () => {
 
       expect(result.ok).toBe(true);
       expect(
-        result.value?.every(
+        expectOk(result).every(
           (s) => s.metadata.complexity === SkillComplexity.EXPERT
         )
       ).toBe(true);
@@ -143,7 +144,7 @@ describe('SkillRegistry', () => {
 
       expect(result.ok).toBe(true);
       expect(
-        result.value?.every((s) => s.metadata.tools.includes('Bash'))
+        expectOk(result).every((s) => s.metadata.tools.includes('Bash'))
       ).toBe(true);
     });
 
@@ -180,14 +181,14 @@ describe('SkillRegistry', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeGreaterThan(0);
+      expect(expectOk(result).length).toBeGreaterThan(0);
     });
 
     it('should limit search results', async () => {
       const result = await registry.searchSkills('', {}, { limit: 1 });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(1);
+      expect(expectOk(result).length).toBeLessThanOrEqual(1);
     });
 
     it('should offset search results', async () => {
@@ -203,11 +204,12 @@ describe('SkillRegistry', () => {
     it('should return relevance scores', async () => {
       const result = await registry.searchSkills('typescript');
 
-      expect(result.ok).toBe(true);
-      if (result.value && result.value.length > 0) {
-        expect(result.value[0].relevance).toBeDefined();
-        expect(result.value[0].relevance).toBeGreaterThan(0);
-      }
+      // Asserted, not conditional: `if (result.value && …)` made the whole
+      // block vanish on a failed search, and the test still passed.
+      const results = expectOk(result, 'searchSkills');
+      expect(results.length).toBeGreaterThan(0);
+      expect(results[0].relevance).toBeDefined();
+      expect(results[0].relevance).toBeGreaterThan(0);
     });
   });
 
@@ -231,15 +233,15 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get skill by ID', async () => {
       const result = await registry.getSkill(skillId);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.id).toBe(skillId);
-      expect(result.value?.metadata.name).toBe('Test Skill');
+      expect(expectOk(result).id).toBe(skillId);
+      expect(expectOk(result).metadata.name).toBe('Test Skill');
     });
 
     it('should fail for non-existent skill', async () => {
@@ -262,7 +264,7 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      const result = await registry.getSkill(persona.value!.id);
+      const result = await registry.getSkill(expectOk(persona).id);
 
       expect(result.ok).toBe(false);
     });
@@ -288,7 +290,7 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should track skill usage', async () => {
@@ -309,8 +311,8 @@ describe('SkillRegistry', () => {
       const result = await registry.getUsageMetrics(skillId);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skillId);
-      expect(result.value?.activations).toBeDefined();
+      expect(expectOk(result).skillId).toBe(skillId);
+      expect(expectOk(result).activations).toBeDefined();
     });
   });
 
@@ -368,9 +370,9 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skill1Id = s1.value!.id;
-      skill2Id = s2.value!.id;
-      skill3Id = s3.value!.id;
+      skill1Id = expectOk(s1).id;
+      skill2Id = expectOk(s2).id;
+      skill3Id = expectOk(s3).id;
     });
 
     it('should check compatibility between skills', async () => {
@@ -380,15 +382,15 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skill1Id);
-      expect(result.value?.results).toHaveLength(2);
+      expect(expectOk(result).skillId).toBe(skill1Id);
+      expect(expectOk(result).results).toHaveLength(2);
     });
 
     it('should calculate compatibility scores', async () => {
       const result = await registry.checkCompatibility(skill1Id, [skill2Id]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.results[0].compatible).toBeDefined();
+      expect(expectOk(result).results[0].compatible).toBeDefined();
     });
 
     it('should calculate overall compatibility score', async () => {
@@ -398,9 +400,9 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.overallScore).toBeDefined();
-      expect(result.value?.overallScore).toBeGreaterThanOrEqual(0);
-      expect(result.value?.overallScore).toBeLessThanOrEqual(100);
+      expect(expectOk(result).overallScore).toBeDefined();
+      expect(expectOk(result).overallScore).toBeGreaterThanOrEqual(0);
+      expect(expectOk(result).overallScore).toBeLessThanOrEqual(100);
     });
 
     it('should handle non-existent skill in compatibility check', async () => {
@@ -409,7 +411,7 @@ describe('SkillRegistry', () => {
       ]);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.results).toHaveLength(0);
+      expect(expectOk(result).results).toHaveLength(0);
     });
   });
 
@@ -433,14 +435,14 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get skill relationships', async () => {
       const result = await registry.getRelationships(skillId);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should add skill relationship', async () => {
@@ -496,14 +498,14 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get skill versions', async () => {
       const result = await registry.getVersions(skillId);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
   });
 
@@ -512,28 +514,28 @@ describe('SkillRegistry', () => {
       const result = await registry.getTrending();
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should get trending skills by category', async () => {
       const result = await registry.getTrending(SkillCategory.LANGUAGE);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should get trending skills for specific period', async () => {
       const result = await registry.getTrending(undefined, 'month', 20);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should limit trending skills', async () => {
       const result = await registry.getTrending(undefined, 'week', 5);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(5);
+      expect(expectOk(result).length).toBeLessThanOrEqual(5);
     });
   });
 
@@ -557,21 +559,21 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get skill recommendations', async () => {
       const result = await registry.getRecommendations(skillId);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should limit recommendations', async () => {
       const result = await registry.getRecommendations(skillId, 3);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.length).toBeLessThanOrEqual(3);
+      expect(expectOk(result).length).toBeLessThanOrEqual(3);
     });
   });
 
@@ -580,7 +582,7 @@ describe('SkillRegistry', () => {
       const result = await registry.getCuratedCollections();
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
   });
 
@@ -589,14 +591,14 @@ describe('SkillRegistry', () => {
       const result = await registry.getSkillBundles();
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should get skill bundles by category', async () => {
       const result = await registry.getSkillBundles(SkillCategory.FRAMEWORK);
 
       expect(result.ok).toBe(true);
-      expect(Array.isArray(result.value)).toBe(true);
+      expect(Array.isArray(expectOk(result))).toBe(true);
     });
 
     it('should create skill bundle', async () => {
@@ -611,10 +613,10 @@ describe('SkillRegistry', () => {
       });
 
       expect(result.ok).toBe(true);
-      expect(result.value?.id).toBeDefined();
-      expect(result.value?.name).toBe('Web Development');
-      expect(result.value?.createdAt).toBeDefined();
-      expect(result.value?.updatedAt).toBeDefined();
+      expect(expectOk(result).id).toBeDefined();
+      expect(expectOk(result).name).toBe('Web Development');
+      expect(expectOk(result).createdAt).toBeDefined();
+      expect(expectOk(result).updatedAt).toBeDefined();
     });
 
     it('should create bundle with all supported categories', async () => {
@@ -631,7 +633,7 @@ describe('SkillRegistry', () => {
         });
 
         expect(result.ok).toBe(true);
-        expect(result.value?.category).toBe(category);
+        expect(expectOk(result).category).toBe(category);
       }
     });
   });
@@ -656,27 +658,27 @@ describe('SkillRegistry', () => {
         deleted: false,
       });
 
-      skillId = created.value!.id;
+      skillId = expectOk(created).id;
     });
 
     it('should get quality metrics', async () => {
       const result = await registry.getQualityMetrics(skillId);
 
       expect(result.ok).toBe(true);
-      expect(result.value?.skillId).toBe(skillId);
-      expect(result.value?.documentationScore).toBeDefined();
-      expect(result.value?.exampleScore).toBeDefined();
-      expect(result.value?.clarityScore).toBeDefined();
-      expect(result.value?.completenessScore).toBeDefined();
-      expect(result.value?.overallScore).toBeDefined();
-      expect(result.value?.tier).toBeDefined();
+      expect(expectOk(result).skillId).toBe(skillId);
+      expect(expectOk(result).documentationScore).toBeDefined();
+      expect(expectOk(result).exampleScore).toBeDefined();
+      expect(expectOk(result).clarityScore).toBeDefined();
+      expect(expectOk(result).completenessScore).toBeDefined();
+      expect(expectOk(result).overallScore).toBeDefined();
+      expect(expectOk(result).tier).toBeDefined();
     });
 
     it('should have valid quality scores', async () => {
       const result = await registry.getQualityMetrics(skillId);
 
       expect(result.ok).toBe(true);
-      const metrics = result.value!;
+      const metrics = expectOk(result);
 
       expect(metrics.documentationScore).toBeGreaterThanOrEqual(0);
       expect(metrics.documentationScore).toBeLessThanOrEqual(100);
@@ -695,7 +697,7 @@ describe('SkillRegistry', () => {
 
       expect(result.ok).toBe(true);
       expect(['bronze', 'silver', 'gold', 'platinum']).toContain(
-        result.value?.tier
+        expectOk(result).tier
       );
     });
   });

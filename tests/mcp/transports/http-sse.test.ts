@@ -11,6 +11,7 @@ import {
   type HttpSseTransportConfig,
 } from '../../../src/mcp/transports/http-sse';
 import type { McpRequest, McpResponse } from '../../../src/mcp/types/mcp';
+import { present } from '../../helpers/ast';
 
 // Mock EventSource
 class MockEventSource extends EventEmitter {
@@ -229,20 +230,22 @@ describe('HttpSseTransport', () => {
         baseUrl: 'http://localhost:3000',
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
       transport.onMessage(() => {});
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      expect(eventSource?.url).toBe('http://localhost:3000/mcp/events');
+      expect(present(opened[0], 'an opened EventSource').url).toBe(
+        'http://localhost:3000/mcp/events'
+      );
 
       (global as any).EventSource = OriginalEventSource;
     });
@@ -493,13 +496,13 @@ describe('HttpSseTransport', () => {
         baseUrl: 'http://localhost:3000',
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
@@ -513,7 +516,9 @@ describe('HttpSseTransport', () => {
         id: 1,
       };
 
-      eventSource?.simulateMessage(JSON.stringify(response));
+      present(opened[0], 'an opened EventSource').simulateMessage(
+        JSON.stringify(response)
+      );
 
       expect(messageHandler).toHaveBeenCalledWith(response);
 
@@ -525,13 +530,13 @@ describe('HttpSseTransport', () => {
         baseUrl: 'http://localhost:3000',
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
@@ -539,13 +544,13 @@ describe('HttpSseTransport', () => {
       transport.onMessage((msg) => messages.push(msg));
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      eventSource?.simulateMessage(
+      present(opened[0], 'an opened EventSource').simulateMessage(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 1 })
       );
-      eventSource?.simulateMessage(
+      present(opened[0], 'an opened EventSource').simulateMessage(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 2 })
       );
-      eventSource?.simulateMessage(
+      present(opened[0], 'an opened EventSource').simulateMessage(
         JSON.stringify({ jsonrpc: '2.0', result: {}, id: 3 })
       );
 
@@ -560,13 +565,13 @@ describe('HttpSseTransport', () => {
         debug: false,
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
@@ -574,7 +579,9 @@ describe('HttpSseTransport', () => {
       transport.onMessage(messageHandler);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      eventSource?.simulateMessage('invalid json');
+      present(opened[0], 'an opened EventSource').simulateMessage(
+        'invalid json'
+      );
 
       expect(messageHandler).not.toHaveBeenCalled();
 
@@ -586,13 +593,13 @@ describe('HttpSseTransport', () => {
         baseUrl: 'http://localhost:3000',
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
@@ -601,7 +608,7 @@ describe('HttpSseTransport', () => {
 
       expect(transport.isConnected()).toBe(true);
 
-      eventSource?.simulateError();
+      present(opened[0], 'an opened EventSource').simulateError();
 
       expect(transport.isConnected()).toBe(false);
 
@@ -613,13 +620,13 @@ describe('HttpSseTransport', () => {
         baseUrl: 'http://localhost:3000',
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
@@ -637,7 +644,9 @@ describe('HttpSseTransport', () => {
         id: 1,
       };
 
-      eventSource?.simulateMessage(JSON.stringify(complexResponse));
+      present(opened[0], 'an opened EventSource').simulateMessage(
+        JSON.stringify(complexResponse)
+      );
 
       expect(messageHandler).toHaveBeenCalledWith(complexResponse);
 
@@ -781,20 +790,22 @@ describe('HttpSseTransport', () => {
         debug: true,
       });
 
-      let eventSource: MockEventSource | null = null;
+      const opened: MockEventSource[] = [];
 
       const OriginalEventSource = (global as any).EventSource;
       (global as any).EventSource = class extends MockEventSource {
         constructor(url: string) {
           super(url);
-          eventSource = this;
+          opened.push(this);
         }
       };
 
       transport.onMessage(() => {});
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      eventSource?.simulateMessage('invalid json');
+      present(opened[0], 'an opened EventSource').simulateMessage(
+        'invalid json'
+      );
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('[MCP SSE] Parse error'),
