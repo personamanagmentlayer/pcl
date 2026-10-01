@@ -27,7 +27,10 @@ describe('PersonaInstance', () => {
       intent: 'Test persona for unit testing',
       tone: 'balanced',
       skills: ['testing', 'mocking'],
-      constraints: ['be helpful', 'be accurate'],
+      constraints: [
+        { text: 'be helpful', contract: null, from: null, kind: 'rule' },
+        { text: 'be accurate', contract: null, from: null, kind: 'rule' },
+      ],
     });
   });
 

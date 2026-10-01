@@ -192,7 +192,6 @@ describe('getLocalizations', () => {
 
   describe('fallback behavior', () => {
     test('falls back to English for invalid language code', () => {
-      // @ts-expect-error - testing invalid language
       const loc = getLocalizations('invalid' as PromptLanguage);
 
       expect(loc.identity).toBe('IDENTITY & PURPOSE');

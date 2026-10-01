@@ -238,7 +238,7 @@ describeIfApiKey('AnthropicProvider Integration', () => {
 
       const generator = invalidProvider.streamResponse(request);
 
-      await expect(generator.next()).rejects.toThrow(
+      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
         /Anthropic streaming error/
       );
     });

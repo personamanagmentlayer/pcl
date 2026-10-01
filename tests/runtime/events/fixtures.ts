@@ -12,6 +12,7 @@ import type {
   WorkflowState,
   WorkflowStepState,
 } from '../../../src/runtime';
+import { personaConfig } from '../../helpers/result';
 
 /** Marker placed in every content field of the fixtures. */
 export const SECRET = 'SECRET-CONTENT-7f3a';
@@ -29,7 +30,7 @@ export const persona: PersonaState = {
   id: 'writer-id',
   name: 'Writer',
   active: true,
-  config: {
+  config: personaConfig({
     intent: `intent ${SECRET}`,
     tone: 'formal',
     depth: 'standard',
@@ -38,12 +39,12 @@ export const persona: PersonaState = {
     maxTokens: 1024,
     temperature: 0.2,
     skills: [SECRET],
-    constraints: [SECRET],
+    constraints: [{ text: SECRET, contract: null, from: null, kind: 'rule' }],
     tags: [],
     tier: 'fast',
     model: 'claude-haiku-4-5',
     promptCache: true,
-  },
+  }),
   memory: {
     shortTerm: [message],
     context: new Map([['k', SECRET]]),
@@ -96,6 +97,14 @@ export const team: TeamState = {
     conflictOrder: [],
     weights: new Map(),
     topic: SECRET,
+    delegates: {},
+    retry: {
+      count: 0,
+      strategy: 'constant',
+      delayMs: 0,
+      maxDelayMs: 0,
+      jitter: true,
+    },
     timeout: 30000,
   },
   stats: {
@@ -218,7 +227,7 @@ export function allEvents(): RuntimeEvent[] {
     { type: 'session:marker', name: 'checkpoint' },
     {
       type: 'workflow:paused',
-      workflow: workflow('running'),
+      workflow: workflow({ status: 'running' }),
       step: 'Critic',
       reason: 'breakpoint',
     },

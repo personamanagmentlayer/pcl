@@ -354,7 +354,7 @@ describe('AzureOpenAIProvider', () => {
       mockCreate.mockResolvedValueOnce(mockStream);
 
       const iterator = provider.streamResponse(request);
-      await iterator.next();
+      await iterator[Symbol.asyncIterator]().next();
 
       expect(mockCreate).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -436,7 +436,7 @@ describe('AzureOpenAIProvider', () => {
       mockCreate.mockRejectedValueOnce(new Error('Stream error'));
 
       const iterator = provider.streamResponse(request);
-      await expect(iterator.next()).rejects.toThrow(
+      await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'Azure OpenAI streaming failed: Stream error'
       );
     });

@@ -8,6 +8,7 @@
  */
 
 import { Parser } from '../../src/parser';
+import { present } from '../helpers/ast';
 
 describe('Parser Error Recovery', () => {
   describe('Malformed Declarations', () => {
@@ -394,8 +395,12 @@ describe('Parser Error Recovery', () => {
       expect(result.ok).toBe(true);
       if (result.ok && result.value.errors.length > 0) {
         const error = result.value.errors[0];
-        expect(error.span.start.line).toBeGreaterThan(0);
-        expect(error.span.start.column).toBeGreaterThanOrEqual(0);
+        expect(
+          present(error.span, 'the error span').start.line
+        ).toBeGreaterThan(0);
+        expect(
+          present(error.span, 'the error span').start.column
+        ).toBeGreaterThanOrEqual(0);
       }
     });
 

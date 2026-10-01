@@ -288,9 +288,9 @@ persona Guarded {
     let error: unknown = null;
     try {
       for (
-        let next = await stream[Symbol.asyncIterator]().next();
+        let next = await stream.next();
         next.done !== true;
-        next = await stream[Symbol.asyncIterator]().next()
+        next = await stream.next()
       ) {
         chunks.push(next.value.chunk);
         if (next.value.done) break;

@@ -17,7 +17,6 @@ import type {
 describe('LearnedRouter', () => {
   const defaultConfig: RoutingConfig = {
     enabled: true,
-    strategy: 'learned',
     fallbackChain: true,
     fallbackCount: 2,
     weights: {
@@ -218,10 +217,10 @@ describe('LearnedRouter', () => {
         providerId: 'provider1',
         modelId: 'model-1',
         personaId: 'test-persona',
-        taskType: 'code',
+        context: { messageType: 'code' },
         latency: 100,
         success: true,
-        error: undefined,
+        confidence: 0.8,
         tokenUsage: { input: 10, output: 20 },
         cost: 0.001,
       };
@@ -239,10 +238,10 @@ describe('LearnedRouter', () => {
           providerId: 'provider1',
           modelId: 'model-1',
           personaId: 'test-persona',
-          taskType: 'code',
+          context: { messageType: 'code' },
           latency: 100 + i,
           success: true,
-          error: undefined,
+          confidence: 0.8,
           tokenUsage: { input: 10, output: 20 },
           cost: 0.001,
         });

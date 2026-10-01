@@ -35,7 +35,7 @@ const FallbackResultSchema = z.object({
 
 // Test fixtures
 const mockRequest: GenerationRequest = {
-  messages: [{ role: 'user', content: 'test' }],
+  prompt: 'test',
   model: 'test-model',
 };
 
@@ -168,7 +168,7 @@ describe('FallbackChain', () => {
 
       try {
         await chain.generateResponse(mockRequest);
-        fail('Should have thrown');
+        expect.unreachable('Should have thrown');
       } catch (error) {
         expect((error as Error).message).toContain('provider1: Error 1');
         expect((error as Error).message).toContain('provider2: Error 2');
@@ -357,8 +357,8 @@ describe('FallbackChain', () => {
       const chain = new FallbackChain(providers, ['provider1', 'provider2']);
 
       const mockChunks: GenerationChunk[] = [
-        { content: 'chunk1', finishReason: null },
-        { content: 'chunk2', finishReason: 'stop' },
+        { content: 'chunk1', done: false },
+        { content: 'chunk2', done: true, finishReason: 'stop' },
       ];
 
       vi.spyOn(provider1, 'streamResponse').mockImplementation(
@@ -390,7 +390,7 @@ describe('FallbackChain', () => {
       );
 
       const mockChunks: GenerationChunk[] = [
-        { content: 'chunk', finishReason: 'stop' },
+        { content: 'chunk', done: true, finishReason: 'stop' },
       ];
 
       vi.spyOn(provider2, 'streamResponse').mockImplementation(
@@ -470,14 +470,14 @@ describe('FallbackChain', () => {
 
       vi.spyOn(provider1, 'streamResponse').mockImplementation(
         async function* () {
-          yield { content: 'chunk1', finishReason: null };
+          yield { content: 'chunk1', done: false };
           throw new Error('Stream error mid-way');
         }
       );
 
       vi.spyOn(provider2, 'streamResponse').mockImplementation(
         async function* () {
-          yield { content: 'chunk2', finishReason: 'stop' };
+          yield { content: 'chunk2', done: true, finishReason: 'stop' };
         }
       );
 

@@ -95,7 +95,9 @@ describe('ConsoleLogger', () => {
         eventOf('error')
       );
 
-      const [compact, pretty] = error.mock.calls.map(([line]) => String(line));
+      const [compact, pretty] = error.mock.calls.map(([line]: unknown[]) =>
+        String(line)
+      );
       expect(compact).toBe(
         '[ERROR] [error] Runtime error: handler crashed {"event":"workflow:step"}'
       );

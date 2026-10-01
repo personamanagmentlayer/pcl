@@ -4,6 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import type * as AST from '../../src/ast';
+import type { MergeMode, Span } from '../../src/types';
 import {
   generatePrompt,
   generateTeamPrompt,
@@ -19,7 +20,7 @@ import {
 // Test Helpers - Mock AST Creation
 // ───────────────────────────────────────────────────────────────────────────
 
-function createMockSpan(): AST.Span {
+function createMockSpan(): Span {
   return {
     start: { line: 1, column: 1, offset: 0 },
     end: { line: 1, column: 1, offset: 0 },
@@ -62,9 +63,12 @@ function createMockPersona(
   if (properties.intent) {
     members.push({
       kind: 'PropertyDeclaration',
+      decorators: [],
+      modifiers: [],
+      optional: false,
+      type: null,
       name: createMockIdentifier('intent'),
       initializer: createMockStringLiteral(properties.intent),
-      typeAnnotation: undefined,
       span: createMockSpan(),
     });
   }
@@ -73,9 +77,12 @@ function createMockPersona(
   if (properties.tone) {
     members.push({
       kind: 'PropertyDeclaration',
+      decorators: [],
+      modifiers: [],
+      optional: false,
+      type: null,
       name: createMockIdentifier('tone'),
       initializer: createMockIdentifier(properties.tone),
-      typeAnnotation: undefined,
       span: createMockSpan(),
     });
   }
@@ -84,9 +91,12 @@ function createMockPersona(
   if (properties.depth) {
     members.push({
       kind: 'PropertyDeclaration',
+      decorators: [],
+      modifiers: [],
+      optional: false,
+      type: null,
       name: createMockIdentifier('depth'),
       initializer: createMockIdentifier(properties.depth),
-      typeAnnotation: undefined,
       span: createMockSpan(),
     });
   }
@@ -95,9 +105,12 @@ function createMockPersona(
   if (properties.verbosity) {
     members.push({
       kind: 'PropertyDeclaration',
+      decorators: [],
+      modifiers: [],
+      optional: false,
+      type: null,
       name: createMockIdentifier('verbosity'),
       initializer: createMockIdentifier(properties.verbosity),
-      typeAnnotation: undefined,
       span: createMockSpan(),
     });
   }
@@ -146,6 +159,10 @@ function createMockPersona(
     properties.methods.forEach((methodName) => {
       members.push({
         kind: 'MethodDeclaration',
+        decorators: [],
+        modifiers: [],
+        async: false,
+        typeParameters: [],
         name: createMockIdentifier(methodName),
         parameters: [],
         body: {
@@ -153,7 +170,7 @@ function createMockPersona(
           statements: [],
           span: createMockSpan(),
         },
-        returnType: undefined,
+        returnType: null,
         span: createMockSpan(),
       });
     });
@@ -161,6 +178,9 @@ function createMockPersona(
 
   return {
     kind: 'PersonaDeclaration',
+    decorators: [],
+    modifiers: [],
+    typeParameters: [],
     id: createMockIdentifier(name),
     body: {
       kind: 'PersonaBody',
@@ -178,7 +198,7 @@ function createMockTeam(
   memberNames: string[],
   options: Partial<{
     primary: string;
-    mergeMode: string;
+    mergeMode: MergeMode;
     quorum: { required: number; total: number };
   }> = {}
 ): AST.TeamDeclaration {
@@ -234,13 +254,13 @@ function createMockTeam(
     members.push({
       kind: 'TeamQuorumDeclaration',
       required: {
-        kind: 'NumericLiteral',
+        kind: 'NumberLiteral',
         value: options.quorum.required,
         raw: String(options.quorum.required),
         span: createMockSpan(),
       },
       total: {
-        kind: 'NumericLiteral',
+        kind: 'NumberLiteral',
         value: options.quorum.total,
         raw: String(options.quorum.total),
         span: createMockSpan(),
@@ -251,6 +271,9 @@ function createMockTeam(
 
   return {
     kind: 'TeamDeclaration',
+    decorators: [],
+    modifiers: [],
+    typeParameters: [],
     id: createMockIdentifier(name),
     body: {
       kind: 'TeamBody',
@@ -571,8 +594,10 @@ describe('generateTeamPrompt', () => {
     });
 
     test('handles unknown merge mode', () => {
+      // Deliberately outside the vocabulary: this test is about the prompt
+      // generator's fallback for a mode it does not know.
       const team = createMockTeam('Team', ['A'], {
-        mergeMode: 'custom',
+        mergeMode: 'custom' as MergeMode,
       });
 
       const prompt = generateTeamPrompt(team, new Map());

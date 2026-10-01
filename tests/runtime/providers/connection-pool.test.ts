@@ -747,18 +747,24 @@ describe('PooledRequest', () => {
 
   describe('Edge Cases', () => {
     it('should handle operation that returns null', async () => {
+      const request = createPooledRequest<null>(pool, 'example.com');
       const result = await request.execute(async () => null);
 
       expect(result).toBeNull();
     });
 
     it('should handle operation that returns undefined', async () => {
+      const request = createPooledRequest<undefined>(pool, 'example.com');
       const result = await request.execute(async () => undefined);
 
       expect(result).toBeUndefined();
     });
 
     it('should handle operation that returns object', async () => {
+      const request = createPooledRequest<{ data: string; count: number }>(
+        pool,
+        'example.com'
+      );
       const result = await request.execute(async () => ({
         data: 'test',
         count: 42,

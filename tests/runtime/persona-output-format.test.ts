@@ -40,7 +40,6 @@ function capturingProvider(): {
       captured = request.systemPrompt ?? '';
       return {
         content: 'ok',
-        model: 'test-model',
         usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
         finishReason: 'stop',
       };

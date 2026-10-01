@@ -594,7 +594,12 @@ describe('SQLiteBackend', () => {
       mockStatement.get.mockReturnValue(existing);
 
       await backend.update('test-id', {
-        metadata: { name: 'New Name', description: 'New Desc' },
+        metadata: {
+          name: 'New Name',
+          description: 'New Desc',
+          version: '1.0.0',
+          tags: [],
+        },
         published: true,
       });
 

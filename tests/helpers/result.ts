@@ -19,6 +19,8 @@
  * @module tests/helpers/result
  */
 
+import { createPersona } from '../../src/runtime';
+import type { Message, PersonaConfig } from '../../src/runtime';
 import type { Result } from '../../src/types';
 
 function describeError(error: unknown): string {
@@ -54,9 +56,7 @@ export function expectOk<T, E>(result: Result<T, E>, what = 'operation'): T {
  * `timestamp: Date.now()` put a number where a `Date` is read. A provider
  * calling `.toISOString()` on it would have thrown.
  */
-export function message(
-  overrides: Partial<import('../../src/runtime').Message> = {}
-): import('../../src/runtime').Message {
+export function message(overrides: Partial<Message> = {}): Message {
   return {
     id: `msg_${Math.random().toString(36).slice(2, 10)}`,
     from: null,
@@ -64,6 +64,24 @@ export function message(
     content: 'test message',
     metadata: {},
     timestamp: new Date(),
+    ...overrides,
+  };
+}
+
+/**
+ * A complete `PersonaConfig`.
+ *
+ * Built from a real persona rather than listed by hand: the fixtures that
+ * listed it drifted as fields were added, and the eight they were missing
+ * (`language`, `contextSize`, `manifestPolicy`, `verify`, `composedFrom`,
+ * `fragmentInstructions`, `onViolation`, `onStream`) are exactly the ones a
+ * governed persona is defined by.
+ */
+export function personaConfig(
+  overrides: Partial<PersonaConfig> = {}
+): PersonaConfig {
+  return {
+    ...createPersona('fixture', 'Fixture').getState().config,
     ...overrides,
   };
 }

@@ -86,7 +86,10 @@ describe('AnalyticsAdapter', () => {
 
 describe('ErrorTrackingAdapter', () => {
   it('captures runtime errors and failed runs with content-free context', async () => {
-    const captureException = vi.fn(() => 'id');
+    // Typed, or `mock.calls` is `[]` and indexing an argument checks nothing.
+    const captureException = vi.fn(
+      (_error: unknown, _context?: Record<string, unknown>) => 'id'
+    );
     const setContext = vi.fn();
     await deliver(
       createErrorTrackingAdapter({
@@ -247,9 +250,13 @@ describe('DatabaseAdapter', () => {
 
   it('keeps failed batches within the buffer bound and counts dropped events', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const insertMany = vi.fn(async () => {
-      throw new Error('database down');
-    });
+    // The signature is declared, or `mock.calls` is `[]` and the assertion on
+    // the batch below indexes nothing.
+    const insertMany = vi.fn(
+      async (_table: string, _rows: readonly unknown[]): Promise<void> => {
+        throw new Error('database down');
+      }
+    );
     const adapter = new DatabaseAdapter({
       provider: { insert: async () => undefined, insertMany },
       batchSize: 1_000,

@@ -268,7 +268,9 @@ describeIfApiKey('OpenAIProvider Integration', () => {
 
       const generator = invalidProvider.streamResponse(request);
 
-      await expect(generator.next()).rejects.toThrow(/OpenAI streaming error/);
+      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
+        /OpenAI streaming error/
+      );
     });
   });
 

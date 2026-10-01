@@ -10,13 +10,15 @@
  * is silent: a missed conflict installs two versions, a wrong order installs a
  * package before what it needs.
  *
- * The fetching side of this module (`resolveDependencies` and below) is still a
- * stub that answers '1.0.0' for every range, so it is deliberately left
- * untested: pinning a placeholder would only make it harder to replace.
+ * The resolving side is no longer a stub — it answered '1.0.0' for every range
+ * until 2026-10-01 — so it is exercised here too, against a `VersionSource` the
+ * test supplies. `tests/build/semver-range.test.ts` covers the arithmetic.
  */
 
+import type { PCLPackage } from '../../src/build/package-format';
 import {
   calculateInstallOrder,
+  resolveDependencies,
   checkDependencyConflicts,
   validateDependencyTree,
   type DependencyNode,
@@ -206,5 +208,100 @@ describe('calculateInstallOrder', () => {
     expect(calculateInstallOrder(tree(node('app', '1.0.0')))).toEqual([
       'app@1.0.0',
     ]);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              RESOLUTION
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** A version source over a fixed published set. */
+function source(published: Readonly<Record<string, readonly string[]>>) {
+  return {
+    versions: (name: string) => Promise.resolve(published[name] ?? []),
+  };
+}
+
+function pkg(dependencies: Record<string, string>): PCLPackage {
+  return {
+    name: 'root',
+    version: '1.0.0',
+    dependencies,
+  } as PCLPackage;
+}
+
+describe('resolveDependencies', () => {
+  it('resolves a range to the highest published version', async () => {
+    const tree = await resolveDependencies(pkg({ auditor: '^1.0.0' }), {
+      source: source({ auditor: ['1.0.0', '1.4.2', '2.0.0'] }),
+    });
+
+    expect(tree.root.dependencies.get('auditor')?.version).toBe('1.4.2');
+  });
+
+  it('records the version spec alongside what it resolved to', async () => {
+    const tree = await resolveDependencies(pkg({ auditor: 'latest' }), {
+      source: source({ auditor: ['1.0.0', '2.3.4'] }),
+    });
+
+    const node = tree.root.dependencies.get('auditor');
+    expect(node?.versionSpec).toBe('latest');
+    expect(node?.version).toBe('2.3.4');
+  });
+
+  it('refuses a dependency the source does not publish', async () => {
+    // It used to return '1.0.0' here, and the CLI printed that as a success.
+    await expect(
+      resolveDependencies(pkg({ ghost: '^1.0.0' }), { source: source({}) })
+    ).rejects.toThrow(/No version of "ghost" is published/);
+  });
+
+  it('names the versions that do exist when none satisfies the range', async () => {
+    await expect(
+      resolveDependencies(pkg({ auditor: '^3.0.0' }), {
+        source: source({ auditor: ['1.0.0', '2.0.0'] }),
+      })
+    ).rejects.toThrow(/Available: 1\.0\.0, 2\.0\.0/);
+  });
+
+  it('labels where a version came from instead of a fictional tarball URL', async () => {
+    const tree = await resolveDependencies(pkg({ auditor: '1.0.0' }), {
+      source: source({ auditor: ['1.0.0'] }),
+      registry: 'local',
+    });
+
+    expect(tree.root.dependencies.get('auditor')?.resolved).toBe(
+      'local:auditor@1.0.0'
+    );
+  });
+
+  it('flattens the resolved packages, one entry per name', async () => {
+    // Keyed by name, not `name@version`: the flat map is the install layout,
+    // where a name appears once. The root is not part of it.
+    const tree = await resolveDependencies(
+      pkg({ auditor: '^1.0.0', critic: 'latest' }),
+      { source: source({ auditor: ['1.2.0'], critic: ['0.9.0'] }) }
+    );
+
+    expect([...tree.flattened.keys()].sort()).toEqual(['auditor', 'critic']);
+    expect(tree.flattened.get('auditor')?.version).toBe('1.2.0');
+    expect(tree.flattened.get('critic')?.version).toBe('0.9.0');
+  });
+
+  it('skips dev dependencies under --production', async () => {
+    const manifest = {
+      name: 'root',
+      version: '1.0.0',
+      dependencies: { auditor: '1.0.0' },
+      devDependencies: { critic: '1.0.0' },
+    } as PCLPackage;
+
+    const tree = await resolveDependencies(manifest, {
+      source: source({ auditor: ['1.0.0'], critic: ['1.0.0'] }),
+      production: true,
+    });
+
+    expect(tree.root.devDependencies.size).toBe(0);
+    expect(tree.root.dependencies.size).toBe(1);
   });
 });

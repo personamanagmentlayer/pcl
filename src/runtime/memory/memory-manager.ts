@@ -14,6 +14,7 @@ import { SemanticDeduplicator } from '../context/deduplication.js';
 import { ContextPrioritizer } from '../context/prioritization.js';
 import type {
   MemoryContextConfig,
+  MemoryContextConfigInput,
   ContextMessage,
   MemoryEntry,
   KnowledgeEntry,
@@ -36,11 +37,29 @@ export class MemoryManager {
   private readonly deduplicator: SemanticDeduplicator;
   private readonly prioritizer: ContextPrioritizer;
 
-  constructor(config: Partial<MemoryContextConfig> = {}) {
+  constructor(config: MemoryContextConfigInput = {}) {
+    // Merged section by section: a shallow spread replaced a whole section with
+    // the partial one, and the subsystems only restored their own defaults
+    // afterwards — so `this.config` disagreed with what they actually ran on.
     this.config = {
-      ...DEFAULT_MEMORY_CONTEXT_CONFIG,
-      ...config,
-    } as MemoryContextConfig;
+      memory: { ...DEFAULT_MEMORY_CONTEXT_CONFIG.memory, ...config.memory },
+      contextWindow: {
+        ...DEFAULT_MEMORY_CONTEXT_CONFIG.contextWindow,
+        ...config.contextWindow,
+      },
+      knowledgeSharing: {
+        ...DEFAULT_MEMORY_CONTEXT_CONFIG.knowledgeSharing,
+        ...config.knowledgeSharing,
+      },
+      threading: {
+        ...DEFAULT_MEMORY_CONTEXT_CONFIG.threading,
+        ...config.threading,
+      },
+      prioritization: {
+        ...DEFAULT_MEMORY_CONTEXT_CONFIG.prioritization,
+        ...config.prioritization,
+      },
+    };
 
     // Initialize all subsystems
     this.memoryStorage = new MemoryStorage(this.config.memory);

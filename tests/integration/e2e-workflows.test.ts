@@ -144,7 +144,20 @@ describe('End-to-End: Persona Workflows', () => {
       {
         intent: 'Analyze data',
         skills: ['statistics', 'data-visualization', 'python'],
-        constraints: ['Use only public data', 'Validate all inputs'],
+        constraints: [
+          {
+            text: 'Use only public data',
+            contract: null,
+            from: null,
+            kind: 'rule',
+          },
+          {
+            text: 'Validate all inputs',
+            contract: null,
+            from: null,
+            kind: 'rule',
+          },
+        ],
       },
       provider
     );
@@ -249,9 +262,15 @@ describe('End-to-End: Persona Workflows', () => {
     const chunks: string[] = [];
     const message = createMessage('Stream me a story');
 
-    for await (const { chunk, done, response } of persona.processStream(
-      message
-    )) {
+    // `processStream` is declared as an iterator, not an iterable, so it is
+    // stepped explicitly rather than through `for await`.
+    const stream = persona.processStream(message);
+    for (
+      let next = await stream.next();
+      !next.done;
+      next = await stream.next()
+    ) {
+      const { chunk, done, response } = next.value;
       chunks.push(chunk);
       if (done && response) {
         expect(response.content).toBeTruthy();
@@ -725,9 +744,13 @@ describe('End-to-End: Provider Integration', () => {
     persona.activate();
 
     let chunks = 0;
-    for await (const { done } of persona.processStream(
-      createMessage('stream')
-    )) {
+    const stream = persona.processStream(createMessage('stream'));
+    for (
+      let next = await stream.next();
+      next.done !== true;
+      next = await stream.next()
+    ) {
+      const { done } = next.value;
       chunks++;
       if (done) break;
     }

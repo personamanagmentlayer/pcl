@@ -5,6 +5,7 @@
 
 import type { GenerationRequest } from '../../../src/runtime/providers/index';
 import { GeminiProvider } from '../../../src/runtime/providers/gemini';
+import { message } from '../../helpers/result';
 
 // Mock Google Generative AI SDK
 vi.mock('@google/generative-ai', () => {
@@ -259,8 +260,8 @@ describe('GeminiProvider', () => {
       const request: GenerationRequest = {
         prompt: 'What did I just ask?',
         history: [
-          { from: 'user', content: 'Hello' },
-          { from: 'Assistant', content: 'Hi there!' },
+          message({ from: 'user', content: 'Hello' }),
+          message({ from: 'Assistant', content: 'Hi there!' }),
         ],
         metadata: { persona: 'Assistant' },
       };
@@ -622,7 +623,9 @@ describe('GeminiProvider', () => {
         prompt: 'Test',
       });
 
-      await expect(generator.next()).rejects.toThrow('Gemini streaming failed');
+      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
+        'Gemini streaming failed'
+      );
     });
 
     test('should create stream with correct parameters', async () => {
@@ -644,7 +647,7 @@ describe('GeminiProvider', () => {
       };
 
       const generator = provider.streamResponse(request);
-      await generator.next(); // Consume first chunk
+      await generator[Symbol.asyncIterator]().next(); // Consume first chunk
 
       expect(mockModel.generateContentStream).toHaveBeenCalledWith(
         expect.objectContaining({

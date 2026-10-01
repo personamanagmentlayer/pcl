@@ -478,7 +478,7 @@ describe('BedrockProvider', () => {
       mockSend.mockResolvedValueOnce({});
 
       const iterator = provider.streamResponse(request);
-      await expect(iterator.next()).rejects.toThrow(
+      await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'No response body from Bedrock'
       );
     });
@@ -487,7 +487,7 @@ describe('BedrockProvider', () => {
       mockSend.mockRejectedValueOnce(new Error('Stream error'));
 
       const iterator = provider.streamResponse(request);
-      await expect(iterator.next()).rejects.toThrow(
+      await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'AWS Bedrock streaming failed: Stream error'
       );
     });

@@ -30,12 +30,15 @@ function program() {
 
 describe('governed workflow code generation', () => {
   it('emits gates, failure policy, precondition and retry details in JSON', () => {
-    const json = JSON.parse(generateJSON(program()));
-    const release =
-      json.workflows?.Release ??
+    // Typed, so the three fallbacks below are visibly searching the same
+    // document rather than indexing `any`.
+    const json = JSON.parse(generateJSON(program())) as Record<
+      string,
+      Record<string, unknown> | undefined
+    >;
+    const workflow = (json.workflows?.Release ??
       json.Release ??
-      Object.values(json).find((v: any) => v?.Release)?.Release;
-    const workflow = release ?? findWorkflow(json, 'Release');
+      findWorkflow(json, 'Release')) as Record<string, unknown>;
 
     expect(workflow.gates).toEqual({ tests: 'typescript.test' });
     expect(workflow.onFailure).toEqual({

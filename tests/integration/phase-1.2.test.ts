@@ -24,6 +24,7 @@ import {
   createTeamProcessor,
   createTeamValidator,
 } from '../../src/runtime/team-edge-cases';
+import { personaConfig } from '../helpers/result';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              STATE MACHINE TESTS
@@ -692,7 +693,7 @@ describe('Snapshot and Restore', () => {
             id: 'p1',
             name: 'Persona 1',
             active: true,
-            config: {
+            config: personaConfig({
               intent: '',
               tone: 'formal',
               depth: 'standard',
@@ -703,7 +704,7 @@ describe('Snapshot and Restore', () => {
               skills: [],
               constraints: [],
               tags: [],
-            },
+            }),
             memory: {
               shortTerm: [],
               context: new Map(),

@@ -29,6 +29,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createContainerVerifier } from '../../src/verifiers';
+import { present } from '../helpers/ast';
 
 const run = promisify(execFile);
 
@@ -201,7 +202,9 @@ describeMaybe('createContainerVerifier against a real engine', () => {
     const result = await verifier(['id', '-u']).run(context(workspace));
 
     expect(result.status).toBe('pass');
-    expect(result.summary.trim()).toBe('65534');
+    expect(present(result.summary, 'the verifier summary').trim()).toBe(
+      '65534'
+    );
   }, 120_000);
 
   it('stops a check that overruns its timeout and leaves no container behind', async () => {
@@ -231,7 +234,9 @@ describeMaybe('createContainerVerifier against a real engine', () => {
 
     expect(result.status).toBe('error');
     expect(result.summary).toContain('exceeded 4096 bytes');
-    expect(result.summary.length).toBeLessThan(200_000);
+    expect(present(result.summary, 'the verifier summary').length).toBeLessThan(
+      200_000
+    );
   }, 120_000);
 
   it('refuses an image that is not pinned by digest', () => {

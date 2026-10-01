@@ -112,7 +112,7 @@ describe('MemoryManager', () => {
     it('should share knowledge', () => {
       const entry = manager.shareKnowledge({
         sourcePersonaId: 'test-persona',
-        type: 'insight',
+        type: 'pattern',
         content: 'Important insight',
         context: 'Context information',
         confidence: 0.9,
@@ -127,7 +127,7 @@ describe('MemoryManager', () => {
     it('should retrieve knowledge', () => {
       manager.shareKnowledge({
         sourcePersonaId: 'persona-1',
-        type: 'insight',
+        type: 'pattern',
         content: 'First insight',
         context: 'Context',
         confidence: 0.8,
@@ -146,7 +146,7 @@ describe('MemoryManager', () => {
     it('should get knowledge stats', () => {
       manager.shareKnowledge({
         sourcePersonaId: 'test-persona',
-        type: 'insight',
+        type: 'pattern',
         content: 'Test insight',
         context: 'Context',
         confidence: 0.8,

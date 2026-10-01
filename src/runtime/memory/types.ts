@@ -276,6 +276,22 @@ export interface MemoryContextConfig {
 }
 
 /**
+ * What a caller may pass to `MemoryManager`.
+ *
+ * Each section is partial: every subsystem merges its own defaults, so
+ * `{ memory: { maxEntries: 100 } }` is a complete instruction. `Partial<
+ * MemoryContextConfig>` said each section had to arrive whole, which is why the
+ * constructor needed a cast.
+ */
+export interface MemoryContextConfigInput {
+  memory?: Partial<MemoryStorageConfig>;
+  contextWindow?: Partial<ContextWindowConfig>;
+  knowledgeSharing?: Partial<KnowledgeSharingConfig>;
+  threading?: Partial<ThreadConfig>;
+  prioritization?: Partial<PrioritizationConfig>;
+}
+
+/**
  * Default memory and context configuration
  */
 export const DEFAULT_MEMORY_CONTEXT_CONFIG: MemoryContextConfig = {

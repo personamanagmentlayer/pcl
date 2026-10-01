@@ -10,7 +10,7 @@ import {
   type RuntimeEvent,
 } from '../../src/runtime/index';
 import { MockProvider } from '../../src/runtime/providers/mock';
-import type * as AST from '../../src/types/ast';
+import type * as AST from '../../src/ast';
 import { WORKFLOW_ITERATION_LIMITS } from '../../src/types';
 
 type Persona = ReturnType<typeof createPersona>;

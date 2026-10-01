@@ -517,6 +517,7 @@ describe('AnthropicProvider', () => {
           model: 'claude-sonnet-4-6',
           temperature: 0.8,
         })
+        [Symbol.asyncIterator]()
         .next();
 
       expect(mockStream).toHaveBeenCalledWith(
@@ -561,7 +562,7 @@ describe('AnthropicProvider', () => {
       mockStream.mockRejectedValueOnce(new Error('Stream connection lost'));
 
       const iterator = provider.streamResponse(request);
-      await expect(iterator.next()).rejects.toThrow(
+      await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         'Anthropic streaming error: Stream connection lost'
       );
     });

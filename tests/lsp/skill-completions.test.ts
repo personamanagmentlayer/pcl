@@ -11,6 +11,23 @@ import { mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+/**
+ * A completion item's documentation as the structured form.
+ *
+ * `documentation` is `string | MarkupContent`: reading `.kind` off the union
+ * compiled nowhere, and on a plain string it would have been `undefined`.
+ */
+function asMarkup(
+  documentation: string | { kind: string; value: string } | undefined
+): { kind: string; value: string } {
+  if (documentation === undefined || typeof documentation === 'string') {
+    throw new Error(
+      `Expected structured documentation, got ${JSON.stringify(documentation)}`
+    );
+  }
+  return documentation;
+}
+
 describe('SkillCompletionProvider', () => {
   let provider: SkillCompletionProvider;
   let testDir: string;
@@ -223,7 +240,7 @@ allowed-tools:
 
       const skill = completions.find((c) => c.label === 'documented-skill');
       expect(skill?.documentation).toBeDefined();
-      expect(skill?.documentation?.kind).toBe(MarkupKind.Markdown);
+      expect(asMarkup(skill?.documentation).kind).toBe(MarkupKind.Markdown);
 
       if (skill?.documentation && typeof skill.documentation !== 'string') {
         const doc = skill.documentation.value;

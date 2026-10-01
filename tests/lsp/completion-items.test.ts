@@ -17,6 +17,23 @@ import {
   getPropertyValueCompletions,
 } from '../../src/lsp/completion-items';
 
+/**
+ * A completion item's documentation as the structured form.
+ *
+ * `documentation` is `string | MarkupContent`: reading `.kind` off the union
+ * compiled nowhere, and on a plain string it would have been `undefined`.
+ */
+function asMarkup(
+  documentation: string | { kind: string; value: string } | undefined
+): { kind: string; value: string } {
+  if (documentation === undefined || typeof documentation === 'string') {
+    throw new Error(
+      `Expected structured documentation, got ${JSON.stringify(documentation)}`
+    );
+  }
+  return documentation;
+}
+
 describe('Completion Items Generator', () => {
   describe('generateKeywordCompletions', () => {
     it('should generate completions for all PCL keywords', () => {
@@ -73,7 +90,7 @@ describe('Completion Items Generator', () => {
       const personaItem = items.find((item) => item.label === 'persona');
       expect(personaItem).toBeDefined();
       expect(personaItem?.documentation).toBeDefined();
-      expect(personaItem?.documentation?.kind).toBe('markdown');
+      expect(asMarkup(personaItem?.documentation).kind).toBe('markdown');
     });
 
     it('should set high priority sort text for keywords', () => {

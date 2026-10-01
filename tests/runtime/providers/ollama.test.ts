@@ -5,6 +5,7 @@
 
 import type { GenerationRequest } from '../../../src/runtime/providers/index';
 import { OllamaProvider } from '../../../src/runtime/providers/ollama';
+import { message } from '../../helpers/result';
 
 // Mock Ollama SDK
 vi.mock('ollama', () => {
@@ -247,8 +248,8 @@ describe('OllamaProvider', () => {
       await provider.generateResponse({
         prompt: 'What did I ask?',
         history: [
-          { from: 'user', content: 'Hello' },
-          { from: 'Assistant', content: 'Hi!' },
+          message({ from: 'user', content: 'Hello' }),
+          message({ from: 'Assistant', content: 'Hi!' }),
         ],
         metadata: { persona: 'Assistant' },
       });
@@ -612,7 +613,9 @@ describe('OllamaProvider', () => {
         prompt: 'Test',
       });
 
-      await expect(generator.next()).rejects.toThrow('Ollama streaming failed');
+      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
+        'Ollama streaming failed'
+      );
     });
 
     test('should create stream with correct parameters', async () => {
@@ -635,7 +638,7 @@ describe('OllamaProvider', () => {
         temperature: 0.8,
       });
 
-      await generator.next();
+      await generator[Symbol.asyncIterator]().next();
 
       expect(mockChat).toHaveBeenCalledWith(
         expect.objectContaining({

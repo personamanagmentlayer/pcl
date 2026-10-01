@@ -102,7 +102,7 @@ describe('event', () => {
   it('emits a marker, and refuses to forge a runtime event', async () => {
     const runtime = build();
     const seen: string[] = [];
-    runtime.on((event) => seen.push(event.type));
+    runtime.on((event) => void seen.push(event.type));
 
     const marker = await run(runtime, '/persona event emit checkpoint');
     expect(marker.ok).toBe(true);

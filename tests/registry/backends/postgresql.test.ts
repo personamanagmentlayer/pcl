@@ -710,7 +710,7 @@ describe('PostgreSQLBackend', () => {
         .mockResolvedValueOnce({ rows: [existing], rowCount: 1 });
 
       await backend.update('test-id', {
-        metadata: { name: 'New Name' },
+        metadata: { name: 'New Name', version: '1.0.0', tags: [] },
         source: 'new source',
         published: true,
       });

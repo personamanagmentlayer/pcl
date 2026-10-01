@@ -17,7 +17,7 @@
 
 import type * as AST from '../../src/ast';
 import type { ParseResult } from '../../src/parser';
-import type { Result } from '../../src/types';
+import type { Result, Span } from '../../src/types';
 import { expectOk } from './result';
 
 /** The program of a successful parse. */
@@ -48,6 +48,87 @@ export function present<T>(value: T | null | undefined, what: string): T {
     throw new Error(`Expected ${what} to be present, got ${String(value)}`);
   }
   return value;
+}
+
+/**
+ * The span a fixture node carries.
+ *
+ * Every AST node declares one, and a node built without it fails anything that
+ * reports a position — which is every diagnostic. Hand-written literal trees
+ * omitted it silently while `tests/` was not type-checked.
+ */
+export const FIXTURE_SPAN: Span = {
+  start: { line: 1, column: 1, offset: 0 },
+  end: { line: 1, column: 1, offset: 0 },
+};
+
+/** `name` as an identifier node. */
+export function identifier(name: string): AST.Identifier {
+  return { kind: 'Identifier', name, span: FIXTURE_SPAN };
+}
+
+/** `name` as a persona reference. */
+export function personaRef(name: string): AST.PersonaReference {
+  return {
+    kind: 'PersonaReference',
+    ref: { type: 'id', id: identifier(name) },
+    span: FIXTURE_SPAN,
+  };
+}
+
+/** `name` as a workflow step that invokes a persona. */
+export function stepRef(name: string): AST.WorkflowPersonaRef {
+  return {
+    kind: 'WorkflowPersonaRef',
+    ref: personaRef(name),
+    span: FIXTURE_SPAN,
+  };
+}
+
+/** A `steps:` expression running `personas` under one combinator. */
+export function stepsExpression(
+  kind: 'WorkflowSequenceExpr' | 'WorkflowParallelExpr' | 'WorkflowChoiceExpr',
+  personas: readonly string[]
+): AST.WorkflowExpression {
+  const steps = personas.map((persona) => stepRef(persona));
+
+  if (kind === 'WorkflowParallelExpr') {
+    return { kind, branches: steps, sync: true, span: FIXTURE_SPAN };
+  }
+  if (kind === 'WorkflowChoiceExpr') {
+    return { kind, branches: steps, span: FIXTURE_SPAN };
+  }
+  return { kind, steps, span: FIXTURE_SPAN };
+}
+
+/**
+ * A workflow declaration whose `steps:` is `steps`.
+ *
+ * The combinator is a parameter rather than assumed: a first version of this
+ * helper rewrote three parallel workflows and three choices as sequences, and
+ * five tests failed — the fixture's shape is the thing under test.
+ */
+export function workflowWith(
+  name: string,
+  steps: AST.WorkflowExpression,
+  extraMembers: readonly AST.WorkflowMember[] = []
+): AST.WorkflowDeclaration {
+  return {
+    kind: 'WorkflowDeclaration',
+    decorators: [],
+    modifiers: [],
+    id: identifier(name),
+    typeParameters: [],
+    body: {
+      kind: 'WorkflowBody',
+      members: [
+        { kind: 'WorkflowStepsDeclaration', steps, span: FIXTURE_SPAN },
+        ...extraMembers,
+      ],
+      span: FIXTURE_SPAN,
+    },
+    span: FIXTURE_SPAN,
+  };
 }
 
 /** Statement `index`, asserted to be of kind `kind`. */

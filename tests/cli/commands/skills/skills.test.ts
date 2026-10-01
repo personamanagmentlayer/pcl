@@ -342,7 +342,9 @@ describe('PCL Skills Management Commands', () => {
       } as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue({
         ...mockSkill,
-        config: { context: 'invalid' },
+        // Deliberately outside the vocabulary: this test is about the
+        // refusal, so the value is cast rather than declared valid.
+        config: { context: 'invalid' as 'fork' },
       });
 
       await expect(

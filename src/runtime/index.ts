@@ -2630,6 +2630,22 @@ export type {
   WorkflowRunOptions,
 } from './workflow/executor';
 
+/**
+ * The provider contract, re-exported from the module that declares it.
+ *
+ * `setDefaultProvider` and `setPersonaProvider` take an `AIProvider`, so a host
+ * implementing one needs the type from here: it was imported for those
+ * signatures and never exported, leaving the public API asking for a type it
+ * did not hand out.
+ */
+export type {
+  AIProvider,
+  GenerationChunk,
+  GenerationRequest,
+  GenerationResponse,
+  TokenUsage,
+} from './providers';
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RUNTIME ENGINE
 // ═══════════════════════════════════════════════════════════════════════════════

@@ -4,6 +4,50 @@
  */
 
 import type { PCLPackage } from './package-format';
+import { InvalidRangeError, maxSatisfying } from './semver-range';
+
+/**
+ * Where published versions come from.
+ *
+ * Supplied by the caller — the CLI backs it with the configured registry — so
+ * this module never opens a transport of its own and never answers from a
+ * placeholder. A resolver without a source refuses rather than guessing.
+ */
+export interface VersionSource {
+  /** Every version published for `name`, in any order. */
+  versions(name: string): Promise<readonly string[]>;
+  /**
+   * What `name@version` declares it depends on.
+   *
+   * Optional: a source that cannot answer leaves transitive dependencies
+   * unresolved rather than reporting an empty set as if it had checked.
+   */
+  manifestOf?(
+    name: string,
+    version: string
+  ): Promise<{
+    readonly dependencies?: Readonly<Record<string, string>>;
+    readonly integrity?: string;
+  } | null>;
+}
+
+/** A dependency could not be resolved, with what the source does publish. */
+export class UnresolvableDependencyError extends Error {
+  constructor(
+    readonly packageName: string,
+    readonly versionSpec: string,
+    readonly available: readonly string[]
+  ) {
+    super(
+      available.length === 0
+        ? `No version of "${packageName}" is published in the registry ` +
+            `(needed ${versionSpec})`
+        : `No published version of "${packageName}" satisfies ${versionSpec}. ` +
+            `Available: ${[...available].sort().join(', ')}`
+    );
+    this.name = 'UnresolvableDependencyError';
+  }
+}
 
 export interface DependencyNode {
   name: string;
@@ -11,6 +55,7 @@ export interface DependencyNode {
   versionSpec: string;
   dependencies: Map<string, DependencyNode>;
   devDependencies: Map<string, DependencyNode>;
+  /** Where the version came from, as the source labelled it. */
   resolved: string;
   integrity?: string;
 }
@@ -21,6 +66,14 @@ export interface DependencyTree {
 }
 
 export interface ResolveOptions {
+  /**
+   * Where published versions come from.
+   *
+   * Required: resolution without a source is what produced `'1.0.0'` for every
+   * dependency.
+   */
+  source: VersionSource;
+  /** Label for the resolved location, recorded on each node. */
   registry?: string;
   production?: boolean;
   verbose?: boolean;
@@ -31,9 +84,12 @@ export interface ResolveOptions {
  */
 export async function resolveDependencies(
   pkg: PCLPackage,
-  options: ResolveOptions = {}
+  options: ResolveOptions
 ): Promise<DependencyTree> {
-  const registry = options.registry || 'https://registry.pcl.dev';
+  // A provenance label, not a download URL: it used to default to
+  // `https://registry.pcl.dev`, a host no client in this repository contacts,
+  // and the resolved location read as if a fetch had happened.
+  const registry = options.registry ?? 'registry';
 
   // Create root node
   const root: DependencyNode = {
@@ -97,11 +153,8 @@ async function resolveDependency(
   }
   visited.add(key);
 
-  // Resolve version
-  const version = await resolveVersion(name, versionSpec, registry, options);
-
-  // Fetch package metadata
-  const metadata = await fetchPackageMetadata(name, version, registry, options);
+  const version = await resolveVersion(name, versionSpec, options);
+  const metadata = await fetchPackageMetadata(name, version, options);
 
   // Create node
   const node: DependencyNode = {
@@ -110,7 +163,7 @@ async function resolveDependency(
     versionSpec,
     dependencies: new Map(),
     devDependencies: new Map(),
-    resolved: `${registry}/${name}/-/${name}-${version}.tgz`,
+    resolved: `${registry}:${name}@${version}`,
     integrity: metadata.integrity,
   };
 
@@ -134,140 +187,69 @@ async function resolveDependency(
 }
 
 /**
- * Resolve version from version specification
+ * The highest published version of `name` that satisfies `versionSpec`.
+ *
+ * Every shape goes through the same path — exact, `latest`, caret, tilde and
+ * comparison bounds — because they are all the same question asked of the
+ * published list. The five functions this replaces each answered without
+ * consulting it.
  */
 async function resolveVersion(
   name: string,
   versionSpec: string,
-  registry: string,
   options: ResolveOptions
 ): Promise<string> {
-  // Handle exact versions
-  const exactVersion = /^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$/;
-  if (exactVersion.test(versionSpec)) {
-    return versionSpec;
+  const available = await options.source.versions(name);
+
+  let resolved: string | null;
+  try {
+    resolved = maxSatisfying(available, versionSpec);
+  } catch (cause) {
+    if (cause instanceof InvalidRangeError) {
+      throw new Error(
+        `"${name}" is required at ${versionSpec}, which is not a version range`,
+        { cause }
+      );
+    }
+    throw cause;
   }
 
-  // Handle 'latest' and '*'
-  if (versionSpec === 'latest' || versionSpec === '*') {
-    return await fetchLatestVersion(name, registry, options);
+  if (resolved === null) {
+    throw new UnresolvableDependencyError(name, versionSpec, available);
   }
 
-  // Handle caret ranges (^1.2.3)
-  if (versionSpec.startsWith('^')) {
-    const baseVersion = versionSpec.slice(1);
-    return await resolveCaretRange(name, baseVersion, registry, options);
-  }
-
-  // Handle tilde ranges (~1.2.3)
-  if (versionSpec.startsWith('~')) {
-    const baseVersion = versionSpec.slice(1);
-    return await resolveTildeRange(name, baseVersion, registry, options);
-  }
-
-  // Handle greater than/less than ranges
-  if (/^[<>=]/.test(versionSpec)) {
-    return await resolveComparisonRange(name, versionSpec, registry, options);
-  }
-
-  // Default: treat as exact version
-  return versionSpec;
-}
-
-/**
- * Fetch latest version from registry
- */
-async function fetchLatestVersion(
-  name: string,
-  registry: string,
-  options: ResolveOptions
-): Promise<string> {
-  // NOTE: Registry fetch not yet implemented - using placeholder version
-  // Future: Fetch from NPM-style registry API endpoint
   if (options.verbose) {
-    console.log(`Fetching latest version for ${name} from ${registry}`);
+    console.log(`Resolved ${name}@${versionSpec} to ${resolved}`);
   }
-  return '1.0.0';
+  return resolved;
 }
 
 /**
- * Resolve caret range (^1.2.3 -> >=1.2.3 <2.0.0)
- */
-async function resolveCaretRange(
-  name: string,
-  baseVersion: string,
-  registry: string,
-  options: ResolveOptions
-): Promise<string> {
-  // TODO: Implement actual range resolution
-  // For now, return base version
-  if (options.verbose) {
-    console.log(`Resolving caret range ^${baseVersion} for ${name}`);
-  }
-  return baseVersion;
-}
-
-/**
- * Resolve tilde range (~1.2.3 -> >=1.2.3 <1.3.0)
- */
-async function resolveTildeRange(
-  name: string,
-  baseVersion: string,
-  registry: string,
-  options: ResolveOptions
-): Promise<string> {
-  // TODO: Implement actual range resolution
-  // For now, return base version
-  if (options.verbose) {
-    console.log(`Resolving tilde range ~${baseVersion} for ${name}`);
-  }
-  return baseVersion;
-}
-
-/**
- * Resolve comparison range (>=1.2.3, <2.0.0)
- */
-async function resolveComparisonRange(
-  name: string,
-  versionSpec: string,
-  registry: string,
-  options: ResolveOptions
-): Promise<string> {
-  // NOTE: Comparison range resolution not yet implemented
-  // Future: Query registry for versions matching comparison operators
-  if (options.verbose) {
-    console.log(`Resolving comparison range ${versionSpec} for ${name}`);
-  }
-  return versionSpec.replace(/^[<>=]+/, '');
-}
-
-/**
- * Fetch package metadata from registry
+ * What `name@version` declares it depends on.
+ *
+ * A source that cannot answer yields no dependencies **and says so** when
+ * verbose, rather than reporting an empty set as a checked result.
  */
 async function fetchPackageMetadata(
   name: string,
   version: string,
-  registry: string,
   options: ResolveOptions
 ): Promise<{
-  name: string;
-  version: string;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
+  dependencies?: Readonly<Record<string, string>>;
   integrity?: string;
 }> {
-  // NOTE: Registry metadata fetch not yet implemented - using stub data
-  // Future: Fetch from registry API and calculate SRI integrity hash
-  if (options.verbose) {
-    console.log(`Fetching metadata for ${name}@${version} from ${registry}`);
+  if (options.source.manifestOf === undefined) {
+    if (options.verbose) {
+      console.log(
+        `The version source cannot read manifests, so transitive ` +
+          `dependencies of ${name}@${version} are not resolved`
+      );
+    }
+    return {};
   }
 
-  return {
-    name,
-    version,
-    dependencies: {},
-    integrity: '', // NOTE: SRI integrity hash calculation pending
-  };
+  const manifest = await options.source.manifestOf(name, version);
+  return manifest ?? {};
 }
 
 /**

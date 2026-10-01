@@ -17,6 +17,7 @@ import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { diag, DiagConsoleLogger, DiagLogLevel } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentations-node';
+import { present } from '../helpers/ast';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MOCKS
@@ -316,8 +317,8 @@ describe('Telemetry Initialization', () => {
 
       // Get the callback and execute it
       initTelemetry(config);
-      const callback = vi.mocked(PrometheusExporter).mock.calls[0][1];
-      callback();
+      const [, callback] = vi.mocked(PrometheusExporter).mock.calls[0];
+      present(callback, 'the exporter callback')();
 
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining('Prometheus metrics available at')

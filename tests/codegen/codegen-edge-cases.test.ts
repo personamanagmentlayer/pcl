@@ -486,7 +486,7 @@ describe('Code Generation Edge Cases', () => {
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
-            sourceMap: true,
+            target: 'prompt',
           });
           expect(code).toBeDefined();
         }
@@ -510,7 +510,7 @@ describe('Code Generation Edge Cases', () => {
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
-            sourceMap: true,
+            target: 'prompt',
           });
           expect(code).toBeDefined();
         }

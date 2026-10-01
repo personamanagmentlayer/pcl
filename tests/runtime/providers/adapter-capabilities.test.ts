@@ -126,7 +126,10 @@ describe('ProviderAdapter capabilities', () => {
       const { provider } = stubProvider([model('big', 200_000, 8_192)]);
       const adapter = await createProviderAdapterWithModels(provider);
 
-      adapter.capabilities.models.push?.('injected');
+      // Readonly by type, and a copy at run time: mutating what the caller
+      // received must not reach the cached catalogue. The cast is the point of
+      // the test — it is what a caller ignoring the type would do.
+      (adapter.capabilities.models as string[]).push('injected');
 
       expect(adapter.capabilities.models).toEqual(['big']);
     });

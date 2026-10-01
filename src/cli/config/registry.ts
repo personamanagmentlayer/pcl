@@ -43,13 +43,24 @@ export interface ProviderConfig {
   apiKey?: string;
 }
 
+/**
+ * Per-provider CLI settings.
+ *
+ * Keyed by provider name rather than listing two: the default configuration
+ * ships `default: 'mock'` and `getProviderConfig` indexes this object by that
+ * name, so a closed list of `anthropic` and `openai` made the **default**
+ * provider impossible to configure.
+ */
+export interface CLIProvidersConfig {
+  /** Provider used when a command names none. */
+  default?: string;
+  /** Settings for one provider, by its name. */
+  [provider: string]: ProviderConfig | string | undefined;
+}
+
 export interface CLIConfig {
   registry: CLIRegistryConfig;
-  providers?: {
-    default?: string;
-    anthropic?: ProviderConfig;
-    openai?: ProviderConfig;
-  };
+  providers?: CLIProvidersConfig;
 }
 
 /**
@@ -91,32 +102,41 @@ function getConfigPaths(): { global: string; local: string } {
 export function loadConfig(): CLIConfig {
   const paths = getConfigPaths();
 
-  // Try local config first
-  if (existsSync(paths.local)) {
+  for (const [scope, path] of [
+    ['local', paths.local],
+    ['global', paths.global],
+  ] as const) {
+    if (!existsSync(path)) continue;
     try {
-      const content = readFileSync(paths.local, 'utf-8');
-      return JSON.parse(content);
+      return withDefaults(
+        JSON.parse(readFileSync(path, 'utf-8')) as Partial<CLIConfig>
+      );
     } catch (error) {
       console.warn(
-        `Warning: Failed to parse local config: ${error instanceof Error ? error.message : String(error)}`
+        `Warning: Failed to parse ${scope} config: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  // Try global config
-  if (existsSync(paths.global)) {
-    try {
-      const content = readFileSync(paths.global, 'utf-8');
-      return JSON.parse(content);
-    } catch (error) {
-      console.warn(
-        `Warning: Failed to parse global config: ${error instanceof Error ? error.message : String(error)}`
-      );
-    }
-  }
-
-  // Return default config
   return DEFAULT_CONFIG;
+}
+
+/**
+ * Fills in the sections a config file left out.
+ *
+ * The parsed file used to be returned as a `CLIConfig` on the strength of the
+ * cast alone, so a file without a `registry` section crashed
+ * `getBackendConfig` on `config.registry.default` — a stack trace instead of a
+ * diagnosis, and for the common case of a file that only sets a provider key.
+ */
+function withDefaults(parsed: Partial<CLIConfig>): CLIConfig {
+  // Only the shape is filled in, not the content: a file that declares its own
+  // backends keeps exactly those, because injecting the default `local` backend
+  // would add an entry the user did not write.
+  return {
+    ...parsed,
+    registry: parsed.registry ?? DEFAULT_CONFIG.registry,
+  };
 }
 
 /**

@@ -7,6 +7,7 @@
 import { isColorEnabled, setColorEnabled } from '../../../src/cli/utils/colors';
 import { formatDiagnostic } from '../../../src/cli/utils/diagnostics';
 import type { PCLError } from '../../../src/types';
+import { ErrorCode } from '../../../src/types';
 
 const SOURCE = [
   'persona Assistant {',
@@ -43,13 +44,17 @@ describe('formatDiagnostic', () => {
 
   it('places the marker under the reported span (1-based columns)', () => {
     const output = formatDiagnostic(
-      { code: 'E_TEST', message: 'Bad value', span: span(3, 17, 3, 28) },
+      {
+        code: ErrorCode.PARSE_UNEXPECTED_TOKEN,
+        message: 'Bad value',
+        span: span(3, 17, 3, 28),
+      },
       'error',
       SOURCE,
       'assistant.pcl'
     );
 
-    expect(output.split('\n')[0]).toBe('error[E_TEST]: Bad value');
+    expect(output.split('\n')[0]).toBe('error[E_PARSE_001]: Bad value');
     expect(output).toContain(' --> assistant.pcl:3:17');
     expect(markerLine(output)).toBe(
       `     | ${' '.repeat(16)}${'^'.repeat(11)}`
@@ -58,7 +63,11 @@ describe('formatDiagnostic', () => {
 
   it('uses a single marker for a span covering several lines', () => {
     const output = formatDiagnostic(
-      { code: 'E_TEST', message: 'Bad block', span: span(1, 1, 4, 2) },
+      {
+        code: ErrorCode.PARSE_UNEXPECTED_TOKEN,
+        message: 'Bad block',
+        span: span(1, 1, 4, 2),
+      },
       'error',
       SOURCE,
       'assistant.pcl'
@@ -70,7 +79,7 @@ describe('formatDiagnostic', () => {
   it('prints the suggestion after the source excerpt', () => {
     const output = formatDiagnostic(
       {
-        code: 'E_TEST',
+        code: ErrorCode.PARSE_UNEXPECTED_TOKEN,
         message: 'Bad value\n\nSuggestion: Use 1.0',
         span: span(2, 3, 2, 14),
       },
@@ -80,29 +89,33 @@ describe('formatDiagnostic', () => {
     );
     const lines = output.trimEnd().split('\n');
 
-    expect(lines[0]).toBe('error[E_TEST]: Bad value');
+    expect(lines[0]).toBe('error[E_PARSE_001]: Bad value');
     expect(lines[lines.length - 1]).toBe('  = help: Use 1.0');
   });
 
   it('labels warnings', () => {
     const output = formatDiagnostic(
-      { code: 'E_WARN', message: 'Careful', span: span(2, 3, 2, 14) },
+      {
+        code: ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+        message: 'Careful',
+        span: span(2, 3, 2, 14),
+      },
       'warning',
       SOURCE,
       'assistant.pcl'
     );
 
-    expect(output.split('\n')[0]).toBe('warning[E_WARN]: Careful');
+    expect(output.split('\n')[0]).toBe('warning[E_SEMANTIC_021]: Careful');
   });
 
   it('prints only the header when the diagnostic has no location', () => {
     expect(
       formatDiagnostic(
-        { code: 'E_TEST', message: 'No location' },
+        { code: ErrorCode.PARSE_UNEXPECTED_TOKEN, message: 'No location' },
         'error',
         SOURCE,
         'assistant.pcl'
       )
-    ).toBe('error[E_TEST]: No location\n');
+    ).toBe('error[E_PARSE_001]: No location\n');
   });
 });

@@ -14,10 +14,10 @@ import type { CacheConfig } from '../../../src/runtime/cache/types';
 describe('ResponseCache', () => {
   const defaultConfig: CacheConfig = {
     enabled: true,
-    maxSize: 1000,
+    maxEntries: 1000,
     ttl: 3600000, // 1 hour
-    semanticSimilarity: true,
     similarityThreshold: 0.85,
+    evictionPolicy: 'lru',
   };
 
   describe('Construction', () => {
@@ -30,10 +30,10 @@ describe('ResponseCache', () => {
     it('should create cache with custom config', () => {
       const config: CacheConfig = {
         enabled: true,
-        maxSize: 500,
+        maxEntries: 500,
         ttl: 1800000,
-        semanticSimilarity: false,
         similarityThreshold: 0.9,
+        evictionPolicy: 'lru',
       };
 
       const cache = new ResponseCache(config);

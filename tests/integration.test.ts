@@ -148,7 +148,7 @@ describe('PCL Integration', () => {
       `;
 
       const result = await execute(source, {
-        onEvent: (event) => events.push(event),
+        onEvent: (event) => void events.push(event),
       });
 
       expect(result.ok).toBe(true);

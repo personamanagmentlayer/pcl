@@ -26,6 +26,7 @@ import type { Message, Response } from '../../../src/runtime';
 
 const MESSAGE: Message = {
   id: 'm1',
+  timestamp: new Date(),
   from: 'test',
   to: 'team',
   content: 'question',
@@ -44,8 +45,9 @@ function scriptedMember(
 
   const response = (): Response => ({
     id: `${name}-r${call}`,
-    from: name,
+    personaId: name,
     content: `${name} answered`,
+    confidence: 1,
     metadata: {},
     timestamp: new Date(),
   });
@@ -177,6 +179,8 @@ describe('Team member retry policy', () => {
         if (call === 1) await new Promise((r) => setTimeout(r, 50));
         return {
           id: 'r',
+          personaId: 'Critic',
+          confidence: 1,
           from: 'Critic',
           content: 'Critic answered',
           metadata: {},
