@@ -19,6 +19,111 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Fixed (BREAKING — `pcl install` resolved nothing and downloaded nothing)
+
+`resolvePackageVersion` returned the literal string `'1.0.0'` for any version it
+could not parse as exact, after three `TODO`s. `downloadPackage` created
+`pcl_modules/<name>/package.json` holding a name and a version. The command then
+printed `✓ name@1.0.0` in green. No registry was contacted and no source was
+written.
+
+A second resolver, `src/build/dependency-resolver.ts`, was equally fictional:
+`fetchLatestVersion` returned `'1.0.0'`, the caret, tilde and comparison
+resolvers each returned the range's base version without checking it exists, and
+`fetchPackageMetadata` returned `{}`. Its own test file recorded this in a header
+comment and deliberately left that half untested.
+
+- **`src/build/semver-range.ts`** is new: semver 2.0.0 precedence (a
+  pre-release before its release, numeric identifiers compared numerically),
+  caret and tilde bounds, comparison bounds, and `maxSatisfying` over a list of
+  published versions. It returns **null** when nothing matches instead of
+  guessing, and a pre-release is selected only by a range that names one — so
+  `^1.0.0` does not install `2.0.0-beta.1`.
+- **`resolveDependencies` takes a `VersionSource`** the caller supplies. No
+  transport is invented in that module, and `UnresolvableDependencyError` names
+  the versions that do exist. `options.registry` is a provenance label; it used
+  to default to `https://registry.pcl.dev`, a host no client here contacts, and
+  `node.resolved` read as a tarball URL.
+- **`pcl install` resolves against the configured registry** — the one
+  `pcl registry` reads — and writes each artifact's actual source to
+  `pcl_modules/<name>/<name>.pcl`. A dependency the registry lacks fails the
+  command and lists what it has. The lock file's `resolved` names the artifact
+  and `integrity` is a SHA-256 of the written source, replacing a fictional URL
+  and an empty string.
+- **`installCommand` accepts a `registry`**, so the command can be exercised
+  against one the caller controls.
+
+### Fixed (CLI configuration)
+
+- `loadConfig` returned `JSON.parse(file)` as a `CLIConfig` on the strength of
+  the cast, so a file without a `registry` section crashed `getBackendConfig`
+  on `config.registry.default` — a stack trace instead of a diagnosis, for the
+  common case of a file that only sets a provider key. The section is filled in
+  when absent; a file declaring its own backends keeps exactly those.
+- `CLIConfig.providers` listed `anthropic` and `openai`, while the shipped
+  default is `default: 'mock'` and `getProviderConfig` indexes by that name: the
+  **default** provider could not be configured in the type. It is keyed by
+  provider name now.
+
+### Fixed (observability — `errorRate` was always zero)
+
+`PerformanceMetrics.errorRate` was declared and three call sites returned `0`
+with `// TODO: Track errors`, because `PerformanceDataPoint` carried no outcome.
+A dashboard reads that as "no errors", which is worse than an absent metric. The
+point now carries `success?` and `error?`, and the rate counts only the points
+that say — treating an unrecorded outcome as a success is what made the constant
+defensible.
+
+### Fixed (registry — `update` forbade the operation it performs)
+
+`IBackend.update` and `IRegistry.update` took `Partial<Artifact>`, so `metadata`
+had to arrive complete, while every backend merges it field by field and
+`UpdateArtifactSchema.metadata` is `.partial().optional()`. Changing one field
+was not expressible. The new `ArtifactUpdate` says what is accepted.
+
+### Changed (the test suite is type-checked)
+
+`tsconfig.json` excludes `tests/`, so nothing type-checked them. Turning the
+check on reported **641 errors across 167 files**, all now fixed, and
+`npm run typecheck` runs `tsconfig.tests.json` alongside the source and
+public-API projects.
+
+Many were ordinary looseness. These were not:
+
+- **Assertions that could not fail.** `if ('result' in response) { … }` in the
+  MCP tests, `if (result.value && result.value.length > 0) { … }` in the
+  registry tests and `if (found && found.highlights) { … }` in the search tests
+  each made a whole block vanish when the call failed — and the search one
+  vanished on every run while the published filter was broken. 34 such guards
+  removed.
+- **Messages that were discarded.** `expect(x).toBe(v, 'message')` is a
+  Jest-ism; Vitest takes one argument.
+- **Variables narrowed to `never`.** `let x: T | null = null` assigned from a
+  callback keeps `null` at the read, so `x?.field` asserted on nothing — in the
+  SSE transport tests and the skill event tests.
+- **Fixtures naming fields their types do not have**, so nothing read them:
+  `type: 0` for a string enum in 32 skill fixtures; `mergeStrategy`,
+  `selectedResponse` and `qualityScore` against a `MergeOutcome` that declares
+  `mergeMode`, `finalResponse` and `feedback.quality`; `tokensUsed` and
+  `success` on a `PerformanceDataPoint` before the field existed; a `role` on
+  `RoutingMessage` and `ExecutionContext.message`; `content` on an `Artifact`
+  that carries `source`; `author` in artifact metadata, where the author comes
+  from the service's `username` argument.
+- **A mock whose method was unreachable.** `MockSearchEngine` declared
+  `private index: Map` _and_ `async index()`; the field shadowed the method. It
+  and `MockCache` had no consumer and are removed. `MockBackend` did not
+  implement `beginTransaction`, so it trained callers against a backend that
+  cannot exist.
+- **A file hidden behind a broken import.** `tests/workflow/execution.test.ts`
+  imported `src/types/ast`, which does not exist, so its type information
+  collapsed and 47 defects hid behind the one error — including AST fixtures
+  with no `span` and a `WorkflowPersonaRef` carrying a `persona` field the node
+  does not have, meaning its conditional workflow had no `then` branch.
+
+Seven typed helpers replace the patterns rather than casting past them:
+`tests/helpers/result.ts`, `ast.ts`, `jsonrpc.ts`, `http.ts` and
+`confidence.ts`.
+
 ### Removed (BREAKING — the rest of the unconsumed public surface)
 
 `src/types` is re-exported wholesale by the package entry point, so everything
