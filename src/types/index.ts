@@ -456,6 +456,29 @@ export const ErrorCode = {
   SEMANTIC_DUPLICATE_DELEGATE: 'E_SEMANTIC_029',
   /** A `delegate` entry names a persona the team does not contain. */
   SEMANTIC_DELEGATE_NOT_MEMBER: 'E_SEMANTIC_030',
+  /** `extends X` where X is not a declared persona (ADR-010 D1). */
+  SEMANTIC_UNKNOWN_PARENT_PERSONA: 'E_SEMANTIC_031',
+  /** `A extends B extends A`, or a persona extending itself (ADR-010 D1). */
+  SEMANTIC_INHERITANCE_CYCLE: 'E_SEMANTIC_032',
+  /**
+   * A parent binds a contract name the child does not (ADR-010 D2).
+   *
+   * The obligation is what makes inheritance safe: a child of a governed
+   * persona cannot be ungoverned, because it does not compile. Binding is per
+   * **name** rather than per block, so a child cannot replace the contract its
+   * parent considered necessary with an unrelated one.
+   */
+  SEMANTIC_UNBOUND_INHERITED_CONTRACT: 'E_SEMANTIC_033',
+  /**
+   * A child permits a tool, or relaxes a policy, that an ancestor refuses
+   * (ADR-010 D5). Refused rather than silently narrowed: running a persona with
+   * less than it declares is the degradation this language refuses everywhere.
+   */
+  SEMANTIC_WIDENED_INHERITED_POLICY: 'E_SEMANTIC_034',
+  /** An `implements` requirement the persona's effective shape misses (D6). */
+  SEMANTIC_INTERFACE_NOT_SATISFIED: 'E_SEMANTIC_035',
+  /** `implements X` where X is not a declared interface (ADR-010 D6). */
+  SEMANTIC_UNKNOWN_INTERFACE: 'E_SEMANTIC_036',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`

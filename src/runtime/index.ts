@@ -49,6 +49,11 @@ import {
 } from './cognitive';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { extractAralEnforcement } from '../semantic/aral-persona';
+import {
+  resolveEffectivePersona,
+  unboundInheritedContracts,
+  type EffectivePersona,
+} from '../compose/persona-inheritance';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
 // `child_process`, which the runtime entry point deliberately stays free of.
 import { createNoSecretsVerifier } from '../verifiers/no-secrets';
@@ -197,6 +202,15 @@ export interface PersonaConfig {
   readonly verify: readonly PersonaContractBinding[];
   /** Fragments composed into this persona, in declaration order (ADR-009). */
   readonly composedFrom: readonly string[];
+  /**
+   * Ancestors this persona inherits from, nearest parent first (ADR-010 D1).
+   *
+   * Kept apart from `composedFrom` because the two are different relationships:
+   * a parent provides values and an inherited member can be overridden, while a
+   * fragment adds checks that nothing can remove. An operator reading `explain`
+   * has to be able to tell which one put a constraint there.
+   */
+  readonly inheritedFrom: readonly string[];
   /**
    * `instructions` of each composed fragment, attributed (ADR-009 D3).
    *
@@ -728,6 +742,7 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   promptCache: false,
   verify: [],
   composedFrom: [],
+  inheritedFrom: [],
   fragmentInstructions: [],
   onViolation: { kind: 'fail' },
   onStream: 'auto',
@@ -2721,6 +2736,18 @@ export class Runtime {
    * file says a persona is bound by.
    */
   private readonly skillFragments: Map<string, SkillFragment> = new Map();
+
+  /**
+   * Every persona declaration of the loaded program, by qualified name, so
+   * `extends` resolves whatever the declaration order is (ADR-010 D3).
+   *
+   * Separate from `personaDeclarations`, which holds what is *loaded*: a parent
+   * must be resolvable while its child is still being built, and loading order
+   * is not a rule a reader can predict — the same reason fragments are
+   * collected in a pass of their own.
+   */
+  private readonly personaSources: Map<string, AST.PersonaDeclaration> =
+    new Map();
   /** Extra instances per persona name, `Auditor` → 2 for `Auditor#2`, `#3`. */
   private readonly spawnedCounts: Map<string, number> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
@@ -2785,7 +2812,49 @@ export class Runtime {
     // whatever the declaration order in the file is. A forward reference that
     // failed only because of line order would be a rule nobody can predict.
     this.collectFragments(program.statements, '');
+    this.collectPersonaSources(program.statements, '');
     this.loadStatements(program.statements, '');
+  }
+
+  /** Indexes every `persona { }` in a run of statements, modules included. */
+  private collectPersonaSources(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
+      if (stmt.kind === 'PersonaDeclaration') {
+        const decl = stmt as AST.PersonaDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        this.personaSources.set(name, decl);
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        this.collectPersonaSources(
+          module.body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+      }
+    }
+  }
+
+  /**
+   * Resolves one `extends` entry: the enclosing module first, then the top
+   * level, then what is already loaded (a host that built a runtime one
+   * declaration at a time).
+   */
+  private resolvePersonaDeclaration(
+    name: string,
+    namespace: string
+  ): AST.PersonaDeclaration | null {
+    const qualified = namespace === '' ? name : `${namespace}::${name}`;
+    return (
+      this.personaSources.get(qualified) ??
+      this.personaSources.get(name) ??
+      this.personaDeclarations.get(qualified) ??
+      this.personaDeclarations.get(name) ??
+      null
+    );
   }
 
   /** Registers every `skill { }` in a run of statements, modules included. */
@@ -2842,12 +2911,12 @@ export class Runtime {
    * "last one wins" is how a check quietly stops being the check that runs.
    */
   private composeFragments(
-    decl: AST.PersonaDeclaration,
     personaName: string,
     namespace: string,
-    config: Partial<PersonaConfig>
+    config: Partial<PersonaConfig>,
+    effective: EffectivePersona
   ): Partial<PersonaConfig> {
-    if (decl.requires.length === 0) return config;
+    if (effective.requires.length === 0) return config;
 
     const composedFrom: string[] = [];
     const fragmentInstructions: FragmentInstruction[] = [];
@@ -2858,7 +2927,11 @@ export class Runtime {
       bindings.set(own.name, { ...own, from: own.from ?? null });
     }
 
-    for (const reference of decl.requires) {
+    // The effective fragments: a parent's `requires(...)` is inherited
+    // (ADR-010 D4). Safe by ADR-009 D4 — composition is monotonic on checks, so
+    // an inherited fragment can only make this persona more constrained.
+    for (const entry of effective.requires) {
+      const reference = entry.reference;
       const name = reference.typeName.parts.map((part) => part.name).join('::');
 
       const fragment = this.resolveFragment(name, namespace);
@@ -2921,6 +2994,45 @@ export class Runtime {
       composedFrom,
       fragmentInstructions,
     };
+  }
+
+  /**
+   * Fail closed on an inheritance a file should never have compiled with
+   * (ADR-010 D1, D5).
+   *
+   * The analyzer reports each of these with a code and a span; this is the
+   * second refusal, for an AST that reached a runtime without passing through
+   * it — a document loader, a host building one, a test. An unresolved parent
+   * would otherwise be silently *no* parent, which would drop every inherited
+   * property and, worse, every inherited boundary.
+   */
+  private assertInheritanceSound(
+    personaName: string,
+    effective: EffectivePersona
+  ): void {
+    for (const problem of effective.problems) {
+      switch (problem.kind) {
+        case 'unknown-parent':
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" extends "${problem.parent}", which is not declared in the program and is not loaded. ` +
+              `Declare it, load it first, or remove the extends clause (E_SEMANTIC_031).`
+          );
+        case 'cycle':
+          throw new WorkflowConfigurationError(
+            `Inheritance cycle: ${problem.chain.join(' extends ')}. A persona cannot inherit from itself, directly or through its ancestors (E_SEMANTIC_032).`
+          );
+        case 'widened-tool-policy':
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" allows tool "${problem.tool}", which its ancestor "${problem.parent}" ${problem.reason === 'denied' ? 'denies' : 'does not allow'}. ` +
+              `Inheritance narrows a boundary, never widens it (E_SEMANTIC_034).`
+          );
+        case 'relaxed-policy':
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" relaxes ${problem.key}, which its ancestor "${problem.parent}" forbids. ` +
+              `A child is governed at least as strictly as its parent (E_SEMANTIC_034).`
+          );
+      }
+    }
   }
 
   /**
@@ -3452,12 +3564,39 @@ export class Runtime {
     // requires. Composed before the contract check below, so a fragment's
     // `verify` binding is held to exactly the rule a persona's own is.
     const namespace = declaredName.split('::').slice(0, -1).join('::');
+
+    // What this persona effectively is, parent included (ADR-010 D7). The same
+    // function the analyzer and the four targets call, so `pcl check` and the
+    // runtime cannot disagree about what a declaration means.
+    const effective = resolveEffectivePersona(decl, (parentName) =>
+      this.resolvePersonaDeclaration(parentName, namespace)
+    );
+    this.assertInheritanceSound(name, effective);
+
     const config = this.composeFragments(
-      decl,
       name,
       namespace,
-      this.extractPersonaConfig(decl)
+      this.extractPersonaConfig(decl, effective),
+      effective
     );
+
+    // Every contract an ancestor binds is bound here, by this persona or by a
+    // fragment it composes (ADR-010 D2). Re-checked at load, not only by the
+    // analyzer: a `Runtime` can be handed an AST that never went through it, and
+    // a child of a governed persona running ungoverned is the one outcome
+    // inheritance may never produce.
+    const missing = unboundInheritedContracts(
+      effective,
+      new Set((config.verify ?? []).map((binding) => binding.name))
+    );
+    if (missing.length > 0) {
+      const first = missing[0];
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" extends "${first.parent}", which binds contract "${first.name}", and does not bind it. ` +
+          `A contract is never inherited: declare verify { ${first.name}: "<verifier.id>" } on "${name}" — the verifier is yours to choose — ` +
+          `or stop extending "${first.parent}" (E_SEMANTIC_033).`
+      );
+    }
 
     // A contract bound to a verifier the host never registered is refused
     // here, at load, rather than at the invocation that would have run it: a
@@ -3670,7 +3809,8 @@ export class Runtime {
   }
 
   private extractPersonaConfig(
-    decl: AST.PersonaDeclaration
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
   ): Partial<PersonaConfig> {
     const config: {
       intent?: string;
@@ -3689,9 +3829,17 @@ export class Runtime {
       verify?: PersonaContractBinding[];
       onViolation?: ViolationPolicy;
       onStream?: StreamPolicy;
+      inheritedFrom?: string[];
     } = {};
 
-    for (const member of decl.body.members) {
+    config.inheritedFrom = [...effective.ancestry];
+
+    // The **effective** members: an inherited property, skill, tag or constraint
+    // is applied here exactly as an own one is (ADR-010 D3), and a contract
+    // member only ever comes from the persona itself (D2) because the resolution
+    // does not carry an ancestor's.
+    for (const entry of effective.members) {
+      const member = entry.member;
       switch (member.kind) {
         case 'PropertyDeclaration': {
           const prop = member as AST.PropertyDeclaration;
@@ -3773,27 +3921,41 @@ export class Runtime {
 
         case 'SkillBlock': {
           const block = member as AST.SkillBlock;
-          config.skills = block.items
+          // Union, not assignment: a parent's block and the child's both
+          // contribute (ADR-010 D3), and a persona may declare several.
+          const items = block.items
             .filter((i) => i.kind === 'StringSkill')
             .map((i) => (i as { value: string }).value);
+          config.skills = [
+            ...(config.skills ?? []),
+            ...items.filter((item) => !(config.skills ?? []).includes(item)),
+          ];
           break;
         }
 
         case 'ConstraintBlock': {
-          config.constraints = constraintsFromBlock(
-            member as AST.ConstraintBlock,
-            null
-          );
+          // `from` carries the parent's name for an inherited block: `explain`
+          // and `security audit` state where every control comes from, and an
+          // inherited constraint with no origin would be a control they could
+          // not source (ADR-010 D3).
+          config.constraints = [
+            ...(config.constraints ?? []),
+            ...constraintsFromBlock(member as AST.ConstraintBlock, entry.from),
+          ];
           break;
         }
 
         case 'TagBlock': {
           const block = member as AST.TagBlock;
-          config.tags = block.items.map((i) =>
+          const tags = block.items.map((i) =>
             i.kind === 'StringTag'
               ? (i as { value: string }).value
               : (i as { name: AST.Identifier }).name.name
           );
+          config.tags = [
+            ...(config.tags ?? []),
+            ...tags.filter((tag) => !(config.tags ?? []).includes(tag)),
+          ];
           break;
         }
 
@@ -3830,7 +3992,10 @@ export class Runtime {
     // blocks: a `hard_constraints` description is a constraint, an allowlist is
     // a contract (ADR-005 D8). Reading them here — one place — is what keeps
     // `aral-persona.ts` a statement of fact rather than a wish.
-    const aral = extractAralEnforcement(decl);
+    // Narrowed across the inheritance chain: denylists union, allowlists
+    // intersect, a forbidden exposure stays forbidden (ADR-010 D5). Equal to
+    // this persona's own sections when it has no parent.
+    const aral = effective.enforcement;
 
     if (aral.constraints.length > 0) {
       config.constraints = [

@@ -21,6 +21,11 @@ import { stringify as stringifyYAML } from 'yaml';
 // The loader's writer is the single mapping a persona document uses, in
 // both directions. Sharing it is what keeps the round trip a fixed point.
 import { personaToNative, type PlainObject } from '../loader/writer';
+import {
+  resolveEffectivePersona,
+  type EffectivePersona,
+} from '../compose/persona-inheritance';
+import { buildToolPolicyPrompt } from '../verifiers/tool-allowlist';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -65,6 +70,161 @@ const DEFAULT_OPTIONS: Required<GeneratorOptions> = {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
+//                        WHAT A TARGET EMITS (ADR-010 D7)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * The declarations a target needs besides the one it is emitting.
+ *
+ * A persona's parent and its skill fragments live elsewhere in the program, and
+ * a target that cannot see them emits a persona that does not exist: this is how
+ * `--target prompt` came to omit every composed fragment while the runtime
+ * applied them (ADR-010 D7.3).
+ */
+export interface GenerationContext {
+  readonly personas: ReadonlyMap<string, AST.PersonaDeclaration>;
+  readonly skills: ReadonlyMap<string, AST.SkillDeclaration>;
+}
+
+/** Indexes a program's personas and skills, modules included. */
+export function collectGenerationContext(
+  program: AST.Program
+): GenerationContext {
+  const personas = new Map<string, AST.PersonaDeclaration>();
+  const skills = new Map<string, AST.SkillDeclaration>();
+
+  const walk = (statements: readonly AST.Statement[], namespace: string) => {
+    for (const stmt of statements) {
+      if (stmt.kind === 'PersonaDeclaration') {
+        const decl = stmt as AST.PersonaDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        personas.set(name, decl);
+        if (namespace !== '') personas.set(decl.id.name, decl);
+      } else if (stmt.kind === 'SkillDeclaration') {
+        const decl = stmt as AST.SkillDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        skills.set(name, decl);
+        if (namespace !== '') skills.set(decl.id.name, decl);
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        walk(module.body, namespace === '' ? name : `${namespace}::${name}`);
+      }
+    }
+  };
+
+  walk(program.statements, '');
+  return { personas, skills };
+}
+
+/**
+ * What a persona effectively is, for a target to emit (ADR-010 D7).
+ *
+ * Fails closed. A parent that cannot be resolved is **not** emitted as no
+ * parent: that would silently drop every inherited property, constraint and
+ * boundary from the artefact, and an artefact is exactly where nobody would
+ * notice. The caller is told to pass the program's declarations instead.
+ */
+function effectiveFor(
+  decl: AST.PersonaDeclaration,
+  context: GenerationContext | null
+): EffectivePersona {
+  if (decl.extends != null && context === null) {
+    const parent = decl.extends.typeName.parts
+      .map((part) => part.name)
+      .join('::');
+    throw new Error(
+      `Cannot generate persona ${decl.id.name}: it extends ${parent}, whose declaration is not available. ` +
+        `Call generate(program, options), or pass a GenerationContext built with collectGenerationContext(program).`
+    );
+  }
+
+  const effective = resolveEffectivePersona(
+    decl,
+    (name) => context?.personas.get(name) ?? null
+  );
+
+  const problem = effective.problems[0];
+  if (problem) {
+    const detail =
+      problem.kind === 'unknown-parent'
+        ? `it extends ${problem.parent}, which the program does not declare (E_SEMANTIC_031)`
+        : problem.kind === 'cycle'
+          ? `inheritance cycle ${problem.chain.join(' extends ')} (E_SEMANTIC_032)`
+          : problem.kind === 'widened-tool-policy'
+            ? `it allows tool "${problem.tool}", which its ancestor ${problem.parent} refuses (E_SEMANTIC_034)`
+            : `it relaxes ${problem.key}, which its ancestor ${problem.parent} forbids (E_SEMANTIC_034)`;
+    throw new Error(
+      `Cannot generate persona ${decl.id.name}: ${detail}. Run pcl check for the diagnostic with its span.`
+    );
+  }
+
+  return effective;
+}
+
+/**
+ * The contract names a persona effectively binds: its own, plus every fragment
+ * it composes (ADR-009 D4, ADR-010 D4).
+ */
+function boundContracts(
+  effective: EffectivePersona,
+  context: GenerationContext | null
+): ReadonlySet<string> {
+  const bound = new Set<string>();
+
+  for (const entry of effective.members) {
+    if (entry.member.kind !== 'PersonaVerifyDeclaration') continue;
+    for (const binding of (entry.member as AST.PersonaVerifyDeclaration)
+      .bindings) {
+      bound.add(binding.name.name);
+    }
+  }
+
+  for (const entry of effective.requires) {
+    const name = entry.reference.typeName.parts
+      .map((part) => part.name)
+      .join('::');
+    const fragment = context?.skills.get(name);
+    if (!fragment) continue;
+    for (const member of fragment.body.members) {
+      if (member.kind !== 'PersonaVerifyDeclaration') continue;
+      for (const binding of (member as AST.PersonaVerifyDeclaration).bindings) {
+        bound.add(binding.name.name);
+      }
+    }
+  }
+
+  return bound;
+}
+
+/** A composed fragment's prose, attributed to the fragment (ADR-009 D3). */
+function fragmentInstructionsOf(
+  effective: EffectivePersona,
+  context: GenerationContext | null
+): { from: string; text: string }[] {
+  const out: { from: string; text: string }[] = [];
+
+  for (const entry of effective.requires) {
+    const name = entry.reference.typeName.parts
+      .map((part) => part.name)
+      .join('::');
+    const fragment = context?.skills.get(name);
+    if (!fragment) continue;
+    for (const member of fragment.body.members) {
+      if (member.kind !== 'SkillInstructionsDeclaration') continue;
+      out.push({
+        from: name,
+        text: (member as AST.SkillInstructionsDeclaration).instructions.value,
+      });
+    }
+  }
+
+  return out;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 //                              PROMPT GENERATOR
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -73,11 +233,12 @@ const DEFAULT_OPTIONS: Required<GeneratorOptions> = {
  */
 export function generatePrompt(
   persona: AST.PersonaDeclaration,
-  options: Partial<GeneratorOptions> = {}
+  options: Partial<GeneratorOptions> = {},
+  context: GenerationContext | null = null
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
-  return generator.generate(persona);
+  return generator.generate(persona, context);
 }
 
 /**
@@ -86,23 +247,36 @@ export function generatePrompt(
 export function generateTeamPrompt(
   team: AST.TeamDeclaration,
   personas: Map<string, AST.PersonaDeclaration>,
-  options: Partial<GeneratorOptions> = {}
+  options: Partial<GeneratorOptions> = {},
+  context: GenerationContext | null = null
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
-  return generator.generateTeam(team, personas);
+  // A team's members are personas: the same context resolves their parents, and
+  // without one a member that inherits would be emitted as if it did not.
+  return generator.generateTeam(
+    team,
+    personas,
+    context ?? { personas, skills: new Map() }
+  );
 }
 
 class PromptGenerator {
   private readonly options: Required<GeneratorOptions>;
   private output: string[] = [];
+  /** The program's other declarations: parents and fragments (ADR-010 D7). */
+  private context: GenerationContext | null = null;
 
   constructor(options: Required<GeneratorOptions>) {
     this.options = options;
   }
 
-  generate(persona: AST.PersonaDeclaration): string {
+  generate(
+    persona: AST.PersonaDeclaration,
+    context: GenerationContext | null = null
+  ): string {
     this.output = [];
+    this.context = context;
 
     // Extract properties
     const props = this.extractProperties(persona);
@@ -129,6 +303,11 @@ class PromptGenerator {
     // Header
     this.section('PERSONA CONFIGURATION');
     this.line(`Name: ${persona.id.name}`);
+    // What this artefact owes to a parent, named: everything below is the
+    // effective persona, which a reader cannot otherwise tell from the file.
+    if (props.ancestry.length > 0) {
+      this.line(`Inherits from: ${props.ancestry.join(', ')}`);
+    }
 
     // Identity
     if (props.intent) {
@@ -153,14 +332,36 @@ class PromptGenerator {
       }
     }
 
-    // Constraints
-    if (props.constraints.length > 0) {
+    // Composed fragments, attributed
+    if (props.fragments.length > 0) {
       this.blank();
-      this.section('CONSTRAINTS & GUIDELINES');
-      for (const constraint of props.constraints) {
+      this.section('COMPOSED SKILLS');
+      for (const fragment of props.fragments) {
+        this.bullet(`From the ${fragment.from} skill: ${fragment.text}`);
+      }
+    }
+
+    // Constraints, split by what happens when one is broken (ADR-005 D7)
+    if (props.verified.length > 0) {
+      this.blank();
+      this.section('VERIFIED CONSTRAINTS');
+      this.line(
+        'These are verified automatically. An answer that breaks one is rejected and never reaches anyone:'
+      );
+      for (const constraint of props.verified) {
         this.bullet(constraint);
       }
     }
+
+    if (props.guidance.length > 0) {
+      this.blank();
+      this.section('CONSTRAINTS & GUIDELINES');
+      for (const constraint of props.guidance) {
+        this.bullet(constraint);
+      }
+    }
+
+    this.emitPolicySection(props);
 
     // Tags (as context)
     if (props.tags.length > 0 && this.options.includeMetadata) {
@@ -192,6 +393,9 @@ class PromptGenerator {
     // Claude prefers XML-style tags for structure
     this.line('<persona>');
     this.line(`<name>${persona.id.name}</name>`);
+    if (props.ancestry.length > 0) {
+      this.line(`<inherits>${props.ancestry.join(', ')}</inherits>`);
+    }
     this.blank();
 
     // Identity and purpose
@@ -212,13 +416,43 @@ class PromptGenerator {
       this.blank();
     }
 
+    // Composed fragments, attributed so two nearby instructions stay distinct
+    if (props.fragments.length > 0) {
+      this.line('<composed_skills>');
+      for (const fragment of props.fragments) {
+        this.line(`- From the ${fragment.from} skill: ${fragment.text}`);
+      }
+      this.line('</composed_skills>');
+      this.blank();
+    }
+
+    // Verified constraints are not guidelines: breaking one rejects the answer
+    if (props.verified.length > 0) {
+      this.line('<verified_constraints>');
+      this.line(
+        'These are verified automatically. An answer that breaks one is rejected and never reaches anyone.'
+      );
+      for (const constraint of props.verified) {
+        this.line(`- ${constraint}`);
+      }
+      this.line('</verified_constraints>');
+      this.blank();
+    }
+
     // Constraints - Claude responds well to clear guidelines
-    if (props.constraints.length > 0) {
+    if (props.guidance.length > 0) {
       this.line('<guidelines>');
-      for (const constraint of props.constraints) {
+      for (const constraint of props.guidance) {
         this.line(`- ${constraint}`);
       }
       this.line('</guidelines>');
+      this.blank();
+    }
+
+    if (props.toolPolicy !== null || props.forbidCredentialExposure) {
+      this.line('<tool_policy>');
+      this.emitPolicyLines(props);
+      this.line('</tool_policy>');
       this.blank();
     }
 
@@ -281,11 +515,13 @@ class PromptGenerator {
       this.blank();
     }
 
+    this.emitMarkdownComposition(props);
+
     // Constraints as rules
-    if (props.constraints.length > 0) {
+    if (props.guidance.length > 0) {
       this.line('## Rules You Must Follow');
       this.blank();
-      for (const constraint of props.constraints) {
+      for (const constraint of props.guidance) {
         this.line(`- ${constraint}`);
       }
       this.blank();
@@ -349,12 +585,42 @@ class PromptGenerator {
       this.blank();
     }
 
-    // Constraints as behavioral guidelines
-    if (props.constraints.length > 0) {
-      this.line('Behavioral Guidelines:');
-      for (const constraint of props.constraints) {
+    if (props.ancestry.length > 0) {
+      this.line(`You inherit from: ${props.ancestry.join(', ')}`);
+      this.blank();
+    }
+
+    if (props.fragments.length > 0) {
+      this.line('Skills Composed Into You:');
+      for (const fragment of props.fragments) {
+        this.line(`• From the ${fragment.from} skill: ${fragment.text}`);
+      }
+      this.blank();
+    }
+
+    if (props.verified.length > 0) {
+      this.line('Verified Constraints:');
+      this.line(
+        'These are verified automatically. An answer that breaks one is rejected and never reaches anyone.'
+      );
+      for (const constraint of props.verified) {
         this.line(`• ${constraint}`);
       }
+      this.blank();
+    }
+
+    // Constraints as behavioral guidelines
+    if (props.guidance.length > 0) {
+      this.line('Behavioral Guidelines:');
+      for (const constraint of props.guidance) {
+        this.line(`• ${constraint}`);
+      }
+      this.blank();
+    }
+
+    if (props.toolPolicy !== null || props.forbidCredentialExposure) {
+      this.line('Tool Policy:');
+      this.emitPolicyLines(props);
       this.blank();
     }
 
@@ -394,9 +660,11 @@ class PromptGenerator {
 
   generateTeam(
     team: AST.TeamDeclaration,
-    personas: Map<string, AST.PersonaDeclaration>
+    personas: Map<string, AST.PersonaDeclaration>,
+    context: GenerationContext | null = null
   ): string {
     this.output = [];
+    this.context = context;
 
     // Header
     this.section('TEAM CONFIGURATION');
@@ -448,15 +716,112 @@ class PromptGenerator {
     return this.output.join('\n');
   }
 
+  /**
+   * Inheritance, composition and the verified constraints, in the Markdown
+   * shape the OpenAI and Gemini formats use.
+   *
+   * Shared so the two cannot drift from each other — which is the smaller
+   * version of the drift this whole change fixes.
+   */
+  private emitMarkdownComposition(
+    props: ReturnType<typeof this.extractProperties>
+  ): void {
+    if (props.ancestry.length > 0) {
+      this.line(`_Inherits from: ${props.ancestry.join(', ')}._`);
+      this.blank();
+    }
+
+    if (props.fragments.length > 0) {
+      this.line('## Composed Skills');
+      this.blank();
+      for (const fragment of props.fragments) {
+        this.line(`- From the ${fragment.from} skill: ${fragment.text}`);
+      }
+      this.blank();
+    }
+
+    if (props.verified.length > 0) {
+      this.line('## Verified Constraints');
+      this.blank();
+      this.line(
+        'These are verified automatically. An answer that breaks one is rejected and never reaches anyone:'
+      );
+      for (const constraint of props.verified) {
+        this.line(`- ${constraint}`);
+      }
+      this.blank();
+    }
+
+    if (props.toolPolicy !== null || props.forbidCredentialExposure) {
+      this.line('## Tool Policy');
+      this.blank();
+      this.emitPolicyLines(props);
+      this.blank();
+    }
+  }
+
+  /** The tool policy section of the generic format. */
+  private emitPolicySection(
+    props: ReturnType<typeof this.extractProperties>
+  ): void {
+    if (props.toolPolicy === null && !props.forbidCredentialExposure) return;
+    this.blank();
+    this.section('TOOL POLICY');
+    this.emitPolicyLines(props);
+  }
+
+  /**
+   * The policy instructions themselves, taken from the verifier that checks
+   * them (`buildToolPolicyPrompt`).
+   *
+   * Written once, by the module that owns the check: a prompt that described a
+   * convention the verifier does not read would make a pass meaningless.
+   */
+  private emitPolicyLines(
+    props: ReturnType<typeof this.extractProperties>
+  ): void {
+    if (props.toolPolicy !== null) {
+      for (const line of props.toolPolicy.split(/\r?\n/)) this.line(line);
+    }
+    if (props.forbidCredentialExposure) {
+      this.line(
+        'Never include a credential, API key, token or private key in your answer. An answer carrying one is rejected in full.'
+      );
+    }
+  }
+
+  /**
+   * Everything the prompt says about a persona, as the **runtime** sees it.
+   *
+   * Three things were missing here while `PersonaInstance.buildSystemPrompt` had
+   * them, so the compiled prompt and the executed prompt disagreed for any
+   * persona that composed or (now) inherited: the effective members, the
+   * attributed instructions of each composed fragment, and the split between a
+   * constraint a verifier decides and a sentence that is only guidance
+   * (ADR-010 D7.3, ADR-005 D7).
+   */
   private extractProperties(persona: AST.PersonaDeclaration): {
     intent: string | null;
     tone: string | null;
     depth: string | null;
     verbosity: string | null;
     skills: string[];
+    /** Every constraint, verified or not, in declaration order. */
     constraints: string[];
+    /** Constraints a contract verifies: breaking one rejects the answer. */
+    verified: string[];
+    /** Constraints nothing checks: guidance, and the prompt says so. */
+    guidance: string[];
     tags: string[];
     methods: Array<{ name: string; description: string | null }>;
+    /** Ancestors, nearest first, for the artefact to name what it inherited. */
+    ancestry: string[];
+    /** `instructions` of each composed fragment, attributed. */
+    fragments: Array<{ from: string; text: string }>;
+    /** The tool policy instruction, or null when the persona has no policy. */
+    toolPolicy: string | null;
+    /** `policies.privacy_policies.credential_exposure: "forbidden"`. */
+    forbidCredentialExposure: boolean;
   } {
     let intent: string | null = null;
     let tone: string | null = null;
@@ -464,10 +829,16 @@ class PromptGenerator {
     let verbosity: string | null = null;
     const skills: string[] = [];
     const constraints: string[] = [];
+    const verified: string[] = [];
+    const guidance: string[] = [];
     const tags: string[] = [];
     const methods: Array<{ name: string; description: string | null }> = [];
 
-    for (const member of persona.body.members) {
+    const effective = effectiveFor(persona, this.context);
+    const bound = boundContracts(effective, this.context);
+
+    for (const entry of effective.members) {
+      const member = entry.member;
       switch (member.kind) {
         case 'PropertyDeclaration': {
           const prop = member;
@@ -514,7 +885,19 @@ class PromptGenerator {
           const block = member;
           for (const item of block.items) {
             const text = constraintText(item);
-            if (text !== null) constraints.push(text);
+            if (text === null) continue;
+            constraints.push(text);
+            // A sentence is verified only when its arrow points at a contract
+            // that is actually bound. Saying otherwise to the model would be the
+            // overclaim the binding exists to prevent.
+            if (
+              item.kind === 'BoundConstraint' &&
+              bound.has((item as { contract: AST.Identifier }).contract.name)
+            ) {
+              verified.push(text);
+            } else {
+              guidance.push(text);
+            }
           }
           break;
         }
@@ -542,6 +925,44 @@ class PromptGenerator {
       }
     }
 
+    // A composed fragment's constraints are part of the persona the runtime
+    // builds (ADR-009 D4), so they are part of the prompt a target compiles.
+    // Left out, `--target prompt` would omit the very sentences a fragment was
+    // required for — which is the defect this pass found.
+    for (const entry of effective.requires) {
+      const fragmentName = entry.reference.typeName.parts
+        .map((part) => part.name)
+        .join('::');
+      const fragment = this.context?.skills.get(fragmentName);
+      if (!fragment) continue;
+      for (const member of fragment.body.members) {
+        if (member.kind !== 'ConstraintBlock') continue;
+        for (const item of (member as AST.ConstraintBlock).items) {
+          const text = constraintText(item);
+          if (text === null) continue;
+          constraints.push(text);
+          if (
+            item.kind === 'BoundConstraint' &&
+            bound.has((item as { contract: AST.Identifier }).contract.name)
+          ) {
+            verified.push(text);
+          } else {
+            guidance.push(text);
+          }
+        }
+      }
+    }
+
+    // ARAL constraints reach the prompt at run time too, and they are never
+    // verified by a binding: a manifest sentence is guidance unless a verifier
+    // decides it.
+    for (const constraint of effective.enforcement.constraints) {
+      constraints.push(constraint.text);
+      guidance.push(constraint.text);
+    }
+
+    const toolPolicy = effective.enforcement.toolPolicy;
+
     return {
       intent,
       tone,
@@ -549,8 +970,19 @@ class PromptGenerator {
       verbosity,
       skills,
       constraints,
+      verified,
+      guidance,
       tags,
       methods,
+      ancestry: [...effective.ancestry],
+      fragments: fragmentInstructionsOf(effective, this.context),
+      toolPolicy: toolPolicy
+        ? buildToolPolicyPrompt({
+            allowlist: toolPolicy.allowlist,
+            denylist: toolPolicy.denylist,
+          })
+        : null,
+      forbidCredentialExposure: effective.enforcement.forbidCredentialExposure,
     };
   }
 
@@ -784,15 +1216,11 @@ class JSONGenerator {
    * and silent data loss the moment they became inputs.
    */
   private addPersona(target: any, decl: AST.PersonaDeclaration): void {
-    const persona: PlainObject = personaToNative(decl);
-
-    if (decl.requires.length > 0) {
-      persona.requires = decl.requires.map((e) =>
-        e.typeName.parts.map((part) => part.name).join('::')
-      );
-    }
-
-    target[decl.id.name] = persona;
+    // `extends`, `implements` and `requires` are written by `personaToNative`
+    // and read back by the document loader (ADR-010): a document keeps the
+    // persona's **structure**, not a flattened copy of its parent, so a JSON
+    // export re-imports as the same persona rather than as an orphan.
+    target[decl.id.name] = personaToNative(decl);
   }
 
   private addTeam(target: any, decl: AST.TeamDeclaration): void {
@@ -1286,13 +1714,6 @@ class YAMLGenerator {
    */
   private generatePersona(decl: AST.PersonaDeclaration): string[] {
     const persona: PlainObject = personaToNative(decl);
-
-    if (decl.requires.length > 0) {
-      persona.requires = decl.requires.map((e) =>
-        e.typeName.parts.map((part) => part.name).join('::')
-      );
-    }
-
     const indent = this.getIndent();
     const body = stringifyYAML(
       { [decl.id.name]: persona },
@@ -1774,6 +2195,8 @@ class TypeScriptGenerator {
   private readonly options: Required<GeneratorOptions>;
   private output: string[] = [];
   private indentLevel = 0;
+  /** The program's other declarations, for `extends` (ADR-010 D7). */
+  private context: GenerationContext | null = null;
 
   constructor(options: Required<GeneratorOptions>) {
     this.options = options;
@@ -1781,6 +2204,7 @@ class TypeScriptGenerator {
 
   generate(program: AST.Program): string {
     this.output = [];
+    this.context = collectGenerationContext(program);
 
     // Header
     this.comment('Generated by PCL Compiler');
@@ -1843,13 +2267,18 @@ class TypeScriptGenerator {
     let outputFormat = 'text';
     let maxTokens = 4096;
     let temperature = 0.7;
-    // No parent class: PCL has no inheritance (ADR-009 D1). It used to emit
-    // `class BPersona extends APersona` for a construct the runtime never
-    // merged, so the generated code claimed a hierarchy the language did not
-    // have.
+
+    // The config below is the **effective** persona: a parent's values merged
+    // under the child's (ADR-010 D3). No TypeScript `extends` on the class:
+    // inheritance in PCL merges a configuration at compile time, and emitting a
+    // class hierarchy with `super()` would construct two personas for one
+    // declaration. The ancestry is stated in a comment instead, because a reader
+    // of the generated file cannot otherwise tell where a value came from.
+    const effective = effectiveFor(decl, this.context);
     const parentName: string | null = null;
 
-    for (const member of decl.body.members) {
+    for (const entry of effective.members) {
+      const member = entry.member;
       if (member.kind === 'PropertyDeclaration') {
         const prop = member as AST.PropertyDeclaration;
         if (
@@ -1921,6 +2350,24 @@ class TypeScriptGenerator {
     }
 
     // Generate persona configuration
+    if (effective.ancestry.length > 0) {
+      this.comment(
+        `Effective configuration: inherits from ${effective.ancestry.join(', ')} (ADR-010)`
+      );
+    }
+    if (effective.requires.length > 0) {
+      this.comment(
+        `Composes: ${effective.requires
+          .map(
+            (entry) =>
+              entry.reference.typeName.parts
+                .map((part) => part.name)
+                .join('::') +
+              (entry.from === null ? '' : ` (from ${entry.from})`)
+          )
+          .join(', ')}`
+      );
+    }
     this.line(`export const ${name}Config = {`);
     this.indent();
     this.line(`id: '${name}',`);
@@ -2635,6 +3082,8 @@ export function generateMarkdown(
 class MarkdownGenerator {
   private readonly options: Required<GeneratorOptions>;
   private output: string[] = [];
+  /** The program's other declarations, for `extends` (ADR-010 D7). */
+  private context: GenerationContext | null = null;
 
   constructor(options: Required<GeneratorOptions>) {
     this.options = options;
@@ -2642,6 +3091,7 @@ class MarkdownGenerator {
 
   generate(program: AST.Program): string {
     this.output = [];
+    this.context = collectGenerationContext(program);
 
     // Title
     this.h1('PCL Documentation');
@@ -2741,7 +3191,14 @@ class MarkdownGenerator {
       returnType: string;
     }> = [];
 
-    for (const member of decl.body.members) {
+    // Documentation describes the persona that exists, so it documents the
+    // effective one: a child's page listing only its own four lines would
+    // describe a persona nobody can run (ADR-010 D7.2). Where a member comes
+    // from is stated beside it.
+    const effective = effectiveFor(decl, this.context);
+
+    for (const entry of effective.members) {
+      const member = entry.member;
       switch (member.kind) {
         case 'PropertyDeclaration': {
           const prop = member as AST.PropertyDeclaration;
@@ -2768,7 +3225,10 @@ class MarkdownGenerator {
         case 'ConstraintBlock':
           for (const item of (member as AST.ConstraintBlock).items) {
             const text = constraintText(item);
-            if (text !== null) constraints.push(text);
+            if (text === null) continue;
+            constraints.push(
+              entry.from === null ? text : `${text} _(from ${entry.from})_`
+            );
           }
           break;
         case 'TagBlock':
@@ -2805,9 +3265,24 @@ class MarkdownGenerator {
       this.blank();
     }
 
-    if (decl.requires.length > 0) {
-      const fragments = decl.requires.map((e) =>
+    if (effective.ancestry.length > 0) {
+      this.line(`**Extends:** ${effective.ancestry.join(' → ')}`);
+      this.blank();
+    }
+
+    if ((decl.implements ?? []).length > 0) {
+      const shapes = (decl.implements ?? []).map((e) =>
         e.typeName.parts.map((part) => part.name).join('::')
+      );
+      this.line(`**Implements:** ${shapes.join(', ')}`);
+      this.blank();
+    }
+
+    if (effective.requires.length > 0) {
+      const fragments = effective.requires.map(
+        (entry) =>
+          entry.reference.typeName.parts.map((part) => part.name).join('::') +
+          (entry.from === null ? '' : ` _(from ${entry.from})_`)
       );
       this.line(`**Requires:** ${fragments.join(', ')}`);
       this.blank();
@@ -3331,7 +3806,11 @@ export function generate(
         (s) => s.kind === 'PersonaDeclaration'
       );
       if (personas.length > 0) {
-        return generatePrompt(personas[0] as AST.PersonaDeclaration, options);
+        return generatePrompt(
+          personas[0] as AST.PersonaDeclaration,
+          options,
+          collectGenerationContext(program)
+        );
       }
       return '';
     }

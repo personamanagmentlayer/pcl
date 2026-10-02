@@ -474,6 +474,10 @@ describe('the reader stays narrow', () => {
     expect(enforcementOf('  tags: ["plain"]')).toEqual({
       toolPolicy: null,
       forbidCredentialExposure: false,
+      // Neither forbidden nor relaxed: a persona silent about credentials says
+      // nothing, which is what lets a child inherit a parent prohibition while
+      // a child that *declares* a relaxation is refused (ADR-010 D5).
+      relaxesCredentialExposure: false,
       constraints: [],
       appliedKeys: [],
     });

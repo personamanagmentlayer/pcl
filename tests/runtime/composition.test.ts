@@ -2,7 +2,9 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * PCL Runtime — Composition: `persona P requires(A, B)` (ADR-009)
  *
- * PCL composes and does not inherit (D1). What `requires` composes is a **skill
+ * Composition is the mechanism that only ever **adds**. (Inheritance exists too
+ * since ADR-010, in `tests/runtime/inheritance.test.ts`; this file is about
+ * `requires`.) What `requires` composes is a **skill
  * fragment**: instructions, constraints and verifiers (D3), unioned into the
  * persona monotonically on checks and attributed to their fragment (D4). A
  * conflict PCL can decide is refused rather than resolved by declaration order

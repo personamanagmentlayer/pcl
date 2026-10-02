@@ -53,6 +53,18 @@ persona Auditor {
 }
 `;
 
+/**
+ * The header clauses (ADR-010). `requires` was written by the JSON and YAML
+ * targets and **dropped** by the reader, so a round trip silently removed every
+ * verifier a composed fragment contributed — the same class of loss as the
+ * dropped `verify` block this file was written for.
+ */
+const HEADER_CLAUSES = `
+persona Child extends Base implements Auditable, Signed requires(Careful, Sourced) {
+  intent: "review a design"
+}
+`;
+
 const MANIFEST = `
 persona Architecte {
   schema: "aral.persona.v1"
@@ -98,6 +110,7 @@ describe('read → write → read is a fixed point', () => {
   it.each([
     ['a complete native persona', COMPLETE],
     ['an ARAL manifest', MANIFEST],
+    ['the extends, implements and requires clauses', HEADER_CLAUSES],
   ])('%s survives YAML', (_label, source) => {
     const original = personaFromPcl(source);
     const document = stringifyYAML(personaToDocument(original));
@@ -109,6 +122,7 @@ describe('read → write → read is a fixed point', () => {
   it.each([
     ['a complete native persona', COMPLETE],
     ['an ARAL manifest', MANIFEST],
+    ['the extends, implements and requires clauses', HEADER_CLAUSES],
   ])('%s survives JSON', (_label, source) => {
     const original = personaFromPcl(source);
     const document = JSON.stringify(personaToDocument(original));
@@ -200,6 +214,13 @@ persona Helper {
     expect(canRoundTrip(personaFromPcl(COMPLETE))).toBe(true);
     expect(unwritableMembers(personaFromPcl(COMPLETE))).toEqual([]);
   });
+
+  it('says a persona that inherits and composes round-trips too', () => {
+    // It did not until 2026-10-02: `requires(...)` had no document spelling, so
+    // `canRoundTrip` was false for every composed persona. Both directions exist
+    // now (ADR-010), and the fixed-point tests above cover the three clauses.
+    expect(canRoundTrip(personaFromPcl(HEADER_CLAUSES))).toBe(true);
+  });
 });
 
 describe('the native key table stays in step with the grammar', () => {
@@ -208,6 +229,13 @@ describe('the native key table stays in step with the grammar', () => {
     // grammar and not in the writer, it is missing from this object and the
     // fixed-point tests above fail — this one says which key.
     const written = Object.keys(personaToDocument(personaFromPcl(COMPLETE)));
+    const header = Object.keys(
+      personaToDocument(personaFromPcl(HEADER_CLAUSES))
+    );
+
+    expect(header.sort()).toEqual(
+      ['name', 'extends', 'implements', 'requires', 'intent'].sort()
+    );
 
     expect(written.sort()).toEqual(
       [

@@ -393,9 +393,15 @@ function explain(
       config.verify.length === 0
         ? '(nothing — this persona has no contract)'
         : config.verify
-            .map((v) => `${v.name} → ${v.verifier}${origin(v.from)}`)
+            .map(
+              (v) =>
+                `${v.name} → ${v.verifier}${origin(v.from, config.inheritedFrom, config.composedFrom)}`
+            )
             .join(', ')
     }`,
+    ...(config.inheritedFrom.length > 0
+      ? [`  inherits from: ${config.inheritedFrom.join(' → ')}`]
+      : []),
     // Composition is reported, not inferred from a longer constraint list: a
     // persona is governed by what its fragments carry, and an operator reading
     // `explain` has to be able to go and read them (ADR-009 D4).
@@ -415,14 +421,18 @@ function explain(
       ? [
           '  constraints that are checked:',
           ...verified.map(
-            (c) => `    ✓ ${c.text} (${c.contract})${origin(c.from)}`
+            (c) =>
+              `    ✓ ${c.text} (${c.contract})${origin(c.from, config.inheritedFrom, config.composedFrom)}`
           ),
         ]
       : []),
     ...(guidance.length > 0
       ? [
           '  constraints that are only instructions to the model:',
-          ...guidance.map((c) => `    · ${c.text}${origin(c.from)}`),
+          ...guidance.map(
+            (c) =>
+              `    · ${c.text}${origin(c.from, config.inheritedFrom, config.composedFrom)}`
+          ),
         ]
       : []),
   ];
@@ -433,12 +443,27 @@ function explain(
     checkedConstraints: verified.length,
     unverifiedConstraints: guidance.length,
     composedFrom: [...config.composedFrom],
+    inheritedFrom: [...config.inheritedFrom],
   });
 }
 
-/** ` [from X]`, or nothing when the persona declared the item itself. */
-function origin(from: string | null | undefined): string {
-  return from === null || from === undefined ? '' : ` [from ${from}]`;
+/**
+ * ` [from X]`, or nothing when the persona declared the item itself.
+ *
+ * Says **how** X contributed when it can: a parent and a fragment put a
+ * constraint in the same list by different rules — a parent's can be overridden,
+ * a fragment's cannot be removed — and an operator deciding what to edit needs
+ * to know which (ADR-010 D3).
+ */
+function origin(
+  from: string | null | undefined,
+  inherited: readonly string[] = [],
+  composed: readonly string[] = []
+): string {
+  if (from === null || from === undefined) return '';
+  if (inherited.includes(from)) return ` [inherited from ${from}]`;
+  if (composed.includes(from)) return ` [from the ${from} skill]`;
+  return ` [from ${from}]`;
 }
 
 /** `diff A B` — what differs between two personas' effective configuration. */

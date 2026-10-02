@@ -697,7 +697,14 @@ export class RenameProvider {
     switch (node.kind) {
       case 'PersonaDeclaration': {
         const decl = node as AST.PersonaDeclaration;
-        if (decl.requires.length > 0) {
+        // The header clauses are references like any other: renaming a parent
+        // persona or an interface has to reach the children that name it, or a
+        // rename leaves a file that no longer compiles (ADR-010).
+        if (decl.extends) visitor(decl.extends);
+        for (const shape of decl.implements ?? []) {
+          visitor(shape);
+        }
+        if ((decl.requires ?? []).length > 0) {
           for (const fragment of decl.requires) {
             visitor(fragment);
           }

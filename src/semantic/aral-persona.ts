@@ -297,6 +297,15 @@ export interface AralEnforcement {
   readonly toolPolicy: AralToolPolicy | null;
   /** `policies.privacy_policies.credential_exposure: "forbidden"`. */
   readonly forbidCredentialExposure: boolean;
+  /**
+   * The key is declared with a value other than `"forbidden"`.
+   *
+   * Distinct from `!forbidCredentialExposure`, which is also true of a persona
+   * that says nothing on the subject. A child silent about credentials inherits
+   * its parent's prohibition; a child that *declares* the relaxation is refused
+   * (ADR-010 D5). Telling the two apart is the whole point of this field.
+   */
+  readonly relaxesCredentialExposure: boolean;
   readonly constraints: readonly AralConstraint[];
   readonly appliedKeys: readonly string[];
 }
@@ -304,6 +313,7 @@ export interface AralEnforcement {
 const EMPTY_ENFORCEMENT: AralEnforcement = {
   toolPolicy: null,
   forbidCredentialExposure: false,
+  relaxesCredentialExposure: false,
   constraints: [],
   appliedKeys: [],
 };
@@ -349,6 +359,7 @@ export function extractAralEnforcement(
 
   // ── policies ─────────────────────────────────────────────────────────────
   let forbidCredentialExposure = false;
+  let relaxesCredentialExposure = false;
   const policies = sections.get('policies');
   if (policies) {
     const privacy = fieldsOf(policies).get('privacy_policies');
@@ -361,6 +372,8 @@ export function extractAralEnforcement(
     if (exposure === 'forbidden') {
       forbidCredentialExposure = true;
       appliedKeys.push('policies.privacy_policies.credential_exposure');
+    } else if (exposure !== null) {
+      relaxesCredentialExposure = true;
     }
   }
 
@@ -388,7 +401,13 @@ export function extractAralEnforcement(
     }
   }
 
-  return { toolPolicy, forbidCredentialExposure, constraints, appliedKeys };
+  return {
+    toolPolicy,
+    forbidCredentialExposure,
+    relaxesCredentialExposure,
+    constraints,
+    appliedKeys,
+  };
 }
 
 /** An applied key the runtime could not turn into enforcement. */

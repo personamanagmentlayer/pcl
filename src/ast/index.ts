@@ -117,13 +117,37 @@ export interface PersonaDeclaration extends ASTNode {
   readonly id: Identifier;
   readonly typeParameters: readonly TypeParameter[];
   /**
+   * Single parent persona: `persona B extends A` (ADR-010 D1).
+   *
+   * One parent, never a list: multiple inheritance brings same-name member
+   * conflicts and a resolution order nobody can predict, and PCL already has
+   * the unordered many-sources mechanism in `requires`.
+   *
+   * The parent's **contract is never inherited** — but every contract name it
+   * binds must be bound by the child (ADR-010 D2, `E_SEMANTIC_033`). That
+   * obligation is what closes the hole ADR-009 D1 removed the construct over:
+   * a child of a governed persona cannot be ungoverned, because it does not
+   * compile.
+   */
+  readonly extends: TypeReference | null;
+  /**
+   * Shapes this persona must satisfy: `persona P implements Auditable, Signed`
+   * (ADR-010 D6).
+   *
+   * Copies nothing. Each interface lists property names and contract names the
+   * persona's **effective** shape — after inheritance and composition — must
+   * declare. Several are allowed: the union of two requirement sets is a
+   * requirement set, which is not true of two parents.
+   */
+  readonly implements: readonly TypeReference[];
+  /**
    * Skill fragments this persona composes: `persona P requires(A, B)`.
    *
    * Was called `capabilities`, which collided with ARAL's `capabilities`
    * **section** — a different thing in the body — and was read by nobody.
-   * `extends` and `implements` were removed with it: inheritance has no answer
-   * to "does the child inherit the parent's `verify` block" that does not
-   * either make governance unreadable or make it launderable (ADR-009 D1).
+   *
+   * Inherited by a child (ADR-010 D4): composition is monotonic on checks, so
+   * inheriting a parent's fragments can only make a child more constrained.
    */
   readonly requires: readonly TypeReference[];
   readonly body: PersonaBody;
@@ -716,7 +740,22 @@ export type InterfaceMember =
   | MethodSignature
   | IndexSignature
   | CallSignature
-  | ConstructSignature;
+  | ConstructSignature
+  | InterfaceContractDeclaration;
+
+/**
+ * `verify { secrets, citations }` in an interface body: the contract names a
+ * persona implementing it must bind (ADR-010 D6).
+ *
+ * Bare names, not bindings: an interface states *that* a contract is required,
+ * never which verifier decides it — choosing the verifier is the implementing
+ * persona's job, and an interface that chose one would be inheritance under
+ * another name.
+ */
+export interface InterfaceContractDeclaration extends ASTNode {
+  readonly kind: 'InterfaceContractDeclaration';
+  readonly contracts: readonly Identifier[];
+}
 
 export interface PropertySignature extends ASTNode {
   readonly kind: 'PropertySignature';

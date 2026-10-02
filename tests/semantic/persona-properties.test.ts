@@ -8,8 +8,10 @@
  * nine of them. A whole governance manifest could therefore be written into a
  * persona and compile green while none of it took effect. Three rules close
  * that gap: unread properties are reported, enum-valued properties are checked
- * against their closed set, and inheritance — which the runtime never applies —
- * is refused rather than honoured by halves.
+ * against their closed set, and inheritance is applied in full — values merged,
+ * contract never inherited, every contract name the parent bound required of the
+ * child (ADR-010). The inheritance story itself is in
+ * `tests/semantic/persona-inheritance.test.ts`.
  */
 
 import { parse } from '../../src/parser';
@@ -223,26 +225,32 @@ describe('Persona properties', () => {
     });
   });
 
-  describe('composition replaces inheritance', () => {
-    // Until 2026-09-30 `extends` parsed and was refused at analysis. It is out
-    // of the grammar now: inheritance has no answer to "does the child inherit
-    // the parent's `verify` block" that does not either make governance
-    // unreadable or make it launderable (ADR-009 D1).
-    it.each(['extends', 'implements'])(
-      'refuses %s at parse, and names the replacement',
-      (keyword) => {
-        const result = parse(
-          `persona Base { intent: "base" }\npersona Child ${keyword} Base { intent: "child" }`
-        );
+  describe('inheritance and composition sit side by side', () => {
+    // `extends` was removed from the grammar on 2026-09-30 (ADR-009 D1) and is
+    // back on 2026-10-02 (ADR-010): D1's objection held only for the variant
+    // where a child could stay contract-free, which `E_SEMANTIC_033` makes
+    // impossible. The two are different jobs — `extends` overrides values,
+    // `requires` unions checks — and this file keeps both honest.
+    it('accepts a single parent', () => {
+      const { errors } = analyzeSource(
+        'persona Base { intent: "base" tone: formal }\npersona Child extends Base { intent: "child" }'
+      );
 
-        const messages = result.ok
-          ? result.value.errors.map((e) => e.message)
-          : result.error.map((e) => e.message);
+      expect(errors).toEqual([]);
+    });
 
-        expect(messages.join('\n')).toContain('not part of PCL');
-        expect(messages.join('\n')).toContain('requires(TheSkill)');
-      }
-    );
+    it('refuses a second parent at parse, and names composition', () => {
+      const result = parse(
+        'persona A { intent: "a" }\npersona B { intent: "b" }\npersona C extends A, B { intent: "c" }'
+      );
+
+      const messages = result.ok
+        ? result.value.errors.map((e) => e.message)
+        : result.error.map((e) => e.message);
+
+      expect(messages.join('\n')).toContain('extends more than one persona');
+      expect(messages.join('\n')).toContain('requires(TheSkill)');
+    });
 
     it('accepts requires(...) against a declared skill', () => {
       const { errors } = analyzeSource(

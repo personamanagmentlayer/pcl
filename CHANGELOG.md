@@ -19,6 +19,74 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added — persona inheritance that never inherits a contract
+
+`persona B extends A` is back in the language (ADR-010), after ADR-009 D1 removed
+it on 2026-09-30. D1's argument was that `extends` has two answers and both are
+wrong: inherit the parent's `verify` block and a persona's governance is only
+readable by walking its ancestors; do not inherit it and extending a governed
+persona **silently** produces an ungoverned one.
+
+The second branch is the one PCL takes, with the word "silently" removed: **every
+contract name the parent binds, the child must bind** (`E_SEMANTIC_033`), to a
+verifier of its own choosing. A child of a governed persona cannot be ungoverned,
+because it does not compile — and its governance is written in its own
+declaration, which is strictly more readable than inheriting it.
+
+The obligation is per **name**, not "declare some contract": a child that replaced
+its parent's secret check with a length check would otherwise compile, and the
+weakening would be undetectable. It is also what keeps an inherited bound
+constraint (`"…" -> secrets`) honest, since the name it points at is always bound.
+
+- **One parent.** A second is refused by the grammar, a cycle by the analyzer
+  (`E_SEMANTIC_032`), an undeclared parent too (`E_SEMANTIC_031`). Declaration
+  order does not matter: the parent is resolved in a pass of its own.
+- **What is inherited** (ADR-010 D3): scalars — the child's value wins;
+  `skills`, `tags`, `constraints` — union, each inherited item attributed to the
+  parent; `requires(...)` — inherited, which is safe because composition is
+  monotonic on checks; methods and hooks — union by name. Never inherited:
+  `verify`, `on_violation`, `on_stream`.
+- **A boundary narrows, never widens** (`E_SEMANTIC_034`): denylists union,
+  allowlists intersect, a forbidden credential exposure stays forbidden. A child
+  that declares a wider tool allowlist is refused rather than silently
+  intersected.
+- **`implements` returns as a verified shape** that copies nothing: an interface
+  body may list property names and contract names (`verify { secrets }`, bare
+  names — an interface never chooses its implementors' verifiers), checked against
+  the persona's effective shape after inheritance and composition
+  (`E_SEMANTIC_035`, `E_SEMANTIC_036`).
+- `/persona explain` now distinguishes `[inherited from A]` from
+  `[from the X skill]`: a parent's value can be overridden, a fragment's check
+  cannot be removed.
+
+Nothing in the language was broken by this: `extends` and `implements` had no
+valid use before, so the change is additive.
+
+### Fixed — a compiled prompt that omitted what the runtime applies
+
+Found while routing inheritance through the generators, and fixed in the same
+pass. `PromptGenerator` read a declaration's **own** members and nothing else, so
+for any persona using `requires(...)`, `pcl gen --target prompt` already produced
+a prompt that differed from the one the runtime builds: no composed fragment
+instructions, no composed constraints, no split between a constraint a verifier
+decides and a sentence that is only guidance, no tool policy. All four provider
+formats now carry that information, the tool-policy wording coming from the
+verifier that checks it.
+
+`src/compose/persona-inheritance.ts` is the single resolution the analyzer, the
+runtime and the four targets share, so `pcl check` and the runtime cannot
+disagree about what a declaration means. A target that cannot see a parent's
+declaration **fails** rather than emitting the child as an orphan.
+
+### Fixed — a document round trip dropped `requires`
+
+`requires` was written by the JSON and YAML targets and **dropped by the reader**,
+so export-then-import silently removed every verifier a composed fragment
+contributed — the same class of loss as the dropped `verify` block that the
+lossless-writer work was built for. `extends`, `implements` and `requires` now
+have a document spelling that is both written and read, and `canRoundTrip` no
+longer reports a composed persona as unexportable.
+
 ### Fixed (BREAKING — `pcl install` resolved nothing and downloaded nothing)
 
 `resolvePackageVersion` returned the literal string `'1.0.0'` for any version it

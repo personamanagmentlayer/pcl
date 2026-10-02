@@ -169,9 +169,11 @@ Statement ::=
 
 ```ebnf
 PersonaDeclaration ::=
-  'persona' Identifier Requires? '{' PersonaMember* '}'
+  'persona' Identifier Extends? Implements? Requires? '{' PersonaMember* '}'
 
-Requires ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
+Extends    ::= 'extends' TypeReference
+Implements ::= 'implements' TypeReference (',' TypeReference)*
+Requires   ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
 
 PersonaMember ::=
   | Assignment
@@ -200,10 +202,35 @@ name to different verifiers is refused (`E_SEMANTIC_028`) rather than resolved
 by declaration order, and a fragment whose `tools` fall outside the persona's
 own tool policy is refused too — composition never widens a capability.
 
-`extends` and `implements` are **refused at parse** and name `requires(...)` as
-their replacement. Inheritance has no answer to "does the child inherit the
-parent's `verify` block" that keeps governance both readable and unlaunderable,
-so PCL composes instead (ADR-009).
+`extends` **inherits** one parent's values: a scalar the child does not declare
+comes from the parent, `skills`, `tags` and `constraints` are unioned with the
+parent's attributed, `requires(...)` is inherited, and an ARAL boundary is
+inherited **narrowing only** (`E_SEMANTIC_034`). A persona has a single parent —
+a second is refused by the grammar, a cycle by the analyzer
+(`E_SEMANTIC_032`) — and an undeclared parent is refused (`E_SEMANTIC_031`).
+
+The contract — `verify`, `on_violation`, `on_stream` — is **never inherited**, and
+every contract name the parent binds the child must bind, to a verifier of its own
+choosing (`E_SEMANTIC_033`). That obligation is what makes inheritance safe: a
+child of a governed persona cannot be ungoverned, because it does not compile, and
+its governance is readable in its own declaration (ADR-010).
+
+`implements` requires a **shape** and provides nothing: the persona's effective
+properties and contract names — after inheritance and composition — must cover
+what each interface lists (`E_SEMANTIC_035`). An interface requires a contract by
+name and never names the verifier.
+
+```pcl
+interface Auditable {
+  intent: String
+  verify { secrets }
+}
+
+persona Strict extends Base implements Auditable requires(Careful) {
+  intent: "review a patch under embargo"
+  verify { secrets: "output.no-secrets-strict" }
+}
+```
 
 #### Examples
 
@@ -850,7 +877,9 @@ persona PersonaName {
 
 **Optional elements:**
 
-- Extends clause (inheritance)
+- `extends` clause (a single parent; the contract is never inherited)
+- `implements` clause (shapes to satisfy)
+- `requires(...)` clause (skill fragments to compose)
 - Property assignments
 - Skills block
 - Constraints block

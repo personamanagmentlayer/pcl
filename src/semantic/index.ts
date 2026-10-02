@@ -20,6 +20,12 @@ import {
   isAralDiscriminator,
   isAralSection,
 } from './aral-persona';
+import {
+  checkImplementedInterfaces,
+  resolveEffectivePersona,
+  unboundInheritedContracts,
+  type EffectivePersona,
+} from '../compose/persona-inheritance';
 import type {
   ComparisonOp,
   ErrorCodeType,
@@ -1210,6 +1216,24 @@ export interface NarrowingContext {
  * - Type narrowing and control flow analysis
  */
 /** Plain `key: value` entries of an object literal, keyed by name. */
+/**
+ * Persona declarations of one statement list, by name, for `extends` resolution.
+ *
+ * Only this list: a module's personas inherit within the module, because that
+ * is the scope `extends` resolves against.
+ */
+function indexPersonas(
+  statements: readonly AST.Statement[]
+): ReadonlyMap<string, AST.PersonaDeclaration> {
+  const index = new Map<string, AST.PersonaDeclaration>();
+  for (const stmt of statements) {
+    if (stmt.kind !== 'PersonaDeclaration') continue;
+    const decl = stmt as AST.PersonaDeclaration;
+    if (!index.has(decl.id.name)) index.set(decl.id.name, decl);
+  }
+  return index;
+}
+
 function objectFields(
   object: AST.ObjectExpression
 ): Map<string, AST.Expression> {
@@ -1288,6 +1312,23 @@ export class SemanticAnalyzer {
   // is read even though the runtime never applies it.
   private constrainedFields: ReadonlySet<string> = new Set();
 
+  /**
+   * Persona declarations of the statement list being collected, by name.
+   *
+   * `extends` must resolve whatever the declaration order in the file is: a
+   * forward reference that failed only because of line order would be a rule
+   * nobody can predict — the same reason skill fragments are collected in a
+   * pass of their own (ADR-009, ADR-010 D3).
+   */
+  private pendingPersonas: ReadonlyMap<string, AST.PersonaDeclaration> =
+    new Map();
+
+  /** Personas already collected in this pass, so a parent is collected once. */
+  private readonly collectedPersonas = new WeakSet<AST.PersonaDeclaration>();
+
+  /** Guards the on-demand parent collection against an inheritance cycle. */
+  private readonly personasBeingCollected = new Set<string>();
+
   constructor(options: AnalyzerOptions = {}) {
     this.source = options.source ?? '<anonymous>';
     this.sourceCode = options.sourceCode;
@@ -1338,9 +1379,12 @@ export class SemanticAnalyzer {
   // ─────────────────────────────────────────────────────────────────────────────
 
   private collectDeclarations(program: AST.Program): void {
+    const previous = this.pendingPersonas;
+    this.pendingPersonas = indexPersonas(program.statements);
     for (const stmt of program.statements) {
       this.collectStatement(stmt);
     }
+    this.pendingPersonas = previous;
   }
 
   private collectStatement(stmt: AST.Statement): void {
@@ -1387,10 +1431,16 @@ export class SemanticAnalyzer {
   private collectPersona(decl: AST.PersonaDeclaration): void {
     const name = decl.id.name;
 
+    // A parent is collected on demand by its child, so the same declaration can
+    // be reached twice in one pass. Re-collecting it is a no-op; a *different*
+    // declaration under the same name is still the duplicate it always was.
+    if (this.collectedPersonas.has(decl)) return;
+
     if (this.currentScope.hasLocal(name)) {
       this.error(`Duplicate declaration: ${name}`, decl.span);
       return;
     }
+    this.collectedPersonas.add(decl);
 
     // Collect methods
     const methods = new Map<string, FunctionType>();
@@ -1401,8 +1451,17 @@ export class SemanticAnalyzer {
       }
     }
 
-    // No parent: PCL composes, it does not inherit (ADR-009 D1).
-    const parent: PersonaType | undefined = undefined;
+    // `extends A`: one parent, whose type the child is assignable to
+    // (ADR-010 D1). A parent that is unknown or cyclic resolves to undefined
+    // here and is **reported** by `checkPersonaInheritance`, where the
+    // diagnostic has a code, a span and a suggested fix.
+    const parent: PersonaType | undefined =
+      decl.extends == null
+        ? undefined
+        : this.resolveParentPersonaType(
+            decl.extends.typeName.parts.map((part) => part.name).join('::'),
+            name
+          );
 
     // Collect skills and constraints
     const skills: string[] = [];
@@ -1497,6 +1556,37 @@ export class SemanticAnalyzer {
     });
 
     this.currentScope.defineType(name, type);
+  }
+
+  /**
+   * The parent's type, collecting it first when the file declares it later.
+   *
+   * Returns undefined for a parent that is not declared and for a cycle. Both
+   * are refusals, and both are reported by `checkPersonaInheritance` rather
+   * than here: collection has no diagnostic vocabulary for them, and a silent
+   * `undefined` parent is exactly the inert surface this project keeps finding.
+   */
+  private resolveParentPersonaType(
+    parentName: string,
+    childName: string
+  ): PersonaType | undefined {
+    const existing = this.currentScope.lookup(parentName);
+    if (existing?.type instanceof PersonaType) return existing.type;
+
+    const pending = this.pendingPersonas.get(parentName);
+    if (!pending || this.personasBeingCollected.has(parentName)) {
+      return undefined;
+    }
+
+    this.personasBeingCollected.add(childName);
+    try {
+      this.collectPersona(pending);
+    } finally {
+      this.personasBeingCollected.delete(childName);
+    }
+
+    const collected = this.currentScope.lookup(parentName);
+    return collected?.type instanceof PersonaType ? collected.type : undefined;
   }
 
   /**
@@ -2166,10 +2256,15 @@ export class SemanticAnalyzer {
     const savedScope = this.currentScope;
     this.currentScope = moduleScope;
 
-    // Collect module contents
+    // Collect module contents. A module's personas inherit within the module:
+    // `extends` resolves against the enclosing scope, so the index is the
+    // module's own statement list.
+    const previousPending = this.pendingPersonas;
+    this.pendingPersonas = indexPersonas(decl.body);
     for (const stmt of decl.body) {
       this.collectStatement(stmt);
     }
+    this.pendingPersonas = previousPending;
 
     this.currentScope = savedScope;
 
@@ -2458,9 +2553,13 @@ export class SemanticAnalyzer {
    * Resolved here rather than at load: a `requires` naming something that does
    * not exist would otherwise be a persona quietly composed of nothing, which
    * is the shape of defect this language keeps producing. Inheritance used to
-   * be refused in this same place (ADR-009 D1 removed it from the grammar).
+   * be refused in this same place; ADR-010 gave it a semantics instead, and
+   * `checkPersonaInheritance` below holds it to the rule that keeps it safe.
    */
-  private checkRequiredSkills(decl: AST.PersonaDeclaration): void {
+  private checkRequiredSkills(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): ReadonlyMap<string, { verifier: string; from: string | null }> {
     // The persona's own bindings are the starting point: composition adds
     // checks, it never replaces them (ADR-009 D4).
     const bound = new Map<string, { verifier: string; from: string | null }>();
@@ -2478,7 +2577,12 @@ export class SemanticAnalyzer {
 
     const composed = new Set<string>();
 
-    for (const fragment of decl.requires) {
+    // The **effective** fragments: a parent's `requires(...)` is inherited
+    // (ADR-010 D4), so an inherited fragment is resolved and conflict-checked
+    // exactly like one the persona names itself. Checking only `decl.requires`
+    // would let an inherited fragment reach the runtime unanalysed.
+    for (const entry of effective.requires) {
+      const fragment = entry.reference;
       const name = fragment.typeName.parts.map((part) => part.name).join('::');
       const symbol = this.currentScope.lookup(name);
 
@@ -2536,12 +2640,24 @@ export class SemanticAnalyzer {
         }
       }
     }
+
+    return bound;
   }
 
   private checkPersona(decl: AST.PersonaDeclaration): void {
-    this.checkRequiredSkills(decl);
+    // What the persona effectively is, resolved once and shared by every check
+    // below (ADR-010 D7). The runtime and the four targets call the same
+    // function on the same declaration.
+    const effective = resolveEffectivePersona(decl, (name) =>
+      this.lookupPersonaDeclaration(name)
+    );
+    this.reportInheritanceProblems(decl, effective);
+
+    const bound = this.checkRequiredSkills(decl, effective);
+    this.checkInheritedContracts(decl, effective, bound);
+    this.checkDeclaredInterfaces(decl, effective, bound);
     this.checkAralManifest(decl);
-    this.checkPersonaContract(decl);
+    this.checkPersonaContract(decl, effective);
 
     // Check methods
     for (const member of decl.body.members) {
@@ -2557,6 +2673,158 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The declaration a persona name resolves to in the current scope. */
+  private lookupPersonaDeclaration(
+    name: string
+  ): AST.PersonaDeclaration | null {
+    const symbol = this.currentScope.lookup(name);
+    if (symbol?.kind !== 'persona') return null;
+    const declaration = symbol.declaration;
+    return declaration?.kind === 'PersonaDeclaration'
+      ? (declaration as AST.PersonaDeclaration)
+      : null;
+  }
+
+  /**
+   * `extends` refusals: an undeclared parent, a cycle, a widened boundary
+   * (ADR-010 D1, D5).
+   *
+   * Each one is decidable, so each one is an error rather than a resolution
+   * chosen for the author. A widened tool policy is **not** quietly intersected:
+   * a persona that ran with less than its file permits would be a silent
+   * degradation, which is the defect class this language refuses everywhere.
+   */
+  private reportInheritanceProblems(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    for (const problem of effective.problems) {
+      switch (problem.kind) {
+        case 'unknown-parent':
+          this.error(
+            `Unknown parent persona: ${problem.parent}`,
+            problem.span,
+            ErrorCode.SEMANTIC_UNKNOWN_PARENT_PERSONA,
+            `'${decl.id.name}' extends a persona that is not declared. Declare persona ${problem.parent} { … } in this file or module, or remove the extends clause`
+          );
+          break;
+        case 'cycle':
+          this.error(
+            `Inheritance cycle: ${problem.chain.join(' extends ')}`,
+            problem.span,
+            ErrorCode.SEMANTIC_INHERITANCE_CYCLE,
+            'A persona cannot inherit from itself, directly or through its ancestors. Break the cycle, or share the common part as a skill both personas require'
+          );
+          break;
+        case 'widened-tool-policy':
+          this.error(
+            `Persona '${decl.id.name}' allows tool "${problem.tool}", which its ancestor '${problem.parent}' ${problem.reason === 'denied' ? 'denies' : 'does not allow'}`,
+            problem.span,
+            ErrorCode.SEMANTIC_WIDENED_INHERITED_POLICY,
+            `Inheritance narrows a boundary, never widens it (ADR-010 D5): allow "${problem.tool}" on '${problem.parent}' if the family should have it, drop it from '${decl.id.name}', or stop extending '${problem.parent}'`
+          );
+          break;
+        case 'relaxed-policy':
+          this.error(
+            `Persona '${decl.id.name}' relaxes ${problem.key}, which its ancestor '${problem.parent}' forbids`,
+            problem.span,
+            ErrorCode.SEMANTIC_WIDENED_INHERITED_POLICY,
+            `A child is governed at least as strictly as its parent (ADR-010 D5): remove the relaxation, or stop extending '${problem.parent}'`
+          );
+          break;
+      }
+    }
+  }
+
+  /**
+   * Every contract an ancestor binds, the child binds too (ADR-010 D2).
+   *
+   * This is the obligation inheritance rests on. Without it, extending a
+   * governed persona would produce an ungoverned one and nothing would say so —
+   * the reason ADR-009 D1 removed the construct altogether. The obligation is
+   * per **name**, not per block: a child that replaced its parent's secret check
+   * with a length check would otherwise compile, and the weakening would be
+   * undetectable.
+   *
+   * A contract bound by a composed fragment satisfies it: composition is
+   * monotonic, so the check does run.
+   */
+  private checkInheritedContracts(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    bound: ReadonlyMap<string, { verifier: string; from: string | null }>
+  ): void {
+    const missing = unboundInheritedContracts(effective, new Set(bound.keys()));
+
+    for (const contract of missing) {
+      this.error(
+        `Persona '${decl.id.name}' does not bind contract '${contract.name}', which its parent '${contract.parent}' binds`,
+        decl.extends?.span ?? decl.span,
+        ErrorCode.SEMANTIC_UNBOUND_INHERITED_CONTRACT,
+        `A contract is never inherited, so it must be declared here: add verify { ${contract.name}: "<verifier.id>" } to '${decl.id.name}' — the verifier is yours to choose — or stop extending '${contract.parent}'`
+      );
+    }
+  }
+
+  /**
+   * `implements I` — a shape the persona must satisfy, copying nothing
+   * (ADR-010 D6).
+   *
+   * Checked against the **effective** persona, so a property a parent supplies
+   * and a contract a fragment binds both satisfy the requirement. An interface
+   * requires; it never provides.
+   */
+  private checkDeclaredInterfaces(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    bound: ReadonlyMap<string, { verifier: string; from: string | null }>
+  ): void {
+    if ((decl.implements ?? []).length === 0) return;
+
+    const problems = checkImplementedInterfaces(
+      decl,
+      effective,
+      new Set(bound.keys()),
+      (name) => {
+        const symbol = this.currentScope.lookup(name);
+        if (symbol?.kind !== 'interface') return null;
+        const declaration = symbol.declaration;
+        return declaration?.kind === 'InterfaceDeclaration'
+          ? (declaration as AST.InterfaceDeclaration)
+          : null;
+      }
+    );
+
+    for (const problem of problems) {
+      switch (problem.kind) {
+        case 'unknown-interface':
+          this.error(
+            `Unknown interface: ${problem.name}`,
+            problem.span,
+            ErrorCode.SEMANTIC_UNKNOWN_INTERFACE,
+            `'${decl.id.name}' implements something that is not a declared interface. Declare interface ${problem.name} { … }, or remove it from the implements clause`
+          );
+          break;
+        case 'missing-property':
+          this.error(
+            `Persona '${decl.id.name}' does not satisfy interface '${problem.interfaceName}': property '${problem.property}' is missing or has the wrong type`,
+            problem.span,
+            ErrorCode.SEMANTIC_INTERFACE_NOT_SATISFIED,
+            `Declare ${problem.property} on '${decl.id.name}', inherit it from a parent, or drop '${problem.interfaceName}' from the implements clause. An interface requires a declaration; it never provides one (ADR-010 D6)`
+          );
+          break;
+        case 'missing-contract':
+          this.error(
+            `Persona '${decl.id.name}' does not satisfy interface '${problem.interfaceName}': contract '${problem.contract}' is not bound`,
+            problem.span,
+            ErrorCode.SEMANTIC_INTERFACE_NOT_SATISFIED,
+            `Add verify { ${problem.contract}: "<verifier.id>" } to '${decl.id.name}', or compose a skill that binds it. The interface names the contract; the persona chooses the verifier`
+          );
+          break;
+      }
+    }
+  }
+
   /**
    * Validate `verify { }` and `on_violation:` on a persona (ADR-005 D1, D4b).
    *
@@ -2565,7 +2833,10 @@ export class SemanticAnalyzer {
    * allowlist does not exist at compile time. Both refusals happen before the
    * first invocation.
    */
-  private checkPersonaContract(decl: AST.PersonaDeclaration): void {
+  private checkPersonaContract(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
     const contracts = new Map<string, AST.PersonaVerifyBinding>();
     let verifyBlock: AST.PersonaVerifyDeclaration | null = null;
     let onViolation: AST.PersonaOnViolationDeclaration | null = null;
@@ -2646,7 +2917,7 @@ export class SemanticAnalyzer {
       }
     }
 
-    this.checkConstraintBindings(decl, contracts);
+    this.checkConstraintBindings(decl, contracts, effective);
 
     if (!onViolation) return;
 
@@ -2711,8 +2982,15 @@ export class SemanticAnalyzer {
    */
   private checkConstraintBindings(
     decl: AST.PersonaDeclaration,
-    contracts: ReadonlyMap<string, AST.PersonaVerifyBinding>
+    contracts: ReadonlyMap<string, AST.PersonaVerifyBinding>,
+    effective: EffectivePersona
   ): void {
+    // A name a parent binds is reported once, by `E_SEMANTIC_033`, which already
+    // tells the author to bind it here. Repeating it as an unknown contract
+    // would be two errors for one edit.
+    const inherited = new Set(
+      effective.inheritedContracts.map((contract) => contract.name)
+    );
     const unbound: AST.ConstraintItem[] = [];
     let sawBinding = false;
 
@@ -2728,7 +3006,7 @@ export class SemanticAnalyzer {
 
         sawBinding = true;
         const name = item.contract.name;
-        if (contracts.has(name)) continue;
+        if (contracts.has(name) || inherited.has(name)) continue;
 
         const known = [...contracts.keys()].sort();
         this.error(

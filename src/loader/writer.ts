@@ -38,6 +38,20 @@ export type PlainObject = { [key: string]: PlainValue };
 export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
   const out: PlainObject = {};
   const constraints: PlainValue[] = [];
+
+  // The header clauses first, in the order the `.pcl` grammar writes them
+  // (ADR-010). `requires` was written by the JSON and YAML targets while the
+  // reader dropped it: a round trip silently removed every verifier a composed
+  // fragment contributed. All three are read back now.
+  if (decl.extends != null) {
+    out.extends = referenceToPlain(decl.extends);
+  }
+  if ((decl.implements ?? []).length > 0) {
+    out.implements = decl.implements.map(referenceToPlain);
+  }
+  if ((decl.requires ?? []).length > 0) {
+    out.requires = decl.requires.map(referenceToPlain);
+  }
   let sawConstraintBlock = false;
 
   for (const member of decl.body.members) {
@@ -126,6 +140,11 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
   return out;
 }
 
+/** A persona or interface reference as the document spells it. */
+function referenceToPlain(reference: AST.TypeReference): string {
+  return reference.typeName.parts.map((part) => part.name).join('::');
+}
+
 /** The same persona as a standalone document, name included. */
 export function personaToDocument(decl: AST.PersonaDeclaration): PlainObject {
   return { name: decl.id.name, ...personaToNative(decl) };
@@ -153,10 +172,11 @@ export function unwritableMembers(decl: AST.PersonaDeclaration): string[] {
 
 /** True when nothing this persona declares would be lost by a document export. */
 export function canRoundTrip(decl: AST.PersonaDeclaration): boolean {
-  // `requires(...)` has no document spelling, so a persona that composes
-  // fragments cannot round-trip through YAML or JSON yet — reported, never
-  // dropped in silence (ADR-006 D-parity, ADR-009 D2).
-  return unwritableMembers(decl).length === 0 && decl.requires.length === 0;
+  // `extends`, `implements` and `requires(...)` now have a document spelling and
+  // are read back by `./persona-builder`, so composing or inheriting no longer
+  // costs a round trip (ADR-010). What still has none: methods, hooks and nested
+  // personas — reported by `unwritableMembers`, never dropped in silence.
+  return unwritableMembers(decl).length === 0;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

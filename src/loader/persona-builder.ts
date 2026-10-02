@@ -54,6 +54,9 @@ import { entry, field } from './document';
  */
 export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'name',
+  'extends',
+  'implements',
+  'requires',
   'intent',
   'tone',
   'depth',
@@ -147,6 +150,18 @@ export function detectSchema(root: DocMap): 'aral' | 'native' {
 class PersonaBuilder {
   private readonly members: AST.PersonaMember[] = [];
 
+  /**
+   * The header clauses: `extends`, `implements`, `requires` (ADR-010).
+   *
+   * Read here as well as written by `../loader/writer`, because the pair is what
+   * makes export-then-import a fixed point. `requires` used to be written by the
+   * JSON and YAML targets and **dropped** on the way back in, which is a
+   * governed persona quietly losing a fragment's verifiers on a round trip.
+   */
+  private parent: AST.TypeReference | null = null;
+  private readonly interfaces: AST.TypeReference[] = [];
+  private readonly required: AST.TypeReference[] = [];
+
   constructor(
     private readonly root: DocMap,
     private readonly schema: 'aral' | 'native',
@@ -172,9 +187,9 @@ class PersonaBuilder {
       modifiers: [],
       id: name,
       typeParameters: [],
-      // A document format has no composition clause yet: `requires(...)` is a
-      // `.pcl` header, and ADR-006's parity note is what records the gap.
-      requires: [],
+      extends: this.parent,
+      implements: this.interfaces,
+      requires: this.required,
       body: {
         kind: 'PersonaBody',
         members: this.members,
@@ -261,6 +276,17 @@ class PersonaBuilder {
     }
 
     switch (key) {
+      case 'extends': {
+        const reference = this.typeReference(value, 'extends');
+        if (reference) this.parent = reference;
+        return;
+      }
+      case 'implements':
+        this.readReferenceList(value, 'implements', this.interfaces);
+        return;
+      case 'requires':
+        this.readReferenceList(value, 'requires', this.required);
+        return;
       case 'skills':
         this.readSkills(value);
         return;
@@ -760,6 +786,69 @@ class PersonaBuilder {
     const value = field(this.root, section);
     if (value === undefined || value.kind !== 'map') return undefined;
     return field(value, key);
+  }
+
+  /**
+   * One persona or interface name as a type reference (ADR-010).
+   *
+   * A qualified name travels dotted in a document (`ns.Persona`) and becomes the
+   * `::` parts the AST uses, so a module-scoped parent survives the round trip.
+   */
+  private typeReference(
+    value: DocValue,
+    label: string
+  ): AST.TypeReference | null {
+    const text = this.asString(value, label);
+    if (text === null) return null;
+
+    const parts: AST.Identifier[] = [];
+    for (const segment of text.split(/::|\./)) {
+      const identifier = toIdentifier(segment);
+      if (identifier === null) {
+        this.error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${text}" cannot name a persona or an interface`,
+          value.span,
+          'A name starts with a letter or "_" and continues with letters, digits or "_"; qualify it with "::" or "." for a module'
+        );
+        return null;
+      }
+      parts.push({ kind: 'Identifier', name: identifier, span: value.span });
+    }
+
+    return {
+      kind: 'TypeReference',
+      typeName: {
+        kind: 'QualifiedIdentifier',
+        parts,
+        span: value.span,
+      },
+      typeArguments: [],
+      span: value.span,
+    };
+  }
+
+  /** `implements:` and `requires:`: a list of names, or a single one. */
+  private readReferenceList(
+    value: DocValue,
+    label: string,
+    target: AST.TypeReference[]
+  ): void {
+    if (value.kind === 'scalar') {
+      const single = this.typeReference(value, label);
+      if (single) target.push(single);
+      return;
+    }
+
+    const items = this.asStringList(value, label);
+    if (items === null) return;
+    for (const item of items) {
+      const reference = this.typeReference(
+        { kind: 'scalar', value: item.value, span: item.span },
+        label
+      );
+      if (reference) target.push(reference);
+    }
   }
 
   private asString(value: DocValue, label: string): string | null {

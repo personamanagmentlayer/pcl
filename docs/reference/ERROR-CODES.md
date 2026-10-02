@@ -930,6 +930,131 @@ team Review {
 
 ---
 
+### E_SEMANTIC_031: Unknown Parent Persona
+
+**Severity**: Error
+
+**Description**: `persona B extends A` names a persona that is not declared in the file or module. The parent is resolved at compile time whatever the declaration order is, so this means the name does not exist — not that it comes later.
+
+**Example**:
+
+```pcl
+persona Child extends Ghost {   // ⛔ Ghost is not declared
+  intent: "review a design"
+}
+```
+
+**Quick Fix**: Declare the parent, or remove the `extends` clause. To share a part between personas without a parent, put it in a `skill` and `requires(...)` it.
+
+---
+
+### E_SEMANTIC_032: Inheritance Cycle
+
+**Severity**: Error
+
+**Description**: A persona inherits from itself, directly or through its ancestors. A persona has a single parent, so a cycle is always a mistake rather than a diamond.
+
+**Example**:
+
+```pcl
+persona A extends B { intent: "a" }
+persona B extends A { intent: "b" }   // ⛔ cycle
+```
+
+**Quick Fix**: Break the cycle. If both personas need the same part, make that part a `skill` and have each require it — composition is unordered and cannot cycle.
+
+---
+
+### E_SEMANTIC_033: Unbound Inherited Contract
+
+**Severity**: Error
+
+**Description**: A parent binds a contract name in its own `verify { }` block and the child does not bind it. **A contract is never inherited** (ADR-010 D2): the child states its own, so its governance is readable in its own declaration. The obligation is per **name**, not "declare some contract": a child that replaced its parent's secret check with a length check would otherwise compile, and the weakening would be undetectable.
+
+The verifier is the child's to choose, and a contract bound by a composed fragment satisfies the obligation.
+
+**Example**:
+
+```pcl
+persona Base {
+  constraints { "never quote a credential" -> secrets }
+  verify { secrets: "output.no-secrets" }
+}
+
+persona Child extends Base {     // ⛔ does not bind `secrets`
+  intent: "summarise an incident"
+}
+```
+
+**Quick Fix**: Add `verify { secrets: "<verifier.id>" }` to the child — any registered verifier — or stop extending the parent.
+
+---
+
+### E_SEMANTIC_034: Widened Inherited Policy
+
+**Severity**: Error
+
+**Description**: A child permits a tool, or relaxes a privacy policy, that an ancestor refuses. Inheritance narrows a boundary and never widens it: denylists union, allowlists intersect, a forbidden credential exposure stays forbidden. The declaration is **refused** rather than silently intersected, because running a persona with less than its file permits is the silent degradation PCL refuses everywhere.
+
+A child that says nothing about a boundary inherits it, which is the narrowing direction.
+
+**Example**:
+
+```pcl
+persona Base {
+  tools: { allowlist: ["read"] }
+}
+
+persona Child extends Base {
+  tools: { allowlist: ["read", "write"] }   // ⛔ `write` is outside the parent's allowlist
+}
+```
+
+**Quick Fix**: Allow the tool on the parent if the whole family should have it, drop it from the child, or stop extending the parent.
+
+---
+
+### E_SEMANTIC_035: Interface Not Satisfied
+
+**Severity**: Error
+
+**Description**: A persona declares `implements I` and its effective shape — after inheritance and composition — misses a property or a contract name the interface requires. An interface **requires** a declaration; it never provides one.
+
+**Example**:
+
+```pcl
+interface Auditable {
+  intent: String
+  verify { secrets }
+}
+
+persona Reporter implements Auditable {
+  intent: "summarise an incident"   // ⛔ `secrets` is not bound
+}
+```
+
+**Quick Fix**: Declare the missing property, bind the missing contract, inherit it from a parent, compose a skill that binds it, or drop the interface from the `implements` clause.
+
+---
+
+### E_SEMANTIC_036: Unknown Interface
+
+**Severity**: Error
+
+**Description**: `implements` names something that is not a declared interface.
+
+**Example**:
+
+```pcl
+persona Reporter implements Ghost {   // ⛔ Ghost is not an interface
+  intent: "x"
+}
+```
+
+**Quick Fix**: Declare `interface Ghost { … }`, or remove it from the `implements` clause.
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

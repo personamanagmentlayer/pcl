@@ -1,7 +1,17 @@
-# Composition: sharing a persona's governed parts
+# Composition and inheritance: sharing a persona's governed parts
 
-PCL has no inheritance. A persona shares what it has in common with another by
-**composing a fragment**:
+PCL has two ways to share, and they do different jobs:
+
+| Clause            | What it does                                                         |
+| ----------------- | -------------------------------------------------------------------- |
+| `requires(A, B)`  | Composes skill fragments: **adds** instructions, constraints, checks |
+| `extends A`       | Inherits one parent's **values**, which the child may override       |
+| `implements I, J` | Requires a shape, and provides nothing                               |
+
+Start with `requires(...)`: a fragment can only add, so composition can never
+weaken a persona. Reach for `extends` when you want "the same persona, but …".
+
+A persona shares what it has in common with another by **composing a fragment**:
 
 ```pcl
 skill Careful {
@@ -29,21 +39,94 @@ attributed, so a reader can go and read the fragment:
 From the Careful skill: State what you verified, and how.
 ```
 
-## Why not `extends`
+## Inheritance, and the one rule that makes it safe
 
-`extends` and `implements` are refused at parse, and the error names
-`requires(...)`.
+```pcl
+persona Base {
+  intent: "review a patch"
+  tone: formal
+  constraints { "never quote a credential" -> secrets }
+  verify { secrets: "output.no-secrets" }
+}
 
-Inheritance has to answer one question: does a child inherit the parent's
-`verify` block? Both answers are bad. If it does, a persona is governed by
-checks written in a file it does not mention, and the reader of `persona Child`
-cannot see what constrains it. If it does not, `extends` becomes a way to
-inherit the appearance of a governed persona without its checks — governance
-that can be laundered by subclassing.
+persona Strict extends Base {
+  intent: "review a patch under embargo"
+  verify { secrets: "output.no-secrets-strict" }
+}
+```
 
-Composition asks the same question and answers it once: a fragment can **add** a
-check and can never remove or replace one. See
-`.roadmap/decisions/ADR-009-composition.md` for the full decision record.
+`Strict` gets `tone: formal` and the inherited constraint, and overrides the
+intent. What it does **not** get is `Base`'s contract.
+
+**A contract is never inherited.** Inheritance has to answer one question: does a
+child inherit the parent's `verify` block? If it does, a persona is governed by
+checks written in a file it does not mention, and the reader of `persona Strict`
+cannot see what constrains it. If it does not — and nothing more is said —
+`extends` becomes a way to inherit the appearance of a governed persona without
+its checks.
+
+PCL takes the second answer and closes it with an obligation: **every contract
+name the parent binds, the child must bind** (`E_SEMANTIC_033`). The verifier is
+the child's to choose; the name is not optional. So a child of a governed persona
+cannot be ungoverned, because it does not compile — and its governance is written
+in its own declaration, where its reader is.
+
+```pcl
+persona Loose extends Base {
+  intent: "review a patch"
+}
+// ⛔ E_SEMANTIC_033: 'Loose' does not bind contract 'secrets', which its parent
+//    'Base' binds. Add verify { secrets: "<verifier.id>" }, or stop extending.
+```
+
+### What is inherited
+
+| Member                                                                                                       | Rule                                                     |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `intent`, `tone`, `depth`, `verbosity`, `output_format`, `tier`, `temperature`, `max_tokens`, `prompt_cache` | the child's value wins, the parent fills the rest        |
+| `skills`, `tags`, `constraints`                                                                              | union; an inherited item is attributed to the parent     |
+| `requires(...)`                                                                                              | inherited — composition only adds, so this cannot weaken |
+| ARAL sections                                                                                                | inherited, **narrowing only**                            |
+| methods, hooks                                                                                               | union by name; the child's replaces the parent's         |
+| `verify`, `on_violation`, `on_stream`                                                                        | **never inherited** — the child's own                    |
+
+### One parent, and boundaries that only narrow
+
+A persona has a **single** parent: multiple inheritance brings same-name member
+conflicts and a resolution order nobody can predict, and PCL already has the
+unordered many-sources mechanism in `requires`. A second parent is refused by the
+grammar; a cycle is refused by the analyzer (`E_SEMANTIC_032`).
+
+An inherited boundary narrows and never widens (`E_SEMANTIC_034`): denylists
+union, allowlists intersect, a forbidden credential exposure stays forbidden. A
+child that declares a wider tool allowlist than its parent is refused rather than
+silently intersected.
+
+### `implements`: a shape, not a parent
+
+```pcl
+interface Auditable {
+  intent: String
+  verify { secrets }
+}
+
+persona Reporter extends Base implements Auditable {
+  intent: "summarise an incident"
+  verify { secrets: "output.no-secrets" }
+}
+```
+
+`implements` copies nothing. It checks the persona's **effective** shape — after
+inheritance and composition — for the properties and contract names the interface
+lists, and reports what is missing (`E_SEMANTIC_035`). An interface names a
+contract; it never names the verifier, because choosing the check for every
+implementor would be inheritance under another name.
+
+Several interfaces are allowed: the union of two requirement sets is a
+requirement set, which is not true of two parents.
+
+See `.roadmap/decisions/ADR-009-composition.md` for composition and
+`ADR-010-persona-inheritance-without-contract.md` for inheritance.
 
 ## What a fragment carries
 
@@ -94,8 +177,18 @@ Auditor — Audit a change
     ✓ Never state a number you did not check (honest) [from Careful]
 ```
 
-Everything a fragment contributed is marked `[from …]`. A control whose origin
-is not printed is one the persona declared itself.
+Everything a fragment contributed is marked `[from the … skill]`, and everything
+a parent contributed `[inherited from …]` — the two are different relationships: a
+parent's value can be overridden, a fragment's check cannot be removed. A control
+whose origin is not printed is one the persona declared itself.
+
+```
+Strict — review a patch under embargo
+  verified:      secrets → output.no-secrets-strict
+  inherits from: Base
+  constraints that are checked:
+    ✓ never quote a credential (secrets) [inherited from Base]
+```
 
 ## Fragments the host supplies
 

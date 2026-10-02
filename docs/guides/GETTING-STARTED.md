@@ -27,6 +27,7 @@
 - 🎯 **LLM optimization** (Claude, OpenAI, Gemini formats)
 
 **Use Cases:**
+
 - Define AI personas for chatbots and assistants
 - Manage teams of AI agents
 - Create reproducible AI workflows
@@ -54,6 +55,7 @@ npx pcl --version
 ```
 
 You should see:
+
 ```
 PCL v1.0.0
 ```
@@ -106,7 +108,7 @@ const assistant = createAssistant();
 assistant.activate();
 
 // Process a message
-const response = await assistant.process("Help me organize my tasks");
+const response = await assistant.process('Help me organize my tasks');
 console.log(response);
 ```
 
@@ -155,6 +157,7 @@ intent = "Provide expert security analysis and threat modeling"
 ```
 
 **Best practices:**
+
 - Keep it clear and specific
 - Start with a verb ("Provide", "Help", "Analyze")
 - One sentence
@@ -173,6 +176,7 @@ skills {
 ```
 
 **Best practices:**
+
 - Be specific
 - List concrete capabilities
 - 3-10 skills per persona
@@ -200,6 +204,7 @@ constraints {
 ```
 
 **Best practices:**
+
 - Define clear expectations
 - Use positive language ("Do X" not "Don't do Y")
 - Be specific and actionable
@@ -217,6 +222,7 @@ pcl compile assistant.pcl --format json --output assistant.json
 ```
 
 Output:
+
 ```json
 {
   "version": "1.0.0",
@@ -238,16 +244,17 @@ pcl compile assistant.pcl --format yaml --output config.yaml
 ```
 
 Output:
+
 ```yaml
-version: "1.0.0"
+version: '1.0.0'
 
 personas:
   Assistant:
     id: Assistant
-    intent: "Help users with their daily tasks"
+    intent: 'Help users with their daily tasks'
     skills:
-      - "Task management"
-      - "Information retrieval"
+      - 'Task management'
+      - 'Information retrieval'
 ```
 
 ### Markdown (Documentation)
@@ -257,6 +264,7 @@ pcl compile assistant.pcl --format markdown --output README.md
 ```
 
 Generates professional documentation with:
+
 - Table of contents
 - Syntax-highlighted code
 - Configuration examples
@@ -268,6 +276,7 @@ pcl compile assistant.pcl --format typescript --output assistant.ts
 ```
 
 Generates executable classes with:
+
 - Type-safe APIs
 - Runtime integration
 - Memory management
@@ -310,12 +319,12 @@ assistant.deactivate();
 const state = assistant.getState();
 
 // 3. Message processing
-const response = await assistant.process("Help me with my tasks");
+const response = await assistant.process('Help me with my tasks');
 
 // 4. Configuration
 assistant.configure({
   maxTokens: 2048,
-  temperature: 0.7
+  temperature: 0.7,
 });
 
 // 5. Context management
@@ -369,13 +378,13 @@ import Anthropic from '@anthropic-ai/sdk';
 const prompt = fs.readFileSync('claude.txt', 'utf-8');
 
 const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY
+  apiKey: process.env.ANTHROPIC_API_KEY,
 });
 
 const response = await client.messages.create({
   model: 'claude-3-5-sonnet-20241022',
-  system: prompt,  // Use PCL-generated prompt
-  messages: [{ role: 'user', content: 'Help me organize my tasks' }]
+  system: prompt, // Use PCL-generated prompt
+  messages: [{ role: 'user', content: 'Help me organize my tasks' }],
 });
 
 console.log(response.content);
@@ -618,6 +627,7 @@ pcl check personas.pcl
 **Cause:** Missing closing brace
 
 **Fix:**
+
 ```pcl
 persona Test {
   intent = "Test"
@@ -632,12 +642,13 @@ persona Test {
 **Cause:** Referencing undefined variable/persona
 
 **Fix:**
+
 ```pcl
 persona A {
   intent = "First"
 }
 
-persona B extends A {  // ← Make sure A is defined first
+persona B extends A {  // A may be declared before or after B
   intent = "Second"
 }
 ```
@@ -647,6 +658,7 @@ persona B extends A {  // ← Make sure A is defined first
 **Cause:** Assigning wrong type to field
 
 **Fix:**
+
 ```pcl
 persona Test {
   maxTokens = 4096      // ✅ Correct: number
@@ -659,6 +671,7 @@ persona Test {
 **Cause:** Constraint references non-existent field
 
 **Fix:**
+
 ```pcl
 persona Test {
   maxTokens = 4096
@@ -732,6 +745,7 @@ https://github.com/pcl-lang/examples
 ### 1. Keep Personas Focused
 
 ❌ **Too broad:**
+
 ```pcl
 persona Everything {
   skills {
@@ -741,6 +755,7 @@ persona Everything {
 ```
 
 ✅ **Focused:**
+
 ```pcl
 persona CodeAssistant {
   skills {
@@ -754,6 +769,7 @@ persona CodeAssistant {
 ### 2. Use Inheritance Wisely
 
 ✅ **Good hierarchy:**
+
 ```pcl
 persona Expert {
   skills { "Research" "Analysis" }
@@ -764,14 +780,21 @@ persona SecurityExpert extends Expert {
 }
 ```
 
+One parent at most, and a child inherits values — never a contract. If the parent
+declares a verify block, the child must bind every contract name it binds, with a
+verifier of its own choosing (E_SEMANTIC_033). See
+[Composition and inheritance](COMPOSITION.md).
+
 ### 3. Be Specific in Constraints
 
 ❌ **Vague:**
+
 ```pcl
 constraints { "Be good" }
 ```
 
 ✅ **Specific:**
+
 ```pcl
 constraints {
   "Provide code examples for every suggestion"
@@ -783,6 +806,7 @@ constraints {
 ### 4. Use Expression Constraints for Validation
 
 ✅ **Add validation:**
+
 ```pcl
 persona RateLimited {
   maxRequests = 100
@@ -800,7 +824,7 @@ persona RateLimited {
 
 ```pcl
 // PERSONA STRUCTURE
-persona Name [extends Parent] {
+persona Name [extends Parent] [implements Shape] [requires(Skill)] {
   // Intent (required)
   intent = "What this persona does"
 

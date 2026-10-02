@@ -286,23 +286,35 @@ export class Parser {
     const id = this.parseIdentifier();
     const typeParameters = this.parseOptionalTypeParameters();
 
-    // Inheritance is refused here, at the grammar, and names its replacement.
-    // It used to parse and then be refused at analysis, which meant the file
-    // was read, scoped and type-checked before anyone said the construct does
-    // not exist (ADR-009 D1).
-    for (const keyword of ['extends', 'implements'] as const) {
-      if (this.checkKeyword(keyword)) {
+    // `extends A`: one parent, never a list (ADR-010 D1). A second parent is
+    // refused here rather than parsed and rejected later, because the grammar
+    // is where "one" is stateable: there is no member-merge order to explain
+    // if a diamond cannot be written in the first place.
+    let parent: AST.TypeReference | null = null;
+    if (this.matchKeyword('extends')) {
+      parent = this.parseTypeReference();
+      if (this.check(TokenType.COMMA)) {
         this.errorAt(
-          `Persona ${keyword === 'extends' ? 'inheritance' : 'interfaces are'} not part of PCL.
+          `Persona ${id.name} extends more than one persona.
 
 ` +
-            'Suggestion: compose instead — share the common part as a skill and ' +
-            `write persona ${id.name} requires(TheSkill) { … }. A skill carries ` +
-            'instructions, constraints and verifiers, and composition can only ' +
-            'add checks, never remove one (ADR-009)',
+            'A persona has a single parent (ADR-010 D1): multiple inheritance ' +
+            'brings same-name member conflicts and a resolution order nobody ' +
+            'can predict. Keep one parent, and compose the rest — ' +
+            `persona ${id.name} extends A requires(TheSkill) { … }. A skill ` +
+            'carries instructions, constraints and verifiers, and composition ' +
+            'can only add checks, never remove one (ADR-009 D4)',
           this.peek().span
         );
       }
+    }
+
+    // `implements I, J`: shapes to satisfy, copying nothing (ADR-010 D6).
+    const interfaces: AST.TypeReference[] = [];
+    if (this.matchKeyword('implements')) {
+      do {
+        interfaces.push(this.parseTypeReference());
+      } while (this.match(TokenType.COMMA));
     }
 
     // Requires clause: the skill fragments this persona composes.
@@ -324,6 +336,8 @@ export class Parser {
       modifiers,
       id,
       typeParameters,
+      extends: parent,
+      implements: interfaces,
       requires,
       body,
       span: this.makeSpan(start, this.previous().span.end),
@@ -4096,6 +4110,14 @@ export class Parser {
     this.expect(TokenType.LBRACE, 'Expected "{"');
     const members: AST.InterfaceMember[] = [];
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      // `verify { secrets, citations }`: the contract names an implementing
+      // persona must bind (ADR-010 D6). Bare names — an interface that named a
+      // verifier would be choosing the check for its implementors, which is
+      // inheritance under another name.
+      if (this.checkContextual('verify', TokenType.LBRACE)) {
+        members.push(this.parseInterfaceContractDeclaration());
+        continue;
+      }
       members.push(this.parseTypeObjectMember());
     }
     this.expect(TokenType.RBRACE, 'Expected "}"');
@@ -4108,6 +4130,43 @@ export class Parser {
       typeParameters,
       extends: extendsClause,
       members,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `verify { secrets, citations }` inside an interface body (ADR-010 D6).
+   *
+   * Duplicate names are kept as written: the semantic analyzer reports them,
+   * where every other duplicate in this language is reported, with a code and a
+   * span. A parser that silently de-duplicated would hide a typo.
+   */
+  private parseInterfaceContractDeclaration(): AST.InterfaceContractDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `verify`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "verify"');
+
+    const contracts: AST.Identifier[] = [];
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      if (this.check(TokenType.COLON)) {
+        this.error(
+          'An interface requires a contract by name, without a verifier, e.g. ' +
+            'verify { secrets }. The implementing persona chooses which ' +
+            'verifier decides it (ADR-010 D6)'
+        );
+      }
+      contracts.push(this.parseIdentifier());
+      if (!this.match(TokenType.COMMA)) {
+        this.consumeOptionalSemicolon();
+      }
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the verify block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'InterfaceContractDeclaration',
+      contracts,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }

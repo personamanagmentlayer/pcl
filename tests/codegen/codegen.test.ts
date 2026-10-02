@@ -181,6 +181,8 @@ function createMockPersona(
     decorators: [],
     modifiers: [],
     typeParameters: [],
+    extends: null,
+    implements: [],
     id: createMockIdentifier(name),
     body: {
       kind: 'PersonaBody',
