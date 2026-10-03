@@ -113,34 +113,23 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
         statement.kind === 'PersonaDeclaration'
     );
 
-    // Every declaration is swapped, or none is. A file that declares two
-    // personas and fails on the second would otherwise leave the runtime
-    // holding one new persona and one old one — a state the file never
-    // described (ADR-008 D5).
+    // Every declaration is swapped, or none is — one call, because the file is
+    // the unit: a file that declares two personas and fails on the second must
+    // not leave the runtime holding one new persona and one old one (ADR-008
+    // D5), and the inherited-contract rule is checked against the whole batch,
+    // so a file that adds a contract to a parent *and* binds it on each child
+    // is accepted while either half alone is refused (ADR-010 D2).
     const planned = personas.filter((persona) =>
       options.runtime.getPersona(persona.id.name)
     );
-    for (const persona of planned) {
-      const check = options.runtime.canReplacePersona(persona);
-      if (!check.ok) {
-        return refuse('swap', check.error.message, []);
-      }
+    const result = options.runtime.replacePersonas(planned);
+    if (!result.ok) {
+      return refuse('swap', result.error.message, []);
     }
 
-    const swapped: PersonaSwap[] = [];
-    for (const persona of planned) {
-      const result = options.runtime.replacePersona(persona);
-      if (!result.ok) {
-        // Unreachable after the dry run above; kept because "unreachable" is
-        // not a reason to corrupt a runtime silently.
-        return refuse('swap', result.error.message, []);
-      }
-      // A swap that changed nothing is not reported as one.
-      if (isChange(result.value)) {
-        swapped.push(result.value);
-        options.onSwap?.(result.value);
-      }
-    }
+    // A swap that changed nothing is not reported as one.
+    const swapped = result.value.filter(isChange);
+    for (const swap of swapped) options.onSwap?.(swap);
 
     if (swapped.length === 0) options.onUnchanged?.();
     return { ok: true, swapped };
@@ -202,6 +191,9 @@ function isChange(swap: PersonaSwap): boolean {
   return (
     swap.changed.length > 0 ||
     swap.overridden.length > 0 ||
+    // A parent whose own declared values are untouched can still change what
+    // its descendants are: rebuilding them is the change (ADR-010 D7).
+    swap.children.length > 0 ||
     swap.from !== swap.to
   );
 }

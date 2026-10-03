@@ -62,6 +62,51 @@ constraint (`"…" -> secrets`) honest, since the name it points at is always bo
 Nothing in the language was broken by this: `extends` and `implements` had no
 valid use before, so the change is additive.
 
+### Fixed — a hot swap that left children on the previous declaration
+
+`extends` is resolved when a persona is **built**, and a child keeps no
+reference to its parent afterwards. ADR-008 D4 rebuilt every _team_ containing a
+swapped persona for that exact reason; inheritance was never added to it. Three
+defects followed, and they are fixed together (ADR-010 A1):
+
+- swapping a parent left every built child serving the **previous**
+  declaration — nothing said so, and `persona:swapped` named only the teams it
+  rebuilt;
+- `Runtime.replacePersona` did not update the source index it resolves `extends`
+  through, so a child rebuilt afterwards inherited from the declaration the swap
+  had already replaced. No call could repair that state;
+- **a governance hole**: adding a `verify { }` to a parent was accepted, and its
+  children went on running with no contract. `E_SEMANTIC_033` — a child of a
+  governed persona cannot be ungoverned — held at compile time and not at swap
+  time, which is the one outcome persona inheritance may never produce.
+
+A swap now rebuilds every descendant, transitively and spawned copies included,
+through the state-preserving path of ADR-008 D3: a child keeps its memory and
+loses only what its parent's declaration now says differently. A swap that would
+leave a descendant unable to bind an inherited contract **fails and changes
+nothing**, the parent included.
+
+Two smaller holes of the same shape, surfaced by the above: `Runtime.reset()`
+did not clear the source index, so a persona loaded afterwards could inherit
+from a program that had been unloaded; and a spawned copy (`Auditor#2`) was
+never rebuilt by a swap at all — inheritance or not, it kept serving a
+declaration `Auditor` no longer had.
+
+#### API
+
+- **Added** `Runtime.replacePersonas(decls, namespace?)` and
+  `Runtime.canReplacePersonas(decls, namespace?)`. The batch is the unit a file
+  holds, and the answer differs from asking one declaration at a time: governing
+  a parent alone is refused, while governing it and binding the contract on each
+  child **in the same save** is correct. `replacePersona` and
+  `canReplacePersona` remain, as the single-declaration case.
+- **Changed** `PersonaSwap` carries `children`: the extra instances rebuilt
+  because this persona changed. Code that reads a swap is unaffected; code that
+  _constructs_ a `PersonaSwap` (a test double, a fake event) must add the field.
+  A descendant the same batch declares is swapped in its own right instead, so
+  its own event reports what inheriting the new parent changed — with equal
+  `from`/`to` digests, since the persona changed and its text did not.
+
 ### Fixed — a compiled prompt that omitted what the runtime applies
 
 Found while routing inheritance through the generators, and fixed in the same

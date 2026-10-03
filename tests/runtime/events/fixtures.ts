@@ -221,6 +221,7 @@ export function allEvents(): RuntimeEvent[] {
       preserved: ['depth'],
       overridden: ['tone'],
       teams: ['Review'],
+      children: ['Reviewer', 'Auditor#2'],
       messagesKept: 4,
       active: true,
     },

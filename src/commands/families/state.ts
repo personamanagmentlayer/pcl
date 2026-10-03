@@ -398,7 +398,7 @@ async function importState(
  * the ADR-006 writers, so a `.pcl` persona becomes a `.yaml` one that reads
  * back as the same AST.
  *
- * Whatever has no document spelling (`fn`, hooks, `extends`) is **named** in
+ * Whatever has no document spelling (`fn`, hooks, nested personas) is **named** in
  * the result rather than dropped silently: that is what `unwritableMembers`
  * exists for, and an export that quietly lost a member is the defect phase 12
  * found.

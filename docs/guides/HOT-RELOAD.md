@@ -136,6 +136,7 @@ runtime.on((event) => {
   event.preserved; // session settings kept
   event.overridden; // session settings the file took back
   event.teams; // teams rebuilt because they contain this persona
+  event.children; // personas rebuilt because they inherit from this one
   event.messagesKept;
   event.active;
 });
@@ -157,6 +158,35 @@ contract.
 **Teams are rebuilt immediately.** A team holds a copy of each member's state, so
 one containing a swapped persona would go on describing a declaration that no
 longer exists. Every team containing it is rebuilt, and the swap names them.
+
+**So are the children.** `extends` is resolved when a persona is built, and a
+child keeps no reference to its parent afterwards. Swapping a parent therefore
+rebuilds every persona that inherits from it — transitively, spawned copies
+included — each through the same state-preserving path, so a child keeps its
+memory and loses only what its parent's declaration now says differently.
+
+Where the change is reported depends on who declares the child:
+
+- **the same file** — the child is swapped in its own right, and its own
+  `persona:swapped` says what inheriting the new parent changed (`changed`
+  names it, while `from` and `to` are equal: the persona changed, its text did
+  not);
+- **elsewhere** — the child is named in the parent's `event.children`.
+
+A save that would leave a child of a governed persona ungoverned is **refused,
+and nothing changes**. Adding a contract to a parent is the case to know:
+
+```
+✗ not reloaded (check): Persona 'Child' does not bind contract 'secrets', which
+  its parent 'Base' binds
+```
+
+A contract is never inherited (`E_SEMANTIC_033`), so each child has to bind it
+too — in the same save, which works because the whole file is read and checked
+before any declaration is swapped. The runtime re-checks this when it swaps, for
+an AST that never went through `pcl check` (a host building one, a document
+loader, a test), and `canReplacePersonas` answers the question in advance for a
+batch and its descendants together.
 
 ---
 

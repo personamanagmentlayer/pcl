@@ -369,6 +369,42 @@ export interface PersonaSwap {
   readonly overridden: readonly string[];
   /** Teams rebuilt so their member states stop describing the old persona. */
   readonly teams: readonly string[];
+  /**
+   * Other persona instances rebuilt because this one changed: every loaded
+   * descendant of `persona` (`extends`, transitively) and every spawned copy
+   * of each — the swapped persona's own copies included.
+   *
+   * A child holds no reference to its parent at run time: `extends` is resolved
+   * when the instance is built, so a parent swapped under a built child left
+   * the child describing the previous declaration (ADR-010 D7 applied to
+   * ADR-008 D4, which did this for teams only). Listed rather than silent:
+   * swapping one file and changing six personas is a fact an operator reads.
+   */
+  readonly children: readonly string[];
+  readonly messagesKept: number;
+  readonly active: boolean;
+}
+
+/**
+ * A rebuild that is built but not installed.
+ *
+ * Nothing reaches `personas` until every prepared swap of the batch has been
+ * constructed: swapping a parent rebuilds its children, and installing the
+ * parent before discovering that the third child no longer binds an inherited
+ * contract would leave a runtime no file describes (ADR-008 D5). Internal —
+ * a host never holds one.
+ */
+interface PreparedSwap {
+  readonly name: string;
+  readonly decl: AST.PersonaDeclaration;
+  readonly instance: PersonaInstance;
+  /** False for a spawned copy (`Auditor#2`), which owns no declaration. */
+  readonly declared: boolean;
+  readonly from: string | null;
+  readonly to: string;
+  readonly changed: readonly string[];
+  readonly preserved: readonly string[];
+  readonly overridden: readonly string[];
   readonly messagesKept: number;
   readonly active: boolean;
 }
@@ -2748,6 +2784,14 @@ export class Runtime {
    */
   private readonly personaSources: Map<string, AST.PersonaDeclaration> =
     new Map();
+  /**
+   * Personas the program being loaded re-declares, while {@link load} runs.
+   *
+   * Each is swapped from its own declaration during that load, so rebuilding it
+   * as a side effect of its parent's swap would both do the work twice and
+   * attribute its change to the parent's declaration. Null outside a load.
+   */
+  private redeclared: Set<string> | null = null;
   /** Extra instances per persona name, `Auditor` → 2 for `Auditor#2`, `#3`. */
   private readonly spawnedCounts: Map<string, number> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
@@ -2813,7 +2857,41 @@ export class Runtime {
     // failed only because of line order would be a rule nobody can predict.
     this.collectFragments(program.statements, '');
     this.collectPersonaSources(program.statements, '');
-    this.loadStatements(program.statements, '');
+    // A persona this program re-declares is swapped on its own turn below, from
+    // its own new declaration — so swapping its parent must not rebuild it from
+    // the old one first, and must not claim the change as the parent's.
+    this.redeclared = new Set(this.personaSourceNames(program.statements, ''));
+    try {
+      this.loadStatements(program.statements, '');
+    } finally {
+      this.redeclared = null;
+    }
+  }
+
+  /** Qualified names of every `persona { }` in a run of statements. */
+  private personaSourceNames(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): readonly string[] {
+    const names: string[] = [];
+    for (const stmt of statements) {
+      if (stmt.kind === 'PersonaDeclaration') {
+        const decl = stmt as AST.PersonaDeclaration;
+        names.push(
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`
+        );
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        names.push(
+          ...this.personaSourceNames(
+            module.body,
+            namespace === '' ? name : `${namespace}::${name}`
+          )
+        );
+      }
+    }
+    return names;
   }
 
   /** Indexes every `persona { }` in a run of statements, modules included. */
@@ -2847,13 +2925,32 @@ export class Runtime {
     name: string,
     namespace: string
   ): AST.PersonaDeclaration | null {
+    return this.declarationFor(this.resolvePersonaKey(name, namespace));
+  }
+
+  /**
+   * The key `extends <name>` resolves to, under the same order as
+   * {@link resolvePersonaDeclaration} — one resolution, so that walking a chain
+   * of ancestors and building one cannot disagree about which parent is meant.
+   */
+  private resolvePersonaKey(name: string, namespace: string): string | null {
     const qualified = namespace === '' ? name : `${namespace}::${name}`;
+    for (const candidate of [qualified, name]) {
+      if (this.personaSources.has(candidate)) return candidate;
+      if (this.personaDeclarations.has(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * What the program says a persona is: its source if the runtime was given a
+   * program, else the declaration it was loaded from (a host building a runtime
+   * one declaration at a time registers no source).
+   */
+  private declarationFor(key: string | null): AST.PersonaDeclaration | null {
+    if (key === null) return null;
     return (
-      this.personaSources.get(qualified) ??
-      this.personaSources.get(name) ??
-      this.personaDeclarations.get(qualified) ??
-      this.personaDeclarations.get(name) ??
-      null
+      this.personaSources.get(key) ?? this.personaDeclarations.get(key) ?? null
     );
   }
 
@@ -3506,6 +3603,10 @@ export class Runtime {
     this.runningWorkflows.clear();
     this.workflowDeclarations.clear();
     this.personaDeclarations.clear();
+    // The source index goes with them. Left behind, a persona loaded after a
+    // clear could resolve `extends` to a parent of the program that was
+    // unloaded — an ancestor nothing in the runtime declares any more.
+    this.personaSources.clear();
     this.skillFragments.clear();
     this.spawnedCounts.clear();
     this.breakpoints.clear();
@@ -3680,44 +3781,326 @@ export class Runtime {
     decl: AST.PersonaDeclaration,
     namespace = ''
   ): Result<void, Error> {
-    const name =
-      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-    if (!this.personas.has(name)) {
-      return Err(new Error(`Unknown persona: ${name}`));
-    }
+    return this.canReplacePersonas([decl], namespace);
+  }
+
+  /**
+   * Would {@link replacePersonas} succeed for this whole batch? Builds every
+   * replacement and throws them away, changing nothing.
+   *
+   * Takes the batch rather than one declaration because the answer differs:
+   * adding a contract to a parent is refused on its own — its children would be
+   * left ungoverned (ADR-010 D2) — and accepted when the same file binds the
+   * contract on each child. Asking one declaration at a time would refuse a
+   * file that is perfectly valid.
+   */
+  canReplacePersonas(
+    decls: readonly AST.PersonaDeclaration[],
+    namespace = ''
+  ): Result<void, Error> {
+    const batch = this.qualifyBatch(decls, namespace);
+    if (!batch.ok) return batch;
+
+    return this.withSources(batch.value, () => {
+      this.prepareBatch(batch.value, (name, declaredName, decl) => {
+        this.buildPersona(decl, name, declaredName);
+        return null;
+      });
+    });
+  }
+
+  /**
+   * Runs `body` with each entry resolving to its new declaration, and puts the
+   * source index back exactly as it was.
+   *
+   * A descendant resolves its ancestors through the source index, so a rebuild
+   * against declarations that are not installed yet has to see them there. The
+   * index is not state a caller can observe mid-flight — this is single
+   * threaded — but a failed dry run must leave nothing behind, which is why
+   * every previous entry is restored on both paths.
+   */
+  private withSources(
+    entries: readonly {
+      readonly name: string;
+      readonly decl: AST.PersonaDeclaration;
+    }[],
+    body: () => void
+  ): Result<void, Error> {
+    const previous = entries.map(({ name }) => ({
+      name,
+      had: this.personaSources.has(name),
+      decl: this.personaSources.get(name),
+    }));
+    for (const { name, decl } of entries) this.personaSources.set(name, decl);
+
     try {
-      this.buildPersona(decl, name, name);
+      body();
       return Ok(undefined);
     } catch (error) {
       return Err(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      for (const entry of previous) {
+        if (entry.had && entry.decl !== undefined) {
+          this.personaSources.set(entry.name, entry.decl);
+        } else {
+          this.personaSources.delete(entry.name);
+        }
+      }
     }
+  }
+
+  /** Qualifies a batch of declarations, refusing any persona that is not loaded. */
+  private qualifyBatch(
+    decls: readonly AST.PersonaDeclaration[],
+    namespace: string
+  ): Result<
+    readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[],
+    Error
+  > {
+    const entries: { name: string; decl: AST.PersonaDeclaration }[] = [];
+    const seen = new Set<string>();
+
+    for (const decl of decls) {
+      const name =
+        namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+      if (!this.personas.has(name)) {
+        return Err(new Error(`Unknown persona: ${name}`));
+      }
+      if (seen.has(name)) {
+        return Err(
+          new Error(`Persona "${name}" is declared twice in the same batch`)
+        );
+      }
+      seen.add(name);
+      entries.push({ name, decl });
+    }
+
+    return Ok(entries);
+  }
+
+  /**
+   * Walks a batch and everything it drags with it, calling `visit` once per
+   * instance: the batch declarations first, then each descendant and spawned
+   * copy that is not itself in the batch.
+   *
+   * Shared by the dry run and the real thing, so "would this succeed?" and
+   * "do it" cannot walk different sets — the divergence that would make the
+   * dry run worthless.
+   */
+  private prepareBatch(
+    entries: readonly {
+      readonly name: string;
+      readonly decl: AST.PersonaDeclaration;
+    }[],
+    visit: (
+      name: string,
+      declaredName: string,
+      decl: AST.PersonaDeclaration
+    ) => PreparedSwap | null
+  ): {
+    readonly swaps: readonly PreparedSwap[];
+    /** Extra instances rebuilt, by the batch declaration that pulled them in. */
+    readonly children: ReadonlyMap<string, readonly string[]>;
+  } {
+    const swaps: PreparedSwap[] = [];
+    const children = new Map<string, string[]>();
+    const done = new Set([
+      ...entries.map((entry) => entry.name),
+      ...(this.redeclared ?? []),
+    ]);
+
+    for (const { name, decl } of entries) {
+      const prepared = visit(name, name, decl);
+      if (prepared) swaps.push(prepared);
+    }
+
+    for (const { name } of entries) {
+      const pulled: string[] = [];
+      for (const target of this.rebuildTargets(name)) {
+        // A persona the batch declares is swapped in its own right, and a
+        // descendant of two batch members is attributed to the first that
+        // reached it — never rebuilt twice.
+        if (done.has(target.name)) continue;
+        done.add(target.name);
+        const prepared = visit(target.name, target.declaredName, target.decl);
+        if (prepared) swaps.push(prepared);
+        pulled.push(target.name);
+      }
+      children.set(name, pulled);
+    }
+
+    return { swaps, children };
+  }
+
+  /**
+   * Every loaded instance that has to be rebuilt when `ancestor` changes: each
+   * declared persona that extends it, transitively, and every spawned copy of
+   * those — plus `ancestor`'s own spawned copies, which answer to `A#2` but are
+   * the same declaration.
+   *
+   * Order is declaration-independent: a child's effective persona is resolved
+   * from declarations, never from its parent's built instance, so rebuilding a
+   * grandchild before its parent gives the same result.
+   */
+  private rebuildTargets(ancestor: string): readonly {
+    readonly name: string;
+    readonly declaredName: string;
+    readonly decl: AST.PersonaDeclaration;
+  }[] {
+    const targets: {
+      name: string;
+      declaredName: string;
+      decl: AST.PersonaDeclaration;
+    }[] = [];
+
+    const descendants = [...this.personaDeclarations.keys()].filter(
+      (key) => key !== ancestor && this.inheritsFrom(key, ancestor)
+    );
+
+    for (const declaredName of [ancestor, ...descendants]) {
+      const decl = this.declarationFor(declaredName);
+      if (!decl) continue;
+      // `ancestor` itself is swapped by the caller; only its copies are here.
+      if (declaredName !== ancestor) {
+        targets.push({ name: declaredName, declaredName, decl });
+      }
+      const copies = this.spawnedCounts.get(declaredName) ?? 0;
+      for (let index = 2; index <= copies + 1; index++) {
+        const name = `${declaredName}#${index}`;
+        if (this.personas.has(name)) targets.push({ name, declaredName, decl });
+      }
+    }
+
+    return targets;
+  }
+
+  /** Does `candidate` reach `ancestor` through its chain of `extends`? */
+  private inheritsFrom(candidate: string, ancestor: string): boolean {
+    const seen = new Set<string>([candidate]);
+    let current = this.declarationFor(candidate);
+    let namespace = candidate.split('::').slice(0, -1).join('::');
+
+    while (current?.extends != null) {
+      const written = current.extends.typeName.parts
+        .map((part) => part.name)
+        .join('::');
+      const key = this.resolvePersonaKey(written, namespace);
+      // An unresolvable or cyclic chain is refused when the persona is built
+      // (E_SEMANTIC_031/032); here it only means "not a descendant".
+      if (key === null || seen.has(key)) return false;
+      if (key === ancestor) return true;
+      seen.add(key);
+      current = this.declarationFor(key);
+      namespace = key.split('::').slice(0, -1).join('::');
+    }
+
+    return false;
   }
 
   replacePersona(
     decl: AST.PersonaDeclaration,
     namespace = ''
   ): Result<PersonaSwap, Error> {
-    const name =
-      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-    const old = this.personas.get(name);
-    if (!old) {
-      return Err(new Error(`Unknown persona: ${name}`));
+    const swapped = this.replacePersonas([decl], namespace);
+    if (!swapped.ok) return Err(swapped.error);
+    // One declaration in, one swap out: `replacePersonas` reports one per batch
+    // declaration, and `qualifyBatch` has already refused an unloaded persona.
+    return Ok(swapped.value[0]);
+  }
+
+  /**
+   * Replaces several personas as one unit: either every declaration is swapped,
+   * or none is and nothing changed (ADR-008 D5).
+   *
+   * This is what a file holds — hot reload hands over every persona it declares
+   * — and the batch is the unit the inherited-contract rule has to be checked
+   * against. A parent that gains a contract is refused on its own and accepted
+   * when the same file binds that contract on each child, so swapping one
+   * declaration at a time would refuse files that are valid, and would install
+   * the first two before discovering the third is not.
+   */
+  replacePersonas(
+    decls: readonly AST.PersonaDeclaration[],
+    namespace = ''
+  ): Result<readonly PersonaSwap[], Error> {
+    const batch = this.qualifyBatch(decls, namespace);
+    if (!batch.ok) return Err(batch.error);
+    if (batch.value.length === 0) return Ok([]);
+
+    // Everything is built before anything is touched, descendants included: a
+    // declaration that does not load, or one that would leave a child of a
+    // governed persona ungoverned, must leave the runtime exactly as it was
+    // (ADR-008 D5, ADR-010 D2).
+    let prepared: readonly PreparedSwap[] = [];
+    let pulled: ReadonlyMap<string, readonly string[]> = new Map();
+    const built = this.withSources(batch.value, () => {
+      const walked = this.prepareBatch(
+        batch.value,
+        (name, declaredName, decl) => this.prepareSwap(name, declaredName, decl)
+      );
+      prepared = walked.swaps;
+      pulled = walked.children;
+    });
+    if (!built.ok) return Err(built.error);
+
+    const teams = new Map<string, Set<string>>();
+    for (const swap of prepared) {
+      const touched = this.installSwap(swap);
+      teams.set(swap.name, new Set(touched));
     }
+
+    const swaps: PersonaSwap[] = [];
+    for (const { name } of batch.value) {
+      const self = prepared.find((swap) => swap.name === name)!;
+      const children = pulled.get(name) ?? [];
+      // Teams of the persona and of everything rebuilt with it: all of them
+      // stopped describing a declaration that is gone.
+      const rebuiltTeams = new Set(teams.get(name));
+      for (const child of children) {
+        for (const team of teams.get(child) ?? []) rebuiltTeams.add(team);
+      }
+
+      const swap: PersonaSwap = {
+        persona: name,
+        from: self.from,
+        to: self.to,
+        changed: self.changed,
+        preserved: self.preserved,
+        overridden: self.overridden,
+        teams: [...rebuiltTeams],
+        children: [...children],
+        messagesKept: self.messagesKept,
+        active: self.active,
+      };
+      swaps.push(swap);
+      this.emit({ type: 'persona:swapped', ...swap });
+    }
+
+    return Ok(swaps);
+  }
+
+  /**
+   * Builds the replacement for one loaded instance and carries over everything
+   * the file does not own. Installs nothing; throws if the declaration cannot
+   * be built.
+   */
+  private prepareSwap(
+    name: string,
+    declaredName: string,
+    decl: AST.PersonaDeclaration
+  ): PreparedSwap {
+    const old = this.personas.get(name);
+    if (!old) throw new Error(`Unknown persona: ${name}`);
 
     const before = old.getState();
     const from = declarationDigest(this.personaDeclarations.get(name) ?? null);
     const to = declarationDigest(decl)!;
 
-    let replacement: PersonaInstance;
-    try {
-      // Built before anything is touched: a declaration that does not load must
-      // leave the runtime exactly as it was.
-      replacement = this.buildPersona(decl, name, name);
-    } catch (error) {
-      return Err(error instanceof Error ? error : new Error(String(error)));
-    }
+    const replacement = this.buildPersona(decl, name, declaredName);
 
-    // What the declaration itself changed, session settings excluded.
+    // What the declaration itself changed, session settings excluded. For a
+    // descendant the declaration is the same file as before, so this reports
+    // what inheriting from the new parent changed — which is the point.
     const changed = describeConfigChange(
       old.getDeclaredConfig(),
       replacement.getDeclaredConfig()
@@ -3757,31 +4140,39 @@ export class Runtime {
       contextData: Object.fromEntries(before.memory.context),
       factsData: Object.fromEntries(before.memory.facts),
     });
-    if (!restored.ok) return restored as Result<PersonaSwap, Error>;
+    if (!restored.ok) throw restored.error;
 
-    replacement.on((event) => this.emit(event));
-    this.personas.set(name, replacement);
-    this.personaDeclarations.set(name, decl);
-
-    // Teams hold a copy of each member's state, so one that contains this
-    // persona would keep showing the old declaration until it is rebuilt
-    // (ADR-008 D4).
-    const teams = this.refreshTeams(name);
-
-    const swap: PersonaSwap = {
-      persona: name,
+    return {
+      name,
+      decl,
+      instance: replacement,
+      declared: name === declaredName,
       from,
       to,
       changed,
       preserved,
       overridden,
-      teams,
       messagesKept: before.memory.shortTerm.length,
       active: before.active,
     };
+  }
 
-    this.emit({ type: 'persona:swapped', ...swap });
-    return Ok(swap);
+  /** Installs a prepared rebuild. Returns the teams it had to refresh. */
+  private installSwap(prepared: PreparedSwap): readonly string[] {
+    prepared.instance.on((event) => this.emit(event));
+    this.personas.set(prepared.name, prepared.instance);
+    if (prepared.declared) {
+      this.personaDeclarations.set(prepared.name, prepared.decl);
+      // The source index is what `extends` resolves through: left at the old
+      // declaration, a child rebuilt later would inherit from the parent this
+      // swap just replaced, and no call could ever repair it.
+      this.personaSources.set(prepared.name, prepared.decl);
+    }
+
+    // Teams hold a copy of each member's state, so one that contains this
+    // persona would keep showing the old declaration until it is rebuilt
+    // (ADR-008 D4).
+    return this.refreshTeams(prepared.name);
   }
 
   /**

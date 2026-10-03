@@ -64,6 +64,11 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
             : '') +
           (event.preserved.length > 0
             ? `; session ${event.preserved.join(', ')} kept`
+            : '') +
+          // A summary that said "no declared change" while six descendants were
+          // rebuilt would describe the smaller half of what happened.
+          (event.children.length > 0
+            ? `; rebuilt ${event.children.join(', ')}`
             : ''),
         {
           persona: event.persona,
@@ -73,6 +78,7 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           preserved: event.preserved,
           overridden: event.overridden,
           teams: event.teams,
+          children: event.children,
           messagesKept: event.messagesKept,
           active: event.active,
         }
