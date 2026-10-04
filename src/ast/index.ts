@@ -167,6 +167,7 @@ export type PersonaMember =
   | PersonaVerifyDeclaration
   | PersonaOnViolationDeclaration
   | PersonaOnStreamDeclaration
+  | PersonaProvidersDeclaration
   | HookDeclaration
   | PersonaDeclaration; // Nested persona
 
@@ -288,6 +289,98 @@ export type TagItem =
  * against every binding before it reaches any caller (ADR-005 D1, D2). Never a
  * command, a path or a script — like the workflow `gates` block.
  */
+/**
+ * `providers { }` — the providers one persona runs on (ADR-011).
+ *
+ * The block carries **one** of three mechanisms, and which one is decided by
+ * the key that is present, never by a mode word:
+ *
+ * - no `route` and no `fuse` → a **fallback chain**: the sources in order, the
+ *   next tried only when the previous failed. One answer, ×1 cost.
+ * - `route:` → **routing**: one source chosen per request by a deterministic
+ *   rule. One answer, ×1 cost.
+ * - `fuse:` → an **ensemble**: every source called, the answers fused. N
+ *   answers, ×N cost (×N+1 with a judge).
+ *
+ * `route` and `fuse` together are refused (`E_SEMANTIC_037`): routing picks one
+ * source, an ensemble calls them all, and declaring both describes no
+ * behaviour. A key no mechanism in the declared mode consumes is refused too
+ * (`E_SEMANTIC_038`) — a weight with nothing to weigh is the declared-and-inert
+ * surface this language exists to refuse.
+ *
+ * `order` is the ordering of a fallback chain; `route` is which single source
+ * answers. They are deliberately **not** one word: `FallbackChain.strategy`
+ * means the former and ADR-011 D1 used "strategy" for the latter, and one word
+ * with two meanings is how a configuration key stops being checkable.
+ */
+export interface PersonaProvidersDeclaration extends ASTNode {
+  readonly kind: 'PersonaProvidersDeclaration';
+  /** The sources, in declaration order. Order is the fallback policy. */
+  readonly sources: readonly PersonaProviderSource[];
+  /** Ordering of the fallback chain. Null when the source order stands. */
+  readonly order: PersonaProviderOrder | null;
+  /** Retries per source, `0`–`10`. Null when undeclared (no retry). */
+  readonly retries: NumberLiteral | null;
+  /** Routing rule. Non-null makes this block a routing block. */
+  readonly route: PersonaProviderRoute | null;
+  /** Fusion. Non-null makes this block an ensemble. */
+  readonly fuse: PersonaProviderFusion | null;
+  /** Weight that must have answered, `0`–`1`. Null means all of it. */
+  readonly quorum: NumberLiteral | null;
+}
+
+/** One provider the persona may run on, with its fusion weight if declared. */
+export interface PersonaProviderSource extends ASTNode {
+  readonly kind: 'PersonaProviderSource';
+  readonly name: Identifier;
+  /** `anthropic: 0.7`. Null for a bare name — a chain or routing candidate. */
+  readonly weight: NumberLiteral | null;
+}
+
+/** `order: sequential | fastest | health-based` — how a chain is ordered. */
+export interface PersonaProviderOrder extends ASTNode {
+  readonly kind: 'PersonaProviderOrder';
+  readonly value: Identifier;
+}
+
+/** `route: cost | quality | latency` — which single source answers. */
+export interface PersonaProviderRoute extends ASTNode {
+  readonly kind: 'PersonaProviderRoute';
+  readonly value: Identifier;
+}
+
+export type PersonaProviderFusion =
+  | PersonaFusionJudge
+  | PersonaFusionWeightedVote;
+
+/**
+ * `fuse: judge(Arbiter)` — a persona reconciles the candidates (ADR-011 D7).
+ *
+ * A judge is a persona and never a model id, because it produces the text that
+ * leaves this persona: a judge without a contract would make the final step of
+ * a governed persona ungoverned. It may never be an ensemble itself
+ * (`E_SEMANTIC_041`), which is what makes depth exactly two and a cycle
+ * structurally impossible rather than merely detected.
+ */
+export interface PersonaFusionJudge extends ASTNode {
+  readonly kind: 'PersonaFusionJudge';
+  readonly judge: TypeReference;
+}
+
+/**
+ * `fuse: weighted_vote(approve, reject)` — code tallies a declared vocabulary.
+ *
+ * The options are in the file because a tally needs comparable answers, and a
+ * closed vocabulary is the only way to have them without a new concept. A
+ * candidate outside the vocabulary is discarded and said to be, never coerced
+ * to the nearest option. At least two options, no duplicates
+ * (`E_SEMANTIC_039`).
+ */
+export interface PersonaFusionWeightedVote extends ASTNode {
+  readonly kind: 'PersonaFusionWeightedVote';
+  readonly options: readonly Identifier[];
+}
+
 export interface PersonaVerifyDeclaration extends ASTNode {
   readonly kind: 'PersonaVerifyDeclaration';
   readonly bindings: readonly PersonaVerifyBinding[];

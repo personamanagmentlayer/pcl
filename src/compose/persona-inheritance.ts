@@ -131,11 +131,41 @@ function memberKey(member: AST.PersonaMember): string | null {
       return `method:${(member as AST.MethodDeclaration).name.name}`;
     case 'HookDeclaration':
       return `hook:${(member as AST.HookDeclaration).hookType}`;
+    case 'PersonaProvidersDeclaration':
+      // A `providers { }` block **overrides**, like a scalar, and never unions
+      // (ADR-011 with ADR-010 D3). A persona has one set of providers: two
+      // blocks in the effective member list would be a persona declaring two
+      // mechanisms, which `E_SEMANTIC_037` exists to refuse — and merging them
+      // would mean merging weights and modes, which describes nothing. Keyed on
+      // a constant, so the nearest declaration wins whole.
+      return 'providers';
     default:
       // Blocks (`skills`, `tags`, `constraints`) are unioned, not replaced, so
       // they have no identity to override (D3).
       return null;
   }
+}
+
+/**
+ * The `providers { }` block a persona effectively has, inherited or its own.
+ *
+ * Read from the effective member list rather than from the declaration, because
+ * a `providers` block is inherited (ADR-010 D3): a judge that extends an
+ * ensemble persona **is** an ensemble, with no line of its own declaration
+ * saying so, and `E_SEMANTIC_041` has to see that.
+ */
+export function effectiveProviders(
+  effective: EffectivePersona
+): AST.PersonaProvidersDeclaration | null {
+  const found = effective.members.find(
+    (entry) => entry.member.kind === 'PersonaProvidersDeclaration'
+  );
+  return found ? (found.member as AST.PersonaProvidersDeclaration) : null;
+}
+
+/** True when the persona calls every provider it declares and fuses them. */
+export function isEnsemble(effective: EffectivePersona): boolean {
+  return effectiveProviders(effective)?.fuse != null;
 }
 
 /** The contract names a persona's own `verify { }` block binds. */

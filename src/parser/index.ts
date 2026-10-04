@@ -414,6 +414,10 @@ export class Parser {
       return this.parsePersonaOnStreamDeclaration();
     }
 
+    if (this.checkContextual('providers', TokenType.LBRACE)) {
+      return this.parsePersonaProvidersDeclaration();
+    }
+
     // Method (fn keyword)
     if (this.checkKeyword('fn') || this.checkKeyword('async')) {
       const isAsync = this.matchKeyword('async');
@@ -751,6 +755,160 @@ export class Parser {
   }
 
   /** `verify { name: "verifier.id" ... }` (ADR-005 D1) */
+  /**
+   * `providers { … }` — the providers one persona runs on (ADR-011 D1).
+   *
+   * The parser accepts any combination of keys and leaves every contradiction
+   * to the analyzer, so a user reading a diagnostic gets the rule
+   * (`E_SEMANTIC_037`–`041`) rather than a parse error pointing at a brace. The
+   * one thing refused here is a shape the AST cannot represent.
+   */
+  private parsePersonaProvidersDeclaration(): AST.PersonaProvidersDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `providers`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "providers"');
+
+    const sources: AST.PersonaProviderSource[] = [];
+    let order: AST.PersonaProviderOrder | null = null;
+    let retries: AST.NumberLiteral | null = null;
+    let route: AST.PersonaProviderRoute | null = null;
+    let fuse: AST.PersonaProviderFusion | null = null;
+    let quorum: AST.NumberLiteral | null = null;
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const entryStart = this.peek().span.start;
+      const key = this.parseIdentifier();
+
+      switch (key.name) {
+        case 'order':
+          this.expect(TokenType.COLON, 'Expected ":" after "order"');
+          order = {
+            kind: 'PersonaProviderOrder',
+            value: this.parseIdentifier(),
+            span: this.makeSpan(entryStart, this.previous().span.end),
+          };
+          break;
+
+        case 'route':
+          this.expect(TokenType.COLON, 'Expected ":" after "route"');
+          route = {
+            kind: 'PersonaProviderRoute',
+            value: this.parseIdentifier(),
+            span: this.makeSpan(entryStart, this.previous().span.end),
+          };
+          break;
+
+        case 'retries':
+          this.expect(TokenType.COLON, 'Expected ":" after "retries"');
+          retries = this.parseProviderNumber('retries');
+          break;
+
+        case 'quorum':
+          this.expect(TokenType.COLON, 'Expected ":" after "quorum"');
+          quorum = this.parseProviderNumber('quorum');
+          break;
+
+        case 'fuse':
+          this.expect(TokenType.COLON, 'Expected ":" after "fuse"');
+          fuse = this.parseProviderFusion(entryStart);
+          break;
+
+        default: {
+          // A provider name, bare (`anthropic`) or weighted (`anthropic: 0.7`).
+          const weight = this.match(TokenType.COLON)
+            ? this.parseProviderNumber(key.name)
+            : null;
+          sources.push({
+            kind: 'PersonaProviderSource',
+            name: key,
+            weight,
+            span: this.makeSpan(entryStart, this.previous().span.end),
+          });
+        }
+      }
+
+      if (!this.match(TokenType.COMMA)) {
+        this.consumeOptionalSemicolon();
+      }
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the providers block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaProvidersDeclaration',
+      sources,
+      order,
+      retries,
+      route,
+      fuse,
+      quorum,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `fuse: judge(P)` or `fuse: weighted_vote(a, b, …)` (ADR-011 D4). */
+  private parseProviderFusion(start: Position): AST.PersonaProviderFusion {
+    const form = this.parseIdentifier();
+
+    if (form.name === 'judge') {
+      this.expect(TokenType.LPAREN, 'Expected "(" after "judge"');
+      const judge = this.parseTypeReference();
+      this.expect(
+        TokenType.RPAREN,
+        'Expected ")" to close "judge(…)"; a judge is one persona'
+      );
+      return {
+        kind: 'PersonaFusionJudge',
+        judge,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
+    if (form.name === 'weighted_vote') {
+      this.expect(TokenType.LPAREN, 'Expected "(" after "weighted_vote"');
+      const options: AST.Identifier[] = [];
+      while (!this.check(TokenType.RPAREN) && !this.isAtEnd()) {
+        options.push(this.parseIdentifier());
+        if (!this.match(TokenType.COMMA)) break;
+      }
+      this.expect(TokenType.RPAREN, 'Expected ")" to close "weighted_vote(…)"');
+      return {
+        kind: 'PersonaFusionWeightedVote',
+        options,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
+    this.error(
+      `Unknown fusion "${form.name}": expected judge(Persona) — a model decides, weights are guidance — ` +
+        `or weighted_vote(option, …) — code tallies a declared vocabulary and the weights are applied`
+    );
+    // `error` throws; this keeps the signature total for readers.
+    return {
+      kind: 'PersonaFusionWeightedVote',
+      options: [],
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** A plain number in a `providers` block: no units, no expressions. */
+  private parseProviderNumber(key: string): AST.NumberLiteral {
+    const numeric = [
+      TokenType.NUMBER_INT,
+      TokenType.NUMBER_FLOAT,
+      TokenType.NUMBER_HEX,
+      TokenType.NUMBER_BINARY,
+      TokenType.NUMBER_OCTAL,
+    ];
+    if (!numeric.some((type) => this.check(type))) {
+      this.error(
+        `Expected a number after "${key}" in a providers block, e.g. ${key}: 0.7`
+      );
+    }
+    return this.parseNumberLiteral();
+  }
+
   private parsePersonaVerifyDeclaration(): AST.PersonaVerifyDeclaration {
     const start = this.peek().span.start;
     this.advance(); // contextual `verify`

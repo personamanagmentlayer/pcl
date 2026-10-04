@@ -22,6 +22,8 @@ import {
 } from './aral-persona';
 import {
   checkImplementedInterfaces,
+  effectiveProviders,
+  isEnsemble,
   resolveEffectivePersona,
   unboundInheritedContracts,
   type EffectivePersona,
@@ -38,6 +40,12 @@ import {
   durationToMs,
   ErrorCode,
   Ok,
+  PROVIDER_ORDERS,
+  PROVIDER_QUORUM_LIMITS,
+  PROVIDER_ROUTES,
+  PROVIDER_SOURCE_LIMITS,
+  PROVIDER_VOTE_OPTION_LIMITS,
+  PROVIDER_WEIGHT_EPSILON,
   OUTPUT_FORMATS,
   PCLError as createError,
   PERSONA_REGENERATE_LIMITS,
@@ -2658,6 +2666,7 @@ export class SemanticAnalyzer {
     this.checkDeclaredInterfaces(decl, effective, bound);
     this.checkAralManifest(decl);
     this.checkPersonaContract(decl, effective);
+    this.checkProviders(decl, effective);
 
     // Check methods
     for (const member of decl.body.members) {
@@ -2670,6 +2679,283 @@ export class SemanticAnalyzer {
     const symbol = this.currentScope.lookup(decl.id.name);
     if (symbol?.type instanceof PersonaType) {
       this.validateConstraints(decl, symbol.type);
+    }
+  }
+
+  /**
+   * `providers { }` refusals (ADR-011 D1, D3, D5, D7).
+   *
+   * Every one is decidable from the file, so every one is an error rather than
+   * a mode guessed for the author. The one thing this check cannot know is
+   * whether the host registered a provider by that name — that is resolved at
+   * load, fail-closed, exactly as `tier` and a verifier id already are (D2).
+   */
+  private checkProviders(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    // Read from the effective persona: a `providers` block is inherited, so a
+    // persona can be an ensemble without a line of its own saying so.
+    const block = effectiveProviders(effective);
+    if (!block) return;
+
+    // ── The mechanism, and the keys that belong to it ────────────────────────
+    if (block.route && block.fuse) {
+      this.error(
+        `Persona "${decl.id.name}" declares both route: ${block.route.value.name} and a fusion: routing picks one provider per request, an ensemble calls them all`,
+        block.span,
+        ErrorCode.SEMANTIC_PROVIDERS_MODE_CONFLICT,
+        'Keep `route:` for one answer from the best source, or `fuse:` for one answer fused from all of them — not both'
+      );
+      return;
+    }
+
+    const isEnsembleBlock = block.fuse !== null;
+    const isRouting = block.route !== null;
+
+    // A key whose consumer is absent is refused, never ignored: a weight that
+    // weighs nothing reads exactly like a weight that works (D3).
+    const weighted = block.sources.filter((source) => source.weight !== null);
+    if (weighted.length > 0 && !isEnsembleBlock) {
+      this.error(
+        `Persona "${decl.id.name}" gives provider "${weighted[0]!.name.name}" a weight, and declares no fusion to apply it`,
+        weighted[0]!.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        'Weighting is a method of fusion, never of routing: add `fuse: judge(SomePersona)` or `fuse: weighted_vote(option, …)`, or drop the weights'
+      );
+    }
+    if (block.quorum && !isEnsembleBlock) {
+      this.error(
+        `Persona "${decl.id.name}" declares a quorum with no fusion to reach it`,
+        block.quorum.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        'A quorum is the share of weight that must answer before a fusion runs; without `fuse:` nothing counts it'
+      );
+    }
+    if (block.order && (isEnsembleBlock || isRouting)) {
+      this.error(
+        `Persona "${decl.id.name}" declares order: ${block.order.value.name}, which orders a fallback chain, and ${isEnsembleBlock ? 'an ensemble calls every provider' : 'routing chooses one by rule'}`,
+        block.order.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        'Drop `order:` — it has nothing to order here'
+      );
+    }
+
+    // ── Vocabularies and bounds ─────────────────────────────────────────────
+    if (
+      block.order &&
+      !(PROVIDER_ORDERS as readonly string[]).includes(block.order.value.name)
+    ) {
+      this.error(
+        `Unknown provider order "${block.order.value.name}"`,
+        block.order.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        `Expected one of: ${PROVIDER_ORDERS.join(', ')}`
+      );
+    }
+    if (
+      block.route &&
+      !(PROVIDER_ROUTES as readonly string[]).includes(block.route.value.name)
+    ) {
+      this.error(
+        `Unknown provider route "${block.route.value.name}"`,
+        block.route.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        `Expected one of: ${PROVIDER_ROUTES.join(', ')}`
+      );
+    }
+
+    const names = new Set<string>();
+    for (const source of block.sources) {
+      if (names.has(source.name.name)) {
+        this.error(
+          `Provider "${source.name.name}" is declared twice`,
+          source.span,
+          ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+          'A provider named twice has two weights and one identity; declare it once'
+        );
+      }
+      names.add(source.name.name);
+    }
+
+    if (
+      block.sources.length < PROVIDER_SOURCE_LIMITS.min ||
+      block.sources.length > PROVIDER_SOURCE_LIMITS.max
+    ) {
+      this.error(
+        `Persona "${decl.id.name}" declares ${block.sources.length} provider(s): expected between ${PROVIDER_SOURCE_LIMITS.min} and ${PROVIDER_SOURCE_LIMITS.max}`,
+        block.span,
+        ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        'An ensemble calls every provider, so the count is the cost multiplier of every send; beyond this an ensemble is a workflow'
+      );
+    }
+
+    if (block.retries) {
+      const value = block.retries.value;
+      if (
+        !Number.isInteger(value) ||
+        value < WORKFLOW_RETRY_LIMITS.min ||
+        value > WORKFLOW_RETRY_LIMITS.max
+      ) {
+        this.error(
+          `Invalid retries: ${value}`,
+          block.retries.span,
+          ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+          `Expected an integer between ${WORKFLOW_RETRY_LIMITS.min} and ${WORKFLOW_RETRY_LIMITS.max}, so the worst-case call count of a send stays readable`
+        );
+      }
+    }
+
+    if (block.quorum) {
+      const value = block.quorum.value;
+      if (
+        !Number.isFinite(value) ||
+        value < PROVIDER_QUORUM_LIMITS.min ||
+        value > PROVIDER_QUORUM_LIMITS.max
+      ) {
+        this.error(
+          `Invalid quorum: ${value}`,
+          block.quorum.span,
+          ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+          `A quorum is a share of the declared weight, between ${PROVIDER_QUORUM_LIMITS.min} and ${PROVIDER_QUORUM_LIMITS.max}`
+        );
+      }
+    }
+
+    if (!block.fuse) return;
+
+    // ── Fusion ──────────────────────────────────────────────────────────────
+    // Weights are the input of a fusion, so they have to add up to something a
+    // share can be taken of. Declaring none means equal weights.
+    if (weighted.length > 0) {
+      if (weighted.length !== block.sources.length) {
+        this.error(
+          `Persona "${decl.id.name}" weights ${weighted.length} of its ${block.sources.length} providers`,
+          block.span,
+          ErrorCode.SEMANTIC_PROVIDERS_INVALID_VOTE,
+          'Weight every provider, or none of them — a missing weight has no defensible default once the others are explicit'
+        );
+      } else {
+        const sum = weighted.reduce(
+          (total: number, source: AST.PersonaProviderSource) =>
+            total + (source.weight?.value ?? 0),
+          0
+        );
+        if (Math.abs(sum - 1) > PROVIDER_WEIGHT_EPSILON) {
+          this.error(
+            `Provider weights of "${decl.id.name}" sum to ${sum}, not 1`,
+            block.span,
+            ErrorCode.SEMANTIC_PROVIDERS_INVALID_VOTE,
+            'A weight is a share of the whole, so the shares add up to 1 — otherwise a quorum has no denominator'
+          );
+        }
+        const negative = weighted.find(
+          (source) => (source.weight?.value ?? 0) <= 0
+        );
+        if (negative) {
+          this.error(
+            `Provider "${negative.name.name}" has weight ${negative.weight?.value}`,
+            negative.span,
+            ErrorCode.SEMANTIC_PROVIDERS_INVALID_VOTE,
+            'A weight is positive: a source worth nothing is a source to remove'
+          );
+        }
+      }
+    }
+
+    if (block.fuse.kind === 'PersonaFusionWeightedVote') {
+      this.checkWeightedVote(decl, block.fuse);
+      return;
+    }
+
+    this.checkFusionJudge(decl, block.fuse);
+  }
+
+  /** `weighted_vote(…)`: at least two options, each one distinct (D5). */
+  private checkWeightedVote(
+    decl: AST.PersonaDeclaration,
+    fusion: AST.PersonaFusionWeightedVote
+  ): void {
+    if (
+      fusion.options.length < PROVIDER_VOTE_OPTION_LIMITS.min ||
+      fusion.options.length > PROVIDER_VOTE_OPTION_LIMITS.max
+    ) {
+      this.error(
+        `weighted_vote in "${decl.id.name}" declares ${fusion.options.length} option(s)`,
+        fusion.span,
+        ErrorCode.SEMANTIC_PROVIDERS_INVALID_VOTE,
+        `A tally needs between ${PROVIDER_VOTE_OPTION_LIMITS.min} and ${PROVIDER_VOTE_OPTION_LIMITS.max} comparable answers to count, e.g. weighted_vote(approve, reject)`
+      );
+    }
+
+    const seen = new Set<string>();
+    for (const option of fusion.options) {
+      if (seen.has(option.name)) {
+        this.error(
+          `weighted_vote option "${option.name}" is declared twice`,
+          option.span,
+          ErrorCode.SEMANTIC_PROVIDERS_INVALID_VOTE,
+          'Two identical options split the same vote between them'
+        );
+      }
+      seen.add(option.name);
+    }
+  }
+
+  /**
+   * `judge(P)`: a declared persona, and never an ensemble (D7).
+   *
+   * The second refusal is what makes depth exactly two and a cycle impossible
+   * by construction — no arc leaves a judge — so the worst-case cost of a send
+   * is an exact `N + 1` rather than a bound. It is checked on P's **effective**
+   * persona, because P could inherit a `providers` block from a parent and be
+   * an ensemble with nothing in its own declaration saying so.
+   */
+  private checkFusionJudge(
+    decl: AST.PersonaDeclaration,
+    fusion: AST.PersonaFusionJudge
+  ): void {
+    const name = fusion.judge.typeName.parts
+      .map((part) => part.name)
+      .join('::');
+
+    if (name === decl.id.name) {
+      this.error(
+        `Persona "${decl.id.name}" names itself as its own judge`,
+        fusion.span,
+        ErrorCode.SEMANTIC_PROVIDERS_JUDGE_IS_ENSEMBLE,
+        'A judge reconciles the candidates, so it cannot be the persona producing them'
+      );
+      return;
+    }
+
+    const judge = this.lookupPersonaDeclaration(name);
+    if (!judge) {
+      this.error(
+        `Unknown judge "${name}" in persona "${decl.id.name}"`,
+        fusion.span,
+        ErrorCode.SEMANTIC_PROVIDERS_UNKNOWN_JUDGE,
+        'A judge is a persona, never a model id: it produces the text that leaves this persona, so it carries its own contract'
+      );
+      return;
+    }
+
+    const judgeEffective = resolveEffectivePersona(judge, (parent) =>
+      this.lookupPersonaDeclaration(parent)
+    );
+    if (isEnsemble(judgeEffective)) {
+      const inherited = effectiveProviders(judgeEffective);
+      const own = judge.body.members.some(
+        (member) => member.kind === 'PersonaProvidersDeclaration'
+      );
+      this.error(
+        `Judge "${name}" is itself an ensemble${own ? '' : ', inherited from its parent'}`,
+        fusion.span,
+        ErrorCode.SEMANTIC_PROVIDERS_JUDGE_IS_ENSEMBLE,
+        own
+          ? `Remove the fusion from "${name}", or judge with a persona that has none: a judge that fuses would need a judge of its own, and the cost of a send would stop being readable`
+          : `"${name}" inherits a providers block with a fusion${inherited?.span ? '' : ''}; judge with a persona that does not, or override its providers block`
+      );
     }
   }
 

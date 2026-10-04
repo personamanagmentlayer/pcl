@@ -1055,6 +1055,110 @@ persona Reporter implements Ghost {   // ⛔ Ghost is not an interface
 
 ---
 
+### E_SEMANTIC_037: Providers Mode Conflict
+
+**Severity**: Error
+
+**Description**: A `providers { }` block declares both `route:` and `fuse:`. Routing picks one provider per request; an ensemble calls them all. Declaring both describes no behaviour, so neither is guessed.
+
+**Example**:
+
+```pcl
+persona Auditor {
+  intent: "review a diff"
+  providers {
+    route: cost                 // ⛔ one provider answers
+    anthropic: 0.5
+    openai: 0.5
+    fuse: judge(Arbiter)        // ⛔ …and all of them answer
+  }
+}
+```
+
+**Quick Fix**: Keep `route:` for one answer from the best source, or `fuse:` for one answer fused from all of them — not both.
+
+---
+
+### E_SEMANTIC_038: Providers Key Without a Consumer
+
+**Severity**: Error
+
+**Description**: A key in a `providers { }` block that nothing in the declared mode consumes — a weight with no fusion to apply it, a `quorum` with nothing to count, an `order` with no chain to order. Also covers a value outside its vocabulary or bound: an unknown `order` or `route`, a provider named twice, more sources than the bound, `retries` beyond 0–10, a `quorum` outside 0–1.
+
+A weight that weighs nothing reads exactly like a weight that works, so the key is refused rather than ignored.
+
+**Example**:
+
+```pcl
+persona Auditor {
+  intent: "review a diff"
+  providers {
+    anthropic: 0.7              // ⛔ weights, and no fusion to apply them
+    openai: 0.3
+  }
+}
+```
+
+**Quick Fix**: Weighting is a method of fusion, never of routing — add `fuse: judge(SomePersona)` or `fuse: weighted_vote(option, …)`, or drop the weights. The source count is bounded because an ensemble calls every one of them, so the count is the cost multiplier of every send.
+
+---
+
+### E_SEMANTIC_039: Providers Weights or Vote Do Not Add Up
+
+**Severity**: Error
+
+**Description**: A fusion cannot work with what it was given. Either the weights do not sum to 1 (checked within a floating-point epsilon, so `0.7 + 0.3` is accepted), only some sources are weighted, a weight is zero or negative — or `weighted_vote` has fewer than two options, more than sixteen, or a duplicate.
+
+**Example**:
+
+```pcl
+providers { a: 0.7  b: 0.9  fuse: judge(Arbiter) }        // ⛔ sums to 1.6
+providers { a: 0.7  b       fuse: judge(Arbiter) }        // ⛔ b has no weight
+providers { a: 1.0  fuse: weighted_vote(only) }           // ⛔ nothing to tally
+providers { a: 1.0  fuse: weighted_vote(yes, yes) }       // ⛔ one vote, split
+```
+
+**Quick Fix**: A weight is a share of the whole, so the shares add up to 1 — otherwise a quorum has no denominator. Weight every provider or none of them. A tally needs at least two distinct options.
+
+---
+
+### E_SEMANTIC_040: Unknown Judge
+
+**Severity**: Error
+
+**Description**: `fuse: judge(P)` names something that is not a declared persona.
+
+A judge is a persona and never a model id, because it produces the text that leaves the persona: a judge without a contract would make the final step of a governed persona ungoverned.
+
+**Example**:
+
+```pcl
+providers { a: 1.0  fuse: judge(Nobody) }   // ⛔ Nobody is not a persona
+```
+
+**Quick Fix**: Declare the judge as a persona, with its own `intent`, constraints and `verify { }`.
+
+---
+
+### E_SEMANTIC_041: Judge Is an Ensemble
+
+**Severity**: Error
+
+**Description**: `fuse: judge(P)` where `P` is itself an ensemble — including when `P` is only an ensemble by inheritance, since a `providers` block is inherited, and including a persona that names itself as its own judge.
+
+With no arc leaving a judge, the depth of a fusion is exactly two and a cycle is impossible by construction rather than detected. It also makes the cost of a send an exact `N + 1` model calls instead of a bound.
+
+**Example**:
+
+```pcl
+persona Arbiter { intent: "j" providers { p: 1.0  fuse: weighted_vote(a, b) } }
+persona Auditor { intent: "a" providers { x: 1.0  fuse: judge(Arbiter) } }  // ⛔
+```
+
+**Quick Fix**: Judge with a persona that has no fusion of its own, or remove the fusion from the judge. If the judge inherits the block from a parent, override its `providers` block or extend a persona that has none.
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

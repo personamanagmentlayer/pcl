@@ -50,6 +50,7 @@ import {
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { extractAralEnforcement } from '../semantic/aral-persona';
 import {
+  effectiveProviders,
   resolveEffectivePersona,
   unboundInheritedContracts,
   type EffectivePersona,
@@ -3103,6 +3104,42 @@ export class Runtime {
    * would otherwise be silently *no* parent, which would drop every inherited
    * property and, worse, every inherited boundary.
    */
+  /**
+   * Refuses a `providers { }` block this runtime cannot yet execute (ADR-011).
+   *
+   * The grammar and the five refusals of the block landed before the executors
+   * that read it. A declaration the runtime **ignored** would be the exact
+   * defect this language is built against — a key that reads as a feature and
+   * acts on nothing — so it is refused by name instead, in the pattern ADR-007
+   * A5 set for `security sign`: what cannot be done says what is missing.
+   *
+   * Each mode's refusal is lifted by the commit that implements it, and the
+   * ROADMAP row closes with the last of them.
+   */
+  private assertProvidersExecutable(
+    name: string,
+    effective: EffectivePersona
+  ): void {
+    const block = effectiveProviders(effective);
+    if (!block) return;
+
+    const mode = block.fuse
+      ? block.fuse.kind === 'PersonaFusionJudge'
+        ? 'an ensemble judged by a persona'
+        : 'an ensemble decided by weighted_vote'
+      : block.route
+        ? `routing by ${block.route.value.name}`
+        : 'a fallback chain';
+
+    throw new WorkflowConfigurationError(
+      `Persona "${name}" declares providers { } — ${mode} — and this runtime does not execute it yet. ` +
+        `The block compiles and is fully checked (ADR-011, E_SEMANTIC_037-041); its executor is the next ` +
+        `commit of that phase. Remove the block to load this persona, or pin a provider with ` +
+        `setPersonaProvider / a tier. It is refused rather than ignored: a declaration the runtime drops ` +
+        `in silence is worse than one it rejects.`
+    );
+  }
+
   private assertInheritanceSound(
     personaName: string,
     effective: EffectivePersona
@@ -3673,6 +3710,7 @@ export class Runtime {
       this.resolvePersonaDeclaration(parentName, namespace)
     );
     this.assertInheritanceSound(name, effective);
+    this.assertProvidersExecutable(name, effective);
 
     const config = this.composeFragments(
       name,

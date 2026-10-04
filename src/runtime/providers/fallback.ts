@@ -32,6 +32,7 @@
  * @module @pcl/runtime/providers/fallback
  */
 
+import type { ProviderOrder } from '../../types';
 import {
   ProviderInvocationError,
   WorkflowCancelledError,
@@ -62,7 +63,7 @@ import type { ProviderHealthMonitor } from './health';
  * Every order is a total order with declaration order as the final tiebreak, so
  * the chain is deterministic for identical health data.
  */
-export type FallbackStrategy = 'sequential' | 'fastest' | 'health-based';
+export type FallbackStrategy = ProviderOrder;
 
 /** Attempts per provider are `maxRetries + 1`; this bounds the retries. */
 export const FALLBACK_RETRY_LIMITS = { min: 0, max: 10 } as const;

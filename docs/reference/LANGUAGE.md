@@ -724,6 +724,116 @@ persona Formatter {
 - **`model`** and **`provider`** are not applied: the host selects providers
   and models ([E_SEMANTIC_021](ERROR-CODES.md#e_semantic_021-property-not-applied)).
 
+### Several providers for one persona
+
+A `providers { }` block declares the providers a persona runs on. It carries
+**one** of three mechanisms, and which one is decided by the key that is
+present, never by a mode word (ADR-011):
+
+| Mechanism          | Declared by                | One request gives                                       | Model calls                      |
+| ------------------ | -------------------------- | ------------------------------------------------------- | -------------------------------- |
+| **Fallback chain** | neither `route` nor `fuse` | one answer; the next source only if the previous failed | 1, or 2 on a failure             |
+| **Routing**        | `route:`                   | one answer, from the source a rule picks                | 1                                |
+| **Ensemble**       | `fuse:`                    | one answer, fused from all of them                      | **N**, or **N + 1** with a judge |
+
+The cost multiplier is the point of that last column: an ensemble calls every
+source it names. The source count is bounded (1–5) precisely because it is the
+multiplier of every send.
+
+```pcl
+// A fallback chain: resilience. `order` decides which source is tried first.
+persona Auditor {
+  intent: "review a diff"
+  providers { anthropic, openai, bedrock  order: fastest  retries: 2 }
+}
+
+// Routing: one source answers, chosen by a deterministic rule.
+persona Summarizer {
+  intent: "summarize a thread"
+  providers { anthropic, openai  route: cost }
+}
+
+// An ensemble judged by a persona: weights are guidance to the judge.
+persona Reviewer {
+  intent: "review a design"
+  providers {
+    anthropic: 0.7
+    openai: 0.3
+    fuse: judge(Arbiter)
+    quorum: 0.7
+  }
+  verify { secrets: "output.no-secrets" }
+}
+
+persona Arbiter {
+  intent: "reconcile candidate reviews, weighting each source as given"
+  verify { grounded: "output.cites-candidates" }
+}
+
+// An ensemble decided by code: weights are applied, and there is no extra call.
+persona Gatekeeper {
+  intent: "approve or reject a release"
+  providers {
+    anthropic: 0.5
+    openai: 0.5
+    fuse: weighted_vote(approve, reject, needs_work)
+  }
+}
+```
+
+- **`order`** (`sequential`, `fastest`, `health-based`) orders a fallback chain.
+  `sequential` is declaration order. `fastest` uses observed health-check
+  latency, and a source with **no measurement ranks last, not first** — an
+  unknown latency is not a fast one. Declaration order is the final tiebreak of
+  every ordering, so a chain is deterministic for identical health data.
+- **`route`** (`cost`, `quality`, `latency`) picks the one source that answers.
+  Deliberately not spelled `strategy`: that word already names the ordering of a
+  chain, and one word with two meanings stops being checkable.
+- **`retries`** (0–10) retries the same source before moving to the next one,
+  with exponential backoff and jitter.
+- **`fuse`** makes the block an ensemble, in one of two families:
+  - **`weighted_vote(option, …)`** — **code** tallies the answers over the
+    options declared here, so the weights are **applied**: exact arithmetic,
+    deterministic, with no extra model call. A candidate outside the vocabulary
+    is **discarded and said to be**, never rounded to the nearest option; its
+    weight counts against the quorum. An exact tie fails closed, naming the tied
+    options. The persona returns the winning option, not a candidate's prose.
+  - **`judge(Persona)`** — a **model** reconciles the candidates. The judge is a
+    persona and never a model id, because it produces the text that leaves this
+    persona: a judge without a contract would make the final step of a governed
+    persona ungoverned. A judge may never be an ensemble itself, which is what
+    makes the depth exactly two and the cost an exact N + 1.
+    **The weights here are guidance, not a guarantee**: nothing can verify that
+    a model honoured them, and PCL does not claim it. `/persona explain` prints
+    `applied` for a vote and `carried` for a judge.
+- **`quorum`** (0–1) is the share of the declared weight that must have answered
+  before a fusion runs. Default `1.0`: every source answers, or the send fails.
+  A share rather than a count, because "two of three answered" says nothing when
+  one of them carries 70% of the weight.
+- Every candidate passes the persona's **contract before the fusion**, so a
+  candidate that leaks a secret is discarded there rather than laundered by the
+  synthesis; the judge's output then passes the judge's contract **and** this
+  persona's. A fusion can add a verification, never remove one.
+- An ensemble is always **buffered**: all candidates are needed before fusing,
+  and a released byte cannot be withdrawn. The mode is announced through
+  `persona:stream-mode`.
+- A `providers` block is **inherited** and **overrides whole** — merging two
+  blocks would mean merging weights and modes, which describes nothing.
+- The host owns the providers: a name here is resolved against what the host
+  registered, exactly as `tier` is, and a persona naming an unregistered
+  provider fails at load rather than silently using the default.
+
+Refusals: [E_SEMANTIC_037](ERROR-CODES.md#e_semantic_037-providers-mode-conflict)
+(routing and a fusion together),
+[E_SEMANTIC_038](ERROR-CODES.md#e_semantic_038-providers-key-without-a-consumer)
+(a key nothing consumes, or a value outside its vocabulary or bound),
+[E_SEMANTIC_039](ERROR-CODES.md#e_semantic_039-providers-weights-or-vote-do-not-add-up)
+(weights or a vote that do not add up),
+[E_SEMANTIC_040](ERROR-CODES.md#e_semantic_040-unknown-judge) (an undeclared
+judge) and
+[E_SEMANTIC_041](ERROR-CODES.md#e_semantic_041-judge-is-an-ensemble) (a judge
+that is itself an ensemble).
+
 ### Type Declaration
 
 ```ebnf

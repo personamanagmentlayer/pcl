@@ -479,6 +479,39 @@ export const ErrorCode = {
   SEMANTIC_INTERFACE_NOT_SATISFIED: 'E_SEMANTIC_035',
   /** `implements X` where X is not a declared interface (ADR-010 D6). */
   SEMANTIC_UNKNOWN_INTERFACE: 'E_SEMANTIC_036',
+  /**
+   * A `providers { }` block declares both `route:` and `fuse:` (ADR-011 D1).
+   *
+   * Routing picks one source per request; an ensemble calls them all. Declaring
+   * both describes no behaviour, so neither can be guessed.
+   */
+  SEMANTIC_PROVIDERS_MODE_CONFLICT: 'E_SEMANTIC_037',
+  /**
+   * A `providers { }` key nothing in the declared mode consumes (ADR-011 D3).
+   *
+   * A weight with no fusion to weigh it, a `quorum` with nothing to count, an
+   * `order` with no chain to order: each reads as a setting that acts, and acts
+   * on nothing. The declared-and-inert surface this language refuses.
+   */
+  SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER: 'E_SEMANTIC_038',
+  /**
+   * `weighted_vote` cannot tally what it was given (ADR-011 D5).
+   *
+   * Fewer than two options, a duplicate, or weights that do not sum to 1.0: a
+   * tally needs comparable answers and a total it can divide by.
+   */
+  SEMANTIC_PROVIDERS_INVALID_VOTE: 'E_SEMANTIC_039',
+  /** `fuse: judge(P)` where P is not a declared persona (ADR-011 D7). */
+  SEMANTIC_PROVIDERS_UNKNOWN_JUDGE: 'E_SEMANTIC_040',
+  /**
+   * `fuse: judge(P)` where P is itself an ensemble (ADR-011 D7).
+   *
+   * Refused on the **effective** persona, so a judge cannot become an ensemble
+   * by inheriting a `providers` block (ADR-010 D3). With no arc leaving a
+   * judge, depth is exactly two and a cycle is impossible by construction
+   * rather than detected — and the cost of a send is an exact N + 1.
+   */
+  SEMANTIC_PROVIDERS_JUDGE_IS_ENSEMBLE: 'E_SEMANTIC_041',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -579,6 +612,66 @@ export const VERIFIER_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 /** Model classes a persona may request; hosts map them to concrete models. */
 export const PERSONA_TIERS = ['fast', 'balanced', 'deep'] as const;
 export type PersonaTier = (typeof PERSONA_TIERS)[number];
+
+/**
+ * `providers { order: … }` — how a fallback chain is ordered (ADR-011 D1).
+ *
+ * Declared here and nowhere else: `FallbackStrategy` in
+ * `src/runtime/providers/fallback.ts` derives from this list. A vocabulary
+ * declared twice is how `tone: rigorous` came to be accepted by the language
+ * and refused by the runtime for a day.
+ */
+export const PROVIDER_ORDERS = [
+  'sequential',
+  'fastest',
+  'health-based',
+] as const;
+export type ProviderOrder = (typeof PROVIDER_ORDERS)[number];
+
+/**
+ * `providers { route: … }` — which single source answers a request.
+ *
+ * Deliberately not spelled `strategy`: that word already names the ordering of
+ * a fallback chain, and one word with two meanings is how a configuration key
+ * stops being checkable.
+ */
+export const PROVIDER_ROUTES = ['cost', 'quality', 'latency'] as const;
+// No `ProviderRoute` type alias yet: nothing would import it. It arrives with
+// the routing executor that reads it, in the same change — a type exported
+// ahead of its consumer is the surface `tests/public-surface.test.ts` exists to
+// refuse, and it refused this one.
+
+/**
+ * Sources one `providers { }` block may name.
+ *
+ * Bounded because an ensemble calls **all** of them: the worst-case model calls
+ * of a single send is `max + 1` with a judge, and a cost multiplier that cannot
+ * be read off the file is the kind of unbounded fan-out the language refuses
+ * for iteration (E_SEMANTIC_011/012). Five is a judgment: beyond it, an
+ * ensemble is a workflow, where the cost is visible step by step.
+ */
+export const PROVIDER_SOURCE_LIMITS = { min: 1, max: 5 } as const;
+
+/**
+ * `providers { quorum: … }` — the share of declared weight that must have
+ * answered before a fusion runs (ADR-011 D6). A fraction, not a count: a
+ * quorum of two sources out of three says nothing when one of them carries 70%
+ * of the weight.
+ */
+export const PROVIDER_QUORUM_LIMITS = { min: 0, max: 1 } as const;
+
+/** Options `weighted_vote(…)` needs before a tally means anything (D5). */
+export const PROVIDER_VOTE_OPTION_LIMITS = { min: 2, max: 16 } as const;
+
+/**
+ * Tolerance on the sum of declared weights.
+ *
+ * Weights are written as decimals, and `0.7 + 0.3` is not `1` in binary
+ * floating point. The sum is checked against 1 within this epsilon rather than
+ * exactly, because refusing `0.7 + 0.3` would make the language unusable for
+ * the most obvious thing a user writes.
+ */
+export const PROVIDER_WEIGHT_EPSILON = 1e-9;
 
 /**
  * Units a duration literal may carry. The unit is mandatory in the grammar:
