@@ -68,7 +68,16 @@ import type {
   GenerationResponse,
   TokenUsage,
 } from './providers';
-import { buildDeclaredChain } from './providers/declared-chain';
+import {
+  buildDeclaredChain,
+  intersectCapabilities,
+} from './providers/declared-chain';
+import {
+  assertRoutable,
+  DeclaredRouteProvider,
+  routeOf,
+  type ProviderMetrics,
+} from './providers/declared-route';
 import {
   isRetryable,
   PersonaContractError,
@@ -2745,6 +2754,15 @@ export interface RuntimeConfig {
    * unregistered verifier id already do.
    */
   readonly providers?: ReadonlyMap<string, AIProvider>;
+  /**
+   * What the host knows about each provider, for `providers { route: … }`
+   * (ADR-011 D2, ROADMAP 10.4).
+   *
+   * A route whose metric is absent for any candidate fails at load: a provider
+   * with no metric is not a provider whose metric is zero, and a rule that
+   * skipped it would route by "whoever happens to have data".
+   */
+  readonly providerMetrics?: ReadonlyMap<string, ProviderMetrics>;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -3139,18 +3157,17 @@ export class Runtime {
       ? block.fuse.kind === 'PersonaFusionJudge'
         ? 'an ensemble judged by a persona (ROADMAP 10.5)'
         : 'an ensemble decided by weighted_vote (ROADMAP 10.5)'
-      : block.route
-        ? `routing by ${block.route.value.name} (ROADMAP 10.4)`
-        : null;
+      : null;
 
-    // A fallback chain executes; `resolveDeclaredChain` builds it, and refuses
-    // a provider the host never registered.
+    // A fallback chain and a route both execute; `resolveDeclaredProvider`
+    // builds them, and refuses a provider the host never registered or a route
+    // its metrics cannot decide.
     if (mode === null) return;
 
     throw new WorkflowConfigurationError(
       `Persona "${name}" declares providers { } — ${mode} — and this runtime does not execute it yet. ` +
         `The block compiles and is fully checked (ADR-011, E_SEMANTIC_037-041); its executor is the next ` +
-        `commit of that phase. Declare a fallback chain instead — the sources with no route: and no fuse: — ` +
+        `commit of that phase. Declare a fallback chain or a route: instead — ` +
         `or remove the block and pin a provider with setPersonaProvider / a tier. It is refused rather than ` +
         `ignored: a declaration the runtime drops in silence is worse than one it rejects.`
     );
@@ -3163,19 +3180,56 @@ export class Runtime {
    * execute yet — `assertProvidersExecutable` has already refused those, so
    * reaching here with one is impossible rather than silently ignored.
    */
-  private resolveDeclaredChain(
+  private resolveDeclaredProvider(
     name: string,
     effective: EffectivePersona
   ): AIProvider | null {
     const block = effectiveProviders(effective);
-    if (!block || block.fuse || block.route) return null;
+    if (!block || block.fuse) return null;
 
-    return buildDeclaredChain(
-      name,
-      block,
-      this.config.providers ?? new Map(),
-      undefined,
-      this.config.defaultTimeout
+    const available = this.config.providers ?? new Map<string, AIProvider>();
+    const route = routeOf(block);
+
+    if (route === null) {
+      return buildDeclaredChain(
+        name,
+        block,
+        available,
+        undefined,
+        this.config.defaultTimeout
+      );
+    }
+
+    // Routing: the candidates must exist and the host's table must be able to
+    // decide between them. Both refusals are load-time and fail-closed.
+    const candidates = block.sources.map((entry) => entry.name.name);
+    const missing = candidates.filter((provider) => !available.has(provider));
+    if (missing.length > 0) {
+      const known = [...available.keys()];
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" routes between provider${missing.length > 1 ? 's' : ''} ` +
+          `${missing.map((entry) => `"${entry}"`).join(', ')}, which the host has not registered. ` +
+          (known.length > 0
+            ? `Registered providers: ${known.join(', ')}.`
+            : 'No provider is registered: pass them as createRuntime({ providers: new Map([["anthropic", provider]]) }).')
+      );
+    }
+
+    const metrics =
+      this.config.providerMetrics ?? new Map<string, ProviderMetrics>();
+    assertRoutable(name, route, candidates, metrics);
+
+    return new DeclaredRouteProvider(
+      route,
+      candidates,
+      available,
+      metrics,
+      // The rule may pick any candidate, so a capability only some of them have
+      // is one this provider cannot promise — the same intersection a chain
+      // takes, through the same function.
+      intersectCapabilities(
+        candidates.map((provider) => available.get(provider)!)
+      )
     );
   }
 
@@ -3809,7 +3863,7 @@ export class Runtime {
     // and before the tier and the default.
     const declaredChain = explicit
       ? null
-      : this.resolveDeclaredChain(name, effective);
+      : this.resolveDeclaredProvider(name, effective);
     const provider =
       explicit ?? declaredChain ?? binding?.provider ?? this.defaultProvider;
 

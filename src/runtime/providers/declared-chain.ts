@@ -196,7 +196,7 @@ export function buildDeclaredChain(
  * that matters — the one after a failure. Numeric ceilings take the **minimum**
  * for the same reason.
  */
-function intersectCapabilities(
+export function intersectCapabilities(
   members: readonly AIProvider[]
 ): ProviderCapabilities {
   const first = members[0];

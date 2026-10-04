@@ -786,9 +786,45 @@ persona Gatekeeper {
   latency, and a source with **no measurement ranks last, not first** — an
   unknown latency is not a fast one. Declaration order is the final tiebreak of
   every ordering, so a chain is deterministic for identical health data.
-- **`route`** (`cost`, `quality`, `latency`) picks the one source that answers.
+- **`route`** (`cost`, `quality`, `latency`) picks the one source that answers,
+  by a deterministic rule: lowest metric wins, declaration order breaks a tie.
   Deliberately not spelled `strategy`: that word already names the ordering of a
   chain, and one word with two meanings stops being checkable.
+
+  The numbers come from the host, and each says what it is — none of them is
+  invented from the file:
+
+  ```typescript
+  createRuntime({
+    providers: new Map([
+      ['anthropic', anthropic],
+      ['openai', openai],
+    ]),
+    providerMetrics: new Map([
+      ['anthropic', { costPer1M: 75, qualityRank: 1, latencyMs: 900 }],
+      ['openai', { costPer1M: 10, qualityRank: 3, latencyMs: 400 }],
+    ]),
+  });
+  ```
+
+  `costPer1M` is the host's **price figure** — a price cannot be measured, and
+  deriving one from the first model a provider advertises would be a guess
+  dressed as a measurement. `qualityRank` (lower preferred) is the host's
+  **declared preference**: nothing in PCL measures the quality of an answer per
+  request, and this is not a benchmark. `latencyMs` is the host's expectation
+  from its own observability — note that `order: fastest` on a _chain_ uses
+  **measured** health-check latency instead: two mechanisms, two data sources,
+  both named.
+
+  A route whose metric the host did not supply for **every** candidate fails at
+  load, naming the ones that are missing it. A provider with no metric is not a
+  provider whose metric is zero, and a rule that skipped it would route by
+  whoever happens to have data.
+
+  The decision is recorded — the chosen provider, its score, and every candidate
+  with its score in declaration order — so a reader can check it instead of
+  trusting it.
+
 - **`retries`** (0–10) retries the same source before moving to the next one,
   with exponential backoff and jitter.
 - **`fuse`** makes the block an ensemble, in one of two families:

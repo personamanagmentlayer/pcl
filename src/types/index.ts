@@ -636,10 +636,7 @@ export type ProviderOrder = (typeof PROVIDER_ORDERS)[number];
  * stops being checkable.
  */
 export const PROVIDER_ROUTES = ['cost', 'quality', 'latency'] as const;
-// No `ProviderRoute` type alias yet: nothing would import it. It arrives with
-// the routing executor that reads it, in the same change — a type exported
-// ahead of its consumer is the surface `tests/public-surface.test.ts` exists to
-// refuse, and it refused this one.
+export type ProviderRoute = (typeof PROVIDER_ROUTES)[number];
 
 /**
  * Sources one `providers { }` block may name.

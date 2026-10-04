@@ -288,11 +288,6 @@ describe('what the host owns, and what the file owns', () => {
 describe('the modes with no executor refuse by name', () => {
   it.each([
     [
-      'routing',
-      'persona A { intent: "a" providers { anthropic, openai  route: cost } }',
-      /routing by cost \(ROADMAP 10\.4\)/,
-    ],
-    [
       'an ensemble with a judge',
       `persona Arbiter { intent: "j" }
 persona A { intent: "a" providers { anthropic: 0.5  openai: 0.5  fuse: judge(Arbiter) } }`,
@@ -317,5 +312,177 @@ persona A { intent: "a" providers { anthropic: 0.5  openai: 0.5  fuse: judge(Arb
     // Refused rather than ignored: a key that reads as a feature and acts on
     // nothing is the defect this language is built against.
     expect(() => runtime.load(parsed.value.program)).toThrow(expected);
+  });
+});
+
+/**
+ * Routing picks one source per request by a deterministic rule, so a run of one
+ * file is reproducible — the property the whole governed-execution design rests
+ * on, and the reason a weighted traffic split was refused in ADR-011.
+ */
+describe('a declared route chooses one source', () => {
+  function routed(
+    program: string,
+    providers: Record<string, AIProvider>,
+    metrics: Record<
+      string,
+      { costPer1M?: number; qualityRank?: number; latencyMs?: number }
+    >
+  ): Runtime {
+    const parsed = parse(program);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors.map((error) => error.message)).toEqual([]);
+
+    const runtime = createRuntime({
+      providers: new Map(Object.entries(providers)),
+      providerMetrics: new Map(Object.entries(metrics)),
+    });
+    runtime.load(parsed.value.program);
+    return runtime;
+  }
+
+  const SOURCES = { cheap: source('cheap'), dear: source('dear') };
+
+  it('routes by cost to the cheaper source', async () => {
+    const runtime = routed(
+      'persona A { intent: "a" providers { dear, cheap  route: cost } }',
+      SOURCES,
+      { cheap: { costPer1M: 3 }, dear: { costPer1M: 75 } }
+    );
+
+    const response = await runtime
+      .getPersona('A')!
+      .process(message('review this'));
+
+    // Declared dear-first on purpose: declaration order must lose, or the rule
+    // is doing nothing.
+    expect(response.content).toBe('cheap');
+  });
+
+  it('routes by quality and by latency off the same table', async () => {
+    const byQuality = routed(
+      'persona A { intent: "a" providers { cheap, dear  route: quality } }',
+      SOURCES,
+      { cheap: { qualityRank: 5 }, dear: { qualityRank: 1 } }
+    );
+    const byLatency = routed(
+      'persona A { intent: "a" providers { dear, cheap  route: latency } }',
+      SOURCES,
+      { cheap: { latencyMs: 900 }, dear: { latencyMs: 120 } }
+    );
+
+    expect(
+      (await byQuality.getPersona('A')!.process(message('x'))).content
+    ).toBe('dear');
+    expect(
+      (await byLatency.getPersona('A')!.process(message('x'))).content
+    ).toBe('dear');
+  });
+
+  it('is deterministic: the same file and table give the same source twice', async () => {
+    const runtime = routed(
+      'persona A { intent: "a" providers { dear, cheap  route: cost } }',
+      SOURCES,
+      { cheap: { costPer1M: 3 }, dear: { costPer1M: 75 } }
+    );
+    const persona = runtime.getPersona('A')!;
+
+    const first = await persona.process(message('one'));
+    const second = await persona.process(message('two'));
+
+    expect([first.content, second.content]).toEqual(['cheap', 'cheap']);
+  });
+
+  it('breaks a tie on declaration order', async () => {
+    const runtime = routed(
+      'persona A { intent: "a" providers { dear, cheap  route: cost } }',
+      SOURCES,
+      { cheap: { costPer1M: 10 }, dear: { costPer1M: 10 } }
+    );
+
+    expect((await runtime.getPersona('A')!.process(message('x'))).content).toBe(
+      'dear'
+    );
+  });
+
+  it('records the decision, so a reader can check it', async () => {
+    const runtime = routed(
+      'persona A { intent: "a" providers { dear, cheap  route: cost } }',
+      SOURCES,
+      { cheap: { costPer1M: 3 }, dear: { costPer1M: 75 } }
+    );
+    await runtime.getPersona('A')!.process(message('x'));
+
+    const provider = runtime.getPersona('A')!.getProvider() as unknown as {
+      outcome: () => {
+        route: string;
+        provider: string;
+        score: number;
+        considered: { provider: string; score: number }[];
+      } | null;
+    };
+
+    expect(provider.outcome()).toEqual({
+      route: 'cost',
+      provider: 'cheap',
+      score: 3,
+      // Every candidate and its score, in declaration order: a decision whose
+      // inputs are not visible cannot be argued with.
+      considered: [
+        { provider: 'dear', score: 75 },
+        { provider: 'cheap', score: 3 },
+      ],
+    });
+  });
+
+  it('refuses at load when the host supplied no metric for a candidate', () => {
+    // A provider with no metric is not a provider whose metric is zero, and a
+    // rule that skipped it would route by "whoever happens to have data".
+    const parsed = parse(
+      'persona A { intent: "a" providers { dear, cheap  route: cost } }'
+    );
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+
+    const runtime = createRuntime({
+      providers: new Map(Object.entries(SOURCES)),
+      providerMetrics: new Map([['cheap', { costPer1M: 3 }]]),
+    });
+
+    expect(() => runtime.load(parsed.value.program)).toThrow(
+      /routes by cost, and the host supplied no costPer1M.*"dear"/s
+    );
+  });
+
+  it('refuses when the metric supplied is the wrong one for the rule', () => {
+    const parsed = parse(
+      'persona A { intent: "a" providers { cheap  route: latency } }'
+    );
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+
+    const runtime = createRuntime({
+      providers: new Map([['cheap', SOURCES.cheap]]),
+      providerMetrics: new Map([['cheap', { costPer1M: 3 }]]),
+    });
+
+    expect(() => runtime.load(parsed.value.program)).toThrow(/no latencyMs/);
+  });
+
+  it('intersects the capabilities of every candidate', () => {
+    const runtime = routed(
+      'persona A { intent: "a" providers { rich, poor  route: cost } }',
+      {
+        rich: source('rich', { streaming: true, maxTokens: 8192 }),
+        poor: source('poor', { streaming: false, maxTokens: 1024 }),
+      },
+      { rich: { costPer1M: 1 }, poor: { costPer1M: 2 } }
+    );
+
+    const provider = runtime.getPersona('A')!.getProvider();
+
+    // The rule may pick either, so a capability only one of them has is not one
+    // this provider can promise.
+    expect(provider?.capabilities.streaming).toBe(false);
+    expect(provider?.capabilities.maxTokens).toBe(1024);
+    expect(provider?.name).toBe('route:cost(rich, poor)');
   });
 });
