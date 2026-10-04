@@ -13,6 +13,7 @@ import {
 } from '../../../src/runtime/providers/fallback';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { ProviderHealthMonitor } from '../../../src/runtime/providers/health';
+import { ProviderInvocationError } from '../../../src/runtime/workflow/errors';
 import type {
   AIProvider,
   GenerationRequest,
@@ -151,9 +152,16 @@ describe('FallbackChain', () => {
         new Error('Fail 3')
       );
 
-      await expect(chain.generateResponse(mockRequest)).rejects.toThrow(
-        'All providers in fallback chain failed'
-      );
+      // Classified, not a bare Error: a chain exhaustion is a provider
+      // failure, so the taxonomy can decide retry / escalate / fallback on it.
+      const failure = await chain
+        .generateResponse(mockRequest)
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ProviderInvocationError);
+      expect((failure as Error).message).toContain('fallback chain exhausted');
+      // Every attempt is named, so the cause is readable without a debugger.
+      expect((failure as Error).message).toContain('provider1: Fail 1');
+      expect((failure as Error).message).toContain('provider3: Fail 3');
     });
 
     it('should collect errors from all failed providers', async () => {
@@ -222,9 +230,11 @@ describe('FallbackChain', () => {
           new Promise((resolve) => setTimeout(() => resolve(mockResponse), 100))
       );
 
-      await expect(chain.generateResponse(mockRequest)).rejects.toThrow(
-        'All providers'
-      );
+      const failure = await chain
+        .generateResponse(mockRequest)
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ProviderInvocationError);
+      expect((failure as Error).message).toContain('no response within');
     });
   });
 
@@ -318,9 +328,11 @@ describe('FallbackChain', () => {
         { skipUnhealthy: true }
       );
 
-      await expect(chain.generateResponse(mockRequest)).rejects.toThrow(
-        'No available providers'
-      );
+      const failure = await chain
+        .generateResponse(mockRequest)
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ProviderInvocationError);
+      expect((failure as Error).message).toContain('no provider is available');
     });
 
     it('should include providers without health monitors', async () => {
@@ -433,7 +445,7 @@ describe('FallbackChain', () => {
         for await (const _ of generator) {
           // Should throw before yielding
         }
-      }).rejects.toThrow('All providers in fallback chain failed');
+      }).rejects.toThrow(/fallback chain exhausted/);
     });
 
     it('should throw when no healthy providers available for streaming', async () => {
@@ -462,10 +474,16 @@ describe('FallbackChain', () => {
         for await (const _ of generator) {
           // Should throw
         }
-      }).rejects.toThrow('No available providers');
+      }).rejects.toThrow(/no provider is available/);
     });
 
-    it('should handle stream errors mid-stream', async () => {
+    it('never splices a second provider into a stream already started', async () => {
+      // This assertion used to be `catch { /* May throw */ }` plus
+      // `results.length > 0`, which passed whether the chain spliced two
+      // models into one stream or refused to. It refuses: a released byte
+      // cannot be withdrawn (ADR-005 D8), so a mid-stream failure is a
+      // failure and the consumer is told, rather than handed chunk1 from one
+      // model followed by chunk2 from another.
       const chain = new FallbackChain(providers, ['provider1', 'provider2']);
 
       vi.spyOn(provider1, 'streamResponse').mockImplementation(
@@ -475,24 +493,32 @@ describe('FallbackChain', () => {
         }
       );
 
-      vi.spyOn(provider2, 'streamResponse').mockImplementation(
-        async function* () {
+      const second = vi
+        .spyOn(provider2, 'streamResponse')
+        .mockImplementation(async function* () {
           yield { content: 'chunk2', done: true, finishReason: 'stop' };
-        }
-      );
+        });
 
       const results: FallbackResult<GenerationChunk>[] = [];
-
-      try {
-        for await (const result of chain.streamResponse(mockRequest)) {
-          results.push(result);
+      const failure = await (async () => {
+        try {
+          for await (const result of chain.streamResponse(mockRequest)) {
+            results.push(result);
+          }
+          return null;
+        } catch (error: unknown) {
+          return error;
         }
-      } catch {
-        // May throw due to mid-stream error
-      }
+      })();
 
-      // Should have at least started streaming from provider1
-      expect(results.length).toBeGreaterThan(0);
+      expect(failure).toBeInstanceOf(ProviderInvocationError);
+      expect((failure as Error).message).toContain(
+        'after 1 chunk(s) had been released'
+      );
+      // Everything the consumer received came from the one provider.
+      expect(results.map((entry) => entry.provider)).toEqual(['provider1']);
+      expect(results.map((entry) => entry.result.content)).toEqual(['chunk1']);
+      expect(second).not.toHaveBeenCalled();
     });
   });
 
