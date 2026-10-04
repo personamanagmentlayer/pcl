@@ -318,27 +318,3 @@ persona Child extends Base { intent: "c" providers { a, b, c  order: fastest } }
     ).toEqual([]);
   });
 });
-
-describe('the runtime refuses what it cannot execute yet', () => {
-  it('names the mode and says the block is checked but not executed', async () => {
-    // The grammar and the refusals land before the executors that read the
-    // block. A declaration the runtime *ignored* would be the exact defect this
-    // language is built against, so it is refused by name instead — the pattern
-    // ADR-007 A5 set for `security sign`.
-    const { createRuntime } = await import('../../src/runtime');
-    const { ScriptedProvider } =
-      await import('../../src/eval/scripted-provider');
-
-    const parsed = parse(
-      'persona A { intent: "a" providers { anthropic, openai  order: fastest } }'
-    );
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-
-    const runtime = createRuntime({});
-    runtime.setDefaultProvider(new ScriptedProvider({ script: {} }));
-
-    expect(() => runtime.load(parsed.value.program)).toThrow(
-      /a fallback chain.*does not execute it yet/s
-    );
-  });
-});

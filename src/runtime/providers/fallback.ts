@@ -32,7 +32,7 @@
  * @module @pcl/runtime/providers/fallback
  */
 
-import type { ProviderOrder } from '../../types';
+import { PROVIDER_ORDERS, type ProviderOrder } from '../../types';
 import {
   ProviderInvocationError,
   WorkflowCancelledError,
@@ -157,6 +157,17 @@ export class FallbackChain {
     if (this.config.timeout <= 0 || !Number.isFinite(this.config.timeout)) {
       throw new RangeError(
         `Fallback timeout must be a positive number of milliseconds, got ${String(this.config.timeout)}`
+      );
+    }
+    // Validated, not trusted to the type: a caller spreading `{ strategy:
+    // undefined }` over the defaults **overrides** them with undefined, and the
+    // ordering switch then fell through and returned undefined. Found by a test
+    // on the real call path; the type had made it look impossible.
+    if (
+      !(PROVIDER_ORDERS as readonly string[]).includes(this.config.strategy)
+    ) {
+      throw new RangeError(
+        `Unknown fallback strategy ${JSON.stringify(this.config.strategy)}: expected one of ${PROVIDER_ORDERS.join(', ')}`
       );
     }
 
@@ -344,6 +355,17 @@ export class FallbackChain {
           // are scaled so they can never outrank a worse status.
           return rank * 1_000 + Math.min(monitor.getStats().failureCount, 999);
         });
+
+      default: {
+        // Unreachable: the constructor refuses an unknown strategy. Kept
+        // because the previous version of this switch had no default and
+        // returned `undefined` for one, which surfaced three frames away as
+        // "cannot read properties of undefined".
+        const unreachable: never = this.config.strategy;
+        throw new RangeError(
+          `Unknown fallback strategy ${JSON.stringify(unreachable)}`
+        );
+      }
     }
   }
 

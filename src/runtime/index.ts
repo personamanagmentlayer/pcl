@@ -68,6 +68,7 @@ import type {
   GenerationResponse,
   TokenUsage,
 } from './providers';
+import { buildDeclaredChain } from './providers/declared-chain';
 import {
   isRetryable,
   PersonaContractError,
@@ -2733,6 +2734,17 @@ export interface RuntimeConfig {
    * composes.
    */
   readonly skills?: ReadonlyMap<string, SkillFragment>;
+  /**
+   * Providers a `providers { }` block may name, by the name the file uses
+   * (ADR-011 D2).
+   *
+   * Host-supplied for the same reason the verifier allowlist is: the file
+   * declares the **policy**, the host owns the credentials and the clients. A
+   * persona naming a provider that is not here fails at load, fail-closed,
+   * naming the registered ones — exactly as an unmapped `tier` and an
+   * unregistered verifier id already do.
+   */
+  readonly providers?: ReadonlyMap<string, AIProvider>;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -3105,16 +3117,16 @@ export class Runtime {
    * property and, worse, every inherited boundary.
    */
   /**
-   * Refuses a `providers { }` block this runtime cannot yet execute (ADR-011).
+   * Refuses a `providers { }` mode this runtime cannot yet execute (ADR-011).
    *
-   * The grammar and the five refusals of the block landed before the executors
-   * that read it. A declaration the runtime **ignored** would be the exact
-   * defect this language is built against — a key that reads as a feature and
-   * acts on nothing — so it is refused by name instead, in the pattern ADR-007
-   * A5 set for `security sign`: what cannot be done says what is missing.
+   * The grammar and the five refusals landed before the executors that read the
+   * block. A declaration the runtime **ignored** would be the exact defect this
+   * language is built against — a key that reads as a feature and acts on
+   * nothing — so each mode without an executor is refused by name, in the
+   * pattern ADR-007 A5 set for `security sign`.
    *
-   * Each mode's refusal is lifted by the commit that implements it, and the
-   * ROADMAP row closes with the last of them.
+   * Lifted mode by mode: the **fallback chain** executes (10.2). Routing (10.4)
+   * and ensembles (10.5) still refuse.
    */
   private assertProvidersExecutable(
     name: string,
@@ -3125,18 +3137,45 @@ export class Runtime {
 
     const mode = block.fuse
       ? block.fuse.kind === 'PersonaFusionJudge'
-        ? 'an ensemble judged by a persona'
-        : 'an ensemble decided by weighted_vote'
+        ? 'an ensemble judged by a persona (ROADMAP 10.5)'
+        : 'an ensemble decided by weighted_vote (ROADMAP 10.5)'
       : block.route
-        ? `routing by ${block.route.value.name}`
-        : 'a fallback chain';
+        ? `routing by ${block.route.value.name} (ROADMAP 10.4)`
+        : null;
+
+    // A fallback chain executes; `resolveDeclaredChain` builds it, and refuses
+    // a provider the host never registered.
+    if (mode === null) return;
 
     throw new WorkflowConfigurationError(
       `Persona "${name}" declares providers { } — ${mode} — and this runtime does not execute it yet. ` +
         `The block compiles and is fully checked (ADR-011, E_SEMANTIC_037-041); its executor is the next ` +
-        `commit of that phase. Remove the block to load this persona, or pin a provider with ` +
-        `setPersonaProvider / a tier. It is refused rather than ignored: a declaration the runtime drops ` +
-        `in silence is worse than one it rejects.`
+        `commit of that phase. Declare a fallback chain instead — the sources with no route: and no fuse: — ` +
+        `or remove the block and pin a provider with setPersonaProvider / a tier. It is refused rather than ` +
+        `ignored: a declaration the runtime drops in silence is worse than one it rejects.`
+    );
+  }
+
+  /**
+   * The chain a persona's declared `providers { }` block asks for, if any.
+   *
+   * Returns null for a persona with no block, and for the modes that do not
+   * execute yet — `assertProvidersExecutable` has already refused those, so
+   * reaching here with one is impossible rather than silently ignored.
+   */
+  private resolveDeclaredChain(
+    name: string,
+    effective: EffectivePersona
+  ): AIProvider | null {
+    const block = effectiveProviders(effective);
+    if (!block || block.fuse || block.route) return null;
+
+    return buildDeclaredChain(
+      name,
+      block,
+      this.config.providers ?? new Map(),
+      undefined,
+      this.config.defaultTimeout
     );
   }
 
@@ -3763,7 +3802,16 @@ export class Runtime {
       !explicit && config.tier
         ? this.config.tierModels?.[config.tier]
         : undefined;
-    const provider = explicit ?? binding?.provider ?? this.defaultProvider;
+    // A declared `providers { }` chain is an `AIProvider` like any other
+    // (ADR-011), so nothing below this line knows a chain is there — one
+    // invocation path, not two. It is resolved **after** an explicit
+    // per-persona provider, which a host sets deliberately and at run time,
+    // and before the tier and the default.
+    const declaredChain = explicit
+      ? null
+      : this.resolveDeclaredChain(name, effective);
+    const provider =
+      explicit ?? declaredChain ?? binding?.provider ?? this.defaultProvider;
 
     // A closed vocabulary is checked here too, not only by the analyzer: a
     // `Runtime` can be handed an AST that never went through it (a
