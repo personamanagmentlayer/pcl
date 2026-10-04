@@ -14,6 +14,46 @@ import {
 import { DocumentManager } from './document-manager';
 
 /**
+ * The outline icon for one analyzer symbol kind.
+ *
+ * Exported as a function rather than kept private, so the mapping can be
+ * asserted against `SymbolKind` itself (`tests/lsp/language-surface.test.ts`).
+ * A kind without a case falls through to `Variable`, which is how `interface`,
+ * `enum`, `function` and `module` declarations all showed under the wrong icon
+ * until 2026-10-04 — and the `const` case that used to be here was **dead**:
+ * the analyzer names that kind `variable` and carries `mutable: false` for a
+ * `const`, which is what the second parameter reads.
+ */
+export function symbolKindFor(kind: string, mutable?: boolean): SymbolKind {
+  switch (kind?.toLowerCase()) {
+    case 'persona':
+      return SymbolKind.Class;
+    case 'team':
+      return SymbolKind.Module;
+    case 'workflow':
+      return SymbolKind.Function;
+    case 'skill':
+      return SymbolKind.Interface;
+    case 'interface':
+      return SymbolKind.Interface;
+    case 'enum':
+      return SymbolKind.Enum;
+    case 'function':
+      return SymbolKind.Function;
+    case 'module':
+      return SymbolKind.Namespace;
+    case 'type':
+      return SymbolKind.TypeParameter;
+    case 'parameter':
+      return SymbolKind.Variable;
+    case 'variable':
+      return mutable === false ? SymbolKind.Constant : SymbolKind.Variable;
+    default:
+      return SymbolKind.Variable;
+  }
+}
+
+/**
  * Document symbols provider handles textDocument/documentSymbol requests
  */
 export class DocumentSymbolsProvider {
@@ -46,7 +86,7 @@ export class DocumentSymbolsProvider {
 
           symbols.push({
             name,
-            kind: this.getSymbolKind(symbol.kind),
+            kind: this.getSymbolKind(symbol.kind, symbol.mutable),
             range: {
               start: { line, character },
               end: { line, character: character + name.length },
@@ -69,25 +109,8 @@ export class DocumentSymbolsProvider {
     }
   }
 
-  /**
-   * Get LSP symbol kind from PCL symbol kind
-   */
-  private getSymbolKind(kind: string): SymbolKind {
-    switch (kind?.toLowerCase()) {
-      case 'persona':
-        return SymbolKind.Class;
-      case 'team':
-        return SymbolKind.Module;
-      case 'workflow':
-        return SymbolKind.Function;
-      case 'skill':
-        return SymbolKind.Interface;
-      case 'type':
-        return SymbolKind.TypeParameter;
-      case 'const':
-        return SymbolKind.Constant;
-      default:
-        return SymbolKind.Variable;
-    }
+  /** Get LSP symbol kind from PCL symbol kind. See {@link symbolKindFor}. */
+  private getSymbolKind(kind: string, mutable?: boolean): SymbolKind {
+    return symbolKindFor(kind, mutable);
   }
 }

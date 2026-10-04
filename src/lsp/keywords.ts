@@ -37,6 +37,40 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
     detail: 'Declaration',
   },
   {
+    keyword: 'interface',
+    category: PCLKeywordCategory.Declaration,
+    documentation:
+      'Define an interface: a shape a persona is checked against. Copies ' +
+      'nothing — it may name properties and contract names, never verifiers.',
+    detail: 'Declaration',
+  },
+  {
+    keyword: 'extends',
+    category: PCLKeywordCategory.Clause,
+    documentation:
+      'Inherit one parent persona: values overridable, blocks unioned, ' +
+      'boundaries only narrow. The contract is never inherited — every ' +
+      'contract name the parent binds must be bound here (E_SEMANTIC_033).',
+    detail: 'Persona header clause',
+  },
+  {
+    keyword: 'implements',
+    category: PCLKeywordCategory.Clause,
+    documentation:
+      'Check this persona against one or more interfaces. Copies nothing: the ' +
+      'check runs on the effective shape, after inheritance and composition.',
+    detail: 'Persona header clause',
+  },
+  {
+    keyword: 'requires',
+    category: PCLKeywordCategory.Clause,
+    documentation:
+      'Compose skill fragments in: requires(Review, Testing). Instructions, ' +
+      'constraints and verifiers are unioned with attribution, and the union ' +
+      'can add a check but never remove one.',
+    detail: 'Persona header clause',
+  },
+  {
     keyword: 'type',
     category: PCLKeywordCategory.Declaration,
     documentation: 'Define a custom type alias',

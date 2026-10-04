@@ -11,6 +11,13 @@ import { InsertTextFormat } from 'vscode-languageserver/node';
  */
 export enum PCLKeywordCategory {
   Declaration = 'declaration',
+  /**
+   * A clause in a declaration's header rather than a declaration of its own:
+   * `extends`, `implements`, `requires`. They are not declarations — nothing is
+   * defined — and they are not types, so they had no category and were missing
+   * from completion altogether until 2026-10-04.
+   */
+  Clause = 'clause',
   Visibility = 'visibility',
   Type = 'type',
   Workflow = 'workflow',
