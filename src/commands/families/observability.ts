@@ -18,6 +18,7 @@
  * @module @pcl/commands/families/observability
  */
 
+import { personaReferenceName } from '../target';
 import type * as AST from '../../ast';
 import { formatBytes, getProfiler } from '../../observability/profiler';
 import { SESSION_LIMITS } from '../session';
@@ -373,7 +374,7 @@ function explain(
   context: CommandContext,
   command: AST.ObservabilityCommand
 ): CommandResult {
-  const name = referenceName(command.targets[0]);
+  const name = personaReferenceName(command.targets[0]);
   const persona = context.runtime.getPersona(name);
   if (!persona) return unknownPersona(context, name);
 
@@ -471,7 +472,9 @@ function diff(
   context: CommandContext,
   command: AST.ObservabilityCommand
 ): CommandResult {
-  const [leftName, rightName] = command.targets.map(referenceName);
+  const [leftName, rightName] = command.targets.map((entry) =>
+    personaReferenceName(entry)
+  );
   const left = context.runtime.getPersona(leftName);
   const right = context.runtime.getPersona(rightName);
 
@@ -546,14 +549,6 @@ function booleanValue(command: AST.ObservabilityCommand): boolean | null {
   const value = command.value;
   if (value && value.kind === 'BooleanLiteral') return value.value;
   return null;
-}
-
-function referenceName(reference: AST.PersonaReference | undefined): string {
-  if (!reference) return '';
-  const ref = reference.ref;
-  if (ref.type === 'id') return ref.id.name;
-  if (ref.type === 'spawn') return ref.persona.name;
-  return ref.path.parts.map((part) => part.name).join('::');
 }
 
 function unknownPersona(context: CommandContext, name: string): CommandResult {

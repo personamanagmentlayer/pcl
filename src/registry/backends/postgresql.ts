@@ -12,6 +12,7 @@
  * @version 2.0.0
  */
 
+import { provenanceRefusal } from '../provenance';
 import { randomUUID } from 'node:crypto';
 import type { Result } from '../../types';
 import { Err, Ok } from '../../types';
@@ -306,6 +307,13 @@ export class PostgreSQLBackend implements IBackend {
   async create(
     artifact: Omit<Artifact, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<Result<Artifact>> {
+    // Refused rather than dropped: this schema has explicit columns, so a
+    // signature it does not know is a signature it discards — and an artefact
+    // that reads as unsigned is worse than one that would not store (ADR-012
+    // D6).
+    const refusal = provenanceRefusal(artifact, 'PostgreSQL');
+    if (refusal) return Err(refusal);
+
     if (!this.pool) {
       return Err({
         code: 'CONNECTION_ERROR',

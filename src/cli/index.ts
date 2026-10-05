@@ -83,6 +83,9 @@ Commands:
   gen <file>         Generate code from a PCL file
   run <file>         Run a workflow with a provider from the environment
   eval <suite.json>  Run an offline evaluation suite (--json for the full report)
+  keygen [prefix]    Generate signing key pairs (Ed25519 and ML-DSA-65)
+  sign <file>        Sign every persona in a file, detached (--signer required)
+  verify <file>      Check a file against its signature (--signer required)
   repl [file]        Start an interactive session (commands and PCL source)
                      --watch reloads the file on every save
   cmd <command>      Run one command and exit (exit 1 if it is refused)
@@ -129,6 +132,12 @@ Options:
   --no-color             Disable colored output
   --strict               Treat warnings as errors
   --json                 Machine-readable output (eval, run)
+  --signer <label>       Who signs, and whose key a verification matches
+  --key-ed25519 <file>   Ed25519 key (private to sign, public to verify)
+  --key-ml-dsa-65 <file> ML-DSA-65 key; needs OpenSSL 3.5 (Node 24+)
+  --require-hybrid       Fail unless the post-quantum half verifies too
+  --out <file>           Where pcl sign writes (default <file>.sig)
+  --signature <file>     Where pcl verify reads (default <file>.sig)
 
   Session Options (repl, cmd):
   --file <path>          Program to load before the first command
@@ -239,6 +248,14 @@ function formatError(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 interface CommandOptions {
+  // Signing (ADR-012): key paths, the signer label a verifier matches, and
+  // where the detached signature is read or written.
+  keyEd25519?: string;
+  keyMlDsa?: string;
+  signer?: string;
+  out?: string;
+  signature?: string;
+  requireHybrid?: boolean;
   output?: string;
   format?:
     | 'json'
@@ -759,6 +776,18 @@ async function main(): Promise<number> {
       options.shell = args[++i] as any;
     } else if (arg === '--json') {
       options.json = true;
+    } else if (arg === '--key-ed25519') {
+      options.keyEd25519 = args[++i];
+    } else if (arg === '--key-ml-dsa-65') {
+      options.keyMlDsa = args[++i];
+    } else if (arg === '--signer') {
+      options.signer = args[++i];
+    } else if (arg === '--out') {
+      options.out = args[++i];
+    } else if (arg === '--signature') {
+      options.signature = args[++i];
+    } else if (arg === '--require-hybrid') {
+      options.requireHybrid = true;
     } else if (arg in RUN_VALUE_OPTIONS || arg === '--tier') {
       const value = args[++i];
       if (value === undefined) {
@@ -777,6 +806,14 @@ async function main(): Promise<number> {
       positional.push(arg);
     }
   }
+
+  /** The key files a signing sub-command was given, by algorithm. */
+  const signingKeys = (
+    opts: CommandOptions
+  ): Partial<Record<'ed25519' | 'ml-dsa-65', string>> => ({
+    ...(opts.keyEd25519 ? { ed25519: opts.keyEd25519 } : {}),
+    ...(opts.keyMlDsa ? { 'ml-dsa-65': opts.keyMlDsa } : {}),
+  });
 
   const command = positional[0];
   const file = positional[1];
@@ -1160,6 +1197,53 @@ async function main(): Promise<number> {
       const { completionCommand } = await import('./commands/completion.js');
       await completionCommand(completionOptions);
       return 0;
+    }
+
+    case 'keygen': {
+      const { keygenCommand } = await import('./commands/sign.js');
+      return keygenCommand(file ?? 'pcl-signing', { json: options.json });
+    }
+
+    case 'sign': {
+      const { signCommand, SIGN_EXIT } = await import('./commands/sign.js');
+      if (!file) {
+        console.error(color('red', 'Error: No file specified'));
+        return SIGN_EXIT.USAGE;
+      }
+      if (!options.signer) {
+        console.error(
+          color(
+            'red',
+            'Error: --signer is required: it is the label a verifier matches against a trusted key'
+          )
+        );
+        return SIGN_EXIT.USAGE;
+      }
+      return signCommand(resolve(file), {
+        keys: signingKeys(options),
+        signer: options.signer,
+        ...(options.out ? { out: options.out } : {}),
+        json: options.json,
+      });
+    }
+
+    case 'verify': {
+      const { verifyCommand, SIGN_EXIT } = await import('./commands/sign.js');
+      if (!file) {
+        console.error(color('red', 'Error: No file specified'));
+        return SIGN_EXIT.USAGE;
+      }
+      if (!options.signer) {
+        console.error(color('red', 'Error: --signer is required'));
+        return SIGN_EXIT.USAGE;
+      }
+      return verifyCommand(resolve(file), {
+        keys: signingKeys(options),
+        signer: options.signer,
+        ...(options.signature ? { signature: options.signature } : {}),
+        ...(options.requireHybrid ? { requireHybrid: true } : {}),
+        json: options.json,
+      });
     }
 
     case 'version':

@@ -483,14 +483,33 @@ persona Reporter {
     }
   });
 
-  it('sign and verify refuse by naming their blocker', async () => {
-    const runtime = build();
+  const runtime = () => build();
 
-    for (const sub of ['sign Auditor', 'verify Auditor']) {
-      const result = await run(runtime, `/persona security ${sub}`);
-      expect(result.ok, sub).toBe(false);
-      expect(result.suggestion).toContain('phase 11');
-    }
+  it('sign refuses as a boundary, not as a gap', async () => {
+    // ADR-012 D8: signing reads a private key, which the runtime deliberately
+    // never holds. A session that could sign could mint the very approval it is
+    // meant to be checked against — so this refusal is permanent, like
+    // `allowlist add`, and it points at the CLI rather than at a phase.
+    const result = await run(runtime(), '/persona security sign Auditor');
+
+    expect(result.ok).toBe(false);
+    expect(result.suggestion).toContain('pcl sign');
+    expect(result.suggestion).not.toContain('phase 11');
+  });
+
+  it('verify reports that an unsigned persona has nothing to check', async () => {
+    const result = await run(runtime(), '/persona security verify Auditor');
+
+    // Not "verified": a persona with no signature is a persona nobody approved.
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain('no signature');
+  });
+
+  it('verify needs a persona', async () => {
+    const result = await run(runtime(), '/persona security verify');
+
+    expect(result.ok).toBe(false);
+    expect(result.suggestion).toContain('security verify Auditor');
   });
 
   it('has no encrypt or decrypt at all', () => {

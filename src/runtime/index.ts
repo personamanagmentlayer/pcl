@@ -83,6 +83,15 @@ import {
   type EnsembleHost,
 } from './providers/declared-ensemble';
 import {
+  buildManifest,
+  describeFailure,
+  verifySignature,
+  type DetachedSignature,
+  type SignatureManifest,
+  type TrustedSigner,
+  type VerificationResult,
+} from '../security/signature';
+import {
   isRetryable,
   PersonaContractError,
   ProviderInvocationError,
@@ -2806,6 +2815,38 @@ export interface RuntimeConfig {
    * skipped it would route by "whoever happens to have data".
    */
   readonly providerMetrics?: ReadonlyMap<string, ProviderMetrics>;
+  /**
+   * Refuse to load a persona whose signature does not verify (ADR-012 D4).
+   *
+   * **Off by default**, and that is an explicit trade: every existing file keeps
+   * loading, and a runtime that has not turned this on has **no guarantee at
+   * all**. Refusing unsigned artefacts by default would break every current
+   * user to buy a guarantee they did not ask for.
+   *
+   * When on, fail closed in every direction: an unsigned persona does not load
+   * ("no signature" is not "a passing signature"), an untrusted signer does not
+   * load, and no trusted key configured is a configuration error rather than a
+   * pass.
+   */
+  readonly requireSignatures?: boolean;
+  /**
+   * Detached signatures by persona name, read by the host (ADR-012 D5).
+   *
+   * Host-supplied because reading a `.sig` file is I/O and persona construction
+   * is synchronous and deliberately free of it — the same division as verifiers,
+   * skill fragments and providers.
+   */
+  readonly signatures?: ReadonlyMap<string, DetachedSignature>;
+  /** Public keys the host trusts, per signer (ADR-012 D4). */
+  readonly trustedSigners?: readonly TrustedSigner[];
+  /**
+   * Require the post-quantum half as well as the classical one.
+   *
+   * Separate from {@link requireSignatures} because a host on Node 22 cannot
+   * verify ML-DSA at all: it must be able to require signatures *and* choose
+   * classical-only, knowing that it chose (ADR-012 D3).
+   */
+  readonly requireHybridSignatures?: boolean;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -3364,6 +3405,136 @@ export class Runtime {
       // takes, through the same function.
       intersectCapabilities(
         candidates.map((provider) => available.get(provider)!)
+      )
+    );
+  }
+
+  /**
+   * Refuses a persona whose signature does not verify (ADR-012 D4).
+   *
+   * Runs **before** the persona is built, so nothing half-authenticated ever
+   * reaches a provider. Fail closed in every direction, and silent in exactly
+   * one case: `requireSignatures` off, which is the documented default and
+   * means there is no guarantee rather than a guarantee that passed.
+   *
+   * The manifest is rebuilt from this runtime's own resolution — the persona's
+   * declaration, its ancestors nearest-first, the fragments it composes — so
+   * an edited **parent** or **fragment** fails here even though the persona's
+   * own file is byte-identical (ADR-012 D1, the hole a per-file signature
+   * leaves).
+   */
+  private assertSignature(
+    name: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    if (!this.config.requireSignatures) return;
+
+    const signature = this.config.signatures?.get(name);
+    if (!signature) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" is not signed, and this runtime requires signatures. ` +
+          `"No signature" is not "a passing signature": pass it as ` +
+          `createRuntime({ signatures: new Map([["${name}", <detached signature>]]) }), or sign the file with \`pcl sign\`.`
+      );
+    }
+
+    const trusted = this.config.trustedSigners ?? [];
+    if (trusted.length === 0) {
+      throw new WorkflowConfigurationError(
+        `This runtime requires signatures and trusts no key, so no signature can be checked. ` +
+          `A missing key is a configuration error, never a pass: pass createRuntime({ trustedSigners: [...] }).`
+      );
+    }
+
+    const result = verifySignature(
+      signature,
+      this.signatureManifestOf(name, decl, effective),
+      trusted
+    );
+
+    if (!result.ok) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" failed signature verification: ` +
+          result.failures.map(describeFailure).join('; ')
+      );
+    }
+
+    if (this.config.requireHybridSignatures && !result.hybrid) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" carries a classical-only signature (${result.verified.join(', ')}) and this runtime requires the post-quantum half too. ` +
+          `Re-sign with an ml-dsa-65 key, or drop requireHybridSignatures and know that you did.`
+      );
+    }
+  }
+
+  /**
+   * The manifest of what this persona **is**, as the runtime resolved it.
+   *
+   * One builder, shared by the load-time assertion and `verifySignatureOf`, so
+   * a command and a load cannot disagree about what was signed.
+   */
+  private signatureManifestOf(
+    name: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): SignatureManifest {
+    return buildManifest({
+      persona: name,
+      own: decl,
+      // Nearest ancestor first, the order `resolveEffectivePersona` reports.
+      ancestors: effective.ancestry.flatMap((ancestor) => {
+        const declaration = this.resolvePersonaDeclaration(ancestor, '');
+        return declaration ? [{ name: ancestor, declaration }] : [];
+      }),
+      fragments: effective.requires.flatMap((entry) => {
+        const fragmentName = entry.reference.typeName.parts
+          .map((part) => part.name)
+          .join('::');
+        const fragment = this.skillFragments.get(fragmentName);
+        return fragment ? [{ name: fragmentName, declaration: fragment }] : [];
+      }),
+    });
+  }
+
+  /**
+   * Verifies one loaded persona against the host's signatures and keys.
+   *
+   * Readable whether or not `requireSignatures` is on, because "is this the
+   * approved persona?" is a question an operator may ask of a runtime that does
+   * not enforce the answer (ADR-012 D4). The manifest is rebuilt here and now,
+   * so an edited parent fails even though the persona's own file is unchanged.
+   */
+  verifySignatureOf(name: string): Result<VerificationResult, Error> {
+    const decl = this.personaDeclarations.get(name);
+    if (!decl) {
+      return Err(
+        new Error(
+          this.personas.has(name)
+            ? `Persona "${name}" was not loaded from a declaration, so it has nothing to verify`
+            : `Unknown persona: ${name}`
+        )
+      );
+    }
+
+    const signature = this.config.signatures?.get(name);
+    if (!signature) {
+      return Err(
+        new Error(
+          `Persona "${name}" has no signature: pass it as createRuntime({ signatures: … }), or sign the file with \`pcl sign\``
+        )
+      );
+    }
+
+    const effective = resolveEffectivePersona(decl, (parent) =>
+      this.resolvePersonaDeclaration(parent, '')
+    );
+
+    return Ok(
+      verifySignature(
+        signature,
+        this.signatureManifestOf(name, decl, effective),
+        this.config.trustedSigners ?? []
       )
     );
   }
@@ -3939,6 +4110,7 @@ export class Runtime {
     );
     this.assertInheritanceSound(name, effective);
     this.assertProvidersExecutable(name, effective);
+    this.assertSignature(name, decl, effective);
 
     const config = this.composeFragments(
       name,

@@ -11,6 +11,7 @@
  * @version 2.0.0
  */
 
+import type { DetachedSignature } from '../security/signature';
 import type { Result } from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -112,6 +113,41 @@ export interface Artifact {
   published: boolean;
   /** Deleted flag (soft delete) */
   deleted: boolean;
+  /**
+   * Provenance: the detached signature the artefact was published with
+   * (ADR-012 D6).
+   *
+   * A consumer can verify what it pulled without a side channel, which is why
+   * `registry remote` was sequenced behind signing: a remote registry serving
+   * unsigned artefacts is an OWASP A03 hole.
+   */
+  signature?: DetachedSignature;
+  /**
+   * Approvals recorded against this artefact (ADR-012 D7).
+   *
+   * Separate from the signature on purpose. A signature says **who produced**
+   * an artefact; an approval says **who signed off on it**. Keeping them apart
+   * means revoking an approval does not require re-signing, and a key holder
+   * does not become an approver by accident.
+   */
+  approvals?: readonly ArtifactApproval[];
+}
+
+/** One recorded sign-off on a specific manifest (ADR-012 D7). */
+export interface ArtifactApproval {
+  /** Who approved. An opaque label the host maps to a person or a system. */
+  readonly approver: string;
+  readonly approvedAt: Date;
+  /**
+   * The manifest digest approved.
+   *
+   * An approval is for a **specific** artefact, never for a name: without the
+   * digest, "Auditor is approved" would survive every later edit, which is the
+   * replay hole a signature alone does not close.
+   */
+  readonly manifestDigest: string;
+  /** Free-text reason, kept for the audit trail. */
+  readonly note?: string;
 }
 
 /**

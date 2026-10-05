@@ -7,11 +7,15 @@
  * secrets in what the program would send to a model, and `allowlist` shows the
  * verifiers the host registered.
  *
- * Two pairs refuse, and each names why:
+ * `verify` answers "is this the persona that was approved?" (ADR-012), and it
+ * answers whether or not the runtime enforces signatures — an operator may ask
+ * the question of a runtime that does not refuse on the answer.
  *
- * - `sign` and `verify` are phase 11 (what is signed, by whom, verified when).
- *   A signature invented here would pre-empt that decision and almost certainly
- *   get it wrong, and a wrong signature is worse than none.
+ * Two refuse, and each names why:
+ *
+ * - `sign` is a **boundary**: signing reads a private key, which ADR-012 D8
+ *   keeps out of the runtime. A session that could sign could mint the very
+ *   approval it is meant to be checked against. `pcl sign` does it at the CLI.
  * - `allowlist add` and `remove` are refused on principle, not for want of
  *   code: the verifier allowlist is the **host's** statement of what may run.
  *   A session that could extend it could grant itself a capability, which is
@@ -26,6 +30,8 @@
  */
 
 import type * as AST from '../../ast';
+import { describeFailure } from '../../security/signature';
+import { targetName } from '../target';
 import { findSecrets } from '../../verifiers/no-secrets';
 import type { CommandContext } from '../executor';
 import { failed, noop, type CommandResult } from '../result';
@@ -42,14 +48,64 @@ export function executeSecurity(
     case 'allowlist':
       return allowlist(context, command);
 
-    case 'sign':
     case 'verify':
+      return verify(context, command);
+
+    case 'sign':
+      // A boundary, not a gap. ADR-012 keeps the **private** key out of the
+      // runtime: a session holds public keys and verifies with them, and
+      // signing reads a private key, which belongs to `pcl sign` at the CLI and
+      // to whatever holds the key there. A session that could sign could mint
+      // the approval it is supposed to be checked against.
       return failed(
-        `"security ${command.subKind}" is not implemented`,
-        'Signing a persona is phase 11: what is signed (the compiled artefact, not the reformatted source), by whom, and when it is verified. ' +
-          'A signature invented by a command would pre-empt that decision — and a signature that means nothing is worse than none (ADR-007 D6)'
+        '"security sign" is refused: a session holds no private key',
+        'Signing reads a private key, which the runtime deliberately never has (ADR-012 D8) — a session that could sign could mint its own approval. ' +
+          'Use `pcl sign <file> --key <private key>` at the CLI, then `security verify <Persona>` here'
       );
   }
+}
+
+/**
+ * `security verify <Persona>` — is this the persona that was approved?
+ *
+ * Answers whether or not the runtime **enforces** signatures: an operator may
+ * ask the question of a runtime that does not refuse on the answer, and a
+ * report that stayed silent in that case would be the least useful one
+ * (ADR-012 D4).
+ */
+function verify(
+  context: CommandContext,
+  command: AST.SecurityCommand
+): CommandResult {
+  const name = targetName(command.target);
+  if (!name) {
+    return failed(
+      '"security verify" needs a persona',
+      'Try `security verify Auditor`'
+    );
+  }
+
+  const result = context.runtime.verifySignatureOf(name);
+  if (!result.ok) {
+    return failed(result.error.message);
+  }
+
+  const outcome = result.value;
+  if (!outcome.ok) {
+    return failed(
+      `${name} does not verify: ${outcome.failures.map(describeFailure).join('; ')}`,
+      'Re-sign the persona, or load the version that was signed'
+    );
+  }
+
+  return noop(
+    `${name} verifies (${outcome.verified.join(' + ')})${outcome.hybrid ? '' : ' — classical only, no post-quantum protection'}`,
+    {
+      persona: name,
+      verified: [...outcome.verified],
+      hybrid: outcome.hybrid,
+    }
+  );
 }
 
 /**
@@ -135,7 +191,7 @@ function scan(
   context: CommandContext,
   command: AST.SecurityCommand
 ): CommandResult {
-  const name = targetName(command);
+  const name = targetName(command.target);
   const personas = context.runtime
     .getAllPersonas()
     .filter((persona) => name === null || persona.getState().name === name);
@@ -247,10 +303,4 @@ function allowlist(
       bound: Object.fromEntries(bound),
     }
   );
-}
-
-function targetName(command: AST.SecurityCommand): string | null {
-  const target = command.target;
-  if (target === null) return null;
-  return target.kind === 'StringLiteral' ? target.value : null;
 }
