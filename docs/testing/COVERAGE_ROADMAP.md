@@ -61,7 +61,6 @@ PCL has achieved **Phase 1 milestone** with **5,720 tests** (5,507 passing - 96.
 | `src/http`                     | 0%       | Low (deferred)     |
 | `src/mcp`                      | 19.64%   | Medium             |
 | `src/runtime/memory`           | 0%       | High               |
-| `src/runtime/routing`          | 0%       | High               |
 | `src/runtime/teams`            | 0%       | High               |
 | `src/runtime/experiments`      | 0%       | Low (experimental) |
 | `src/skills/skill-context.ts`  | 0%       | High               |
