@@ -243,3 +243,6 @@ __marimo__/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# SBOM, regenerated from the lockfile by `npm run security:sbom`
+sbom.json

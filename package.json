@@ -126,9 +126,10 @@
     "gen": "tsx src/cli/index.ts gen",
     "security:audit": "npm audit --audit-level=moderate",
     "security:audit:fix": "npm audit fix",
-    "security:secrets": "echo 'Run: npx gitleaks detect --source . -v' && echo 'Install gitleaks: https://github.com/gitleaks/gitleaks#installing'",
+    "security:secrets": "tsx scripts/scan-secrets.mjs",
+    "security:sbom": "node scripts/generate-sbom.mjs",
     "security:licenses": "npx license-checker --summary",
-    "security:scan": "npm run security:audit && npm run typecheck && npm run lint"
+    "security:scan": "npm run security:audit && npm run security:secrets && npm run typecheck && npm run lint"
   },
   "devDependencies": {
     "@elastic/elasticsearch": "^9.3.4",

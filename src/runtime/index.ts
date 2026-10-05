@@ -82,6 +82,8 @@ import {
   DeclaredEnsembleProvider,
   type EnsembleHost,
 } from './providers/declared-ensemble';
+import { TokenBudget, TokenBudgetError } from './token-budget';
+import type { TokenBudgetConfig } from './token-budget';
 import {
   buildManifest,
   describeFailure,
@@ -948,6 +950,7 @@ export class PersonaInstance {
   private unresolvedTier: PersonaTier | null = null;
   /** Host allowlist backing the `verify` contract; null when none applies. */
   private verifiers: VerifierRegistry | null = null;
+  private tokenBudget: TokenBudget | null = null;
   /**
    * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
    *
@@ -1052,6 +1055,16 @@ export class PersonaInstance {
    * same registry gates use: a persona contract never gets a second, laxer
    * one (ADR-005 D1).
    */
+  /**
+   * The runtime's shared token budget (OWASP LLM04).
+   *
+   * Shared rather than per-instance: a runtime-wide total has to be one counter,
+   * or it would be a sum assembled after the call that broke it.
+   */
+  setTokenBudget(budget: TokenBudget): void {
+    this.tokenBudget = budget;
+  }
+
   setVerifiers(registry: VerifierRegistry | null): void {
     this.verifiers = registry;
   }
@@ -1848,10 +1861,25 @@ export class PersonaInstance {
     const startTime = Date.now();
 
     let result: GenerationResponse;
+    const request = this.buildRequest(message, history, options);
+
+    // Refused **before** the provider is called: a budget that noticed the
+    // overrun afterwards would be an alert, not a guard (OWASP LLM04). The
+    // worst case is the prompt estimate plus the output ceiling.
+    if (this.tokenBudget?.enforced) {
+      const ceiling =
+        request.maxTokens ?? provider.capabilities.maxTokens ?? 4096;
+      const worstCase =
+        provider.countTokens(
+          `${request.systemPrompt ?? ''}
+${request.prompt}`
+        ) + ceiling;
+      const refusal = this.tokenBudget.refusalFor(this.state.name, worstCase);
+      if (refusal) throw new TokenBudgetError(this.state.name, refusal);
+    }
+
     try {
-      result = await provider.generateResponse(
-        this.buildRequest(message, history, options)
-      );
+      result = await provider.generateResponse(request);
     } catch (error) {
       // A classified failure keeps its class — the same rule `processStream`
       // already applied, and this path did not. It matters now that a provider
@@ -1887,6 +1915,11 @@ export class PersonaInstance {
           tokensUsed: this.state.stats.tokensUsed + result.usage.totalTokens,
         },
       };
+      // Recorded even when a contract later rejects the generation: the tokens
+      // were spent, and a budget that ignored rejected work would understate
+      // what the persona costs — the same reason `updateStats` runs on the way
+      // out of a failed contract.
+      this.tokenBudget?.record(this.state.name, result.usage);
     }
 
     return {
@@ -2847,6 +2880,14 @@ export interface RuntimeConfig {
    * classical-only, knowing that it chose (ADR-012 D3).
    */
   readonly requireHybridSignatures?: boolean;
+  /**
+   * Cumulative token budgets (OWASP LLM04).
+   *
+   * An invocation is refused when its **worst case** — the prompt estimate plus
+   * the output ceiling — would take a total past its budget. Absent means
+   * uncapped, which is what the language shipped with.
+   */
+  readonly tokenBudget?: TokenBudgetConfig;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -2897,6 +2938,14 @@ export class Runtime {
    * is not a rule a reader can predict — the same reason fragments are
    * collected in a pass of their own.
    */
+  /**
+   * Cumulative token spend of this runtime (OWASP LLM04).
+   *
+   * One tracker shared by every persona, so a runtime-wide total is a counter
+   * rather than a sum read after the call that broke the budget. Survives a
+   * `reset()` of the program, because the spend happened.
+   */
+  private readonly tokenBudgetTracker: TokenBudget;
   private readonly personaSources: Map<string, AST.PersonaDeclaration> =
     new Map();
   /**
@@ -2925,6 +2974,7 @@ export class Runtime {
 
   constructor(config: Partial<RuntimeConfig> = {}) {
     this.config = { ...DEFAULT_RUNTIME_CONFIG, ...config };
+    this.tokenBudgetTracker = new TokenBudget(this.config.tokenBudget ?? {});
   }
 
   /**
@@ -4192,6 +4242,7 @@ export class Runtime {
     }
 
     instance.setVerifiers(this.config.verifiers ?? null);
+    instance.setTokenBudget(this.tokenBudgetTracker);
     return instance;
   }
 
