@@ -1,7 +1,39 @@
 /**
- * PCL Providers
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL Providers — **deprecated layer**
+ * ═══════════════════════════════════════════════════════════════════════════════
  *
- * Multi-provider support for AI models (Anthropic, OpenAI, Google, etc.)
+ * @deprecated Use `src/runtime/providers` instead. This layer is maintained for
+ * compatibility and will be removed in a major version.
+ *
+ * Two provider layers have coexisted since before the governed-execution work:
+ * this one (a `Provider` interface over `CompletionRequest` /
+ * `CompletionResponse`) and the runtime's own (`AIProvider` over
+ * `GenerationRequest` / `GenerationResponse`). The runtime reaches this one
+ * only through `runtime/providers/provider-adapter.ts`.
+ *
+ * **Why this one is the deprecated half**, decided on 2026-10-05 rather than
+ * left as a status quo: every piece of infrastructure the language actually
+ * governs with is built on the runtime's interface — health monitoring, the
+ * fallback chain, the cost tracker, prompt caching, and the declared
+ * `providers { }` mechanisms of ADR-011 (chain, route, ensemble). A persona's
+ * contract, its streaming regime and its token budget all sit on `AIProvider`.
+ * Converging the other way would mean rewriting all of that against this
+ * interface.
+ *
+ * **Why deprecation rather than a merge.** Merging would mean reconciling
+ * fifteen concrete API clients across the two layers, and none of them can be
+ * exercised here: there is no network route to any provider and no way to add a
+ * test double that proves a merged client still speaks the real protocol.
+ * Unverified API clients in the layer every invocation passes through is not a
+ * trade worth making, and a silent status quo is the one outcome the roadmap
+ * forbids. So the choice is recorded, with its reason, and the adapter stays
+ * until a major version removes it.
+ *
+ * **Migration**: construct providers from `@pcl/sdk`'s runtime exports
+ * (`AnthropicProvider`, `OpenAIProvider`, … in `src/runtime/providers`) and
+ * hand them to `createRuntime({ providers })`. The adapter remains for a host
+ * that already holds a `Provider` from this layer.
  */
 
 // Export interfaces

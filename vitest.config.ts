@@ -64,16 +64,18 @@ export default defineConfig({
       // statements. Set just below, so an unrelated change does not fail the
       // build while a regression still does. Raise them with the next gain.
       thresholds: {
-        lines: 76,
-        functions: 79,
-        branches: 67,
-        statements: 75,
-        // Next on the way to 90%, weakest first (2026-09-24):
+        // Rebased on the 2026-10-05 measurement (79.71 / 71.52 / 83.90 / 80.76),
+        // a point or two under each so an unrelated change does not fail the
+        // build, and never above what was actually measured.
+        lines: 79,
+        functions: 82,
+        branches: 70,
+        statements: 78,
+        // Next on the way to 90%, weakest first (2026-10-05):
         // - src/http/routes 26.7% (0% branches), src/http/middleware 54.5%
-        // - src/codegen 55.5%, src/lsp 59.0%, src/semantic 61.6%
-        // - src/registry root files 44.6%, src/runtime/cache 61.2%
-        // - src/build/dependency-resolver is a registry stub: replace it
-        //   before testing it, rather than pinning placeholder answers.
+        // - src/registry root files 47.7%, src/lsp 59.8%, src/codegen 62.7%
+        // - src/observability/prompt-cache-measurement.ts 0%: it needs a real
+        //   API key, and 4.2 is the roadmap row that says so.
       },
       // Files matched by `include` are reported even when no test loads them.
       clean: true,
