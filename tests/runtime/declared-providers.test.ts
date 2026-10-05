@@ -285,36 +285,6 @@ describe('what the host owns, and what the file owns', () => {
   });
 });
 
-describe('the modes with no executor refuse by name', () => {
-  it.each([
-    [
-      'an ensemble with a judge',
-      `persona Arbiter { intent: "j" }
-persona A { intent: "a" providers { anthropic: 0.5  openai: 0.5  fuse: judge(Arbiter) } }`,
-      /ensemble judged by a persona \(ROADMAP 10\.5\)/,
-    ],
-    [
-      'an ensemble with a vote',
-      'persona A { intent: "a" providers { anthropic: 0.5  openai: 0.5  fuse: weighted_vote(yes, no) } }',
-      /ensemble decided by weighted_vote \(ROADMAP 10\.5\)/,
-    ],
-  ])('refuses %s, saying what is missing', (_label, program, expected) => {
-    const parsed = parse(program);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-
-    const runtime = createRuntime({
-      providers: new Map([
-        ['anthropic', source('anthropic')],
-        ['openai', source('openai')],
-      ]),
-    });
-
-    // Refused rather than ignored: a key that reads as a feature and acts on
-    // nothing is the defect this language is built against.
-    expect(() => runtime.load(parsed.value.program)).toThrow(expected);
-  });
-});
-
 /**
  * Routing picks one source per request by a deterministic rule, so a run of one
  * file is reproducible — the property the whole governed-execution design rests

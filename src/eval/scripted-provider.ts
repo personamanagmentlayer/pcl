@@ -38,7 +38,17 @@ export interface ScriptedTurn {
   readonly usage?: Partial<TokenUsage>;
 }
 
-/** Turns by persona name; `*` applies to personas without their own script. */
+/**
+ * Turns by persona name; `*` applies to personas without their own script.
+ *
+ * A key may also be `Persona@provider`, which wins over `Persona`. That is what
+ * lets **one** scripted provider serve a whole `providers { }` ensemble
+ * (ADR-011 D10): every source of an ensemble receives the same request, with
+ * the same persona in its metadata, so without the provider's own name in the
+ * key they would all read the same turns and an ensemble could not be replayed
+ * from a single instance. Registering one instance per source also works, and
+ * did before this key existed.
+ */
 export type Script = Readonly<Record<string, readonly ScriptedTurn[]>>;
 
 export interface ScriptedProviderOptions {
@@ -110,8 +120,16 @@ export class ScriptedProvider implements AIProvider {
     }
 
     const persona = request.metadata?.persona;
-    const key = persona ?? '*';
+    // `Persona@provider` first, so one instance can script each source of an
+    // ensemble; then the persona; then the catch-all.
+    const scoped =
+      persona !== undefined ? `${persona}@${this.name}` : undefined;
+    const key =
+      scoped !== undefined && this.script[scoped] !== undefined
+        ? scoped
+        : (persona ?? '*');
     const turns =
+      (scoped !== undefined ? this.script[scoped] : undefined) ??
       (persona !== undefined ? this.script[persona] : undefined) ??
       this.script['*'];
     const callIndex = this.callCounts.get(key) ?? 0;

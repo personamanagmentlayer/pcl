@@ -1,0 +1,302 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — the executor of a declared provider ensemble (ADR-011, ROADMAP 10.5)
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Every source is called, and their answers are fused. So one send costs **N**
+ * model calls, or **N + 1** with a judge — an exact count rather than a bound,
+ * because a judge may never be an ensemble (`E_SEMANTIC_041`) and no arc
+ * therefore leaves it.
+ *
+ * Like a chain and a route, an ensemble is an `AIProvider`, which keeps one
+ * invocation path. But an ensemble needs two things a provider cannot know: the
+ * persona's own contract, to check each candidate **before** the fusion
+ * (ADR-011 D8.1), and the judge persona, whose own contract applies to the
+ * fused answer (D8.2). Both are **injected** by the runtime as an
+ * {@link EnsembleHost}, so this module adds no second verification path — the
+ * host's `verifyCandidate` is the very method the persona uses on its own
+ * output.
+ *
+ * `capabilities.streaming` is false, deliberately: all candidates are needed
+ * before fusing, and a released byte cannot be withdrawn. The persona's
+ * `resolveStreamMode` then reports `buffered` with reason `provider`, which is
+ * the truth — this provider cannot stream (D10).
+ *
+ * @module @pcl/runtime/providers/declared-ensemble
+ */
+
+import type * as AST from '../../ast';
+import { WorkflowConfigurationError } from '../workflow/errors';
+import { intersectCapabilities } from './declared-chain';
+import {
+  assembleJudgePrompt,
+  normalizeWeights,
+  quorumShortfall,
+  tallyWeightedVote,
+  type Candidate,
+  type VoteTally,
+} from './fusion';
+import type {
+  AIProvider,
+  GenerationChunk,
+  GenerationRequest,
+  GenerationResponse,
+} from './index';
+
+/**
+ * What the runtime lends an ensemble: the two things a provider cannot know.
+ *
+ * `verifyCandidate` is the persona's **own** contract check, not a copy of it.
+ * `runJudge` runs the judge persona, so the judge's own contract applies to the
+ * text it produces without this module knowing a contract exists.
+ */
+export interface EnsembleHost {
+  /** Null when the candidate passes; otherwise why it was refused. */
+  verifyCandidate(text: string, id: string): Promise<string | null>;
+  /** Runs the judge on an assembled prompt. Absent for a `weighted_vote`. */
+  runJudge?(prompt: string): Promise<string>;
+}
+
+/** What an ensemble reports after answering, for the run record (D11). */
+export interface EnsembleOutcome {
+  readonly fusion: 'judge' | 'weighted_vote';
+  /** Every source, its share, and whether it reached the fusion. */
+  readonly candidates: readonly {
+    readonly provider: string;
+    readonly weight: number;
+    readonly discarded: string | null;
+  }[];
+  /** Share of the declared weight that answered and passed the contract. */
+  readonly participation: number;
+  /** The tally, for a vote. Null for a judge, which produces no evidence. */
+  readonly tally: VoteTally | null;
+}
+
+export class DeclaredEnsembleProvider implements AIProvider {
+  readonly name: string;
+  readonly capabilities;
+
+  private readonly sources: readonly {
+    readonly provider: string;
+    readonly weight: number | null;
+  }[];
+  private readonly members: ReadonlyMap<string, AIProvider>;
+  private readonly fusion: AST.PersonaProviderFusion;
+  private readonly quorum: number;
+  private readonly host: EnsembleHost;
+  private readonly personaName: string;
+  private lastOutcome: EnsembleOutcome | null = null;
+
+  constructor(
+    personaName: string,
+    sources: readonly {
+      readonly provider: string;
+      readonly weight: number | null;
+    }[],
+    members: ReadonlyMap<string, AIProvider>,
+    fusion: AST.PersonaProviderFusion,
+    quorum: number,
+    host: EnsembleHost
+  ) {
+    this.personaName = personaName;
+    this.sources = sources;
+    this.members = members;
+    this.fusion = fusion;
+    this.quorum = quorum;
+    this.host = host;
+    this.name = `ensemble(${sources.map((source) => source.provider).join(', ')})`;
+    this.capabilities = {
+      ...intersectCapabilities(
+        sources.map((source) => members.get(source.provider)!)
+      ),
+      // All candidates are needed before fusing, and a released byte cannot be
+      // withdrawn: an ensemble is always buffered (D10).
+      streaming: false,
+    };
+  }
+
+  /** The decision behind the last answer. Null before the first one. */
+  outcome(): EnsembleOutcome | null {
+    return this.lastOutcome;
+  }
+
+  async generateResponse(
+    request: GenerationRequest
+  ): Promise<GenerationResponse> {
+    const weights = normalizeWeights(this.sources);
+    const candidates = await this.collect(request, weights);
+
+    const shortfall = quorumShortfall(candidates, this.quorum);
+    if (shortfall) {
+      this.record(candidates, null);
+      throw new WorkflowConfigurationError(
+        `Ensemble of persona "${this.personaName}" cannot fuse: ${shortfall}. ` +
+          `Lower quorum:, or give the absent sources a smaller share.`
+      );
+    }
+
+    return this.fuse(request, candidates);
+  }
+
+  /**
+   * Yields the fused answer as one chunk.
+   *
+   * Reachable only by a caller that bypasses the persona — `capabilities.
+   * streaming` is false, so `PersonaInstance` buffers instead. Implemented
+   * rather than thrown so an ensemble is a complete `AIProvider`, and
+   * deliberately not incremental: there is nothing to stream before every
+   * candidate has answered.
+   */
+  async *streamResponse(
+    request: GenerationRequest
+  ): AsyncIterable<GenerationChunk> {
+    const response = await this.generateResponse(request);
+    yield { content: response.content, done: false };
+    yield { content: '', done: true, finishReason: response.finishReason };
+  }
+
+  /** Token count of the first source; see the chain for why not an average. */
+  countTokens(text: string): number {
+    const first = this.members.get(this.sources[0]!.provider);
+    return first?.countTokens(text) ?? Math.ceil(text.length / 4);
+  }
+
+  /**
+   * Calls every source, then checks each answer against the persona's contract.
+   *
+   * A source that fails is a discarded candidate rather than a failed send: the
+   * quorum decides whether the rest suffices. A candidate that fails the
+   * contract is discarded **here**, before the fusion, so a leaked secret is
+   * never laundered by a synthesis (D8.1).
+   */
+  private async collect(
+    request: GenerationRequest,
+    weights: ReadonlyMap<string, number>
+  ): Promise<readonly Candidate[]> {
+    const answers = await Promise.all(
+      this.sources.map(async (source) => {
+        const provider = this.members.get(source.provider)!;
+        try {
+          const response = await provider.generateResponse(request);
+          return {
+            source,
+            text: response.content,
+            error: null as string | null,
+          };
+        } catch (error) {
+          return {
+            source,
+            text: null,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      })
+    );
+
+    const candidates: Candidate[] = [];
+    for (const answer of answers) {
+      const weight = weights.get(answer.source.provider) ?? 0;
+
+      if (answer.text === null) {
+        candidates.push({
+          provider: answer.source.provider,
+          weight,
+          text: null,
+          discarded: 'provider-failed',
+          reason: answer.error ?? 'no answer',
+        });
+        continue;
+      }
+
+      const refusal = await this.host.verifyCandidate(
+        answer.text,
+        `${this.personaName}:${answer.source.provider}`
+      );
+      candidates.push({
+        provider: answer.source.provider,
+        weight,
+        text: answer.text,
+        discarded: refusal === null ? null : 'contract',
+        ...(refusal === null ? {} : { reason: refusal }),
+      });
+    }
+
+    return candidates;
+  }
+
+  private async fuse(
+    request: GenerationRequest,
+    candidates: readonly Candidate[]
+  ): Promise<GenerationResponse> {
+    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    if (this.fusion.kind === 'PersonaFusionWeightedVote') {
+      const options = this.fusion.options.map((option) => option.name);
+      const tally = tallyWeightedVote(candidates, options);
+      this.record(candidates, tally);
+
+      // An off-vocabulary candidate was discarded, so the quorum has to be
+      // re-checked against what actually voted: a vote decided by one source
+      // out of three, because the other two answered prose, is not a vote.
+      const voted = candidates.map((candidate) =>
+        tally.offVocabulary.includes(candidate.provider)
+          ? { ...candidate, discarded: 'off-vocabulary' as const }
+          : candidate
+      );
+      const shortfall = quorumShortfall(voted, this.quorum);
+      if (shortfall) {
+        throw new WorkflowConfigurationError(
+          `Ensemble of persona "${this.personaName}" cannot fuse: ${shortfall}. ` +
+            `Candidates outside the declared vocabulary are discarded, never rounded to the nearest option.`
+        );
+      }
+
+      if (tally.winner === null) {
+        throw new WorkflowConfigurationError(
+          `Ensemble of persona "${this.personaName}" has no winning option: ` +
+            (tally.tied.length > 0
+              ? `${tally.tied.join(' and ')} are tied. No tiebreak is invented — raise quorum:, change the weights, or fuse with a judge.`
+              : 'no candidate matched a declared option.')
+        );
+      }
+
+      // A vote returns the value voted for, not a candidate's prose.
+      return {
+        content: tally.winner,
+        finishReason: 'stop',
+        usage,
+      };
+    }
+
+    if (!this.host.runJudge) {
+      throw new WorkflowConfigurationError(
+        `Ensemble of persona "${this.personaName}" declares a judge, and the runtime supplied no way to run it`
+      );
+    }
+
+    this.record(candidates, null);
+    const content = await this.host.runJudge(
+      assembleJudgePrompt(request.prompt, candidates)
+    );
+    return { content, finishReason: 'stop', usage };
+  }
+
+  private record(
+    candidates: readonly Candidate[],
+    tally: VoteTally | null
+  ): void {
+    this.lastOutcome = {
+      fusion:
+        this.fusion.kind === 'PersonaFusionJudge' ? 'judge' : 'weighted_vote',
+      candidates: candidates.map((candidate) => ({
+        provider: candidate.provider,
+        weight: candidate.weight,
+        discarded: candidate.discarded,
+      })),
+      participation: candidates
+        .filter((candidate) => candidate.discarded === null)
+        .reduce((sum, candidate) => sum + candidate.weight, 0),
+      tally,
+    };
+  }
+}

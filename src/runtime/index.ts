@@ -79,6 +79,10 @@ import {
   type ProviderMetrics,
 } from './providers/declared-route';
 import {
+  DeclaredEnsembleProvider,
+  type EnsembleHost,
+} from './providers/declared-ensemble';
+import {
   isRetryable,
   PersonaContractError,
   ProviderInvocationError,
@@ -1191,6 +1195,36 @@ export class PersonaInstance {
    * The subject is model output: untrusted data, handed to the verifier as
    * data and never as a command (ADR-005 D5).
    */
+  /**
+   * Checks one piece of text against this persona's contract.
+   *
+   * Exists for a provider ensemble, which must check each candidate **before**
+   * fusing them (ADR-011 D8.1) and cannot reach a contract from inside an
+   * `AIProvider`. It is a thin wrapper over the very path `generateVerified`
+   * uses, never a copy: one verification, so an ensemble cannot be governed
+   * differently from a direct send.
+   *
+   * Returns null when the text passes, and otherwise the contract name and the
+   * verifier that refused it — never the text itself.
+   */
+  async verifyText(
+    text: string,
+    id: string,
+    options: InvocationOptions = {}
+  ): Promise<string | null> {
+    const contract = this.resolveContracts();
+    if (contract.length === 0) return null;
+
+    const violation = await this.checkContract(
+      { id, content: text },
+      contract,
+      options
+    );
+    return violation === null
+      ? null
+      : `contract "${violation.outcome.gate}" refused by ${violation.outcome.verifier} (${violation.status})`;
+  }
+
   private async checkContract(
     subject: { readonly id: string; readonly content: string },
     contract: readonly ResolvedContract[],
@@ -1810,6 +1844,15 @@ export class PersonaInstance {
         this.buildRequest(message, history, options)
       );
     } catch (error) {
+      // A classified failure keeps its class — the same rule `processStream`
+      // already applied, and this path did not. It matters now that a provider
+      // can be an ensemble or a chain: a tie in a weighted vote and a quorum
+      // shortfall are `WorkflowConfigurationError`, deterministic by
+      // construction, and wrapping them as a provider failure would make them
+      // **retryable and fallback-eligible** — a workflow would replay the same
+      // weights and get the same tie. A cancelled run was mis-classified the
+      // same way.
+      if (error instanceof WorkflowError) throw error;
       // Fail closed: a provider failure is never turned into response text.
       throw new ProviderInvocationError(this.state.name, provider.name, {
         cause: error,
@@ -3153,24 +3196,15 @@ export class Runtime {
     const block = effectiveProviders(effective);
     if (!block) return;
 
-    const mode = block.fuse
-      ? block.fuse.kind === 'PersonaFusionJudge'
-        ? 'an ensemble judged by a persona (ROADMAP 10.5)'
-        : 'an ensemble decided by weighted_vote (ROADMAP 10.5)'
-      : null;
-
-    // A fallback chain and a route both execute; `resolveDeclaredProvider`
-    // builds them, and refuses a provider the host never registered or a route
-    // its metrics cannot decide.
-    if (mode === null) return;
-
-    throw new WorkflowConfigurationError(
-      `Persona "${name}" declares providers { } — ${mode} — and this runtime does not execute it yet. ` +
-        `The block compiles and is fully checked (ADR-011, E_SEMANTIC_037-041); its executor is the next ` +
-        `commit of that phase. Declare a fallback chain or a route: instead — ` +
-        `or remove the block and pin a provider with setPersonaProvider / a tier. It is refused rather than ` +
-        `ignored: a declaration the runtime drops in silence is worse than one it rejects.`
-    );
+    // Every mode executes now (ROADMAP 10.2, 10.4, 10.5). The refusals that
+    // stood here while the executors were written are gone, which is what
+    // "refuse by name rather than ignore" was for: a temporary refusal, lifted
+    // mode by mode, instead of a declaration silently dropped.
+    //
+    // What is still refused belongs to the host's table, not to this phase, and
+    // `resolveDeclaredProvider` does it: an unregistered provider, a route no
+    // metric can decide, a judge the runtime cannot find.
+    void block;
   }
 
   /**
@@ -3180,14 +3214,115 @@ export class Runtime {
    * execute yet — `assertProvidersExecutable` has already refused those, so
    * reaching here with one is impossible rather than silently ignored.
    */
+  /**
+   * Builds the ensemble a `providers { fuse: … }` block declares.
+   *
+   * The two things a provider cannot know are lent to it (ADR-011 D8): this
+   * persona's own contract, looked up **lazily** by name, and the judge
+   * persona. Lazily because the judge may be declared after this persona in the
+   * same file, and because the instance being built is not registered yet — a
+   * callback resolves both at the moment a request is made, by which time the
+   * program is loaded.
+   */
+  private buildEnsemble(
+    name: string,
+    block: AST.PersonaProvidersDeclaration,
+    available: ReadonlyMap<string, AIProvider>
+  ): AIProvider {
+    const sources = block.sources.map((entry) => ({
+      provider: entry.name.name,
+      weight: entry.weight?.value ?? null,
+    }));
+
+    const missing = sources
+      .map((entry) => entry.provider)
+      .filter((provider) => !available.has(provider));
+    if (missing.length > 0) {
+      const known = [...available.keys()];
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" fuses provider${missing.length > 1 ? 's' : ''} ` +
+          `${missing.map((entry) => `"${entry}"`).join(', ')}, which the host has not registered. ` +
+          (known.length > 0
+            ? `Registered providers: ${known.join(', ')}.`
+            : 'No provider is registered: pass them as createRuntime({ providers: new Map([["anthropic", provider]]) }).')
+      );
+    }
+
+    const fusion = block.fuse!;
+    const judgeName =
+      fusion.kind === 'PersonaFusionJudge'
+        ? fusion.judge.typeName.parts.map((part) => part.name).join('::')
+        : null;
+
+    // Refused at load rather than at the fusion that would have needed it: a
+    // judge the runtime cannot find is a persona that cannot answer, and
+    // discovering that after N model calls would waste every one of them.
+    if (judgeName !== null && !this.resolvePersonaDeclaration(judgeName, '')) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" fuses with judge "${judgeName}", which the program does not declare and the runtime has not loaded (E_SEMANTIC_040)`
+      );
+    }
+
+    const host: EnsembleHost = {
+      verifyCandidate: async (text, id) => {
+        const persona = this.personas.get(name);
+        // Unreachable through a load: the instance is registered before any
+        // request reaches it. Fail closed rather than skip the contract.
+        if (!persona) {
+          throw new WorkflowConfigurationError(
+            `Persona "${name}" is not loaded, so its contract cannot check a candidate`
+          );
+        }
+        return persona.verifyText(text, id);
+      },
+      ...(judgeName === null
+        ? {}
+        : {
+            runJudge: async (prompt: string) => {
+              const judge = this.personas.get(judgeName);
+              if (!judge) {
+                throw new WorkflowConfigurationError(
+                  `Persona "${name}" fuses with judge "${judgeName}", which is not loaded`
+                );
+              }
+              // `process` applies the judge's **own** contract (D8.2), so this
+              // module needs to know nothing about contracts.
+              const answer = await judge.process({
+                id: generateId(),
+                from: name,
+                to: judgeName,
+                content: prompt,
+                metadata: {},
+                timestamp: new Date(),
+              });
+              return answer.content;
+            },
+          }),
+    };
+
+    return new DeclaredEnsembleProvider(
+      name,
+      sources,
+      available,
+      fusion,
+      // Default 1.0: every source answers, or the send fails. Fail-closed, like
+      // every other failure semantics in this runtime.
+      block.quorum?.value ?? 1,
+      host
+    );
+  }
+
   private resolveDeclaredProvider(
     name: string,
     effective: EffectivePersona
   ): AIProvider | null {
     const block = effectiveProviders(effective);
-    if (!block || block.fuse) return null;
+    if (!block) return null;
 
     const available = this.config.providers ?? new Map<string, AIProvider>();
+
+    if (block.fuse) return this.buildEnsemble(name, block, available);
+
     const route = routeOf(block);
 
     if (route === null) {

@@ -72,7 +72,14 @@ function untrusted(text: string): string {
   return escapeMarkup(sanitizeUntrustedText(text, MAX_REPORT_SECTION_CHARS));
 }
 
-function escapeMarkup(text: string): string {
+/**
+ * Escapes the markup that delimits an untrusted section.
+ *
+ * Exported because a provider ensemble hands model output to a judge persona
+ * and needs exactly this (ADR-011 threat model: injection **by a peer**). One
+ * escaping, not two — the second one is always the one that misses a case.
+ */
+export function escapeMarkup(text: string): string {
   return text
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
