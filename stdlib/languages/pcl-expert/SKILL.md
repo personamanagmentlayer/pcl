@@ -1,6 +1,6 @@
 ---
 name: pcl-expert
-version: 1.1.0
+version: 1.2.0
 description: >-
   Expert in Persona Control Language (PCL) - language design, compiler architecture,
   runtime systems, and ecosystem development. Use when the user mentions persona control
@@ -40,72 +40,49 @@ Master expert in **Persona Control Language (PCL)** - a domain-specific programm
 
 ## Advanced Features
 
-### Adaptive Intelligence (Phase 1.2)
+### What the runtime does for cost, quality and resilience
 
-```typescript
-// Learning and optimization systems
-interface AdaptiveIntelligence {
-  // Memory management
-  memory: {
-    store: MemoryStorage;
-    manager: MemoryManager;
-    knowledgeSharing: KnowledgeSharing;
-  };
+PCL has no adaptive-intelligence layer, and the choice is deliberate rather than
+pending. An earlier design described one — learned routing, dynamic weight
+adjustment, confidence-driven decisions — and it was **removed on 2026-10-07**:
+behaviour that changes with accumulated history is non-reproducible by
+construction, and reproducibility is the property the whole governed-execution
+design rests on. A run's cast is fixed at start, `pcl eval` replays offline with
+no key, gates produce SHA-256 evidence, and ADR-011 refused weighted traffic
+splitting for exactly this reason. ADR-012 then made a persona's identity
+signable — a signature over an artefact whose effective behaviour drifts would
+attest to nothing.
 
-  // Analytics and insights
-  analytics: {
-    performanceTracker: PerformanceTracker;
-    trendAnalyzer: TrendAnalyzer;
-    analyticsStore: AnalyticsStore;
-  };
+What exists instead, declared in the file and enforced:
 
-  // Intelligent routing
-  routing: {
-    router: IntelligentRouter;
-    taskClassifier: TaskClassifier;
-  };
+```pcl
+persona Auditor {
+  intent: "review a diff"
+  tier: balanced            // the host maps tiers to models
+  prompt_cache: true        // cache the system prompt; priced read vs write
 
-  // Response caching
-  cache: {
-    responseCache: ResponseCache;
-    semanticMatcher: SemanticMatcher;
-  };
+  providers {               // ADR-011: one of three mechanisms
+    anthropic, openai       // a fallback chain — resilience, x1
+    order: fastest          // or route: cost | quality | latency
+    retries: 2              // or fuse: judge(P) / weighted_vote(...)
+  }
 
-  // A/B testing
-  experiments: {
-    manager: ExperimentManager;
-    variantSelector: VariantSelector;
-    resultsAnalyzer: ResultsAnalyzer;
-  };
-
-  // Confidence scoring
-  confidence: {
-    scorer: ConfidenceScorer;
-    signalCollector: SignalCollector;
-    calibration: CalibrationEngine;
-  };
-
-  // Context management
-  context: {
-    windowManager: ContextWindowManager;
-    deduplication: Deduplication;
-    prioritization: Prioritization;
-    threading: Threading;
-  };
-
-  // Escalation management
-  escalation: {
-    manager: EscalationManager;
-    triggers: EscalationTriggers;
-  };
-
-  // Team optimization
-  teams: {
-    outcomeTracker: OutcomeTracker;
-    weightAdapter: WeightAdapter;
-  };
+  verify { secrets: "output.no-secrets" }   // a contract, fail-closed
 }
 ```
+
+- **Cost**: `tier`, `prompt_cache` with read/write pricing, per-persona cost and
+  token analytics on the event stream, and `tokenBudget` on the runtime —
+  cumulative, fail-closed, refusing a call on its worst case **before** the
+  provider is reached.
+- **Quality**: a `verify { }` contract decided by a verifier, not by a score;
+  `weighted_vote` for a multi-model decision whose tally is recorded and
+  checkable; a judge persona under its own contract.
+- **Resilience**: a declared fallback chain, `retry` with backoff and jitter,
+  `on_failure: escalate(P, N)`, `timeout`, and a 7-class failure taxonomy whose
+  matrix decides retry / escalate / fallback.
+- **Measurement** rather than adaptation: `pcl eval` is the offline harness, and
+  comparing two strategies belongs there — between runs, not per request.
 
 ### HTTP Registry Server
 
@@ -445,6 +422,16 @@ Detailed material lives alongside this skill and is read on demand:
 
 ## Version History
 
+- **v1.2.0** (2026-10-07): corrected the adaptive-intelligence section. It
+  described an `AdaptiveIntelligence` interface of nine sub-systems in which
+  five named types never existed (`TrendAnalyzer`, `IntelligentRouter`,
+  `SignalCollector`, `CalibrationEngine`, `ContextWindowManager`,
+  `EscalationTriggers`), and four of the modules behind it were removed the same
+  day because adaptive behaviour is non-reproducible by construction. Replaced
+  by what the runtime actually does for cost, quality and resilience — `tier`,
+  `prompt_cache`, `tokenBudget`, the `providers { }` mechanisms of ADR-011, the
+  `verify { }` contract, and `pcl eval` as the place where strategies are
+  compared.
 - **v1.0.0** (2026-01-31): Initial PCL Expert skill
   - Comprehensive compiler architecture coverage
   - Runtime systems and execution engine

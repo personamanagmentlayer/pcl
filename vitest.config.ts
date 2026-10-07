@@ -47,8 +47,6 @@ export default defineConfig({
         'src/runtime/events/index.ts',
         'src/runtime/events/adapters/index.ts',
         'src/runtime/events/handlers/index.ts',
-        'src/runtime/analytics/index.ts',
-        'src/runtime/confidence/index.ts',
       ],
       // Thresholds sit just under the measured values so a regression fails
       // the build. Target: 90% for production (per CLAUDE.md).
