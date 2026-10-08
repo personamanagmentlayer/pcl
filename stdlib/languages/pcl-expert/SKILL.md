@@ -1,6 +1,6 @@
 ---
 name: pcl-expert
-version: 1.2.0
+version: 1.2.1
 description: >-
   Expert in Persona Control Language (PCL) - language design, compiler architecture,
   runtime systems, and ecosystem development. Use when the user mentions persona control
@@ -422,16 +422,22 @@ Detailed material lives alongside this skill and is read on demand:
 
 ## Version History
 
+- **v1.2.1** (2026-10-08): corrects the count in the v1.2.0 note below.
+  **Five** named types never existed — `IntelligentRouter`, `SignalCollector`,
+  `CalibrationEngine`, `ContextWindowManager`, `EscalationTriggers` — and
+  `TrendAnalyzer` **did** exist (`src/runtime/analytics/trend-analyzer.ts`, a
+  class with 26 tests); it went with the analytics module. The earlier note
+  listed six names under the word "five" and put `TrendAnalyzer` among them: the
+  existence check had been run against the tree _after_ the module was already
+  deleted, so it reported absent what was merely gone.
 - **v1.2.0** (2026-10-07): corrected the adaptive-intelligence section. It
   described an `AdaptiveIntelligence` interface of nine sub-systems in which
-  five named types never existed (`TrendAnalyzer`, `IntelligentRouter`,
-  `SignalCollector`, `CalibrationEngine`, `ContextWindowManager`,
-  `EscalationTriggers`), and four of the modules behind it were removed the same
-  day because adaptive behaviour is non-reproducible by construction. Replaced
-  by what the runtime actually does for cost, quality and resilience — `tier`,
-  `prompt_cache`, `tokenBudget`, the `providers { }` mechanisms of ADR-011, the
-  `verify { }` contract, and `pcl eval` as the place where strategies are
-  compared.
+  several named types never existed (see v1.2.1 for the exact list), and four of
+  the modules behind it were removed the same day because adaptive behaviour is
+  non-reproducible by construction. Replaced by what the runtime actually does
+  for cost, quality and resilience — `tier`, `prompt_cache`, `tokenBudget`, the
+  `providers { }` mechanisms of ADR-011, the `verify { }` contract, and
+  `pcl eval` as the place where strategies are compared.
 - **v1.0.0** (2026-01-31): Initial PCL Expert skill
   - Comprehensive compiler architecture coverage
   - Runtime systems and execution engine

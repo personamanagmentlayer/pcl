@@ -82,6 +82,7 @@ import {
   DeclaredEnsembleProvider,
   type EnsembleHost,
 } from './providers/declared-ensemble';
+import { fitToContextWindow } from './context-budget';
 import { TokenBudget, TokenBudgetError } from './token-budget';
 import type { TokenBudgetConfig } from './token-budget';
 import {
@@ -643,6 +644,22 @@ export type RuntimeEvent =
         | 'no-provider';
       /** Characters emission lags by, so a violation is caught before release. */
       holdBackChars?: number;
+    }
+  | {
+      /**
+       * History was trimmed to fit the provider's context window.
+       *
+       * Emitted because dropping turns changes what the persona knows. A
+       * context silently rewritten is the defect the trimming exists to
+       * prevent, so the stream carries how many turns went and against which
+       * window — never their content.
+       */
+      type: 'persona:context-trimmed';
+      readonly persona: string;
+      readonly dropped: number;
+      readonly kept: number;
+      readonly estimatedTokens: number;
+      readonly window: number;
     }
   | { type: 'team:formed'; team: TeamState }
   | { type: 'team:disbanded'; team: TeamState }
@@ -1952,10 +1969,52 @@ ${request.prompt}`
     options: InvocationOptions
   ): GenerationRequest {
     const { config } = this.state;
+    const systemPrompt = this.buildSystemPrompt();
+
+    // The history is bounded by a **count of messages** (`context` size), and a
+    // model's window by **tokens**: the two are unrelated, so a persona at
+    // `standard` with a hundred long turns used to build a request the provider
+    // rejects — arriving as a retryable `ProviderInvocationError`, which made a
+    // workflow replay the same oversized request.
+    const fitted = this.provider
+      ? fitToContextWindow({
+          provider: this.provider,
+          persona: this.state.name,
+          systemPrompt,
+          prompt: message.content,
+          history,
+          // A window holds the prompt and the completion, so a declared
+          // `max_tokens` is counted against it — it is the ceiling the request
+          // will actually carry.
+          //
+          // Undeclared reserves **nothing**, and that is deliberate: a
+          // provider's advertised `maxTokens` is a ceiling on what may be
+          // *asked for*, not an estimate of what the answer will be. Using it
+          // reserved the entire window on any provider that advertises the two
+          // as equal — `ScriptedProvider` advertises 1,000,000 for both — so
+          // every persona without `max_tokens` was refused outright. The suite
+          // caught it in three places.
+          reserve: config.maxTokens ?? 0,
+        })
+      : null;
+
+    if (fitted && fitted.dropped > 0) {
+      // Announced: dropping turns changes what the persona knows, and a context
+      // silently rewritten is the defect this exists to prevent.
+      this.emit({
+        type: 'persona:context-trimmed',
+        persona: this.state.name,
+        dropped: fitted.dropped,
+        kept: fitted.history.length,
+        estimatedTokens: fitted.estimatedTokens,
+        window: fitted.window,
+      });
+    }
+
     return {
       prompt: message.content,
-      systemPrompt: this.buildSystemPrompt(),
-      history,
+      systemPrompt,
+      history: fitted ? fitted.history : history,
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       model: config.model ?? undefined,

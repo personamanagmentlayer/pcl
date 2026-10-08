@@ -387,6 +387,22 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         })
       );
 
+    case 'persona:context-trimmed':
+      return summary(
+        // A warning, not info: the persona answered with less than it was
+        // given, and a reader scanning for warnings is the one who needs to
+        // know that a conversation lost its beginning.
+        'warn',
+        `Persona "${event.persona}" dropped ${event.dropped} older turn(s) to fit a ${event.window}-token window (${event.kept} kept, ~${event.estimatedTokens} tokens sent)`,
+        {
+          persona: event.persona,
+          dropped: event.dropped,
+          kept: event.kept,
+          estimatedTokens: event.estimatedTokens,
+          window: event.window,
+        }
+      );
+
     default: {
       const unhandled: never = event;
       return summary(

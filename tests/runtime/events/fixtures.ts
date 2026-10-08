@@ -225,6 +225,14 @@ export function allEvents(): RuntimeEvent[] {
       messagesKept: 4,
       active: true,
     },
+    {
+      type: 'persona:context-trimmed',
+      persona: 'Auditor',
+      dropped: 3,
+      kept: 7,
+      estimatedTokens: 6_200,
+      window: 8_192,
+    },
     { type: 'session:marker', name: 'checkpoint' },
     {
       type: 'workflow:paused',

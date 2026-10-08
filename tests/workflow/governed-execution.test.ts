@@ -428,7 +428,11 @@ workflow W {
         toolCalling: false,
         vision: false,
         maxTokens: 1,
-        maxContextWindow: 1,
+        // A realistic window: this double exists to hang until it is aborted,
+        // and 1 was a don't-care. Since `buildRequest` fits a request to the
+        // provider's advertised window, a 1-token window is refused before the
+        // timeout can fire — correctly, but it would test the wrong thing.
+        maxContextWindow: 200_000,
         models: [],
       },
       countTokens: () => 1,
