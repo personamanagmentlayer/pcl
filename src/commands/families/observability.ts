@@ -382,6 +382,12 @@ function explain(
   const config = state.config;
   const verified = config.constraints.filter((c) => c.contract !== null);
   const guidance = config.constraints.filter((c) => c.contract === null);
+  const capabilities = persona.describeCapabilities();
+  // Declared and not offered is the case worth a line of its own: the file says
+  // the persona can do it and the model is never shown it (ADR-013 D3).
+  const withheld = capabilities.declared.filter(
+    (name) => !capabilities.offered.includes(name)
+  );
 
   const lines = [
     `${state.name} — ${config.intent || '(no intent declared)'}`,
@@ -418,6 +424,20 @@ function explain(
         ]
       : []),
     `  on violation:${config.onViolation.kind === 'fail' ? ' fail' : ` regenerate(${config.onViolation.attempts})`}`,
+    ...(capabilities.declared.length > 0
+      ? [
+          `  can invoke:  ${
+            capabilities.offered.length === 0
+              ? '(nothing — every declared capability is withheld by the tool policy)'
+              : capabilities.offered.join(', ')
+          }, over at most ${capabilities.rounds} round(s)`,
+          ...(withheld.length > 0
+            ? [
+                `  withheld:    ${withheld.join(', ')} — declared, and not offered to the model`,
+              ]
+            : []),
+        ]
+      : []),
     ...(verified.length > 0
       ? [
           '  constraints that are checked:',
@@ -440,6 +460,9 @@ function explain(
 
   return noop(lines.join('\n'), {
     persona: state.name,
+    capabilities: [...capabilities.offered],
+    capabilitiesWithheld: withheld,
+    capabilityRounds: capabilities.rounds,
     verified: config.verify.map((v) => v.name),
     checkedConstraints: verified.length,
     unverifiedConstraints: guidance.length,

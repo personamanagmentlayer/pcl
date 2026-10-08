@@ -19,6 +19,78 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added — declared capabilities: PCL governs an invocation it does not perform
+
+A `capability` declaration carries a **shape, never an implementation**
+(ADR-013). The host registers what runs, exactly as it already does for
+verifiers, providers and skill fragments; the grammar has **no syntax** for
+naming something to execute, so the property holds at the language level rather
+than as a promise in a document.
+
+```pcl
+capability Search {
+  description: "Search the corpus"
+  input  { query: String, limit: Int? }
+  output { results: Array<String>, total: Int }
+}
+
+persona Researcher {
+  intent: "answer from the corpus"
+  capabilities: [Search]
+  max_capability_rounds: 2
+}
+```
+
+On an invocation, in order: the capability must be one the persona **declares**
+and one its **tool policy permits** — a capability outside the policy is never
+_offered_, not offered and then refused; the arguments are validated against
+`input`, where a missing field, a wrong type and an **unknown** field each
+refuse and nothing is coerced (`"3"` is not `3`, and an undeclared field is
+refused rather than dropped); the host handler runs; the result is validated
+against `output`, because the host is trusted to run and not to return the
+declared shape; and the result reaches the next round inside
+`<capability_result>`, sanitized, truncated, escaped and announced as **data**.
+
+Each of those refusals goes back to the model as a message rather than failing
+the send: a model that mis-read its own tool can correct itself on the next
+round. A **permission** refusal is additionally audited.
+
+- **The loop is bounded.** `max_capability_rounds` (1-10, default **1**) means
+  `N` rounds is at most `N + 1` model calls — an exact cost readable in the
+  file. Reaching the bound while the model is still asking **fails closed**.
+- **The audit carries digests**, never the arguments or the result
+  (`persona:capability`).
+- **At load**, a capability the host registered no handler for is refused, as a
+  contract bound to an unregistered verifier is: a missing implementation must
+  never be a capability that silently does not run.
+- Four compile-time refusals: `E_SEMANTIC_042` (unknown capability),
+  `E_SEMANTIC_043` (a shape the runtime could not validate against),
+  `E_SEMANTIC_044` (a bound that bounds nothing, or out of range),
+  `E_SEMANTIC_045` (a capability the persona's own tool policy refuses).
+- All five targets carry it: the prompt (through the **same**
+  `buildCapabilityPrompt` the runtime uses), TypeScript (`<Name>Input`,
+  `<Name>Output`, `<Name>Handler`), JSON and YAML (the shapes, with a
+  read → write → read fixed point) and Markdown. `pcl eval` scripts capability
+  results, so a replay covers the one part of a send that leaves the process.
+- `explain` says what a persona may invoke, the bound, and anything **declared
+  and withheld**; `security audit` names the personas that can invoke one.
+
+**What a tool policy decides has changed by half.** `tools.allowlist` and
+`tools.denylist` now decide **what runs** for a declared capability, and remain
+a decision about a _claim_ for every other tool a model may announce.
+`tool_bindings` stays carried **deliberately**: it names an implementation.
+
+### Fixed — a `providers { }` block was dropped by every document export
+
+Surfaced while giving `capabilities` a document spelling: `src/loader/writer.ts`
+had no case for `PersonaProvidersDeclaration`, so a YAML or JSON export of a
+multi-provider persona (ADR-011) came back **running on the host default**,
+without a word — the same class of silent loss as the dropped `verify` block
+that module was written for. Both members now have a spelling that is written
+**and** read, with a fixed-point test per mechanism (chain, routing, judge,
+weighted vote), because a writer that kept only the sources would still pass a
+single fixture.
+
 ### Added — persona inheritance that never inherits a contract
 
 `persona B extends A` is back in the language (ADR-010), after ADR-009 D1 removed

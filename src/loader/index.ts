@@ -24,6 +24,7 @@ import {
   type DocumentFormat,
 } from './document';
 import { buildPersona } from './persona-builder';
+import { buildCapability } from './capability-builder';
 
 export type SourceFormat = 'pcl' | DocumentFormat;
 
@@ -66,6 +67,7 @@ export function formatOf(file: string): SourceFormat | null {
  */
 const PROGRAM_KEYS = new Set([
   'personas',
+  'capabilities',
   'teams',
   'workflows',
   'skills',
@@ -103,7 +105,28 @@ export function parseSource(
 
   const personas = programPersonas(document.root);
   const errors: PCLError[] = [...document.errors];
-  const statements: AST.PersonaDeclaration[] = [];
+  const statements: (AST.PersonaDeclaration | AST.CapabilityDeclaration)[] = [];
+
+  // Capability shapes come first, as `capability { }` declarations do in a
+  // file: a persona's `capabilities: [...]` resolves against them, and a
+  // document that carried the list without the shapes would re-import as a
+  // program whose personas cannot be loaded at all (ADR-013 D1).
+  const capabilities = programCapabilities(document.root);
+  if (capabilities !== null) {
+    for (const item of capabilities.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"capabilities.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildCapability(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.capability) statements.push(built.capability);
+    }
+  }
 
   if (personas === null) {
     const built = buildPersona(document.root, {
@@ -175,6 +198,19 @@ export function parseFile(
 }
 
 /**
+ * The `capabilities` mapping of a program document, or null.
+ *
+ * A **mapping** only: a standalone persona's `capabilities:` is a *list* of
+ * names, which is the same one-token disambiguation the grammar uses, so the
+ * two spellings of one word can never be confused for each other.
+ */
+function programCapabilities(root: DocMap): DocMap | null {
+  const capabilities = field(root, 'capabilities');
+  if (capabilities === undefined || capabilities.kind !== 'map') return null;
+  return capabilities;
+}
+
+/**
  * The `personas` mapping of a program document, or null when the document is a
  * standalone persona.
  *
@@ -220,11 +256,20 @@ export {
 export {
   personaToNative,
   personaToDocument,
+  capabilityToNative,
+  capabilityToDocument,
+  capabilityTypeName,
   canRoundTrip,
   unwritableMembers,
   type PlainObject,
   type PlainValue,
 } from './writer';
+
+export {
+  buildCapability,
+  CAPABILITY_KEYS,
+  type BuiltCapability,
+} from './capability-builder';
 
 export {
   buildPersona,

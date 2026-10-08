@@ -197,6 +197,17 @@ export class Parser {
     // Modifiers
     const modifiers = this.parseModifiers();
 
+    // `capability Search { … }` is contextual: the word is not reserved, so a
+    // file that uses it as an identifier still parses (the rule `verify` and
+    // `on_violation` already follow).
+    if (
+      this.peek().type === TokenType.IDENTIFIER &&
+      this.peek().value === 'capability' &&
+      this.peekNext()?.type === TokenType.IDENTIFIER
+    ) {
+      return this.parseCapabilityDeclaration(decorators, modifiers);
+    }
+
     // Declaration keywords
     if (this.check(TokenType.KEYWORD)) {
       const keyword = this.peek().value;
@@ -416,6 +427,19 @@ export class Parser {
 
     if (this.checkContextual('providers', TokenType.LBRACE)) {
       return this.parsePersonaProvidersDeclaration();
+    }
+
+    // `capabilities: [Search]` is the PCL construct (ADR-013 D3). The ARAL
+    // persona manifest also has a `capabilities:` **section**, which carries an
+    // object — so the two are told apart by the token after the colon, the same
+    // one-token disambiguation that keeps `budget: Number` a type annotation.
+    // One key, two meanings, and the bracket decides: `[` declares capabilities
+    // this persona may invoke, `{` is a manifest section describing it.
+    if (
+      this.checkContextual('capabilities', TokenType.COLON) &&
+      this.peekAhead(2)?.type === TokenType.LBRACKET
+    ) {
+      return this.parsePersonaCapabilitiesDeclaration();
     }
 
     // Method (fn keyword)
@@ -763,6 +787,124 @@ export class Parser {
    * (`E_SEMANTIC_037`–`041`) rather than a parse error pointing at a brace. The
    * one thing refused here is a shape the AST cannot represent.
    */
+  /**
+   * `capability Search { description: "…" input { … } output { … } }`
+   * (ADR-013 D1).
+   *
+   * A shape and nothing else: there is no syntax here for code, a path, a
+   * command or a URL, which is how "PCL executes nothing" stays a property of
+   * the grammar rather than a promise in a document.
+   */
+  private parseCapabilityDeclaration(
+    decorators: AST.Decorator[],
+    modifiers: AST.Modifier[]
+  ): AST.CapabilityDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `capability`
+    const id = this.parseIdentifier();
+    this.expect(TokenType.LBRACE, 'Expected "{" to open the capability body');
+
+    let description: AST.StringLiteral | null = null;
+    let input: AST.CapabilityShape | null = null;
+    let output: AST.CapabilityShape | null = null;
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const member = this.parseIdentifier();
+      switch (member.name) {
+        case 'description':
+          this.expect(TokenType.COLON, 'Expected ":" after "description"');
+          description = this.parseStringLiteral();
+          break;
+        case 'input':
+          input = this.parseCapabilityShape();
+          break;
+        case 'output':
+          output = this.parseCapabilityShape();
+          break;
+        default:
+          this.error(
+            `Unknown capability member "${member.name}": a capability declares description, input and output — and nothing that could execute`
+          );
+      }
+      if (!this.match(TokenType.COMMA)) this.consumeOptionalSemicolon();
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the capability body');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'CapabilityDeclaration',
+      decorators,
+      modifiers,
+      id,
+      description,
+      input,
+      output,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `{ query: String, limit: Int? }` — named fields with declared types. */
+  private parseCapabilityShape(): AST.CapabilityShape {
+    const start = this.peek().span.start;
+    this.expect(TokenType.LBRACE, 'Expected "{" to open the shape');
+
+    const fields: AST.CapabilityField[] = [];
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const fieldStart = this.peek().span.start;
+      const name = this.parseIdentifier();
+      this.expect(
+        TokenType.COLON,
+        `Expected ":" after field "${name.name}", then its type`
+      );
+      const type = this.parseType();
+      // `Int?` marks the field optional, the spelling the language already
+      // uses for an optional member.
+      const optional = this.match(TokenType.QUESTION);
+      fields.push({
+        kind: 'CapabilityField',
+        name,
+        type,
+        optional,
+        span: this.makeSpan(fieldStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) this.consumeOptionalSemicolon();
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the shape');
+    return {
+      kind: 'CapabilityShape',
+      fields,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `capabilities: [Search, Fetch]` on a persona (ADR-013 D3). */
+  private parsePersonaCapabilitiesDeclaration(): AST.PersonaCapabilitiesDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `capabilities`
+    this.expect(TokenType.COLON, 'Expected ":" after "capabilities"');
+    this.expect(
+      TokenType.LBRACKET,
+      'Expected "[" — capabilities are a list, e.g. capabilities: [Search]'
+    );
+
+    const capabilities: AST.TypeReference[] = [];
+    while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+      capabilities.push(this.parseTypeReference());
+      if (!this.match(TokenType.COMMA)) break;
+    }
+
+    this.expect(TokenType.RBRACKET, 'Expected "]" to end the capability list');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaCapabilitiesDeclaration',
+      capabilities,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
   private parsePersonaProvidersDeclaration(): AST.PersonaProvidersDeclaration {
     const start = this.peek().span.start;
     this.advance(); // contextual `providers`
@@ -4779,6 +4921,11 @@ export class Parser {
 
   private peekNext(): Token | undefined {
     return this.tokens[this.current + 1];
+  }
+
+  /** The token `offset` places ahead, for a disambiguation one is not enough for. */
+  private peekAhead(offset: number): Token | undefined {
+    return this.tokens[this.current + offset];
   }
 
   private previous(): Token {

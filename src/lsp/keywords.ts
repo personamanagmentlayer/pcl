@@ -37,6 +37,23 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
     detail: 'Declaration',
   },
   {
+    keyword: 'capability',
+    category: PCLKeywordCategory.Declaration,
+    documentation:
+      'Define a capability: a shape a persona may ask for. Carries input and ' +
+      'output schemas and never an implementation — the host registers what runs.',
+    detail: 'Declaration',
+  },
+  {
+    keyword: 'capabilities',
+    category: PCLKeywordCategory.Clause,
+    documentation:
+      'capabilities: [Search] — what this persona may ask for. Declaring one ' +
+      'does not grant it: the tool allowlist governs invocation, and an ' +
+      'inherited boundary only narrows.',
+    detail: 'Persona member',
+  },
+  {
     keyword: 'interface',
     category: PCLKeywordCategory.Declaration,
     documentation:

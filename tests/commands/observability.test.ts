@@ -534,3 +534,95 @@ persona Reporter {
     }
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                   DECLARED CAPABILITIES (ADR-013 D3, D4, D6)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('what an operator can see about a declared capability', () => {
+  const SOURCE = `capability Search {
+  description: "Search the corpus"
+  input { query: String }
+  output { ok: Bool }
+}
+
+capability Delete {
+  input { id: String }
+  output { ok: Bool }
+}
+
+persona Researcher {
+  intent: "answer from the corpus"
+  capabilities: [Search]
+  max_capability_rounds: 2
+}
+`;
+
+  function withCapabilities(source = SOURCE) {
+    const parsed = parse(source);
+    if (!parsed.ok) throw new Error('parse');
+    expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
+
+    const runtime = createRuntime({
+      capabilities: new Map([
+        ['Search', async () => ({ ok: true })],
+        ['Delete', async () => ({ ok: true })],
+      ]),
+    });
+    runtime.setDefaultProvider(
+      new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } })
+    );
+    runtime.load(parsed.value.program);
+    return runtime;
+  }
+
+  it('explain says what the persona may invoke, and the bound', async () => {
+    const result = await run(withCapabilities(), '/persona explain Researcher');
+
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain('can invoke:  Search, over at most 2');
+    expect(result.data?.capabilities).toEqual(['Search']);
+    expect(result.data?.capabilityRounds).toBe(2);
+  });
+
+  it('explain says nothing about capabilities when none is declared', async () => {
+    const result = await run(build(), '/persona explain Auditor');
+
+    expect(result.summary).not.toContain('can invoke');
+    expect(result.data?.capabilities).toEqual([]);
+  });
+
+  it('explain names a capability that is declared and withheld', async () => {
+    // The file says the persona can do it and the model is never shown it. An
+    // operator who narrowed the policy after load gets to see the consequence.
+    const runtime = withCapabilities();
+    runtime.getPersona('Researcher')!.configure({
+      manifestPolicy: {
+        toolPolicy: { allowlist: [], denylist: [] },
+        forbidCredentialExposure: false,
+      },
+    });
+
+    const result = await run(runtime, '/persona explain Researcher');
+
+    expect(result.summary).toContain('every declared capability is withheld');
+    expect(result.summary).toContain('Search — declared, and not offered');
+    expect(result.data?.capabilitiesWithheld).toEqual(['Search']);
+  });
+
+  it('security audit reports a persona that can invoke one', async () => {
+    const result = await run(withCapabilities(), '/persona security audit');
+
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain('can invoke Search (×2)');
+    expect(result.summary).toContain('1 persona(s) can invoke a capability');
+    // The division of responsibility, stated where an auditor reads it.
+    expect(result.summary).toContain('what the capability');
+  });
+
+  it('security audit says nothing of the sort when none is declared', async () => {
+    const result = await run(build(), '/persona security audit');
+
+    expect(result.summary).not.toContain('can invoke');
+  });
+});

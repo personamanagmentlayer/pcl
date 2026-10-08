@@ -116,16 +116,20 @@ function verify(
  * with ten of those and no `verify` block is unguarded, however it reads.
  */
 function audit(context: CommandContext): CommandResult {
-  const personas = context.runtime.getAllPersonas().map((p) => p.getState());
+  const loaded = context.runtime.getAllPersonas();
 
-  if (personas.length === 0) {
+  if (loaded.length === 0) {
     return noop('No persona is loaded, so there is nothing to audit', {
       personas: 0,
     });
   }
 
-  const rows = personas.map((state) => {
+  const rows = loaded.map((persona) => {
+    const state = persona.getState();
     const config = state.config;
+    // A capability is the one surface that leaves the process, so an audit that
+    // did not name it would miss the broadest thing a persona can do.
+    const capabilities = persona.describeCapabilities();
     const verified = config.constraints.filter((c) => c.contract !== null);
     const unverified = config.constraints.filter((c) => c.contract === null);
     return {
@@ -138,10 +142,13 @@ function audit(context: CommandContext): CommandResult {
       toolPolicy: config.manifestPolicy?.toolPolicy !== null,
       credentialPolicy:
         config.manifestPolicy?.forbidCredentialExposure ?? false,
+      capabilities: capabilities.offered,
+      capabilityRounds: capabilities.rounds,
     };
   });
 
   const ungoverned = rows.filter((row) => row.contracts.length === 0);
+  const invoking = rows.filter((row) => row.capabilities.length > 0);
   const declarative = rows.filter(
     (row) => row.contracts.length === 0 && row.unverifiedConstraints > 0
   );
@@ -157,8 +164,20 @@ function audit(context: CommandContext): CommandResult {
         }` +
         `, ${row.verifiedConstraints} checked / ${row.unverifiedConstraints} unchecked constraint(s)` +
         (row.toolPolicy ? ', tool policy' : '') +
-        (row.credentialPolicy ? ', credential policy' : '')
+        (row.credentialPolicy ? ', credential policy' : '') +
+        (row.capabilities.length > 0
+          ? `, can invoke ${row.capabilities.join('/')} (×${row.capabilityRounds})`
+          : '')
     ),
+    ...(invoking.length > 0
+      ? [
+          '',
+          `${invoking.length} persona(s) can invoke a capability: ` +
+            `${invoking.map((row) => row.name).join(', ')}. ` +
+            'PCL validates the arguments and the result; what the capability ' +
+            "does is the host's, and its result reaches the prompt as data.",
+        ]
+      : []),
     ...(declarative.length > 0
       ? [
           '',

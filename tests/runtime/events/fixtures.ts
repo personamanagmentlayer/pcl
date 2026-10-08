@@ -233,6 +233,19 @@ export function allEvents(): RuntimeEvent[] {
       estimatedTokens: 6_200,
       window: 8_192,
     },
+    {
+      // Served, with digests and no values: an exported run record must not
+      // carry a capability's arguments (ADR-013 D6).
+      type: 'persona:capability',
+      persona: 'Auditor',
+      capability: 'Search',
+      outcome: 'served',
+      argumentsDigest:
+        'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+      resultDigest:
+        'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+      durationMs: 42,
+    },
     { type: 'session:marker', name: 'checkpoint' },
     {
       type: 'workflow:paused',

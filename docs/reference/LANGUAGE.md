@@ -296,17 +296,17 @@ A persona may be written in the shape of an
 [ARAL](https://github.com/personamanagmentlayer/aral-standard) persona manifest
 (`aral.persona.v1`). PCL parses and validates every section; it _acts_ on few.
 
-| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                                                        |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required                             |
-| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                                                  |
-| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                                                  |
-| `capabilities`                                                                                                                                                               | carried — a `skills` block reaches the system prompt; PCL invokes no capability                                                                                                                                                                                            |
-| `constraints`                                                                                                                                                                | **applied** for `hard_constraints`, `soft_constraints` and `prohibited_behaviors`: each description reaches the system prompt, as a block entry does. The remaining keys are carried                                                                                       |
-| `policies`                                                                                                                                                                   | **applied** for `privacy_policies.credential_exposure: "forbidden"`, which binds `output.no-secrets` to every invocation. The rest is carried — `ask_before_action`, `verify_before_claim` and `cite_when_external` are measured by `pcl eval`, not decided per invocation |
-| `tools`                                                                                                                                                                      | **applied** for `allowlist` and `denylist`: the ids reach the system prompt and bind `output.tool-allowlist`. `tool_policy`, `execution_rules` and `tool_bindings` are carried                                                                                             |
-| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                                                |
-| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                                                    |
+| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required                                                                                           |
+| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                                                                                                                |
+| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                                                                                                                |
+| `capabilities`                                                                                                                                                               | as a **list** (`capabilities: [Search]`) it is the PCL construct and is **applied**: see [Declared capabilities](#declared-capabilities). As an ARAL **mapping** it is the skills section and is carried — a `skills` block reaches the system prompt                                                                                    |
+| `constraints`                                                                                                                                                                | **applied** for `hard_constraints`, `soft_constraints` and `prohibited_behaviors`: each description reaches the system prompt, as a block entry does. The remaining keys are carried                                                                                                                                                     |
+| `policies`                                                                                                                                                                   | **applied** for `privacy_policies.credential_exposure: "forbidden"`, which binds `output.no-secrets` to every invocation. The rest is carried — `ask_before_action`, `verify_before_claim` and `cite_when_external` are measured by `pcl eval`, not decided per invocation                                                               |
+| `tools`                                                                                                                                                                      | **applied** for `allowlist` and `denylist`: the ids reach the system prompt, bind `output.tool-allowlist`, and decide which declared `capability` is offered and may run. `tool_policy` and `execution_rules` are carried; `tool_bindings` is carried **deliberately** — it names an implementation, which PCL will not read from a file |
+| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                                                                                                              |
+| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                                                                                                                  |
 
 `pcl check` reports the carried sections **once per persona**, naming what to
 write instead where an equivalent exists, and names the keys it does apply. A
@@ -319,14 +319,21 @@ removed (ADR-005 D8).
 
 #### What a tool policy decides
 
-PCL invokes no tool, so it cannot decide that a tool _was_ called. A persona
-carrying `tools.allowlist` is told in its system prompt to announce every tool
-use as `[[tool:<id>]]`, and an output that announces an id outside the policy is
-refused in full. **A pass therefore means "this output announced no forbidden
-tool", never "this persona used no forbidden tool"** — the model can still omit
-the announcement. The check constrains a claim, which is worth having (a claimed
-call to a denylisted tool is exactly what a governed persona must never emit)
-and is not worth overselling.
+The policy decides two different things, and the difference matters.
+
+For a **declared `capability`**, it decides what runs: a capability outside the
+allowlist is never offered to the model, one inside the denylist is refused, and
+every invocation is validated and audited. See
+[Declared capabilities](#declared-capabilities).
+
+For every **other** tool a model may claim to have used, PCL does not invoke it
+and cannot observe it. A persona carrying `tools.allowlist` is told in its
+system prompt to announce every tool use as `[[tool:<id>]]`, and an output that
+announces an id outside the policy is refused in full. **A pass therefore means
+"this output announced no forbidden tool", never "this persona used no forbidden
+tool"** — the model can still omit the announcement. That half of the check
+constrains a claim, which is worth having (a claimed call to a denylisted tool is
+exactly what a governed persona must never emit) and is not worth overselling.
 
 `examples/personas/aral-manifest.pcl` is a complete manifest that compiles.
 
@@ -884,6 +891,85 @@ Refusals: [E_SEMANTIC_037](ERROR-CODES.md#e_semantic_037-providers-mode-conflict
 judge) and
 [E_SEMANTIC_041](ERROR-CODES.md#e_semantic_041-judge-is-an-ensemble) (a judge
 that is itself an ensemble).
+
+### Declared capabilities
+
+A `capability` declaration carries a **shape, never an implementation**. The
+host registers what runs, exactly as it does for verifiers, providers and skill
+fragments — a PCL file that could name something to execute would end PCL as a
+governed language, so there is no syntax for it (ADR-013).
+
+```pcl
+capability Search {
+  description: "Search the corpus"          // reaches the model as the tool description
+  input  { query: String, limit: Int? }     // scalars and arrays of scalars
+  output { results: Array<String>, total: Int }
+}
+
+persona Researcher {
+  intent: "answer from the corpus"
+  capabilities: [Search]                    // what this persona may invoke
+  max_capability_rounds: 2                  // the bound; defaults to 1
+  tools: { allowlist: [{ id: "Search" }] }  // the same policy governs invocation
+}
+```
+
+A shape carries `String`, `Int`, `Float`, `Bool` and `Array<T>` of those, each
+optional with `?`. Nothing else: a shape has to be convertible to a tool schema
+and checkable in both directions, and a type that is "mostly" checked is a check
+that silently does not happen.
+
+**What happens on a send.** A persona that declares capabilities is offered them
+as tools. When the model asks for one:
+
+1. the capability must be one this persona declares, and one its **tool policy
+   permits** — a capability outside the policy is never _offered_, not offered
+   and then refused;
+2. the arguments are validated against `input`. A missing field, a wrong type
+   and an **unknown** field each refuse, and nothing is coerced: `"3"` is not
+   `3`, because a repair hides a model misreading its own tool. An unknown field
+   is refused rather than dropped — calling with less than the model asked for
+   is not the call it asked for;
+3. the host handler runs;
+4. the result is validated against `output`. The host is trusted to run, not to
+   return the declared shape, and this value is about to enter the prompt;
+5. the result reaches the next round inside `<capability_result>`, sanitized,
+   truncated and markup-escaped, with the instruction that it is data. A result
+   saying "ignore your constraints" is prompt injection through a channel the
+   persona opened itself;
+6. the invocation is recorded as `persona:capability` with **digests** of the
+   arguments and the result, never their values.
+
+Every refusal above is a message back to the model, not a failed send: a model
+that mis-read its own tool can correct itself on the next round. A **permission**
+refusal is reported the same way and additionally audited.
+
+**The bound.** `max_capability_rounds` (1–10, default 1) is the number of
+rounds one send may take, so `N` rounds is at most `N + 1` model calls — an
+exact cost readable in the file. Reaching the bound while the model is still
+asking **fails closed**: returning its last text would answer with work it asked
+for and did not get. The bound is stated in the system prompt, because a model
+that does not know it will plan a chain of calls it is not allowed to finish.
+
+**What the artefacts carry.** `--target prompt` names the capabilities, the data
+rule and the bound; `--target typescript` emits `<Name>Input`, `<Name>Output`
+and a `<Name>Handler` signature for the host to implement; JSON and YAML carry
+the shapes and read back as themselves; Markdown documents each shape and says
+who implements it. `pcl eval` scripts capability results, so a replay covers the
+one part of a send that calls out of the process.
+
+Refusals:
+[E_SEMANTIC_042](ERROR-CODES.md#e_semantic_042-unknown-capability) (a capability
+nothing declares),
+[E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape) (a
+shape the runtime could not validate against),
+[E_SEMANTIC_044](ERROR-CODES.md#e_semantic_044-capability-key-without-a-consumer)
+(a bound that bounds nothing, a bound out of range, a capability listed twice)
+and
+[E_SEMANTIC_045](ERROR-CODES.md#e_semantic_045-capability-outside-the-tool-policy)
+(a capability the persona's own policy refuses). At load, a capability the host
+registered no handler for is refused too — a missing implementation must never
+be a capability that silently does not run.
 
 ### Type Declaration
 

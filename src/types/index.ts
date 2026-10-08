@@ -512,6 +512,32 @@ export const ErrorCode = {
    * rather than detected — and the cost of a send is an exact N + 1.
    */
   SEMANTIC_PROVIDERS_JUDGE_IS_ENSEMBLE: 'E_SEMANTIC_041',
+  /** `capabilities: [X]` where X is not a declared capability (ADR-013 D1). */
+  SEMANTIC_UNKNOWN_CAPABILITY: 'E_SEMANTIC_042',
+  /**
+   * A capability shape the runtime could not validate against (ADR-013 D2).
+   *
+   * No `output` block (there would be nothing to check the host's result
+   * against), a duplicate field, or a type that has no place in a tool schema.
+   * Refused rather than approximated: a shape that is "mostly" checked is a
+   * check that silently does not happen.
+   */
+  SEMANTIC_INVALID_CAPABILITY_SHAPE: 'E_SEMANTIC_043',
+  /**
+   * A capability key nothing consumes, or outside its bound (ADR-013 D4).
+   *
+   * `max_capability_rounds` on a persona that declares no capability, a bound
+   * outside its range, or the same capability listed twice.
+   */
+  SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER: 'E_SEMANTIC_044',
+  /**
+   * A persona declares a capability its own tool policy refuses (ADR-013 D3).
+   *
+   * Decidable from the file, so it is a compile error rather than a silent
+   * non-invocation at run time: a persona that lists a capability it may never
+   * use is describing something it cannot do.
+   */
+  SEMANTIC_CAPABILITY_OUTSIDE_POLICY: 'E_SEMANTIC_045',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -656,6 +682,23 @@ export const PROVIDER_SOURCE_LIMITS = { min: 1, max: 5 } as const;
  * of the weight.
  */
 export const PROVIDER_QUORUM_LIMITS = { min: 0, max: 1 } as const;
+
+/**
+ * Rounds of capability invocation one send may take (ADR-013 D4).
+ *
+ * Each round is a model call, so `N` rounds is at most `N + 1` calls — an exact
+ * count, like an ensemble's. The default is **1**, not unbounded: the default of
+ * a loop may not be "forever", and a persona that wants more says so.
+ */
+export const CAPABILITY_ROUND_LIMITS = { min: 1, max: 10 } as const;
+
+/** Types a capability shape may use, because a tool schema can carry them. */
+export const CAPABILITY_SCALAR_TYPES = [
+  'String',
+  'Int',
+  'Float',
+  'Bool',
+] as const;
 
 /** Options `weighted_vote(…)` needs before a tally means anything (D5). */
 export const PROVIDER_VOTE_OPTION_LIMITS = { min: 2, max: 16 } as const;

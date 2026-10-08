@@ -63,6 +63,7 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'persona:despawned': 'Persona Instances Removed',
     'persona:swapped': 'Persona Swapped',
     'persona:context-trimmed': 'Persona Context Trimmed',
+    'persona:capability': 'Persona Capability',
     'persona:message': 'Persona Message Received',
     'persona:response': 'Persona Responded',
     'persona:contract-failed': 'Persona Contract Violated',

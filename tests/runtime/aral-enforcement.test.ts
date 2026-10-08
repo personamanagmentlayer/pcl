@@ -7,8 +7,11 @@
  * every key marked `applied` is exercised here, and removing the enforcement
  * breaks a test rather than quietly turning a control back into a comment.
  *
- * What is deliberately *not* claimed: PCL invokes no tool, so the tool policy
- * decides what an output announces, never what ran (ADR-005 D6).
+ * What the tool policy decides changed with ADR-013: it governs the invocation
+ * of a declared `capability` — which is what ran — and for every other tool a
+ * model may claim, it still decides only what the output **announces**
+ * (ADR-005 D6). The invocation half is held by
+ * `tests/runtime/declared-capabilities.test.ts`.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 

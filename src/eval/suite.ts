@@ -26,6 +26,17 @@ const turnSchema = z
     finishReason: z
       .enum(['stop', 'length', 'tool_use', 'error', 'cancelled'])
       .optional(),
+    toolCalls: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1),
+            arguments: z.record(z.unknown()),
+            id: z.string().min(1).optional(),
+          })
+          .strict()
+      )
+      .optional(),
     usage: z
       .object({
         promptTokens: z.number().int().nonnegative().optional(),
@@ -74,6 +85,15 @@ const caseSchema = z
               status: z.enum(['pass', 'fail', 'error']),
               summary: z.string().optional(),
             })
+            .strict()
+        )
+      )
+      .optional(),
+    capabilities: z
+      .record(
+        z.array(
+          z
+            .object({ result: z.unknown(), error: z.string().optional() })
             .strict()
         )
       )

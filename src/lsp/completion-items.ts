@@ -269,12 +269,13 @@ function getPropertyDocumentation(
       purpose: 'ARAL: objectives, success criteria, non-goals — documentary',
       behavior_contract:
         'ARAL: stance, reasoning, output contract — carried; use tone/depth/verbosity/output_format to affect the prompt',
-      capabilities: 'ARAL: skills and supported tasks — carried',
+      capabilities:
+        'capabilities: [Search] — the capabilities this persona may invoke (applied). As a mapping it is the ARAL skills section instead, which is carried',
       knowledge: 'ARAL: retrieval and grounding policy — carried, no RAG layer',
       policies:
         'ARAL: decision policies — carried; workflow when/retry/gates are the enforced ones',
       tools:
-        'ARAL: tool policy and allowlist — carried, the runtime invokes no tool',
+        'ARAL: tool policy and allowlist — applied: the ids decide which declared capability is offered and may run, and bind output.tool-allowlist for what an output announces',
       security:
         'ARAL: trust model, signature, authorization — carried, not verified',
       governance: 'ARAL: owner, approvals, change management — carried',

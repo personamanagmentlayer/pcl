@@ -72,6 +72,9 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'verify',
   'on_violation',
   'on_stream',
+  'capabilities',
+  'max_capability_rounds',
+  'providers',
 ];
 
 /** Native keys whose value is a plain scalar property of the persona. */
@@ -88,6 +91,7 @@ const SCALAR_KEYS: ReadonlyMap<
   ['max_tokens', 'number'],
   ['tier', 'word'],
   ['prompt_cache', 'boolean'],
+  ['max_capability_rounds', 'number'],
 ]);
 
 const COMPARISON_OPERATORS: readonly string[] = [
@@ -260,6 +264,15 @@ class PersonaBuilder {
       return;
     }
 
+    // `capabilities:` is both a PCL construct and an ARAL manifest section. A
+    // list is the construct, a mapping is the section — the same one-token
+    // disambiguation the `.pcl` grammar uses, so a file and a document can
+    // never read the same persona two different ways.
+    if (key === 'capabilities' && value.kind === 'seq') {
+      this.readCapabilities(value);
+      return;
+    }
+
     if (this.schema === 'aral' && isAralSection(key)) {
       // Carried into the AST as the manifest property a `.pcl` persona writes,
       // so ADR-005 6.6 validates it with no new code.
@@ -304,6 +317,9 @@ class PersonaBuilder {
         return;
       case 'on_stream':
         this.readOnStream(value);
+        return;
+      case 'providers':
+        this.readProviders(value);
         return;
     }
 
@@ -669,6 +685,257 @@ class PersonaBuilder {
       mode,
       span: value.span,
     });
+  }
+
+  /** `capabilities: [Search, Fetch]` (ADR-013 D3). */
+  private readCapabilities(value: DocValue): void {
+    const items = this.asStringList(value, 'capabilities');
+    if (items === null) return;
+
+    const capabilities: AST.TypeReference[] = [];
+    for (const item of items) {
+      const reference = this.typeReference(
+        { kind: 'scalar', value: item.value, span: item.span },
+        'capabilities'
+      );
+      if (reference) capabilities.push(reference);
+    }
+
+    this.members.push({
+      kind: 'PersonaCapabilitiesDeclaration',
+      capabilities,
+      span: value.span,
+    });
+  }
+
+  /**
+   * `providers:` (ADR-011) — the sources, and the one mechanism they serve.
+   *
+   * It had no document spelling until 2026-10-08 and was dropped in silence: a
+   * YAML export of a multi-provider persona came back running on the host
+   * default. That is the same class of loss as the dropped `verify` block this
+   * module was written for.
+   *
+   * The sources are a **list**: their order is the fallback policy, so a
+   * mapping would make the answer depend on how a serialiser orders keys. Which
+   * mechanism a block declares is decided by the key that is present, never by
+   * a mode word, exactly as the grammar decides it — and the analyzer then
+   * refuses `route` with `fuse`, and a key no mechanism consumes, so a document
+   * is held to the rules a file is held to.
+   */
+  private readProviders(value: DocValue): void {
+    if (value.kind !== 'map') {
+      this.errorType(
+        'providers',
+        'a mapping with a "sources" list',
+        value,
+        'providers: { sources: [anthropic, openai] }'
+      );
+      return;
+    }
+
+    this.rejectUnknown(
+      value,
+      ['sources', 'order', 'retries', 'route', 'fuse', 'quorum'],
+      'a providers block'
+    );
+
+    const sources = this.readProviderSources(field(value, 'sources'), value);
+    if (sources === null) return;
+
+    this.members.push({
+      kind: 'PersonaProvidersDeclaration',
+      sources,
+      order: this.providerIdentifier(field(value, 'order'), 'providers.order'),
+      retries: this.providerNumber(
+        field(value, 'retries'),
+        'providers.retries'
+      ),
+      route: this.providerIdentifier(field(value, 'route'), 'providers.route'),
+      fuse: this.readProviderFusion(field(value, 'fuse')),
+      quorum: this.providerNumber(field(value, 'quorum'), 'providers.quorum'),
+      span: value.span,
+    });
+  }
+
+  /** `sources: [anthropic, { name: openai, weight: 0.3 }]`. */
+  private readProviderSources(
+    value: DocValue | undefined,
+    block: DocValue
+  ): AST.PersonaProviderSource[] | null {
+    if (value === undefined) {
+      this.errorType(
+        'providers',
+        'a mapping with a "sources" list',
+        block,
+        'A providers block with no source names nothing to run on'
+      );
+      return null;
+    }
+    if (value.kind !== 'seq') {
+      this.errorType('providers.sources', 'a list of provider names', value);
+      return null;
+    }
+
+    const sources: AST.PersonaProviderSource[] = [];
+    for (const item of value.items) {
+      if (item.kind === 'scalar') {
+        const name = this.providerName(item);
+        if (name) {
+          sources.push({
+            kind: 'PersonaProviderSource',
+            name,
+            weight: null,
+            span: item.span,
+          });
+        }
+        continue;
+      }
+      if (item.kind !== 'map') {
+        this.errorType(
+          'providers.sources',
+          'a provider name, or { name, weight }',
+          item
+        );
+        continue;
+      }
+
+      this.rejectUnknown(item, ['name', 'weight'], 'a providers source');
+      const named = field(item, 'name');
+      if (named === undefined) {
+        this.errorType('providers.sources', 'an entry with a "name"', item);
+        continue;
+      }
+      const name = this.providerName(named);
+      if (!name) continue;
+      sources.push({
+        kind: 'PersonaProviderSource',
+        name,
+        weight: this.providerNumber(
+          field(item, 'weight'),
+          'providers.sources.weight'
+        ),
+        span: item.span,
+      });
+    }
+    return sources;
+  }
+
+  /** `fuse: { judge: Arbiter }` or `fuse: { weighted_vote: [a, b] }`. */
+  private readProviderFusion(
+    value: DocValue | undefined
+  ): AST.PersonaProviderFusion | null {
+    const EXPECTED =
+      'a mapping naming one fusion: { judge: P } or { weighted_vote: [a, b] }';
+
+    if (value === undefined) return null;
+    if (value.kind !== 'map') {
+      this.errorType('providers.fuse', EXPECTED, value);
+      return null;
+    }
+
+    this.rejectUnknown(value, ['judge', 'weighted_vote'], 'a fusion');
+    const judge = field(value, 'judge');
+    const vote = field(value, 'weighted_vote');
+
+    if (judge !== undefined && vote !== undefined) {
+      // Two fusions is no fusion, and picking one would decide for the author.
+      this.errorType(
+        'providers.fuse',
+        'exactly one fusion',
+        value,
+        'Declare judge or weighted_vote, not both'
+      );
+      return null;
+    }
+
+    if (judge !== undefined) {
+      const reference = this.typeReference(judge, 'providers.fuse.judge');
+      return reference
+        ? { kind: 'PersonaFusionJudge', judge: reference, span: value.span }
+        : null;
+    }
+
+    if (vote !== undefined) {
+      const items = this.asStringList(vote, 'providers.fuse.weighted_vote');
+      if (items === null) return null;
+      const options: AST.Identifier[] = [];
+      for (const item of items) {
+        const identifier = toIdentifier(item.value);
+        if (identifier === null) {
+          this.error(
+            ErrorCode.PARSE_INVALID_FIELD_TYPE,
+            `"${item.value}" cannot name a vote option`,
+            item.span
+          );
+          continue;
+        }
+        options.push({ kind: 'Identifier', name: identifier, span: item.span });
+      }
+      return {
+        kind: 'PersonaFusionWeightedVote',
+        options,
+        span: value.span,
+      };
+    }
+
+    this.errorType('providers.fuse', EXPECTED, value);
+    return null;
+  }
+
+  /**
+   * A bare word under `order:` or `route:`.
+   *
+   * Carried as the Identifier the grammar produces and left to the analyzer,
+   * which owns both vocabularies: a second copy of them here is a second place
+   * to forget a value.
+   */
+  private providerIdentifier<K extends 'order' | 'route'>(
+    value: DocValue | undefined,
+    label: `providers.${K}`
+  ): K extends 'order'
+    ? AST.PersonaProviderOrder | null
+    : AST.PersonaProviderRoute | null;
+  private providerIdentifier(
+    value: DocValue | undefined,
+    label: string
+  ): AST.PersonaProviderOrder | AST.PersonaProviderRoute | null {
+    if (value === undefined) return null;
+    const word = this.asString(value, label);
+    if (word === null) return null;
+    const identifier = toIdentifier(word);
+    if (identifier === null) {
+      this.errorType(label, 'a word', value);
+      return null;
+    }
+    const name: AST.Identifier = {
+      kind: 'Identifier',
+      name: identifier,
+      span: value.span,
+    };
+    return label === 'providers.route'
+      ? { kind: 'PersonaProviderRoute', value: name, span: value.span }
+      : { kind: 'PersonaProviderOrder', value: name, span: value.span };
+  }
+
+  private providerName(value: DocValue): AST.Identifier | null {
+    const text = this.asString(value, 'providers.sources');
+    if (text === null) return null;
+    const identifier = toIdentifier(text);
+    if (identifier === null) {
+      this.errorType('providers.sources', 'a provider name', value);
+      return null;
+    }
+    return { kind: 'Identifier', name: identifier, span: value.span };
+  }
+
+  private providerNumber(
+    value: DocValue | undefined,
+    label: string
+  ): AST.NumberLiteral | null {
+    if (value === undefined) return null;
+    const expression = this.scalarProperty(label, value, 'number');
+    return expression === null ? null : (expression as AST.NumberLiteral);
   }
 
   // ── values ───────────────────────────────────────────────────────────────

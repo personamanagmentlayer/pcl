@@ -143,20 +143,41 @@ export const ARAL_PERSONA_SECTIONS: ReadonlyMap<string, AralSection> = new Map([
     'tools',
     {
       status: 'carried' as const,
-      note: 'PCL invokes no tool, so `tool_policy`, `execution_rules` and `tool_bindings` bind to nothing',
+      note: 'the policy now governs **invocation** of the capabilities a persona declares (ADR-013 D3), not only what an output announces; `execution_rules` and `tool_bindings` stay carried, and `tool_bindings` deliberately so — a file naming an implementation is the one thing PCL will not read',
       keys: new Map<string, AralSection>([
         [
           'allowlist',
           {
             status: 'applied' as const,
-            note: 'the ids reach the system prompt and bind `output.tool-allowlist`: an output announcing a tool outside the list is refused. It decides what the output claims, not what ran — PCL invokes no tool',
+            note: 'the ids reach the system prompt, bind `output.tool-allowlist` so an output announcing a tool outside the list is refused, and decide which declared `capability` is offered and may run (ADR-013 D3). For anything PCL does not invoke, the check is still about the claim: a model can lie by not announcing',
           },
         ],
         [
           'denylist',
           {
             status: 'applied' as const,
-            note: 'the ids reach the system prompt and bind `output.tool-allowlist`: an output announcing one of them is refused',
+            note: 'the ids reach the system prompt, bind `output.tool-allowlist` so an output announcing one of them is refused, and refuse the invocation of a declared capability of the same name — a denylist entry wins over an allowlist entry',
+          },
+        ],
+        [
+          'tool_policy',
+          {
+            status: 'carried' as const,
+            note: 'the enforced policy is `allowlist` and `denylist`, which decide what an output may announce and which declared capability may run; the keys inside `tool_policy` itself are not read',
+          },
+        ],
+        [
+          'execution_rules',
+          {
+            status: 'carried' as const,
+            note: 'a capability invocation is bounded by `max_capability_rounds` and by the host handler, not by these rules; reading them would make the cost of a send depend on a section nothing else validates',
+          },
+        ],
+        [
+          'tool_bindings',
+          {
+            status: 'carried' as const,
+            note: 'deliberately never applied: a binding names an implementation, and a PCL file that could name something to execute would end PCL as a governed language. The host registers what runs (ADR-013 D1)',
           },
         ],
       ]),

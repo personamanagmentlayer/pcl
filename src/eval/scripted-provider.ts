@@ -25,6 +25,7 @@ import type {
   GenerationResponse,
   ProviderCapabilities,
   TokenUsage,
+  ToolCall,
 } from '../runtime/providers';
 
 export interface ScriptedTurn {
@@ -36,6 +37,19 @@ export interface ScriptedTurn {
   readonly finishReason?: FinishReason;
   /** Overrides the derived token counts. */
   readonly usage?: Partial<TokenUsage>;
+  /**
+   * Capabilities this turn asks for (ADR-013 D9).
+   *
+   * A replay must be able to exercise a capability round, or the one part of a
+   * send that calls out of the process would be the one part `pcl eval` cannot
+   * reproduce. `id` is optional and derived from the rank when absent: a
+   * scripted turn should not have to invent correlation ids.
+   */
+  readonly toolCalls?: readonly {
+    readonly name: string;
+    readonly arguments: Record<string, unknown>;
+    readonly id?: string;
+  }[];
 }
 
 /**
@@ -71,6 +85,22 @@ export interface RecordedRequest {
   readonly cacheSystemPrompt: boolean;
   readonly temperature: number | undefined;
   readonly maxTokens: number | undefined;
+  /**
+   * Names of the tools the request offered, in order.
+   *
+   * Recorded so an assertion can prove the tool policy governs what is
+   * **offered** and not only what is refused afterwards (ADR-013 D3).
+   */
+  readonly tools: readonly string[];
+  /**
+   * The capability-result blocks in this request's history, in order.
+   *
+   * Recorded because what a capability result **looks like in the prompt** is a
+   * security property (ADR-013 D5): escaped, delimited and announced as data.
+   * A test asserting it from the outside is the only way to see what the model
+   * actually read.
+   */
+  readonly capabilityBlocks: readonly string[];
   readonly runId: string | undefined;
   readonly stepId: string | undefined;
 }
@@ -82,7 +112,10 @@ export class ScriptedProvider implements AIProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities = {
     streaming: true,
-    toolCalling: false,
+    // A scripted turn can ask for a capability, so a replay covers the
+    // capability loop; a provider that advertised no tool calling would be
+    // offered no tools and could never ask.
+    toolCalling: true,
     vision: false,
     maxTokens: 1_000_000,
     maxContextWindow: 1_000_000,
@@ -145,6 +178,10 @@ export class ScriptedProvider implements AIProvider {
       cacheSystemPrompt: request.cache?.systemPrompt ?? false,
       temperature: request.temperature,
       maxTokens: request.maxTokens,
+      tools: (request.tools ?? []).map((tool) => tool.name),
+      capabilityBlocks: (request.history ?? [])
+        .map((entry) => entry.content)
+        .filter((content) => content.includes('<capability_result')),
       runId: request.metadata?.runId,
       stepId: request.metadata?.stepId,
     });
@@ -171,10 +208,21 @@ export class ScriptedProvider implements AIProvider {
         turn.usage?.totalTokens ?? usage.promptTokens + usage.completionTokens,
     };
 
+    const toolCalls: ToolCall[] = (turn.toolCalls ?? []).map((call, index) => ({
+      name: call.name,
+      arguments: call.arguments,
+      id: call.id ?? `${key}-${callIndex}-${index}`,
+    }));
+
     return {
       content,
-      finishReason: turn.finishReason ?? 'stop',
+      // A turn that asks for a capability finishes for that reason unless it
+      // says otherwise: `stop` alongside a tool call is a contradiction a
+      // provider would never send.
+      finishReason:
+        turn.finishReason ?? (toolCalls.length > 0 ? 'tool_use' : 'stop'),
       usage: normalized,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
       metadata: { provider: this.name, model: request.model ?? 'scripted' },
     };
   }

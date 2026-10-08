@@ -104,7 +104,8 @@ export type Declaration =
   | VariableDeclaration
   | ImportDeclaration
   | ExportDeclaration
-  | ModuleDeclaration;
+  | ModuleDeclaration
+  | CapabilityDeclaration;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //                           Persona Declaration
@@ -168,6 +169,7 @@ export type PersonaMember =
   | PersonaOnViolationDeclaration
   | PersonaOnStreamDeclaration
   | PersonaProvidersDeclaration
+  | PersonaCapabilitiesDeclaration
   | HookDeclaration
   | PersonaDeclaration; // Nested persona
 
@@ -289,6 +291,60 @@ export type TagItem =
  * against every binding before it reaches any caller (ADR-005 D1, D2). Never a
  * command, a path or a script — like the workflow `gates` block.
  */
+/**
+ * `capability Search { input { … } output { … } }` — an action a persona may
+ * ask for (ADR-013, ARAL L3).
+ *
+ * It carries a **shape, never an implementation**: no code, no path, no
+ * command, no URL. The host registers what runs, as it already does for
+ * verifiers, providers and skill fragments — a PCL file that could name
+ * something to execute would end PCL as a governed language, which is this
+ * language's first non-negotiable.
+ *
+ * The shapes use the language's **own** type syntax rather than a JSON-Schema
+ * dialect beside it: one type vocabulary, checked by the analyzer, converted to
+ * the provider's tool format at the edge and nowhere else (ADR-013 D2).
+ */
+export interface CapabilityDeclaration extends ASTNode {
+  readonly kind: 'CapabilityDeclaration';
+  readonly decorators: readonly Decorator[];
+  readonly modifiers: readonly Modifier[];
+  readonly id: Identifier;
+  /** Reaches the model as the tool's description. Null when undeclared. */
+  readonly description: StringLiteral | null;
+  /** Arguments the model must produce. Validated **before** invocation. */
+  readonly input: CapabilityShape | null;
+  /** The shape the host must return. Validated **after** invocation. */
+  readonly output: CapabilityShape | null;
+}
+
+/** An `input { }` or `output { }` shape: named fields with declared types. */
+export interface CapabilityShape extends ASTNode {
+  readonly kind: 'CapabilityShape';
+  readonly fields: readonly CapabilityField[];
+}
+
+/** One field of a shape. `name: Type` or `name: Type?` for an optional one. */
+export interface CapabilityField extends ASTNode {
+  readonly kind: 'CapabilityField';
+  readonly name: Identifier;
+  readonly type: TypeNode;
+  readonly optional: boolean;
+}
+
+/**
+ * `capabilities: [Search, Fetch]` — what this persona may ask for (ADR-013).
+ *
+ * Declaring one does not grant it: a capability outside the persona's ARAL tool
+ * allowlist, or on its denylist, is neither offered to the model nor invoked
+ * (D3). And since an inherited boundary can only narrow (ADR-010 D5), a child
+ * cannot gain a capability its parent refused.
+ */
+export interface PersonaCapabilitiesDeclaration extends ASTNode {
+  readonly kind: 'PersonaCapabilitiesDeclaration';
+  readonly capabilities: readonly TypeReference[];
+}
+
 /**
  * `providers { }` — the providers one persona runs on (ADR-011).
  *

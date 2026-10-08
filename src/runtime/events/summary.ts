@@ -387,6 +387,23 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         })
       );
 
+    case 'persona:capability':
+      return summary(
+        // A refusal is a warning: the model asked for something it did not get,
+        // and an operator scanning for warnings is who needs to know.
+        event.outcome === 'served' ? 'info' : 'warn',
+        `Persona "${event.persona}" capability "${event.capability}": ${event.outcome} (${event.durationMs}ms)`,
+        {
+          persona: event.persona,
+          capability: event.capability,
+          outcome: event.outcome,
+          // Digests, never the values: both may carry personal data.
+          argumentsDigest: event.argumentsDigest,
+          resultDigest: event.resultDigest ?? undefined,
+          durationMs: event.durationMs,
+        }
+      );
+
     case 'persona:context-trimmed':
       return summary(
         // A warning, not info: the persona answered with less than it was

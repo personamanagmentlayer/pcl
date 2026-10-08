@@ -36,6 +36,8 @@ import type {
   Span,
 } from '../types';
 import {
+  CAPABILITY_ROUND_LIMITS,
+  CAPABILITY_SCALAR_TYPES,
   DEPTH_LEVELS,
   durationToMs,
   ErrorCode,
@@ -994,6 +996,8 @@ export const SymbolKind = {
   Workflow: 'workflow',
   Skill: 'skill',
   Module: 'module',
+  /** A `capability` declaration (ADR-013 D1): a shape, never an implementation. */
+  Capability: 'capability',
 } as const;
 
 export type SymbolKind = (typeof SymbolKind)[keyof typeof SymbolKind];
@@ -1276,6 +1280,9 @@ const PERSONA_RUNTIME_PROPERTIES: ReadonlySet<string> = new Set([
   'maxTokens',
   'tier',
   'prompt_cache',
+  // ADR-013 D4: read by the invocation loop, so it is applied like the rest.
+  'max_capability_rounds',
+  'maxCapabilityRounds',
 ]);
 
 /** Persona properties `pcl registry create` publishes as artifact metadata. */
@@ -1289,6 +1296,55 @@ const PERSONA_PUBLISHED_PROPERTIES: ReadonlySet<string> = new Set([
   'license',
   'slug',
 ]);
+
+/**
+ * The schema type a capability field declares, or null when a tool schema
+ * cannot carry it (ADR-013 D2).
+ *
+ * A model produces JSON, so the set is what JSON can express and a provider can
+ * validate: the scalars, and an array of them. Anything else — a persona type,
+ * a function, a map with a non-string key — is refused by name rather than
+ * approximated, because a shape that is "mostly" checked is a check that
+ * silently does not happen.
+ */
+function describeCapabilityType(
+  type: AST.TypeNode
+): { readonly schema: string; readonly items?: string } | null {
+  if (type.kind !== 'TypeReference') return null;
+  const reference = type as AST.TypeReference;
+  const name = reference.typeName.parts.map((part) => part.name).join('::');
+  const scalars = CAPABILITY_SCALAR_TYPES as readonly string[];
+
+  if (scalars.includes(name)) {
+    return { schema: name };
+  }
+
+  if (name === 'Array') {
+    const [item] = reference.typeArguments ?? [];
+    if (!item || item.kind !== 'TypeReference') return null;
+    const itemName = (item as AST.TypeReference).typeName.parts
+      .map((part) => part.name)
+      .join('::');
+    return scalars.includes(itemName)
+      ? { schema: 'Array', items: itemName }
+      : null;
+  }
+
+  return null;
+}
+
+/** A persona's own property declaration under any of `names`, or null. */
+function personaProperty(
+  decl: AST.PersonaDeclaration,
+  names: readonly string[]
+): AST.PropertyDeclaration | null {
+  for (const member of decl.body.members) {
+    if (member.kind !== 'PropertyDeclaration') continue;
+    const property = member as AST.PropertyDeclaration;
+    if (names.includes(property.name.name)) return property;
+  }
+  return null;
+}
 
 export class SemanticAnalyzer {
   private symbolTable: SymbolTable;
@@ -1423,6 +1479,9 @@ export class SemanticAnalyzer {
         break;
       case 'SkillDeclaration':
         this.collectSkill(stmt as AST.SkillDeclaration);
+        break;
+      case 'CapabilityDeclaration':
+        this.collectCapability(stmt as AST.CapabilityDeclaration);
         break;
       case 'ImportDeclaration':
         this.collectImport(stmt as AST.ImportDeclaration);
@@ -2667,6 +2726,7 @@ export class SemanticAnalyzer {
     this.checkAralManifest(decl);
     this.checkPersonaContract(decl, effective);
     this.checkProviders(decl, effective);
+    this.checkCapabilities(decl, effective);
 
     // Check methods
     for (const member of decl.body.members) {
@@ -2956,6 +3016,192 @@ export class SemanticAnalyzer {
           ? `Remove the fusion from "${name}", or judge with a persona that has none: a judge that fuses would need a judge of its own, and the cost of a send would stop being readable`
           : `"${name}" inherits a providers block with a fusion${inherited?.span ? '' : ''}; judge with a persona that does not, or override its providers block`
       );
+    }
+  }
+
+  /**
+   * Registers a `capability` declaration so `capabilities: [...]` can resolve
+   * it, and checks the shapes a tool schema has to be built from (ADR-013 D2).
+   */
+  private collectCapability(decl: AST.CapabilityDeclaration): void {
+    const name = decl.id.name;
+
+    if (this.currentScope.hasLocal(name)) {
+      this.error(
+        `Duplicate capability declaration: ${name}`,
+        decl.span,
+        ErrorCode.SEMANTIC_DUPLICATE_MEMBER
+      );
+      return;
+    }
+
+    // No `output` means nothing to validate the host's result against, and
+    // D2 makes that validation the check that a capability *has*. Refused
+    // rather than treated as "anything goes".
+    if (decl.output === null) {
+      this.error(
+        `Capability "${name}" declares no output shape`,
+        decl.span,
+        ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+        'Add output { … }: without it the result is unchecked, and an unchecked result reaches the prompt as whatever the host returned'
+      );
+    }
+
+    for (const shape of [decl.input, decl.output]) {
+      if (shape) this.checkCapabilityShape(name, shape);
+    }
+
+    this.currentScope.define({
+      name,
+      kind: 'capability',
+      type: BuiltinTypes.Any,
+      declaration: decl,
+      span: decl.span,
+      exported: this.hasModifier(decl.modifiers, 'pub'),
+      visibility: this.getVisibility(decl.modifiers),
+      mutable: false,
+    });
+  }
+
+  /** Fields must be distinct, and each type must fit a tool schema. */
+  private checkCapabilityShape(
+    capability: string,
+    shape: AST.CapabilityShape
+  ): void {
+    const seen = new Set<string>();
+
+    for (const field of shape.fields) {
+      if (seen.has(field.name.name)) {
+        this.error(
+          `Capability "${capability}" declares field "${field.name.name}" twice`,
+          field.span,
+          ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+          'Two fields of one name have two types and one slot'
+        );
+      }
+      seen.add(field.name.name);
+
+      const described = describeCapabilityType(field.type);
+      if (described === null) {
+        this.error(
+          `Capability "${capability}" field "${field.name.name}" has a type a tool schema cannot carry`,
+          field.span,
+          ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+          `Expected ${CAPABILITY_SCALAR_TYPES.join(', ')}, or an Array of one of them — a model produces JSON, and a type that cannot be expressed as a schema cannot be validated`
+        );
+      }
+    }
+  }
+
+  /**
+   * `capabilities: [...]` and `max_capability_rounds` (ADR-013 D3, D4).
+   *
+   * Every refusal here is decidable from the file. What the analyzer cannot
+   * know is whether the **host** registered an implementation: that is resolved
+   * at load, fail-closed, exactly as a verifier id and a provider name are.
+   */
+  private checkCapabilities(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const declared: AST.TypeReference[] = [];
+    for (const entry of effective.members) {
+      if (entry.member.kind === 'PersonaCapabilitiesDeclaration') {
+        declared.push(
+          ...(entry.member as AST.PersonaCapabilitiesDeclaration).capabilities
+        );
+      }
+    }
+
+    const rounds = personaProperty(decl, [
+      'max_capability_rounds',
+      'maxCapabilityRounds',
+    ]);
+
+    if (declared.length === 0) {
+      if (rounds) {
+        // A bound on a loop that cannot run reads like a setting that acts.
+        this.error(
+          `Persona "${decl.id.name}" bounds capability rounds and declares no capability`,
+          rounds.span,
+          ErrorCode.SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER,
+          'Add capabilities: [...], or drop max_capability_rounds — it bounds nothing here'
+        );
+      }
+      return;
+    }
+
+    if (rounds) {
+      const value =
+        rounds.initializer?.kind === 'NumberLiteral'
+          ? (rounds.initializer as AST.NumberLiteral).value
+          : null;
+      if (
+        value === null ||
+        !Number.isInteger(value) ||
+        value < CAPABILITY_ROUND_LIMITS.min ||
+        value > CAPABILITY_ROUND_LIMITS.max
+      ) {
+        this.error(
+          `Invalid max_capability_rounds on "${decl.id.name}"`,
+          rounds.span,
+          ErrorCode.SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER,
+          `Expected an integer between ${CAPABILITY_ROUND_LIMITS.min} and ${CAPABILITY_ROUND_LIMITS.max}: each round is a model call, so the bound is what keeps the worst-case cost of a send readable`
+        );
+      }
+    }
+
+    // The persona's effective tool policy, which an inherited boundary can only
+    // narrow (ADR-010 D5). A capability it refuses is refused here rather than
+    // silently never invoked.
+    const policy = effective.enforcement.toolPolicy;
+    const seen = new Set<string>();
+
+    for (const reference of declared) {
+      const name = reference.typeName.parts.map((part) => part.name).join('::');
+
+      if (seen.has(name)) {
+        this.error(
+          `Persona "${decl.id.name}" lists capability "${name}" twice`,
+          reference.span,
+          ErrorCode.SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER
+        );
+      }
+      seen.add(name);
+
+      const symbol = this.currentScope.lookup(name);
+      if (symbol?.kind !== 'capability') {
+        this.error(
+          `Unknown capability "${name}" in persona "${decl.id.name}"`,
+          reference.span,
+          ErrorCode.SEMANTIC_UNKNOWN_CAPABILITY,
+          'Declare it as capability ' +
+            name +
+            ' { input { … } output { … } } — a capability carries a shape, and the host registers what runs'
+        );
+        continue;
+      }
+
+      if (policy) {
+        if (policy.denylist.includes(name)) {
+          this.error(
+            `Persona "${decl.id.name}" declares capability "${name}", which its own tool denylist refuses`,
+            reference.span,
+            ErrorCode.SEMANTIC_CAPABILITY_OUTSIDE_POLICY,
+            'A persona that lists a capability it may never use is describing something it cannot do'
+          );
+        } else if (
+          policy.allowlist !== null &&
+          !policy.allowlist.includes(name)
+        ) {
+          this.error(
+            `Persona "${decl.id.name}" declares capability "${name}", which is outside its tool allowlist`,
+            reference.span,
+            ErrorCode.SEMANTIC_CAPABILITY_OUTSIDE_POLICY,
+            `Add "${name}" to tools.allowlist, or drop it from capabilities — an inherited boundary can only narrow (ADR-010 D5)`
+          );
+        }
+      }
     }
   }
 

@@ -20,12 +20,18 @@ import { constraintText } from '../ast';
 import { stringify as stringifyYAML } from 'yaml';
 // The loader's writer is the single mapping a persona document uses, in
 // both directions. Sharing it is what keeps the round trip a fixed point.
-import { personaToNative, type PlainObject } from '../loader/writer';
+import {
+  capabilityToNative,
+  personaToNative,
+  type PlainObject,
+} from '../loader/writer';
 import {
   resolveEffectivePersona,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
 import { buildToolPolicyPrompt } from '../verifiers/tool-allowlist';
+import { buildCapabilityPrompt, permits } from '../runtime/capabilities';
+import { CAPABILITY_ROUND_LIMITS } from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -456,6 +462,13 @@ class PromptGenerator {
       this.blank();
     }
 
+    if (props.capabilityPrompt !== null) {
+      this.line('<capabilities>');
+      for (const line of props.capabilityPrompt.split('\n')) this.line(line);
+      this.line('</capabilities>');
+      this.blank();
+    }
+
     // Communication style
     if (props.tone) {
       this.line('<style>');
@@ -624,6 +637,12 @@ class PromptGenerator {
       this.blank();
     }
 
+    if (props.capabilityPrompt !== null) {
+      this.line('Capabilities:');
+      for (const line of props.capabilityPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
     // Communication preferences
     if (props.tone || props.verbosity || props.depth) {
       this.line('Communication Preferences:');
@@ -758,12 +777,24 @@ class PromptGenerator {
       this.emitPolicyLines(props);
       this.blank();
     }
+
+    if (props.capabilityPrompt !== null) {
+      this.line('## Capabilities');
+      this.blank();
+      for (const line of props.capabilityPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
   }
 
   /** The tool policy section of the generic format. */
   private emitPolicySection(
     props: ReturnType<typeof this.extractProperties>
   ): void {
+    if (props.capabilityPrompt !== null) {
+      this.blank();
+      this.section('CAPABILITIES');
+      for (const line of props.capabilityPrompt.split('\n')) this.line(line);
+    }
     if (props.toolPolicy === null && !props.forbidCredentialExposure) return;
     this.blank();
     this.section('TOOL POLICY');
@@ -822,6 +853,16 @@ class PromptGenerator {
     toolPolicy: string | null;
     /** `policies.privacy_policies.credential_exposure: "forbidden"`. */
     forbidCredentialExposure: boolean;
+    /**
+     * The capability section, or null when the persona declares none
+     * (ADR-013 D4).
+     *
+     * Built by the runtime's own `buildCapabilityPrompt`, from the
+     * capabilities the policy **permits**: a compiled prompt that named a
+     * capability the runtime will not offer would describe a persona nobody is
+     * running.
+     */
+    capabilityPrompt: string | null;
   } {
     let intent: string | null = null;
     let tone: string | null = null;
@@ -836,6 +877,7 @@ class PromptGenerator {
 
     const effective = effectiveFor(persona, this.context);
     const bound = boundContracts(effective, this.context);
+    let capabilityRounds: number | null = null;
 
     for (const entry of effective.members) {
       const member = entry.member;
@@ -859,6 +901,13 @@ class PromptGenerator {
             prop.initializer?.kind === 'Identifier'
           ) {
             depth = prop.initializer.name;
+          }
+          if (
+            (prop.name.name === 'max_capability_rounds' ||
+              prop.name.name === 'maxCapabilityRounds') &&
+            prop.initializer?.kind === 'NumberLiteral'
+          ) {
+            capabilityRounds = (prop.initializer as AST.NumberLiteral).value;
           }
           if (
             prop.name.name === 'verbosity' &&
@@ -983,6 +1032,15 @@ class PromptGenerator {
           })
         : null,
       forbidCredentialExposure: effective.enforcement.forbidCredentialExposure,
+      capabilityPrompt:
+        buildCapabilityPrompt(
+          // Only what the policy permits, and through the runtime's own filter:
+          // one decision about what is offered, taken in one place.
+          declaredCapabilityNames(effective).filter((name) =>
+            permits(toolPolicy, name)
+          ),
+          capabilityRounds ?? CAPABILITY_ROUND_LIMITS.min
+        ) || null,
     };
   }
 
@@ -1172,6 +1230,7 @@ class JSONGenerator {
       teams: {},
       workflows: {},
       skills: {},
+      capabilities: {},
     };
 
     for (const stmt of program.statements) {
@@ -1187,6 +1246,13 @@ class JSONGenerator {
           break;
         case 'SkillDeclaration':
           this.addSkill(config.skills, stmt);
+          break;
+        case 'CapabilityDeclaration':
+          // Shapes, and never an implementation: what the host runs is the
+          // host's, so a document carries the declaration a persona's
+          // `capabilities: [...]` resolves against (ADR-013 D1).
+          config.capabilities[(stmt as AST.CapabilityDeclaration).id.name] =
+            capabilityToNative(stmt as AST.CapabilityDeclaration);
           break;
       }
     }
@@ -1663,6 +1729,9 @@ class YAMLGenerator {
     const skills = program.statements.filter(
       (s) => s.kind === 'SkillDeclaration'
     ) as AST.SkillDeclaration[];
+    const capabilities = program.statements.filter(
+      (s) => s.kind === 'CapabilityDeclaration'
+    ) as AST.CapabilityDeclaration[];
 
     // Generate sections
     if (personas.length > 0) {
@@ -1705,7 +1774,33 @@ class YAMLGenerator {
       lines.push('');
     }
 
+    if (capabilities.length > 0) {
+      lines.push('capabilities:');
+      this.indentLevel++;
+      for (const capability of capabilities) {
+        lines.push(...this.generateCapability(capability));
+      }
+      this.indentLevel--;
+      lines.push('');
+    }
+
     return lines.join('\n').trim() + '\n';
+  }
+
+  /**
+   * One `capability` declaration as YAML: a shape, never an implementation
+   * (ADR-013 D1). The same mapping the JSON emitter writes and the document
+   * reader accepts back.
+   */
+  private generateCapability(decl: AST.CapabilityDeclaration): string[] {
+    const indent = this.getIndent();
+    return stringifyYAML(
+      { [decl.id.name]: capabilityToNative(decl) },
+      { indent: this.options.indentSize || 2, lineWidth: 0 }
+    )
+      .trimEnd()
+      .split('\n')
+      .map((line) => (line === '' ? line : `${indent}${line}`));
   }
 
   /**
@@ -2171,6 +2266,54 @@ class YAMLGenerator {
   }
 }
 
+/**
+ * The TypeScript type of one capability field (ADR-013 D2).
+ *
+ * `String` → `string`, `Int` and `Float` → `number`, `Bool` → `boolean`, and
+ * `Array<T>` → `T[]`. One conversion, used by the type the host's handler is
+ * written against: a second copy of the mapping is a second place for the
+ * generated types to stop matching what the runtime validates.
+ */
+function capabilityFieldType(field: AST.CapabilityField): string {
+  const reference = field.type as AST.TypeReference;
+  const name = reference.typeName.parts.map((part) => part.name).join('::');
+  if (name !== 'Array') return scalarFieldType(name);
+  const [item] = reference.typeArguments ?? [];
+  const inner =
+    item && item.kind === 'TypeReference'
+      ? (item as AST.TypeReference).typeName.parts
+          .map((part) => part.name)
+          .join('::')
+      : 'String';
+  return `${scalarFieldType(inner)}[]`;
+}
+
+function scalarFieldType(declared: string): string {
+  switch (declared) {
+    case 'Int':
+    case 'Float':
+      return 'number';
+    case 'Bool':
+      return 'boolean';
+    default:
+      return 'string';
+  }
+}
+
+/** Names of the capabilities a persona declares, inherited ones included. */
+function declaredCapabilityNames(effective: EffectivePersona): string[] {
+  const names: string[] = [];
+  for (const entry of effective.members) {
+    if (entry.member.kind !== 'PersonaCapabilitiesDeclaration') continue;
+    for (const reference of (entry.member as AST.PersonaCapabilitiesDeclaration)
+      .capabilities) {
+      const name = reference.typeName.parts.map((part) => part.name).join('::');
+      if (!names.includes(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPESCRIPT GENERATOR
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2249,7 +2392,66 @@ class TypeScriptGenerator {
       case 'VariableDeclaration':
         this.generateVariable(stmt as AST.VariableDeclaration);
         break;
+      case 'CapabilityDeclaration':
+        this.generateCapability(stmt as AST.CapabilityDeclaration);
+        break;
     }
+  }
+
+  /**
+   * One `capability` as the types a host writes its handler against
+   * (ADR-013 D1).
+   *
+   * The declaration carries a shape and never an implementation, so what is
+   * generated is a shape: the argument type, the result type, and the handler
+   * signature between them. A host that types its handler with these cannot
+   * return something the runtime will refuse at the boundary — which is the
+   * whole point of declaring the shape in the language.
+   */
+  private generateCapability(decl: AST.CapabilityDeclaration): void {
+    const name = decl.id.name;
+    if (decl.description) this.comment(decl.description.value);
+
+    this.generateCapabilityShape(`${name}Input`, decl.input);
+    this.blank();
+    this.generateCapabilityShape(`${name}Output`, decl.output);
+    this.blank();
+
+    this.comment(
+      'What the host registers for this capability. PCL validates the'
+    );
+    this.comment('arguments before it runs and the result before it is read.');
+    this.line(`export type ${name}Handler = (`);
+    this.indent();
+    this.line(`args: ${name}Input,`);
+    this.line(
+      'context: { readonly persona: string; readonly signal?: AbortSignal }'
+    );
+    this.dedent();
+    this.line(`) => Promise<${name}Output>;`);
+  }
+
+  private generateCapabilityShape(
+    name: string,
+    shape: AST.CapabilityShape | null
+  ): void {
+    const fields = shape?.fields ?? [];
+    if (fields.length === 0) {
+      // An empty shape is `{}` and not `unknown`: a capability with no
+      // arguments is called with none, and a handler should be able to say so.
+      this.line(`export type ${name} = Record<string, never>;`);
+      return;
+    }
+
+    this.line(`export interface ${name} {`);
+    this.indent();
+    for (const field of fields) {
+      this.line(
+        `readonly ${field.name.name}${field.optional ? '?' : ''}: ${capabilityFieldType(field)};`
+      );
+    }
+    this.dedent();
+    this.line('}');
   }
 
   private generatePersona(decl: AST.PersonaDeclaration): void {
@@ -2267,6 +2469,7 @@ class TypeScriptGenerator {
     let outputFormat = 'text';
     let maxTokens = 4096;
     let temperature = 0.7;
+    let capabilityRounds: number | null = null;
 
     // The config below is the **effective** persona: a parent's values merged
     // under the child's (ADR-010 D3). No TypeScript `extends` on the class:
@@ -2322,6 +2525,13 @@ class TypeScriptGenerator {
           prop.initializer?.kind === 'NumberLiteral'
         ) {
           temperature = (prop.initializer as AST.NumberLiteral).value;
+        }
+        if (
+          (prop.name.name === 'max_capability_rounds' ||
+            prop.name.name === 'maxCapabilityRounds') &&
+          prop.initializer?.kind === 'NumberLiteral'
+        ) {
+          capabilityRounds = (prop.initializer as AST.NumberLiteral).value;
         }
       }
       if (member.kind === 'SkillBlock') {
@@ -2382,6 +2592,15 @@ class TypeScriptGenerator {
     this.line(`skills: ${JSON.stringify(skills)},`);
     this.line(`constraints: ${JSON.stringify(constraints)},`);
     this.line(`tags: ${JSON.stringify(tags)},`);
+    // A capability the generated config did not name would be a persona that
+    // declares a tool in its file and is offered none when it runs.
+    const capabilities = declaredCapabilityNames(effective);
+    if (capabilities.length > 0) {
+      this.line(`capabilities: ${JSON.stringify(capabilities)},`);
+      if (capabilityRounds !== null) {
+        this.line(`maxCapabilityRounds: ${capabilityRounds},`);
+      }
+    }
     this.dedent();
     this.line('} as const;');
     this.blank();
@@ -3104,6 +3323,7 @@ class MarkdownGenerator {
     const personas: AST.PersonaDeclaration[] = [];
     const teams: AST.TeamDeclaration[] = [];
     const workflows: AST.WorkflowDeclaration[] = [];
+    const capabilities: AST.CapabilityDeclaration[] = [];
 
     for (const stmt of program.statements) {
       switch (stmt.kind) {
@@ -3115,6 +3335,9 @@ class MarkdownGenerator {
           break;
         case 'WorkflowDeclaration':
           workflows.push(stmt as AST.WorkflowDeclaration);
+          break;
+        case 'CapabilityDeclaration':
+          capabilities.push(stmt as AST.CapabilityDeclaration);
           break;
       }
     }
@@ -3137,6 +3360,13 @@ class MarkdownGenerator {
       this.line('- [Workflows](#workflows)');
       for (const w of workflows) {
         this.line(`  - [${w.id.name}](#${w.id.name.toLowerCase()})`);
+      }
+    }
+
+    if (capabilities.length > 0) {
+      this.line('- [Capabilities](#capabilities)');
+      for (const c of capabilities) {
+        this.line(`  - [${c.id.name}](#${c.id.name.toLowerCase()})`);
       }
     }
 
@@ -3172,7 +3402,66 @@ class MarkdownGenerator {
       }
     }
 
+    // Capabilities section
+    if (capabilities.length > 0) {
+      this.h2('Capabilities');
+      this.blank();
+
+      for (const capability of capabilities) {
+        this.generateCapabilityDoc(capability);
+      }
+    }
+
     return this.output.join('\n');
+  }
+
+  /**
+   * One `capability` as documentation: the shape, and who runs it.
+   *
+   * The last line is not decoration. A reader of this page is the person who
+   * will register the implementation, and a capability's contract has two
+   * halves: PCL validates the arguments and the result, and the host is
+   * expected to do the thing (ADR-013 D1).
+   */
+  private generateCapabilityDoc(decl: AST.CapabilityDeclaration): void {
+    this.h3(decl.id.name);
+    this.blank();
+
+    if (decl.description) {
+      this.line(`**Purpose:** ${decl.description.value}`);
+      this.blank();
+    }
+
+    this.generateCapabilityShapeDoc('Input', decl.input);
+    this.generateCapabilityShapeDoc('Output', decl.output);
+
+    this.line(
+      '_Declared in PCL, implemented by the host: PCL validates the ' +
+        'arguments before the call and the result before the persona reads it._'
+    );
+    this.blank();
+    this.line('---');
+    this.blank();
+  }
+
+  private generateCapabilityShapeDoc(
+    label: string,
+    shape: AST.CapabilityShape | null
+  ): void {
+    this.h4(label);
+    const fields = shape?.fields ?? [];
+    if (fields.length === 0) {
+      this.line('_None._');
+      this.blank();
+      return;
+    }
+    for (const field of fields) {
+      this.line(
+        `- \`${field.name.name}\`: \`${capabilityFieldType(field)}\`` +
+          (field.optional ? ' _(optional)_' : '')
+      );
+    }
+    this.blank();
   }
 
   private generatePersonaDoc(decl: AST.PersonaDeclaration): void {
@@ -3292,6 +3581,17 @@ class MarkdownGenerator {
       this.h4('Skills');
       for (const skill of skills) {
         this.line(`- ${skill}`);
+      }
+      this.blank();
+    }
+
+    // What this persona may **invoke**, which a reader cannot infer from the
+    // capability pages: the policy decides, and the list is per persona.
+    const capabilities = declaredCapabilityNames(effective);
+    if (capabilities.length > 0) {
+      this.h4('Capabilities');
+      for (const capability of capabilities) {
+        this.line(`- \`${capability}\``);
       }
       this.blank();
     }

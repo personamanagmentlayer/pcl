@@ -1159,6 +1159,84 @@ persona Auditor { intent: "a" providers { x: 1.0  fuse: judge(Arbiter) } }  // �
 
 ---
 
+### E_SEMANTIC_042: Unknown Capability
+
+**Severity**: Error
+
+**Description**: `capabilities: [X]` names something that is not a declared `capability`.
+
+A capability carries a shape, and the host registers what runs. Without the declaration there is no shape to validate the arguments or the result against — so the invocation could not be governed at all.
+
+**Example**:
+
+```pcl
+persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declares Ghost
+```
+
+**Quick Fix**: Declare it — `capability Ghost { input { … } output { … } }` — and register a handler for it on the host.
+
+---
+
+### E_SEMANTIC_043: Invalid Capability Shape
+
+**Severity**: Error
+
+**Description**: A shape the runtime could not validate against: no `output` block, a field declared twice, or a type that has no place in a tool schema.
+
+A shape carries `String`, `Int`, `Float`, `Bool` and `Array<T>` of those, optional with `?`. A shape that is "mostly" checked is a check that silently does not happen, so an approximation is refused instead.
+
+**Example**:
+
+```pcl
+capability Search {
+  input { query: Persona }        // ⛔ not a type a tool schema can carry
+}                                 // ⛔ and no output block to check the result
+```
+
+**Quick Fix**: Declare an `output` block, and express the shape with scalars and arrays of scalars. Something richer belongs behind the capability, in the host.
+
+---
+
+### E_SEMANTIC_044: Capability Key Without a Consumer
+
+**Severity**: Error
+
+**Description**: `max_capability_rounds` on a persona that declares no capability, a bound outside 1–10, or the same capability listed twice.
+
+A bound on a loop that cannot run reads like a setting that acts. Each round is a model call, so the bound is what keeps the worst-case cost of a send readable.
+
+**Example**:
+
+```pcl
+persona P { intent: "x" max_capability_rounds: 3 }   // ⛔ bounds nothing
+```
+
+**Quick Fix**: Add `capabilities: [...]`, or drop the key. For a bound, use an integer between 1 and 10.
+
+---
+
+### E_SEMANTIC_045: Capability Outside the Tool Policy
+
+**Severity**: Error
+
+**Description**: A persona declares a capability its own tool policy refuses — in its denylist, or outside its allowlist. Checked on the **effective** persona, so an inherited boundary counts: it can only narrow.
+
+Decidable from the file, so it is a compile error rather than a silent non-invocation at run time. A persona that lists a capability it may never use is describing something it cannot do.
+
+**Example**:
+
+```pcl
+persona P {
+  intent: "x"
+  capabilities: [Delete]
+  tools: { denylist: ["Delete"] }    // ⛔ declared and forbidden
+}
+```
+
+**Quick Fix**: Add it to `tools.allowlist`, or drop it from `capabilities`.
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

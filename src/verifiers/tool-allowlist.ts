@@ -7,9 +7,15 @@
  * persona's output (ADR-005 D8, ROADMAP 6.6). Pure text inspection: no process,
  * no container, no network.
  *
- * **What it decides — and what it cannot.** PCL invokes no tool. It therefore
- * cannot decide that a tool *was* called; the runtime has nothing to observe.
- * What it can decide, completely, is the narrower statement the persona's
+ * **What it decides — and what it cannot.** Since ADR-013, PCL invokes the
+ * capabilities a persona *declares*, and the same policy governs those
+ * invocations directly: a capability outside the allowlist is never offered,
+ * and every call is validated and audited. That is a decision about what ran,
+ * and it is made by the runtime, not here.
+ *
+ * Everything else a model may claim to have called, PCL does not invoke and
+ * cannot observe. For that — the whole world of tools outside the persona's
+ * declared capabilities — this verifier decides the narrower statement the
  * output makes about itself: an output that **announces** a tool use outside
  * the declared allowlist, or inside the denylist, is refused.
  *
@@ -208,7 +214,7 @@ export function createToolAllowlistVerifier(policy: ToolPolicy): Verifier {
         status: 'fail',
         summary:
           `The output announces ${findings.length} tool ${findings.length === 1 ? 'use' : 'uses'} the persona's tool policy forbids (${names}). ` +
-          'This check decides what the output claims, not what was executed: PCL invokes no tool.',
+          'This check decides what the output claims. What PCL itself runs is a declared capability, governed by this same policy at the invocation.',
         evidence: { findings },
       });
     },

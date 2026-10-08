@@ -115,12 +115,25 @@ describe('ARAL persona manifest', () => {
       expect(warnings[0].message).toContain('`intent`');
     });
 
-    it('is explicit that a tool allowlist binds to nothing', () => {
+    it('is explicit about what a tool allowlist now governs', () => {
+      // It bound to nothing until ADR-013: PCL invoked no tool, so the list
+      // could only ever decide what an output *announced*. It now also decides
+      // which declared capability is offered and may run — and the note says
+      // both, because the second half is a decision about what ran and the
+      // first is still only a decision about a claim.
       const { warnings } = persona(
         '  tools: { allowlist: [{ id: "web.search" }] }'
       );
 
-      expect(warnings[0].message).toContain('invokes no tool');
+      expect(warnings[0].message).toContain(
+        'Every ARAL section this persona declares is honoured'
+      );
+      expect(warnings[0].message).toContain(
+        'which declared `capability` is offered and may run'
+      );
+      expect(warnings[0].message).toContain(
+        'a model can lie by not announcing'
+      );
     });
 
     it('is explicit that a signature requirement is not checked', () => {

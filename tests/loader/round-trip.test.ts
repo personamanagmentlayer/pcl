@@ -79,6 +79,70 @@ persona Architecte {
 }
 `;
 
+/**
+ * `providers { }` and `capabilities: [...]`.
+ *
+ * Both were dropped in silence until 2026-10-08: the writer had no case for
+ * either, so a YAML export of a multi-provider persona came back running on the
+ * host default, and an exported persona lost every capability it may invoke.
+ * One fixture per mechanism, because which one a block declares is decided by
+ * the key that is present (ADR-011), and a writer that kept only the sources
+ * would still pass a single-fixture test.
+ */
+const WITH_CAPABILITIES = `
+persona Researcher {
+  intent: "answer from the corpus"
+  capabilities: [Search, Fetch]
+  max_capability_rounds: 3
+}
+`;
+
+const PROVIDER_CHAIN = `
+persona Chained {
+  intent: "x"
+  providers {
+    anthropic
+    openai
+    order: fastest
+    retries: 2
+  }
+}
+`;
+
+const PROVIDER_ROUTE = `
+persona Routed {
+  intent: "x"
+  providers {
+    anthropic
+    openai
+    route: cost
+  }
+}
+`;
+
+const PROVIDER_JUDGE = `
+persona Judged {
+  intent: "x"
+  providers {
+    anthropic: 0.7
+    openai: 0.3
+    fuse: judge(Arbiter)
+    quorum: 0.6
+  }
+}
+`;
+
+const PROVIDER_VOTE = `
+persona Voted {
+  intent: "x"
+  providers {
+    anthropic: 0.5
+    openai: 0.5
+    fuse: weighted_vote(approve, reject)
+  }
+}
+`;
+
 function personaFromPcl(source: string): AST.PersonaDeclaration {
   const parsed = parse(source);
   if (!parsed.ok) throw new Error('parse is expected to return Ok');
@@ -111,6 +175,11 @@ describe('read → write → read is a fixed point', () => {
     ['a complete native persona', COMPLETE],
     ['an ARAL manifest', MANIFEST],
     ['the extends, implements and requires clauses', HEADER_CLAUSES],
+    ['declared capabilities and their bound', WITH_CAPABILITIES],
+    ['a provider fallback chain', PROVIDER_CHAIN],
+    ['a routing block', PROVIDER_ROUTE],
+    ['an ensemble fused by a judge', PROVIDER_JUDGE],
+    ['an ensemble fused by a weighted vote', PROVIDER_VOTE],
   ])('%s survives YAML', (_label, source) => {
     const original = personaFromPcl(source);
     const document = stringifyYAML(personaToDocument(original));
@@ -123,6 +192,11 @@ describe('read → write → read is a fixed point', () => {
     ['a complete native persona', COMPLETE],
     ['an ARAL manifest', MANIFEST],
     ['the extends, implements and requires clauses', HEADER_CLAUSES],
+    ['declared capabilities and their bound', WITH_CAPABILITIES],
+    ['a provider fallback chain', PROVIDER_CHAIN],
+    ['a routing block', PROVIDER_ROUTE],
+    ['an ensemble fused by a judge', PROVIDER_JUDGE],
+    ['an ensemble fused by a weighted vote', PROVIDER_VOTE],
   ])('%s survives JSON', (_label, source) => {
     const original = personaFromPcl(source);
     const document = JSON.stringify(personaToDocument(original));
@@ -232,6 +306,17 @@ describe('the native key table stays in step with the grammar', () => {
     const header = Object.keys(
       personaToDocument(personaFromPcl(HEADER_CLAUSES))
     );
+
+    // The two members that had no document spelling until 2026-10-08. Named
+    // here so a writer that stops emitting one of them fails with its name.
+    expect(
+      Object.keys(personaToDocument(personaFromPcl(WITH_CAPABILITIES))).sort()
+    ).toEqual(
+      ['name', 'intent', 'capabilities', 'max_capability_rounds'].sort()
+    );
+    expect(
+      Object.keys(personaToDocument(personaFromPcl(PROVIDER_JUDGE))).sort()
+    ).toEqual(['name', 'intent', 'providers'].sort());
 
     expect(header.sort()).toEqual(
       ['name', 'extends', 'implements', 'requires', 'intent'].sort()

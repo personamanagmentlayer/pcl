@@ -38,6 +38,7 @@ import {
   type ModelPricing,
 } from '../runtime/providers/cost-tracker';
 import type { TokenUsage } from '../runtime/providers';
+import type { CapabilityHandler } from '../runtime/capabilities';
 import { type Script, ScriptedProvider } from './scripted-provider';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -48,6 +49,13 @@ export type ScriptedVerifierOutcome = Pick<
   VerifierResult,
   'status' | 'summary'
 >;
+
+/** One scripted capability invocation: what it returned, or how it failed. */
+export interface ScriptedCapabilityOutcome {
+  readonly result?: unknown;
+  /** When set, the invocation throws — the handler-failure path of D5. */
+  readonly error?: string;
+}
 
 export interface EvalExpectations {
   readonly status?: 'completed' | 'failed' | 'skipped' | 'cancelled';
@@ -77,6 +85,19 @@ export interface EvalCase {
   /** Scripted outcomes per verifier id, consumed in order. */
   readonly verifiers?: Readonly<
     Record<string, readonly ScriptedVerifierOutcome[]>
+  >;
+  /**
+   * Scripted results per capability name, consumed in order (ADR-013 D9).
+   *
+   * A capability is a call out of the process, so a replay supplies what it
+   * returned rather than performing it — the same substitution a scripted
+   * verifier and a scripted provider are. A persona declaring a capability with
+   * nothing scripted here fails at load, as it does against a host that
+   * registered no handler: an unscripted capability is never a capability that
+   * silently does not run.
+   */
+  readonly capabilities?: Readonly<
+    Record<string, readonly ScriptedCapabilityOutcome[]>
   >;
   /** Model id assigned to each tier (served by the scripted provider). */
   readonly tierModels?: Readonly<Partial<Record<PersonaTier, string>>>;
@@ -233,7 +254,9 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
     ])
   );
 
-  const runtime = createRuntime({ tierModels, verifiers });
+  const capabilities = buildScriptedCapabilities(evalCase.capabilities ?? {});
+
+  const runtime = createRuntime({ tierModels, verifiers, capabilities });
   runtime.setDefaultProvider(provider);
   try {
     runtime.load(parsed.value.program);
@@ -476,6 +499,33 @@ function buildScriptedVerifiers(
     registry.register(verifier);
   }
   return registry;
+}
+
+/**
+ * The capability handlers a replay runs: scripted results, consumed in order.
+ *
+ * An exhausted script **throws**, which the runtime reports back to the model
+ * as a refusal and the run record audits — never an empty result that would
+ * replay as a capability returning nothing.
+ */
+function buildScriptedCapabilities(
+  outcomes: Readonly<Record<string, readonly ScriptedCapabilityOutcome[]>>
+): Map<string, CapabilityHandler> {
+  const handlers = new Map<string, CapabilityHandler>();
+  for (const [name, sequence] of Object.entries(outcomes)) {
+    let call = 0;
+    handlers.set(name, async () => {
+      const outcome = sequence[call++];
+      if (!outcome) {
+        throw new Error(
+          `Scripted capability "${name}" has ${sequence.length} outcome(s); call ${call} is unscripted`
+        );
+      }
+      if (outcome.error !== undefined) throw new Error(outcome.error);
+      return outcome.result;
+    });
+  }
+  return handlers;
 }
 
 function customPricing(

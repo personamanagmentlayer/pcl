@@ -26,7 +26,7 @@ import type {
   Tone,
   Verbosity,
 } from '../types';
-import { Err, Ok, PERSONA_TIERS } from '../types';
+import { CAPABILITY_ROUND_LIMITS, Err, Ok, PERSONA_TIERS } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import type { IRegistry } from '../registry/interfaces';
@@ -67,6 +67,8 @@ import type {
   GenerationRequest,
   GenerationResponse,
   TokenUsage,
+  Tool,
+  ToolCall,
 } from './providers';
 import {
   buildDeclaredChain,
@@ -83,6 +85,15 @@ import {
   type EnsembleHost,
 } from './providers/declared-ensemble';
 import { fitToContextWindow } from './context-budget';
+import {
+  buildCapabilityPrompt,
+  describeViolation,
+  permits,
+  resultBlock,
+  toolFor,
+  validateShape,
+  type CapabilityHandler,
+} from './capabilities';
 import { TokenBudget, TokenBudgetError } from './token-budget';
 import type { TokenBudgetConfig } from './token-budget';
 import {
@@ -153,6 +164,13 @@ export interface Response {
 
 export interface ResponseMetadata {
   readonly tokensUsed?: number;
+  /**
+   * Capabilities the model asked for (ADR-013 D4).
+   *
+   * Carried here so the invocation loop reads them from the response rather
+   * than calling the provider itself: one invocation path, not two.
+   */
+  readonly toolCalls?: readonly ToolCall[];
   /** Detailed token usage reported by the provider, cache included. */
   readonly usage?: TokenUsage;
   readonly duration?: number;
@@ -222,6 +240,12 @@ export interface PersonaConfig {
   readonly model: string | null;
   /** Ask providers to cache the system prompt (`prompt_cache: true`). */
   readonly promptCache: boolean;
+  /**
+   * Rounds of capability invocation one send may take
+   * (`max_capability_rounds`, ADR-013 D4). Null means the default of 1 — the
+   * default of a loop may not be "forever".
+   */
+  readonly capabilityRounds: number | null;
   /**
    * Verified output contract: `verify { name: "verifier.id" }` (ADR-005 D1).
    * Empty for a persona that declares none, which then runs exactly as before.
@@ -647,6 +671,25 @@ export type RuntimeEvent =
     }
   | {
       /**
+       * A capability was served, or refused (ADR-013 D6).
+       *
+       * One record per invocation, carrying **digests** of the arguments and the
+       * result rather than their values: both may hold personal data, and the
+       * run record is designed to be exportable (GDPR art. 5(1)(c)). A host
+       * that needs the values subscribes to the runtime events, as it already
+       * does for response content.
+       */
+      type: 'persona:capability';
+      readonly persona: string;
+      readonly capability: string;
+      /** `served`, or why it was refused. */
+      readonly outcome: string;
+      readonly argumentsDigest: string;
+      readonly resultDigest: string | null;
+      readonly durationMs: number;
+    }
+  | {
+      /**
        * History was trimmed to fit the provider's context window.
        *
        * Emitted because dropping turns changes what the persona knows. A
@@ -819,6 +862,7 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   tier: null,
   model: null,
   promptCache: false,
+  capabilityRounds: null,
   verify: [],
   composedFrom: [],
   inheritedFrom: [],
@@ -968,6 +1012,14 @@ export class PersonaInstance {
   /** Host allowlist backing the `verify` contract; null when none applies. */
   private verifiers: VerifierRegistry | null = null;
   private tokenBudget: TokenBudget | null = null;
+  /** What each declared capability runs, from the host (ADR-013 D1). */
+  private capabilityHandlers: ReadonlyMap<string, CapabilityHandler> | null =
+    null;
+  /** The declarations this persona may ask for, resolved at build time. */
+  private capabilityDeclarations: ReadonlyMap<
+    string,
+    AST.CapabilityDeclaration
+  > = new Map();
   /**
    * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
    *
@@ -1082,6 +1134,68 @@ export class PersonaInstance {
     this.tokenBudget = budget;
   }
 
+  /**
+   * The capabilities this persona declares, and what the host runs for them
+   * (ADR-013 D1). Both arrive together: a declaration without an
+   * implementation is refused at load, so neither half is ever alone here.
+   */
+  setCapabilities(
+    declarations: ReadonlyMap<string, AST.CapabilityDeclaration>,
+    handlers: ReadonlyMap<string, CapabilityHandler>
+  ): void {
+    this.capabilityDeclarations = declarations;
+    this.capabilityHandlers = handlers;
+  }
+
+  private declaredCapabilities(): ReadonlyMap<
+    string,
+    AST.CapabilityDeclaration
+  > {
+    return this.capabilityDeclarations;
+  }
+
+  /**
+   * What this persona may invoke, and the bound on it (ADR-013 D4, D6).
+   *
+   * `declared` and `offered` are reported separately because they can differ:
+   * the analyzer refuses a capability outside the persona's own policy, but a
+   * host that narrows `manifestPolicy` at run time can leave a declared
+   * capability unoffered — and a capability in the file that the model is never
+   * shown is exactly what `explain` and `security audit` exist to surface.
+   */
+  describeCapabilities(): {
+    readonly declared: readonly string[];
+    readonly offered: readonly string[];
+    readonly rounds: number;
+  } {
+    return {
+      declared: [...this.capabilityDeclarations.keys()],
+      offered: this.offeredTools().map((tool) => tool.name),
+      rounds: this.capabilityRounds(),
+    };
+  }
+
+  /** Rounds of capability invocation one send may take. Defaults to 1 (D4). */
+  private capabilityRounds(): number {
+    const declared = this.state.config.capabilityRounds;
+    return declared ?? CAPABILITY_ROUND_LIMITS.min;
+  }
+
+  /**
+   * The tools a model is offered: the declared capabilities the policy permits.
+   *
+   * Filtered **here**, so a model is never shown a tool it may not use — every
+   * such round would be a model call spent on a refusal (ADR-013 D3).
+   */
+  private offeredTools(): Tool[] {
+    const policy = this.state.config.manifestPolicy?.toolPolicy ?? null;
+    const tools: Tool[] = [];
+    for (const [name, decl] of this.capabilityDeclarations) {
+      if (permits(policy, name)) tools.push(toolFor(decl));
+    }
+    return tools;
+  }
+
   setVerifiers(registry: VerifierRegistry | null): void {
     this.verifiers = registry;
   }
@@ -1170,7 +1284,11 @@ export class PersonaInstance {
     const contract = this.resolveContracts();
 
     if (contract.length === 0) {
-      const response = await this.generateResponse(message, history, options);
+      const response = await this.generateWithCapabilities(
+        message,
+        history,
+        options
+      );
       this.updateStats(Date.now() - startTime);
       return response;
     }
@@ -1181,7 +1299,11 @@ export class PersonaInstance {
     let violation: ContractViolation | null = null;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const response = await this.generateResponse(message, history, options);
+      const response = await this.generateWithCapabilities(
+        message,
+        history,
+        options
+      );
       violation = await this.checkContract(response, contract, options);
 
       if (!violation) {
@@ -1828,6 +1950,15 @@ export class PersonaInstance {
     if (toolPolicy) {
       parts.push(buildToolPolicyPrompt(toolPolicy));
     }
+
+    // The capabilities actually **offered**, not everything declared: the
+    // prompt and the request's tool list are two halves of one statement, and a
+    // prompt naming a tool the request withholds is a persona promising
+    // something it cannot do (ADR-013 D3).
+    const offered = this.offeredTools().map((tool) => tool.name);
+    if (offered.length > 0) {
+      parts.push(buildCapabilityPrompt(offered, this.capabilityRounds()));
+    }
     if (config.manifestPolicy?.forbidCredentialExposure) {
       parts.push(
         'Never include a credential, API key, token or private key in your answer. An answer carrying one is rejected in full.'
@@ -1859,6 +1990,224 @@ export class PersonaInstance {
     }
 
     return parts.join('\n\n');
+  }
+
+  /**
+   * Generates, serving the capabilities the model asks for (ADR-013 D4).
+   *
+   * **Wraps** `generateResponse` rather than duplicating it: one invocation
+   * path, so the contract, the token budget, the context fit and the provider
+   * resolution all stay in one place and a capability round is just another
+   * call through it.
+   *
+   * Each round is a model call, so `N` rounds is at most `N + 1` calls — an
+   * exact count readable in the file. Reaching the bound while the model is
+   * still asking **fails closed**: returning its last text would hand back an
+   * answer built on half the work it asked for.
+   */
+  private async generateWithCapabilities(
+    message: Message,
+    history: readonly Message[],
+    options: InvocationOptions
+  ): Promise<Response> {
+    const declared = this.declaredCapabilities();
+    if (declared.size === 0) {
+      return this.generateResponse(message, history, options);
+    }
+
+    const rounds = this.capabilityRounds();
+    let conversation = [...history];
+
+    for (let round = 0; round <= rounds; round++) {
+      const response = await this.generateResponse(
+        message,
+        conversation,
+        options
+      );
+      const asked = response.metadata.toolCalls ?? [];
+      if (asked.length === 0) return response;
+
+      if (round === rounds) {
+        // Fail closed: the model still wants work done, and the bound is spent.
+        throw new WorkflowConfigurationError(
+          `Persona "${this.state.name}" reached its capability bound of ${rounds} round(s) and the model is still asking for ${asked.map((call) => `"${call.name}"`).join(', ')}. ` +
+            `Raise max_capability_rounds (max ${CAPABILITY_ROUND_LIMITS.max}), or narrow the task — returning the model's last text would answer with work it asked for and did not get.`
+        );
+      }
+
+      // The model's own asking turn first, so the next round reads a coherent
+      // exchange. Results with nothing in front of them read as volunteered
+      // data, and a model that cannot see what it asked for asks again — every
+      // such round is a call spent re-deciding something already decided.
+      conversation = [
+        ...conversation,
+        this.capabilityRequestMessage(response, asked),
+      ];
+
+      for (const call of asked) {
+        conversation = [
+          ...conversation,
+          await this.serveCapability(call, declared, options),
+        ];
+      }
+    }
+
+    // Unreachable: the loop either returns a response or throws at the bound.
+    /* c8 ignore next 3 */
+    throw new WorkflowConfigurationError(
+      `Persona "${this.state.name}" exhausted its capability rounds without an outcome`
+    );
+  }
+
+  /**
+   * Serves one capability call, or refuses it — and the refusal is a message
+   * back to the model, not a failed send.
+   *
+   * A model asking with bad arguments has made a mistake it can correct on the
+   * next round; failing the whole invocation would make a persona's usefulness
+   * depend on the model never mis-reading its own tool. A **permission**
+   * refusal is reported the same way and additionally audited, because the
+   * model asked for something the file forbids.
+   */
+  private async serveCapability(
+    call: ToolCall,
+    declared: ReadonlyMap<string, AST.CapabilityDeclaration>,
+    options: InvocationOptions
+  ): Promise<Message> {
+    const decl = declared.get(call.name);
+    const policy = this.state.config.manifestPolicy?.toolPolicy ?? null;
+    const started = Date.now();
+
+    const refuse = (reason: string, outcome: string): Message => {
+      this.emit({
+        type: 'persona:capability',
+        persona: this.state.name,
+        capability: call.name,
+        outcome,
+        argumentsDigest: digestEvidence(call.arguments),
+        resultDigest: null,
+        durationMs: Date.now() - started,
+      });
+      return this.capabilityMessage(call.name, `REFUSED: ${reason}`);
+    };
+
+    if (!decl) {
+      return refuse(
+        `"${call.name}" is not a capability this persona declares`,
+        'undeclared'
+      );
+    }
+    if (!permits(policy, call.name)) {
+      // Unreachable through `offeredTools`, which never offers it; kept because
+      // a model can name a tool it was not offered.
+      return refuse(
+        `"${call.name}" is not permitted by this persona's tool policy`,
+        'forbidden'
+      );
+    }
+
+    const badArgs = validateShape(decl.input, call.arguments);
+    if (badArgs.length > 0) {
+      return refuse(
+        `arguments for "${call.name}" are invalid — ${badArgs.map(describeViolation).join('; ')}`,
+        'invalid-arguments'
+      );
+    }
+
+    const handler = this.capabilityHandlers?.get(call.name);
+    if (!handler) {
+      // Unreachable after the load-time check; a missing handler is never a
+      // silently skipped capability.
+      return refuse(
+        `no implementation is registered for "${call.name}"`,
+        'unregistered'
+      );
+    }
+
+    let result: unknown;
+    try {
+      result = await handler(call.arguments, {
+        persona: this.state.name,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (error) {
+      return refuse(
+        `"${call.name}" failed: ${error instanceof Error ? error.message : String(error)}`,
+        'failed'
+      );
+    }
+
+    const badResult = validateShape(decl.output, result);
+    if (badResult.length > 0) {
+      // The host is trusted to run, not to return the declared shape — and this
+      // value was about to enter the prompt.
+      return refuse(
+        `"${call.name}" returned a result outside its declared output — ${badResult.map(describeViolation).join('; ')}`,
+        'invalid-result'
+      );
+    }
+
+    this.emit({
+      type: 'persona:capability',
+      persona: this.state.name,
+      capability: call.name,
+      outcome: 'served',
+      // Digests, not values: arguments and results may carry personal data and
+      // the run record is designed to be exportable (ADR-013 D6).
+      argumentsDigest: digestEvidence(call.arguments),
+      resultDigest: digestEvidence(result as never),
+      durationMs: Date.now() - started,
+    });
+
+    return this.capabilityMessage(call.name, null, result);
+  }
+
+  /**
+   * The model's own turn, as the next round reads it: whatever text it produced
+   * alongside the request, then the calls it made.
+   *
+   * `from` is the persona itself, which is what makes it an assistant turn
+   * (`historyRole`) — a tool request attributed to the user would tell the
+   * model it was asked to call something rather than that it chose to.
+   */
+  private capabilityRequestMessage(
+    response: Response,
+    asked: readonly ToolCall[]
+  ): Message {
+    const said = response.content.trim();
+    const requests = asked
+      .map((call) => `${call.name}(${JSON.stringify(call.arguments)})`)
+      .join(', ');
+
+    return {
+      id: generateId(),
+      from: this.state.name,
+      to: this.state.name,
+      content: [said, `Requested capabilities: ${requests}`]
+        .filter((part) => part.length > 0)
+        .join('\n'),
+      metadata: {},
+      timestamp: new Date(),
+    };
+  }
+
+  /** A capability result, as a history message the next round reads. */
+  private capabilityMessage(
+    capability: string,
+    refusal: string | null,
+    result?: unknown
+  ): Message {
+    return {
+      id: generateId(),
+      from: capability,
+      to: this.state.name,
+      content:
+        refusal === null
+          ? resultBlock(capability, result)
+          : resultBlock(capability, refusal),
+      metadata: {},
+      timestamp: new Date(),
+    };
   }
 
   private async generateResponse(
@@ -1949,6 +2298,9 @@ ${request.prompt}`
         usage: result.usage,
         duration,
         model: result.metadata?.model as string | undefined,
+        ...(result.toolCalls && result.toolCalls.length > 0
+          ? { toolCalls: result.toolCalls }
+          : {}),
         context: {
           finishReason: result.finishReason,
           provider: result.metadata?.provider,
@@ -2011,10 +2363,16 @@ ${request.prompt}`
       });
     }
 
+    // Only the capabilities the policy permits are **offered** — not offered
+    // and then refused (ADR-013 D3): a model shown a tool it may not use will
+    // ask for it, and every such round is a model call spent on a refusal.
+    const tools = this.offeredTools();
+
     return {
       prompt: message.content,
       systemPrompt,
       history: fitted ? fitted.history : history,
+      ...(tools.length > 0 ? { tools } : {}),
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       model: config.model ?? undefined,
@@ -2947,6 +3305,15 @@ export interface RuntimeConfig {
    * uncapped, which is what the language shipped with.
    */
   readonly tokenBudget?: TokenBudgetConfig;
+  /**
+   * What a declared `capability` actually runs (ADR-013 D1).
+   *
+   * Host-supplied, like verifiers, providers and skill fragments: a PCL file
+   * carries a capability's **shape** and never its implementation. A persona
+   * declaring a capability the host did not register fails at load, naming the
+   * registered ones.
+   */
+  readonly capabilities?: ReadonlyMap<string, CapabilityHandler>;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -2987,6 +3354,20 @@ export class Runtime {
    * file says a persona is bound by.
    */
   private readonly skillFragments: Map<string, SkillFragment> = new Map();
+
+  /**
+   * Capabilities the loaded program declares, by qualified name (ADR-013 D1).
+   *
+   * A declaration carries a **shape**; what runs comes from
+   * `RuntimeConfig.capabilities`. The two are kept apart on purpose: a file
+   * that could name something to execute would end PCL as a governed language,
+   * so the language has no syntax for it and the runtime has no path from a
+   * name in a file to code it loads.
+   */
+  private readonly capabilityDeclarations: Map<
+    string,
+    AST.CapabilityDeclaration
+  > = new Map();
 
   /**
    * Every persona declaration of the loaded program, by qualified name, so
@@ -3080,6 +3461,9 @@ export class Runtime {
     // whatever the declaration order in the file is. A forward reference that
     // failed only because of line order would be a rule nobody can predict.
     this.collectFragments(program.statements, '');
+    // Capabilities likewise: `capabilities: [Search]` must resolve whatever
+    // the declaration order is.
+    this.collectCapabilities(program.statements, '');
     this.collectPersonaSources(program.statements, '');
     // A persona this program re-declares is swapped on its own turn below, from
     // its own new declaration — so swapping its parent must not rebuild it from
@@ -3198,6 +3582,113 @@ export class Runtime {
         );
       }
     }
+  }
+
+  /** Registers every `capability { }` in a run of statements, modules included. */
+  private collectCapabilities(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
+      if (stmt.kind === 'CapabilityDeclaration') {
+        const decl = stmt as AST.CapabilityDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        this.capabilityDeclarations.set(name, decl);
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        this.collectCapabilities(
+          module.body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+      }
+    }
+  }
+
+  /** Resolves one `capabilities: [...]` entry: the module first, then the top level. */
+  private resolveCapability(
+    name: string,
+    namespace: string
+  ): AST.CapabilityDeclaration | null {
+    const qualified = namespace === '' ? name : `${namespace}::${name}`;
+    return (
+      this.capabilityDeclarations.get(qualified) ??
+      this.capabilityDeclarations.get(name) ??
+      null
+    );
+  }
+
+  /** What the loaded program declares a capability to be, by qualified name. */
+  getCapabilityDeclaration(name: string): AST.CapabilityDeclaration | null {
+    return this.resolveCapability(name, '');
+  }
+
+  /**
+   * Resolves what a persona's declared capabilities **are** and what the host
+   * **runs** for them (ADR-013 D1, D3).
+   *
+   * Both halves are refused at load rather than at the invocation that would
+   * have needed them, for the reason a contract bound to an unregistered
+   * verifier is: a capability the model is offered and that cannot run is a
+   * tool call answered with a failure in the middle of a send, and a capability
+   * declared and never offered is the declared-and-inert pathology itself.
+   */
+  private resolvePersonaCapabilities(
+    name: string,
+    namespace: string,
+    effective: EffectivePersona
+  ): {
+    readonly declarations: ReadonlyMap<string, AST.CapabilityDeclaration>;
+    readonly handlers: ReadonlyMap<string, CapabilityHandler>;
+  } {
+    const declarations = new Map<string, AST.CapabilityDeclaration>();
+    const handlers = new Map<string, CapabilityHandler>();
+
+    for (const entry of effective.members) {
+      if (entry.member.kind !== 'PersonaCapabilitiesDeclaration') continue;
+      // An inherited list applies exactly as an own one does (ADR-010 D3), so
+      // a child of a persona with capabilities has them too — union, never
+      // replacement: a child could otherwise drop a parent's capability by
+      // listing one of its own, and the parent's prompt would still promise it.
+      for (const reference of (
+        entry.member as AST.PersonaCapabilitiesDeclaration
+      ).capabilities) {
+        const capability = reference.typeName.parts
+          .map((part) => part.name)
+          .join('::');
+        if (declarations.has(capability)) continue;
+
+        const decl = this.resolveCapability(capability, namespace);
+        if (!decl) {
+          const known = [...this.capabilityDeclarations.keys()];
+          throw new WorkflowConfigurationError(
+            `Persona "${name}" declares capability "${capability}", which no loaded program declares. ` +
+              (known.length > 0
+                ? `Declared capabilities: ${known.join(', ')}.`
+                : 'Declare it as capability ' +
+                  capability +
+                  ' { input { … } output { … } } (E_SEMANTIC_045).')
+          );
+        }
+
+        const handler = this.config.capabilities?.get(capability);
+        if (!handler) {
+          const registered = [...(this.config.capabilities?.keys() ?? [])];
+          throw new WorkflowConfigurationError(
+            `Persona "${name}" declares capability "${capability}", for which the host has registered no handler. ` +
+              (registered.length > 0
+                ? `Registered capabilities: ${registered.join(', ')}.`
+                : 'Pass a Map of handlers as RuntimeConfig.capabilities — a capability declares a shape, and the host supplies what runs.')
+          );
+        }
+
+        declarations.set(capability, decl);
+        handlers.set(capability, handler);
+      }
+    }
+
+    return { declarations, handlers };
   }
 
   /**
@@ -4153,6 +4644,7 @@ export class Runtime {
     // unloaded — an ancestor nothing in the runtime declares any more.
     this.personaSources.clear();
     this.skillFragments.clear();
+    this.capabilityDeclarations.clear();
     this.spawnedCounts.clear();
     this.breakpoints.clear();
   }
@@ -4302,6 +4794,12 @@ export class Runtime {
 
     instance.setVerifiers(this.config.verifiers ?? null);
     instance.setTokenBudget(this.tokenBudgetTracker);
+    const capabilities = this.resolvePersonaCapabilities(
+      name,
+      namespace,
+      effective
+    );
+    instance.setCapabilities(capabilities.declarations, capabilities.handlers);
     return instance;
   }
 
@@ -4774,6 +5272,7 @@ export class Runtime {
       tags?: string[];
       tier?: PersonaTier | null;
       promptCache?: boolean;
+      capabilityRounds?: number | null;
       verify?: PersonaContractBinding[];
       onViolation?: ViolationPolicy;
       onStream?: StreamPolicy;
@@ -4824,6 +5323,27 @@ export class Runtime {
             case 'prompt_cache':
               if (value?.kind === 'BooleanLiteral') {
                 config.promptCache = (value as AST.BooleanLiteral).value;
+              }
+              break;
+            case 'max_capability_rounds':
+            case 'maxCapabilityRounds':
+              if (value?.kind === 'NumberLiteral') {
+                const rounds = (value as AST.NumberLiteral).value;
+                // Checked here too, not only by the analyzer: a `Runtime` can
+                // be handed an AST that never went through it, and a bound
+                // outside the limits is a loop whose worst-case cost nobody
+                // stated (ADR-013 D4).
+                if (
+                  !Number.isInteger(rounds) ||
+                  rounds < CAPABILITY_ROUND_LIMITS.min ||
+                  rounds > CAPABILITY_ROUND_LIMITS.max
+                ) {
+                  throw new WorkflowConfigurationError(
+                    `Persona ${decl.id.name}: invalid max_capability_rounds ${rounds}, ` +
+                      `expected an integer between ${CAPABILITY_ROUND_LIMITS.min} and ${CAPABILITY_ROUND_LIMITS.max} (E_SEMANTIC_044)`
+                  );
+                }
+                config.capabilityRounds = rounds;
               }
               break;
           }

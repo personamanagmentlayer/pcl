@@ -36,6 +36,10 @@ export function symbolKindFor(kind: string, mutable?: boolean): SymbolKind {
       return SymbolKind.Interface;
     case 'interface':
       return SymbolKind.Interface;
+    case 'capability':
+      // An action, so a Method rather than a Class: a capability is something
+      // a persona may call, not something it is.
+      return SymbolKind.Method;
     case 'enum':
       return SymbolKind.Enum;
     case 'function':

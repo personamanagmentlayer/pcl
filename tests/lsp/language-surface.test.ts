@@ -37,6 +37,10 @@ const LANGUAGE_SURFACE = [
   'extends',
   'implements',
   'requires',
+  // Contextual, like `verify`: not reserved by the lexer, so the catalogue is
+  // what makes it discoverable at all.
+  'capability',
+  'capabilities',
 ] as const;
 
 describe('the completion catalogue against the lexer', () => {
@@ -48,10 +52,17 @@ describe('the completion catalogue against the lexer', () => {
   });
 
   it('offers nothing the lexer does not know', () => {
+    // Contextual words are deliberately absent from the lexer's reserved set:
+    // `capability Search { }` parses while a file using `capability` as an
+    // identifier still compiles. They are exempt from this direction of the
+    // check, and named here rather than silently skipped.
+    const CONTEXTUAL = new Set(['capability', 'capabilities']);
     const lexed = new Set<string>(KEYWORDS);
     // Type names and literals are completed too and are not lexer keywords;
     // only the words that must round-trip through the lexer are checked here.
-    const phantom = LANGUAGE_SURFACE.filter((word) => !lexed.has(word));
+    const phantom = LANGUAGE_SURFACE.filter(
+      (word) => !lexed.has(word) && !CONTEXTUAL.has(word)
+    );
 
     expect(phantom).toEqual([]);
   });
@@ -92,6 +103,7 @@ describe('the document outline against the analyzer', () => {
     type: LspSymbolKind.TypeParameter,
     parameter: LspSymbolKind.Variable,
     variable: LspSymbolKind.Variable,
+    capability: LspSymbolKind.Method,
   };
 
   it('decides an icon for every kind the analyzer defines', () => {

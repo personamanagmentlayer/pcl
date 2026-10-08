@@ -129,6 +129,25 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         out.on_stream = (member as AST.PersonaOnStreamDeclaration).mode;
         break;
 
+      case 'PersonaCapabilitiesDeclaration':
+        // A list, which is also what tells it apart from the ARAL
+        // `capabilities:` **section** — the same one-token rule the `.pcl`
+        // grammar uses, so a document and a file disambiguate identically.
+        out.capabilities = (
+          member as AST.PersonaCapabilitiesDeclaration
+        ).capabilities.map(referenceToPlain);
+        break;
+
+      case 'PersonaProvidersDeclaration':
+        // Written since 2026-10-08. It was silently dropped before: a YAML
+        // export of a multi-provider persona came back running on the host
+        // default, which is the same class of loss as the dropped `verify`
+        // block this module was written for (ADR-011, ADR-006 D6).
+        out.providers = providersToPlain(
+          member as AST.PersonaProvidersDeclaration
+        );
+        break;
+
       // Hooks, methods and nested personas have no document spelling. They are
       // not silently dropped: `canRoundTrip` reports them, and the writers ask
       // before claiming an export is complete.
@@ -138,6 +157,89 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
   }
 
   return out;
+}
+
+/**
+ * `providers { }` as a plain object (ADR-011).
+ *
+ * The sources are a **list**, never a map: their order is the fallback policy,
+ * and a format whose order depended on a serialiser's key handling would change
+ * which provider answers first. A source with no weight is written as its bare
+ * name, which is what a chain and a routing candidate are.
+ */
+function providersToPlain(block: AST.PersonaProvidersDeclaration): PlainObject {
+  const out: PlainObject = {
+    sources: block.sources.map((source) =>
+      source.weight === null
+        ? source.name.name
+        : { name: source.name.name, weight: source.weight.value }
+    ),
+  };
+
+  if (block.order) out.order = block.order.value.name;
+  if (block.retries) out.retries = block.retries.value;
+  if (block.route) out.route = block.route.value.name;
+  if (block.quorum !== null) out.quorum = block.quorum.value;
+
+  if (block.fuse) {
+    out.fuse =
+      block.fuse.kind === 'PersonaFusionJudge'
+        ? { judge: referenceToPlain(block.fuse.judge) }
+        : {
+            weighted_vote: block.fuse.options.map((option) => option.name),
+          };
+  }
+
+  return out;
+}
+
+/**
+ * One `capability` declaration as a document body, **without** its name — the
+ * caller decides whether the name is a key or a `name:` field (ADR-013 D1).
+ *
+ * The shapes are written as mappings of field name to the type's **source
+ * spelling**, `?` included: `{ query: String, limit: "Int?" }`. A shape carries
+ * only scalars and arrays of scalars, so the spelling is small, exact and
+ * re-readable — and a document that lost the optional marker would re-import as
+ * a capability whose arguments are all required.
+ */
+export function capabilityToNative(
+  decl: AST.CapabilityDeclaration
+): PlainObject {
+  const out: PlainObject = {};
+  if (decl.description) out.description = decl.description.value;
+  if (decl.input) out.input = shapeToPlain(decl.input);
+  if (decl.output) out.output = shapeToPlain(decl.output);
+  return out;
+}
+
+/** The same capability as a standalone document, name included. */
+export function capabilityToDocument(
+  decl: AST.CapabilityDeclaration
+): PlainObject {
+  return { name: decl.id.name, ...capabilityToNative(decl) };
+}
+
+function shapeToPlain(shape: AST.CapabilityShape): PlainObject {
+  const out: PlainObject = {};
+  for (const field of shape.fields) {
+    out[field.name.name] = capabilityTypeName(field);
+  }
+  return out;
+}
+
+/** `String`, `Array<String>`, and `?` when the field is optional. */
+export function capabilityTypeName(field: AST.CapabilityField): string {
+  const reference = field.type as AST.TypeReference;
+  const name = reference.typeName.parts.map((part) => part.name).join('::');
+  const [item] = reference.typeArguments ?? [];
+  const inner =
+    name === 'Array' && item && item.kind === 'TypeReference'
+      ? `<${(item as AST.TypeReference).typeName.parts
+          .map((part) => part.name)
+          .join('::')}>`
+      : '';
+  return `${name}${inner}${field.optional ? '?' : ''}`;
 }
 
 /** A persona or interface reference as the document spells it. */
