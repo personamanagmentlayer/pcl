@@ -4,7 +4,7 @@
  * Type definitions for IntelliSense/auto-complete functionality
  */
 
-import { InsertTextFormat } from 'vscode-languageserver/node';
+import { InsertTextFormat } from 'vscode-languageserver/node.js';
 
 /**
  * PCL keyword categories
@@ -63,8 +63,10 @@ export interface CompletionContext {
   afterColon?: boolean;
   /** Is inside array */
   insideArray?: boolean;
-  /** Is inside string */
+  /** Is inside a string literal — no identifier position, so no completion */
   insideString?: boolean;
+  /** Is inside a `//` line comment — likewise */
+  insideComment?: boolean;
 }
 
 /**

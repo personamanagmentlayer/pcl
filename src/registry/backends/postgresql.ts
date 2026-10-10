@@ -13,12 +13,14 @@
  */
 
 import { provenanceRefusal } from '../provenance';
+import { notImplemented } from './unimplemented';
 import { randomUUID } from 'node:crypto';
 import type { Result } from '../../types';
 import { Err, Ok } from '../../types';
 import type {
   Artifact,
   ArtifactType,
+  ArtifactUpdate,
   IBackend,
   Query,
   Transaction,
@@ -468,10 +470,7 @@ export class PostgreSQLBackend implements IBackend {
     }
   }
 
-  async update(
-    id: string,
-    updates: Partial<Artifact>
-  ): Promise<Result<Artifact>> {
+  async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
     if (!this.pool) {
       return Err({
         code: 'CONNECTION_ERROR',
@@ -604,53 +603,40 @@ export class PostgreSQLBackend implements IBackend {
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //                              QUERY OPERATIONS (stub - to be implemented)
+  //                              QUERY OPERATIONS (unbuilt: refused, never answered "none")
   // ═══════════════════════════════════════════════════════════════════════════
 
-  async find(query: Query): Promise<Result<Artifact[]>> {
-    // TODO: Implement query builder
-    return Ok([]);
+  async find(_query: Query): Promise<Result<Artifact[]>> {
+    return Err(notImplemented('PostgreSQL', 'find()'));
   }
 
-  async count(query: Query): Promise<Result<number>> {
-    // TODO: Implement count
-    return Ok(0);
+  async count(_query: Query): Promise<Result<number>> {
+    return Err(notImplemented('PostgreSQL', 'count()'));
   }
 
-  async findOne(query: Query): Promise<Result<Artifact | null>> {
-    // TODO: Implement findOne
-    return Ok(null);
+  async findOne(_query: Query): Promise<Result<Artifact | null>> {
+    return Err(notImplemented('PostgreSQL', 'findOne()'));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  //                              VERSION OPERATIONS (stub)
+  //                              VERSION OPERATIONS (unbuilt: refused, never answered "none")
   // ═══════════════════════════════════════════════════════════════════════════
 
   async createVersion(
-    version: Omit<Version, 'createdAt'>
+    _version: Omit<Version, 'createdAt'>
   ): Promise<Result<Version>> {
-    // TODO: Implement
-    return Err({
-      code: 'NOT_IMPLEMENTED',
-      message: 'Not implemented',
-      span: {
-        start: { line: 0, column: 0, offset: 0 },
-        end: { line: 0, column: 0, offset: 0 },
-      },
-    });
+    return Err(notImplemented('PostgreSQL', 'createVersion()'));
   }
 
-  async listVersions(artifactId: string): Promise<Result<Version[]>> {
-    // TODO: Implement
-    return Ok([]);
+  async listVersions(_artifactId: string): Promise<Result<Version[]>> {
+    return Err(notImplemented('PostgreSQL', 'listVersions()'));
   }
 
   async getVersion(
-    artifactId: string,
-    version: string
+    _artifactId: string,
+    _version: string
   ): Promise<Result<Version | null>> {
-    // TODO: Implement
-    return Ok(null);
+    return Err(notImplemented('PostgreSQL', 'getVersion()'));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

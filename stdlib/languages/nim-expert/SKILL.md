@@ -7,6 +7,7 @@ description: >-
   macros, Python interop, c interop, or compiled, or when the task involves Language
   Features, Async/Await, Interoperability, or Installation and Setup.
 category: languages
+license: Apache-2.0
 tags: [nim, metaprogramming, async, macros, python-interop, c-interop, compiled]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]
 ---

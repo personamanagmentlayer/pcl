@@ -8,6 +8,7 @@ description: >-
   unexpectedly, or when the task involves reproducing a failure, isolating a root cause,
   git bisect, flaky tests, or reading a stack trace.
 category: workflows
+license: Apache-2.0
 tags:
   [
     debugging,

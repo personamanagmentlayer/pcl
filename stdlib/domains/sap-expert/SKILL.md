@@ -7,6 +7,7 @@ description: >-
   enterprise, business apps, ABAP, HANA, or S/4HANA, or when the task involves SAP
   Ecosystem, ABAP Development, Integration Technologies, or ABAP Report with ALV Grid.
 category: domains
+license: Apache-2.0
 tags:
   [
     sap,

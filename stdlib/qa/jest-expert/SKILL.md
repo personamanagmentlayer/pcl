@@ -7,6 +7,7 @@ description: >-
   mocking, or snapshots, or when the task involves Jest Framework, Test Structure, Advanced
   Features, or Basic Unit Tests.
 category: qa
+license: Apache-2.0
 tags:
   [
     testing,

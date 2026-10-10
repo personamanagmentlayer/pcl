@@ -7,6 +7,7 @@ description: >-
   user mentions a QMS, ISO 9001, audits and CAPA, nonconformance tracking, Six Sigma, or
   continuous improvement programs.
 category: domains
+license: Apache-2.0
 tags:
   [
     quality,

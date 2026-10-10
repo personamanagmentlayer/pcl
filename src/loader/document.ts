@@ -526,3 +526,41 @@ function describe(node: unknown): string {
   }
   return 'an unsupported node';
 }
+
+// =============================================================================
+//                      DOCUMENT-ONLY KEY SPELLINGS
+// =============================================================================
+
+/**
+ * Where the PCL `constraints { }` block goes in a document that **also** carries
+ * the ARAL `constraints:` section, and likewise for `capabilities: [...]`
+ * beside the `capabilities:` section.
+ *
+ * Document-only spellings, used only when the collision occurs. A persona that
+ * declares one of the two keeps the plain key, which is why no document that
+ * round-tripped before this existed changes shape. Neither name is an ARAL
+ * section nor a `.pcl` member, so neither can collide in turn.
+ */
+export const CONSTRAINT_BLOCK_KEY = 'constraints_block';
+export const CAPABILITY_LIST_KEY = 'capabilities_list';
+
+/**
+ * Where a persona's `name:` **property** goes in a document.
+ *
+ * `name` already means the persona's *identity* in a document — the key it sits
+ * under in a program, the `name:` field in a standalone one — while `name:` on
+ * a `.pcl` persona is a separate property, the display name the registry
+ * publishes, and it may contain spaces. One key cannot be both, and conflating
+ * them broke in both directions:
+ *
+ *   - in a program document the inner `name` was discarded and replaced by the
+ *     key, so `persona SimpleAssistant { name: "Simple Assistant" }` came back
+ *     with its published name silently rewritten to `SimpleAssistant`;
+ *   - in a standalone document the property **overwrote** the identity, giving
+ *     `name: Simple Assistant`, which re-read as `E_PARSE_012 "Simple
+ *     Assistant" cannot be a persona name` and produced no persona at all.
+ *
+ * So the identity keeps `name` and the property is written here, in both
+ * document shapes, under one rule.
+ */
+export const DISPLAY_NAME_KEY = 'display_name';

@@ -1,0 +1,123 @@
+openapi: 3.1.0
+info:
+  title: Invoice export
+  version: 1.0.0
+  description: >
+    Request an export of a closed accounting period and fetch the produced file
+    by reference. Generated artefact of specs/001-invoice-export/plan.md (S13).
+  contact:
+    name: Billing platform
+servers:
+  - url: https://api.example.internal/v1
+paths:
+  /exports:
+    post:
+      operationId: createExport
+      summary: Request an export of a closed accounting period
+      description: Satisfies FR-001, FR-002, FR-006.
+      security:
+        - staffToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportRequest'
+      responses:
+        '202':
+          description: Accepted; preparation is under way
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '403':
+          description: The caller holds no grant for the requested period
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: The period is unknown or is not closed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /exports/{exportId}:
+    get:
+      operationId: getExport
+      summary: Report the state of a request
+      description: Satisfies FR-004, FR-005.
+      security:
+        - staffToken: []
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: The current state of the request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Export'
+        '403':
+          description: The caller is neither the requester nor in the finance role
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No such request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+components:
+  securitySchemes:
+    staffToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ExportRequest:
+      type: object
+      additionalProperties: false
+      required: [period_id]
+      properties:
+        period_id:
+          type: string
+          maxLength: 64
+    Export:
+      type: object
+      required: [id, period_id, state, requested_at, expires_at]
+      properties:
+        id: { type: string, maxLength: 64 }
+        period_id: { type: string, maxLength: 64 }
+        state:
+          type: string
+          description: Open enumeration; clients tolerate unknown values.
+          examples: [requested, prepared, empty, failed, expired]
+        requested_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        file_ref:
+          type: [string, 'null']
+          description: Present only while state is prepared.
+        currency_stated:
+          type: boolean
+          description: Satisfies FR-003; every amount is exported beside its currency.
+        failure_reason:
+          type: [string, 'null']
+          description: Present exactly when state is failed. Satisfies NFR-003.
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }

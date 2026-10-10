@@ -470,17 +470,27 @@ def complex_function(a, b, c, d, e):
     # 50 lines of unrelated concepts
 ```
 
-### Testing Examples
+### Checking Examples
+
+`pcl skill test` **checks** each example block — that it carries a comment,
+enough content to be worth reading, and some grouping syntax — and resolves the
+skill's declared dependencies on disk with `--composition`. It does **not**
+execute the examples: an example is a code block in an arbitrary language, and
+PCL executes nothing a skill document carries. Its verdicts therefore read
+`Complete` / `Incomplete`, and it exits 1 when a block is incomplete.
 
 ```bash
-# Test all examples
+# Check every example
 pcl skill test my-skill.md
 
-# Test specific example
+# Check one example
 pcl skill test my-skill.md --example 2
 
-# Verbose output
+# Which of the three checks failed, per block
 pcl skill test my-skill.md --verbose
+
+# Also resolve declared dependencies, and time the run
+pcl skill test my-skill.md --composition --benchmark
 ```
 
 ---

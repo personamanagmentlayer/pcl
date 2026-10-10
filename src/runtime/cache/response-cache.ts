@@ -94,6 +94,7 @@ export class ResponseCache {
       },
       response,
       timestamp: Date.now(),
+      lastAccess: Date.now(),
       hits: 0,
       metadata,
     };
@@ -142,7 +143,15 @@ export class ResponseCache {
   import(entries: CacheEntry[]): void {
     this.cache.clear();
     for (const entry of entries) {
-      this.cache.set(entry.key, entry);
+      // `lastAccess` is read defensively: an exported entry may come back from
+      // a file written before the field existed, and an entry with no recency
+      // is as recent as it is old, not infinitely stale.
+      this.cache.set(entry.key, {
+        ...entry,
+        lastAccess: Number.isFinite(entry.lastAccess)
+          ? entry.lastAccess
+          : entry.timestamp,
+      });
     }
     this.stats.totalEntries = this.cache.size;
   }
@@ -233,6 +242,19 @@ export class ResponseCache {
         this.evictTTL();
         break;
     }
+
+    // `maxEntries` is a bound, not a hint. Under `ttl` the policy frees only
+    // expired entries, so a cache of fresh entries freed nothing and grew
+    // without limit — the bound was advisory on the one policy whose work is
+    // unrelated to the bound. Whatever the policy, the cache leaves this
+    // method within its limit, oldest-used first.
+    while (this.cache.size > this.config.maxEntries) {
+      const before = this.cache.size;
+      this.evictLRU();
+      // Guards against a policy that cannot free anything: without this an
+      // empty-handed eviction would spin forever.
+      if (this.cache.size === before) break;
+    }
   }
 
   /**
@@ -242,8 +264,12 @@ export class ResponseCache {
     let oldest: CacheEntry | null = null;
     let oldestKey: string | null = null;
 
+    // Ranked by last **use**, not by insertion: `timestamp` never moves, so
+    // ranking by it evicted the entry just read and kept a colder neighbour.
+    // Strictly `<`, so a tie between two equally-cold entries is broken by
+    // declaration — here insertion — order, which `Map` iteration preserves.
     for (const [key, entry] of this.cache) {
-      if (!oldest || entry.timestamp < oldest.timestamp) {
+      if (!oldest || entry.lastAccess < oldest.lastAccess) {
         oldest = entry;
         oldestKey = key;
       }
@@ -293,6 +319,7 @@ export class ResponseCache {
    */
   private recordHit(entry: CacheEntry): void {
     entry.hits++;
+    entry.lastAccess = Date.now();
     this.stats.hits++;
     this.stats.hitRate =
       this.stats.hits / (this.stats.hits + this.stats.misses);

@@ -1,0 +1,5 @@
+requirement_id,requirement_summary,acceptance_criteria,task_ids,test_ids,test_files,status
+FR-001,Export contains every invoice issued in the requested closed period,AC-1.1,T-005;T-008;T-010,TEST-C-001;TEST-I-003,tests/contract/test_export_contract.py;tests/integration/test_end_to_end.py,verified
+FR-002,Empty period is reported as empty and produces no file,AC-1.2,T-006;T-009,TEST-I-001,tests/integration/test_empty_period.py,verified
+FR-003,Currency is stated for every exported amount,AC-2.1,T-004;T-010,TEST-C-002,tests/contract/test_export_contract.py,in-progress
+NFR-001,Export available within 30 s for a 10 000-invoice period at 20 concurrent exports,AC-2.2,T-012;T-014,TEST-L-001,tests/load/test_export_load.py,planned

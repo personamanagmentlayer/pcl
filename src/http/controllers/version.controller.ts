@@ -126,14 +126,15 @@ export async function update(
       return;
     }
 
-    const { versionId } = req.params;
+    const { artifactId, versionId } = req.params;
+    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
     const vid = Array.isArray(versionId) ? versionId[0] : versionId;
 
     // Validate request body
     const input = UpdateVersionSchema.parse(req.body);
 
     // Update version
-    const version = await updateVersion(vid, input, req.user.sub);
+    const version = await updateVersion(aid, vid, input, req.user.sub);
 
     // Send success response
     sendSuccess(res, version, 200);
@@ -169,11 +170,12 @@ export async function deleteById(
       return;
     }
 
-    const { versionId } = req.params;
+    const { artifactId, versionId } = req.params;
+    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
     const vid = Array.isArray(versionId) ? versionId[0] : versionId;
 
     // Delete version
-    await deleteVersion(vid, req.user.sub);
+    await deleteVersion(aid, vid, req.user.sub);
 
     // Send success response
     sendSuccess(res, { message: 'Version deleted successfully' }, 200);

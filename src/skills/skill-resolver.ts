@@ -4,12 +4,13 @@
  * Resolves skill references to actual skill definitions:
  * - Local skills (.claude/skills/ directory)
  * - Registry skills (@org/package/skill format)
- * - Standard library skills (stdlib/skills/)
+ * - Standard library skills (<category>/<name>/SKILL.md under the stdlib root)
  * - Remote skills (URLs)
  */
 
 import { existsSync, readdirSync, statSync } from 'fs';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import type { RegistryManager } from '../registry/manager';
 import type { Result } from '../types';
 import { Err as err, Ok as ok } from '../types';
@@ -24,7 +25,7 @@ export enum SkillRefType {
   LOCAL = 'local',
   /** Registry reference (@org/package/skill) */
   REGISTRY = 'registry',
-  /** Standard library (stdlib/skills/name) */
+  /** Standard library (a bare skill name, located under the stdlib root) */
   STDLIB = 'stdlib',
   /** Remote URL */
   REMOTE = 'remote',
@@ -95,6 +96,37 @@ export interface SkillResolverOptions {
 }
 
 /**
+ * Locate the standard library shipped with this installation.
+ *
+ * This module runs from `src/skills/` under tsx and vitest and from the
+ * bundled `dist/` tree in an installed package; those sit at different depths,
+ * so the root is found by walking up to the nearest directory holding a
+ * `package.json` — the package root — and taking its `stdlib/`. The walk stops
+ * at that boundary, so a consuming project's own `stdlib/` is never picked up.
+ *
+ * The returned path is not guaranteed to exist: the published package's `files`
+ * list does not include `stdlib/`. Resolution then fails with "Standard library
+ * skill not found" instead of silently reading some other directory.
+ */
+export function defaultStdlibDir(): string {
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+
+  let dir = moduleDir;
+  for (;;) {
+    if (existsSync(join(dir, 'package.json'))) {
+      return join(dir, 'stdlib');
+    }
+
+    const parent = dirname(dir);
+    if (parent === dir) {
+      // No package root above this module: fall back to the source layout.
+      return join(moduleDir, '..', '..', 'stdlib');
+    }
+    dir = parent;
+  }
+}
+
+/**
  * Skill Resolver
  */
 export class SkillResolver {
@@ -106,7 +138,7 @@ export class SkillResolver {
       baseDir: options.baseDir || process.cwd(),
       claudeSkillsDir:
         options.claudeSkillsDir || join(process.cwd(), '.claude', 'skills'),
-      stdlibDir: options.stdlibDir || join(__dirname, '../../stdlib'),
+      stdlibDir: options.stdlibDir || defaultStdlibDir(),
       registry: options.registry || undefined!,
       cache: options.cache ?? true,
       allowRemote: options.allowRemote ?? false,

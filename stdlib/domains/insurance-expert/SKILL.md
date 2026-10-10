@@ -7,6 +7,7 @@ description: >-
   actuarial, risk, or insurtech, or when the task involves Insurance Systems, Insurance
   Types, Standards and Regulations, or Claims Processing.
 category: domains
+license: Apache-2.0
 tags: [insurance, underwriting, claims, actuarial, risk, insurtech]
 allowed-tools:
   - Read

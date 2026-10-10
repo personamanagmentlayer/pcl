@@ -10,7 +10,11 @@ import type {
   UserResponse,
 } from '../schemas/auth.schema.js';
 import { signRefreshToken, signToken, verifyToken } from '../utils/jwt.js';
-import { hashPassword, verifyPassword } from '../utils/password.js';
+import {
+  hashPassword,
+  needsRehash,
+  verifyPassword,
+} from '../utils/password.js';
 
 /**
  * In-memory user store (temporary - will be replaced with database)
@@ -58,6 +62,16 @@ class UserStore {
 
   async existsByEmail(email: string): Promise<boolean> {
     return this.emailIndex.has(email.toLowerCase());
+  }
+
+  async updatePasswordHash(id: string, hash: string): Promise<boolean> {
+    const user = this.users.get(id);
+    if (!user) {
+      return false;
+    }
+    user.password = hash;
+    user.updatedAt = new Date();
+    return true;
   }
 }
 
@@ -221,6 +235,15 @@ export async function loginUser(input: LoginInput): Promise<AuthResponse> {
       401,
       'INVALID_CREDENTIALS',
       'Invalid username or password'
+    );
+  }
+
+  // Upgrade the stored hash when it no longer meets the current cost, or when
+  // it is not a hash we can parse. Only reachable once the password verified.
+  if (needsRehash(user.password)) {
+    await userStore.updatePasswordHash(
+      user.id,
+      await hashPassword(input.password)
     );
   }
 

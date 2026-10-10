@@ -7,6 +7,7 @@ description: >-
   revenue management, or when the task involves Hotel Management Systems, Technologies,
   Standards and Protocols, or Reservations Management.
 category: domains
+license: Apache-2.0
 tags: [hospitality, hotel, reservation, pms, revenue-management]
 allowed-tools:
   - Read

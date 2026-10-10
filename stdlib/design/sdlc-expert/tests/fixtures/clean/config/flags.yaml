@@ -1,0 +1,19 @@
+# Every release and experiment flag carries an owner, an expiry and a safe default.
+flags:
+  - name: "invoice_export_csv"
+    kind: "release"
+    owner: "Priya Raman"
+    expires: "2026-11-30"
+    default: false
+    description: "Hides the CSV export until docs and support are ready"
+  - name: "tax_engine_v2_readpath"
+    kind: "release"
+    owner: "Wei Chen"
+    expires: "2026-10-15"
+    default: false
+    description: "Flips the read source during expand/contract step 5"
+  - name: "disable_payment_webhooks"
+    kind: "ops"
+    owner: "billing-platform-oncall"
+    default: true
+    description: "Kill switch. Permanent, tested quarterly, never removed"

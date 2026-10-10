@@ -12,7 +12,7 @@ The framework does three things at once, and confusing them is the most common a
 | ------------ | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | **Pillar 1** | Prescribed minimum own funds requirements against credit, market, operational and CVA risk                 | A number computed by rule from position data                                                            | Finance and risk, jointly; the calculation is mechanical |
 | **Pillar 2** | Supervisory review of risks not, or not fully, captured in Pillar 1, plus the institution's own assessment | A firm-specific add-on (P2R) and a guidance level (P2G), set by the supervisor after reading your ICAAP | The supervisor decides; you supply the evidence          |
-| **Pillar 3** | Public disclosure on a prescribed template set                                                             | A structured submission the supervisor can diff mechanically against your regulatory returns            | Reporting; see `regulatory-reporting.md`                 |
+| **Pillar 3** | Public disclosure on a prescribed template set                                                             | A structured submission the supervisor can diff mechanically against your regulatory returns            | Reporting; see `reporting-controls-and-frameworks.md` §9 |
 
 ### Minimum, buffer, guidance — three different things with three different failure modes
 

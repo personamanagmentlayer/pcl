@@ -7,6 +7,7 @@ description: >-
   involves Accounting Principles, Financial Statements, Tax & Compliance, or Accounting
   Systems.
 category: professional
+license: Apache-2.0
 tags: [accounting, tax, financial-reporting, gaap, ifrs]
 allowed-tools:
   - Read

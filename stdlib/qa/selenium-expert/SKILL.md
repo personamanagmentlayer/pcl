@@ -7,6 +7,7 @@ description: >-
   tests, QA, automation, WebDriver, or Selenium grid, or when the task involves Selenium
   Components, Browser Support, Advanced Features, or Basic WebDriver Setup.
 category: qa
+license: Apache-2.0
 tags:
   [
     testing,

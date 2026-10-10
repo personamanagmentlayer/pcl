@@ -7,6 +7,7 @@ description: >-
   Slack bot, or Block Kit, or when the task involves Slack Platform, Development Tools,
   Slack Bot with Bolt, or Python Slack Bot.
 category: tools
+license: Apache-2.0
 tags:
   [
     slack,

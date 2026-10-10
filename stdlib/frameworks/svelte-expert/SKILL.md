@@ -8,6 +8,7 @@ description: >-
   Svelte Fundamentals, Reactivity System, Installation and Setup, or Svelte Component
   Basics.
 category: frameworks
+license: Apache-2.0
 tags:
   [svelte, sveltekit, reactivity, compiler, frontend, performance, javascript]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]

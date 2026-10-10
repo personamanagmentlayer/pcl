@@ -4,7 +4,7 @@
  * Provides hover documentation for skill references
  */
 
-import { Hover, MarkupKind } from 'vscode-languageserver/node';
+import { Hover, MarkupKind } from 'vscode-languageserver/node.js';
 import { readFile } from 'fs/promises';
 import { parseSkillMd } from '../skills/skill-loader';
 import { SkillCompiler } from '../skills/skill-compiler';

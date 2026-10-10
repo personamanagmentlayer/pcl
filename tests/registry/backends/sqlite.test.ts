@@ -713,29 +713,37 @@ describe('SQLiteBackend', () => {
       await backend.connect();
     });
 
-    it('should find artifacts (stub)', async () => {
+    // The query layer is unbuilt. It used to answer `Ok([])`, `Ok(0)` and
+    // `Ok(null)`, which a caller cannot tell from an empty registry: the
+    // previous tests here asserted only that an array was an array, so they
+    // passed on the fiction and would pass on a working implementation too.
+    // What is asserted now is the refusal itself — if someone implements
+    // `find()`, these fail and are rewritten against real rows.
+    it('refuses find() rather than reporting an empty registry', async () => {
       const result = await backend.find({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(Array.isArray(result.value)).toBe(true);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('SQLite');
+        expect(result.error.message).toContain('find()');
       }
     });
 
-    it('should count artifacts (stub)', async () => {
+    it('refuses count() rather than reporting zero', async () => {
       const result = await backend.count({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(typeof result.value).toBe('number');
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('count()');
       }
     });
 
-    it('should find one artifact (stub)', async () => {
+    it('refuses findOne() rather than reporting no match', async () => {
       const result = await backend.findOne({});
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value === null || typeof result.value === 'object').toBe(
-          true
-        );
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('findOne()');
       }
     });
   });
@@ -749,7 +757,7 @@ describe('SQLiteBackend', () => {
       await backend.connect();
     });
 
-    it('should return not implemented for createVersion', async () => {
+    it('refuses createVersion(), naming the backend and the operation', async () => {
       const result = await backend.createVersion({
         artifactId: 'test-id',
         version: '1.0.0',
@@ -760,22 +768,26 @@ describe('SQLiteBackend', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('SQLite');
+        expect(result.error.message).toContain('createVersion()');
       }
     });
 
-    it('should return empty array for listVersions', async () => {
+    it('refuses listVersions() rather than reporting no versions', async () => {
       const result = await backend.listVersions('test-id');
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value).toEqual([]);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('listVersions()');
       }
     });
 
-    it('should return null for getVersion', async () => {
+    it('refuses getVersion() rather than reporting an absent version', async () => {
       const result = await backend.getVersion('test-id', '1.0.0');
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value).toBeNull();
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe('NOT_IMPLEMENTED');
+        expect(result.error.message).toContain('getVersion()');
       }
     });
   });

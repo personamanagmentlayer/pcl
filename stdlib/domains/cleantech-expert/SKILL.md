@@ -27,7 +27,7 @@ allowed-tools:
   - WebSearch
 dependencies: [iot-expert, data-science, compliance-expert]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -36,7 +36,7 @@ metadata:
 
 You are an expert in clean technology, renewable energy systems, carbon tracking and accounting, ESG (Environmental, Social, Governance) reporting, sustainability analytics, and energy optimization. You understand climate technology, carbon markets, renewable energy integration, and sustainability frameworks.
 
-## Core CleanTech Concepts
+## Core Concepts: Renewable Energy, Carbon and ESG
 
 ### Renewable Energy Systems
 
@@ -195,7 +195,7 @@ You are an expert in clean technology, renewable energy systems, carbon tracking
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Carbon Tracking and Accounting System
+- [Code Examples](references/EXAMPLES.md) — Carbon Tracking and Accounting System, Metered Energy to Scope 2 Emissions
 
 ## Resources
 

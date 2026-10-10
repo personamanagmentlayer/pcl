@@ -184,14 +184,29 @@ export class ContextWindow {
     // Identify messages to preserve
     const toPreserve = new Set<string>();
 
-    // Preserve recent messages
-    const recentMessages = messages.slice(-this.config.preserveRecent);
+    // Preserve recent messages.
+    //
+    // Guarded because `slice(-0)` is `slice(0)`: configuring `preserveRecent: 0`
+    // preserved the **whole** conversation rather than none of it, so the pass
+    // found nothing to summarise and compression silently did nothing at all.
+    const recentMessages =
+      this.config.preserveRecent > 0
+        ? messages.slice(-this.config.preserveRecent)
+        : [];
     for (const msg of recentMessages) {
       toPreserve.add(msg.id);
     }
 
-    // Preserve important messages
-    const importantMessages = messages
+    // Preserve important messages.
+    //
+    // Sorted on a **copy**: `Array.prototype.sort` reorders in place, and
+    // `messages` is iterated chronologically three times after this point — to
+    // total the preserved tokens, to collect what will be summarised, and to
+    // remove it. Sorting the array itself left `toSummarize` in descending
+    // importance order, so `createSummary` read its first and last message the
+    // wrong way round and wrote a timespan that ran backwards ("timespan:
+    // 12:02 to 12:00"), with `originalMessages` in reverse conversation order.
+    const importantMessages = [...messages]
       .sort((a, b) => b.importance - a.importance)
       .slice(0, this.config.preserveImportant);
     for (const msg of importantMessages) {
@@ -287,7 +302,10 @@ export class ContextWindow {
       summary: summaryText,
       timestamp: Date.now(),
       tokenCount: summaryTokens,
-      compressionRatio: summaryTokens / originalTokens,
+      // Messages whose declared `tokenCount` is zero compress by nothing, not
+      // by an infinite amount: `summaryTokens / 0` put `Infinity` into the
+      // entry, and `getStats` divides by this field.
+      compressionRatio: originalTokens > 0 ? summaryTokens / originalTokens : 1,
     };
   }
 

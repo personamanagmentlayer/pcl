@@ -8,6 +8,7 @@ description: >-
   autonomous workflows, multi-agent systems, LangChain or Ollama, agent memory, or when the
   task involves giving a model the ability to act rather than only to answer.
 category: ai
+license: Apache-2.0
 tags:
   [
     agents,

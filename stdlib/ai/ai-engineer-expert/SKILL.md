@@ -7,6 +7,7 @@ description: >-
   integration, or when the task involves LLM Patterns, LLM Integration, or Production
   Systems.
 category: ai
+license: Apache-2.0
 tags: [ai-engineering, llm, deployment, production-ai, integration]
 allowed-tools:
   - Read

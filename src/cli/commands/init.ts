@@ -13,17 +13,11 @@ import {
 } from '../../build/package-format.js';
 
 // Color utilities
-const colors = {
-  reset: '\x1b[0m',
-  green: '\x1b[32m',
-  cyan: '\x1b[36m',
-  yellow: '\x1b[33m',
-  dim: '\x1b[2m',
-};
-
-function color(c: keyof typeof colors, text: string): string {
-  return `${colors[c]}${text}${colors.reset}`;
-}
+// A local colour table with an unconditional `color()` stood here, so every
+// line this command printed stayed coloured under `--no-color`, under
+// NO_COLOR and on a pipe. The shared helper is the one `--no-color` switches
+// off; the keys used here all exist in it.
+import { color } from '../utils/colors.js';
 
 interface InitOptions {
   name?: string;

@@ -17,6 +17,7 @@ tags: [mobile, ios, swift, swiftui, uikit, apple, xcode]
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # iOS Expert

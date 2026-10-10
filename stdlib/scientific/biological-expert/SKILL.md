@@ -7,6 +7,7 @@ description: >-
   or when the task involves Molecular Biology, Genomics & Bioinformatics, Systems Biology,
   or Data Analysis.
 category: scientific
+license: Apache-2.0
 tags: [biology, biotechnology, genetics, bioinformatics, genomics]
 allowed-tools:
   - Read

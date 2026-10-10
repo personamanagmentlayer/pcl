@@ -7,6 +7,7 @@ description: >-
   scalability, or when the task involves AI System Architecture, MLOps Infrastructure,
   Scalability Patterns, or Architecture Design.
 category: ai
+license: Apache-2.0
 tags: [ai-architecture, mlops, system-design, ai-infrastructure, scalability]
 allowed-tools:
   - Read

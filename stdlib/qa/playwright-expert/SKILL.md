@@ -7,6 +7,7 @@ description: >-
   tests, QA, automation, end-to-end testing, or test automation, or when the task involves
   Playwright Framework, Test Organization, Advanced Features, or Basic Test Structure.
 category: qa
+license: Apache-2.0
 tags:
   [
     testing,

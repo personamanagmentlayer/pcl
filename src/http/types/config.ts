@@ -3,6 +3,7 @@
  */
 
 import type { CorsOptions } from 'cors';
+import type { CostTrackerRegistry } from '../../runtime/providers/cost-tracker.js';
 
 export interface RegistryConfig {
   /** Server port */
@@ -11,10 +12,9 @@ export interface RegistryConfig {
   host: string;
   /** CORS configuration */
   cors: CorsOptions;
-  /** JWT secret (from environment) */
-  jwtSecret?: string;
-  /** Token expiry */
-  tokenExpiry?: string;
-  /** Refresh token expiry */
-  refreshTokenExpiry?: string;
+  /**
+   * Cost tracker registry backing `/api/v1/costs`.
+   * Omitted: those routes answer 503 COST_TRACKING_DISABLED.
+   */
+  costRegistry?: CostTrackerRegistry;
 }

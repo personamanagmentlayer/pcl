@@ -130,14 +130,19 @@ export const ListArtifactsQuerySchema = z.object({
     .string()
     .transform((val) => val === 'true')
     .optional(),
+  // `parseInt` truncates, so '1.5' and '20abc' would be accepted as 1 and 20.
+  // The shape is checked before the conversion: a malformed number is refused,
+  // never silently reinterpreted.
   limit: z
     .string()
     .default('20')
+    .refine((val) => /^\d+$/.test(val), 'Limit must be a whole number')
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().int().min(1).max(100)),
   offset: z
     .string()
     .default('0')
+    .refine((val) => /^\d+$/.test(val), 'Offset must be a whole number')
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().int().min(0)),
   sort: z
@@ -149,8 +154,7 @@ export const ListArtifactsQuerySchema = z.object({
       'stars:asc',
       'stars:desc',
     ])
-    .default('createdAt:desc')
-    .optional(),
+    .default('createdAt:desc'),
 });
 
 export type ListArtifactsQuery = z.infer<typeof ListArtifactsQuerySchema>;

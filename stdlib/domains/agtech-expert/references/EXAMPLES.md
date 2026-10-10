@@ -615,3 +615,90 @@ def example_precision_agriculture():
 if __name__ == "__main__":
     example_precision_agriculture()
 ```
+
+### Yield Normalisation and Field Area
+
+Demonstrates turning one harvest record into both bushels/acre and tonnes/hectare,
+moisture-corrected, so yield maps produced by different machines and sold into
+different markets remain comparable for the same field and lot.
+
+```python
+import math
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+from typing import List, Tuple
+
+# Test weight per bushel and the moisture the market settles at, per crop.
+# A yield figure without its moisture basis is not a measurement.
+BUSHEL_LB = {"corn": Decimal("56"), "soybeans": Decimal("60"), "wheat": Decimal("60")}
+MARKET_MOISTURE_PCT = {
+    "corn": Decimal("15.5"),
+    "soybeans": Decimal("13.0"),
+    "wheat": Decimal("13.5"),
+}
+
+LB_PER_TONNE = Decimal("2204.62262")
+ACRES_PER_HECTARE = Decimal("2.47105")
+SQ_M_PER_ACRE = Decimal("4046.8564224")
+
+
+@dataclass(frozen=True)
+class HarvestRecord:
+    field_id: str
+    lot_id: str                 # carries the field forward into the grain lot
+    crop: str
+    wet_weight_lb: Decimal      # as weighed at the scale
+    moisture_pct: Decimal       # as measured by the combine or the probe
+    harvested_acres: Decimal
+
+
+def market_weight_lb(record: HarvestRecord) -> Decimal:
+    # Shrink wet grain to the moisture the elevator pays for. Above that
+    # moisture the surplus mass is water, so a yield map built on raw scale
+    # weight systematically over-reports the wet corners of a field.
+    target = MARKET_MOISTURE_PCT[record.crop]
+    if record.moisture_pct <= target:
+        return record.wet_weight_lb
+    shrink = (Decimal("100") - record.moisture_pct) / (Decimal("100") - target)
+    return record.wet_weight_lb * shrink
+
+
+def yield_bu_per_acre(record: HarvestRecord) -> Decimal:
+    bushels = market_weight_lb(record) / BUSHEL_LB[record.crop]
+    return (bushels / record.harvested_acres).quantize(Decimal("0.1"), ROUND_HALF_UP)
+
+
+def yield_t_per_hectare(record: HarvestRecord) -> Decimal:
+    tonnes = market_weight_lb(record) / LB_PER_TONNE
+    hectares = record.harvested_acres / ACRES_PER_HECTARE
+    return (tonnes / hectares).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+def boundary_acres(boundary: List[Tuple[float, float]]) -> Decimal:
+    # Shoelace area over an equirectangular projection centred on the polygon.
+    # Good to well under a percent at field scale; project to UTM or state
+    # plane when the number feeds a payment, an insurance claim or a title.
+    lat0 = sum(lat for lat, _ in boundary) / len(boundary)
+    m_per_deg_lat = 111_132.954
+    m_per_deg_lon = 111_319.488 * math.cos(math.radians(lat0))
+    pts = [(lon * m_per_deg_lon, lat * m_per_deg_lat) for lat, lon in boundary]
+    twice_area = 0.0
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]):
+        twice_area += x1 * y2 - x2 * y1
+    sq_m = Decimal(repr(abs(twice_area) / 2))
+    return (sq_m / SQ_M_PER_ACRE).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+if __name__ == "__main__":
+    load = HarvestRecord(
+        field_id="FIELD-001",
+        lot_id="LOT-2026-0417",
+        crop="corn",
+        wet_weight_lb=Decimal("512340"),
+        moisture_pct=Decimal("19.2"),
+        harvested_acres=Decimal("42.5"),
+    )
+    print(f"{yield_bu_per_acre(load)} bu/ac at 15.5% moisture")
+    print(f"{yield_t_per_hectare(load)} t/ha")
+    print(f"{boundary_acres([(40.7128, -74.0060), (40.7138, -74.0060), (40.7138, -74.0050), (40.7128, -74.0050)])} boundary acres")
+```

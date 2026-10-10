@@ -1,0 +1,8 @@
+stages:
+  - verify
+
+unit-test:
+  stage: verify
+  script:
+    - pytest -k "not slow" tests/
+  continue-on-error: true

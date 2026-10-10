@@ -1,0 +1,225 @@
+# A life-cycle charter that was written once, for an audit, and never revisited.
+# Every defect in here is deliberate: this fixture exists to make audit_sdlc.py fire.
+# The `lifecycle` section is missing entirely.
+
+schema_version: 1
+
+charter:
+  last_reviewed: "2024-01-15"
+  review_period_days: 180
+
+product:
+  name: "legacy-billing"
+  repository: "github.com/acme/legacy-billing"
+  owner_team: "whoever picks it up"
+  default_risk_class: "R7"
+  traceable_origin_required: false
+
+risk_policy:
+  R0:
+    gates: ["Merged", "Deployed"]
+    approvals: 1
+    reviewers: "anyone"
+    evidence: ["pipeline-run"]
+    agent: "unsupervised: anything the agent is asked to do"
+  R1:
+    gates: ["Merged"]
+    approvals: 1
+    reviewers: "anyone"
+    evidence: ["pipeline-run"]
+    agent: "unsupervised implementation, merge automatically when CI is green"
+  R2:
+    gates: ["Merged"]
+    approvals: 0
+    reviewers: "anyone"
+    agent: "unsupervised: may merge cross-module changes"
+
+environments:
+  parity_statement: "<describe how staging and production differ>"
+  production_data_in_lower_environments: true
+  list:
+    - name: "staging"
+      purpose: "wherever the last person left it"
+      promotes_from: "a fresh build from the branch"
+
+branching:
+  model: "gitflow"
+  trunk: "develop"
+  max_branch_age_days: 21
+  branch_age_defect_threshold_days: 30
+  trunk_always_releasable: false
+  signed_commits_required: true
+  linear_history_required: false
+  force_push_blocked: false
+  merge_queue: false
+  ruleset_config: ".github/rulesets/trunk.json"
+  bypass_actors:
+    - actor: "Dinesh Achar (platform admin)"
+      reason: "needs to push hotfixes at night"
+      mode: "always"
+  bypass_actors_last_reviewed: "2024-02-01"
+  long_lived_branches_open: 4
+
+pipeline:
+  definition: ".github/workflows/deploy.yml"
+  stages: ["build-and-deploy"]
+  p90_pr_to_mergeable_minutes: 47
+  blocking_gates: ["build"]
+  advisory_gates: ["sast", "sca", "secret-scan"]
+  build_once_promote_by_digest: false
+  network_in_build_step: true
+  cache_keys_from: "branch name"
+  deploy_requires_pipeline_artefact: false
+  break_glass_path: "ops can docker push directly to the production registry"
+  break_glass_last_tested: "none"
+
+release:
+  deploy_is_not_release: false
+  versioning: "semver"
+  release_notes_generated_from: "hand-written"
+  promote_by: "tag"
+  strategy: "canary"
+  flags:
+    register: "config/flags.yaml"
+    default_safe_when_provider_down: false
+  migrations:
+    pattern: "in-place"
+    expand_only_per_deploy: false
+  rollback:
+    trigger: "when it looks bad"
+    last_rehearsed: "2024-05-02"
+    rehearsal_environment: "production"
+  change_record:
+    emitted_by: "the release engineer fills in a form after the deploy"
+    fields: ["change_id", "environment", "who"]
+
+supply_chain:
+  slsa_build_level: "Build L3"
+  reproducibility_rung: 5
+  rebuild_and_compare: "none"
+  sbom_format: "none"
+  sbom_generated_at: "post-build"
+  sbom_attached_to: "a CI job artefact, kept 90 days"
+  signing: "none"
+  provenance_verified_at: "none"
+  admission_policy: "k8s/policies/require-slsa-provenance.yaml"
+  lockfile: "poetry.lock"
+  licence_policy: "policy/licences.allow"
+  dependency_update_automation: "none"
+  vex_format: "none"
+
+security:
+  data_classification: ["customer-pii", "financial-records", "payment credentials held for others"]
+  asvs_level: "ASVS L1"
+  asvs_rationale: "the team is busy this quarter"
+  asvs_verification_record: "docs/security/asvs-verification.md"
+  threat_model: "docs/security/threat-model.md"
+  threat_model_last_reviewed: "2023-11-02"
+  threat_model_independently_reviewed: false
+  scanners: ["secret"]
+  secret_scanning: "we will turn it on"
+  pen_test_cadence_months: 36
+  pen_test_last: "2023-06-10"
+  security_alerts_runbook_dir: "runbooks/security"
+  object_level_authz_tests: "tests/security/test_object_authz.py"
+
+compliance:
+  frameworks_in_scope: ["CRA", "GDPR"]
+  matrix: "COMPLIANCE-MATRIX.csv"
+  data_retention_statement: "docs/compliance/retention.md"
+  obligations:
+    - id: "CRA-14-EW"
+      framework: "CRA"
+      obligation: "Early warning to the coordinating CSIRT within 24h"
+      control: "we will call the CSIRT"
+      evidence_artefact: ""
+      produced_by: "an engineer writes it up on request"
+      retention: ""
+      owner: "Dinesh Achar"
+      last_verified: "2024-03-04"
+    - id: "SOC2-CC8.1"
+      framework: "SOC2"
+      obligation: "Changes are authorised designed tested and approved"
+      control: "we review all changes"
+      evidence_artefact: "a screenshot of the branch settings page"
+      produced_by: "Dinesh Achar"
+      retention: "as long as needed"
+      owner: "Dinesh Achar"
+      last_verified: "2024-03-04"
+
+reliability:
+  slos:
+    - name: "uptime"
+      sli: "the health endpoint returns 200"
+      measured_at: "the application's own view of itself"
+      objective: 0.99999
+      window_days: 30
+      rolling: false
+      exclusions: ""
+      derived_from_measurement: false
+  error_budget_policy:
+    exhausted: "we discuss it at the next planning meeting"
+    last_enforced: "never"
+  alerting:
+    symptom_based: false
+    runbook_in_alert_payload: false
+    alert_definitions: "monitoring/alerts"
+    runbook_dir: "runbooks"
+    last_reviewed: "2024-01-04"
+    deploy_markers_on_dashboards: false
+    flag_change_markers_on_dashboards: false
+  observability:
+    correlation_ids: false
+    no_personal_data_in_logs: false
+    metric_labels_bounded: false
+  oncall:
+    rotation_size: 3
+    shift_length: "one week"
+    second_tier: ""
+    compensation: ""
+    written_handover: ""
+  incidents:
+    roles_separate_at_sev1: ["whoever is around"]
+    ic_does_not_debug: false
+    postmortem_dir: "docs/postmortems"
+    postmortem_required_fields: ["timeline", "root cause"]
+    action_overdue_percent: 63
+
+metrics:
+  queries_dir: "metrics"
+  durations_as: "mean time to recovery, in hours"
+  individual_productivity_metrics_published: true
+  lead_time_starts_at: "pull request open"
+  lead_time_ends_at: "merged to develop"
+  change_failure_by_risk_class: false
+  ai_authorship_tracked: ["share-by-class"]
+  ai_acceptance_rate_used_as_target: true
+  tracked:
+    - name: "deployment frequency"
+      dimension: "throughput"
+      pair: "change lead time"
+      decision: ""
+      query: "metrics/deployment_frequency.sql"
+    - name: "change lead time"
+      dimension: "throughput"
+      pair: ""
+      decision: "whether the team is going fast enough"
+      query: ""
+
+ai:
+  agents_in_use: true
+  attribution_mechanism: "none"
+  attribution_mandatory: false
+  max_autonomy_class: "R3"
+  human_approval_required_above: "R4"
+  distinct_identity_per_agent: false
+  protected_paths: []
+  agent_cannot_bypass_branch_protection: true
+  adoption_rung: 2
+
+support:
+  first_release: "2021-06-01"
+  supported_until: "2024-06-01"
+  eol: "2023-12-31"
+  deprecation_notice_days: 0
+  disposal_record_required: false

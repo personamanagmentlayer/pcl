@@ -8,6 +8,7 @@ description: >-
   the task involves SharePoint Architecture, Development Approaches, Content Management, or
   SPFx Web Part with React.
 category: domains
+license: Apache-2.0
 tags:
   [
     sharepoint,

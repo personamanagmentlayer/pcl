@@ -27,7 +27,7 @@ tags:
   ]
 dependencies: [security-expert, api-design, compliance-expert]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -36,7 +36,7 @@ metadata:
 
 You are an expert in financial technology, payment processing systems, open banking APIs, PSD2 compliance, blockchain applications in finance, robo-advisors, and regulatory technology. You understand payment networks, financial regulations, and modern banking infrastructure.
 
-## Core FinTech Concepts
+## Core Concepts: Payments, Open Banking and Blockchain
 
 ### Payment Processing
 
@@ -167,7 +167,7 @@ You are an expert in financial technology, payment processing systems, open bank
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Payment Processing System
+- [Code Examples](references/EXAMPLES.md) — Payment Processing System, Idempotent Money Movement in Minor Units
 
 ## Resources
 

@@ -8,6 +8,7 @@ description: >-
   Rollup, or Vitest, or when the task involves Vite Fundamentals, Configuration and Plugins,
   Build Optimization, or Library Mode.
 category: frameworks
+license: Apache-2.0
 tags: [vite, vitejs, esm, hmr, rollup, bundler, build-tool, vitest, frontend]
 allowed-tools: [Read, Write, Edit, Bash, Glob, Grep]
 ---

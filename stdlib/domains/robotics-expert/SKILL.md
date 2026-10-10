@@ -6,6 +6,7 @@ description: >-
   intelligent control for real-world applications. Use when the user mentions ROS or ROS 2,
   autonomous navigation, SLAM, motion planning, sensor fusion, or robot control systems.
 category: domains
+license: Apache-2.0
 tags:
   [
     robotics,

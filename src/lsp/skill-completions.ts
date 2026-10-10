@@ -9,7 +9,7 @@ import {
   CompletionItemKind,
   InsertTextFormat,
   MarkupKind,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 import { readFile } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { existsSync } from 'fs';

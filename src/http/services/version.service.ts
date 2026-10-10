@@ -3,6 +3,7 @@
  */
 
 import { APIException } from '../middleware/error-handler.js';
+import { getArtifactOwnerId } from './artifact.service.js';
 import type {
   CreateVersionInput,
   UpdateVersionInput,
@@ -205,6 +206,32 @@ function toVersionResponse(version: Version): VersionResponse {
 }
 
 /**
+ * Object-level authorization for the version surface.
+ *
+ * Versions carry the PCL source a loader will later parse, so only the owner
+ * of the parent artifact may add, change or remove one. Fails closed: an
+ * unknown artifact is a 404, a foreign artifact a 403.
+ */
+async function assertArtifactOwnership(
+  artifactId: string,
+  userId: string
+): Promise<void> {
+  const ownerId = await getArtifactOwnerId(artifactId);
+
+  if (ownerId === null) {
+    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
+  }
+
+  if (ownerId !== userId) {
+    throw new APIException(
+      403,
+      'FORBIDDEN',
+      'You do not have permission to modify versions of this artifact'
+    );
+  }
+}
+
+/**
  * Create a new version
  */
 export async function createVersion(
@@ -212,6 +239,8 @@ export async function createVersion(
   input: CreateVersionInput,
   userId: string
 ): Promise<VersionResponse> {
+  await assertArtifactOwnership(artifactId, userId);
+
   // Check if version already exists for this artifact
   const existing = await versionStore.findByArtifactAndVersion(
     artifactId,
@@ -327,14 +356,19 @@ export async function listArtifactVersions(
  * Update version
  */
 export async function updateVersion(
+  artifactId: string,
   versionId: string,
   input: UpdateVersionInput,
   userId: string
 ): Promise<VersionResponse> {
   const version = await versionStore.findById(versionId);
-  if (!version) {
+  // A version addressed under an artifact it does not belong to does not exist
+  // at that URL: answer 404 rather than acting on another artifact's version.
+  if (!version || version.artifactId !== artifactId) {
     throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
   }
+
+  await assertArtifactOwnership(version.artifactId, userId);
 
   // Update version
   const updates: Partial<Version> = {};
@@ -360,13 +394,16 @@ export async function updateVersion(
  * Delete version
  */
 export async function deleteVersion(
+  artifactId: string,
   versionId: string,
   userId: string
 ): Promise<void> {
   const version = await versionStore.findById(versionId);
-  if (!version) {
+  if (!version || version.artifactId !== artifactId) {
     throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
   }
+
+  await assertArtifactOwnership(version.artifactId, userId);
 
   await versionStore.delete(versionId);
 }

@@ -1,0 +1,141 @@
+name: pipeline
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7      # v7.0.0, verified September 2026
+        with:
+          python-version-file: .python-version
+      - uses: actions/cache@v6             # v6.1.0, verified September 2026
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - run: uv sync --frozen
+      - run: ruff check . && ruff format --check . && mypy billing/
+      - run: pytest -m "not integration" -q
+      - uses: gitleaks/gitleaks-action@v3  # v3.0.0, verified September 2026
+
+  verify:
+    needs: fast
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    services:
+      postgres:
+        image: postgres:18@sha256:2b1c2f4a3f0f9f1b8b9a1f4f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v6             # v6.1.0, verified September 2026
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - run: uv sync --frozen
+      - run: pytest -m integration --cov --cov-report=xml
+      - run: diff-cover coverage.xml --fail-under=85
+      - name: SCA against the lockfile
+        run: osv-scanner --lockfile=uv.lock --format=sarif
+      - name: Licence allowlist
+        run: uv run scripts/check_licences.py --allow policy/licences.allow
+      - name: IaC scan
+        run: checkov --directory k8s --check CKV_K8S_HIGH --hard-fail-on HIGH
+      - uses: github/codeql-action/init@v4  # v4.0.1, verified September 2026
+        with:
+          languages: python
+      - uses: github/codeql-action/analyze@v4  # v4.0.1, verified September 2026
+      - name: Object-level authorisation tests
+        run: pytest tests/security/test_object_authz.py -q
+      - name: DAST against the ephemeral environment
+        continue-on-error: true
+        run: zap-baseline.py -t "$PREVIEW_URL" -I
+
+  package:
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+      - run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v4  # v4.2.0, verified September 2026
+      - uses: docker/login-action@v4       # v4.2.0, verified September 2026
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: build
+        uses: docker/build-push-action@v7  # v7.3.0, verified September 2026
+        with:
+          push: true
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ghcr.io/acme/invoice-service:${{ github.sha }}
+      - name: Container image scan
+        run: trivy image --exit-code 1 --severity CRITICAL --ignore-unfixed "ghcr.io/acme/invoice-service@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@v4  # v4.1.1, verified September 2026
+        with:
+          subject-name: ghcr.io/acme/invoice-service
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Sign the SBOM attestation
+        run: cosign attest --type cyclonedx --predicate sbom.cdx.json "ghcr.io/acme/invoice-service@${{ steps.build.outputs.digest }}"
+      - name: Emit a VEX document for this digest
+        run: vexctl create --product "ghcr.io/acme/invoice-service@${{ steps.build.outputs.digest }}" --file vex/invoice-service.openvex.json
+
+  deploy:
+    needs: package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+      deployments: write
+    steps:
+      - uses: actions/checkout@v7          # v7.0.0, verified September 2026
+      - name: Verify provenance before anything runs
+        run: |
+          gh attestation verify "oci://ghcr.io/acme/invoice-service@${{ needs.package.outputs.digest }}" \
+            --repo acme/invoice-service \
+            --signer-workflow acme/invoice-service/.github/workflows/pipeline.yml
+      - name: Promote the digest to production
+        run: kubectl set image deploy/invoice-service app="ghcr.io/acme/invoice-service@${{ needs.package.outputs.digest }}"
+      - name: Emit the change record
+        run: |
+          scripts/emit_change_record.py \
+            --digest-before "$(kubectl get deploy/invoice-service -o jsonpath='{.metadata.annotations.digest}')" \
+            --digest-after "${{ needs.package.outputs.digest }}" \
+            --actor "${{ github.actor }}" --risk-class R2 --environment production
+      - name: Generate release notes from the change record
+        run: scripts/release_notes.py --from-change-record --out RELEASE-NOTES.md

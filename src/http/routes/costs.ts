@@ -13,6 +13,7 @@
 
 import { Request, Response, Router } from 'express';
 import type { CostTrackerRegistry } from '../../runtime/providers/cost-tracker.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -63,13 +64,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 
@@ -94,13 +95,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 
@@ -125,13 +126,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 
@@ -164,22 +165,25 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         );
         res.send(json);
       } else {
+        // The rejected value is not echoed: an error message is not a
+        // reflection surface for request input.
         res.status(400).json({
           success: false,
           error: {
-            message: `Invalid format: ${format}. Supported formats: json, csv`,
+            message:
+              'Invalid value for the format parameter. Supported formats: json, csv',
             code: 'INVALID_FORMAT',
           },
         });
       }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 
@@ -203,13 +207,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 
@@ -238,13 +242,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
           },
         });
       } catch (error) {
-        res.status(500).json({
-          success: false,
-          error: {
-            message: error instanceof Error ? error.message : 'Unknown error',
-            code: 'COST_TRACKING_ERROR',
-          },
-        });
+        sendOperationalFailure(
+          res,
+          500,
+          'COST_TRACKING_ERROR',
+          'The cost tracking operation could not be completed',
+          error
+        );
       }
     }
   );
@@ -272,13 +276,13 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'COST_TRACKING_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'COST_TRACKING_ERROR',
+        'The cost tracking operation could not be completed',
+        error
+      );
     }
   });
 

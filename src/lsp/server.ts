@@ -6,7 +6,13 @@
  * @shebang #!/usr/bin/env node
  */
 
-import { InitializeParams, InitializeResult } from 'vscode-languageserver/node';
+import { argv } from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+import {
+  InitializeParams,
+  InitializeResult,
+} from 'vscode-languageserver/node.js';
 
 import { getServerCapabilities } from './capabilities';
 import { CodeActionProvider } from './code-actions';
@@ -280,8 +286,23 @@ export class PCLLanguageServer {
   }
 }
 
-// Start server if run directly
-if (require.main === module) {
+/**
+ * Start the server when this file is the process entry point.
+ *
+ * This was `if (require.main === module)`. Neither name exists in an ES
+ * module, and the package is `"type": "module"` built `--format esm` only:
+ * esbuild rewrites `require` to its shim but leaves `module` alone, so the
+ * built file evaluated to `ReferenceError: module is not defined` — measured
+ * 2026-10-10, at `dist/lsp/server.js:3230`. That throws while the module is
+ * being evaluated, so the `pcl-lsp` binary could not start **and** importing
+ * `src/lsp/index.ts` (which re-exports `PCLLanguageServer` from here) crashed
+ * with it. Vitest's CJS shims hid both.
+ *
+ * `argv[1]` is absent when the module is imported by something else, which is
+ * every test and every library consumer.
+ */
+const entryPoint = argv[1] ? pathToFileURL(argv[1]).href : null;
+if (entryPoint !== null && import.meta.url === entryPoint) {
   const server = new PCLLanguageServer();
   server.start();
 }

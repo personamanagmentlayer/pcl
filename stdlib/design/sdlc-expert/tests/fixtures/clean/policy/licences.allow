@@ -1,0 +1,13 @@
+# Licence allowlist, enforced in CI. Anything not here fails the build.
+# Exceptions carry an owner and an expiry, below.
+Apache-2.0
+BSD-2-Clause
+BSD-3-Clause
+ISC
+MIT
+MPL-2.0
+PSF-2.0
+Python-2.0
+
+# exception | package | owner | expires
+# LGPL-3.0  | libfoo  | Priya Raman | 2026-12-31

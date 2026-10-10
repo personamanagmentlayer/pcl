@@ -9,7 +9,13 @@
 
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
-import { generate } from '../../src/codegen';
+import {
+  collectGenerationContext,
+  generate,
+  generatePrompt,
+  generateTeamPrompt,
+} from '../../src/codegen';
+import type * as AST from '../../src/ast';
 
 describe('Code Generation Edge Cases', () => {
   describe('String Escaping', () => {
@@ -435,10 +441,30 @@ describe('Code Generation Edge Cases', () => {
         expect(semanticResult.ok).toBe(true);
 
         if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
+          // Two personas, so `generate` refuses to pick one: a prompt is per
+          // persona and this entry point returns a single string. It used to
+          // return A's prompt and say nothing about B.
+          expect(() =>
+            generate(parseResult.value.program, { target: 'prompt' })
+          ).toThrow(/Cannot generate one prompt for 2 personas \(A, B\)/);
+
+          // What a caller wanting a team's prompt actually calls.
+          const personas = new Map(
+            parseResult.value.program.statements
+              .filter((s) => s.kind === 'PersonaDeclaration')
+              .map((s) => [
+                (s as AST.PersonaDeclaration).id.name,
+                s as AST.PersonaDeclaration,
+              ])
+          );
+          const team = parseResult.value.program.statements.find(
+            (s) => s.kind === 'TeamDeclaration'
+          ) as AST.TeamDeclaration;
+
+          const code = generateTeamPrompt(team, personas);
+          expect(code).toContain('A');
+          expect(code).toContain('B');
+          expect(code).toContain('debate');
         }
       }
     });
@@ -459,10 +485,13 @@ describe('Code Generation Edge Cases', () => {
         expect(semanticResult.ok).toBe(true);
 
         if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
+          // A workflow is not a persona, so the prompt target has nothing to
+          // say about it — and this program declares two personas, so it
+          // refuses rather than picking one. The document targets take the
+          // whole program.
+          const code = generate(parseResult.value.program, { target: 'json' });
+          expect(code).toContain('"Process"');
+          expect(code).toContain('"type": "sequence"');
         }
       }
     });
@@ -622,12 +651,18 @@ describe('Code Generation Edge Cases', () => {
         expect(semanticResult.ok).toBe(true);
 
         if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
+          // Every persona, not the first one: measuring `generate` here
+          // measured one prompt out of fifty.
+          const context = collectGenerationContext(parseResult.value.program);
+          const prompts = parseResult.value.program.statements
+            .filter((s) => s.kind === 'PersonaDeclaration')
+            .map((s) =>
+              generatePrompt(s as AST.PersonaDeclaration, {}, context)
+            );
           const duration = performance.now() - start;
 
-          expect(code).toBeDefined();
+          expect(prompts).toHaveLength(50);
+          expect(prompts[49]).toContain('p49');
           expect(duration).toBeLessThan(1000);
         }
       }

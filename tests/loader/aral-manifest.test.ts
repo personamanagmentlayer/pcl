@@ -109,9 +109,19 @@ describe('the schema is discriminated, never guessed', () => {
     expect(program.statements).toHaveLength(1);
   });
 
-  it('refuses an ARAL section in a document that declared no discriminator', () => {
-    // Without a discriminator the document is PCL-native, where `tools` is not
-    // a key. Silently accepting it would make the schema depend on guesswork.
+  it('reads an ARAL section in a document that declared no discriminator', () => {
+    // Reversed on 2026-10-10, deliberately. This test used to assert the
+    // refusal, on the reasoning that "without a discriminator the document is
+    // PCL-native, where `tools` is not a key" — and that premise is wrong: a
+    // PCL-native **persona file** accepts `tools: { … }` with no discriminator
+    // anywhere, and `pcl check` then reports E_SEMANTIC_021 naming the sections
+    // it honours. So the reader was holding a document to a stricter grammar
+    // than the file it is generated from, and `pcl gen --target json` of such a
+    // persona produced three E_PARSE_011 errors on reimport (ADR-006 D6).
+    //
+    // Nor is there guesswork to protect against: the ARAL section names are a
+    // fixed closed set, so a key either is one of them or is refused — the same
+    // rule in both directions, which is the test below.
     const result = parseSource(
       'name: A\nintent: "x"\ntools: { allowlist: [] }\n',
       {
@@ -120,10 +130,53 @@ describe('the schema is discriminated, never guessed', () => {
     );
     if (!result.ok) throw new Error('parseSource is expected to return Ok');
 
+    expect(codes(result.value.errors)).toEqual([]);
+    expect(result.value.program.statements).toHaveLength(1);
+  });
+
+  it('still refuses a key that is neither a section nor a native member', () => {
+    // The boundary the reversal above must not move: accepting the closed set
+    // of ARAL sections is not accepting anything. A mistyped section name is
+    // still an error, which is what keeps the schema from depending on
+    // guesswork — the concern the old assertion was protecting.
+    const result = parseSource('name: A\nintent: "x"\ntoolz: { }\n', {
+      file: 'a.yaml',
+    });
+    if (!result.ok) throw new Error('parseSource is expected to return Ok');
+
     expect(codes(result.value.errors)).toEqual([ErrorCode.PARSE_UNKNOWN_FIELD]);
-    expect(result.value.errors[0].message).toContain(
-      'To write an ARAL manifest instead'
+    expect(result.value.errors[0].message).toContain('"toolz"');
+  });
+
+  it('still lets the discriminator decide how a manifest names itself', () => {
+    // The discriminator is not inert after the reversal: it is what makes
+    // `metadata.name` and `identity.canonical_name` name a standalone
+    // document, where a native one is named by `name:` alone.
+    const named = parseSource(
+      [
+        'schema: "aral.persona.v1"',
+        'metadata: { id: "x", name: "FromMetadata", version: "1.0.0" }',
+        'intent: "x"',
+      ].join('\n'),
+      { file: 'a.yaml' }
     );
+    const unnamed = parseSource(
+      [
+        'metadata: { id: "x", name: "FromMetadata", version: "1.0.0" }',
+        'intent: "x"',
+      ].join('\n'),
+      { file: 'a.yaml' }
+    );
+    if (!named.ok || !unnamed.ok) {
+      throw new Error('parseSource is expected to return Ok');
+    }
+
+    expect(codes(named.value.errors)).toEqual([]);
+    expect(named.value.program.statements).toHaveLength(1);
+    // With no discriminator the document is native, so it must say `name:`.
+    expect(codes(unnamed.value.errors)).toEqual([
+      ErrorCode.PARSE_MISSING_FIELD,
+    ]);
   });
 });
 

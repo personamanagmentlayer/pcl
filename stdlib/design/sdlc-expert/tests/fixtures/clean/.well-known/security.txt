@@ -1,0 +1,6 @@
+Contact: mailto:security@acme.example
+Contact: https://acme.example/security/report
+Expires: 2027-06-30T23:59:59.000Z
+Policy: https://github.com/acme/invoice-service/blob/main/SECURITY.md
+Preferred-Languages: en, fr
+Canonical: https://acme.example/.well-known/security.txt

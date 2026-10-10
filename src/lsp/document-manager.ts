@@ -9,7 +9,7 @@ import {
   Connection,
   TextDocumentChangeEvent,
   TextDocuments,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { parse } from '../parser';
 import { analyze } from '../semantic';
@@ -128,6 +128,11 @@ export class DocumentManager {
 
       if (parseResult.ok) {
         docInfo.ast = parseResult.value.program;
+        // `parse()` answers ok **with** its diagnostics; they are carried so
+        // the diagnostics provider can publish them. Dropping them here is
+        // what left `persona {{{` unmarked in the editor.
+        docInfo.parseErrors = parseResult.value.errors;
+        docInfo.parseWarnings = parseResult.value.warnings;
 
         // Perform semantic analysis
         const analysisResult = analyze(parseResult.value.program, {
@@ -138,6 +143,8 @@ export class DocumentManager {
         if (analysisResult.ok) {
           docInfo.analysis = analysisResult.value;
         }
+      } else {
+        docInfo.parseErrors = parseResult.error;
       }
 
       // Update cache

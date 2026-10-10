@@ -15,6 +15,7 @@ import type { Result } from '../types';
 import { Err, Ok } from '../types';
 import type {
   Artifact,
+  ArtifactUpdate,
   IBackend,
   ICache,
   IRegistry,
@@ -177,16 +178,10 @@ export class RegistryManager implements IRegistry {
       }
     }
 
-    // Query backend
-    const findResult = await this.backend.findOne({
-      filter: { deleted: false },
-    });
-
-    if (!findResult.ok) {
-      return findResult;
-    }
-
-    // Simple linear search for slug (backend should implement efficient slug lookup)
+    // Simple linear search for slug (backend should implement efficient slug
+    // lookup). A `findOne` of the same filter used to run first and its result
+    // was discarded unread — one wasted round trip per lookup, and its failure
+    // was reported as this call's failure.
     const allResult = await this.backend.find({
       filter: { deleted: false },
     });
@@ -210,10 +205,7 @@ export class RegistryManager implements IRegistry {
     return Ok(artifact);
   }
 
-  async update(
-    id: string,
-    updates: Partial<Artifact>
-  ): Promise<Result<Artifact>> {
+  async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
     // Validate updates
     if (this.config.validateArtifacts && updates.metadata) {
       const validationResult = this.validateMetadata(updates.metadata);
@@ -359,10 +351,28 @@ export class RegistryManager implements IRegistry {
     return this.backend.getVersion(artifactId, version);
   }
 
+  /**
+   * Publishes an artefact, at the version the caller names.
+   *
+   * `version` is checked rather than taken on trust. It used to be accepted and
+   * never read: `publish(id, '9.9.9')` on an artefact at 1.0.0 returned
+   * `Ok(true)`, flipped the flag and printed a success line, so a caller
+   * publishing the wrong thing was told it had published the right one. The
+   * argument is the caller's assertion about what it believes it is publishing,
+   * and a mismatch means the two disagree — which is a refusal, not a detail to
+   * resolve silently in favour of whatever is stored.
+   *
+   * A failed write is also propagated. The previous `Ok(updateResult.ok)`
+   * turned a backend error into `Ok(false)`, a value no consumer in this
+   * repository distinguishes from success.
+   */
   async publish(artifactId: string, version: string): Promise<Result<boolean>> {
     // Get the artifact
     const readResult = await this.read(artifactId);
-    if (!readResult.ok || !readResult.value) {
+    if (!readResult.ok) {
+      return Err(readResult.error);
+    }
+    if (!readResult.value) {
       return Err({
         code: 'NOT_FOUND',
         message: `Artifact with ID "${artifactId}" not found`,
@@ -373,9 +383,27 @@ export class RegistryManager implements IRegistry {
       });
     }
 
+    const stored = readResult.value.metadata.version;
+    if (version !== stored) {
+      return Err({
+        code: 'VALIDATION_ERROR',
+        message:
+          `Cannot publish version "${version}" of artifact "${artifactId}": ` +
+          `it is stored at version "${stored}". Update the artifact's version ` +
+          `first, or publish "${stored}".`,
+        span: {
+          start: { line: 0, column: 0, offset: 0 },
+          end: { line: 0, column: 0, offset: 0 },
+        },
+      });
+    }
+
     // Update published flag
     const updateResult = await this.update(artifactId, { published: true });
-    return Ok(updateResult.ok);
+    if (!updateResult.ok) {
+      return Err(updateResult.error);
+    }
+    return Ok(true);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

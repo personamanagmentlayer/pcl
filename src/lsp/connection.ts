@@ -8,7 +8,7 @@ import {
   Connection,
   createConnection,
   ProposedFeatures,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 /**
  * Create and configure LSP connection

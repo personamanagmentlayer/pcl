@@ -250,6 +250,32 @@ export async function createRegistry(
 }
 
 /**
+ * Open the registry for a command, or refuse naming the missing mechanism.
+ *
+ * `createRegistry` throws when the named backend is not configured. Reported
+ * through a command's generic catch, that surfaced as "Unexpected error" —
+ * which a missing configuration is not. Every skill command that needs the
+ * registry goes through here so the refusal reads the same and says what to
+ * configure.
+ *
+ * Exits with status 1 rather than returning: no caller can proceed without a
+ * registry, and a half-done registry operation is worse than a refusal.
+ */
+export async function openRegistryOrExit(
+  backendName: string | undefined,
+  operation: string
+): Promise<RegistryManager> {
+  try {
+    return await createRegistry(backendName);
+  } catch (error) {
+    const named = backendName ? `backend "${backendName}"` : 'default backend';
+    console.error(`✗ Cannot ${operation}: no registry to talk to (${named})`);
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+
+/**
  * Get provider configuration
  */
 export function getProviderConfig(

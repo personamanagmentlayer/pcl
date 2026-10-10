@@ -195,10 +195,20 @@ pcl registry delete <id|slug>    # Delete persona
 ### Skills Commands
 
 ```bash
-pcl skills create    # Create new skill
-pcl skills lint      # Validate skill format
-pcl skills test      # Test skill execution
+pcl skill create <name>   # Write a new SKILL.md from a template
+pcl skill wizard          # Same, interactively
+pcl skill lint <file>     # Lint a skill for best practices and quality
+pcl skill validate <file> # Validate against agentskills or claude-code
+pcl skill compile <file>  # Compile, print hash and token/example counts
+pcl skill optimize <file> # Rewrite to spend fewer tokens
+pcl skill test <file>     # Check examples and declared dependencies
+pcl skill install <ref>   # Install from the standard library or registry
+pcl skill publish <file>  # Publish to the registry
+pcl skill search [query]  # Search the registry
 ```
+
+The subcommand is `skill`, singular. `pcl skill test` checks a skill's example
+blocks and dependencies; it does not execute them.
 
 ### Build Commands
 

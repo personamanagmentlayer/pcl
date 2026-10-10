@@ -244,7 +244,7 @@ subscription for re-authentication and move it into an on-session recovery flow 
 ## 5. Declines, retries and dunning
 
 The most expensive naive behaviour in payments is retrying a decline that will never succeed: it burns scheme retry
-allowance, raises your decline ratio, looks exactly like card testing (`risk-fraud-aml.md`), and attracts acquirer
+allowance, raises your decline ratio, looks exactly like card testing (`risk-fraud-credit.md`), and attracts acquirer
 monitoring fines. Classify before retrying — provider codes vary, so normalise them into a small internal taxonomy.
 
 | Category                                                               | Typical issuer meaning                   | Retry?            | Policy                                                                    |
@@ -271,7 +271,7 @@ hour to ten days) — and a per-item fee applies to re-attempts beyond **10 in 2
 `MAC 21`. So: **route Visa retries off the decline
 category and Mastercard retries off the MAC**, never off a single shared counter, and hold both as configuration with
 a review date rather than constants in the dunning worker. Cap _globally_ too (per card per hour, per IP, per BIN),
-because card testing arrives as a burst of small authorizations across many PANs (`risk-fraud-aml.md`) and is
+because card testing arrives as a burst of small authorizations across many PANs (`risk-fraud-credit.md`) and is
 indistinguishable from an aggressive retry loop.
 
 **Dunning schedule** for subscriptions. A workable default: attempt on day 0, then +3, +5, +7, +14 (soft declines
@@ -586,7 +586,8 @@ and a regulatory perimeter. Either way the split is a remainder-preserving alloc
 captured amount, residual cent assigned by a declared rule (M5, `money-arithmetic.md`).
 
 **Payout scheduling and holds.** Payouts batch per payee per schedule, or fire manually. Withhold for new-payee risk
-period, rolling reserve, open disputes, incomplete KYC, sanctions match (`risk-fraud-aml.md`), unconfirmed delivery.
+period, rolling reserve, open disputes, incomplete KYC, sanctions match (`financial-crime-model-governance.md`), unconfirmed
+delivery.
 Every hold is a state on the payable with an owner and a release condition, visible to support.
 
 **Negative balances** arise when refunds or chargebacks land after a payout. Recovery ladder: net against the next
@@ -597,7 +598,7 @@ large.
 **Payout failures and reversals.** A payout can be rejected days later (bad IBAN, closed account, name mismatch). That
 is not "succeeded then failed" but `pending → in_transit → paid | returned`. On return, reverse the cash posting,
 restore the payable, notify the payee, and do **not** auto-retry to the same instrument. Payee onboarding and KYC/KYB:
-`risk-fraud-aml.md`, `compliance-regulatory.md`.
+`financial-crime-model-governance.md`, `compliance-regulatory.md`.
 
 ## 11. Fees and their accounting
 
@@ -662,7 +663,8 @@ Reconciliation asserts `gross − fees − refunds − chargebacks = net credite
 exceed the captured amount (never), whether shipping and taxes are refundable, how partial refunds affect the tax
 posting. Then implement it — do not let the policy emerge from the support tool. **Instrument constraints:** refunds
 go to the original instrument, simultaneously a scheme rule, an AML control and a fraud control, since refunding to a
-different card is a classic laundering pattern (`risk-fraud-aml.md`). Three exceptions: the card expired or was
+different card is a classic laundering pattern (`financial-crime-model-governance.md`). Three
+exceptions: the card expired or was
 reissued (the issuer usually maps the old PAN through — have a fallback); the PSP refund window has passed (commonly
 ~180 days, so you owe the money by another route with its own approval and sanctions check); the account is closed
 (the issuer generally still credits the cardholder, and a returned refund becomes a payable you must chase).

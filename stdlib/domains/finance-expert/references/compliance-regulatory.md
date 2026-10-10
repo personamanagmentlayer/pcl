@@ -467,8 +467,9 @@ Engineering does not choose risk-rating weights, monitoring thresholds, acceptab
 constitutes suspicion, whether to file, whether to exit a customer, or the screening match threshold.
 Propose defaults, make them configurable with versioning and an approval record, and make every threshold
 change an auditable event with an approver (M11): a threshold changed by a deploy with no compliance
-approval is a finding, and a serious one. Implementation detail — scoring, screening architecture, case
-management, model governance — lives in `risk-fraud-aml.md`.
+approval is a finding, and a serious one. Implementation detail — scoring and decision
+economics live in `risk-fraud-credit.md`; screening architecture, case management and model
+governance in `financial-crime-model-governance.md`.
 
 ## 7. Financial reporting standards for engineers
 

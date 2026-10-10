@@ -7,6 +7,7 @@ description: >-
   Cargo, or when the task involves Maritime Systems, Maritime Technologies, Standards and
   Protocols, or Vessel Operations.
 category: domains
+license: Apache-2.0
 tags: [maritime, shipping, logistics, vessel, port, cargo]
 allowed-tools:
   - Read

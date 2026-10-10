@@ -2,6 +2,15 @@
 
 Reference material for the `supply-chain-security-expert` skill. See [SKILL.md](../SKILL.md).
 
+## Contents
+
+- [A dependency you use is compromised](#a-dependency-you-use-is-compromised)
+- [Worm-style compromise playbook (Shai-Hulud class)](#worm-style-compromise-playbook-shai-hulud-class)
+- [Triage that scales](#triage-that-scales)
+- [Writing VEX](#writing-vex)
+- [Regulatory context](#regulatory-context)
+- [Preparation checklist](#preparation-checklist)
+
 ## A Dependency You Use Is Compromised
 
 The clock starts when the advisory publishes. Speed comes from preparation — the
@@ -88,6 +97,97 @@ declares it supports, so record why and revisit.
   remediated. The gap between publication and detection is the number worth
   improving.
 
+## Worm-Style Compromise Playbook (Shai-Hulud class)
+
+A self-propagating package worm behaves differently from a one-off malicious release. The
+2025 **Shai-Hulud** campaigns worked by: a developer or CI installs a compromised package;
+its install script harvests every reachable credential (npm tokens, `GITHUB_TOKEN`, cloud
+and CI secrets, `~/.npmrc`, env vars); it then uses the stolen npm token to publish
+trojanised versions of **other packages the victim maintains**, spreading outward. The
+blast radius is therefore _your published packages and every credential your build could
+see_, not just the one package you pulled.
+
+Treat any confirmed install-time compromise as credential theft. Work these in order; the
+first three are time-critical.
+
+### 1. Revoke and rotate every reachable credential (token sweep)
+
+Assume everything the affected machine or build could read is now attacker-held. Revoke
+first (invalidates stolen copies), then issue new ones.
+
+```bash
+# npm: revoke ALL tokens for the account/org, not just the suspected one, then re-issue
+npm token list
+npm token revoke <id>            # repeat for every token; prefer the registry UI "revoke all"
+# Migrate publishing to OIDC trusted publishing so there is no long-lived token to steal.
+
+# GitHub: rotate PATs, revoke OAuth/app grants, reset Actions secrets and environment secrets
+gh auth status
+gh secret list --repo acme/app   # rotate each; rotate org-level secrets too
+# Cloud: rotate any key the build could assume; prefer OIDC roles with no static key.
+```
+
+Include: npm/PyPI/crates tokens, registry credentials, `GITHUB_TOKEN`-derived PATs, SSH keys
+on the host, cloud access keys, signing keys, and any application secret present in CI.
+Revoke before replace: a rotated-but-still-valid old credential is still leaked. Replace static
+keys with OIDC trusted publishing / workload identity wherever the platform supports it.
+
+### 2. Audit your own published packages for outward spread
+
+The worm's purpose is to publish from _your_ account. Confirm it did not.
+
+```bash
+# List versions you own and their publish times; look for versions you did not cut.
+npm whoami
+for pkg in $(npm access list packages | awk '{print $1}'); do
+  echo "== $pkg =="; npm view "$pkg" time --json | jq 'to_entries | sort_by(.value) | last(3)'
+done
+# Any version published in the compromise window that no human released = malicious. Deprecate
+# and unpublish it, publish a clean patch, and notify downstream consumers.
+```
+
+### 3. Purge poisoned caches and lockfiles
+
+A clean reinstall that reads a poisoned cache or an unaudited lockfile reinfects. Purge, then
+rebuild the lockfile from trusted sources and audit the diff.
+
+```bash
+# Clear local and CI caches so the bad artefact cannot be re-served.
+npm cache clean --force
+pnpm store prune
+rm -rf node_modules
+# CI: invalidate the cache key (bump actions/cache key) so runners do not restore poisoned deps.
+
+# Rebuild the lockfile and audit what changed — resolved URLs and integrity hashes especially.
+git checkout HEAD -- package-lock.json      # start from the last trusted lockfile if clean
+npm ci --ignore-scripts                      # install with scripts OFF during investigation
+npm audit signatures                         # verify registry signatures/provenance on deps
+git diff --stat package-lock.json
+```
+
+Audit the lockfile for: versions inside the compromise window, unexpected `resolved` URLs
+(not the canonical registry), changed integrity hashes on versions you did not intend to
+move, and any new transitive package. Block the malicious versions at the registry proxy.
+
+### 4. Contain the environment
+
+- Isolate the affected developer machine and any CI runner that executed the install; a
+  self-hosted runner that ran it is compromised — rebuild it from a known-good image.
+- Preserve evidence: lockfile, build/install logs, shell history, egress logs for the window.
+- Check egress for exfiltration (the usual payload beats on a webhook or paste service):
+
+```bash
+grep -E "$(date -d '7 days ago' +%Y-%m-%d)" /var/log/egress.log \
+  | grep -v -F -f allowed-hosts.txt | head -50
+```
+
+### 5. Recover and close
+
+- Rebuild from clean caches and the audited lockfile; regenerate the SBOM; confirm versions.
+- Re-enable install scripts only after the dependency set is clean.
+- Write the timeline (publish → install → detection → containment → rotation complete) and
+  file the incident per your reporting obligations (see below).
+
 ## Triage That Scales
 
 The finding volume from a first scan is demoralising and mostly noise. Reduce it
@@ -128,7 +228,7 @@ what customer questionnaires and downstream scanners consume.
 ```json
 {
   "bomFormat": "CycloneDX",
-  "specVersion": "1.6",
+  "specVersion": "1.7",
   "metadata": { "timestamp": "2026-09-05T10:00:00Z" },
   "vulnerabilities": [
     {
@@ -155,20 +255,25 @@ answering the same question for every customer and answering it once.
 
 ## Regulatory Context
 
-The obligations are real and increasingly specific.
+The obligations are real and increasingly specific. The supply-chain-relevant essentials
+(verify member-state status on the [ENISA NIS2 page](https://www.enisa.europa.eu/topics/state-of-cybersecurity-in-the-eu/cybersecurity-policies/nis-directive-2)):
 
-**NIS2** (applicable since 18 October 2024) requires supply chain risk
-management for essential and important entities: assessing supplier security,
-managing vulnerabilities, and incident reporting on a defined timeline. Management
-bodies carry personal accountability.
+**NIS2** requires supply chain risk management for essential and important entities:
+assessing supplier security, managing vulnerabilities, and incident reporting (24h early
+warning / 72h notification / 1 month final report). Management bodies carry personal
+accountability. (National transposition varies — France's loi « Résilience » was not yet
+promulgated as of 2026-10; confirm your member-state status with the national authority —
+in France, ANSSI via MesServicesCyber.)
 
-**Cyber Resilience Act** obligations phase in for products with digital elements
-sold in the EU: vulnerability handling processes, an SBOM for at least top-level
-dependencies, security updates for the support period, and reporting of actively
-exploited vulnerabilities.
+**Cyber Resilience Act** (Reg. 2024/2847): for products with digital elements sold in the EU
+— vulnerability handling, an SBOM covering at least top-level dependencies, security updates
+for the support period, and reporting of actively exploited vulnerabilities. **Reporting
+obligations apply from 11 September 2026** (24h early warning / 72h notification / 14-day
+final report after a fix is available) via the ENISA Single Reporting Platform; most other
+obligations apply from 11 December 2027. Fines up to €15M / 2.5% of turnover.
 
-**DORA** (financial sector, since 17 January 2025) requires ICT third-party risk
-management, a register of contractual arrangements, and resilience testing.
+**DORA** (financial sector, since 17 January 2025) requires ICT third-party risk management,
+a register of contractual arrangements, and resilience testing.
 
 What this means practically, whatever your sector:
 

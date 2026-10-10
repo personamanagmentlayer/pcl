@@ -1,0 +1,893 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://acme.example/schemas/sdlc.charter.schema.json",
+  "title": "Life-cycle charter",
+  "description": "The machine-readable declaration a team makes about the parts of its life cycle that repository contents cannot prove. scripts/audit_sdlc.py validates a charter against the subset of this schema it needs, using its own stdlib parser and no external validator; any conforming JSON Schema validator may be used for the rest. Every property carries the invariant it serves in its description.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "charter",
+    "product",
+    "lifecycle",
+    "risk_policy",
+    "environments",
+    "branching",
+    "pipeline",
+    "release",
+    "supply_chain",
+    "security",
+    "compliance",
+    "reliability",
+    "metrics",
+    "ai",
+    "support"
+  ],
+
+  "$defs": {
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "ISO 8601 calendar date, quoted so it stays a string in every YAML parser."
+    },
+    "riskClass": {
+      "type": "string",
+      "enum": ["R0", "R1", "R2", "R3", "R4"],
+      "description": "The ceremony dial defined in references/lifecycle-models.md §5 (L2)."
+    },
+    "nonEmpty": { "type": "string", "minLength": 1 },
+    "classPolicy": {
+      "type": "object",
+      "description": "What one risk class costs: which gates are enforced, how many humans approve, who they must be, what evidence must exist, and what an agent may do unsupervised (L2, L17).",
+      "required": ["gates", "approvals", "reviewers", "evidence", "agent"],
+      "properties": {
+        "gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "Committed",
+              "Specified",
+              "Designed",
+              "Merged",
+              "Releasable",
+              "Deployed",
+              "Supported",
+              "Learned",
+              "Retire",
+              "Disposed"
+            ]
+          }
+        },
+        "approvals": { "type": "integer", "minimum": 0, "maximum": 5 },
+        "reviewers": { "$ref": "#/$defs/nonEmpty" },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/nonEmpty" }
+        },
+        "agent": { "$ref": "#/$defs/nonEmpty" }
+      }
+    },
+    "obligation": {
+      "type": "object",
+      "description": "obligation -> control -> automatically produced evidence (L13). produced_by must name a mechanism, never a person.",
+      "required": [
+        "id",
+        "framework",
+        "obligation",
+        "control",
+        "evidence_artefact",
+        "produced_by",
+        "retention",
+        "owner",
+        "last_verified"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "framework": { "$ref": "#/$defs/nonEmpty" },
+        "obligation": { "$ref": "#/$defs/nonEmpty" },
+        "control": { "$ref": "#/$defs/nonEmpty" },
+        "evidence_artefact": { "$ref": "#/$defs/nonEmpty" },
+        "produced_by": { "$ref": "#/$defs/nonEmpty" },
+        "retention": { "$ref": "#/$defs/nonEmpty" },
+        "owner": { "$ref": "#/$defs/nonEmpty" },
+        "last_verified": { "$ref": "#/$defs/date" }
+      }
+    }
+  },
+
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Bumped only when this schema changes shape."
+    },
+
+    "charter": {
+      "type": "object",
+      "description": "This document's own governance. A charter nobody reviews describes the pipeline you had, not the one that runs (L1).",
+      "required": ["owner", "last_reviewed", "review_period_days"],
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/nonEmpty",
+          "description": "A named person. A team is not an owner."
+        },
+        "last_reviewed": { "$ref": "#/$defs/date" },
+        "review_period_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365
+        },
+        "next_review_trigger": { "type": "string" }
+      }
+    },
+
+    "product": {
+      "type": "object",
+      "description": "Owner, risk class and traceable origin: invariant L1 made into fields.",
+      "required": ["name", "owner_team", "owner_person", "default_risk_class"],
+      "properties": {
+        "name": { "$ref": "#/$defs/nonEmpty" },
+        "repository": { "type": "string" },
+        "owner_team": { "$ref": "#/$defs/nonEmpty" },
+        "owner_person": { "$ref": "#/$defs/nonEmpty" },
+        "escalation": { "type": "string" },
+        "artefact": { "type": "string" },
+        "default_risk_class": { "$ref": "#/$defs/riskClass" },
+        "traceable_origin_required": { "type": "boolean" }
+      }
+    },
+
+    "lifecycle": {
+      "type": "object",
+      "description": "The life-cycle model chosen and why (L2). Chosen on batch size, reversibility and evidence obligation, never on methodology identity.",
+      "required": ["model", "rationale"],
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": ["continuous-flow", "iterative", "release-train", "v-model"]
+        },
+        "rationale": { "$ref": "#/$defs/nonEmpty" },
+        "phases_in_use": { "type": "array", "items": { "type": "string" } },
+        "gate_names": { "type": "array", "items": { "type": "string" } },
+        "gate_return_rate_tracked": { "type": "boolean" },
+        "mixed_cadences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["component", "model", "reason"],
+            "properties": {
+              "component": { "$ref": "#/$defs/nonEmpty" },
+              "model": {
+                "type": "string",
+                "enum": [
+                  "continuous-flow",
+                  "iterative",
+                  "release-train",
+                  "v-model"
+                ]
+              },
+              "reason": { "$ref": "#/$defs/nonEmpty" }
+            }
+          }
+        }
+      }
+    },
+
+    "risk_policy": {
+      "type": "object",
+      "description": "All five classes, even the ones you believe you never use: a class with no policy is a class someone will assign under pressure (L2).",
+      "required": ["R0", "R1", "R2", "R3", "R4"],
+      "properties": {
+        "R0": { "$ref": "#/$defs/classPolicy" },
+        "R1": { "$ref": "#/$defs/classPolicy" },
+        "R2": { "$ref": "#/$defs/classPolicy" },
+        "R3": { "$ref": "#/$defs/classPolicy" },
+        "R4": { "$ref": "#/$defs/classPolicy" },
+        "self_classification_allowed_up_to": { "$ref": "#/$defs/riskClass" },
+        "revisable": { "type": "string" }
+      }
+    },
+
+    "environments": {
+      "type": "object",
+      "description": "Environments differ only in configuration and data, never in build (L10).",
+      "required": ["parity_statement", "list"],
+      "properties": {
+        "parity_statement": { "$ref": "#/$defs/nonEmpty" },
+        "production_data_in_lower_environments": {
+          "type": "boolean",
+          "description": "true is a finding, not a configuration (L11)."
+        },
+        "synthetic_data_source": { "type": "string" },
+        "preview_environments_ttl_hours": { "type": "integer", "minimum": 0 },
+        "list": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "purpose", "promotes_from"],
+            "properties": {
+              "name": { "$ref": "#/$defs/nonEmpty" },
+              "purpose": { "$ref": "#/$defs/nonEmpty" },
+              "promotes_from": { "$ref": "#/$defs/nonEmpty" },
+              "declared_differences": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+
+    "branching": {
+      "type": "object",
+      "description": "The trunk policy (L6). Branch lifetime is the single most predictive variable in a branching model.",
+      "required": [
+        "model",
+        "trunk",
+        "max_branch_age_days",
+        "trunk_always_releasable",
+        "signed_commits_required",
+        "bypass_actors_last_reviewed"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": ["trunk-based", "release-branch", "gitflow"]
+        },
+        "trunk": { "$ref": "#/$defs/nonEmpty" },
+        "max_branch_age_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        },
+        "branch_age_defect_threshold_days": { "type": "integer", "minimum": 1 },
+        "trunk_always_releasable": { "type": "boolean" },
+        "signed_commits_required": { "type": "boolean" },
+        "linear_history_required": { "type": "boolean" },
+        "force_push_blocked": { "type": "boolean" },
+        "merge_queue": { "type": "boolean" },
+        "ruleset_config": {
+          "type": "string",
+          "description": "Where branch protection lives as code. A protection that exists only in a settings UI cannot be reviewed in a diff."
+        },
+        "bypass_actors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["actor", "reason", "mode"],
+            "properties": {
+              "actor": { "$ref": "#/$defs/nonEmpty" },
+              "reason": { "$ref": "#/$defs/nonEmpty" },
+              "mode": {
+                "type": "string",
+                "enum": ["always", "pull_request", "exempt"]
+              }
+            }
+          }
+        },
+        "bypass_actors_last_reviewed": { "$ref": "#/$defs/date" },
+        "long_lived_branches_open": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "pipeline": {
+      "type": "object",
+      "description": "The pipeline is the only legitimate path from a commit to a production artefact (L3). A pipeline slower than the developer's patience will be worked around.",
+      "required": [
+        "definition",
+        "p90_pr_to_mergeable_minutes",
+        "blocking_gates",
+        "build_once_promote_by_digest",
+        "deploy_requires_pipeline_artefact"
+      ],
+      "properties": {
+        "definition": { "$ref": "#/$defs/nonEmpty" },
+        "stages": { "type": "array", "items": { "type": "string" } },
+        "p90_pr_to_mergeable_minutes": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Budget: under 15 at p90, with stage 1 failing fast so the common failure is known in three."
+        },
+        "p90_charted_at": { "type": "string" },
+        "blocking_gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "advisory_gates": { "type": "array", "items": { "type": "string" } },
+        "build_once_promote_by_digest": { "type": "boolean" },
+        "network_in_build_step": { "type": "boolean" },
+        "cache_keys_from": { "type": "string" },
+        "deploy_requires_pipeline_artefact": { "type": "boolean" },
+        "break_glass_path": {
+          "type": "string",
+          "description": "\"none\", or the one path that can put an artefact into production without the pipeline. Naming it is the point."
+        },
+        "break_glass_last_tested": { "type": "string" }
+      }
+    },
+
+    "release": {
+      "type": "object",
+      "description": "Release is not deploy (L7); every deployment has a tested rollback (L8); every production change leaves a record (L9).",
+      "required": [
+        "deploy_is_not_release",
+        "versioning",
+        "strategy",
+        "rollback",
+        "change_record"
+      ],
+      "properties": {
+        "deploy_is_not_release": { "type": "boolean" },
+        "versioning": {
+          "type": "string",
+          "enum": ["semver", "calver", "digest-only"]
+        },
+        "version_automation": { "type": "string" },
+        "compatibility_policy": { "type": "string" },
+        "deprecation_window_days": { "type": "integer", "minimum": 0 },
+        "release_notes_generated_from": {
+          "type": "string",
+          "enum": ["change-record", "commit-history", "hand-written"],
+          "description": "hand-written notes omit exactly the change that broke someone (L9)."
+        },
+        "channels": { "type": "array", "items": { "type": "string" } },
+        "promote_by": {
+          "type": "string",
+          "enum": ["digest", "tag", "rebuild"]
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "recreate",
+            "rolling",
+            "blue-green",
+            "canary",
+            "shadow",
+            "progressive"
+          ]
+        },
+        "canary": {
+          "type": "object",
+          "description": "A canary needs a metric that MOVES within the bake window; without one it is a slow rolling deploy with extra steps.",
+          "required": ["metric", "threshold", "bake_window_minutes"],
+          "properties": {
+            "metric": { "$ref": "#/$defs/nonEmpty" },
+            "threshold": { "$ref": "#/$defs/nonEmpty" },
+            "bake_window_minutes": { "type": "integer", "minimum": 1 },
+            "steps": { "type": "array", "items": { "type": "string" } },
+            "controller": { "type": "string" }
+          }
+        },
+        "flags": {
+          "type": "object",
+          "required": ["register"],
+          "properties": {
+            "register": { "$ref": "#/$defs/nonEmpty" },
+            "expiry_enforced_by": { "type": "string" },
+            "default_safe_when_provider_down": { "type": "boolean" },
+            "evaluation_bucket_key": { "type": "string" }
+          }
+        },
+        "migrations": {
+          "type": "object",
+          "required": [
+            "pattern",
+            "expand_only_per_deploy",
+            "backfills_are_jobs"
+          ],
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "enum": ["expand-contract", "in-place", "none"]
+            },
+            "expand_only_per_deploy": { "type": "boolean" },
+            "backfills_are_jobs": { "type": "boolean" },
+            "lock_timeout": { "type": "string" },
+            "irreversible_steps_declared_in": { "type": "string" }
+          }
+        },
+        "rollback": {
+          "type": "object",
+          "description": "Five fields, and a plan missing any one of them is prose (L8).",
+          "required": [
+            "trigger",
+            "decider",
+            "command",
+            "time_to_safe_minutes",
+            "cannot_be_undone",
+            "last_rehearsed"
+          ],
+          "properties": {
+            "trigger": { "$ref": "#/$defs/nonEmpty" },
+            "decider": { "$ref": "#/$defs/nonEmpty" },
+            "command": { "$ref": "#/$defs/nonEmpty" },
+            "time_to_safe_minutes": { "type": "number", "minimum": 0 },
+            "cannot_be_undone": { "$ref": "#/$defs/nonEmpty" },
+            "forward_fix_only": { "type": "boolean" },
+            "last_rehearsed": {
+              "$ref": "#/$defs/date",
+              "description": "Executed at least once OUTSIDE production, with a date. The field that gets waived under time pressure and whose absence you discover at 02:00."
+            },
+            "rehearsal_environment": { "type": "string" },
+            "rehearsal_period_days": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "change_record": {
+          "type": "object",
+          "description": "Emitted by the pipeline, never typed by a human (L9). The same artefact as compliance evidence (L13).",
+          "required": ["emitted_by", "store", "fields", "retention"],
+          "properties": {
+            "emitted_by": { "$ref": "#/$defs/nonEmpty" },
+            "store": { "$ref": "#/$defs/nonEmpty" },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "retention": { "$ref": "#/$defs/nonEmpty" }
+          }
+        }
+      }
+    },
+
+    "supply_chain": {
+      "type": "object",
+      "description": "What must be true of an artefact before it runs (L3, L4, L5). SLSA levels are written with their prefix, because a bare L3 in this skill is an invariant.",
+      "required": [
+        "slsa_build_level",
+        "sbom_format",
+        "signing",
+        "provenance_verified_at",
+        "lockfile",
+        "licence_policy",
+        "reproducibility_rung"
+      ],
+      "properties": {
+        "slsa_build_level": {
+          "type": "string",
+          "enum": ["Build L0", "Build L1", "Build L2", "Build L3"]
+        },
+        "slsa_build_level_rationale": { "type": "string" },
+        "slsa_source_level": {
+          "type": "string",
+          "enum": ["Source L1", "Source L2", "Source L3", "Source L4"]
+        },
+        "reproducibility_rung": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "description": "1 pinned toolchain, 2 frozen lockfile, 3 hermetic build and one build per commit, 4 SOURCE_DATE_EPOCH and normalisation, 5 verified rebuild. Claiming rung 5 from rung 2 is the failure mode."
+        },
+        "rebuild_and_compare": { "type": "string" },
+        "sbom_format": {
+          "type": "string",
+          "enum": [
+            "cyclonedx-1.7",
+            "cyclonedx-1.6",
+            "spdx-3.0.1",
+            "spdx-2.3",
+            "none"
+          ]
+        },
+        "sbom_generated_at": {
+          "type": "string",
+          "enum": ["build", "post-build", "none"]
+        },
+        "sbom_attached_to": { "type": "string" },
+        "signing": {
+          "type": "string",
+          "enum": ["sigstore-keyless", "cosign-key", "gpg", "none"]
+        },
+        "provenance_predicate": { "type": "string" },
+        "provenance_verified_at": {
+          "type": "string",
+          "enum": ["admission", "ci-only", "none"],
+          "description": "Anything but admission means the attestation is decoration: the check must live in the deployment path and fail closed (L3)."
+        },
+        "admission_policy": { "type": "string" },
+        "verification_asserts": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "lockfile": { "$ref": "#/$defs/nonEmpty" },
+        "frozen_install_command": { "type": "string" },
+        "licence_policy": { "$ref": "#/$defs/nonEmpty" },
+        "dependency_update_automation": {
+          "type": "string",
+          "enum": ["dependabot", "renovate", "custom", "none"]
+        },
+        "dependency_update_batching": { "type": "string" },
+        "vex_format": {
+          "type": "string",
+          "enum": ["openvex", "cyclonedx-vex", "csaf", "none"]
+        },
+        "vex_emitted_by": { "type": "string" },
+        "internal_proxy": { "type": "string" },
+        "immutable_tags": { "type": "boolean" },
+        "vulnerability_sla": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+
+    "security": {
+      "type": "object",
+      "description": "Security is not a phase: activities distributed across the nine, each producing an artefact a gate can read (L11, L14).",
+      "required": [
+        "data_classification",
+        "asvs_level",
+        "asvs_rationale",
+        "threat_model",
+        "scanners",
+        "secret_scanning",
+        "pen_test_cadence_months"
+      ],
+      "properties": {
+        "data_classification": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "asvs_level": {
+          "type": "string",
+          "enum": ["ASVS L1", "ASVS L2", "ASVS L3"],
+          "description": "A function of the data classification, not of ambition. Written with the prefix, because a bare L2 in this skill is an invariant."
+        },
+        "asvs_rationale": { "$ref": "#/$defs/nonEmpty" },
+        "asvs_verification_record": { "type": "string" },
+        "asvs_verified_on": { "$ref": "#/$defs/date" },
+        "threat_model": { "$ref": "#/$defs/nonEmpty" },
+        "threat_model_last_reviewed": { "$ref": "#/$defs/date" },
+        "threat_model_rerun_triggers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "threat_model_independently_reviewed": { "type": "boolean" },
+        "scanners": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "secret",
+              "sast",
+              "sca",
+              "iac",
+              "container",
+              "dast",
+              "iast",
+              "fuzzing"
+            ]
+          }
+        },
+        "secret_scanning": { "$ref": "#/$defs/nonEmpty" },
+        "secrets_source": { "type": "string" },
+        "sast_blocking": { "type": "string" },
+        "scanner_baseline": { "type": "string" },
+        "pen_test_cadence_months": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60
+        },
+        "pen_test_last": { "$ref": "#/$defs/date" },
+        "pen_test_scope": { "type": "string" },
+        "security_txt": { "type": "string" },
+        "disclosure_policy": { "type": "string" },
+        "disclosure_ack_sla_days": { "type": "integer", "minimum": 1 },
+        "disclosure_publication_window_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "security_alerts_runbook_dir": { "type": "string" },
+        "object_level_authz_tests": { "type": "string" }
+      }
+    },
+
+    "compliance": {
+      "type": "object",
+      "description": "Compliance evidence is a by-product of the pipeline, never written afterwards (L13).",
+      "required": [
+        "frameworks_in_scope",
+        "obligations",
+        "data_retention_statement"
+      ],
+      "properties": {
+        "frameworks_in_scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "CRA",
+              "AI-Act",
+              "GDPR",
+              "SOC2",
+              "ISO27001",
+              "IEC62304",
+              "DO-178C",
+              "ISO26262",
+              "EN50716",
+              "none"
+            ]
+          }
+        },
+        "counsel_confirmed": { "type": "boolean" },
+        "matrix": { "type": "string" },
+        "data_retention_statement": { "$ref": "#/$defs/nonEmpty" },
+        "disposal_record_dir": { "type": "string" },
+        "incident_reporting_runbook": {
+          "type": "string",
+          "description": "Required whenever CRA is in scope: 24h early warning, 72h notification, 14-day final report."
+        },
+        "evidence_index": { "type": "string" },
+        "audit_self_sample_cadence": { "type": "string" },
+        "obligations": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/obligation" }
+        }
+      }
+    },
+
+    "reliability": {
+      "type": "object",
+      "description": "Every production service has an owner, an SLO, an alert and a runbook (L12); quality attributes are specified and measured (L14); a post-incident review changes something (L15).",
+      "required": [
+        "slos",
+        "error_budget_policy",
+        "alerting",
+        "oncall",
+        "incidents"
+      ],
+      "properties": {
+        "slos": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "sli",
+              "measured_at",
+              "objective",
+              "window_days",
+              "rolling",
+              "exclusions"
+            ],
+            "properties": {
+              "name": { "$ref": "#/$defs/nonEmpty" },
+              "sli": { "$ref": "#/$defs/nonEmpty" },
+              "measured_at": { "$ref": "#/$defs/nonEmpty" },
+              "objective": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "exclusiveMaximum": 1
+              },
+              "window_days": { "type": "integer", "minimum": 1 },
+              "rolling": { "type": "boolean" },
+              "exclusions": { "$ref": "#/$defs/nonEmpty" },
+              "derived_from_measurement": { "type": "boolean" },
+              "measured_baseline": { "type": "string" },
+              "as_code": { "type": "string" }
+            }
+          }
+        },
+        "error_budget_policy": {
+          "type": "object",
+          "description": "An SLO with no consequence is a dashboard. last_enforced answers whether it has ever actually stopped feature work.",
+          "required": ["exhausted"],
+          "properties": {
+            "above_50_percent": { "type": "string" },
+            "between_10_and_50": { "type": "string" },
+            "exhausted": { "$ref": "#/$defs/nonEmpty" },
+            "exhausted_twice_in_a_quarter": { "type": "string" },
+            "last_enforced": { "type": "string" }
+          }
+        },
+        "alerting": {
+          "type": "object",
+          "required": [
+            "symptom_based",
+            "runbook_in_alert_payload",
+            "review_cadence"
+          ],
+          "properties": {
+            "symptom_based": { "type": "boolean" },
+            "runbook_in_alert_payload": { "type": "boolean" },
+            "alert_definitions": { "type": "string" },
+            "runbook_dir": { "type": "string" },
+            "review_cadence": { "type": "string" },
+            "actionability_floor_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "last_reviewed": { "$ref": "#/$defs/date" },
+            "deploy_markers_on_dashboards": { "type": "boolean" },
+            "flag_change_markers_on_dashboards": { "type": "boolean" }
+          }
+        },
+        "observability": {
+          "type": "object",
+          "properties": {
+            "correlation_ids": { "type": "boolean" },
+            "log_redaction": { "type": "string" },
+            "no_personal_data_in_logs": { "type": "boolean" },
+            "metric_labels_bounded": { "type": "boolean" },
+            "conventions": { "type": "string" }
+          }
+        },
+        "oncall": {
+          "type": "object",
+          "required": [
+            "rotation_size",
+            "second_tier",
+            "compensation",
+            "written_handover"
+          ],
+          "properties": {
+            "rotation_size": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "At least six. Fewer and the cycle is punishing, and one absence breaks it."
+            },
+            "shift_length": { "type": "string" },
+            "second_tier": { "$ref": "#/$defs/nonEmpty" },
+            "compensation": { "$ref": "#/$defs/nonEmpty" },
+            "written_handover": { "$ref": "#/$defs/nonEmpty" }
+          }
+        },
+        "incidents": {
+          "type": "object",
+          "required": [
+            "roles_separate_at_sev1",
+            "ic_does_not_debug",
+            "postmortem_required_fields"
+          ],
+          "properties": {
+            "severity_definition": { "type": "string" },
+            "roles_separate_at_sev1": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "ic_does_not_debug": { "type": "boolean" },
+            "comms_cadence": { "type": "string" },
+            "postmortem_dir": { "type": "string" },
+            "postmortem_required_fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string" }
+            },
+            "actions_enter_backlog": { "type": "boolean" },
+            "action_overdue_percent": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "action_overdue_escalates_to": { "type": "string" },
+            "security_incident_path_separate": { "type": "boolean" }
+          }
+        }
+      }
+    },
+
+    "metrics": {
+      "type": "object",
+      "description": "A metric with no decision attached is removed; a metric that may drive anything drives blame (L14).",
+      "required": [
+        "queries_dir",
+        "durations_as",
+        "individual_productivity_metrics_published",
+        "lead_time_starts_at",
+        "lead_time_ends_at",
+        "tracked"
+      ],
+      "properties": {
+        "review_cadence": { "type": "array", "items": { "type": "string" } },
+        "read_first_by": { "type": "string" },
+        "queries_dir": { "$ref": "#/$defs/nonEmpty" },
+        "durations_as": { "$ref": "#/$defs/nonEmpty" },
+        "individual_productivity_metrics_published": {
+          "type": "boolean",
+          "description": "true is the finding. The team is the smallest honest unit of delivery measurement."
+        },
+        "lead_time_starts_at": { "$ref": "#/$defs/nonEmpty" },
+        "lead_time_ends_at": { "$ref": "#/$defs/nonEmpty" },
+        "change_failure_by_risk_class": { "type": "boolean" },
+        "ai_authorship_tracked": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "ai_acceptance_rate_used_as_target": { "type": "boolean" },
+        "tracked": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "dimension", "pair", "decision", "query"],
+            "properties": {
+              "name": { "$ref": "#/$defs/nonEmpty" },
+              "dimension": {
+                "type": "string",
+                "enum": [
+                  "throughput",
+                  "instability",
+                  "flow",
+                  "perception",
+                  "quality"
+                ]
+              },
+              "pair": { "$ref": "#/$defs/nonEmpty" },
+              "decision": { "$ref": "#/$defs/nonEmpty" },
+              "query": { "$ref": "#/$defs/nonEmpty" },
+              "instrument": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+
+    "ai": {
+      "type": "object",
+      "description": "Agent autonomy is bounded by the change's risk class, and every AI-authored change is attributable and reviewable (L17).",
+      "required": [
+        "agents_in_use",
+        "attribution_mechanism",
+        "max_autonomy_class",
+        "human_approval_required_above"
+      ],
+      "properties": {
+        "agents_in_use": { "type": "boolean" },
+        "attribution_mechanism": {
+          "type": "string",
+          "enum": ["commit-trailer", "pr-label", "platform-metadata", "none"],
+          "description": "none is the finding. A field populated only when someone remembers is worse than none, because the absent values look like human authorship."
+        },
+        "attribution_trailers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "attribution_mandatory": { "type": "boolean" },
+        "author_of_record": { "type": "string" },
+        "max_autonomy_class": { "$ref": "#/$defs/riskClass" },
+        "human_approval_required_above": { "$ref": "#/$defs/riskClass" },
+        "distinct_identity_per_agent": { "type": "boolean" },
+        "protected_paths": { "type": "array", "items": { "type": "string" } },
+        "protected_path_hook": { "type": "string" },
+        "agent_cannot_bypass_branch_protection": { "type": "boolean" },
+        "max_open_agent_prs": { "type": "integer", "minimum": 1 },
+        "max_files_per_agent_diff": { "type": "integer", "minimum": 1 },
+        "dependency_additions_require_human": { "type": "boolean" },
+        "ci_is_the_only_source_of_truth": { "type": "boolean" },
+        "licence_similarity_scan": { "type": "string" },
+        "prompt_egress_policy": { "type": "string" },
+        "adoption_rung": { "type": "integer", "minimum": 1, "maximum": 6 }
+      }
+    },
+
+    "support": {
+      "type": "object",
+      "description": "Support and end-of-life dates are declared before the first release, not when someone wants the service gone (L16).",
+      "required": ["first_release", "supported_until", "eol"],
+      "properties": {
+        "first_release": { "$ref": "#/$defs/date" },
+        "supported_until": { "$ref": "#/$defs/date" },
+        "eol": { "$ref": "#/$defs/date" },
+        "support_period_years": { "type": "integer", "minimum": 0 },
+        "deprecation_notice_days": { "type": "integer", "minimum": 0 },
+        "notice_channels": { "type": "array", "items": { "type": "string" } },
+        "replacement": { "type": "string" },
+        "shutdown_stages": { "type": "array", "items": { "type": "string" } },
+        "data_disposal_policy": { "type": "string" },
+        "disposal_record_required": { "type": "boolean" }
+      }
+    }
+  }
+}

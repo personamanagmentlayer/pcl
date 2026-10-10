@@ -78,10 +78,16 @@ export class SemanticMatcher {
       score += 0.5;
     }
 
-    // Similar length
+    // Similar length. Two empty messages are the same length, so the ratio is
+    // 1 — computing it as 0/0 returned NaN, which propagated through the
+    // weighted sum and out of `computeSimilarity`, a method documented to
+    // return a score. Every `>=` comparison against NaN is false, so the
+    // threshold check silently answered "no match" for a reason that had
+    // nothing to do with similarity.
     const len1 = msg1.content.length;
     const len2 = msg2.content.length;
-    const lenRatio = Math.min(len1, len2) / Math.max(len1, len2);
+    const longest = Math.max(len1, len2);
+    const lenRatio = longest === 0 ? 1 : Math.min(len1, len2) / longest;
     score += lenRatio * 0.3;
 
     // Same domain

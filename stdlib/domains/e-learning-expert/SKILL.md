@@ -7,6 +7,7 @@ description: >-
   courses, SCORM or xAPI, student engagement, assessments and grading, or learning
   analytics.
 category: domains
+license: Apache-2.0
 tags:
   [
     e-learning,

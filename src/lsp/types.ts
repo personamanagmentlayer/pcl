@@ -7,6 +7,7 @@
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { Program } from '../ast';
 import { AnalysisResult } from '../semantic';
+import { PCLError } from '../types';
 
 /**
  * Cached document information
@@ -18,6 +19,18 @@ export interface DocumentInfo {
   ast?: Program;
   /** Semantic analysis result (if analysis succeeded) */
   analysis?: AnalysisResult;
+  /**
+   * Diagnostics the parser produced.
+   *
+   * `parse()` answers `ok: true` **with** its diagnostics in `value.errors`,
+   * so a result that carries an AST can carry parse errors too. They are kept
+   * here because the diagnostics provider used to look for them only on the
+   * `!ok` branch, which recovery makes unreachable: `persona {{{` showed no
+   * squiggle at all in the editor while `pcl check` reported E_PARSE_001.
+   */
+  parseErrors?: readonly PCLError[];
+  /** Diagnostics the parser raised as warnings. */
+  parseWarnings?: readonly PCLError[];
   /** Last parse/analysis timestamp */
   timestamp: number;
 }

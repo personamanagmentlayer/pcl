@@ -5,13 +5,13 @@
  */
 
 import { readFile, writeFile } from 'fs/promises';
-import { parseSkillMd } from '../../../skills/skill-loader';
-import { SkillCompiler } from '../../../skills/skill-compiler';
+import { parseSkillMd } from '../../../skills/skill-loader.js';
+import { SkillCompiler } from '../../../skills/skill-compiler.js';
 import {
   formatError,
   formatOutput,
   type CliOutputFormat,
-} from '../../utils/output';
+} from '../../utils/output.js';
 
 export interface SkillCompileOptions {
   output?: string;

@@ -18,6 +18,12 @@
 
 import type * as AST from '../ast';
 import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
+import { NATIVE_PERSONA_KEYS } from './persona-builder';
+import {
+  CAPABILITY_LIST_KEY,
+  CONSTRAINT_BLOCK_KEY,
+  DISPLAY_NAME_KEY,
+} from './document';
 
 /** A plain JSON-compatible value: what a YAML or JSON serialiser takes. */
 export type PlainValue =
@@ -29,6 +35,12 @@ export type PlainValue =
   | { readonly [key: string]: PlainValue };
 
 export type PlainObject = { [key: string]: PlainValue };
+
+// Declared in `./document`, which imports nothing from this module or from
+// `./persona-builder`: the three document-only key spellings are needed by the
+// reader and the writer alike, and defining them in either one would make the
+// two modules import each other.
+export { CAPABILITY_LIST_KEY, CONSTRAINT_BLOCK_KEY, DISPLAY_NAME_KEY };
 
 /**
  * One persona as the PCL-native document body, **without** its name — the
@@ -54,15 +66,57 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
   }
   let sawConstraintBlock = false;
 
+  // `constraints` and `capabilities` each name two different things: an ARAL
+  // manifest **section**, whose name the standard fixes, and a PCL
+  // **construct** — the `constraints { }` block and the `capabilities: [...]`
+  // list. A persona may legitimately declare both, and both used to be written
+  // to the one key: the construct overwrote the section, so an export of the
+  // shipped ARAL manifest **destroyed its `hard_constraints` outright** and
+  // then failed to re-read as well.
+  //
+  // One of the two has to move, and it is the construct: the section keeps the
+  // name the standard gives it so the document stays a manifest other readers
+  // accept, and the construct moves only when the collision actually occurs —
+  // so a persona declaring just the block keeps the plain `constraints` key and
+  // no existing document changes spelling.
+  const sections = new Set(
+    decl.body.members
+      .filter(
+        (member): member is AST.PropertyDeclaration =>
+          member.kind === 'PropertyDeclaration' &&
+          isAralSection((member as AST.PropertyDeclaration).name.name)
+      )
+      .map((member) => member.name.name)
+  );
+  const constraintsKey = sections.has('constraints')
+    ? CONSTRAINT_BLOCK_KEY
+    : 'constraints';
+  const capabilitiesKey = sections.has('capabilities')
+    ? CAPABILITY_LIST_KEY
+    : 'capabilities';
+
   for (const member of decl.body.members) {
     switch (member.kind) {
       case 'PropertyDeclaration': {
         const prop = member as AST.PropertyDeclaration;
         const value = prop.initializer;
         if (!value) break;
+        // Only what the document schema can read back. The `.pcl` grammar is
+        // looser than the document one — `PersonaMember ::= Assignment` lets a
+        // persona declare any property — and writing such a property produced a
+        // document PCL refuses: `examples/personas/simple-assistant.pcl`
+        // exported to JSON and failed to re-read with four E_PARSE_011 errors,
+        // for a source that checks clean.
+        //
+        // So it is not written, and `unwritableMembers` names it, exactly as it
+        // names a method or a hook. A reported loss is the contract here; a
+        // document that cannot be re-read is not.
+        if (!isWritableProperty(prop.name.name)) break;
         // ARAL sections and discriminators travel as-is; a native scalar is
-        // written as the scalar the reader expects back.
-        out[prop.name.name] = expressionToPlain(value);
+        // written as the scalar the reader expects back. `name` is the one
+        // property whose own spelling is taken by the persona's identity.
+        out[prop.name.name === 'name' ? DISPLAY_NAME_KEY : prop.name.name] =
+          expressionToPlain(value);
         break;
       }
 
@@ -96,7 +150,7 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         // members would not diff against the source it came from.
         if (!sawConstraintBlock) {
           sawConstraintBlock = true;
-          out.constraints = constraints;
+          out[constraintsKey] = constraints;
         }
         for (const item of (member as AST.ConstraintBlock).items) {
           constraints.push(constraintToPlain(item));
@@ -133,7 +187,7 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         // A list, which is also what tells it apart from the ARAL
         // `capabilities:` **section** — the same one-token rule the `.pcl`
         // grammar uses, so a document and a file disambiguate identically.
-        out.capabilities = (
+        out[capabilitiesKey] = (
           member as AST.PersonaCapabilitiesDeclaration
         ).capabilities.map(referenceToPlain);
         break;
@@ -249,7 +303,11 @@ function referenceToPlain(reference: AST.TypeReference): string {
 
 /** The same persona as a standalone document, name included. */
 export function personaToDocument(decl: AST.PersonaDeclaration): PlainObject {
-  return { name: decl.id.name, ...personaToNative(decl) };
+  // The identity is written **after** the body, not before it: spread first, a
+  // `name` property in the body overwrote the identity and the document became
+  // unreadable. It cannot collide now — the body writes a `name` property as
+  // `display_name` — and this order is what keeps that true if it ever can.
+  return { ...personaToNative(decl), name: decl.id.name };
 }
 
 /**
@@ -267,9 +325,32 @@ export function unwritableMembers(decl: AST.PersonaDeclaration): string[] {
       lost.push('a hook');
     } else if (member.kind === 'PersonaDeclaration') {
       lost.push(`nested persona ${(member as AST.PersonaDeclaration).id.name}`);
+    } else if (
+      member.kind === 'PropertyDeclaration' &&
+      !isWritableProperty((member as AST.PropertyDeclaration).name.name)
+    ) {
+      // A property the `.pcl` grammar allows and the document schema has no
+      // spelling for. Named here rather than written, because a document
+      // carrying it is one PCL refuses to read back.
+      lost.push(`property ${(member as AST.PropertyDeclaration).name.name}`);
     }
   }
   return lost;
+}
+
+/**
+ * True when a persona property has a document spelling the reader accepts.
+ *
+ * The native keys, the ARAL sections and the ARAL discriminators — the three
+ * sets `./persona-builder` dispatches on. Anything else is an unwritable
+ * member, not a silent one.
+ */
+function isWritableProperty(name: string): boolean {
+  return (
+    NATIVE_PERSONA_KEYS.includes(name) ||
+    isAralSection(name) ||
+    isAralDiscriminator(name)
+  );
 }
 
 /** True when nothing this persona declares would be lost by a document export. */

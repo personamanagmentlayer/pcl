@@ -307,11 +307,23 @@ describe('Artifact Schemas', () => {
   });
 
   describe('ListArtifactsQuerySchema', () => {
-    it.skip('should parse query with defaults', () => {
+    it('should parse query with defaults', () => {
       const result = ListArtifactsQuerySchema.parse({});
       expect(result.limit).toBe(20);
       expect(result.offset).toBe(0);
       expect(result.sort).toBe('createdAt:desc');
+    });
+
+    it('refuses a limit that is not a whole number instead of truncating it', () => {
+      expect(() => ListArtifactsQuerySchema.parse({ limit: '1.5' })).toThrow(
+        'Limit must be a whole number'
+      );
+      expect(() => ListArtifactsQuerySchema.parse({ limit: '20abc' })).toThrow(
+        'Limit must be a whole number'
+      );
+      expect(() => ListArtifactsQuerySchema.parse({ offset: '-0' })).toThrow(
+        'Offset must be a whole number'
+      );
     });
 
     it('should parse type filter', () => {
@@ -642,14 +654,30 @@ describe('Version Schemas', () => {
       expect(result.isMajor).toBe(true);
     });
 
-    it.skip('should reject negative diff values', () => {
+    it('accepts negative diff values: a comparison against a newer version is signed', () => {
+      // The skipped test this replaces expected a refusal. The schema declares
+      // `z.number().int()` with no lower bound, and that is the right contract:
+      // comparing 1.0.0 against 2.0.0 yields a major diff of -1.
+      const result = VersionComparisonSchema.parse({
+        isNewer: false,
+        isMajor: false,
+        isMinor: false,
+        isPatch: false,
+        diff: { major: -1, minor: 0, patch: 0 },
+      });
+
+      expect(result.diff.major).toBe(-1);
+      expect(result.isNewer).toBe(false);
+    });
+
+    it('refuses a non-integer diff', () => {
       expect(() =>
         VersionComparisonSchema.parse({
-          isNewer: false,
+          isNewer: true,
           isMajor: false,
           isMinor: false,
-          isPatch: false,
-          diff: { major: -1, minor: 0, patch: 0 },
+          isPatch: true,
+          diff: { major: 0, minor: 0, patch: 1.5 },
         })
       ).toThrow();
     });
@@ -726,22 +754,32 @@ describe('Auth Schemas', () => {
       ).toThrow('Password must be at least 8 characters');
     });
 
-    it.skip('should reject password without lowercase', () => {
+    // The schema enforces the three classes with one combined lookahead and
+    // therefore one combined message. The three skipped tests this replaces
+    // each expected a class-specific message that the schema never produced,
+    // so nothing was checking the complexity rule at all.
+    const COMPLEXITY_MESSAGE =
+      'Password must contain at least one lowercase letter, one uppercase letter, and one number';
+
+    it.each([
+      ['no lowercase letter', 'ALLUPPERCASE123'],
+      ['no uppercase letter', 'alllowercase123'],
+      ['no digit', 'NoNumbersHere'],
+      ['only letters', 'OnlyLettersHere'],
+      ['only digits and symbols', '12345678!'],
+    ])('should reject a password with %s', (_label, password) => {
       expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'ALLUPPERCASE123' })
-      ).toThrow('Password must contain at least one lowercase letter');
+        RegisterSchema.parse({ ...validRegister, password })
+      ).toThrow(COMPLEXITY_MESSAGE);
     });
 
-    it.skip('should reject password without uppercase', () => {
-      expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'alllowercase123' })
-      ).toThrow('Password must contain at least one uppercase letter');
-    });
+    it('should accept the minimum password that satisfies all three classes', () => {
+      const result = RegisterSchema.parse({
+        ...validRegister,
+        password: 'Abcdefg1',
+      });
 
-    it.skip('should reject password without number', () => {
-      expect(() =>
-        RegisterSchema.parse({ ...validRegister, password: 'NoNumbersHere' })
-      ).toThrow('Password must contain at least one number');
+      expect(result.password).toBe('Abcdefg1');
     });
 
     it('should accept password with special characters', () => {

@@ -8,6 +8,7 @@ description: >-
   involves Oracle Architecture, PL/SQL Programming, Performance & Tuning, or PL/SQL Package
   with Complex Logic.
 category: domains
+license: Apache-2.0
 tags:
   [
     oracle,

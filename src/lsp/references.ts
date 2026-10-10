@@ -8,7 +8,7 @@ import {
   Connection,
   Location,
   ReferenceParams,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
 

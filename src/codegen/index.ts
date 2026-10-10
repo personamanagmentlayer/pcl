@@ -22,8 +22,10 @@ import { stringify as stringifyYAML } from 'yaml';
 // both directions. Sharing it is what keeps the round trip a fixed point.
 import {
   capabilityToNative,
+  expressionToPlain,
   personaToNative,
   type PlainObject,
+  type PlainValue,
 } from '../loader/writer';
 import {
   resolveEffectivePersona,
@@ -137,13 +139,39 @@ function effectiveFor(
   decl: AST.PersonaDeclaration,
   context: GenerationContext | null
 ): EffectivePersona {
+  const advice =
+    'Call generate(program, options), or pass a GenerationContext built with collectGenerationContext(program).';
+
   if (decl.extends != null && context === null) {
     const parent = decl.extends.typeName.parts
       .map((part) => part.name)
       .join('::');
     throw new Error(
       `Cannot generate persona ${decl.id.name}: it extends ${parent}, whose declaration is not available. ` +
-        `Call generate(program, options), or pass a GenerationContext built with collectGenerationContext(program).`
+        advice
+    );
+  }
+
+  // The same refusal for composition, which it did not cover.
+  //
+  // `extends` without a context was fatal while `requires(...)` without one was
+  // **silent**: the fragments resolved to nothing, so the prompt lost every
+  // instruction and every verified constraint they contribute, and lost them in
+  // the direction that under-reports what the persona is governed by. That is
+  // how two CLI call sites came to compile a prompt for a composed persona that
+  // differed from what the runtime applies, with no test able to see it — a
+  // caller's omission is not visible to a test of the callee.
+  //
+  // Refusing here makes it visible at the first call instead (ADR-010 D7.3).
+  if ((decl.requires ?? []).length > 0 && context === null) {
+    const fragments = decl.requires
+      .map((reference) =>
+        reference.typeName.parts.map((part) => part.name).join('::')
+      )
+      .join(', ');
+    throw new Error(
+      `Cannot generate persona ${decl.id.name}: it requires ${fragments}, whose declaration is not available. ` +
+        advice
     );
   }
 
@@ -188,21 +216,121 @@ function boundContracts(
     }
   }
 
+  // Through the one fragment walk, so a contract a fragment binds cannot be
+  // visible to one target and invisible to another.
+  for (const binding of fragmentContributions(effective, context).verify) {
+    bound.add(binding.contract);
+  }
+
+  return bound;
+}
+
+/** One thing a composed fragment contributes, attributed to it (ADR-009 D3). */
+interface Contribution {
+  readonly from: string;
+  readonly text: string;
+}
+
+/** A fragment's bound constraint: the sentence and the contract it binds. */
+interface ContributedConstraint extends Contribution {
+  readonly contract: string | null;
+}
+
+/**
+ * Everything a persona's `requires(...)` fragments contribute, attributed
+ * (ADR-009 D3, D4).
+ *
+ * One walk, shared by every target that emits a composed persona. There were
+ * two partial walks before: the prompt generator looked up each fragment's
+ * instructions, constraints and verify bindings, and the TypeScript and
+ * Markdown generators looked up **none** of them — they resolved inheritance
+ * through `effectiveFor` and stopped there, so a composed persona compiled to
+ * `skills: []` and `constraints: []` beside a comment saying it composes
+ * `Careful`. A declared-but-not-applied composition in the artefact a host
+ * imports, with the verified constraint — the one an answer is rejected over —
+ * absent from it.
+ *
+ * `effective.members` does not carry fragment members: composition is resolved
+ * against the program's skill declarations, which is why a target without the
+ * `GenerationContext` cannot see them and why this is the one place that walk
+ * should live.
+ */
+interface FragmentContributions {
+  /** `items` of each fragment: what its skills block adds. */
+  readonly skills: readonly Contribution[];
+  /** `instructions` of each fragment: the prose it adds. */
+  readonly instructions: readonly Contribution[];
+  /** `constraints` of each fragment, with the contract each binds, if any. */
+  readonly constraints: readonly ContributedConstraint[];
+  /** `verify` bindings of each fragment: contract name to verifier id. */
+  readonly verify: readonly (Contribution & { readonly contract: string })[];
+}
+
+function fragmentContributions(
+  effective: EffectivePersona,
+  context: GenerationContext | null
+): FragmentContributions {
+  const skills: Contribution[] = [];
+  const instructions: Contribution[] = [];
+  const constraints: ContributedConstraint[] = [];
+  const verify: (Contribution & { contract: string })[] = [];
+
   for (const entry of effective.requires) {
-    const name = entry.reference.typeName.parts
+    const from = entry.reference.typeName.parts
       .map((part) => part.name)
       .join('::');
-    const fragment = context?.skills.get(name);
+    const fragment = context?.skills.get(from);
     if (!fragment) continue;
+
     for (const member of fragment.body.members) {
-      if (member.kind !== 'PersonaVerifyDeclaration') continue;
-      for (const binding of (member as AST.PersonaVerifyDeclaration).bindings) {
-        bound.add(binding.name.name);
+      switch (member.kind) {
+        case 'SkillInstructionsDeclaration':
+          instructions.push({
+            from,
+            text: (member as AST.SkillInstructionsDeclaration).instructions
+              .value,
+          });
+          break;
+
+        case 'SkillItemsDeclaration':
+          for (const item of (member as AST.SkillItemsDeclaration).items) {
+            skills.push({ from, text: item.value });
+          }
+          break;
+
+        case 'ConstraintBlock':
+          for (const item of (member as AST.ConstraintBlock).items) {
+            const text = constraintText(item);
+            if (text === null) continue;
+            constraints.push({
+              from,
+              text,
+              contract:
+                item.kind === 'BoundConstraint'
+                  ? (item as { contract: AST.Identifier }).contract.name
+                  : null,
+            });
+          }
+          break;
+
+        case 'PersonaVerifyDeclaration':
+          for (const binding of (member as AST.PersonaVerifyDeclaration)
+            .bindings) {
+            verify.push({
+              from,
+              contract: binding.name.name,
+              text: binding.verifier.value,
+            });
+          }
+          break;
+
+        default:
+          break;
       }
     }
   }
 
-  return bound;
+  return { skills, instructions, constraints, verify };
 }
 
 /** A composed fragment's prose, attributed to the fragment (ADR-009 D3). */
@@ -210,24 +338,7 @@ function fragmentInstructionsOf(
   effective: EffectivePersona,
   context: GenerationContext | null
 ): { from: string; text: string }[] {
-  const out: { from: string; text: string }[] = [];
-
-  for (const entry of effective.requires) {
-    const name = entry.reference.typeName.parts
-      .map((part) => part.name)
-      .join('::');
-    const fragment = context?.skills.get(name);
-    if (!fragment) continue;
-    for (const member of fragment.body.members) {
-      if (member.kind !== 'SkillInstructionsDeclaration') continue;
-      out.push({
-        from: name,
-        text: (member as AST.SkillInstructionsDeclaration).instructions.value,
-      });
-    }
-  }
-
-  return out;
+  return [...fragmentContributions(effective, context).instructions];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -323,10 +434,17 @@ class PromptGenerator {
     }
 
     // Tone and style
-    if (props.tone) {
+    //
+    // All three, each on its own condition — as the OpenAI and Gemini dialects
+    // already do. This dialect is the default one, and it stated the tone and
+    // **never** the declared verbosity or depth: a persona asking for concise,
+    // thorough answers was compiled into a prompt that asked for neither.
+    if (props.tone || props.verbosity || props.depth) {
       this.blank();
       this.section('COMMUNICATION STYLE');
-      this.line(`Tone: ${props.tone}`);
+      if (props.tone) this.line(`Tone: ${props.tone}`);
+      if (props.verbosity) this.line(`Verbosity: ${props.verbosity}`);
+      if (props.depth) this.line(`Depth: ${props.depth}`);
     }
 
     // Skills
@@ -470,9 +588,14 @@ class PromptGenerator {
     }
 
     // Communication style
-    if (props.tone) {
+    //
+    // Opened by any of the three, not by the tone alone: a persona declaring a
+    // verbosity and a depth but no tone had both dropped from the prompt.
+    if (props.tone || props.verbosity || props.depth) {
       this.line('<style>');
-      this.line(`Tone: ${props.tone}`);
+      if (props.tone) {
+        this.line(`Tone: ${props.tone}`);
+      }
       if (props.verbosity) {
         this.line(`Verbosity: ${props.verbosity}`);
       }
@@ -1074,9 +1197,13 @@ class PromptGenerator {
 
         case 'TeamMergeDeclaration': {
           const decl = member;
-          if (decl.mode.kind === 'SimpleMergeMode') {
-            mergeMode = decl.mode.mode;
-          }
+          // `merge: { mode: debate, … }` is a MergeConfigNode. Leaving
+          // `mergeMode` at its default told the model to merge by **primary**
+          // — a real and different strategy — for a team that declared a
+          // debate. JSON and YAML already said `custom`; saying nothing true
+          // is better than saying something false.
+          mergeMode =
+            decl.mode.kind === 'SimpleMergeMode' ? decl.mode.mode : 'custom';
           break;
         }
 
@@ -1190,6 +1317,27 @@ export function generateJSON(
  * Shared by every target: a subject spelled one way in JSON and another in YAML
  * would make the two outputs disagree about who answers what.
  */
+/**
+ * A `skills { }` item as a name, whichever of the two spellings it uses.
+ *
+ * The grammar accepts `skills { review }` and `skills { "code review" }`
+ * alike. The TypeScript and Markdown targets read only the quoted form, so a
+ * persona written the other way emitted `skills: []` — the same single mapping
+ * is used by both now, and by `personaToNative` for the document targets.
+ */
+function skillItemName(item: AST.SkillItem): string | null {
+  if (item.kind === 'StringSkill') return item.value;
+  if (item.kind === 'IdentifierSkill') return item.name.name;
+  return null;
+}
+
+/** The same, for a `tags { }` item. */
+function tagItemName(item: AST.TagItem): string | null {
+  if (item.kind === 'StringTag') return item.value;
+  if (item.kind === 'IdentifierTag') return item.name.name;
+  return null;
+}
+
 /** A persona reference as a name: `P`, `A::P`, or `3xP` for a spawn. */
 function personaRefName(ref: AST.PersonaReference): string {
   if (ref.ref.type === 'id') return ref.ref.id.name;
@@ -1200,6 +1348,119 @@ function personaRefName(ref: AST.PersonaReference): string {
     return `${ref.ref.count.value}x${ref.ref.persona.name}`;
   }
   return '';
+}
+
+/**
+ * One `skill` declaration as a document body (ADR-009 D3).
+ *
+ * Shared by the JSON and YAML targets, because they had drifted into writing
+ * the same two of the six members each and dropping the other four. What was
+ * lost was not decoration: `instructions` is the prose a `requires(...)`
+ * fragment contributes to the prompt, `tools` is the allowlist the tool-policy
+ * verifier checks, and `constraints` / `verify` are the contract a fragment
+ * binds — so an export of a composed program kept the *names* of its fragments
+ * in `requires` and threw away everything they actually said.
+ *
+ * A skill is a contract fragment, so its two blocks are spelled the way the
+ * persona writer spells them: one grammar, one document spelling.
+ */
+function skillToNative(decl: AST.SkillDeclaration): PlainObject {
+  // Only what the skill declares, in the order it declares it — as
+  // `personaToNative` does. An unconditional `items: []` came back from the
+  // reader as an empty items *block* the source never had, so the declaration
+  // was not a fixed point and a re-export diffed against its own input.
+  const out: PlainObject = { id: decl.id.name };
+  const constraints: PlainValue[] = [];
+
+  for (const member of decl.body.members) {
+    switch (member.kind) {
+      case 'SkillItemsDeclaration':
+        out.items = (member as AST.SkillItemsDeclaration).items.map(
+          (item) => item.value
+        );
+        break;
+
+      case 'SkillCategoryDeclaration':
+        out.category = (member as AST.SkillCategoryDeclaration).category.value;
+        break;
+
+      case 'SkillInstructionsDeclaration':
+        out.instructions = (
+          member as AST.SkillInstructionsDeclaration
+        ).instructions.value;
+        break;
+
+      case 'SkillToolsDeclaration':
+        out.tools = (member as AST.SkillToolsDeclaration).tools.map(
+          (tool) => tool.value
+        );
+        break;
+
+      case 'SkillDependenciesDeclaration':
+        out.dependencies = (
+          member as AST.SkillDependenciesDeclaration
+        ).dependencies.map((dependency) => dependency.value);
+        break;
+
+      case 'SkillExamplesDeclaration':
+        out.examples = (member as AST.SkillExamplesDeclaration).examples.map(
+          (example) => ({
+            description: example.description.value,
+            code: example.code.value,
+          })
+        );
+        break;
+
+      case 'ConstraintBlock':
+        for (const item of (member as AST.ConstraintBlock).items) {
+          constraints.push(constraintToPlainValue(item));
+        }
+        out.constraints = constraints;
+        break;
+
+      case 'PersonaVerifyDeclaration': {
+        const verify: PlainObject = {};
+        for (const binding of (member as AST.PersonaVerifyDeclaration)
+          .bindings) {
+          verify[binding.name.name] = binding.verifier.value;
+        }
+        out.verify = verify;
+        break;
+      }
+
+      case 'PropertyDeclaration': {
+        const property = member as AST.PropertyDeclaration;
+        if (property.initializer) {
+          out[property.name.name] = expressionToPlain(property.initializer);
+        }
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * A constraint as the document spells it — the arrow included.
+ *
+ * The same three shapes `personaToNative` writes: a bound constraint keeps the
+ * contract it binds, because the sentence without the arrow is prose and the
+ * arrow is the enforcement.
+ */
+function constraintToPlainValue(item: AST.ConstraintItem): PlainValue {
+  if (item.kind === 'StringConstraint') return item.value;
+  if (item.kind === 'BoundConstraint') {
+    return { text: item.value, contract: item.contract.name };
+  }
+  return {
+    field: item.field.name,
+    op: item.op,
+    value: expressionToPlain(item.value),
+  };
 }
 
 function delegateEntries(
@@ -1448,25 +1709,7 @@ class JSONGenerator {
   }
 
   private addSkill(target: any, decl: AST.SkillDeclaration): void {
-    const skill: any = {
-      id: decl.id.name,
-      items: [],
-    };
-
-    for (const member of decl.body.members) {
-      if (member.kind === 'SkillItemsDeclaration') {
-        skill.items = (member as AST.SkillItemsDeclaration).items.map(
-          (i) => i.value
-        );
-      }
-      if (member.kind === 'SkillCategoryDeclaration') {
-        skill.category = (
-          member as AST.SkillCategoryDeclaration
-        ).category.value;
-      }
-    }
-
-    target[decl.id.name] = skill;
+    target[decl.id.name] = skillToNative(decl);
   }
 
   private extractValue(expr: AST.Expression | null): unknown {
@@ -1619,6 +1862,31 @@ class JSONGenerator {
           maxIterations: expr.maxIterations?.value ?? null,
           left: this.workflowExprToObject(expr.left),
           right: this.workflowExprToObject(expr.right),
+        };
+      // The three operators `advanced-operators.pcl` is written to demonstrate.
+      // Until 2026-10-10 each fell through to `{ type: 'unknown' }`, so a
+      // `pcl gen --target json` of any workflow using `~>`, `>>>` or `::`
+      // emitted a step graph with **no steps in it** — the whole order of
+      // execution replaced by one word, in the artefact a host runs from.
+      case 'WorkflowAsyncPipeExpr':
+        return {
+          type: 'async-pipe',
+          left: this.workflowExprToObject(expr.left),
+          right: this.workflowExprToObject(expr.right),
+        };
+      case 'WorkflowAccumulateExpr':
+        return {
+          type: 'accumulate',
+          steps: expr.steps.map((step) => this.workflowExprToObject(step)),
+        };
+      case 'WorkflowComposeExpr':
+        return {
+          type: 'compose',
+          workflows: expr.workflows.map((entry) =>
+            entry.kind === 'Identifier'
+              ? { type: 'persona', ref: entry.name }
+              : this.workflowExprToObject(entry)
+          ),
         };
       case 'WorkflowGroupExpr':
         return this.workflowExprToObject((expr as AST.WorkflowGroupExpr).expr);
@@ -2016,33 +2284,22 @@ class YAMLGenerator {
     return lines;
   }
 
+  /**
+   * One `skill` declaration as YAML — the same mapping the JSON target writes.
+   *
+   * Serialised rather than hand-indented, as `generateCapability` already is:
+   * a fragment's `instructions` is multi-line prose, and a hand-rolled emitter
+   * is where a newline becomes a broken document.
+   */
   private generateSkill(decl: AST.SkillDeclaration): string[] {
-    const lines: string[] = [];
     const indent = this.getIndent();
-
-    lines.push(`${indent}${decl.id.name}:`);
-    this.indentLevel++;
-    const innerIndent = this.getIndent();
-
-    lines.push(`${innerIndent}id: ${decl.id.name}`);
-
-    for (const member of decl.body.members) {
-      if (member.kind === 'SkillItemsDeclaration') {
-        const items = (member as AST.SkillItemsDeclaration).items;
-        lines.push(`${innerIndent}items:`);
-        for (const item of items) {
-          lines.push(`${innerIndent}  - ${this.formatValue(item.value)}`);
-        }
-      }
-      if (member.kind === 'SkillCategoryDeclaration') {
-        lines.push(
-          `${innerIndent}category: ${this.formatValue((member as AST.SkillCategoryDeclaration).category.value)}`
-        );
-      }
-    }
-
-    this.indentLevel--;
-    return lines;
+    return stringifyYAML(
+      { [decl.id.name]: skillToNative(decl) },
+      { indent: this.options.indentSize || 2, lineWidth: 0 }
+    )
+      .trimEnd()
+      .split('\n')
+      .map((line) => (line === '' ? line : `${indent}${line}`));
   }
 
   private workflowExprToYAML(
@@ -2108,6 +2365,12 @@ class YAMLGenerator {
       case 'WorkflowConditionalExpr': {
         const cond = expr as AST.WorkflowConditionalExpr;
         lines.push(`${indent}type: conditional`);
+        // The condition decides which branch runs. JSON has carried it since
+        // the target existed; YAML dropped it, so the two artefacts of the same
+        // workflow disagreed about *when* each branch applies.
+        lines.push(
+          `${indent}condition: ${this.formatValue(expressionToSource(cond.condition))}`
+        );
         lines.push(`${indent}then:`);
         const thenLines = this.workflowExprToYAML(cond.then, baseIndent + 1);
         lines.push(...thenLines);
@@ -2123,6 +2386,23 @@ class YAMLGenerator {
         const loop = expr as AST.WorkflowLoopExpr;
         lines.push(`${indent}type: loop`);
         lines.push(`${indent}loopType: ${loop.loopType}`);
+        // The bound, and what ends the loop. YAML carried neither: a `times 5`
+        // loop exported as a loop with no count at all, which is precisely the
+        // unbounded iteration the language refuses to let anyone declare.
+        if (loop.count) lines.push(`${indent}count: ${loop.count.value}`);
+        if (loop.condition) {
+          lines.push(
+            `${indent}condition: ${this.formatValue(expressionToSource(loop.condition))}`
+          );
+        }
+        if (loop.iterable) {
+          lines.push(
+            `${indent}variable: ${loop.variable ? loop.variable.name : 'null'}`
+          );
+          lines.push(
+            `${indent}iterable: ${this.formatValue(expressionToSource(loop.iterable))}`
+          );
+        }
         lines.push(`${indent}body:`);
         const bodyLines = this.workflowExprToYAML(loop.body, baseIndent + 1);
         lines.push(...bodyLines);
@@ -2141,6 +2421,61 @@ class YAMLGenerator {
           `${indent}gates: [${expr.gates.map((gate) => gate.name).join(', ')}]`
         );
         break;
+
+      // The four operators YAML degraded to `type: unknown`. JSON already
+      // carried the feedback loop and its bound; YAML did not, so the two
+      // documents of one workflow described different executions.
+      case 'WorkflowBidirectionalExpr': {
+        lines.push(`${indent}type: feedback`);
+        lines.push(
+          `${indent}maxIterations: ${expr.maxIterations ? expr.maxIterations.value : 'null'}`
+        );
+        lines.push(`${indent}left:`);
+        lines.push(...this.workflowExprToYAML(expr.left, baseIndent + 1));
+        lines.push(`${indent}right:`);
+        lines.push(...this.workflowExprToYAML(expr.right, baseIndent + 1));
+        break;
+      }
+
+      case 'WorkflowAsyncPipeExpr': {
+        lines.push(`${indent}type: async-pipe`);
+        lines.push(`${indent}left:`);
+        lines.push(...this.workflowExprToYAML(expr.left, baseIndent + 1));
+        lines.push(`${indent}right:`);
+        lines.push(...this.workflowExprToYAML(expr.right, baseIndent + 1));
+        break;
+      }
+
+      case 'WorkflowAccumulateExpr': {
+        lines.push(`${indent}type: accumulate`);
+        lines.push(`${indent}steps:`);
+        for (const step of expr.steps) {
+          lines.push(`${indent}  -`);
+          lines.push(
+            ...this.workflowExprToYAML(step, baseIndent + 2).map(
+              (l) => `  ${l}`
+            )
+          );
+        }
+        break;
+      }
+
+      case 'WorkflowComposeExpr': {
+        lines.push(`${indent}type: compose`);
+        lines.push(`${indent}workflows:`);
+        for (const entry of expr.workflows) {
+          lines.push(`${indent}  -`);
+          const entryLines =
+            entry.kind === 'Identifier'
+              ? [
+                  `${'  '.repeat(baseIndent + 2)}type: persona`,
+                  `${'  '.repeat(baseIndent + 2)}ref: ${entry.name}`,
+                ]
+              : this.workflowExprToYAML(entry, baseIndent + 2);
+          lines.push(...entryLines.map((l) => `  ${l}`));
+        }
+        break;
+      }
 
       default:
         lines.push(`${indent}type: unknown`);
@@ -2535,10 +2870,13 @@ class TypeScriptGenerator {
         }
       }
       if (member.kind === 'SkillBlock') {
+        // Both spellings. The grammar accepts `skills { review }` as well as
+        // `skills { "review" }`, and the identifier form was dropped: a persona
+        // written that way compiled to `skills: []`, so the generated config
+        // declared none of the skills its source declares.
         for (const item of (member as AST.SkillBlock).items) {
-          if (item.kind === 'StringSkill') {
-            skills.push((item as { value: string }).value);
-          }
+          const name = skillItemName(item);
+          if (name !== null) skills.push(name);
         }
       }
       if (member.kind === 'ConstraintBlock') {
@@ -2549,15 +2887,25 @@ class TypeScriptGenerator {
       }
       if (member.kind === 'TagBlock') {
         for (const item of (member as AST.TagBlock).items) {
-          if (item.kind === 'StringTag') {
-            tags.push((item as { value: string }).value);
-          }
+          const name = tagItemName(item);
+          if (name !== null) tags.push(name);
         }
       }
       if (member.kind === 'MethodDeclaration') {
         methods.push(member as AST.MethodDeclaration);
       }
     }
+
+    // What the fragments contribute, which the comment below used to *name*
+    // while the config said `skills: []` and `constraints: []` — a composition
+    // declared and not applied, in the file a host imports, with the verified
+    // constraint missing from it (ADR-009 D4).
+    //
+    // Appended after the persona's own, because composition is a union in which
+    // a later contribution never replaces an earlier one.
+    const contributed = fragmentContributions(effective, this.context);
+    for (const entry of contributed.skills) skills.push(entry.text);
+    for (const entry of contributed.constraints) constraints.push(entry.text);
 
     // Generate persona configuration
     if (effective.ancestry.length > 0) {
@@ -2775,23 +3123,23 @@ class TypeScriptGenerator {
 
     for (const member of decl.body.members) {
       if (member.kind === 'TeamMembersDeclaration') {
+        // Through `personaRefName`, as `conflictOrder` and `delegates` below
+        // already were: filtering on `type === 'id'` dropped a spawned member
+        // (`3 x Auditor`) from the list while keeping it in the conflict order,
+        // so one emitted team disagreed with itself about who was in it.
         for (const ref of (member as AST.TeamMembersDeclaration).members) {
-          if (ref.ref.type === 'id') {
-            members.push(ref.ref.id.name);
-          }
+          members.push(personaRefName(ref));
         }
       }
       if (member.kind === 'TeamPrimaryDeclaration') {
-        const ref = (member as AST.TeamPrimaryDeclaration).primary;
-        if (ref.ref.type === 'id') {
-          primary = ref.ref.id.name;
-        }
+        primary = personaRefName(
+          (member as AST.TeamPrimaryDeclaration).primary
+        );
       }
       if (member.kind === 'TeamMergeDeclaration') {
         const merge = member as AST.TeamMergeDeclaration;
-        if (merge.mode.kind === 'SimpleMergeMode') {
-          mergeMode = merge.mode.mode;
-        }
+        mergeMode =
+          merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom';
       }
       if (member.kind === 'TeamConflictDeclaration') {
         conflictOrder = (member as AST.TeamConflictDeclaration).order.map(
@@ -3253,6 +3601,56 @@ class TypeScriptGenerator {
         if (ref.ref.type === 'id') return [ref.ref.id.name];
         return ['unknown'];
       }
+      // Every operator below contributed **nothing** to the emitted step list:
+      // a workflow declared `A ~> B` compiled to `steps: []`, so the generated
+      // TypeScript config named no step at all while the runtime ran two.
+      case 'WorkflowChoiceExpr':
+        return [`choice:${(expr as AST.WorkflowChoiceExpr).branches.length}`];
+      case 'WorkflowAsyncPipeExpr':
+        return [
+          ...this.workflowExprToArray(expr.left),
+          ...this.workflowExprToArray(expr.right),
+        ];
+      case 'WorkflowAccumulateExpr':
+        return expr.steps.flatMap((step) => this.workflowExprToArray(step));
+      case 'WorkflowComposeExpr':
+        return expr.workflows.flatMap((entry) =>
+          entry.kind === 'Identifier'
+            ? [entry.name]
+            : this.workflowExprToArray(entry)
+        );
+      case 'WorkflowBidirectionalExpr':
+        // The bound belongs in the name: a reader of the generated config can
+        // see that this pair loops, and how many times at most.
+        return [
+          `feedback(${expr.maxIterations ? expr.maxIterations.value : '?'}):` +
+            `${this.workflowExprToArray(expr.left).join('+')}<->` +
+            `${this.workflowExprToArray(expr.right).join('+')}`,
+        ];
+      case 'WorkflowConditionalExpr': {
+        const cond = expr as AST.WorkflowConditionalExpr;
+        return [
+          `conditional:${this.workflowExprToArray(cond.then).join('+')}` +
+            (cond.else
+              ? `|${this.workflowExprToArray(cond.else).join('+')}`
+              : ''),
+        ];
+      }
+      case 'WorkflowLoopExpr': {
+        const loop = expr as AST.WorkflowLoopExpr;
+        return [
+          `loop(${loop.count ? loop.count.value : loop.loopType}):` +
+            this.workflowExprToArray(loop.body).join('+'),
+        ];
+      }
+      case 'WorkflowMergeExpr': {
+        const merge = expr as AST.WorkflowMergeExpr;
+        return [
+          `merge:${merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom'}`,
+        ];
+      }
+      case 'WorkflowGateExpr':
+        return [`gate:${expr.gates.map((gate) => gate.name).join('+')}`];
       case 'WorkflowGroupExpr':
         return this.workflowExprToArray((expr as AST.WorkflowGroupExpr).expr);
       default:
@@ -3506,9 +3904,11 @@ class MarkdownGenerator {
           break;
         }
         case 'SkillBlock':
+          // The identifier spelling was handled for tags just below and not
+          // for skills, so `skills { review }` documented no skill at all.
           for (const item of (member as AST.SkillBlock).items) {
-            if (item.kind === 'StringSkill')
-              skills.push((item as { value: string }).value);
+            const name = skillItemName(item);
+            if (name !== null) skills.push(name);
           }
           break;
         case 'ConstraintBlock':
@@ -3522,10 +3922,8 @@ class MarkdownGenerator {
           break;
         case 'TagBlock':
           for (const item of (member as AST.TagBlock).items) {
-            if (item.kind === 'StringTag')
-              tags.push((item as { value: string }).value);
-            else if (item.kind === 'IdentifierTag')
-              tags.push((item as { name: AST.Identifier }).name.name);
+            const name = tagItemName(item);
+            if (name !== null) tags.push(name);
           }
           break;
         case 'MethodDeclaration': {
@@ -3577,10 +3975,31 @@ class MarkdownGenerator {
       this.blank();
     }
 
-    if (skills.length > 0) {
+    // What the fragments contribute. `**Requires:** Careful` told a reader the
+    // persona composes something and nothing about what that something
+    // enforces — so the sentence an answer is **rejected** over was absent from
+    // the one artefact written for a person to read (ADR-009 D3, D4).
+    //
+    // Inlined and attributed, as an inherited constraint already is: the
+    // document describes the persona the runtime builds, and a reader following
+    // the reference would have to compile the fragment themselves.
+    const contributed = fragmentContributions(effective, this.context);
+
+    if (skills.length > 0 || contributed.skills.length > 0) {
       this.h4('Skills');
       for (const skill of skills) {
         this.line(`- ${skill}`);
+      }
+      for (const entry of contributed.skills) {
+        this.line(`- ${entry.text} _(from ${entry.from})_`);
+      }
+      this.blank();
+    }
+
+    if (contributed.instructions.length > 0) {
+      this.h4('Composed instructions');
+      for (const entry of contributed.instructions) {
+        this.line(`- ${entry.text} _(from ${entry.from})_`);
       }
       this.blank();
     }
@@ -3596,10 +4015,18 @@ class MarkdownGenerator {
       this.blank();
     }
 
-    if (constraints.length > 0) {
+    if (constraints.length > 0 || contributed.constraints.length > 0) {
       this.h4('Constraints');
       for (const constraint of constraints) {
         this.line(`- ${constraint}`);
+      }
+      for (const entry of contributed.constraints) {
+        // A bound constraint says which contract rejects an answer that breaks
+        // it; prose without the arrow is guidance, and the two must not read
+        // the same.
+        const binding =
+          entry.contract === null ? '' : ` — verified by \`${entry.contract}\``;
+        this.line(`- ${entry.text}${binding} _(from ${entry.from})_`);
       }
       this.blank();
     }
@@ -3630,33 +4057,30 @@ class MarkdownGenerator {
     let mergeMode = 'primary';
     let quorum: { required: number; total: number } | null = null;
     let delegates: Record<string, string> = {};
+    let conflictOrder: string[] = [];
 
     for (const member of decl.body.members) {
       switch (member.kind) {
         case 'TeamMembersDeclaration':
+          // `personaRefName`, like every other target: a spawned member was
+          // dropped from the documented roster while the conflict order below
+          // still named it.
           for (const ref of (member as AST.TeamMembersDeclaration).members) {
-            if (ref.ref.type === 'id') members.push(ref.ref.id.name);
+            members.push(personaRefName(ref));
           }
           break;
         case 'TeamPrimaryDeclaration':
-          if (
-            (member as AST.TeamPrimaryDeclaration).primary.ref.type === 'id'
-          ) {
-            primary = (
-              (member as AST.TeamPrimaryDeclaration).primary.ref as {
-                readonly type: 'id';
-                readonly id: AST.Identifier;
-              }
-            ).id.name;
-          }
+          primary = personaRefName(
+            (member as AST.TeamPrimaryDeclaration).primary
+          );
           break;
-        case 'TeamMergeDeclaration':
-          if (
-            (member as AST.TeamMergeDeclaration).mode.kind === 'SimpleMergeMode'
-          ) {
-            mergeMode = (member as AST.TeamMergeDeclaration).mode.mode;
-          }
+        case 'TeamMergeDeclaration': {
+          // A merge configuration documented as `primary` named a strategy the
+          // team does not use.
+          const mode = (member as AST.TeamMergeDeclaration).mode;
+          mergeMode = mode.kind === 'SimpleMergeMode' ? mode.mode : 'custom';
           break;
+        }
         case 'TeamQuorumDeclaration':
           quorum = {
             required: (member as AST.TeamQuorumDeclaration).required.value,
@@ -3666,6 +4090,15 @@ class MarkdownGenerator {
         case 'TeamDelegateDeclaration':
           delegates = delegateEntries(
             member as AST.TeamDelegateDeclaration,
+            personaRefName
+          );
+          break;
+        // JSON, YAML and TypeScript have all carried `conflictOrder` since the
+        // clause existed; Markdown had no case for it, so the one document a
+        // person actually reads omitted which member wins a tie — the clause
+        // every merge that must pick one answer consults.
+        case 'TeamConflictDeclaration':
+          conflictOrder = (member as AST.TeamConflictDeclaration).order.map(
             personaRefName
           );
           break;
@@ -3684,6 +4117,13 @@ class MarkdownGenerator {
 
     if (quorum) {
       this.line(`**Quorum:** ${quorum.required}/${quorum.total}`);
+      this.blank();
+    }
+
+    if (conflictOrder.length > 0) {
+      // Declaration order is the precedence, so it is rendered in that order
+      // and never sorted.
+      this.line(`**Conflict precedence:** ${conflictOrder.join(' > ')}`);
       this.blank();
     }
 
@@ -4022,6 +4462,108 @@ class MarkdownGenerator {
         return id;
       }
 
+      // The four operators the diagram rendered as `[Unknown: …]` — a shape
+      // with the AST's internal node name printed inside it, in a document
+      // meant for a reader.
+      case 'WorkflowAsyncPipeExpr': {
+        // Drawn as the chain it is, with the edge dotted: the right side starts
+        // when data arrives, it does not wait for the left to finish.
+        const leftId = this.generateMermaidNodes(
+          expr.left,
+          nodes,
+          edges,
+          counter,
+          prevId,
+          null
+        );
+        const rightId = this.generateMermaidNodes(
+          expr.right,
+          nodes,
+          edges,
+          counter,
+          null,
+          nextId
+        );
+        edges.push(`    ${leftId} -.->|async| ${rightId}`);
+        return rightId;
+      }
+
+      case 'WorkflowAccumulateExpr': {
+        // Every step runs on the same input and the results are collected: a
+        // fan-out from one point into a collector, not a chain.
+        const startId = `${id}_accum`;
+        const endId = `${id}_collect`;
+        nodes.push(`    ${startId}((Each))`);
+        nodes.push(`    ${endId}[/Collect/]`);
+        if (prevId) edges.push(`    ${prevId} --> ${startId}`);
+        for (const step of expr.steps) {
+          this.generateMermaidNodes(
+            step,
+            nodes,
+            edges,
+            counter,
+            startId,
+            endId
+          );
+        }
+        if (nextId) edges.push(`    ${endId} --> ${nextId}`);
+        return endId;
+      }
+
+      case 'WorkflowComposeExpr': {
+        // Each `::` component is a complete workflow, run in order, so the
+        // diagram is the chain of them.
+        //
+        // `workflows` is typed `(Identifier | WorkflowExpression)[]`, but
+        // `parseWorkflowCompose` only ever pushes expressions — the `Identifier`
+        // arm of that union has no producer (src/parser/index.ts:1797). It is
+        // narrowed here because the type demands it, not because a program can
+        // reach it; the inert union member belongs in src/ast.
+        let currentId = prevId;
+        const entries = expr.workflows;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (entry.kind === 'Identifier') continue;
+          currentId = this.generateMermaidNodes(
+            entry,
+            nodes,
+            edges,
+            counter,
+            currentId,
+            i === entries.length - 1 ? nextId : null
+          );
+        }
+        return currentId || id;
+      }
+
+      case 'WorkflowBidirectionalExpr': {
+        const leftId = this.generateMermaidNodes(
+          expr.left,
+          nodes,
+          edges,
+          counter,
+          prevId,
+          null
+        );
+        const rightId = this.generateMermaidNodes(
+          expr.right,
+          nodes,
+          edges,
+          counter,
+          null,
+          nextId
+        );
+        // The bound is on the return edge, because an unbounded feedback loop
+        // is the thing the language refuses: a diagram without it would read
+        // as one.
+        const bound = expr.maxIterations
+          ? `at most ${expr.maxIterations.value}`
+          : 'unbounded';
+        edges.push(`    ${leftId} --> ${rightId}`);
+        edges.push(`    ${rightId} -->|${bound}| ${leftId}`);
+        return rightId;
+      }
+
       default:
         // Unknown workflow expression type
         nodes.push(`    ${id}[Unknown: ${expr.kind}]`);
@@ -4101,18 +4643,36 @@ export function generate(
 ): string {
   switch (options.target) {
     case 'prompt': {
-      // For prompt, generate for first persona
+      // A prompt is **per persona**, and this function returns one string.
+      //
+      // It used to return the first persona's prompt and say nothing, so a host
+      // embedding PCL got one of N personas with no indication that the others
+      // existed — and concatenating them would be worse, because a
+      // concatenation of two system prompts is not a system prompt.
+      //
+      // So an ambiguous program is refused and the caller is told the call that
+      // does what they want, exactly as `effectiveFor` refuses a child whose
+      // parent it was not given rather than emitting a persona that does not
+      // exist.
       const personas = program.statements.filter(
         (s) => s.kind === 'PersonaDeclaration'
-      );
-      if (personas.length > 0) {
-        return generatePrompt(
-          personas[0] as AST.PersonaDeclaration,
-          options,
-          collectGenerationContext(program)
+      ) as AST.PersonaDeclaration[];
+
+      if (personas.length === 0) return '';
+      if (personas.length > 1) {
+        throw new Error(
+          `Cannot generate one prompt for ${personas.length} personas ` +
+            `(${personas.map((persona) => persona.id.name).join(', ')}). ` +
+            'A prompt is per persona: call generatePrompt(persona, options, ' +
+            'collectGenerationContext(program)) for the one you want.'
         );
       }
-      return '';
+
+      return generatePrompt(
+        personas[0],
+        options,
+        collectGenerationContext(program)
+      );
     }
     case 'json':
       return generateJSON(program, options);

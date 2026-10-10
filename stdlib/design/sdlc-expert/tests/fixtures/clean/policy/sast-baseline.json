@@ -1,0 +1,19 @@
+{
+  "created": "2026-04-02",
+  "reason": "pre-existing, unassessed — gate on findings not in this baseline",
+  "may_grow": false,
+  "size": 14,
+  "published_monthly_at": "metrics/sast_baseline_size.sql",
+  "entries": [
+    {
+      "rule": "py/weak-hash",
+      "file": "src/billing/legacy/checksum.py",
+      "line": 41
+    },
+    {
+      "rule": "py/clear-text-logging",
+      "file": "src/billing/legacy/audit.py",
+      "line": 88
+    }
+  ]
+}

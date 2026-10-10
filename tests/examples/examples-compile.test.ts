@@ -23,26 +23,23 @@ import { analyze } from '../../src/semantic';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 /**
- * Files that do not compile today, with why. They are aspirational manifests
- * written before the current grammar — `#` comments, `persona "Quoted"`,
- * `key = value`, and blocks the language has no notion of (`compliance`,
- * `capabilities`, tool permissions). Converting them is a language question,
- * not a syntax fix: see ADR-004.
+ * Files that do not compile today, with why.
+ *
+ * **Empty, and it stays empty.** The six entries that lived here were
+ * aspirational manifests written before the current grammar — `#` comments,
+ * `persona "Quoted"`, `key = value`, and `governance { }` / `compliance { }`
+ * blocks PCL never had a notion of — plus a workflow showcase naming 26 types
+ * and 70 personas that did not exist. They were rewritten in the constructs the
+ * language applies: an ARAL manifest section where the key is honoured,
+ * `tools.allowlist` / `tools.denylist`, a `verify { }` contract with constraints
+ * bound by the arrow, `requires(...)`, `extends`, declared `capabilities: [...]`
+ * with `max_capability_rounds`, gates and bounded failure policies.
+ *
+ * Adding an entry here is adding a shipped example that does not compile. It
+ * needs the real reason — which construct is missing and why the example cannot
+ * be written without teaching something false — not a plan to fix it later.
  */
-const LEGACY: Readonly<Record<string, string>> = {
-  'examples/personas/cloud-security-architect.pcl':
-    'pre-grammar dialect; declares compliance and tool-permission blocks PCL has no notion of',
-  'examples/personas/data-platform-engineer.pcl':
-    'pre-grammar dialect; same governance blocks',
-  'examples/personas/devops-sre-engineer.pcl':
-    'pre-grammar dialect; same governance blocks',
-  'examples/personas/enterprise-integration-specialist.pcl':
-    'pre-grammar dialect; same governance blocks',
-  'examples/personas/fullstack-developer.pcl':
-    'pre-grammar dialect; same governance blocks',
-  'examples/workflows/advanced-operators.pcl':
-    'references undeclared types and personas, and an unsupported fibonacci backoff',
-};
+const LEGACY: Readonly<Record<string, string>> = {};
 
 function compiles(file: string): { ok: boolean; firstError: string } {
   const source = readFileSync(resolve(ROOT, file), 'utf8');

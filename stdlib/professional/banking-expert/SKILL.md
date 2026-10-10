@@ -51,7 +51,7 @@ dependencies:
     accountant-expert,
   ]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: professional-services
 ---
@@ -129,18 +129,21 @@ the assumption you took at the top of the deliverable.
 
 ## Core Concepts — the domain map
 
-| The task is about                                                                               | Read                                      | Delegate to                                                                                                                                                                                 |
-| ----------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The core platform, product factory, batch and COB, build vs buy, migration                      | `references/core-banking.md`              | —                                                                                                                                                                                           |
-| Deposits, interest accrual, statements, servicing events, dormancy, switching, cards            | `references/products-and-servicing.md`    | —                                                                                                                                                                                           |
-| Origination, scoring, pricing, servicing, delinquency, IFRS 9 / CECL, collections               | `references/lending-credit.md`            | `finance-expert` for money arithmetic and posting mechanics; `accountant-expert` for accounting-standard judgement (classification, EIR and modification accounting, ASC 326 / ASU 2022-02) |
-| Correspondent banking, nostro/vostro, RTGS, instant payments, ISO 20022, screening in the chain | `references/payments-and-messaging.md`    | `finance-expert` for rail reversal windows and reconciliation                                                                                                                               |
-| NII and EVE, IRRBB, FTP, deposit behaviour, hedging, LCR/NSFR, intraday, CFP                    | `references/balance-sheet-alm.md`         | `accountant-expert` for IFRS 9 / ASC 320 classification, hedge designation and effectiveness                                                                                                |
-| RWA, CET1 and the buffer stack, MDA, leverage, TLAC/MREL, ICAAP/ILAAP, stress testing           | `references/capital-and-regulation.md`    | —                                                                                                                                                                                           |
-| COREP/FINREP, AnaCredit, call reports, BCBS 239 lineage, submission pipelines, restatement      | `references/regulatory-reporting.md`      | —                                                                                                                                                                                           |
-| The AML/CTF programme: governance, CDD tiers, screening and monitoring operating model, exams   | `references/financial-crime-programme.md` | `finance-expert` for detection features and scoring; `regtech-expert` for tooling                                                                                                           |
-| DORA and operational resilience, third-party and concentration risk, incidents, continuity      | `references/resilience-and-operations.md` | `security-expert` for the controls themselves                                                                                                                                               |
-| Sponsor-bank and BaaS arrangements, FBO accounts, pass-through insurance, partner oversight     | `references/bank-partnership-baas.md`     | `fintech-expert` for the programme's product side                                                                                                                                           |
+| The task is about                                                                                          | Read                                                    | Delegate to                                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The core platform, product factory, batch and COB, build vs buy, migration                                 | `references/core-banking.md`                            | —                                                                                                                                                                                           |
+| Deposits, interest accrual, statements, servicing events, dormancy, switching, cards                       | `references/products-and-servicing.md`                  | —                                                                                                                                                                                           |
+| Origination, decisioning and its evidence, pricing, amortisation, servicing, arrears, collections          | `references/lending-credit.md`                          | `finance-expert` for money arithmetic and posting mechanics; `accountant-expert` for accounting-standard judgement (classification, EIR and modification accounting, ASC 326 / ASU 2022-02) |
+| IFRS 9 / CECL impairment, non-performing exposures, write-off and recovery, collateral, specialist lending | `references/credit-impairment-and-problem-exposures.md` | `accountant-expert` for accounting-standard judgement (ASC 326 / ASU 2022-02)                                                                                                               |
+| Payment shapes and exposure, correspondent banking, nostro/vostro, RTGS, ISO 20022, STP and repair         | `references/payments-and-messaging.md`                  | `finance-expert` for rail reversal windows and reconciliation                                                                                                                               |
+| Screening in the payment chain, instant payments, returns and recalls, cut-offs, message integrity         | `references/payment-operations-and-controls.md`         | `finance-expert` for rail reversal windows and reconciliation                                                                                                                               |
+| NII and EVE, IRRBB, FTP, deposit behaviour, hedging, LCR/NSFR, intraday, CFP                               | `references/balance-sheet-alm.md`                       | `accountant-expert` for IFRS 9 / ASC 320 classification, hedge designation and effectiveness                                                                                                |
+| RWA, CET1 and the buffer stack, MDA, leverage, TLAC/MREL, ICAAP/ILAAP, stress testing                      | `references/capital-and-regulation.md`                  | —                                                                                                                                                                                           |
+| COREP/FINREP and taxonomy versions, BCBS 239 lineage, the submission pipeline, restatement                 | `references/regulatory-reporting.md`                    | —                                                                                                                                                                                           |
+| Reporting data quality, AnaCredit, Pillar 3, US call reports, operational-risk loss reporting              | `references/reporting-controls-and-frameworks.md`       | —                                                                                                                                                                                           |
+| The AML/CTF programme: governance, CDD tiers, screening and monitoring operating model, exams              | `references/financial-crime-programme.md`               | `finance-expert` for detection features and scoring; `regtech-expert` for tooling                                                                                                           |
+| DORA and operational resilience, third-party and concentration risk, incidents, continuity                 | `references/resilience-and-operations.md`               | `security-expert` for the controls themselves                                                                                                                                               |
+| Sponsor-bank and BaaS arrangements, FBO accounts, pass-through insurance, partner oversight                | `references/bank-partnership-baas.md`                   | `fintech-expert` for the programme's product side                                                                                                                                           |
 
 **Where this skill stops.** Money arithmetic, the ledger contract, idempotency, reconciliation
 mechanics and period close belong to `finance-expert`. The accounting-standard judgement this skill
@@ -196,13 +199,16 @@ you is a variation on those two questions, and no amount of platform quality sub
    `references/balance-sheet-alm.md`.
 5. **Ledger and accrual** — daily accrual and posting (B10) on `finance-expert`'s ledger contract.
 6. **Payment and messaging paths** — rails, identifiers, screening placement, cut-offs, nostro
-   management (B12, B13). `references/payments-and-messaging.md`.
+   management (B12, B13). `references/payments-and-messaging.md`,
+   `references/payment-operations-and-controls.md`.
 7. **Credit lifecycle**, where relevant — decisioning and its evidence (B14), staging and
-   provisioning, collections. `references/lending-credit.md`.
+   provisioning, collections. `references/lending-credit.md`,
+   `references/credit-impairment-and-problem-exposures.md`.
 8. **Controls and clocks** — the obligation register with an owner, a clock and a monitor per
    obligation (B4, B11). `references/financial-crime-programme.md`.
 9. **Reporting hooks** — which templates this touches, which data it must now emit, the lineage
-   from source to line item (B3, B18). `references/regulatory-reporting.md`.
+   from source to line item (B3, B18). `references/regulatory-reporting.md`,
+   `references/reporting-controls-and-frameworks.md`.
 10. **Resilience** — important business services, impact tolerances, dependencies, exit tests (B15,
     B16). `references/resilience-and-operations.md`.
 11. **Change and cutover** — parity evidence, throughput plan, reversion trigger, decommissioning
@@ -234,18 +240,21 @@ launch or an exam.
 
 ## References
 
-| File                                      | Read it when                                                                                                                                                                       |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `references/core-banking.md`              | Platform architecture, the product factory, arrangements, batch and COB, event models, build vs buy, and the migration playbook                                                    |
-| `references/products-and-servicing.md`    | Deposits and interest accrual, fees, statements, overdrafts, dormancy and escheatment, joint and fiduciary accounts, deceased and vulnerable customers, switching, complaints      |
-| `references/lending-credit.md`            | Origination and underwriting, risk-based pricing, EIR and amortisation, delinquency and forbearance, IFRS 9 / CECL staging and ECL governance, collections, write-off and recovery |
-| `references/payments-and-messaging.md`    | Correspondent banking and nostro/vostro, RTGS and instant rails, ISO 20022 in production, screening placement, cut-offs, returns and investigations, STP and repair                |
-| `references/balance-sheet-alm.md`         | NII and EVE, IRRBB and the outlier tests, FTP, deposit behaviour modelling, hedging and classification, LCR/NSFR, intraday liquidity, the contingency funding plan                 |
-| `references/capital-and-regulation.md`    | RWA under both stacks, the capital and buffer stack, MDA, leverage, TLAC/MREL, Pillar 2, ICAAP/ILAAP, stress testing, and the jurisdictional implementation state                  |
-| `references/regulatory-reporting.md`      | COREP/FINREP and taxonomy versions, AnaCredit and statistical reporting, call reports, BCBS 239 lineage, the submission pipeline, reconciliation and restatement                   |
-| `references/financial-crime-programme.md` | Programme governance, risk assessment, CDD/EDD tiers, sanctions and monitoring operating models, correspondent due diligence, SAR quality, exams and lookbacks                     |
-| `references/resilience-and-operations.md` | DORA and UK operational resilience, the register of information, incident classification and clocks, third-party and concentration risk, TLPT, continuity, deposit-run readiness   |
-| `references/bank-partnership-baas.md`     | Sponsor-bank and BaaS arrangements, FBO and custodial accounts, pass-through deposit insurance, reconciliation obligations, partner oversight and the failure playbook             |
+| File                                                    | Read it when                                                                                                                                                                                                |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `references/core-banking.md`                            | Platform architecture, the product factory, arrangements, batch and COB, event models, build vs buy, and the migration playbook                                                                             |
+| `references/products-and-servicing.md`                  | Deposits and interest accrual, fees, statements, overdrafts, dormancy and escheatment, joint and fiduciary accounts, deceased and vulnerable customers, switching, complaints                               |
+| `references/lending-credit.md`                          | The credit lifecycle as a state machine, origination and underwriting, decisioning and its evidence chain, risk-based pricing, EIR and amortisation, servicing, delinquency and forbearance, collections    |
+| `references/credit-impairment-and-problem-exposures.md` | IFRS 9 / CECL staging and ECL governance, non-performing exposures and the calendar backstop, write-off and recovery, collateral and credit risk mitigation, specialist lending, lending controls           |
+| `references/payments-and-messaging.md`                  | Payment shapes and the exposure in each, correspondent banking and nostro/vostro, RTGS and market infrastructures, ISO 20022 in production, truncation and identifier continuity, STP and repair            |
+| `references/payment-operations-and-controls.md`         | Screening placement in the payment chain, instant payments from the bank side, returns, recalls and investigations, cut-offs and the payment day, message security and integrity, testing and observability |
+| `references/balance-sheet-alm.md`                       | NII and EVE, IRRBB and the outlier tests, FTP, deposit behaviour modelling, hedging and classification, LCR/NSFR, intraday liquidity, the contingency funding plan                                          |
+| `references/capital-and-regulation.md`                  | RWA under both stacks, the capital and buffer stack, MDA, leverage, TLAC/MREL, Pillar 2, ICAAP/ILAAP, stress testing, and the jurisdictional implementation state                                           |
+| `references/regulatory-reporting.md`                    | The reporting estate, taxonomy and framework versioning, BCBS 239 lineage, cross-framework reconciliation, reproducibility and restatement, the submission pipeline                                         |
+| `references/reporting-controls-and-frameworks.md`       | Data quality as a control system, AnaCredit and granular reporting, Pillar 3 as a submission, the US reporting estate, operational-risk loss reporting, building the platform                               |
+| `references/financial-crime-programme.md`               | Programme governance, risk assessment, CDD/EDD tiers, sanctions and monitoring operating models, correspondent due diligence, SAR quality, exams and lookbacks                                              |
+| `references/resilience-and-operations.md`               | DORA and UK operational resilience, the register of information, incident classification and clocks, third-party and concentration risk, TLPT, continuity, deposit-run readiness                            |
+| `references/bank-partnership-baas.md`                   | Sponsor-bank and BaaS arrangements, FBO and custodial accounts, pass-through deposit insurance, reconciliation obligations, partner oversight and the failure playbook                                      |
 
 ## The audit harnesses
 

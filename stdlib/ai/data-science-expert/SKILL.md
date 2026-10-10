@@ -7,6 +7,7 @@ description: >-
   task involves Data Analysis, Machine Learning, Data Visualization, or Feature
   Engineering.
 category: ai
+license: Apache-2.0
 tags: [data-science, analytics, visualization, statistics, pandas, numpy]
 allowed-tools:
   - Read

@@ -108,13 +108,20 @@ Commands:
   registry import <file>     Import registry data from file
 
   Skill Commands:
+  skill create <name>        Write a new SKILL.md from a template
+  skill wizard               Interactive skill creation wizard
   skill import <source>      Import skill(s) from SKILL.md format
   skill export <source>      Export skill to SKILL.md format
   skill validate <source>    Validate skill against specification
+  skill lint <file>          Lint skill for best practices and quality
+  skill compile <file>       Compile a skill and print its hash and metadata
+  skill optimize <file>      Rewrite a skill to spend fewer tokens
+  skill test <file>          Check a skill's examples and declared dependencies
   skill list                 List all discovered skills
   skill info <name|path>     Show detailed skill information
-  skill wizard               Interactive skill creation wizard
-  skill lint <file>          Lint skill for best practices and quality
+  skill install <ref>        Install a skill from the registry or stdlib
+  skill publish <file>       Publish a skill to the registry
+  skill search [query]       Search the registry for published skills
 
   Shell Commands:
   completion                 Generate shell completion script
@@ -127,6 +134,8 @@ Options:
   -o, --output <file>    Output file
   -f, --format <format>  Output format (json, yaml, table, pretty)
   -t, --target <target>  Generation target (prompt, typescript, json, markdown)
+  --persona <name>       gen --target prompt: emit this persona alone
+                         (default: every persona the file declares)
   -q, --quiet            Suppress output
   -v, --verbose          Verbose output
   --no-color             Disable colored output
@@ -167,7 +176,30 @@ Options:
   Skill Options:
   --spec <spec>          Specification to validate against (agentskills, claude-code)
   --recursive            Recursively process directories
-  --format <format>      Output format (agentskills, claude-code, pcl)
+  --format <format>      Document format (agentskills, claude-code, pcl) for
+                         import/export; rendering (json, yaml, table, list,
+                         pretty) for compile and search
+  --template <type>      Template for skill create (basic, language, framework,
+                         tool, domain)
+  --description <text>   One-line description written into the new skill
+  --category <name>      Taxonomy category (language, framework, devops, domain,
+                         data, security, qa, api, cloud, ai, professional,
+                         scientific, tools, design)
+  --complexity <level>   beginner, intermediate, advanced or expert
+  --tools <list>         Comma-separated tool names
+  --tags <list>          Comma-separated tags (publish, search)
+  --author <name>        Author recorded on the skill or artifact
+  --license <id>         License recorded on the published artifact
+  --public               skill publish: publish, not only create, the artifact
+  --directory <dir>      Where skill install writes, or skill test scans
+  --limit <n>            skill search: results per page (default 20)
+  --offset <n>           skill search: skip this many results
+  --aggressive           skill optimize: also drop optional sections, cap
+                         examples at 3
+  --dry-run              skill optimize: report savings, write nothing
+  --example <n>          skill test: check only example number n
+  --composition          skill test: resolve declared dependencies on disk
+  --benchmark            skill test: time compilation and the example checks
 
   Completion Options:
   --shell <type>         Shell type (bash, zsh, fish, powershell)
@@ -185,6 +217,7 @@ Examples:
   pcl check src/**/*.pcl --strict
   pcl gen main.pcl --target typescript -o output.ts
   pcl gen main.pcl --target prompt
+  pcl gen main.pcl --target prompt --persona Auditor > auditor.prompt.txt
   pcl fmt main.pcl -o formatted.pcl
   pcl run main.pcl --input "Review this patch" --tier fast=claude-haiku-4-5
   pcl run main.pcl --workflow Release --verifiers verifiers.json --json
@@ -215,6 +248,13 @@ Examples:
   pcl skill validate ./skills/python-expert/SKILL.md --spec agentskills
   pcl skill list --verbose
   pcl skill info python-expert
+  pcl skill create python-expert --template language --complexity advanced
+  pcl skill compile ./skills/python-expert.md --format yaml
+  pcl skill optimize ./skills/python-expert.md --aggressive --dry-run
+  pcl skill test ./skills/python-expert.md --composition --benchmark
+  pcl skill install python-expert --directory ./.claude/skills
+  pcl skill publish ./skills/python-expert.md --public --tags python,expert
+  pcl skill search python --category language --limit 5
 
   pcl completion --shell bash
   pcl completion --shell zsh > ~/.zshrc
@@ -267,6 +307,8 @@ interface CommandOptions {
     | 'claude-code'
     | 'pcl';
   target?: GeneratorTarget;
+  /** `pcl gen --target prompt`: emit this persona alone, not every one. */
+  persona?: string;
   quiet?: boolean;
   verbose?: boolean;
   strict?: boolean;
@@ -294,6 +336,37 @@ interface CommandOptions {
   // Skill options
   spec?: 'agentskills' | 'claude-code';
   recursive?: boolean;
+  /** `skill create`: which template is written. */
+  template?: 'language' | 'framework' | 'tool' | 'domain' | 'basic';
+  /** `skill create`: the skill's one-line description. */
+  description?: string;
+  /** `skill create`, `skill search`: taxonomy category. */
+  category?: string;
+  /** `skill create`, `skill search`: comma-separated tool names. */
+  tools?: string;
+  /** `skill create`, `skill search`: beginner, intermediate, advanced, expert. */
+  complexity?: 'beginner' | 'intermediate' | 'advanced' | 'expert';
+  /** `skill create`, `skill publish`: who authored the skill. */
+  author?: string;
+  /** `skill publish`: license recorded on the artifact. */
+  license?: string;
+  /** `skill publish`, `skill search`: comma-separated tags. */
+  tags?: string;
+  /** `skill publish`: publish the artifact, not only create it. */
+  public?: boolean;
+  /** `skill install`, `skill test`: directory to install into or scan. */
+  directory?: string;
+  /** `skill search`: page size and page offset. */
+  limit?: number;
+  offset?: number;
+  /** `skill optimize`: also drop optional sections and cap examples. */
+  aggressive?: boolean;
+  /** `skill test`: check one example by its 1-based number. */
+  example?: number;
+  /** `skill test`: check declared dependencies against the filesystem. */
+  composition?: boolean;
+  /** `skill test`: time compilation and the example checks. */
+  benchmark?: boolean;
   // Build system options
   config?: string;
   watch?: boolean;
@@ -438,6 +511,51 @@ async function commandCheck(
   return checkCommand(file, { strict: options.strict });
 }
 
+/** A persona declared by a program, under the name a user would name it by. */
+interface DeclaredPersona {
+  /** Qualified name: `Auditor`, or `Audit::Auditor` inside a module. */
+  name: string;
+  declaration: PersonaDeclaration;
+}
+
+/**
+ * Every persona a program declares, modules included, in declaration order.
+ *
+ * Walks modules the way `collectGenerationContext` does, so `--persona` names
+ * exactly what the generator can resolve. Returns one entry per declaration —
+ * the generation context additionally indexes a module's persona under its
+ * bare name, which would list it twice here.
+ */
+function declaredPersonas(program: Program): DeclaredPersona[] {
+  const found: DeclaredPersona[] = [];
+
+  const walk = (statements: readonly unknown[], namespace: string): void => {
+    for (const statement of statements) {
+      const node = statement as {
+        kind: string;
+        id?: { name?: string; parts?: { name: string }[] };
+        body?: readonly unknown[];
+      };
+
+      if (node.kind === 'PersonaDeclaration') {
+        const declaration = statement as PersonaDeclaration;
+        const bare = declaration.id.name;
+        found.push({
+          name: namespace === '' ? bare : `${namespace}::${bare}`,
+          declaration,
+        });
+      } else if (node.kind === 'ModuleDeclaration' && node.body) {
+        const parts = node.id?.parts ?? [];
+        const name = parts.map((part) => part.name).join('::');
+        walk(node.body, namespace === '' ? name : `${namespace}::${name}`);
+      }
+    }
+  };
+
+  walk(program.statements, '');
+  return found;
+}
+
 /**
  * Gen command - generate code from a PCL file
  */
@@ -470,6 +588,7 @@ async function commandGen(
   const target = options.target || 'prompt';
 
   const {
+    collectGenerationContext,
     generate,
     generateJSON,
     generateMarkdown,
@@ -482,15 +601,66 @@ async function commandGen(
 
     switch (target) {
       case 'prompt': {
-        // Find first persona and generate prompt
-        const persona = parseResult.value.program.statements.find(
-          (s: any) => s.kind === 'PersonaDeclaration'
-        );
-        if (persona) {
-          output = generatePrompt(persona as PersonaDeclaration);
-        } else {
+        const personas = declaredPersonas(parseResult.value.program);
+
+        if (personas.length === 0) {
           console.error(color('red', 'No persona found in file'));
           return 1;
+        }
+
+        // Without the program's other declarations, `requires(...)` and
+        // `extends` resolve to nothing: the fragment's instructions and its
+        // verified constraints were dropped from the prompt, silently and in
+        // the direction that under-reports what the persona is governed by.
+        const context = collectGenerationContext(parseResult.value.program);
+
+        const selected = options.persona
+          ? personas.filter(
+              (p) =>
+                p.name === options.persona ||
+                p.declaration.id.name === options.persona
+            )
+          : personas;
+
+        if (selected.length === 0) {
+          console.error(
+            color(
+              'red',
+              `Error: No persona named ${options.persona} in ${file}`
+            )
+          );
+          console.error('Declared in this file:');
+          for (const { name } of personas) {
+            console.error(`  ${name}`);
+          }
+          return 1;
+        }
+
+        // One prompt is emitted verbatim, so it can be piped into a provider
+        // unchanged. Several are separated by a header, because the other four
+        // targets emit every persona of the file and `pcl build --target
+        // prompt` writes one file per persona: a prompt target that printed
+        // the first persona and said nothing about the rest was the odd one
+        // out, and the omission was invisible.
+        output =
+          selected.length === 1
+            ? generatePrompt(selected[0].declaration, {}, context)
+            : selected
+                .map(
+                  ({ name, declaration }) =>
+                    `──────── persona ${name} ────────\n\n` +
+                    generatePrompt(declaration, {}, context)
+                )
+                .join('\n\n');
+
+        if (selected.length > 1) {
+          // On stderr: a note must not end up inside a redirected prompt.
+          console.error(
+            color(
+              'dim',
+              `${selected.length} personas emitted. Use --persona <name> for one of them.`
+            )
+          );
         }
         break;
       }
@@ -730,6 +900,8 @@ async function main(): Promise<number> {
       options.format = args[++i] as any;
     } else if (arg === '-t' || arg === '--target') {
       options.target = args[++i] as any;
+    } else if (arg === '--persona') {
+      options.persona = args[++i];
     } else if (arg === '-q' || arg === '--quiet') {
       options.quiet = true;
     } else if (arg === '-v' || arg === '--verbose') {
@@ -762,6 +934,49 @@ async function main(): Promise<number> {
       options.spec = args[++i] as any;
     } else if (arg === '--recursive') {
       options.recursive = true;
+    } else if (arg === '--template') {
+      options.template = args[++i] as any;
+    } else if (arg === '--description') {
+      options.description = args[++i];
+    } else if (arg === '--category') {
+      options.category = args[++i];
+    } else if (arg === '--tools') {
+      options.tools = args[++i];
+    } else if (arg === '--complexity') {
+      options.complexity = args[++i] as any;
+    } else if (arg === '--author') {
+      options.author = args[++i];
+    } else if (arg === '--license') {
+      options.license = args[++i];
+    } else if (arg === '--tags') {
+      options.tags = args[++i];
+    } else if (arg === '--public') {
+      options.public = true;
+    } else if (arg === '--directory') {
+      options.directory = args[++i];
+    } else if (arg === '--aggressive') {
+      options.aggressive = true;
+    } else if (arg === '--composition') {
+      options.composition = true;
+    } else if (arg === '--benchmark') {
+      options.benchmark = true;
+    } else if (arg === '--limit' || arg === '--offset' || arg === '--example') {
+      // Numeric options: a non-number would otherwise reach a command as NaN
+      // and silently become "no results" or "example NaN not found".
+      const raw = args[++i];
+      const value = Number(raw);
+      if (raw === undefined || !Number.isInteger(value) || value < 0) {
+        console.error(
+          color(
+            'red',
+            `Error: ${arg} requires a non-negative whole number (got ${raw ?? '(nothing)'})`
+          )
+        );
+        return 2;
+      }
+      if (arg === '--limit') options.limit = value;
+      else if (arg === '--offset') options.offset = value;
+      else options.example = value;
     } else if (arg === '--config') {
       options.config = args[++i];
     } else if (arg === '--watch') {
@@ -1108,6 +1323,37 @@ async function main(): Promise<number> {
       const subcommand = positional[1];
       const skillArg = positional[2];
 
+      /**
+       * `--format` carries two vocabularies: the document formats
+       * (`agentskills`, `claude-code`, `pcl`) that `import`/`export` read, and
+       * the terminal renderings (`json`, `yaml`, `table`, `list`, `pretty`)
+       * that `compile` and `search` print with. Handing a document format to a
+       * renderer used to fall through to JSON without a word, so the mismatch
+       * is refused here instead.
+       */
+      const RENDERINGS = ['json', 'yaml', 'table', 'list', 'pretty'] as const;
+      const RENDERING_SUBCOMMANDS = ['compile', 'search'];
+      const cliFormat = (RENDERINGS as readonly string[]).includes(
+        options.format ?? ''
+      )
+        ? (options.format as (typeof RENDERINGS)[number])
+        : undefined;
+
+      if (
+        options.format &&
+        !cliFormat &&
+        RENDERING_SUBCOMMANDS.includes(subcommand ?? '')
+      ) {
+        console.error(
+          color(
+            'red',
+            `Error: pcl skill ${subcommand} does not render --format ${options.format}`
+          )
+        );
+        console.log(`Use one of: ${RENDERINGS.join(', ')}`);
+        return 1;
+      }
+
       // Build skill options from CLI args
       const skillOptions: any = {};
       if (options.output) skillOptions.output = options.output;
@@ -1175,6 +1421,138 @@ async function main(): Promise<number> {
           return 0;
         }
 
+        case 'create': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill name specified'));
+            console.log('Usage: pcl skill create <name> [--template <type>]');
+            return 1;
+          }
+          const { skillCreateCommand } =
+            await import('./commands/skills/create.js');
+          await skillCreateCommand(skillArg, {
+            ...(options.template ? { template: options.template } : {}),
+            ...(options.description
+              ? { description: options.description }
+              : {}),
+            ...(options.category ? { category: options.category } : {}),
+            ...(options.tools ? { tools: options.tools } : {}),
+            ...(options.complexity ? { complexity: options.complexity } : {}),
+            ...(options.author ? { author: options.author } : {}),
+            ...(options.output ? { output: options.output } : {}),
+          });
+          return 0;
+        }
+
+        case 'compile': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill file specified'));
+            console.log('Usage: pcl skill compile <file> [-o <file>]');
+            return 1;
+          }
+          const { skillCompileCommand } =
+            await import('./commands/skills/compile.js');
+          await skillCompileCommand(skillArg, {
+            ...(options.output ? { output: options.output } : {}),
+            ...(cliFormat ? { format: cliFormat } : {}),
+            ...(options.verbose ? { verbose: true } : {}),
+          });
+          return 0;
+        }
+
+        case 'optimize': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill file specified'));
+            console.log('Usage: pcl skill optimize <file> [--dry-run]');
+            return 1;
+          }
+          const { skillOptimizeCommand } =
+            await import('./commands/skills/optimize.js');
+          await skillOptimizeCommand(skillArg, {
+            ...(options.output ? { output: options.output } : {}),
+            ...(options.aggressive ? { aggressive: true } : {}),
+            ...(options.dryRun ? { dryRun: true } : {}),
+          });
+          return 0;
+        }
+
+        case 'test': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill file specified'));
+            console.log(
+              'Usage: pcl skill test <file> [--example <n>] [--composition] [--benchmark]'
+            );
+            return 1;
+          }
+          const { skillTestCommand } =
+            await import('./commands/skills/test.js');
+          await skillTestCommand(skillArg, {
+            ...(options.example !== undefined
+              ? { example: options.example }
+              : {}),
+            ...(options.verbose ? { verbose: true } : {}),
+            ...(options.composition ? { composition: true } : {}),
+            ...(options.benchmark ? { benchmark: true } : {}),
+            ...(options.directory ? { directory: options.directory } : {}),
+          });
+          return 0;
+        }
+
+        case 'install': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill reference specified'));
+            console.log('Usage: pcl skill install <name|@org/pkg/skill|path>');
+            return 1;
+          }
+          const { skillInstallCommand } =
+            await import('./commands/skills/install.js');
+          await skillInstallCommand(skillArg, {
+            ...(options.backend ? { backend: options.backend } : {}),
+            ...(options.directory ? { directory: options.directory } : {}),
+            ...(options.force ? { force: true } : {}),
+          });
+          return 0;
+        }
+
+        case 'publish': {
+          if (!skillArg) {
+            console.error(color('red', 'Error: No skill file specified'));
+            console.log('Usage: pcl skill publish <file> [--public]');
+            return 1;
+          }
+          const { skillPublishCommand } =
+            await import('./commands/skills/publish.js');
+          await skillPublishCommand(skillArg, {
+            ...(options.backend ? { backend: options.backend } : {}),
+            ...(options.public ? { public: true } : {}),
+            ...(options.tags ? { tags: options.tags } : {}),
+            ...(options.author ? { author: options.author } : {}),
+            ...(options.license ? { license: options.license } : {}),
+          });
+          return 0;
+        }
+
+        case 'search': {
+          const { skillSearchCommand } =
+            await import('./commands/skills/search.js');
+          // The query is optional: no term lists every published skill the
+          // filters allow, which is what `--category` alone is for.
+          await skillSearchCommand(skillArg ?? '', {
+            ...(options.backend ? { backend: options.backend } : {}),
+            ...(options.category
+              ? { category: options.category as never }
+              : {}),
+            ...(options.tools ? { tools: options.tools } : {}),
+            ...(options.complexity
+              ? { complexity: options.complexity as never }
+              : {}),
+            ...(options.tags ? { tags: options.tags } : {}),
+            ...(options.limit !== undefined ? { limit: options.limit } : {}),
+            ...(options.offset !== undefined ? { offset: options.offset } : {}),
+            ...(cliFormat ? { format: cliFormat } : {}),
+          });
+          return 0;
+        }
+
         default:
           console.error(
             color(
@@ -1183,7 +1561,8 @@ async function main(): Promise<number> {
             )
           );
           console.log(
-            'Available skill commands: import, export, validate, list, info, wizard, lint'
+            'Available skill commands: create, import, export, validate, lint, ' +
+              'compile, optimize, test, list, info, install, publish, search, wizard'
           );
           return 1;
       }

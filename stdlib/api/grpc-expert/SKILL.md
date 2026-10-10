@@ -6,6 +6,7 @@ description: >-
   the user mentions Protocol Buffers, microservices, RPC, or streaming, or when the task
   involves gRPC Fundamentals, Communication Patterns, or Production Features.
 category: api
+license: Apache-2.0
 tags: [grpc, protobuf, microservices, rpc, streaming]
 allowed-tools:
   - Read

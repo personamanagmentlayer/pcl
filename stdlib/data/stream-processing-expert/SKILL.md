@@ -8,6 +8,7 @@ description: >-
   processing time, watermarks, tumbling or sliding windows, late-arriving data, or when the
   task involves replicating a database into a stream or computing continuous aggregates.
 category: data
+license: Apache-2.0
 tags:
   [
     streaming,

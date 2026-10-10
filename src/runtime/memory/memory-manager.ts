@@ -364,6 +364,21 @@ export class MemoryManager {
     this.threadManager.clearAll();
   }
 
+  /**
+   * Release every subsystem, timers included.
+   *
+   * `clearAll` empties the data; this ends the manager's life. It exists because
+   * `ThreadManager` opens a housekeeping interval whenever `autoSummarize` is
+   * set — which it is by default — and without a release path that timer had no
+   * way to be stopped.
+   */
+  dispose(): void {
+    this.threadManager.dispose();
+    this.memoryStorage.clearAll();
+    this.knowledgeSharing.clear();
+    this.contextWindow.clear();
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // Helper Methods
   // ═══════════════════════════════════════════════════════════════════════════

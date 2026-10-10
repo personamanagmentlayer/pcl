@@ -8,9 +8,10 @@ import {
   Connection,
   Definition,
   DefinitionParams,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
+import { findSymbol } from './symbol-index';
 
 /**
  * Definition provider handles textDocument/definition requests
@@ -37,9 +38,6 @@ export class DefinitionProvider {
       }
 
       const docInfo = this.documentManager.getDocumentInfo(uri);
-      if (!docInfo?.analysis?.symbols) {
-        return null;
-      }
 
       // Get word at position
       const word = this.getWordAtPosition(document.getText(), position);
@@ -47,27 +45,25 @@ export class DefinitionProvider {
         return null;
       }
 
-      // Look up symbol
-      const symbols: any = docInfo.analysis.symbols;
-      const symbol = symbols[word];
-
-      if (symbol && symbol.location) {
-        return {
-          uri: symbol.location.uri || uri,
-          range: {
-            start: {
-              line: symbol.location.line - 1,
-              character: symbol.location.column - 1,
-            },
-            end: {
-              line: symbol.location.line - 1,
-              character: symbol.location.column + word.length - 1,
-            },
-          },
-        };
+      // Look up the symbol through the analyzer's own accessor. Reading
+      // `analysis.symbols[word]` matched nothing: the value is a SymbolTable
+      // instance, so the only keys are `currentScope` and `globalScope` (see
+      // `symbol-index.ts`). Go-to-definition answered null for every document.
+      const found = findSymbol(docInfo?.analysis, word);
+      if (!found) {
+        return null;
       }
 
-      return null;
+      return {
+        uri,
+        range: {
+          start: { line: found.line, character: found.character },
+          end: {
+            line: found.line,
+            character: found.character + found.name.length,
+          },
+        },
+      };
     } catch (error) {
       this.connection.console.error(
         `Error providing definition: ${error instanceof Error ? error.message : String(error)}`

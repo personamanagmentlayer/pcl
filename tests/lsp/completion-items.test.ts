@@ -9,6 +9,14 @@ import type {
   SymbolInfo,
 } from '../../src/lsp/completion-types';
 import {
+  DEPTH_LEVELS,
+  MERGE_MODES,
+  OUTPUT_FORMATS,
+  PERSONA_TIERS,
+  TONES,
+  VERBOSITY_LEVELS,
+} from '../../src/types';
+import {
   generateEnumCompletions,
   generateKeywordCompletions,
   generatePropertyCompletions,
@@ -403,20 +411,16 @@ describe('Completion Items Generator', () => {
       });
     });
 
-    it('should handle config properties', () => {
+    it('offers nothing inside a declaration the grammar does not have', () => {
+      // `config Name { }` answers E_PARSE_001; a `config` property list was
+      // offering the members of a block that cannot be written.
       const context: CompletionContext = {
         lineText: '  ',
         declarationType: 'config',
         insideBlock: true,
       };
 
-      const items = generatePropertyCompletions(context);
-
-      const labels = items.map((item) => item.label);
-      expect(labels).toContain('model');
-      expect(labels).toContain('temperature');
-      expect(labels).toContain('max_tokens');
-      expect(labels).toContain('thinking_style');
+      expect(generatePropertyCompletions(context)).toEqual([]);
     });
 
     it('should handle metadata properties', () => {
@@ -614,43 +618,40 @@ describe('Completion Items Generator', () => {
   });
 
   describe('getPropertyValueCompletions', () => {
-    it('should return merge strategy completions', () => {
+    it('offers the merge modes of the language, not a list of its own', () => {
       const items = getPropertyValueCompletions('merge');
 
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('Primary');
-      expect(labels).toContain('Consensus');
-      expect(labels).toContain('Voting');
+      expect(items.map((i) => i.label)).toEqual([...MERGE_MODES]);
     });
 
-    it('should return model name completions', () => {
-      const items = getPropertyValueCompletions('model');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('claude-sonnet-4');
-      expect(labels).toContain('gpt-4');
+    it('offers each closed persona vocabulary verbatim', () => {
+      // Equality, not containment: a value added to `src/types` and not
+      // reaching completion fails here, and so does one offered that the
+      // analyzer would refuse.
+      expect(getPropertyValueCompletions('tone').map((i) => i.label)).toEqual([
+        ...TONES,
+      ]);
+      expect(getPropertyValueCompletions('depth').map((i) => i.label)).toEqual([
+        ...DEPTH_LEVELS,
+      ]);
+      expect(
+        getPropertyValueCompletions('verbosity').map((i) => i.label)
+      ).toEqual([...VERBOSITY_LEVELS]);
+      expect(
+        getPropertyValueCompletions('output_format').map((i) => i.label)
+      ).toEqual([...OUTPUT_FORMATS]);
+      expect(getPropertyValueCompletions('tier').map((i) => i.label)).toEqual([
+        ...PERSONA_TIERS,
+      ]);
     });
 
-    it('should return thinking style completions', () => {
-      const items = getPropertyValueCompletions('thinking_style');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('analytical');
-      expect(labels).toContain('creative');
-      expect(labels).toContain('practical');
-    });
-
-    it('should return response format completions', () => {
-      const items = getPropertyValueCompletions('response_format');
-
-      expect(items.length).toBeGreaterThan(0);
-      const labels = items.map((i) => i.label);
-      expect(labels).toContain('text');
-      expect(labels).toContain('json');
-      expect(labels).toContain('markdown');
+    it('offers nothing for the properties of a block PCL never had', () => {
+      // `model`, `thinking_style` and `response_format` used to be the only
+      // properties with value completion besides `merge`. The analyzer answers
+      // E_SEMANTIC_021 for all three: not read by the runtime, not published.
+      expect(getPropertyValueCompletions('model')).toEqual([]);
+      expect(getPropertyValueCompletions('thinking_style')).toEqual([]);
+      expect(getPropertyValueCompletions('response_format')).toEqual([]);
     });
 
     it('should return empty array for unknown property', () => {

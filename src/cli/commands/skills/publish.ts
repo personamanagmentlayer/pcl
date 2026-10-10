@@ -5,17 +5,16 @@
  */
 
 import { readFile } from 'fs/promises';
-import { parseSkillMd } from '../../../skills/skill-loader';
-import { SkillCompiler } from '../../../skills/skill-compiler';
-import { createRegistry } from '../../config/registry';
-import { formatError } from '../../utils/output';
-import type { ArtifactType } from '../../../registry/interfaces';
+import { parseSkillMd } from '../../../skills/skill-loader.js';
+import { SkillCompiler } from '../../../skills/skill-compiler.js';
+import { openRegistryOrExit } from '../../config/registry.js';
+import { formatError } from '../../utils/output.js';
+import type { ArtifactType } from '../../../registry/interfaces.js';
 
 export interface SkillPublishOptions {
   backend?: string;
   public?: boolean;
   tags?: string;
-  version?: string;
   author?: string;
   license?: string;
 }
@@ -27,14 +26,7 @@ export async function skillPublishCommand(
   filePath: string,
   options: SkillPublishOptions = {}
 ): Promise<void> {
-  const {
-    backend,
-    public: isPublic = false,
-    tags,
-    version,
-    author,
-    license,
-  } = options;
+  const { backend, public: isPublic = false, tags, author, license } = options;
 
   try {
     console.log(`Publishing skill: ${filePath}`);
@@ -53,11 +45,28 @@ export async function skillPublishCommand(
       process.exit(1);
     }
 
-    // Connect to registry
-    const registry = await createRegistry(backend);
+    // The published version is the document's own. Defaulting it here would
+    // put a version in the registry that the skill file does not carry, so an
+    // undeclared version is a refusal naming the field to add.
+    if (!skill.version) {
+      console.error(formatError(`Cannot publish ${filePath}`));
+      console.error(
+        'The skill declares no version, and the registry addresses every artifact by one.'
+      );
+      console.error(
+        `Add a semantic version to the frontmatter of ${filePath}, for example:`
+      );
+      console.error('  version: 1.0.0');
+      process.exit(1);
+    }
 
-    // Prepare artifact
-    const artifactVersion = version || skill.version || '1.0.0';
+    // Connect to registry
+    const registry = await openRegistryOrExit(backend, 'publish a skill');
+
+    // Prepare artifact. `category`, `complexity` and `tools` are what
+    // `pcl skill search --category/--complexity/--tools` filters on: left out,
+    // a published skill is invisible to every one of those filters.
+    const artifactVersion = skill.version;
     const artifact = {
       type: 'skill' as ArtifactType,
       metadata: {
@@ -68,6 +77,13 @@ export async function skillPublishCommand(
         license: license || skill.metadata?.license || 'MIT',
         tags: tags ? tags.split(',').map((t) => t.trim()) : [],
         skills: skill.dependencies || [],
+        category: skill.category,
+        complexity: skill.complexity,
+        tools: skill.tools ?? [],
+        // Compiled figures, so `pcl skill search` shows the token and example
+        // counts of the artifact instead of "N/A" and "0" for every result.
+        tokenCount: result.skill!.metadata.tokenCount,
+        exampleCount: result.skill!.metadata.exampleCount,
       },
       source: content,
       stats: {
@@ -112,10 +128,20 @@ export async function skillPublishCommand(
     console.log(`  Public: ${isPublic ? 'Yes' : 'No'}`);
 
     if (isPublic) {
-      console.log('\nSkill is now available for installation:');
+      // What the artifact is actually reachable by. The line here used to read
+      // `pcl skill install <name>@<version>`, which that command resolves
+      // against the standard library and not the registry: the suggestion
+      // failed every time it was followed. `skill search` is the operation
+      // this artifact answers to today.
+      console.log('\nThe artifact is published. Find it with:');
+      console.log(`  pcl skill search ${created.metadata.name}`);
       console.log(
-        `  pcl skill install ${created.metadata.name}@${created.metadata.version}`
+        '\nNote: pcl skill install resolves a bare name from the standard library'
       );
+      console.log(
+        'and a registry artifact only as @org/package/skill. A flat name published'
+      );
+      console.log('here is not yet installable by reference.');
     }
   } catch (error) {
     console.error(

@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0",
+  "system": {
+    "name": "Support chatbot (deliberately incomplete example)",
+    "owner": "team-support",
+    "last_reviewed": "2025-09-01",
+    "next_review": "2026-03-01"
+  },
+  "assets": [
+    {
+      "id": "as-tickets",
+      "name": "Support tickets",
+      "classification": "confidential"
+    }
+  ],
+  "actors": [{ "id": "a-user", "name": "End user", "trust": "untrusted" }],
+  "trust_boundaries": [
+    { "id": "b-internet", "name": "Internet" },
+    { "id": "b-app", "name": "Application" }
+  ],
+  "elements": [
+    {
+      "id": "ee-user",
+      "name": "User",
+      "type": "external_entity",
+      "boundary": "b-internet",
+      "actor": "a-user"
+    },
+    {
+      "id": "p-bot",
+      "name": "Chatbot service",
+      "type": "process",
+      "boundary": "b-app"
+    },
+    {
+      "id": "ds-tickets",
+      "name": "Ticket store",
+      "type": "data_store",
+      "boundary": "b-app"
+    }
+  ],
+  "data_flows": [
+    {
+      "id": "f1",
+      "name": "Chat messages",
+      "from": "ee-user",
+      "to": "p-bot",
+      "assets": ["as-tickets"]
+    },
+    {
+      "id": "f2",
+      "name": "Ticket lookup",
+      "from": "p-bot",
+      "to": "ds-tickets",
+      "assets": ["as-tickets"]
+    }
+  ],
+  "entry_points": [
+    { "id": "ep-chat", "name": "WebSocket /chat", "element": "p-bot" }
+  ],
+  "threats": [
+    {
+      "id": "T01",
+      "title": "Prompt injection makes the bot reveal other users' tickets",
+      "stride": ["I", "E"],
+      "targets": ["p-bot"],
+      "likelihood": 4,
+      "impact": 4,
+      "status": "open",
+      "owner": "team-support"
+    },
+    {
+      "id": "T02",
+      "title": "Bot outage under load",
+      "stride": ["D"],
+      "targets": ["p-bot"],
+      "likelihood": 3,
+      "impact": 2,
+      "status": "accepted",
+      "acceptance": {
+        "owner": "support-lead",
+        "rationale": "Beta only",
+        "expires": "2026-06-30"
+      }
+    },
+    {
+      "id": "T03",
+      "title": "Ticket lookup without user scoping",
+      "stride": ["I"],
+      "targets": ["f2"],
+      "likelihood": 3,
+      "impact": 4,
+      "status": "mitigated",
+      "mitigations": ["M01"],
+      "owner": "team-support"
+    }
+  ],
+  "mitigations": [
+    {
+      "id": "M01",
+      "title": "Scope ticket queries to the authenticated user",
+      "asvs": ["ASVS-4.0.3-4.2.1"],
+      "status": "planned"
+    }
+  ]
+}

@@ -7,6 +7,7 @@ description: >-
   or Wasm, WASI, compiling Rust/C/C++ to the browser, Emscripten, wasmtime, or
   JavaScript-to-Wasm interop for performance-critical code.
 category: domains
+license: Apache-2.0
 tags:
   [
     webassembly,

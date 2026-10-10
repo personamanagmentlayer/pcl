@@ -8,6 +8,7 @@ description: >-
   involves Comptime Metaprogramming, C Interoperability, Installation and Setup, or Basic
   Memory Management.
 category: languages
+license: Apache-2.0
 tags:
   [
     zig,

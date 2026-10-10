@@ -8,7 +8,7 @@ import {
   Connection,
   Diagnostic,
   DiagnosticSeverity,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
 import {
@@ -62,41 +62,37 @@ export class DiagnosticsProvider {
         return;
       }
 
-      // Collect parse errors
-      if (!docInfo.ast) {
-        // Parse failed - try to get error from parse result
-        const document = this.documentManager.getDocument(uri);
-        if (document) {
-          // Re-parse to get errors
-          const { parse } = await import('../parser');
-          const parseResult = parse(document.getText(), { source: uri });
+      // Parse diagnostics.
+      //
+      // This used to read `parseResult.error`, and only when `docInfo.ast` was
+      // missing. Both conditions are unreachable in practice: the parser
+      // recovers, so it answers `ok: true` with an AST **and** its diagnostics
+      // in `value.errors`. The editor therefore showed nothing at all for a
+      // file `pcl check` refused — the documented API trap, shipped.
+      diagnostics.push(
+        ...convertErrorsToDiagnostics(
+          docInfo.parseErrors ?? [],
+          DiagnosticSeverity.Error
+        ),
+        ...convertErrorsToDiagnostics(
+          docInfo.parseWarnings ?? [],
+          DiagnosticSeverity.Warning
+        )
+      );
 
-          if (!parseResult.ok) {
-            const parseDiagnostics = convertErrorsToDiagnostics(
-              parseResult.error
-            );
-            diagnostics.push(...parseDiagnostics);
-          }
-        }
-      }
-
-      // Collect semantic errors and warnings
+      // Semantic diagnostics. Severity comes from which array the diagnostic
+      // is in, as `pcl check` prints it — a `PCLError` carries no severity.
       if (docInfo.analysis) {
-        // Add errors
-        if (docInfo.analysis.errors && docInfo.analysis.errors.length > 0) {
-          const errorDiagnostics = convertErrorsToDiagnostics(
-            docInfo.analysis.errors
-          );
-          diagnostics.push(...errorDiagnostics);
-        }
-
-        // Add warnings
-        if (docInfo.analysis.warnings && docInfo.analysis.warnings.length > 0) {
-          const warningDiagnostics = convertErrorsToDiagnostics(
-            docInfo.analysis.warnings
-          );
-          diagnostics.push(...warningDiagnostics);
-        }
+        diagnostics.push(
+          ...convertErrorsToDiagnostics(
+            docInfo.analysis.errors,
+            DiagnosticSeverity.Error
+          ),
+          ...convertErrorsToDiagnostics(
+            docInfo.analysis.warnings,
+            DiagnosticSeverity.Warning
+          )
+        );
       }
 
       // Sort diagnostics by position (line, then character)

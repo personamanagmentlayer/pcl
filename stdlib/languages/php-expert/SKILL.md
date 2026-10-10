@@ -7,6 +7,7 @@ description: >-
   the task involves PHP 8+ Features, Object-Oriented PHP, Modern PHP, or Constructor
   Property Promotion.
 category: languages
+license: Apache-2.0
 tags: [php, laravel, composer, symfony, phpunit, psr]
 allowed-tools:
   - Read

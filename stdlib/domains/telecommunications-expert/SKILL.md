@@ -7,6 +7,7 @@ description: >-
   or BSS, or when the task involves Telecommunications Systems, Network Technologies,
   Standards and Protocols, or Network Management.
 category: domains
+license: Apache-2.0
 tags: [telecom, networking, 5g, billing, oss, bss]
 allowed-tools:
   - Read

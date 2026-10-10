@@ -8,6 +8,7 @@ description: >-
   pt-online-schema-change, or when the task involves designing a MySQL schema, diagnosing
   lock contention, or migrating a large table without downtime.
 category: data
+license: Apache-2.0
 tags:
   [
     mysql,

@@ -6,6 +6,7 @@ description: >-
   when the user mentions Java, Spring framework, REST APIs, or microservices, or when the
   task involves Spring Boot Fundamentals.
 category: frameworks
+license: Apache-2.0
 tags: [spring-boot, java, spring-framework, rest-api, microservices]
 allowed-tools:
   - Read

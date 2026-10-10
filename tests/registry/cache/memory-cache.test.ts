@@ -142,13 +142,22 @@ describe('MemoryCache', () => {
       expect(finalStats.deletes).toBe(initialStats.deletes);
     });
 
-    it('should update lastAccessed on get', async () => {
-      await cache.set('key', 'value');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      await cache.get('key');
+    it('spares a key that was read, by moving it to the most recent position', async () => {
+      // Replaces a test that slept 10ms and then asserted only that `get`
+      // returned the value — true whether or not a read updates recency, so it
+      // passed while the recency was a millisecond timestamp and three entries
+      // written in one millisecond were indistinguishable.
+      const lru = new MemoryCache({ maxSize: 2 });
 
-      // Accessing the key should update its lastAccessed time
-      expect(await cache.get('key')).toBe('value');
+      await lru.set('read-later', 'a');
+      await lru.set('untouched', 'b');
+      expect(await lru.get('read-later')).toBe('a');
+
+      await lru.set('newcomer', 'c');
+
+      expect(await lru.get('read-later')).toBe('a');
+      expect(await lru.get('untouched')).toBeNull();
+      expect(await lru.get('newcomer')).toBe('c');
     });
   });
 

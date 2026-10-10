@@ -6,6 +6,7 @@ description: >-
   mentions statistics, data analysis, ggplot2, or the tidyverse, or when the task involves
   R Fundamentals, Statistical Analysis, Data Visualization, or Code Style.
 category: languages
+license: Apache-2.0
 tags: [r, statistics, data-analysis, ggplot2, tidyverse]
 allowed-tools:
   - Read

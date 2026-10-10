@@ -115,6 +115,40 @@ const EXPECTED = [
     ),
     why: 'a deliberately bad file the skill harness lints and rejects',
   },
+  // The same fixture in both places it exists: the repository copy, and the
+  // locally installed copy of the skill under `.claude/skills` (gitignored, so
+  // absent from a clean checkout — the entry simply never fires there).
+  // `sdlc-expert`'s SEC003 check matches line by line, and
+  // `test_ch001_fires_when_no_charter_exists` asserts SEC003 is reported, so
+  // this line cannot be split or placeholdered without emptying the assertion.
+  {
+    path: join(
+      'stdlib',
+      'design',
+      'sdlc-expert',
+      'tests',
+      'fixtures',
+      'defective',
+      'src',
+      'billing',
+      'ledger.py'
+    ),
+    why: 'the defective fixture the skill audit must flag as SEC003',
+  },
+  {
+    path: join(
+      '.claude',
+      'skills',
+      'sdlc-expert',
+      'tests',
+      'fixtures',
+      'defective',
+      'src',
+      'billing',
+      'ledger.py'
+    ),
+    why: 'installed copy of the SEC003 fixture above',
+  },
 ];
 
 function isExpected(relativePath) {

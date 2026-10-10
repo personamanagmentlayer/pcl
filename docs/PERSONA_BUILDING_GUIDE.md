@@ -878,20 +878,27 @@ persona "AnalyzedDev" {
 
 ## Real-World Examples
 
-See the [examples/personas/](../examples/personas/) directory for complete, production-ready persona definitions:
+See the [examples/personas/](../examples/personas/) directory. Every file there
+compiles — `tests/examples/examples-compile.test.ts` holds all of them to
+`pcl check` on every suite run — and its
+[README](../examples/personas/README.md) says what each one is written to teach
+and which constructs PCL applies:
 
-- **fullstack-developer.pcl** - 21 skills, medium risk, web application development
-- **data-platform-engineer.pcl** - 25 skills, high risk, data pipeline engineering
-- **cloud-security-architect.pcl** - 24 skills, critical risk, multi-cloud security
+- **fullstack-developer.pcl** — a declared `capability` with
+  `max_capability_rounds`, and a tool policy that decides what runs
+- **data-platform-engineer.pcl** — a host-registered verifier beside a shipped
+  one, and a `requires(...)` fragment that contributes its own `verify` bindings
+- **cloud-security-architect.pcl** — a strict allowlist/denylist, applied ARAL
+  constraint keys, and both shipped verifiers bound by the arrow
+- **devops-sre-engineer.pcl** — `extends` as a narrowing, plus a workflow with
+  deterministic `gates`
+- **enterprise-integration-specialist.pcl** — resilience where the runtime
+  applies it: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback`
 
-Each example includes:
-
-- Complete skill composition
-- Governance configuration
-- Tool permissions
-- Compliance alignment
-- Capabilities matrix
-- Risk assessment
+A risk classification, an approval matrix and a framework list are **not**
+declarable: PCL carries them as ARAL manifest sections and applies none of them.
+`aral-manifest.pcl` writes a complete manifest and `pcl check` reports, once per
+persona, exactly which sections are carried.
 
 ## Best Practices Checklist
 

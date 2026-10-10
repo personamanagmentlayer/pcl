@@ -7,6 +7,7 @@ description: >-
   involves Healthcare IT, Standards and Protocols, Regulatory Compliance, or Security and
   Compliance.
 category: domains
+license: Apache-2.0
 tags: [healthcare, medical, hipaa, hl7, fhir, ehr]
 allowed-tools:
   - Read

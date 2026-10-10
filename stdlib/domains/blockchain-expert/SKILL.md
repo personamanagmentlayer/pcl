@@ -7,6 +7,7 @@ description: >-
   task involves Blockchain Fundamentals, Web3 & DeFi, Smart Contract Security, or Gas
   Optimization.
 category: domains
+license: Apache-2.0
 tags: [blockchain, web3, smart-contracts, defi, ethereum, solidity]
 allowed-tools:
   - Read

@@ -246,3 +246,6 @@ __pycache__/
 
 # SBOM, regenerated from the lockfile by `npm run security:sbom`
 sbom.json
+
+#fichier backup
+_backup_skills_2026-10-08.zip

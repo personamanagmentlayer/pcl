@@ -4,6 +4,14 @@
  * Complete list of PCL keywords with documentation
  */
 
+import {
+  DEPTH_LEVELS,
+  MERGE_MODES,
+  OUTPUT_FORMATS,
+  PERSONA_TIERS,
+  TONES,
+  VERBOSITY_LEVELS,
+} from '../types';
 import { PCLKeyword, PCLKeywordCategory } from './completion-types';
 
 /**
@@ -303,18 +311,6 @@ export const SKILL_PROPERTIES: string[] = [
   'description',
 ];
 
-export const CONFIG_PROPERTIES: string[] = [
-  'tier',
-  'prompt_cache',
-  'model',
-  'temperature',
-  'max_tokens',
-  'top_p',
-  'top_k',
-  'thinking_style',
-  'response_format',
-];
-
 export const METADATA_PROPERTIES: string[] = [
   'category',
   'description',
@@ -325,52 +321,29 @@ export const METADATA_PROPERTIES: string[] = [
 ];
 
 /**
- * Merge strategies for teams
+ * The closed vocabularies the editor may offer as a property's value.
+ *
+ * Every one of them is **re-exported from `src/types`**, never retyped. A
+ * hand-copied list is how `merge` came to offer `Primary`, `Consensus`,
+ * `Voting`, `Weighted` and `FirstComplete`: five values, not one of which the
+ * runtime's merge switch has a case for — `Voting` and `FirstComplete` are not
+ * merge modes at all, and the three that name a real mode were capitalised, so
+ * they fell through to the conflict-order fallback. The editor proposed five
+ * values and the language accepted none of them.
+ *
+ * `tests/lsp/vocabulary-agreement.test.ts` asserts equality in both
+ * directions, so adding a value to `src/types` and not here fails, and so does
+ * the reverse.
  */
-export const MERGE_STRATEGIES: string[] = [
-  'Primary',
-  'Consensus',
-  'Voting',
-  'Weighted',
-  'FirstComplete',
-];
-
-/**
- * Common model names
- */
-export const MODEL_NAMES: string[] = [
-  'claude-sonnet-4',
-  'claude-sonnet-3.5',
-  'claude-opus-4',
-  'gpt-4',
-  'gpt-4-turbo',
-  'gpt-3.5-turbo',
-  'gemini-pro',
-  'gemini-ultra',
-];
-
-/**
- * Thinking styles
- */
-export const THINKING_STYLES: string[] = [
-  'analytical',
-  'creative',
-  'practical',
-  'critical',
-  'strategic',
-  'systematic',
-];
-
-/**
- * Response formats
- */
-export const RESPONSE_FORMATS: string[] = [
-  'text',
-  'json',
-  'markdown',
-  'code',
-  'structured',
-];
+export const VALUE_VOCABULARIES: Readonly<Record<string, readonly string[]>> = {
+  tone: TONES,
+  depth: DEPTH_LEVELS,
+  verbosity: VERBOSITY_LEVELS,
+  output_format: OUTPUT_FORMATS,
+  outputFormat: OUTPUT_FORMATS,
+  tier: PERSONA_TIERS,
+  merge: MERGE_MODES,
+};
 
 /**
  * Get properties for declaration type
@@ -385,8 +358,6 @@ export function getPropertiesForType(declarationType: string): string[] {
       return WORKFLOW_PROPERTIES;
     case 'skill':
       return SKILL_PROPERTIES;
-    case 'config':
-      return CONFIG_PROPERTIES;
     case 'metadata':
       return METADATA_PROPERTIES;
     default:

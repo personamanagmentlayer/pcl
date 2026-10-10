@@ -19,6 +19,323 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Fixed (BREAKING — three HTTP security decisions failed open on an unset `NODE_ENV`)
+
+`src/http` read `process.env.NODE_ENV === 'production'` at three points to
+decide between a hardened and a permissive branch, so a deployment that never
+set the variable — or misspelled it — took the permissive one every time:
+
+- `getJWTConfig` accepted `dev-secret-change-in-production`, a secret published
+  in this repository, so anyone holding it could forge a token for any user.
+- the server served `config.cors.origin`, whose default is `'*'` — a wildcard
+  the operator never configured, letting any site read the responses of every
+  endpoint that does not require a credential. (Not more than that: the `cors`
+  package answers `*` even with `credentials: true`, and a browser refuses to
+  send credentials to a wildcard.)
+
+  **The first fix for this was worse than the defect**, and is recorded here
+  because the shape of the mistake matters. The hardened branch _substituted_
+  `['http://localhost:3000', 'http://localhost:5173']` when nothing was
+  configured. An **array** origin takes a different path in `cors` than `'*'`:
+  it reflects the request Origin, and `Access-Control-Allow-Credentials: true`
+  is still emitted. A reflected concrete origin plus credentials is the
+  combination a browser honours, so a page open on the victim's own dev server
+  could make credentialed cross-site requests to production and read the
+  answers — a genuine cross-site read of authenticated responses (CWE-942),
+  introduced by the branch meant to prevent one. `origin: true`, which the
+  hardened branch also passed straight through, reflects _any_ origin.
+
+  A hardened server now never substitutes an origin the operator did not name
+  (`src/http/utils/cors-origin.ts`): it serves `ALLOWED_ORIGINS`, or a concrete
+  configured origin, or **nothing at all** — and says which at startup. A
+  wildcard, `true`, a RegExp, a function, an empty list and an unset
+  configuration all grant nothing. `origin: false` is what expresses that, and
+  only that: omitting the option leaves the package default `'*'`, and an empty
+  array still emits the credentials header.
+
+- `.env.example` documented `CORS_ORIGIN`, which **nothing in the tree reads**.
+  An operator hardening their deployment by setting it changed no behaviour
+  while believing the control was in place — a declared-inert variable that also
+  faked a security control. Renamed to `ALLOWED_ORIGINS`, the name the code
+  reads.
+- the error handler echoed `error.message` to the client — connection strings,
+  driver text, anything a 500 carries (OWASP A10).
+
+The polarity is inverted and decided once, in `src/http/utils/environment.ts`:
+**hardened unless the environment explicitly says `development` or `test`.**
+`production`, an unset variable, an empty one and `producton` all harden. Three
+comparisons were three chances to get the polarity wrong, and the one that gets
+forgotten is the one that matters.
+
+Breaking in two directions, both worth stating plainly:
+
+- A server started with **no** `NODE_ENV` and no `JWT_SECRET` now refuses to
+  start instead of signing tokens with a public secret. The contract is asserted
+  in `start()`, **before `listen`** — not per request, as the first version of
+  this fix did. That version let a misconfigured server boot, pass its own
+  `/health` (no token needed), be marked ready by its orchestrator, and then
+  throw on every authenticated path; and the throw is a plain `Error`, so the
+  handler masked it to `An internal error occurred` and the guidance reached
+  only the server log. A deployment that fails that way is harder to diagnose
+  than one that refuses to start.
+- A hardened server with no `ALLOWED_ORIGINS` and no concrete configured origin
+  now answers **no** cross-origin request. A deployment relying on the previous
+  localhost defaults breaks loudly, which is the correct outcome: it was serving
+  the reflected-origin exposure above.
+- A hardened server whose `cors.origin` is `true`, a RegExp or a function now
+  **refuses to construct**. The line is whether an intent is being discarded: a
+  wildcard, an empty list or nothing at all are absences nobody chose — the
+  wildcard is this repository's own default — so they grant nothing and warn.
+  `true`, a RegExp and a function were written by someone, and granting nothing
+  silently would replace a restriction the host believes is in force with a
+  no-op whose only notice is a line on stdout, which is not a channel a
+  deployment reads. If pattern-matched origins are a real need, that is a
+  feature request with its own review, not something to infer from a swallowed
+  RegExp.
+
+Set `JWT_SECRET` and `ALLOWED_ORIGINS`, or declare `NODE_ENV=development`. The
+startup banner reports the posture it resolved, warns when the environment did
+not name itself, and warns when no origin is granted — a silent hardening is
+the same defect as a silent relaxation.
+
+`isTestEnvironment()` joins the module, and the five rate-limiter sites plus the
+limiter mount now use it. They kept their own raw, case-sensitive
+`NODE_ENV === 'test'` comparison, so `NODE_ENV=" test "` relaxed the error
+messages, CORS and the JWT secret **and** applied the rate limits — six call
+sites holding a different notion of "test" than the module whose point is that
+the question is answered once. The semantics are unchanged and deliberately
+narrower than `relaxed`: a test run relaxes the limiters, development does not.
+
+The suite was exercising the hole: `tests/http/utils/jwt.test.ts` deleted
+`NODE_ENV` in `beforeEach` and asserted that the public development secret came
+back. It now declares `NODE_ENV=test`, which is what entitles a test run to that
+secret.
+
+### Fixed (BREAKING — a `tier` persona routed by `providers { }` could send another vendor's model id)
+
+A persona declaring both `tier: fast` and `providers { … route: cost }` used to
+compile with **zero diagnostics**: the block won the provider while the tier
+unconditionally kept the model, so a route to the cheaper source could carry
+the model id of the _other_ vendor three layers down, answered as an unknown
+model. Three guards close it:
+
+- `E_SEMANTIC_046` now refuses a persona that declares both `tier` and
+  `providers { }`, checked on the effective persona so an inherited half of
+  the conflict is caught too — a file that used to compile no longer does.
+- In `Runtime.load`, a tier model is applied only when the tier also won the
+  provider; a declared chain, route or ensemble carries no tier model, and
+  each source falls back to its own default.
+- `ProviderCapabilities.modelNamespace` (new, optional) lets a provider say
+  which model ids are its own. `buildRequest` checks it immediately before a
+  request leaves the process and refuses a mismatch as `ModelNotOwnedError`,
+  whatever the model id's origin — so both the buffered and the streaming
+  path are covered by construction. A chain, route or ensemble owns a model
+  only when every member does (`intersectModelNamespace`); a cross-vendor
+  block owns nothing and refuses any pinned model. Every shipped provider
+  declares a namespace; Azure (deployment names) and Ollama (local tags)
+  declare themselves `unconstrained`, with the reason stated. A provider with
+  no namespace — any host-supplied `AIProvider` written before this change —
+  stays unchecked, exactly as before.
+- `createRuntime({ requireModelOwnership: true })` (new, default off) refuses
+  to send a model id to a provider that cannot judge whether it owns it —
+  one that declares no namespace, or declares itself `unconstrained`. Without
+  it the protection depends on which provider a route happened to pick, and
+  every provider reached through `ProviderAdapter` is exempt, so a host could
+  not tell whether it had the guarantee. `security audit` now lists the loaded
+  personas whose provider cannot judge a model id, so the gap is readable
+  before it is turned into a refusal.
+- A member of a declared `providers { … fuse: … }` ensemble whose failure is
+  **deterministic or terminal** now propagates instead of becoming a discarded
+  candidate. Every throw was captured, so the quorum then decided whether the
+  rest sufficed — right for a transient failure, which is what a quorum is for,
+  and wrong for a model id the member does not own, which fails identically on
+  every attempt: a misconfigured source became a silently missing one, and an
+  ensemble whose point is N sources answered from N−1 without saying so. A
+  cancelled or timed-out run could be fused into an answer the same way.
+  `isRetryable` is the line: transient failures stay candidates.
+- Two namespaces were corrected by a cross-claim matrix over every shipped
+  provider's catalogue, now a permanent test
+  (`tests/runtime/providers/model-namespace-matrix.test.ts`). Bedrock's was a
+  flat prefix list mixing regions and vendors: it owned `us.` with no vendor
+  behind it, so a hand-written `us.claude-haiku-4-5` passed the guard, and it
+  owned none of `global.…`, `openai.`, `deepseek.`, `qwen.`, `writer.` or
+  `stability.`, refusing six classes of legitimate id. It is now structural but
+  anchored on a vendor segment — a purely structural form was measured to be
+  worse, claiming `gpt-3.5-turbo` and `gemini-1.5-pro`, because vendor ids carry
+  version dots. OpenAI's reasoning family is matched on a boundary (`o3-mini`,
+  not `o1anything`).
+- `OpenAIProvider.setDefaultModel` checked its argument against
+  `capabilities.models`, a list that stops at `gpt-4-turbo-preview`: it threw
+  for `gpt-4o-mini`, a model the provider serves, while the constructor's
+  `defaultModel` was never checked at all. It now checks the namespace, so a
+  current OpenAI model is accepted and another vendor's id is refused as
+  `ModelNotOwnedError`. The error type and message changed; the behaviour for a
+  genuinely foreign id — throwing — did not.
+
+See [E_SEMANTIC_046](docs/reference/ERROR-CODES.md#e_semantic_046-providers-tier-conflict)
+and [Which provider, and which model](docs/reference/LANGUAGE.md#which-provider-and-which-model).
+
+### Removed (BREAKING — `FileBackend`, a second registry model with no consumer)
+
+`FileBackend` and the model it implemented (`src/registry/file-backend.ts`,
+`src/registry/types.ts` — 791 lines) are deleted, along with the
+`export { FileBackend }` line in `src/registry/index.ts`. `FileBackend` was
+reachable from the package root through `export * from './registry'`, so this is
+a breaking change to the public surface; its parameter and return types
+(`PersonaEntry`, `QueryOptions`, `RegistryBackend`) were **never** exported, so
+no typed consumer can exist, and an untyped one must move to `JSONFileBackend`.
+
+It was a second data model — personas, teams and workflows — beside the artifact
+model (`IBackend`) that `RegistryManager`, the four backends and the whole CLI
+use, with no importer anywhere but its own file, and its `Registry` interface had
+no implementation at all. Supporting it meant supporting two registries; two
+coexisting dependency resolvers in this repository had already turned out to be
+fiction.
+
+Four defects went with it, each measured by probe before removal, because the
+first two outlive the file and are fixed where they recur:
+
+- An id was interpolated into a file path unchecked, so `getPersona('../../x')`
+  read a JSON file outside the registry root and `savePersona({ id: '../../x' })`
+  wrote caller-controlled JSON outside it, both answering `ok: true`.
+- `deletePersona`, `deleteTeam`, `deleteWorkflow` and `clear()` returned success
+  beside a `TODO` and removed nothing; the next listing still returned the entry.
+- `listFiles` called `require('fs')` — undefined in this package's ESM output —
+  inside a `try` whose `catch` returns `[]`, so once built every listing, search
+  and count would have reported an empty registry in silence.
+
+### Removed (`pcl skill search --min-rating` and `--trending-only`, and the skill surface behind them)
+
+`--min-rating` could only ever return nothing. It filtered on `metadata.rating`,
+and **no code path in this repository writes that field** — not the backends, not
+`publish`, nothing — so every skill scored 0 and every skill was dropped. The
+command did not warn and did not fail: it printed an empty result set
+indistinguishable from "no skill matches your query". A silent wrong answer is
+worse than a silent no-op, so the option, the `minRating` filter field and the
+comparison in `filterSkillResults` are all gone. Making `rating` real instead
+would need a rating source, a scale and a provenance rule — a decision nobody
+has taken, and not one to smuggle in behind a flag.
+
+`--trending-only` and its `trendingOnly` field are removed too: nothing read it,
+so the flag applied to nothing.
+
+Ten declarations went with the eleven placeholder methods removed from
+`SkillRegistryImpl`: `SkillTrending`, `SkillBundle`, `CuratedCollection`,
+`SkillRecommendation`, `SkillUsageMetrics`, `SkillQualityMetrics`,
+`SkillRelationship`, `SkillVersion`, `SkillRelationType` and
+`determineQualityTier`, plus the four optional fields on `SkillArtifact`
+(`metrics`, `quality`, `relationships`, `versions`) that only those methods ever
+populated — `quality` with literals. Each was reachable only from its own test
+file, which is declared-inert here rather than covered. None of this surface was
+exported from the package: `skill-metadata` and `skill-registry` are internal to
+the CLI.
+
+The `minRating` test that stood in `tests/registry/skill-registry.test.ts` is
+worth recording as the reason the defect survived: it wrote `rating: 4.5` into
+its own fixture and then asserted only that the call succeeded, so it proved the
+comparison compiles while hiding that nothing produces the field.
+
+### Removed (BREAKING — the branded identifier types that only that model used)
+
+`PersonaId`, `TeamId`, `WorkflowId`, `SkillId`, `SemVer` and `UUID`, their four
+brand constructors and the `Brand` helper are removed from `src/types`. They were
+imported by exactly one pair of files — `src/registry/types.ts` and
+`src/registry/file-backend.ts` — and by nothing else, so deleting those made
+`tests/public-surface.test.ts` report all six as exported and imported nowhere.
+The sibling brands for modules, registries and URLs had already gone the same way
+on 2026-09-30. The live model identifies an artefact with a plain `string`
+(`Artifact.id`), and a consumer wanting nominal ids should introduce them with
+the code that uses them.
+
+`tests/public-api.test.ts` previously asserted that the four constructors stayed
+exported, giving as its reason "the registry types them" — that registry is the
+model deleted above, so the case now asserts their absence.
+
+### Fixed (BREAKING — a path traversal, wherever an outside id reached a path)
+
+Every site that joins an id, key or file name from outside into a filesystem
+path now refuses a value that is not a single path segment, instead of resolving
+it. The guard matches `findStdlibSkill` in `src/skills/skill-resolver.ts`: no
+separator, no `..`, no drive letter, plus a containment check on the resolved
+path. Breaking only in that an id that used to escape now fails.
+
+### Fixed (registry — operations that reported success without acting)
+
+`RegistryManager.publish(id, version)` never read `version`: publishing `9.9.9`
+of an artefact stored at `1.0.0` returned `Ok(true)` and flipped the flag, and a
+failed write became `Ok(false)` through `Ok(updateResult.ok)` — a value no
+caller distinguishes from success. The version is now checked against the stored
+one and a failed write is propagated.
+
+The SQLite and PostgreSQL backends answered `Ok([])`, `Ok(0)` and `Ok(null)`
+from `find`, `count`, `findOne`, `listVersions` and `getVersion`, which a caller
+cannot tell from an empty registry: `pcl registry list` printed nothing and
+exited zero while the rows sat in the database. Their query layer is unbuilt and
+now refuses with `NOT_IMPLEMENTED`, naming the backend and the operation —
+which is what that code's own documentation already promised.
+
+Eleven methods of `SkillRegistryImpl` did the same for skills: `ok([])` for
+relationships, versions, trending, recommendations, collections and bundles;
+`ok(undefined)` for two writes that stored nothing; all-zero usage metrics with
+`lastUsed: new Date()`; and quality metrics made of literals (80, 75, 85, 90)
+that `getSkill` attached to every skill as an assessment nobody had made. They
+refuse until there is a store to implement them against.
+
+`SkillRegistryImpl` also called `backend.get(id)`, a method no store in this
+repository has — `IBackend` and `RegistryManager` both spell it `read` — behind
+an `as any`. `getSkill` therefore raised `TypeError`, swallowed it, and reported
+"Failed to get skill" for every skill that existed. The dependency is now the
+typed `SkillStore`.
+
+### Fixed (registry — the JSON-file backend could destroy a registry)
+
+`connect()` is what loads the file; the constructor leaves the store empty; and
+nothing refused an operation before `connect()`. So a `create()` on a freshly
+constructed backend inserted into an empty store and, with `autoSave` on by
+default, wrote that store over the existing file — every artefact gone,
+`ok: true` returned. Every operation now refuses `CONNECTION_ERROR` until
+connected.
+
+Its transaction had no committed/rolled-back state either, so a `rollback()`
+after a successful `commit()` restored the pre-transaction snapshot over
+committed data and reported success.
+
+### Fixed (registry — the four backends disagreed about the same call)
+
+`IBackend` is all the manager, the CLI and the HTTP layer know about storage, so
+a behaviour that differed per backend was a behaviour nobody could rely on.
+`tests/registry/backends/contract.test.ts` now states the contract once and runs
+it against every backend that implements it. What it found:
+
+- `update` merged `metadata` and `stats` field by field on the memory backend
+  and replaced them wholesale on the JSON-file one, so
+  `update(id, { metadata: { name } })` — the call `ArtifactUpdate` exists to
+  express — silently dropped the description, version, tags and author.
+- `ArtifactUpdate` had been added to the interfaces, but `RegistryManager` and
+  all four backends still declared `Partial<Artifact>`, so the operation it was
+  introduced for was still not expressible through them.
+- `listVersions` ordered by `localeCompare` on one backend (`9.0.0` above
+  `10.0.0`) and by creation time on the other. Both now order by semantic-version
+  precedence, through `src/registry/version/order.ts`.
+- Deleting or purging an absent artefact raised `NOT_FOUND` on the JSON-file
+  backend and reported a no-op on the others.
+- The JSON-file backend compared `filter.type` with `===`, so a list of types
+  matched nothing; **dropped** the `skills` and `organization` filters, returning
+  every artefact as though all of them matched; ignored `views` when sorting; and
+  zeroed the `stats` the caller supplied, resetting the counters of every
+  restored export.
+- Its `createVersion` checked neither that the artefact existed nor that the
+  version was new, so it wrote orphan and duplicate rows.
+- A memory-backend transaction snapshotted only the artefacts, so version rows
+  written inside it survived a rollback that reported success.
+
+### Fixed (registry — an LRU cache that evicted the key just read)
+
+`MemoryCache` recorded recency as `Date.now()`. At millisecond resolution,
+entries written and read in the same millisecond were indistinguishable and
+eviction fell back to insertion order — evicting the hottest key under exactly
+the load a cache is for. Recency is now a monotonic counter.
+
 ### Added — declared capabilities: PCL governs an invocation it does not perform
 
 A `capability` declaration carries a **shape, never an implementation**

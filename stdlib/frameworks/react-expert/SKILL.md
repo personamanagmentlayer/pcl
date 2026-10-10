@@ -138,19 +138,25 @@ function List<T>({ items, renderItem }: ListProps<T>) {
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+// Fixture credentials are generated per run, never written as literals: a
+// literal in a spec file is the one that gets pasted into a real environment.
+// Application secrets come from import.meta.env at build time, never from
+// source, and never from a bundle shipped to the browser.
+const fixturePassword = crypto.randomUUID();
+
 describe('LoginForm', () => {
   it('should submit form with valid data', async () => {
     const handleSubmit = vi.fn();
     render(<LoginForm onSubmit={handleSubmit} />);
 
     await userEvent.type(screen.getByLabelText(/email/i), 'test@example.com');
-    await userEvent.type(screen.getByLabelText(/password/i), 'password123');
+    await userEvent.type(screen.getByLabelText(/password/i), fixturePassword);
     await userEvent.click(screen.getByRole('button', { name: /login/i }));
 
     await waitFor(() => {
       expect(handleSubmit).toHaveBeenCalledWith({
         email: 'test@example.com',
-        password: 'password123',
+        password: fixturePassword,
       });
     });
   });
@@ -180,6 +186,101 @@ When writing React code:
 8. **Follow Conventions**: ESLint, Prettier, consistent patterns
 
 Always write clean, performant, and maintainable React code that provides excellent user experience.
+
+## Anti-Patterns
+
+### An effect that only computes derived state
+
+```tsx
+// Bad - two renders per change, and a frame where the two disagree
+const [fullName, setFullName] = useState('');
+useEffect(() => {
+  setFullName(`${first} ${last}`);
+}, [first, last]);
+
+// Good - derive during render; useMemo only if the computation is measurably hot
+const fullName = `${first} ${last}`;
+```
+
+Why it bites: the state is a cache with no invalidation story. Every new source
+of `first` has to remember to go through the effect, and the extra render makes
+the component look expensive in the profiler for no reason.
+
+### Fetching in an effect with no cleanup or race guard
+
+```tsx
+// Bad - a fast second response can be overwritten by a slow first one
+useEffect(() => {
+  fetch(`/api/user/${id}`)
+    .then((r) => r.json())
+    .then(setUser);
+}, [id]);
+
+// Good - abort the superseded request and ignore its result
+useEffect(() => {
+  const controller = new AbortController();
+  fetch(`/api/user/${id}`, { signal: controller.signal })
+    .then((r) => r.json())
+    .then(setUser)
+    .catch((e) => {
+      if (e.name !== 'AbortError') setError(e);
+    });
+  return () => controller.abort();
+}, [id]);
+```
+
+Why it bites: the bug only appears when responses arrive out of order, so it
+reproduces on a slow network and never on a developer machine. Under React 18
+Strict Mode the double-mount in development surfaces it earlier - that is the
+point of the double-mount, not a bug to work around.
+
+### One context for state that changes on every keystroke
+
+Every consumer of a context re-renders when its value changes, `memo` included -
+`memo` compares props, and context is not a prop. A single `AppContext` holding
+the current user, the theme and a live form value re-renders the whole subtree
+on each character. Split by update frequency: slow-changing identity and theme
+in context, high-frequency values held locally or in a store with selector-based
+subscriptions (Zustand, Jotai, Redux Toolkit's `useSelector`).
+
+### A new object or array identity passed to a memoized child
+
+```tsx
+// Bad - memo never prevents anything: both props are new objects every render
+<Row style={{ padding: 8 }} items={data.filter(Boolean)} />;
+
+// Good - stable identities, so the memo comparison can succeed
+const style = { padding: 8 }; // module scope
+const items = useMemo(() => data.filter(Boolean), [data]);
+```
+
+Why it bites: the memoization reads as applied and costs a comparison on every
+render while preventing nothing. React DevTools' "Why did this render?" names the
+offending prop; trust it over the diff.
+
+### Mutating state in place
+
+```tsx
+// Bad - same reference, so React bails out and nothing re-renders
+items.push(next);
+setItems(items);
+
+// Good - a new reference
+setItems((prev) => [...prev, next]);
+```
+
+Why it bites: it fails silently. Nothing throws, the array really did change,
+and the screen simply does not update - usually blamed on the wrong component.
+
+## Resources
+
+- React documentation: https://react.dev/
+- React reference (hooks, components, APIs): https://react.dev/reference/react
+- "You Might Not Need an Effect": https://react.dev/learn/you-might-not-need-an-effect
+- React release notes and blog: https://react.dev/blog
+- React RFCs: https://github.com/reactjs/rfcs
+- Testing Library (React) documentation: https://testing-library.com/docs/react-testing-library/intro/
+- TypeScript handbook: https://www.typescriptlang.org/docs/handbook/intro.html
 
 ## Reference Documentation
 

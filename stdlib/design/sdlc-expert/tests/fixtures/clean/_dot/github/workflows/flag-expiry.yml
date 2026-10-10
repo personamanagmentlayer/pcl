@@ -1,0 +1,14 @@
+name: flag-expiry
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+permissions:
+  contents: read
+  issues: write
+jobs:
+  expired-flags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7        # v7.0.0, verified September 2026
+      - name: Fail on any flag past its expiry
+        run: python scripts/check_flag_expiry.py config/flags.yaml

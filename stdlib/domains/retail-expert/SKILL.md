@@ -7,6 +7,7 @@ description: >-
   omnichannel, or when the task involves Retail Systems, Omnichannel Retail, Technologies,
   or POS Operations.
 category: domains
+license: Apache-2.0
 tags: [retail, pos, ecommerce, inventory, crm, omnichannel]
 allowed-tools:
   - Read

@@ -219,6 +219,40 @@ public async Task<Result<User>> GetUserAsync(int id)
 }
 ```
 
+## Anti-Patterns to Avoid
+
+- **`async void`.** An exception thrown inside it cannot be caught by the caller
+  and tears down the process. Return `Task` everywhere except an event handler,
+  and in a handler catch everything yourself.
+- **`.Result` / `.Wait()` / `GetAwaiter().GetResult()` on a Task.** On any context
+  with a single-threaded scheduler this deadlocks, and on the thread pool it
+  blocks a worker and wraps exceptions in `AggregateException`. Await instead; if
+  the entry point cannot be async, make it `async Task Main`.
+- **Sync-over-async wrappers.** A synchronous method that blocks on an async one
+  spreads the deadlock to every caller. Expose the async method and let callers
+  await it.
+- **`IDisposable` not disposed.** Anything holding a handle, a connection or a
+  `CancellationTokenRegistration` must be in a `using` or disposed by the DI
+  container. `IAsyncDisposable` needs `await using` — a plain `using` on it does
+  not call `DisposeAsync`.
+- **A new `HttpClient` per request.** Each one opens its own connection pool and
+  leaves sockets in `TIME_WAIT`. Register `IHttpClientFactory` and inject a typed
+  client.
+- **`catch (Exception)` that logs and continues.** It swallows
+  `OperationCanceledException` and genuine bugs alike. Catch the exceptions you
+  can act on, let the rest reach the global handler, and never catch to return a
+  default value for a failure the caller needs to see.
+- **EF Core: tracking queries for read-only paths and lazy loading in a loop.**
+  The first doubles memory and change-detection cost, the second is an N+1 of
+  separate round trips. Use `AsNoTracking()` for reads and `Include`/projection
+  for related data.
+- **Returning `IQueryable` from a repository.** The caller then decides when the
+  query runs and against which disposed context. Return materialised results.
+- **`DateTime.Now`.** It is the server's local time and is ambiguous across DST.
+  Use `DateTimeOffset.UtcNow`, or inject `TimeProvider` so tests can control it.
+- **Passing no `CancellationToken`.** A request that is abandoned keeps running.
+  Thread the token from the controller down to the database call.
+
 ## Approach
 
 When writing C# code:
@@ -239,3 +273,20 @@ Always write clean, performant, and maintainable C# code following .NET best pra
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Modern C# (C# 12+), Async/Await, LINQ, ASP.NET Core, Entity Framework Core, Testing
+
+## Resources
+
+Primary sources:
+
+- **C# documentation** — <https://learn.microsoft.com/en-us/dotnet/csharp/>
+- **C# language reference** — <https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/>
+- **What's new in C# 12** — <https://learn.microsoft.com/en-us/dotnet/csharp/whats-new/csharp-12>
+- **What's new in .NET 8** — <https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-8>
+- **.NET and .NET Core support policy** (which versions are still patched) —
+  <https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core>
+- **Framework design guidelines** — <https://learn.microsoft.com/en-us/dotnet/standard/design-guidelines/>
+- **ASP.NET Core documentation** — <https://learn.microsoft.com/en-us/aspnet/core/>
+- **Entity Framework Core documentation** — <https://learn.microsoft.com/en-us/ef/core/>
+- **Async guidance** (the canonical community reference for the deadlock and
+  `async void` failure modes above) —
+  <https://github.com/davidfowl/AspNetCoreDiagnosticScenarios/blob/master/AsyncGuidance.md>

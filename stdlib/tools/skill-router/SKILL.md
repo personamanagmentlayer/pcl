@@ -8,6 +8,7 @@ description: >-
   task involves choosing between overlapping skills, discovering skills by keyword, or
   deciding whether a new skill is needed.
 category: tools
+license: Apache-2.0
 tags: [discovery, routing, skill-selection, composition, catalog, meta]
 allowed-tools:
   - Read

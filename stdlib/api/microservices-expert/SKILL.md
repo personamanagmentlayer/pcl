@@ -7,6 +7,7 @@ description: >-
   the task involves Microservices Principles, Architecture Patterns, Communication, or Data
   Management.
 category: api
+license: Apache-2.0
 tags: [microservices, distributed-systems, service-mesh, architecture]
 allowed-tools:
   - Read

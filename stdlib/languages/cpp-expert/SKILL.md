@@ -7,6 +7,7 @@ description: >-
   performance, or when the task involves Modern C++ Features, Memory Management, Ranges and
   Views, or Coroutines.
 category: languages
+license: Apache-2.0
 tags: [cpp, c++, c++20, c++23, stl, templates, performance, memory]
 allowed-tools:
   - Read

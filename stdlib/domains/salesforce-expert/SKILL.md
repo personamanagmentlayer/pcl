@@ -8,6 +8,7 @@ description: >-
   involves Salesforce Platform, Development Components, Integration & APIs, or Apex Trigger
   with Handler Pattern.
 category: domains
+license: Apache-2.0
 tags:
   [
     salesforce,

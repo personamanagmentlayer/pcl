@@ -528,3 +528,96 @@ if __name__ == "__main__":
     print("\n" + "="*50 + "\n")
     example_open_banking()
 ```
+
+### Idempotent Money Movement in Minor Units
+
+Demonstrates a transfer keyed by an idempotency key, with amounts held as integer
+minor units under their ISO 4217 exponent so that no rounding can be introduced
+and a retried request can never move money twice.
+
+```python
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Dict
+
+# ISO 4217 minor-unit exponent. JPY has none and TND has three: code that
+# assumes "cents" everywhere divides JPY by 100 and TND by 10.
+MINOR_UNITS = {"USD": 2, "EUR": 2, "GBP": 2, "JPY": 0, "TND": 3}
+
+
+@dataclass(frozen=True)
+class Money:
+    minor: int
+    currency: str
+
+    @classmethod
+    def parse(cls, amount: str, currency: str) -> "Money":
+        # Parse through Decimal, never float: 19.99 has no binary
+        # representation, so a float path loses or invents fractions of a cent.
+        exponent = MINOR_UNITS[currency]
+        scaled = Decimal(amount).scaleb(exponent)
+        if scaled != scaled.to_integral_value():
+            raise ValueError(f"{amount} {currency} is finer than the currency's minor unit")
+        return cls(int(scaled), currency)
+
+    def __str__(self) -> str:
+        return f"{Decimal(self.minor).scaleb(-MINOR_UNITS[self.currency])} {self.currency}"
+
+
+class Ledger:
+    def __init__(self) -> None:
+        self._balances: Dict[str, int] = {}
+        self._applied: Dict[str, dict] = {}
+
+    def credit(self, account: str, money: Money) -> None:
+        self._balances[account] = self._balances.get(account, 0) + money.minor
+
+    def transfer(self, idempotency_key: str, debit: str, credit: str, money: Money) -> dict:
+        # The key is the unit of truth, not the request body. A retried POST
+        # must return the first outcome unchanged; the same key carrying
+        # different parameters is a client defect and is refused rather than
+        # silently answered with the old result.
+        prior = self._applied.get(idempotency_key)
+        request = (debit, credit, money)
+        if prior is not None:
+            if prior["request"] != request:
+                raise ValueError(
+                    f"idempotency key {idempotency_key} replayed with different parameters"
+                )
+            return prior["result"]
+
+        if money.minor <= 0:
+            raise ValueError("transfer amount must be positive")
+        if self._balances.get(debit, 0) < money.minor:
+            # Fail closed: nothing is debited, nothing is credited, and no
+            # record is written under the key, so a later retry can succeed
+            # once the account is funded.
+            raise ValueError("insufficient funds")
+
+        self._balances[debit] -= money.minor
+        self._balances[credit] = self._balances.get(credit, 0) + money.minor
+        result = {
+            "status": "settled",
+            "amount": str(money),
+            "debit_balance_minor": self._balances[debit],
+            "credit_balance_minor": self._balances[credit],
+        }
+        self._applied[idempotency_key] = {"request": request, "result": result}
+        return result
+
+
+if __name__ == "__main__":
+    ledger = Ledger()
+    ledger.credit("acct-payer", Money.parse("250.00", "USD"))
+
+    first = ledger.transfer("idem-7f3c", "acct-payer", "acct-payee", Money.parse("19.99", "USD"))
+    retry = ledger.transfer("idem-7f3c", "acct-payer", "acct-payee", Money.parse("19.99", "USD"))
+    print(first)
+    print("retry returned the same settlement:", first == retry)
+
+    for bad in (("19.999", "USD"), ("100.5", "JPY")):
+        try:
+            Money.parse(*bad)
+        except ValueError as exc:
+            print("rejected:", exc)
+```

@@ -9,6 +9,7 @@ description: >-
   or when the task involves rendering JavaScript pages, screenshots, or extracting
   structured data from HTML.
 category: tools
+license: Apache-2.0
 tags:
   [
     browser-automation,

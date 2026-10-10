@@ -612,3 +612,87 @@ if __name__ == "__main__":
     example_kyc_workflow()
     example_transaction_monitoring()
 ```
+
+### CTR Aggregation and the SAR Filing Window
+
+Demonstrates aggregating a customer's cash activity per business day against the
+$10,000 CTR threshold — including the just-under-the-line pattern the threshold
+alone misses — and computing the SAR deadline from the date of detection.
+
+```python
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Dict, Iterable, List, Tuple
+
+# 31 CFR 1010.311: a CTR is required for cash transactions in currency of MORE
+# than $10,000, aggregated per customer per business day and per direction.
+CTR_THRESHOLD = Decimal("10000.00")
+STRUCTURING_BAND = Decimal("1000.00")
+
+# 31 CFR 1020.320(b)(3): 30 calendar days from initial detection, extended to
+# 60 when no suspect has been identified.
+SAR_DAYS_WITH_SUSPECT = 30
+SAR_DAYS_NO_SUSPECT = 60
+
+
+@dataclass(frozen=True)
+class CashTransaction:
+    txn_id: str
+    customer_id: str
+    business_day: date
+    amount: Decimal          # positive for cash in, negative for cash out
+    branch: str
+
+
+def ctr_candidates(transactions: Iterable[CashTransaction]) -> List[dict]:
+    # The threshold applies to the DAY's aggregate per customer and per
+    # direction, not to a single transaction. Three $4,000 deposits in one day
+    # are reportable, and evaluating each transaction on its own is precisely
+    # the gap that structuring is designed to exploit.
+    totals: Dict[Tuple[str, date, str], Decimal] = defaultdict(lambda: Decimal("0"))
+    for txn in transactions:
+        direction = "in" if txn.amount > 0 else "out"
+        totals[(txn.customer_id, txn.business_day, direction)] += abs(txn.amount)
+
+    findings: List[dict] = []
+    for (customer_id, day, direction), total in sorted(totals.items()):
+        finding = {
+            "customer_id": customer_id,
+            "business_day": day.isoformat(),
+            "direction": direction,
+            "aggregate": total,
+        }
+        if total > CTR_THRESHOLD:
+            findings.append({**finding, "obligation": "file-CTR"})
+        elif total >= CTR_THRESHOLD - STRUCTURING_BAND:
+            # Landing just under the line, repeatedly, is itself a typology:
+            # it is an alert for a human to investigate, never an auto-filing.
+            findings.append({**finding, "obligation": "structuring-alert"})
+    return findings
+
+
+def sar_due(detected_on: date, suspect_identified: bool) -> date:
+    # The clock starts at initial detection of the facts that may constitute a
+    # basis for filing - not at the transaction date, and not at the end of
+    # the investigation. Dating it from the conclusion is how a filing becomes
+    # late while the file looks timely.
+    days = SAR_DAYS_WITH_SUSPECT if suspect_identified else SAR_DAYS_NO_SUSPECT
+    return detected_on + timedelta(days=days)
+
+
+if __name__ == "__main__":
+    day = date(2026, 4, 17)
+    activity = [
+        CashTransaction("T-1", "CUST-88421", day, Decimal("4000.00"), "BR-12"),
+        CashTransaction("T-2", "CUST-88421", day, Decimal("4000.00"), "BR-07"),
+        CashTransaction("T-3", "CUST-88421", day, Decimal("3200.00"), "BR-12"),
+        CashTransaction("T-4", "CUST-51190", day, Decimal("9450.00"), "BR-03"),
+        CashTransaction("T-5", "CUST-51190", day, Decimal("-2000.00"), "BR-03"),
+    ]
+    for finding in ctr_candidates(activity):
+        print(finding)
+    print("SAR due (suspect identified):", sar_due(date(2026, 4, 20), True))
+    print("SAR due (no suspect):", sar_due(date(2026, 4, 20), False))
+```

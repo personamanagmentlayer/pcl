@@ -7,6 +7,7 @@ description: >-
   or when the task involves Machine Learning Fundamentals, Data Preparation, or Model
   Training.
 category: ai
+license: Apache-2.0
 tags: [machine-learning, deep-learning, neural-networks, mlops, data-science]
 allowed-tools:
   - Read

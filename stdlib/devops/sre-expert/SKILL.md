@@ -7,6 +7,7 @@ description: >-
   SLOs, or observability, or when the task involves SRE Fundamentals, Reliability
   Practices, SRE Principles, or On-Call.
 category: devops
+license: Apache-2.0
 tags: [sre, reliability, monitoring, incident-management, slo, observability]
 allowed-tools:
   - Read

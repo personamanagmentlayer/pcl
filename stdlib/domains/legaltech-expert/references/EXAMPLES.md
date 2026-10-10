@@ -600,3 +600,114 @@ def example_contract_analysis():
 if __name__ == "__main__":
     example_contract_analysis()
 ```
+
+### Docket Deadlines, Privilege Log Rows and Retention
+
+Demonstrates counting a response deadline the way FRCP 6(a) counts it, writing a
+privilege log row that is testable rather than conclusory, and running a
+retention clock from matter close instead of document creation.
+
+```python
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import FrozenSet, List, Optional
+
+# Court holidays are per-court and per-year. A national list hard-coded into
+# the application is the classic way to miss a filing in a court that closes
+# for a local holiday - load the issuing court's own calendar.
+COURT_HOLIDAYS_2026: FrozenSet[date] = frozenset({
+    date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 5, 25),
+    date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 10, 12),
+    date(2026, 11, 11), date(2026, 11, 26), date(2026, 12, 25),
+})
+
+PRIVILEGE_CLAIMS = {"attorney-client", "work-product", "common-interest"}
+
+# Retention runs in years from the date the matter closed.
+RETENTION_YEARS = {"matter-file": 7, "trust-accounting": 7, "will-original": 100}
+
+
+def is_court_day(day: date, holidays: FrozenSet[date]) -> bool:
+    return day.weekday() < 5 and day not in holidays
+
+
+def response_deadline(
+    served: date,
+    period_days: int,
+    holidays: FrozenSet[date] = COURT_HOLIDAYS_2026,
+) -> date:
+    # FRCP 6(a)(1): exclude the day of service, count every intervening
+    # calendar day including weekends, and if the last day falls on a weekend
+    # or holiday roll FORWARD to the next court day. Rolling backward would
+    # shorten the period, which the rule does not permit.
+    deadline = served + timedelta(days=period_days)
+    while not is_court_day(deadline, holidays):
+        deadline += timedelta(days=1)
+    return deadline
+
+
+@dataclass(frozen=True)
+class PrivilegeLogEntry:
+    bates_begin: str
+    bates_end: str
+    document_date: date
+    doc_type: str
+    author: str
+    recipients: List[str]
+    privilege_claimed: str
+    basis: str
+    disposition: str          # withheld | redacted
+    attorney_present: bool
+
+    def to_row(self) -> dict:
+        # A log entry that says only "privileged" invites a motion to compel.
+        # The claim has to be testable from the row itself: who wrote it, to
+        # whom, what kind of communication, which privilege, on what basis.
+        if self.privilege_claimed not in PRIVILEGE_CLAIMS:
+            raise ValueError(f"unrecognised privilege claim: {self.privilege_claimed!r}")
+        if self.privilege_claimed == "attorney-client" and not self.attorney_present:
+            raise ValueError(
+                "attorney-client privilege asserted with no attorney on the communication"
+            )
+        return {
+            "Bates Range": f"{self.bates_begin}-{self.bates_end}",
+            "Document Date": self.document_date.isoformat(),
+            "Type": self.doc_type,
+            "Author": self.author,
+            "Recipients": "; ".join(self.recipients),
+            "Privilege": self.privilege_claimed,
+            "Basis": self.basis,
+            "Disposition": self.disposition,
+        }
+
+
+def destroy_not_before(matter_closed: date, record_class: str, hold_active: bool) -> Optional[date]:
+    # A legal hold stops the clock outright: while a hold is in force there is
+    # no lawful destruction date to compute, so return nothing rather than a
+    # date a caller might act on.
+    if hold_active:
+        return None
+    years = RETENTION_YEARS[record_class]
+    return matter_closed.replace(year=matter_closed.year + years)
+
+
+if __name__ == "__main__":
+    served = date(2026, 6, 10)
+    print("30-day response due:", response_deadline(served, 30))
+
+    entry = PrivilegeLogEntry(
+        bates_begin="ACME-0001421",
+        bates_end="ACME-0001423",
+        document_date=date(2024, 11, 4),
+        doc_type="Email",
+        author="R. Okonkwo (General Counsel)",
+        recipients=["T. Alvarez (CFO)"],
+        privilege_claimed="attorney-client",
+        basis="Legal advice on the indemnity clause of the Northfield supply agreement",
+        disposition="withheld",
+        attorney_present=True,
+    )
+    print(entry.to_row())
+    print("destruction date under hold:", destroy_not_before(date(2026, 3, 1), "matter-file", True))
+    print("destruction date once released:", destroy_not_before(date(2026, 3, 1), "matter-file", False))
+```

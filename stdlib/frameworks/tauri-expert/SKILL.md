@@ -17,6 +17,7 @@ tags: [desktop, tauri, rust, web, cross-platform, performance]
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # Tauri Expert

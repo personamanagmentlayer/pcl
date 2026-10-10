@@ -9,9 +9,10 @@ import {
   DocumentSymbol,
   DocumentSymbolParams,
   SymbolKind,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
+import { indexSymbols } from './symbol-index';
 
 /**
  * The outline icon for one analyzer symbol kind.
@@ -76,33 +77,30 @@ export class DocumentSymbolsProvider {
 
     try {
       const docInfo = this.documentManager.getDocumentInfo(uri);
-      if (!docInfo?.analysis?.symbols) {
-        return null;
-      }
 
-      const symbols: DocumentSymbol[] = [];
-      const symbolsMap: any = docInfo.analysis.symbols;
-
-      for (const [name, symbol] of Object.entries<any>(symbolsMap)) {
-        if (symbol && symbol.location) {
-          const line = symbol.location.line - 1;
-          const character = symbol.location.column - 1;
-
-          symbols.push({
-            name,
-            kind: this.getSymbolKind(symbol.kind, symbol.mutable),
-            range: {
-              start: { line, character },
-              end: { line, character: character + name.length },
+      // `Object.entries(analysis.symbols)` used to be the source here, and it
+      // yielded the SymbolTable's two scope fields rather than any symbol; each
+      // lacked the `location` this read, so the outline was **always** empty.
+      // `symbol-index.ts` records the measurement.
+      const symbols: DocumentSymbol[] = indexSymbols(docInfo?.analysis).map(
+        (entry) => {
+          const range = {
+            start: { line: entry.line, character: entry.character },
+            end: {
+              line: entry.line,
+              character: entry.character + entry.name.length,
             },
-            selectionRange: {
-              start: { line, character },
-              end: { line, character: character + name.length },
-            },
-            detail: symbol.kind,
-          });
+          };
+
+          return {
+            name: entry.name,
+            kind: symbolKindFor(entry.kind, entry.mutable),
+            range,
+            selectionRange: range,
+            detail: entry.kind,
+          };
         }
-      }
+      );
 
       return symbols.length > 0 ? symbols : null;
     } catch (error) {
@@ -111,10 +109,5 @@ export class DocumentSymbolsProvider {
       );
       return null;
     }
-  }
-
-  /** Get LSP symbol kind from PCL symbol kind. See {@link symbolKindFor}. */
-  private getSymbolKind(kind: string, mutable?: boolean): SymbolKind {
-    return symbolKindFor(kind, mutable);
   }
 }

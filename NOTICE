@@ -11,7 +11,7 @@ LICENSING
 PCL uses dual licensing to support both software and documentation needs:
 
 • Code and Software (Apache 2.0):
-All source code in /src, /tests, /scripts, and configuration files
+All source code in /src, /tests, /scripts, /stdlib, and configuration files
 See LICENSE for full terms
 
 • Documentation and Specifications (CC BY 4.0):

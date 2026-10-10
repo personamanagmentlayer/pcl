@@ -6,6 +6,7 @@ description: >-
   user mentions legal, contracts, compliance, law, or legal tech, or when the task involves
   Legal Systems, Legal Technology, Compliance Frameworks, or Contract Management.
 category: professional
+license: Apache-2.0
 tags: [legal, contracts, compliance, law, legal-tech]
 allowed-tools:
   - Read

@@ -8,6 +8,7 @@ description: >-
   the task involves Lisp Features, Concurrency, REPL-Driven Development, or Installation
   and Setup.
 category: languages
+license: Apache-2.0
 tags:
   [
     clojure,

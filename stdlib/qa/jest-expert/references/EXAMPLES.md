@@ -316,7 +316,13 @@ export default LoginForm;
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { randomUUID } from 'node:crypto';
 import LoginForm from './LoginForm';
+
+// A fixture credential is generated per run rather than written as a literal:
+// a literal in a spec file is the one that eventually gets pasted into a real
+// environment. Values the application itself needs come from process.env.
+const fixturePassword = randomUUID();
 
 describe('LoginForm', () => {
   it('renders login form', () => {
@@ -334,13 +340,13 @@ describe('LoginForm', () => {
     const user = userEvent.setup();
 
     await user.type(screen.getByTestId('email-input'), 'user@example.com');
-    await user.type(screen.getByTestId('password-input'), 'password123');
+    await user.type(screen.getByTestId('password-input'), fixturePassword);
     await user.click(screen.getByRole('button', { name: /login/i }));
 
     await waitFor(() => {
       expect(handleSubmit).toHaveBeenCalledWith({
         email: 'user@example.com',
-        password: 'password123',
+        password: fixturePassword,
       });
     });
   });

@@ -28,9 +28,6 @@ export type { PostgreSQLConfig } from './backends/postgresql';
 export { SQLiteBackend } from './backends/sqlite';
 export type { SQLiteConfig } from './backends/sqlite';
 
-// Legacy exports (for backwards compatibility)
-export { FileBackend } from './file-backend';
-
 // Phase 1.2C: Caching Layer
 export { RedisCache } from './cache/redis-cache';
 export type { RedisCacheConfig } from './cache/redis-cache';

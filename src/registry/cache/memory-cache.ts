@@ -16,7 +16,16 @@ export interface MemoryCacheConfig {
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
-  lastAccessed: number;
+  /**
+   * Position in the access order, from a counter that only ever increases.
+   *
+   * Not a timestamp. It was `Date.now()`, which has millisecond resolution, so
+   * entries written and read inside the same millisecond all carried the same
+   * value and `evictLRU` — which keeps the first strict minimum — fell back to
+   * insertion order. Under the load a cache is for, that evicted the hottest
+   * key. A counter orders every access exactly, whatever the clock does.
+   */
+  recency: number;
 }
 
 /**
@@ -28,6 +37,8 @@ export class MemoryCache implements CacheBackend {
   private readonly config: Required<MemoryCacheConfig>;
   private stats: CacheStats;
   private cleanupTimer?: NodeJS.Timeout;
+  /** Monotonic access counter; see `CacheEntry.recency`. */
+  private accessCounter = 0;
 
   constructor(config: MemoryCacheConfig = {}) {
     this.config = {
@@ -104,8 +115,8 @@ export class MemoryCache implements CacheBackend {
     let oldestTime = Infinity;
 
     for (const [key, entry] of this.cache.entries()) {
-      if (entry.lastAccessed < oldestTime) {
-        oldestTime = entry.lastAccessed;
+      if (entry.recency < oldestTime) {
+        oldestTime = entry.recency;
         oldestKey = key;
       }
     }
@@ -141,8 +152,8 @@ export class MemoryCache implements CacheBackend {
         return null;
       }
 
-      // Update last accessed time (LRU)
-      entry.lastAccessed = now;
+      // Move to the most recent position (LRU)
+      entry.recency = ++this.accessCounter;
 
       this.stats.hits++;
       this.updateLatency(Date.now() - start);
@@ -175,7 +186,7 @@ export class MemoryCache implements CacheBackend {
       this.cache.set(key, {
         value,
         expiresAt,
-        lastAccessed: now,
+        recency: ++this.accessCounter,
       });
 
       this.stats.sets++;
@@ -397,7 +408,7 @@ export class MemoryCache implements CacheBackend {
     for (const [key, entry] of this.cache.entries()) {
       bytes += key.length * 2; // Approx 2 bytes per char
       bytes += JSON.stringify(entry.value).length * 2;
-      bytes += 24; // expiresAt + lastAccessed (8 bytes each) + overhead
+      bytes += 24; // expiresAt + recency (8 bytes each) + overhead
     }
 
     return bytes;

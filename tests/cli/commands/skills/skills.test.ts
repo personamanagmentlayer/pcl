@@ -96,29 +96,16 @@ describe('PCL Skills Management Commands', () => {
         isFile: () => false,
         isDirectory: () => true,
       } as any);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'skill1', isDirectory: () => true, isFile: () => false },
-        { name: 'skill2', isDirectory: () => true, isFile: () => false },
-      ] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
-      // Mock nested readdir for finding SKILL.md files
+      // Mock nested readdir: one skill directory holding a SKILL.md
       let callCount = 0;
-      vi.mocked(readdir).mockImplementation(
-        async (path: any, options?: any) => {
-          callCount++;
-          if (callCount === 1) {
-            return [
-              { name: 'skill1', isDirectory: () => true, isFile: () => false },
-            ] as any;
-          }
-          return [
-            { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-          ] as any;
-        }
-      );
+      vi.mocked(readdir).mockImplementation(async () => {
+        callCount++;
+        return (callCount === 1 ? ['skill1'] : ['SKILL.md']) as any;
+      });
 
       await importCommand('/source/', { recursive: true });
 
@@ -380,23 +367,13 @@ describe('PCL Skills Management Commands', () => {
         isFile: () => false,
         isDirectory: () => true,
       } as any);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'skill1', isDirectory: () => true, isFile: () => false },
-      ] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
 
-      // Mock nested readdir
+      // Mock nested readdir: a category directory holding one skill
       let callCount = 0;
       vi.mocked(readdir).mockImplementation(async () => {
         callCount++;
-        if (callCount === 1) {
-          return [
-            { name: 'skill1', isDirectory: () => true, isFile: () => false },
-          ] as any;
-        }
-        return [
-          { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-        ] as any;
+        return (callCount === 1 ? ['skill1'] : ['SKILL.md']) as any;
       });
 
       await validateCommand('/source/', {});
@@ -427,9 +404,7 @@ describe('PCL Skills Management Commands', () => {
   describe('List Command', () => {
     it('should list discovered skills', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-      ] as any);
+      vi.mocked(readdir).mockResolvedValue(['SKILL.md'] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
 
       await listCommand({});
@@ -454,9 +429,7 @@ describe('PCL Skills Management Commands', () => {
 
     it('should show verbose information', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-      ] as any);
+      vi.mocked(readdir).mockResolvedValue(['SKILL.md'] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue({
         ...mockSkill,
         config: { model: 'claude-3-5-sonnet' },
@@ -520,9 +493,7 @@ describe('PCL Skills Management Commands', () => {
 
     it('should find skill by name', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-      ] as any);
+      vi.mocked(readdir).mockResolvedValue(['SKILL.md'] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
 
       await infoCommand('test-skill', {});
@@ -547,9 +518,7 @@ describe('PCL Skills Management Commands', () => {
 
     it('should show available skills when not found', async () => {
       vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(readdir).mockResolvedValue([
-        { name: 'SKILL.md', isDirectory: () => false, isFile: () => true },
-      ] as any);
+      vi.mocked(readdir).mockResolvedValue(['SKILL.md'] as any);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
 
       await expect(infoCommand('nonexistent', {})).rejects.toThrow(

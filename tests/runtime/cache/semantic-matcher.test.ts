@@ -49,8 +49,14 @@ describe('SemanticMatcher', () => {
 
       const similarity = matcher.computeSimilarity(msg1, msg2);
 
-      // Empty messages cause NaN in length ratio calculation
-      expect(isNaN(similarity) || similarity === 0).toBe(true);
+      // This assertion used to read `isNaN(similarity) || similarity === 0`,
+      // and it passed on the NaN: the length ratio was computed as 0/0. A test
+      // that accepts either answer proves neither, so it hid the defect it
+      // documented. Two empty messages share no tokens (0 x 0.7) and are the
+      // same length (1 x 0.3 of the structural half) — and the result is a
+      // number, which is the method's contract.
+      expect(Number.isNaN(similarity)).toBe(false);
+      expect(similarity).toBeCloseTo(0.3 * 0.3, 10);
     });
 
     it('should handle partial overlap', () => {

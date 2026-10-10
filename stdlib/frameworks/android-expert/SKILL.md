@@ -17,6 +17,7 @@ tags: [mobile, android, kotlin, jetpack-compose, material-design, google]
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # Android Expert

@@ -397,3 +397,18 @@ Always write clean, simple, and idiomatic Go code that leverages the language's 
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Modern Go (Go 1.22+), Concurrency, HTTP Server, Error Handling, Testing
+
+## Resources
+
+Primary sources:
+
+- **Go documentation index** — <https://go.dev/doc/>
+- **The Go Programming Language Specification** — <https://go.dev/ref/spec>
+- **Go 1.22 release notes** (the version this skill targets) — <https://go.dev/doc/go1.22>
+- **Effective Go** — <https://go.dev/doc/effective_go>
+- **Go Code Review Comments** (the conventions reviewers actually cite) —
+  <https://go.dev/wiki/CodeReviewComments>
+- **Standard library reference** — <https://pkg.go.dev/std>
+- **Managing dependencies and modules** — <https://go.dev/doc/modules/managing-dependencies>
+- **The Go Blog** (`context`, errors, generics, the memory model) — <https://go.dev/blog/>
+- **The Go Memory Model** — <https://go.dev/ref/mem>

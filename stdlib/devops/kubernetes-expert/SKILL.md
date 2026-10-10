@@ -316,6 +316,62 @@ When working with Kubernetes:
 
 Always design Kubernetes deployments that are scalable, secure, and maintainable following cloud-native principles.
 
+## Anti-Patterns
+
+- **`image: myapp:latest`.** The tag is mutable, so two pods of the same
+  Deployment can run different code and a rollback has nothing to roll back to.
+  Deploy an immutable reference - a semver tag produced by CI, or better the
+  digest (`myapp@sha256:...`) - with `imagePullPolicy: IfNotPresent`.
+- **No resource requests or limits.** Without requests the scheduler is blind
+  and the pod lands on a node that cannot hold it; without a memory limit one
+  leak evicts its neighbours. Set requests from observed usage, set the memory
+  limit equal to the request for predictable OOM behaviour, and enforce a floor
+  with a `LimitRange` plus a namespace `ResourceQuota`. Be deliberate about CPU
+  limits: they throttle, and a latency-sensitive service is often better with a
+  request and no limit.
+- **A liveness probe that restarts a healthy pod.** Probing a database or a
+  downstream API from `livenessProbe` turns one dependency outage into a
+  cluster-wide restart loop. Liveness answers only "is this process wedged";
+  dependency health belongs in `readinessProbe`, which removes the pod from the
+  Service without killing it, and slow boots belong in `startupProbe` rather
+  than in a long `initialDelaySeconds`.
+- **Secrets in ConfigMaps.** A ConfigMap is not redacted in `kubectl describe`,
+  is not encrypted at rest, and is usually readable by a far wider RBAC
+  audience. Use `Secret` objects with encryption at rest enabled on etcd, or
+  mount from an external store through the Secrets Store CSI driver, and keep
+  `get`/`list` on secrets off default roles.
+- **`kubectl apply` from a laptop as the deployment mechanism.** The cluster
+  then holds state nobody can reconstruct. Keep manifests in git and let a
+  reconciler (Argo CD, Flux) apply them, so the diff is reviewable and drift is
+  visible.
+- **Containers running as root with the default capability set.** Set
+  `runAsNonRoot: true`, a non-zero `runAsUser`, `readOnlyRootFilesystem: true`,
+  `capabilities.drop: [ALL]` and `seccompProfile: RuntimeDefault`, and enforce
+  it with Pod Security Admission at `restricted` on the namespace.
+- **One replica and no PodDisruptionBudget.** Every node drain is then an
+  outage. Run at least two replicas, add a PDB with `minAvailable`, and spread
+  them with `topologySpreadConstraints` so a single node or zone loss is
+  survivable.
+- **A flat cluster network.** Without a NetworkPolicy any pod can reach any
+  other pod. Apply a default-deny ingress policy per namespace and allow the
+  specific flows the services need.
+- **State in `emptyDir` or in the container filesystem.** It disappears on
+  restart and on reschedule. Use a PersistentVolumeClaim with a StorageClass
+  whose reclaim policy you have actually checked.
+- **`kubectl edit` to fix production.** The change is invisible to git and the
+  next apply reverts it. Edit the manifest, commit, and let the change flow
+  through the same path as any other.
+
+## Resources
+
+- Kubernetes documentation: https://kubernetes.io/docs/
+- Kubernetes API reference: https://kubernetes.io/docs/reference/kubernetes-api/
+- Configuration best practices: https://kubernetes.io/docs/concepts/configuration/overview/
+- Pod Security Standards: https://kubernetes.io/docs/concepts/security/pod-security-standards/
+- Troubleshooting and debugging tasks: https://kubernetes.io/docs/tasks/debug/
+- Release notes and changelog: https://github.com/kubernetes/kubernetes/releases
+- Helm documentation: https://helm.sh/docs/
+
 ## Reference Documentation
 
 Detailed material lives alongside this skill and is read on demand:

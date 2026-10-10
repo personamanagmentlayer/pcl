@@ -6,6 +6,7 @@ description: >-
   mentions functional programming, Akka, Cats, or ZIO, or when the task involves Scala
   Fundamentals, Reactive Systems, or Scala Style.
 category: languages
+license: Apache-2.0
 tags: [scala, functional-programming, akka, cats, zio]
 allowed-tools:
   - Read

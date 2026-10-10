@@ -3,37 +3,22 @@
  * Implements import, export, validate, list, and info commands for PCL skills
  */
 
-import { existsSync, readdirSync, statSync } from 'fs';
-import { readdir, readFile, writeFile, mkdir, stat } from 'fs/promises';
-import { resolve, join, basename, dirname, extname } from 'path';
+import { existsSync } from 'fs';
+import { readFile, writeFile, mkdir, stat } from 'fs/promises';
+import { resolve, join, basename, dirname } from 'path';
+import { findSkillFiles } from '../../skills/skill-discovery';
 import {
-  parseSkillMd,
-  toSkillMd,
   loadSkillFromFile,
   saveSkillToFile,
+  toSkillMd,
   type PCLSkill,
-  type SkillMetadata,
 } from '../../skills/skill-loader';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              COLOR UTILITIES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-const colors = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  blue: '\x1b[34m',
-  magenta: '\x1b[35m',
-  cyan: '\x1b[36m',
-};
-
-function color(c: keyof typeof colors, text: string): string {
-  return `${colors[c]}${text}${colors.reset}`;
-}
+import { defaultStdlibDir } from '../../skills/skill-resolver';
+// A second colour table stood here with its own unconditional `color()`, so
+// every line `pcl skill import/export/validate/list/info` printed stayed
+// coloured under `--no-color`, under `NO_COLOR` and on a pipe. The shared
+// helper is the one `--no-color` actually switches off.
+import { color } from '../utils/colors.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              SKILL VALIDATION
@@ -145,65 +130,157 @@ function validateClaudeCodeSpec(skill: PCLSkill): ValidationResult {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Find all SKILL.md files in a directory (recursively)
+ * Candidate entry points under `directory` that are actually skill documents.
+ *
+ * Scanning itself is `findSkillFiles` from `src/skills/skill-discovery` — the
+ * single implementation, shared with the LSP. It treats a bare `*.md` at the
+ * root of a search directory as a legacy flat skill, which is right for
+ * `.claude/skills/legacy-skill.md` but also picks up the standard library's own
+ * README, CHANGELOG and inventory. Those are filtered here, at the point where
+ * candidates become loads: a file named `SKILL.md` is always a skill document,
+ * so a malformed one is still reported as an error, while a flat `*.md` has to
+ * carry YAML frontmatter to count as one.
  */
-async function findSkillFiles(directory: string): Promise<string[]> {
-  const skillFiles: string[] = [];
+async function findSkillDocuments(directory: string): Promise<string[]> {
+  const candidates = await findSkillFiles(directory);
 
-  async function scan(dir: string) {
-    try {
-      const entries = await readdir(dir, { withFileTypes: true });
-
-      for (const entry of entries) {
-        const fullPath = join(dir, entry.name);
-
-        if (entry.isDirectory()) {
-          await scan(fullPath);
-        } else if (entry.isFile() && entry.name === 'SKILL.md') {
-          skillFiles.push(fullPath);
-        }
+  const isDocument = await Promise.all(
+    candidates.map(async (file) => {
+      if (basename(file) === 'SKILL.md') {
+        return true;
       }
-    } catch (error) {
-      // Ignore inaccessible directories
-    }
-  }
+      try {
+        return /^---\r?\n/.test(await readFile(file, 'utf-8'));
+      } catch {
+        return false; // Unreadable candidate is not a skill document
+      }
+    })
+  );
 
-  await scan(directory);
-  return skillFiles;
+  return candidates.filter((_, index) => isDocument[index]);
+}
+
+/** One discovered candidate, loaded or rejected by the loader. */
+type LoadedSkill =
+  | { file: string; skill: PCLSkill }
+  | { file: string; error: Error };
+
+/**
+ * Load every candidate at once.
+ *
+ * Not one `await` at a time: the standard library holds 201 skills, and the
+ * serial loop cost 3089 ms for them against 574 ms loaded together (measured
+ * 2026-10-10, Windows, this host). `Promise.all` preserves the input order, so
+ * everything downstream — precedence, sorting, the order lines are printed in —
+ * stays deterministic. A file that fails to load is returned with its error
+ * rather than thrown, so each caller decides whether to report or skip it.
+ */
+async function loadSkillDocuments(files: string[]): Promise<LoadedSkill[]> {
+  return Promise.all(
+    files.map(async (file) => {
+      try {
+        return { file, skill: await loadSkillFromFile(file) };
+      } catch (error) {
+        return {
+          file,
+          error: error instanceof Error ? error : new Error(String(error)),
+        };
+      }
+    })
+  );
+}
+
+/** A directory skills are discovered from. */
+interface SkillLocation {
+  /** How the location is named in CLI output. */
+  label: string;
+  /** Directory scanned. */
+  dir: string;
 }
 
 /**
- * Discover skills from common locations
+ * Every location `pcl skill list` and `pcl skill info` look in, in precedence
+ * order: the first location holding a given skill name wins, so a project or
+ * user skill shadows the standard library rather than the reverse.
  */
-async function discoverSkills(): Promise<
-  Array<{ path: string; skill: PCLSkill }>
-> {
-  const skills: Array<{ path: string; skill: PCLSkill }> = [];
+function skillLocations(): SkillLocation[] {
+  const home = process.env.HOME || process.env.USERPROFILE;
+  const locations: SkillLocation[] = [];
 
-  // Common skill locations
-  const locations = [
-    join(process.env.HOME || process.env.USERPROFILE || '', '.claude/skills'),
-    join(process.cwd(), '.claude/skills'),
-    join(process.cwd(), 'examples/skills'),
-    join(process.cwd(), 'skills'),
-  ];
+  if (home) {
+    locations.push({
+      label: '~/.claude/skills/',
+      dir: join(home, '.claude/skills'),
+    });
+  }
 
-  for (const location of locations) {
-    if (existsSync(location)) {
-      const skillFiles = await findSkillFiles(location);
+  locations.push(
+    { label: './.claude/skills/', dir: join(process.cwd(), '.claude/skills') },
+    {
+      label: './examples/skills/',
+      dir: join(process.cwd(), 'examples/skills'),
+    },
+    { label: './skills/', dir: join(process.cwd(), 'skills') },
+    { label: 'standard library', dir: defaultStdlibDir() }
+  );
 
-      for (const file of skillFiles) {
-        try {
-          const skill = await loadSkillFromFile(file);
-          skills.push({ path: file, skill });
-        } catch (error) {
-          // Skip invalid skills
-        }
+  return locations;
+}
+
+/** A skill found by `discoverSkills`, with where it came from. */
+interface DiscoveredSkill {
+  /** File the skill was loaded from. */
+  path: string;
+  /** Loaded skill. */
+  skill: PCLSkill;
+  /** Label of the location that won for this name. */
+  location: string;
+  /** Files holding the same name in later locations, shadowed by this one. */
+  shadows: string[];
+}
+
+/**
+ * Discover skills from every known location.
+ *
+ * Deterministic: locations are searched in precedence order, each location is
+ * returned sorted by `findSkillFiles`, and the result is sorted by skill name.
+ * A name found twice keeps the earlier location and records the loser in
+ * `shadows`, so output can say which file won.
+ */
+async function discoverSkills(): Promise<DiscoveredSkill[]> {
+  const byName = new Map<string, DiscoveredSkill>();
+
+  for (const location of skillLocations()) {
+    if (!existsSync(location.dir)) {
+      continue;
+    }
+
+    const files = await findSkillDocuments(location.dir);
+
+    for (const entry of await loadSkillDocuments(files)) {
+      if ('error' in entry) {
+        continue; // `pcl skill validate` is what reports a broken skill
       }
+      const { file, skill } = entry;
+
+      const winner = byName.get(skill.name);
+      if (winner) {
+        winner.shadows.push(file);
+        continue;
+      }
+
+      byName.set(skill.name, {
+        path: file,
+        skill,
+        location: location.label,
+        shadows: [],
+      });
     }
   }
 
-  return skills;
+  return [...byName.values()].sort((a, b) =>
+    a.skill.name < b.skill.name ? -1 : a.skill.name > b.skill.name ? 1 : 0
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -296,7 +373,7 @@ async function importDirectory(
 ): Promise<void> {
   console.log(color('cyan', `Scanning ${directory} for skills...`));
 
-  const skillFiles = await findSkillFiles(directory);
+  const skillFiles = await findSkillDocuments(directory);
 
   if (skillFiles.length === 0) {
     console.log(color('yellow', 'No skills found.'));
@@ -310,10 +387,23 @@ async function importDirectory(
   let imported = 0;
   let failed = 0;
 
-  for (const file of skillFiles) {
-    try {
-      const skill = await loadSkillFromFile(file);
+  // Read in parallel, write one at a time: two skills resolving to the same
+  // output directory must not race each other.
+  for (const loaded of await loadSkillDocuments(skillFiles)) {
+    if ('error' in loaded) {
+      console.error(
+        color(
+          'red',
+          `✗ ${basename(dirname(loaded.file))}: ${loaded.error.message}`
+        )
+      );
+      failed++;
+      continue;
+    }
 
+    const { file, skill } = loaded;
+
+    try {
       // Output location
       const outputDir = options.output || './skills';
       const outputPath = join(outputDir, skill.name, 'SKILL.md');
@@ -495,7 +585,7 @@ async function validateDirectory(
 ): Promise<void> {
   console.log(color('cyan', `Scanning ${directory} for skills...`));
 
-  const skillFiles = await findSkillFiles(directory);
+  const skillFiles = await findSkillDocuments(directory);
 
   if (skillFiles.length === 0) {
     console.log(color('yellow', 'No skills found.'));
@@ -509,39 +599,40 @@ async function validateDirectory(
   let valid = 0;
   let invalid = 0;
 
-  for (const file of skillFiles) {
-    try {
-      const skill = await loadSkillFromFile(file);
-
-      const result =
-        spec === 'agentskills'
-          ? validateAgentSkillsSpec(skill)
-          : validateClaudeCodeSpec(skill);
-
-      if (result.valid) {
-        console.log(color('green', `✓ ${skill.name}`));
-        valid++;
-      } else {
-        console.log(color('red', `✗ ${skill.name}`));
-        for (const error of result.errors) {
-          console.log(color('red', `    - ${error}`));
-        }
-        invalid++;
-      }
-
-      if (options.verbose && result.warnings.length > 0) {
-        for (const warning of result.warnings) {
-          console.log(color('yellow', `    ⚠ ${warning}`));
-        }
-      }
-    } catch (error) {
+  for (const loaded of await loadSkillDocuments(skillFiles)) {
+    if ('error' in loaded) {
       console.log(
         color(
           'red',
-          `✗ ${basename(dirname(file))}: ${error instanceof Error ? error.message : String(error)}`
+          `✗ ${basename(dirname(loaded.file))}: ${loaded.error.message}`
         )
       );
       invalid++;
+      continue;
+    }
+
+    const { skill } = loaded;
+
+    const result =
+      spec === 'agentskills'
+        ? validateAgentSkillsSpec(skill)
+        : validateClaudeCodeSpec(skill);
+
+    if (result.valid) {
+      console.log(color('green', `✓ ${skill.name}`));
+      valid++;
+    } else {
+      console.log(color('red', `✗ ${skill.name}`));
+      for (const error of result.errors) {
+        console.log(color('red', `    - ${error}`));
+      }
+      invalid++;
+    }
+
+    if (options.verbose && result.warnings.length > 0) {
+      for (const warning of result.warnings) {
+        console.log(color('yellow', `    ⚠ ${warning}`));
+      }
     }
   }
 
@@ -569,21 +660,24 @@ export async function listCommand(options: SkillCommandOptions): Promise<void> {
   if (skills.length === 0) {
     console.log(color('yellow', 'No skills found.'));
     console.log(color('dim', '\nSearched locations:'));
-    console.log(color('dim', '  - ~/.claude/skills/'));
-    console.log(color('dim', '  - ./.claude/skills/'));
-    console.log(color('dim', '  - ./examples/skills/'));
-    console.log(color('dim', '  - ./skills/'));
+    for (const location of skillLocations()) {
+      console.log(color('dim', `  - ${location.label} (${location.dir})`));
+    }
     return;
   }
 
   console.log(color('bold', `Found ${skills.length} skill(s):\n`));
 
-  for (const { path, skill } of skills) {
+  for (const { path, skill, location, shadows } of skills) {
     console.log(color('cyan', `● ${skill.name}`));
     console.log(color('dim', `  ${skill.description}`));
 
     if (options.verbose) {
       console.log(color('dim', `  Path: ${path}`));
+      console.log(color('dim', `  Location: ${location}`));
+      for (const shadowed of shadows) {
+        console.log(color('dim', `  Shadows: ${shadowed}`));
+      }
       if (skill.tools && skill.tools.length > 0) {
         console.log(color('dim', `  Tools: ${skill.tools.join(', ')}`));
       }
@@ -593,6 +687,17 @@ export async function listCommand(options: SkillCommandOptions): Promise<void> {
     }
 
     console.log();
+  }
+
+  const shadowed = skills.reduce((total, s) => total + s.shadows.length, 0);
+  if (shadowed > 0) {
+    console.log(
+      color(
+        'dim',
+        `${shadowed} duplicate name(s) hidden: an earlier location won.` +
+          (options.verbose ? '' : ' Run with --verbose to see which files.')
+      )
+    );
   }
 }
 

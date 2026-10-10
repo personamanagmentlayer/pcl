@@ -108,6 +108,9 @@ export async function searchArtifacts(
     published: true,
     limit: SEARCH_CORPUS_LIMIT,
     offset: 0,
+    // Explicit: the corpus order must be deterministic so that equal scores
+    // break ties the same way on every run.
+    sort: 'createdAt:desc',
   });
 
   const searchTerms = query.q
@@ -258,6 +261,9 @@ export async function getSearchSuggestions(
     published: true,
     limit: SUGGESTION_CORPUS_LIMIT,
     offset: 0,
+    // Explicit: the corpus order must be deterministic so that equal scores
+    // break ties the same way on every run.
+    sort: 'createdAt:desc',
   });
 
   const lowerQuery = query.toLowerCase();

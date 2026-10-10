@@ -534,7 +534,7 @@ describe('Version Controller', () => {
 
     it('should update version successfully', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         body: updateData,
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
@@ -550,6 +550,7 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.updateVersion).toHaveBeenCalledWith(
+        'artifact_123',
         'version_123',
         updateData,
         'user_123'
@@ -563,7 +564,7 @@ describe('Version Controller', () => {
 
     it('should return 401 when user is not authenticated', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         body: updateData,
         user: undefined,
       };
@@ -584,7 +585,10 @@ describe('Version Controller', () => {
 
     it('should handle array params', async () => {
       mockRequest = {
-        params: { versionId: ['version_123', 'version_456'] as any },
+        params: {
+          artifactId: ['artifact_123', 'artifact_456'] as any,
+          versionId: ['version_123', 'version_456'] as any,
+        },
         body: updateData,
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
@@ -600,6 +604,7 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.updateVersion).toHaveBeenCalledWith(
+        'artifact_123',
         'version_123',
         updateData,
         'user_123'
@@ -608,7 +613,7 @@ describe('Version Controller', () => {
 
     it('should handle validation errors', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         body: {
           source: 'x', // Too short
         },
@@ -626,7 +631,7 @@ describe('Version Controller', () => {
 
     it('should handle partial updates', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         body: {
           metadata: {
             deprecated: true,
@@ -650,7 +655,7 @@ describe('Version Controller', () => {
 
     it('should call next for service errors', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         body: updateData,
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
@@ -671,7 +676,7 @@ describe('Version Controller', () => {
   describe('deleteById', () => {
     it('should delete version successfully', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
@@ -684,6 +689,7 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.deleteVersion).toHaveBeenCalledWith(
+        'artifact_123',
         'version_123',
         'user_123'
       );
@@ -696,7 +702,7 @@ describe('Version Controller', () => {
 
     it('should return 401 when user is not authenticated', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         user: undefined,
       };
 
@@ -712,7 +718,10 @@ describe('Version Controller', () => {
 
     it('should handle array params', async () => {
       mockRequest = {
-        params: { versionId: ['version_123'] as any },
+        params: {
+          artifactId: ['artifact_123'] as any,
+          versionId: ['version_123'] as any,
+        },
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
@@ -725,6 +734,7 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.deleteVersion).toHaveBeenCalledWith(
+        'artifact_123',
         'version_123',
         'user_123'
       );
@@ -732,7 +742,7 @@ describe('Version Controller', () => {
 
     it('should call next on error', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
 
@@ -752,7 +762,7 @@ describe('Version Controller', () => {
   describe('download', () => {
     it('should track version download successfully', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
       };
 
       vi.mocked(versionService.trackVersionDownload).mockResolvedValue(
@@ -777,7 +787,7 @@ describe('Version Controller', () => {
 
     it('should work for unauthenticated users', async () => {
       mockRequest = {
-        params: { versionId: 'version_123' },
+        params: { artifactId: 'artifact_123', versionId: 'version_123' },
         user: undefined,
       };
 
@@ -798,7 +808,10 @@ describe('Version Controller', () => {
 
     it('should handle array params', async () => {
       mockRequest = {
-        params: { versionId: ['version_123', 'version_456'] as any },
+        params: {
+          artifactId: ['artifact_123', 'artifact_456'] as any,
+          versionId: ['version_123', 'version_456'] as any,
+        },
       };
 
       vi.mocked(versionService.trackVersionDownload).mockResolvedValue(

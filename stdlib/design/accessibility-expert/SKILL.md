@@ -8,6 +8,7 @@ description: >-
   the European Accessibility Act or Section 508, or when the task involves making a
   component, form, modal or data table usable without a mouse or with assistive technology.
 category: design
+license: Apache-2.0
 tags:
   [
     accessibility,

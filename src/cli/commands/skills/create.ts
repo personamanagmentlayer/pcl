@@ -4,9 +4,9 @@
  * Create new skills from templates
  */
 
-import { writeFile } from 'fs/promises';
-import { join } from 'path';
-import { formatError } from '../../utils/output';
+import { mkdir, writeFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { formatError } from '../../utils/output.js';
 
 export interface SkillCreateOptions {
   template?: 'language' | 'framework' | 'tool' | 'domain' | 'basic';
@@ -19,25 +19,69 @@ export interface SkillCreateOptions {
 }
 
 /**
+ * Build the YAML frontmatter every template shares.
+ *
+ * Each template used to inline its own block, so `--tools` reached only the
+ * `basic` template, `--author` reached none of the five, and no template wrote
+ * a `version:` — which `pcl skill publish` requires and refuses to invent.
+ * One builder is what keeps those options honoured whatever the template.
+ */
+function frontmatter(
+  name: string,
+  options: SkillCreateOptions,
+  defaults: {
+    description: string;
+    category: string;
+    complexity: NonNullable<SkillCreateOptions['complexity']>;
+    tools: string[];
+  }
+): string {
+  const tools = options.tools
+    ? options.tools
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+    : defaults.tools;
+
+  const lines = [
+    '---',
+    `name: ${name}`,
+    `description: ${options.description || defaults.description}`,
+    `category: ${options.category || defaults.category}`,
+    `complexity: ${options.complexity || defaults.complexity}`,
+    // A new skill starts at 0.1.0 in the document itself: the version a
+    // registry addresses it by is the author's to edit, never one a publish
+    // step makes up.
+    'version: 0.1.0',
+  ];
+
+  if (options.author) {
+    lines.push(`author: ${options.author}`);
+  }
+
+  lines.push('allowed-tools:');
+  for (const tool of tools) {
+    lines.push(`  - ${tool}`);
+  }
+  lines.push('user-invocable: true', '---');
+
+  return lines.join('\n');
+}
+
+/**
  * Skill templates
  */
 const templates = {
-  basic: (name: string, options: SkillCreateOptions) => `---
-name: ${name}
-description: ${options.description || `${name} skill`}
-category: ${options.category || 'general'}
-complexity: ${options.complexity || 'intermediate'}
-allowed-tools:${
-    options.tools
-      ? '\n' +
-        options.tools
-          .split(',')
-          .map((t) => `  - ${t.trim()}`)
-          .join('\n')
-      : '\n  - Read\n  - Write'
-  }
-user-invocable: true
----
+  basic: (name: string, options: SkillCreateOptions) => `${frontmatter(
+    name,
+    options,
+    {
+      description: `${name} skill`,
+      category: 'general',
+      complexity: 'intermediate',
+      tools: ['Read', 'Write'],
+    }
+  )}
 
 # ${name
     .split('-')
@@ -80,12 +124,20 @@ When working with ${name}, follow these guidelines:
 
 \`\`\`
 // Example code here
+//   arrange: set up the inputs
+//   act:     run the Example code her
+//   assert:  check the result
+(replace this block with real Example code her)
 \`\`\`
 
 ### Example 2: Advanced Usage
 
 \`\`\`
 // Example code here
+//   arrange: set up the inputs
+//   act:     run the Example code her
+//   assert:  check the result
+(replace this block with real Example code her)
 \`\`\`
 
 ## Common Patterns
@@ -96,6 +148,10 @@ Description of pattern 1.
 
 \`\`\`
 // Code example
+//   arrange: set up the inputs
+//   act:     run the Cod
+//   assert:  check the result
+(replace this block with real Cod)
 \`\`\`
 
 ### Pattern 2
@@ -104,6 +160,10 @@ Description of pattern 2.
 
 \`\`\`
 // Code example
+//   arrange: set up the inputs
+//   act:     run the Cod
+//   assert:  check the result
+(replace this block with real Cod)
 \`\`\`
 
 ## Anti-Patterns
@@ -141,18 +201,16 @@ Description of pattern 2.
 - [Resource 3](https://example.com)
 `,
 
-  language: (name: string, options: SkillCreateOptions) => `---
-name: ${name}
-description: ${options.description || `Expert ${name} programming`}
-category: language
-complexity: ${options.complexity || 'advanced'}
-allowed-tools:
-  - Read
-  - Write
-  - Edit
-  - Bash
-user-invocable: true
----
+  language: (name: string, options: SkillCreateOptions) => `${frontmatter(
+    name,
+    options,
+    {
+      description: `Expert ${name} programming`,
+      category: 'language',
+      complexity: 'advanced',
+      tools: ['Read', 'Write', 'Edit', 'Bash'],
+    }
+  )}
 
 # ${name
     .split('-')
@@ -219,12 +277,20 @@ Follow the official ${name} style guide:
 
 \`\`\`
 // Unit test example
+//   arrange: set up the inputs
+//   act:     run the Unit test
+//   assert:  check the result
+(replace this block with real Unit test)
 \`\`\`
 
 ### Integration Testing
 
 \`\`\`
 // Integration test example
+//   arrange: set up the inputs
+//   act:     run the Integration test
+//   assert:  check the result
+(replace this block with real Integration test)
 \`\`\`
 
 ## Performance Optimization
@@ -235,6 +301,10 @@ How to profile ${name} code:
 
 \`\`\`
 // Profiling example
+//   arrange: set up the inputs
+//   act:     run the Profiling
+//   assert:  check the result
+(replace this block with real Profiling)
 \`\`\`
 
 ### Optimization Techniques
@@ -265,18 +335,16 @@ How to profile ${name} code:
 - [Community Forum](https://example.com)
 `,
 
-  framework: (name: string, options: SkillCreateOptions) => `---
-name: ${name}
-description: ${options.description || `Expert ${name} framework development`}
-category: framework
-complexity: ${options.complexity || 'intermediate'}
-allowed-tools:
-  - Read
-  - Write
-  - Edit
-  - Bash
-user-invocable: true
----
+  framework: (name: string, options: SkillCreateOptions) => `${frontmatter(
+    name,
+    options,
+    {
+      description: `Expert ${name} framework development`,
+      category: 'framework',
+      complexity: 'intermediate',
+      tools: ['Read', 'Write', 'Edit', 'Bash'],
+    }
+  )}
 
 # ${name
     .split('-')
@@ -315,6 +383,7 @@ The ${name} framework follows these architectural principles:
 ### Project Structure
 
 \`\`\`
+# Typical layout of a project using this framework
 project/
 ├── src/
 │   ├── components/
@@ -331,6 +400,10 @@ project/
 
 \`\`\`javascript
 // Component example
+//   arrange: set up the inputs
+//   act:     run the Component
+//   assert:  check the result
+(replace this block with real Component)
 \`\`\`
 
 ### Component Patterns
@@ -345,6 +418,10 @@ project/
 
 \`\`\`javascript
 // State management example
+//   arrange: set up the inputs
+//   act:     run the State management
+//   assert:  check the result
+(replace this block with real State management)
 \`\`\`
 
 ### Best Practices
@@ -360,6 +437,10 @@ project/
 
 \`\`\`javascript
 // Routing example
+//   arrange: set up the inputs
+//   act:     run the Routing
+//   assert:  check the result
+(replace this block with real Routing)
 \`\`\`
 
 ### Navigation
@@ -372,12 +453,20 @@ How to handle navigation in ${name}.
 
 \`\`\`javascript
 // Component test example
+//   arrange: set up the inputs
+//   act:     run the Component test
+//   assert:  check the result
+(replace this block with real Component test)
 \`\`\`
 
 ### Integration Testing
 
 \`\`\`javascript
 // Integration test example
+//   arrange: set up the inputs
+//   act:     run the Integration test
+//   assert:  check the result
+(replace this block with real Integration test)
 \`\`\`
 
 ## Performance Optimization
@@ -386,12 +475,20 @@ How to handle navigation in ${name}.
 
 \`\`\`javascript
 // Code splitting example
+//   arrange: set up the inputs
+//   act:     run the Code splitting
+//   assert:  check the result
+(replace this block with real Code splitting)
 \`\`\`
 
 ### Lazy Loading
 
 \`\`\`javascript
 // Lazy loading example
+//   arrange: set up the inputs
+//   act:     run the Lazy loading
+//   assert:  check the result
+(replace this block with real Lazy loading)
 \`\`\`
 
 ## Common Issues
@@ -415,17 +512,16 @@ How to handle navigation in ${name}.
 - [Community](https://example.com)
 `,
 
-  tool: (name: string, options: SkillCreateOptions) => `---
-name: ${name}
-description: ${options.description || `Expert ${name} tool usage`}
-category: tools
-complexity: ${options.complexity || 'intermediate'}
-allowed-tools:
-  - Read
-  - Write
-  - Bash
-user-invocable: true
----
+  tool: (name: string, options: SkillCreateOptions) => `${frontmatter(
+    name,
+    options,
+    {
+      description: `Expert ${name} tool usage`,
+      category: 'tools',
+      complexity: 'intermediate',
+      tools: ['Read', 'Write', 'Bash'],
+    }
+  )}
 
 # ${name
     .split('-')
@@ -464,7 +560,9 @@ ${name} is a tool for [purpose]. It helps developers [benefit].
 ### Getting Started
 
 \`\`\`bash
-# Basic command
+# Basic command: show the version, then the help
+<tool> --version
+<tool> --help
 \`\`\`
 
 ### Common Commands
@@ -531,16 +629,16 @@ How to integrate ${name} with:
 - [Tutorials](https://example.com)
 `,
 
-  domain: (name: string, options: SkillCreateOptions) => `---
-name: ${name}
-description: ${options.description || `Expert ${name} domain knowledge`}
-category: domain
-complexity: ${options.complexity || 'expert'}
-allowed-tools:
-  - Read
-  - Write
-user-invocable: true
----
+  domain: (name: string, options: SkillCreateOptions) => `${frontmatter(
+    name,
+    options,
+    {
+      description: `Expert ${name} domain knowledge`,
+      category: 'domain',
+      complexity: 'expert',
+      tools: ['Read', 'Write'],
+    }
+  )}
 
 # ${name
     .split('-')
@@ -691,6 +789,11 @@ export async function skillCreateCommand(
     // Determine output path
     const outputPath =
       options.output || join(process.cwd(), '.claude', 'skills', `${name}.md`);
+
+    // The default destination is `.claude/skills/`, which does not exist in a
+    // fresh project: without this, every first `pcl skill create` in a new
+    // directory failed with a raw ENOENT instead of writing the skill.
+    await mkdir(dirname(outputPath), { recursive: true });
 
     // Write file
     await writeFile(outputPath, content, 'utf-8');

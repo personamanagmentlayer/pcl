@@ -6,6 +6,7 @@ description: >-
   Use when the user mentions edtech, lms, e learning, or assessment, or when the task
   involves Educational Technology or Standards.
 category: domains
+license: Apache-2.0
 tags: [education, edtech, lms, e-learning, assessment]
 allowed-tools:
   - Read

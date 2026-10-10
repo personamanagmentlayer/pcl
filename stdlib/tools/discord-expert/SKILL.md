@@ -7,6 +7,7 @@ description: >-
   communication, community, bots, API, Discord bot, or discord.js, or when the task
   involves Discord Platform, Bot Development, Discord.js Bot, or Discord.py Bot.
 category: tools
+license: Apache-2.0
 tags:
   [
     discord,

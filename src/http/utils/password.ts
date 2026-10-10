@@ -31,6 +31,13 @@ export async function verifyPassword(
  * Check if a hash needs to be rehashed (if salt rounds changed)
  */
 export function needsRehash(hash: string): boolean {
+  // `bcrypt.getRounds` only reads the cost field, so it happily reports a cost
+  // for a structurally invalid hash such as '$2a$10$invalid'. Check the shape
+  // first and fail closed: a hash we cannot parse must be replaced.
+  if (!/^\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(hash)) {
+    return true;
+  }
+
   try {
     const rounds = bcrypt.getRounds(hash);
     return rounds < SALT_ROUNDS;

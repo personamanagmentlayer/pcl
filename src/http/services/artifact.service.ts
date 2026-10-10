@@ -346,6 +346,19 @@ export async function getArtifactById(
 }
 
 /**
+ * Look up an artifact's author without any side effect.
+ *
+ * `getArtifactById` increments the view counter, so it cannot be used for an
+ * authorization check. Returns null when the artifact does not exist.
+ */
+export async function getArtifactOwnerId(
+  artifactId: string
+): Promise<string | null> {
+  const artifact = await artifactStore.findById(artifactId);
+  return artifact ? artifact.authorId : null;
+}
+
+/**
  * Update artifact
  */
 export async function updateArtifact(

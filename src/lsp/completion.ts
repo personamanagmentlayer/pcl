@@ -8,7 +8,7 @@ import {
   CompletionItem,
   CompletionParams,
   Connection,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import {
   generateKeywordCompletions,
@@ -19,6 +19,8 @@ import {
 } from './completion-items';
 import { CompletionContext, SymbolInfo } from './completion-types';
 import { DocumentManager } from './document-manager';
+import { DocumentInfo } from './types';
+import { indexSymbols } from './symbol-index';
 
 /**
  * Completion provider handles textDocument/completion requests
@@ -51,6 +53,15 @@ export class CompletionProvider {
       // Get completion context
       const context = this.getCompletionContext(document.getText(), position);
 
+      // Inside a string literal or a line comment there is no PCL identifier
+      // position: the text is prose or a constraint sentence, and every item
+      // offered there would be inserted into it. `insideString` was computed
+      // and never consulted, so typing inside `intent: "..."` proposed the
+      // whole keyword catalogue.
+      if (context.insideString || context.insideComment) {
+        return [];
+      }
+
       // Collect completion items
       const items: CompletionItem[] = [];
 
@@ -77,10 +88,7 @@ export class CompletionProvider {
       }
 
       // 5. Symbols from analysis (if available)
-      if (docInfo?.analysis) {
-        const symbols = this.extractSymbols(docInfo.analysis);
-        items.push(...generateSymbolCompletions(symbols));
-      }
+      items.push(...generateSymbolCompletions(this.extractSymbols(docInfo)));
 
       this.connection.console.log(
         `Provided ${items.length} completion items for ${uri} at ${position.line}:${position.character}`
@@ -146,9 +154,18 @@ export class CompletionProvider {
     const closeBrackets = (beforeCursor.match(/\]/g) || []).length;
     const insideArray = openBrackets > closeBrackets;
 
-    // Check if inside string
+    // Check if inside string. Counted on the current line only: PCL has no
+    // multi-line string, so an unterminated quote does not leak into the next
+    // line and a broken document cannot make every later line look quoted.
     const quotes = (beforeCursor.match(/"/g) || []).length;
     const insideString = quotes % 2 === 1;
+
+    // Check if inside a line comment. A `//` inside a string does not start
+    // one, so the quote count up to it decides.
+    const commentStart = beforeCursor.indexOf('//');
+    const insideComment =
+      commentStart !== -1 &&
+      (beforeCursor.slice(0, commentStart).match(/"/g) || []).length % 2 === 0;
 
     return {
       lineText,
@@ -160,6 +177,7 @@ export class CompletionProvider {
       afterColon,
       insideArray,
       insideString,
+      insideComment,
     };
   }
 
@@ -187,28 +205,21 @@ export class CompletionProvider {
   }
 
   /**
-   * Extract symbols from analysis result
+   * The document's own declarations, as completion input.
+   *
+   * This used to be `Object.entries(analysis.symbols)`, which on a SymbolTable
+   * instance yields `currentScope` and `globalScope`. Both carry a public
+   * `kind` of `'Global'`, so both passed the `symbol.kind` check and the editor
+   * offered two items named after the analyzer's internals — identifiers that
+   * appear in no PCL file and that the parser refuses as a reference. See
+   * `symbol-index.ts`.
    */
-  private extractSymbols(analysis: any): SymbolInfo[] {
-    const symbols: SymbolInfo[] = [];
-
-    if (!analysis.symbols) {
-      return symbols;
-    }
-
-    // Extract symbols from symbol table
-    for (const [name, symbol] of Object.entries<any>(analysis.symbols)) {
-      if (symbol && symbol.kind) {
-        symbols.push({
-          name,
-          type: symbol.kind,
-          exported: symbol.exported || false,
-          documentation: symbol.documentation,
-          file: analysis.source || '<unknown>',
-        });
-      }
-    }
-
-    return symbols;
+  private extractSymbols(docInfo: DocumentInfo | undefined): SymbolInfo[] {
+    return indexSymbols(docInfo?.analysis).map((entry) => ({
+      name: entry.name,
+      type: entry.kind,
+      exported: entry.exported,
+      file: docInfo?.document.uri ?? '<unknown>',
+    }));
   }
 }

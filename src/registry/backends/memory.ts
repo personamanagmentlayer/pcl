@@ -17,11 +17,13 @@ import type { Result } from '../../types';
 import { Ok, Err } from '../../types';
 import type {
   Artifact,
+  ArtifactUpdate,
   IBackend,
   Query,
   Transaction,
   Version,
 } from '../interfaces';
+import { compareVersionsDesc } from '../version/order';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MEMORY TRANSACTION
@@ -31,13 +33,21 @@ class MemoryTransaction implements Transaction {
   public readonly id: string;
   private committed = false;
   private rolledBack = false;
-  private readonly snapshot: Map<string, Artifact>;
-  private readonly backend: MemoryBackend;
 
-  constructor(backend: MemoryBackend, snapshot: Map<string, Artifact>) {
+  /**
+   * Restores the state captured when the transaction began.
+   *
+   * A closure rather than a snapshot held here: the first version of this class
+   * kept only a `Map<string, Artifact>`, so a rollback put the artefacts back
+   * and left every version row created inside the transaction in place — a
+   * partial rollback reported as a complete one. The backend owns both stores,
+   * so the backend is what captures and restores them.
+   */
+  private readonly restore: () => void;
+
+  constructor(restore: () => void) {
     this.id = randomUUID();
-    this.backend = backend;
-    this.snapshot = new Map(snapshot); // Clone the snapshot
+    this.restore = restore;
   }
 
   async commit(): Promise<Result<void>> {
@@ -90,8 +100,7 @@ class MemoryTransaction implements Transaction {
       });
     }
 
-    // Restore snapshot
-    this.backend.artifacts = new Map(this.snapshot);
+    this.restore();
     this.rolledBack = true;
     return Ok(undefined);
   }
@@ -211,10 +220,7 @@ export class MemoryBackend implements IBackend {
     return Ok(artifact || null);
   }
 
-  async update(
-    id: string,
-    updates: Partial<Artifact>
-  ): Promise<Result<Artifact>> {
+  async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
     if (!this.connected) {
       return Err({
         code: 'CONNECTION_ERROR',
@@ -471,9 +477,8 @@ export class MemoryBackend implements IBackend {
     }
 
     const versions = this.versions.get(artifactId) || [];
-    // Sort by version (descending)
     const sorted = [...versions].sort((a, b) =>
-      b.version.localeCompare(a.version)
+      compareVersionsDesc(a.version, b.version)
     );
     return Ok(sorted);
   }
@@ -514,9 +519,20 @@ export class MemoryBackend implements IBackend {
       });
     }
 
-    // Create snapshot of current state
-    const snapshot = new Map(this.artifacts);
-    const transaction = new MemoryTransaction(this, snapshot);
+    // Both stores are captured: a rollback that restored only the artefacts
+    // left versions written inside the transaction behind.
+    const artifactSnapshot = new Map(this.artifacts);
+    const versionSnapshot = new Map(
+      [...this.versions].map(([id, list]) => [id, [...list]] as const)
+    );
+
+    const transaction = new MemoryTransaction(() => {
+      this.artifacts = new Map(artifactSnapshot);
+      this.versions.clear();
+      for (const [id, list] of versionSnapshot) {
+        this.versions.set(id, [...list]);
+      }
+    });
     return Ok(transaction);
   }
 

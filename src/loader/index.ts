@@ -25,6 +25,7 @@ import {
 } from './document';
 import { buildPersona } from './persona-builder';
 import { buildCapability } from './capability-builder';
+import { buildSkill } from './skill-builder';
 
 export type SourceFormat = 'pcl' | DocumentFormat;
 
@@ -105,7 +106,11 @@ export function parseSource(
 
   const personas = programPersonas(document.root);
   const errors: PCLError[] = [...document.errors];
-  const statements: (AST.PersonaDeclaration | AST.CapabilityDeclaration)[] = [];
+  const statements: (
+    | AST.PersonaDeclaration
+    | AST.CapabilityDeclaration
+    | AST.SkillDeclaration
+  )[] = [];
 
   // Capability shapes come first, as `capability { }` declarations do in a
   // file: a persona's `capabilities: [...]` resolves against them, and a
@@ -125,6 +130,29 @@ export function parseSource(
       const built = buildCapability(item.key, item.value, item.keySpan);
       errors.push(...built.errors);
       if (built.capability) statements.push(built.capability);
+    }
+  }
+
+  // Skill fragments next, for the same reason and before the personas that
+  // compose them: a `requires(Careful)` that outlived the fragment it names
+  // produced `E_SEMANTIC_027 Unknown skill: Careful` against a document that
+  // declared `Careful` three lines further down, and took the fragment's
+  // `verify { }` bindings with it — a governed persona re-imported as an
+  // ungoverned one (ADR-006 D6, ADR-009 D3).
+  const skills = programSkills(document.root);
+  if (skills !== null) {
+    for (const item of skills.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"skills.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildSkill(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.skill) statements.push(built.skill);
     }
   }
 
@@ -159,7 +187,14 @@ export function parseSource(
         ],
       };
 
-      const built = buildPersona(named, { file: options.file });
+      const built = buildPersona(named, {
+        file: options.file,
+        // The key is the identity: it is what `requires`, `extends` and a team
+        // member resolve against. Without this an ARAL persona was renamed by
+        // its own `identity.canonical_name`, silently, and every reference to
+        // the key it was written under dangled.
+        nameIsFromKey: true,
+      });
       errors.push(...built.errors);
       if (built.persona) statements.push(built.persona);
     }
@@ -205,9 +240,24 @@ export function parseFile(
  * two spellings of one word can never be confused for each other.
  */
 function programCapabilities(root: DocMap): DocMap | null {
+  if (!isProgramDocument(root)) return null;
   const capabilities = field(root, 'capabilities');
   if (capabilities === undefined || capabilities.kind !== 'map') return null;
   return capabilities;
+}
+
+/**
+ * True when the document is a program and not a standalone persona.
+ *
+ * The same rule `programPersonas` applies, extracted because `capabilities` and
+ * `skills` need it just as much. Without it a **standalone** persona carrying
+ * the ARAL `capabilities:` **section** had that section read as the program's
+ * capability shapes — `"capabilities.skills" must be a mapping` for a persona
+ * whose source was legal — because the program reader ran before anything knew
+ * which kind of document it was looking at.
+ */
+function isProgramDocument(root: DocMap): boolean {
+  return root.entries.every((item) => PROGRAM_KEYS.has(item.key));
 }
 
 /**
@@ -219,10 +269,24 @@ function programCapabilities(root: DocMap): DocMap | null {
  * standalone persona it mostly looks like so the unknown-key refusal reports
  * `personas` rather than a silent half-reading.
  */
+/**
+ * The `skills` mapping of a program document, or null.
+ *
+ * A **mapping** only: a standalone persona's `skills:` is a *list* of skill
+ * names, which is the same one-token disambiguation `capabilities` uses, so the
+ * two meanings of the word can never be confused for each other.
+ */
+function programSkills(root: DocMap): DocMap | null {
+  if (!isProgramDocument(root)) return null;
+  const skills = field(root, 'skills');
+  if (skills === undefined || skills.kind !== 'map') return null;
+  return skills;
+}
+
 function programPersonas(root: DocMap): DocMap | null {
   const personas = field(root, 'personas');
   if (personas === undefined || personas.kind !== 'map') return null;
-  if (!root.entries.every((item) => PROGRAM_KEYS.has(item.key))) return null;
+  if (!isProgramDocument(root)) return null;
   return personas;
 }
 
@@ -261,9 +325,13 @@ export {
   capabilityTypeName,
   canRoundTrip,
   unwritableMembers,
+  CONSTRAINT_BLOCK_KEY,
+  CAPABILITY_LIST_KEY,
   type PlainObject,
   type PlainValue,
 } from './writer';
+
+export { buildSkill, SKILL_KEYS, type BuiltSkill } from './skill-builder';
 
 export {
   buildCapability,

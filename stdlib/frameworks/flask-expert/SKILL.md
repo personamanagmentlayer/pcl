@@ -6,6 +6,7 @@ description: >-
   when the user mentions Python, web framework, REST APIs, or Jinja2, or when the task
   involves Flask Fundamentals or Flask Extensions.
 category: frameworks
+license: Apache-2.0
 tags: [flask, python, web-framework, rest-api, jinja2]
 allowed-tools:
   - Read

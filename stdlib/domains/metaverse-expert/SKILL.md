@@ -7,6 +7,7 @@ description: >-
   mentions VR/AR/XR, virtual worlds, spatial computing, 3D avatars and scenes, Unity or
   Unreal for immersive apps, or NFT-backed digital assets.
 category: domains
+license: Apache-2.0
 tags:
   [
     metaverse,

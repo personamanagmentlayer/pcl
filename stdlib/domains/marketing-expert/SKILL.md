@@ -7,6 +7,7 @@ description: >-
   user mentions marketing automation, campaign management, SEO, email or content marketing,
   attribution, or multi-channel orchestration.
 category: domains
+license: Apache-2.0
 tags:
   [
     marketing,

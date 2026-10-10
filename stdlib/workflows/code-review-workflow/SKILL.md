@@ -8,6 +8,7 @@ description: >-
   to ship, or when the task involves reviewing a patch, giving review feedback, triaging
   review comments, or setting review standards for a team.
 category: workflows
+license: Apache-2.0
 tags:
   [
     code-review,

@@ -7,8 +7,16 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, resolve, sep } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type {
   MemoryEntry,
@@ -17,6 +25,26 @@ import type {
   MemoryStats,
 } from './types.js';
 import { DEFAULT_MEMORY_STORAGE_CONFIG } from './types.js';
+
+/**
+ * True when `value` names one path segment and nothing else.
+ *
+ * The same shape of check as `findStdlibSkill` in
+ * `src/skills/skill-resolver.ts`: both separators (a backslash is one on
+ * Windows), both parent spellings, a drive prefix, and control characters.
+ */
+function isSinglePathSegment(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 200 &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('/') &&
+    !value.includes('\\') &&
+    !/^[A-Za-z]:/.test(value) &&
+    ![...value].some((c) => c.charCodeAt(0) < 32)
+  );
+}
 
 /**
  * Long-term memory storage for personas
@@ -47,6 +75,56 @@ export class MemoryStorage {
   }
 
   /**
+   * The file a persona's memories are kept in, or `null` if the id is not a
+   * single safe file name.
+   *
+   * A persona id arrives from a PCL declaration or from a host call, and it was
+   * interpolated straight into a path. Measured on 2026-10-10:
+   * `store({ personaId: '../../pwned', ... })` wrote the memory file two
+   * directories above the configured `diskPath`, and
+   * `clearPersona('../victim')` deleted a file outside it. A PCL identifier
+   * cannot contain a separator, so a legitimate caller loses nothing by this
+   * being enforced.
+   *
+   * Written as the stdlib skill resolver writes it
+   * (`findStdlibSkill` in `src/skills/skill-resolver.ts`): the id is treated as
+   * one path segment and refused if it carries a separator, a parent reference
+   * or a drive letter, with a containment check on the resolved path as well.
+   */
+  private memoryFilePath(
+    personaId: string,
+    compressed: boolean
+  ): string | null {
+    if (!this.config.diskPath || !isSinglePathSegment(personaId)) {
+      return null;
+    }
+
+    const root = resolve(this.config.diskPath);
+    const candidate = resolve(
+      root,
+      `${personaId}.json${compressed ? '.gz' : ''}`
+    );
+    return candidate.startsWith(root + sep) ? candidate : null;
+  }
+
+  /**
+   * Refuses a persona id that could not be persisted safely.
+   *
+   * Checked when the id enters, not only where the path is built: accepting a
+   * memory into RAM under an id that can never be written is a split between
+   * what the store holds and what it keeps.
+   */
+  private requireStorableId(personaId: string, operation: string): void {
+    if (!isSinglePathSegment(personaId)) {
+      throw new Error(
+        `Refusing to ${operation} for persona "${personaId}": a persona id ` +
+          'must be a single name, with no path separator, parent reference or ' +
+          'drive letter.'
+      );
+    }
+  }
+
+  /**
    * Store a new memory entry
    */
   store(
@@ -58,6 +136,8 @@ export class MemoryStorage {
     if (!this.config.enabled) {
       throw new Error('Memory storage is disabled');
     }
+
+    this.requireStorableId(entry.personaId, 'store a memory');
 
     const memoryEntry: MemoryEntry = {
       ...entry,
@@ -226,17 +306,25 @@ export class MemoryStorage {
    * Clear all memories for a persona
    */
   clearPersona(personaId: string): void {
+    this.requireStorableId(personaId, 'clear the memories');
     this.memories.delete(personaId);
 
-    // Remove disk file if exists
+    // Remove disk file if exists. Both spellings: the file is written with
+    // `.gz` only when compression is on, and only the compressed name used to
+    // be removed, so clearing an uncompressed persona left its file behind for
+    // the next `loadFromDisk` to read back.
     if (this.config.persistToDisk && this.config.diskPath) {
-      const filePath = join(this.config.diskPath, `${personaId}.json.gz`);
-      if (existsSync(filePath)) {
-        try {
-          const fs = require('node:fs');
-          fs.unlinkSync(filePath);
-        } catch {
-          // Ignore errors during cleanup
+      for (const compressed of [true, false]) {
+        const filePath = this.memoryFilePath(personaId, compressed);
+        if (filePath !== null && existsSync(filePath)) {
+          try {
+            // `require` is not defined in this package's ESM output, and this
+            // `catch` ignored the `ReferenceError`: once built, the file was
+            // never deleted and nothing said so.
+            unlinkSync(filePath);
+          } catch {
+            // Ignore errors during cleanup
+          }
         }
       }
     }
@@ -255,8 +343,9 @@ export class MemoryStorage {
       existsSync(this.config.diskPath)
     ) {
       try {
-        const fs = require('node:fs');
-        fs.rmSync(this.config.diskPath, { recursive: true, force: true });
+        // `require` is not defined in this package's ESM output; this `catch`
+        // ignored the `ReferenceError`, so clearing left every file in place.
+        rmSync(this.config.diskPath, { recursive: true, force: true });
       } catch {
         // Ignore errors during cleanup
       }
@@ -378,10 +467,18 @@ export class MemoryStorage {
         mkdirSync(this.config.diskPath, { recursive: true });
       }
 
-      const filePath = join(
-        this.config.diskPath,
-        `${personaId}.json${this.config.compressionEnabled ? '.gz' : ''}`
+      const filePath = this.memoryFilePath(
+        personaId,
+        this.config.compressionEnabled
       );
+      if (filePath === null) {
+        // Fail closed rather than resolve the id: see `memoryFilePath`.
+        throw new Error(
+          `Refusing to persist memories for persona "${personaId}": a persona ` +
+            'id must be a single name, with no path separator, parent ' +
+            'reference or drive letter.'
+        );
+      }
       const data = JSON.stringify(Array.from(personaMemories.values()));
 
       if (this.config.compressionEnabled) {
@@ -402,13 +499,19 @@ export class MemoryStorage {
     if (!this.config.diskPath || !existsSync(this.config.diskPath)) return;
 
     try {
-      const fs = require('node:fs');
-      const files = fs.readdirSync(this.config.diskPath);
+      // Was `require('node:fs').readdirSync`, which is a `ReferenceError` in
+      // this package's ESM output — caught by the `catch` at the end of this
+      // method, so a built package logged "Failed to load memories from disk"
+      // and started every session with no memory at all.
+      const files = readdirSync(this.config.diskPath);
 
       for (const file of files) {
         if (!file.endsWith('.json') && !file.endsWith('.json.gz')) continue;
 
         const personaId = file.replace(/\.json(\.gz)?$/, '');
+        // A directory entry is a name, never a path, but the id read out of it
+        // is handed back to callers that will rebuild a path from it.
+        if (!isSinglePathSegment(personaId)) continue;
         const filePath = join(this.config.diskPath, file);
 
         try {

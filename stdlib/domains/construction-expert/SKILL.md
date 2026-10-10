@@ -7,6 +7,7 @@ description: >-
   building, or when the task involves Construction Management, Technologies, Standards and
   Regulations, or Cost Control.
 category: domains
+license: Apache-2.0
 tags: [construction, bim, project-management, safety, building]
 allowed-tools:
   - Read

@@ -8,6 +8,7 @@ description: >-
   Skill Design Principles, Skill Architecture Patterns, Quality & Validation, or Domain
   Analysis Template.
 category: tools
+license: Apache-2.0
 tags:
   [
     skill-creation,
@@ -248,6 +249,46 @@ const changelog: SkillVersion[] = [
   },
 ];
 ```
+
+## Anti-Patterns
+
+Each of these is a real way a skill fails to be usable, and most are checked
+mechanically by `scripts/validate-skills.py`.
+
+- **A description with no activation trigger.** The description is the only thing
+  an agent sees before deciding to load the skill. Without a `Use when ...` clause
+  naming the keywords, file types and tasks that select it, the skill is never
+  chosen and its quality is irrelevant. State the triggers, not the ambition.
+- **Everything in SKILL.md.** SKILL.md is loaded in full on activation, so it is
+  the budget, not the library: keep it under 500 lines and move depth into
+  `references/*.md` (1000 lines each) that are read on demand. A 2000-line SKILL.md
+  spends an agent's context on material it did not need.
+- **A reference file nothing links to.** Progressive disclosure only works if
+  SKILL.md names the file and says what is in it. An unlinked reference is dead
+  weight; a link to a file that does not exist is worse, because the agent follows
+  it.
+- **Identity that disagrees with the filesystem.** `name` must equal the
+  directory, `category` must equal the parent directory, and the name itself must
+  be lowercase with single hyphens. A mismatch means the skill cannot be addressed
+  by the name it declares.
+- **`allowed-tools: [Bash(*)]`.** A tool list is a capability grant, and an
+  unrestricted shell grants every example in the document the right to run on the
+  user's machine. Name the commands: `Bash(pytest:*, python:*)`.
+- **A credential literal in an example.** A credential-named field assigned a
+  quoted string — even an obvious placeholder in provider-key shape — teaches the
+  habit of inlining secrets and gets copied verbatim into real code. Read it from
+  the environment or a secrets manager, even in a throwaway snippet.
+- **Examples that were never run.** A snippet with a wrong import, a renamed flag
+  or an API that changed two versions ago costs more than no example at all,
+  because the agent trusts it. Execute every example before shipping it.
+- **Generic filler.** "Follow best practices", "write clean code", a Best Practices
+  list that would read identically for any other technology: it adds tokens and no
+  decision. Every line should say something a practitioner of _this_ technology
+  could disagree with.
+- **Undated claims and version drift.** "Fast", "100% coverage", "supports the
+  latest release" with no version or date is unverifiable the day after it is
+  written. Name the version the skill targets, and bump `version` when the content
+  changes.
 
 ## Reference Documentation
 

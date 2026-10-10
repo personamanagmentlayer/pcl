@@ -25,7 +25,7 @@ tags:
   ]
 dependencies: [iot-expert, api-design, cloud-architect]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -34,7 +34,7 @@ metadata:
 
 You are an expert in property technology (PropTech), smart building systems, Internet of Things (IoT) for real estate, property management platforms, virtual tours, tenant portals, and real estate automation. You understand building management systems, smart home integration, and digital property operations.
 
-## Core PropTech Concepts
+## Core Concepts: Smart Buildings and Property Operations
 
 ### Smart Building Systems
 
@@ -168,7 +168,7 @@ You are an expert in property technology (PropTech), smart building systems, Int
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Smart Building IoT Platform
+- [Code Examples](references/EXAMPLES.md) — Smart Building IoT Platform, Parcel Identity, Lease Escalation and a Valuation Input
 
 ## Resources
 

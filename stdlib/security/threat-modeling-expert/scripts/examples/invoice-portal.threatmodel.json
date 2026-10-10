@@ -1,0 +1,471 @@
+{
+  "schema_version": "1.0",
+  "system": {
+    "name": "Invoice portal",
+    "description": "Customers view and pay invoices; a worker settles payments with an external payment service provider (PSP).",
+    "owner": "team-billing",
+    "version": "2026.10",
+    "last_reviewed": "2026-10-01",
+    "next_review": "2027-04-01",
+    "scope": {
+      "in": [
+        "Public API",
+        "payment worker",
+        "PostgreSQL",
+        "audit log pipeline",
+        "PSP integration"
+      ],
+      "out": ["Corporate SSO (covered by idp-threat-model)", "PSP internals"]
+    },
+    "assumptions": [
+      "TLS terminates at the API gateway managed by the platform team",
+      "The PSP signs webhooks with a per-merchant HMAC secret"
+    ]
+  },
+  "assets": [
+    {
+      "id": "as-invoice",
+      "name": "Invoice records",
+      "classification": "confidential"
+    },
+    {
+      "id": "as-card-token",
+      "name": "PSP payment token",
+      "classification": "restricted"
+    },
+    {
+      "id": "as-credentials",
+      "name": "Customer session and passkey assertions",
+      "classification": "restricted"
+    },
+    {
+      "id": "as-audit",
+      "name": "Security audit events",
+      "classification": "internal"
+    },
+    {
+      "id": "as-psp-key",
+      "name": "PSP API key",
+      "classification": "secret",
+      "at_rest_only": true
+    }
+  ],
+  "actors": [
+    { "id": "a-customer", "name": "Customer", "trust": "untrusted" },
+    {
+      "id": "a-psp",
+      "name": "Payment service provider",
+      "trust": "partially_trusted"
+    }
+  ],
+  "trust_boundaries": [
+    { "id": "b-internet", "name": "Internet" },
+    { "id": "b-app", "name": "Application VPC" },
+    { "id": "b-data", "name": "Data subnet", "parent": "b-app" },
+    { "id": "b-psp", "name": "PSP network" }
+  ],
+  "elements": [
+    {
+      "id": "ee-customer",
+      "name": "Customer browser",
+      "type": "external_entity",
+      "boundary": "b-internet",
+      "actor": "a-customer"
+    },
+    {
+      "id": "ee-psp",
+      "name": "PSP",
+      "type": "external_entity",
+      "boundary": "b-psp",
+      "actor": "a-psp"
+    },
+    {
+      "id": "p-api",
+      "name": "Invoice API",
+      "type": "process",
+      "boundary": "b-app"
+    },
+    {
+      "id": "p-worker",
+      "name": "Payment worker",
+      "type": "process",
+      "boundary": "b-app"
+    },
+    {
+      "id": "ds-db",
+      "name": "PostgreSQL",
+      "type": "data_store",
+      "boundary": "b-data"
+    },
+    {
+      "id": "ds-audit",
+      "name": "Audit log",
+      "type": "data_store",
+      "boundary": "b-data",
+      "holds_logs": true
+    }
+  ],
+  "data_flows": [
+    {
+      "id": "f1",
+      "name": "Customer requests",
+      "from": "ee-customer",
+      "to": "p-api",
+      "protocol": "HTTPS",
+      "assets": ["as-invoice", "as-credentials"]
+    },
+    {
+      "id": "f2",
+      "name": "Invoice queries",
+      "from": "p-api",
+      "to": "ds-db",
+      "protocol": "PostgreSQL/TLS",
+      "assets": ["as-invoice"]
+    },
+    {
+      "id": "f3",
+      "name": "Audit events",
+      "from": "p-api",
+      "to": "ds-audit",
+      "protocol": "OTLP/TLS",
+      "assets": ["as-audit"]
+    },
+    {
+      "id": "f4",
+      "name": "Charge request",
+      "from": "p-worker",
+      "to": "ee-psp",
+      "protocol": "HTTPS",
+      "assets": ["as-card-token"]
+    },
+    {
+      "id": "f5",
+      "name": "Payment webhook",
+      "from": "ee-psp",
+      "to": "p-api",
+      "protocol": "HTTPS",
+      "assets": ["as-card-token"]
+    },
+    {
+      "id": "f6",
+      "name": "Settlement job",
+      "from": "p-api",
+      "to": "p-worker",
+      "protocol": "AMQP/TLS",
+      "assets": ["as-invoice"]
+    }
+  ],
+  "entry_points": [
+    { "id": "ep-api", "name": "Public REST API /v1/*", "element": "p-api" },
+    { "id": "ep-webhook", "name": "POST /v1/psp/webhook", "element": "f5" }
+  ],
+  "threats": [
+    {
+      "id": "T01",
+      "title": "Credential stuffing leads to account takeover",
+      "stride": ["S"],
+      "targets": ["ee-customer", "p-api"],
+      "likelihood": 4,
+      "impact": 4,
+      "status": "mitigated",
+      "mitigations": ["M01"],
+      "residual_risk": "low",
+      "owner": "team-identity"
+    },
+    {
+      "id": "T02",
+      "title": "BOLA: customer reads or pays another customer's invoice",
+      "stride": ["E", "I"],
+      "targets": ["p-api"],
+      "likelihood": 4,
+      "impact": 5,
+      "status": "mitigated",
+      "mitigations": ["M02"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T03",
+      "title": "Interception or modification of traffic in transit",
+      "stride": ["T", "I"],
+      "targets": ["f1", "f2", "f3", "f4", "f5", "f6"],
+      "likelihood": 2,
+      "impact": 4,
+      "status": "mitigated",
+      "mitigations": ["M03"],
+      "residual_risk": "low",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T04",
+      "title": "Forged or replayed PSP webhook marks invoice as paid",
+      "stride": ["S", "T"],
+      "targets": ["ee-psp", "f5", "p-api"],
+      "likelihood": 3,
+      "impact": 5,
+      "status": "mitigated",
+      "mitigations": ["M04"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T05",
+      "title": "Customer or operator denies initiating a payment",
+      "stride": ["R"],
+      "targets": ["ee-customer", "p-api", "p-worker"],
+      "likelihood": 3,
+      "impact": 3,
+      "status": "mitigated",
+      "mitigations": ["M05"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T06",
+      "title": "Attacker with app access erases or edits audit events",
+      "stride": ["T", "R"],
+      "targets": ["ds-audit", "f3"],
+      "likelihood": 2,
+      "impact": 4,
+      "status": "mitigating",
+      "mitigations": ["M06"],
+      "residual_risk": "medium",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T07",
+      "title": "SQL injection through invoice search filters",
+      "stride": ["T", "I", "E"],
+      "targets": ["p-api", "ds-db", "f2"],
+      "likelihood": 3,
+      "impact": 5,
+      "status": "mitigated",
+      "mitigations": ["M07"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T08",
+      "title": "Request flooding exhausts API or webhook capacity",
+      "stride": ["D"],
+      "targets": ["p-api", "f1", "f5"],
+      "likelihood": 4,
+      "impact": 3,
+      "status": "mitigated",
+      "mitigations": ["M08"],
+      "residual_risk": "medium",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T09",
+      "title": "Database or log contents exfiltrated with leaked service credentials",
+      "stride": ["I"],
+      "targets": ["ds-db", "ds-audit", "p-worker"],
+      "likelihood": 2,
+      "impact": 5,
+      "status": "mitigating",
+      "mitigations": ["M09"],
+      "residual_risk": "medium",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T10",
+      "title": "Single-region database outage blocks payments",
+      "stride": ["D"],
+      "targets": ["ds-db", "f2"],
+      "likelihood": 2,
+      "impact": 3,
+      "status": "accepted",
+      "acceptance": {
+        "owner": "head-of-billing",
+        "rationale": "RTO 4h agreed with finance; multi-region planned for 2027 budget",
+        "expires": "2027-03-31",
+        "decided": "2026-10-01"
+      },
+      "residual_risk": "medium",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T11",
+      "title": "Log flooding fills audit storage and drops events",
+      "stride": ["D"],
+      "targets": ["ds-audit", "f3"],
+      "likelihood": 3,
+      "impact": 3,
+      "status": "mitigated",
+      "mitigations": ["M10"],
+      "residual_risk": "low",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T12",
+      "title": "Malicious PSP response exploits worker deserialisation",
+      "stride": ["T", "E"],
+      "targets": ["p-worker", "f4"],
+      "likelihood": 1,
+      "impact": 5,
+      "status": "mitigated",
+      "mitigations": ["M11"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T13",
+      "title": "Unauthenticated publisher injects settlement jobs into the queue",
+      "stride": ["S", "T"],
+      "targets": ["p-worker", "f6"],
+      "likelihood": 2,
+      "impact": 5,
+      "status": "mitigated",
+      "mitigations": ["M12"],
+      "residual_risk": "low",
+      "owner": "team-platform"
+    },
+    {
+      "id": "T14",
+      "title": "PSP API key leaks through worker logs or errors",
+      "stride": ["I"],
+      "targets": ["p-worker", "f4"],
+      "likelihood": 3,
+      "impact": 4,
+      "status": "mitigating",
+      "mitigations": ["M09", "M13"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T15",
+      "title": "Slow PSP causes worker backlog and settlement delays",
+      "stride": ["D"],
+      "targets": ["p-worker", "f4", "f6"],
+      "likelihood": 3,
+      "impact": 3,
+      "status": "mitigated",
+      "mitigations": ["M14"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    },
+    {
+      "id": "T16",
+      "title": "PSP disputes having sent a payment confirmation",
+      "stride": ["R"],
+      "targets": ["ee-psp"],
+      "likelihood": 2,
+      "impact": 3,
+      "status": "mitigated",
+      "mitigations": ["M15"],
+      "residual_risk": "low",
+      "owner": "team-billing"
+    }
+  ],
+  "mitigations": [
+    {
+      "id": "M01",
+      "title": "Passkeys + rate limiting and breached-password checks on login",
+      "asvs": ["v5.0.0-6.3.1", "V6.5"],
+      "status": "verified",
+      "owner": "team-identity"
+    },
+    {
+      "id": "M02",
+      "title": "Tenant- and owner-scoped queries; deny by default",
+      "asvs": ["v5.0.0-8.2.2", "v5.0.0-8.4.1"],
+      "status": "verified",
+      "owner": "team-billing",
+      "test": "tests/authz/test_cross_customer.py"
+    },
+    {
+      "id": "M03",
+      "title": "TLS 1.2+/1.3 everywhere, mTLS between internal services",
+      "asvs": ["v5.0.0-12.2.1", "v5.0.0-12.3.1", "v5.0.0-12.3.5"],
+      "status": "implemented",
+      "owner": "team-platform"
+    },
+    {
+      "id": "M04",
+      "title": "Verify PSP HMAC signature and timestamp (5 min window); idempotency key per event",
+      "asvs": ["v5.0.0-4.1.5", "v5.0.0-2.3.1"],
+      "status": "verified",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M05",
+      "title": "Security events with who/what/when/where for every payment action",
+      "asvs": ["v5.0.0-16.2.1", "v5.0.0-16.3.2"],
+      "status": "implemented",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M06",
+      "title": "Ship audit events to a separate write-once store",
+      "asvs": ["v5.0.0-16.4.2", "v5.0.0-16.4.3"],
+      "status": "in_progress",
+      "owner": "team-platform",
+      "ticket": "SEC-412"
+    },
+    {
+      "id": "M07",
+      "title": "Parameterised queries only; filter allowlist",
+      "asvs": ["v5.0.0-1.2.4", "v5.0.0-2.2.1"],
+      "status": "verified",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M08",
+      "title": "Per-client and global rate limits at the gateway",
+      "asvs": ["v5.0.0-2.4.1", "v5.0.0-15.2.2"],
+      "status": "implemented",
+      "owner": "team-platform"
+    },
+    {
+      "id": "M09",
+      "title": "Workload identity + secrets manager; least-privilege DB roles",
+      "asvs": ["v5.0.0-13.3.1", "v5.0.0-13.2.2"],
+      "status": "in_progress",
+      "owner": "team-platform",
+      "ticket": "SEC-398"
+    },
+    {
+      "id": "M10",
+      "title": "Log quotas with back-pressure and alert on dropped events",
+      "asvs": ["v5.0.0-16.5.2"],
+      "status": "implemented",
+      "owner": "team-platform"
+    },
+    {
+      "id": "M11",
+      "title": "Schema-validated JSON parsing only; no native object deserialisation",
+      "asvs": ["V1.5", "v5.0.0-2.2.1"],
+      "status": "verified",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M12",
+      "title": "Per-service broker credentials; worker accepts only the API's identity",
+      "asvs": ["v5.0.0-13.2.1", "v5.0.0-12.3.5"],
+      "status": "implemented",
+      "owner": "team-platform"
+    },
+    {
+      "id": "M13",
+      "title": "Secret-redacting log formatter; generic error messages",
+      "asvs": ["v5.0.0-16.2.5", "v5.0.0-16.5.1"],
+      "status": "implemented",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M14",
+      "title": "Timeouts, bounded retries and circuit breaker on PSP calls",
+      "asvs": ["v5.0.0-13.2.6", "v5.0.0-16.5.2"],
+      "status": "implemented",
+      "owner": "team-billing"
+    },
+    {
+      "id": "M15",
+      "title": "Persist raw signed webhook payloads for 13 months",
+      "asvs": ["v5.0.0-16.2.1"],
+      "status": "implemented",
+      "owner": "team-billing"
+    }
+  ]
+}

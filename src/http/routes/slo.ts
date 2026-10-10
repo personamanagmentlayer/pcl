@@ -17,6 +17,7 @@ import {
   getSLORegistry,
   type SLOConfig,
 } from '../../observability/slo.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -46,13 +47,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -84,13 +85,13 @@ export function createSLORoute(): Router {
         data: status,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -100,7 +101,10 @@ export function createSLORoute(): Router {
    */
   router.post('/', (req: Request, res: Response): void => {
     try {
-      const config = req.body as SLOConfig;
+      // Express leaves `req.body` undefined when no parser matched the
+      // request (no body, or a content type the server does not parse).
+      // Reading through it must not become a 500.
+      const config = (req.body ?? {}) as Partial<SLOConfig>;
 
       // Validate config
       if (!config.name || !config.target || !config.windowSeconds) {
@@ -125,7 +129,7 @@ export function createSLORoute(): Router {
         return;
       }
 
-      const tracker = registry.register(config);
+      const tracker = registry.register(config as SLOConfig);
       const status = tracker.getStatus();
 
       res.status(201).json({
@@ -136,13 +140,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -174,13 +178,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -192,7 +196,7 @@ export function createSLORoute(): Router {
     try {
       const { name } = req.params;
       const sloName = Array.isArray(name) ? name[0] : name;
-      const { success } = req.body;
+      const { success } = (req.body ?? {}) as { success?: unknown };
 
       if (typeof success !== 'boolean') {
         res.status(400).json({
@@ -229,13 +233,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 
@@ -252,13 +256,13 @@ export function createSLORoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'SLO_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'SLO_ERROR',
+        'The SLO operation could not be completed',
+        error
+      );
     }
   });
 

@@ -7,6 +7,7 @@ description: >-
   sales pipelines, lead qualification, opportunity tracking, sales forecasting, quotas or
   territories, or sales automation.
 category: domains
+license: Apache-2.0
 tags:
   [
     sales,

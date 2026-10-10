@@ -1,0 +1,19 @@
+{
+  "name": "clean-fixture",
+  "private": true,
+  "scripts": {
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "vitest run tests/unit --bail=1",
+    "test:integration": "vitest run tests/integration",
+    "test:mutation": "stryker run",
+    "coverage": "vitest run --coverage"
+  },
+  "jest": {
+    "coverageThreshold": {
+      "global": {
+        "branches": 80,
+        "statements": 85
+      }
+    }
+  }
+}

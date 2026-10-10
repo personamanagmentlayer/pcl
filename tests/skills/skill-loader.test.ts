@@ -33,7 +33,9 @@ const PCLSkillSchema = z.object({
     .optional(),
   tools: z.array(z.string()).optional(),
   dependencies: z.array(z.string()).optional(),
-  complexity: z.enum(['low', 'medium', 'high']).optional(),
+  complexity: z
+    .enum(['beginner', 'intermediate', 'advanced', 'expert'])
+    .optional(),
   conflicts: z.array(z.string()).optional(),
   metadata: z.record(z.any()).optional(),
   config: z.record(z.any()).optional(),
@@ -108,7 +110,7 @@ const completePCLSkill: PCLSkill = {
   ],
   tools: ['Read', 'Write'],
   dependencies: ['BaseSkill'],
-  complexity: 'medium',
+  complexity: 'intermediate',
   conflicts: ['OtherSkill'],
   metadata: {
     author: 'Test Author',
@@ -167,6 +169,20 @@ describe('Skill Loader', () => {
       expect(skill.examples![0].code).toContain('Hello World');
       expect(skill.examples![1].description).toBe('Example 2');
       expect(skill.examples![1].code).toContain('print');
+    });
+
+    it('extracts the same examples from a CRLF file', () => {
+      // 192 of the 201 shipped skills are checked out with \r\n, and the
+      // LF-only pattern found no examples in any of them.
+      const crlf = completeSkillMd.replace(/\r?\n/g, '\r\n');
+      const skill = parseSkillMd(crlf);
+
+      expect(skill.examples).toHaveLength(2);
+      expect(skill.examples![0].description).toBe('Example 1');
+      expect(skill.examples![0].code).toContain('Hello World');
+      expect(skill.examples![1].description).toBe('Example 2');
+      expect(skill.examples![1].code).toContain('print');
+      expect(skill.examples![0].code).not.toContain('\r');
     });
 
     it('should parse comma-separated tools string', () => {

@@ -7,6 +7,7 @@ description: >-
   metrics, or alerting, or when the task involves The Three Pillars of Observability,
   Monitoring Fundamentals, Prometheus Configuration, or Alert Rules.
 category: devops
+license: Apache-2.0
 tags:
   [
     monitoring,

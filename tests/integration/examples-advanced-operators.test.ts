@@ -56,7 +56,12 @@ describe('examples/workflows/advanced-operators.pcl', () => {
       (s) => s.kind === 'WorkflowDeclaration'
     );
 
-    expect(declared).toHaveLength(25);
+    // 25 showcase workflows plus the 17 composed sub-workflows the `::`
+    // sections name — `::` is the only operator that takes a workflow as an
+    // operand, so those names exist nowhere else in the file. The count is
+    // pinned so that a parse error silently dropping a workflow fails here, as
+    // it once did for 4 of them; the equality below is what actually guards it.
+    expect(declared).toHaveLength(42);
     expect(parsedWorkflows).toHaveLength(declared.length);
   });
 

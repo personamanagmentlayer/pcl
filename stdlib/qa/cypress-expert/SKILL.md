@@ -7,6 +7,7 @@ description: >-
   automation, end-to-end testing, or Cypress commands, or when the task involves Cypress
   Framework, Test Structure, Advanced Features, or Custom Commands.
 category: qa
+license: Apache-2.0
 tags:
   [
     testing,

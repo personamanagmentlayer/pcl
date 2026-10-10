@@ -9,15 +9,12 @@ import {
   CompletionItemKind,
   InsertTextFormat,
   MarkupKind,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { CompletionContext, PCLKeyword, SymbolInfo } from './completion-types';
 import {
-  MERGE_STRATEGIES,
-  MODEL_NAMES,
   PCL_KEYWORDS,
-  RESPONSE_FORMATS,
-  THINKING_STYLES,
+  VALUE_VOCABULARIES,
   getPropertiesForType,
 } from './keywords';
 import { getSnippetsForContext } from './snippets';
@@ -172,23 +169,22 @@ export function generateEnumCompletions(
 }
 
 /**
- * Get completion items for specific property values
+ * The values the editor offers after `property: `.
+ *
+ * Driven entirely by {@link VALUE_VOCABULARIES}, so the offered set is the
+ * language's own. It used to be a four-case switch over lists written here:
+ * `merge` offered five values the runtime has no case for, `model`,
+ * `thinking_style` and `response_format` offered values for a `config` block
+ * the grammar never had — and the four vocabularies a persona actually closes
+ * over (`tone`, `depth`, `verbosity`, `output_format`) plus `tier` were offered
+ * nothing at all, which is the half of the drift that is invisible: the editor
+ * stays silent where the compiler is strictest.
  */
 export function getPropertyValueCompletions(
   property: string
 ): CompletionItem[] {
-  switch (property) {
-    case 'merge':
-      return generateEnumCompletions('merge', MERGE_STRATEGIES);
-    case 'model':
-      return generateEnumCompletions('model', MODEL_NAMES);
-    case 'thinking_style':
-      return generateEnumCompletions('thinking_style', THINKING_STYLES);
-    case 'response_format':
-      return generateEnumCompletions('response_format', RESPONSE_FORMATS);
-    default:
-      return [];
-  }
+  const values = VALUE_VOCABULARIES[property];
+  return values ? generateEnumCompletions(property, [...values]) : [];
 }
 
 /**
@@ -317,15 +313,6 @@ function getPropertyDocumentation(
       category: 'Skill category (Technical, Domain, etc.)',
       items: 'List of skill items',
       description: 'Detailed skill description',
-    },
-    config: {
-      model: 'LLM model name (e.g., "claude-sonnet-4")',
-      temperature: 'Temperature parameter (0.0-1.0)',
-      max_tokens: 'Maximum tokens in response',
-      top_p: 'Top-p sampling parameter',
-      top_k: 'Top-k sampling parameter',
-      thinking_style: 'Thinking style (analytical, creative, etc.)',
-      response_format: 'Response format (text, json, markdown, etc.)',
     },
     metadata: {
       category: 'Category classification',

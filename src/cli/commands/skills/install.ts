@@ -7,10 +7,10 @@
 import { writeFile, mkdir } from 'fs/promises';
 import { join } from 'path';
 import { existsSync } from 'fs';
-import { SkillResolver } from '../../../skills/skill-resolver';
-import { toSkillMd } from '../../../skills/skill-loader';
-import { createRegistry } from '../../config/registry';
-import { formatError } from '../../utils/output';
+import { SkillResolver } from '../../../skills/skill-resolver.js';
+import { toSkillMd } from '../../../skills/skill-loader.js';
+import { openRegistryOrExit } from '../../config/registry.js';
+import { formatError } from '../../utils/output.js';
 
 export interface SkillInstallOptions {
   backend?: string;
@@ -31,7 +31,7 @@ export async function skillInstallCommand(
     console.log(`Installing skill: ${skillRef}`);
 
     // Connect to registry
-    const registry = await createRegistry(backend);
+    const registry = await openRegistryOrExit(backend, 'install a skill');
 
     // Create resolver
     const resolver = new SkillResolver({
@@ -43,8 +43,14 @@ export async function skillInstallCommand(
     const result = await resolver.resolve(skillRef);
 
     if (!result.ok) {
-      console.error(formatError('Failed to resolve skill'));
+      console.error(formatError(`Cannot install ${skillRef}`));
       console.error(result.error.message);
+      // What the resolver accepted, so the refusal says how to retry rather
+      // than only that it failed.
+      console.error('\nA skill reference is one of:');
+      console.error('  <name>                     standard library skill');
+      console.error('  @org/package/skill[@ver]   registry artifact');
+      console.error('  ./path/to/SKILL.md         local document');
       process.exit(1);
     }
 
@@ -80,7 +86,9 @@ export async function skillInstallCommand(
 
     console.log('\n✓ Skill installed successfully!');
     console.log(`  Name: ${skill.name}`);
-    console.log(`  Version: ${skill.version || '1.0.0'}`);
+    // The resolved document's own version, or the absence of one. A default
+    // printed here ("1.0.0") is a claim about a file that never carried it.
+    console.log(`  Version: ${skill.version ?? '(not declared by the skill)'}`);
     console.log(`  File: ${filePath}`);
     console.log(`  Source: ${source}`);
 

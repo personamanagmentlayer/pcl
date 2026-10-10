@@ -23,17 +23,40 @@ export class ThreadManager {
   private readonly threads: Map<string, ConversationThread>; // threadId -> thread
   private readonly personaThreads: Map<string, Set<string>>; // personaId -> threadIds
   private readonly activeThreads: Map<string, string>; // personaId -> active threadId
+  /** The cleanup interval, kept so it can be stopped. */
+  private cleanupTimer: ReturnType<typeof setInterval> | null;
 
   constructor(config: Partial<ThreadConfig> = {}) {
     this.config = { ...DEFAULT_THREAD_CONFIG, ...config } as ThreadConfig;
     this.threads = new Map();
     this.personaThreads = new Map();
     this.activeThreads = new Map();
+    this.cleanupTimer = null;
 
     // Start cleanup timer for inactive threads
     if (this.config.autoSummarize) {
       this.startCleanupTimer();
     }
+  }
+
+  /**
+   * Stop the cleanup timer and release every thread.
+   *
+   * `autoSummarize` is on by **default**, so every `new ThreadManager()` used to
+   * open a five-minute interval whose handle was discarded: nothing could stop
+   * it, it kept the manager — and every thread and message in it — reachable
+   * for the life of the process, and it held the Node event loop open so a CLI
+   * run would not exit. The timer is now `unref`ed as well, so an undisposed
+   * manager can no longer keep a process alive on its own.
+   *
+   * Idempotent: disposing twice is not an error.
+   */
+  dispose(): void {
+    if (this.cleanupTimer !== null) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    this.clearAll();
   }
 
   /**
@@ -336,12 +359,16 @@ export class ThreadManager {
    */
   private startCleanupTimer(): void {
     // Run every 5 minutes
-    setInterval(
+    const timer = setInterval(
       () => {
         this.cleanupInactiveThreads();
       },
       5 * 60 * 1000
     );
+
+    // A housekeeping timer must never be the reason a process stays alive.
+    timer.unref?.();
+    this.cleanupTimer = timer;
   }
 
   /**

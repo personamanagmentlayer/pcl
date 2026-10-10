@@ -7,6 +7,7 @@ description: >-
   information, or when the task involves Quantum Mechanics Basics, Quantum Hardware,
   Circuit Design, or Algorithm Implementation.
 category: scientific
+license: Apache-2.0
 tags: [quantum-computing, qiskit, quantum-algorithms, quantum-information]
 allowed-tools:
   - Read

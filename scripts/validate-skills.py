@@ -43,6 +43,39 @@ class SkillValidator:
     # Phrases that make an activation trigger explicit for the agent.
     TRIGGER_PATTERNS = ('use when', 'use this skill when', 'use this skill for')
 
+    # --- §N section cross-references ---------------------------------------
+    # A §N pointer tells the reader to go to a numbered section. Nothing used to
+    # check it: the link checker only sees files, so splitting a reference file
+    # in two could leave a pointer naming a number that now lives in the other
+    # half, and renumbering could leave one naming nothing at all.
+    #
+    # A section is declared by a numbered heading. Measured over this library on
+    # 2026-10-10: 1014 of 1027 internal pointers resolve to such a heading, one
+    # to a bold-numbered line and one to a plain one, so headings are the rule.
+    SECTION_REF = re.compile(r'§\s?(\d+(?:\.\d+)*)')
+    SECTION_HEADING = re.compile(r'^#{2,6}\s+(\d+(?:\.\d+)*)\.?\s+\S', re.M)
+    MARKDOWN_NAME = re.compile(r'([A-Za-z0-9_.-]+\.md)')
+    # A statute, rule or RFC section is an external citation, not a pointer into
+    # this skill. Two discriminators, both narrow and both reported in the
+    # summary so the exclusion stays auditable instead of silent:
+    #   1. a citation cue in the same sentence, before or after the §
+    #      (the cue can follow it: "§20 of Public Law 119-27");
+    #   2. a first-rank number above SECTION_CITATION_FLOOR. The highest section
+    #      number declared anywhere in this library is 20 (measured 2026-10-10),
+    #      so 100 leaves five times the margin while still catching §1002 of
+    #      Regulation B, §1033 of Dodd-Frank and §1026.22 of Regulation Z.
+    SECTION_CITATION_FLOOR = 100
+    SECTION_CITATION_CUE = re.compile(
+        r'''(?ix)
+        C\.?F\.?R\.?  | U\.?S\.?C\.?        | \bReg(?:ulation)?\s+[A-Z]{1,2}\b |
+        \bRegulation\s*\(                   | \bDirective\b | \bArt(?:icle|\.)\s |
+        \bAct\b       | \bPublic\ Law\b     | \bRFC\s*\d*   | \bPATRIOT\b |
+        \bCFPB\b      | \bFinCEN\b          | \bFINRA\b     | \bGDPR\b |
+        \bPSD2\b      | \bMiFID\b           | \bBasel\b     | \bIFRS\b |
+        \bIAS\b       | \bSOX\b             | \bHIPAA\b     | \bUCC\b |
+        \bDodd-Frank\b| \bBSA\b
+        ''')
+
     # --- Security rules ----------------------------------------------------
     # A skill's allowed-tools is a capability grant. An unrestricted shell lets
     # any example in the skill run against the user's machine, so tool grants
@@ -102,6 +135,9 @@ class SkillValidator:
 
         self.errors: List[str] = []
         self.warnings: List[str] = []
+        # §N pointers excluded as external citations, reported in the summary:
+        # an exclusion nobody can see is an exclusion nobody can audit.
+        self.citation_skips = 0
         self.stats: Counter = Counter()
 
     def find_skill_files(self) -> List[Path]:
@@ -323,6 +359,68 @@ class SkillValidator:
 
         return result
 
+    def _check_section_refs(
+        self, file_path: Path, content: str, result: Dict
+    ) -> None:
+        """
+        Check that every §N pointer resolves to a numbered section.
+
+        Two failures are reported, both as errors, because a reader following
+        either one arrives nowhere:
+
+        - a pointer qualified by a file name (``payments.md §7``) whose number
+          is not declared in *that* file - the shape a file split leaves behind;
+        - a bare pointer whose number is declared in no file of the skill.
+
+        External citations are excluded by cue and by number; the count of
+        exclusions is recorded so the rule can be audited rather than trusted.
+
+        Args:
+            file_path: Path to the SKILL.md
+            content: Already-read SKILL.md content
+            result: Validation result to append errors to
+        """
+        documents = list(self._skill_sources(file_path, content))
+        declared: Dict[str, set] = {
+            source.rsplit('/', 1)[-1]: set(self.SECTION_HEADING.findall(text))
+            for source, text in documents
+        }
+        everywhere: set = set().union(*declared.values()) if declared else set()
+
+        for source, text in documents:
+            prose = re.sub(r'`[^`\n]*`', '', self._strip_code_fences(text))
+            for match in self.SECTION_REF.finditer(prose):
+                number = match.group(1)
+                before = prose[max(0, match.start() - 60):match.start()]
+                after = prose[match.end():match.end() + 40]
+
+                if int(number.split('.')[0]) > self.SECTION_CITATION_FLOOR:
+                    self.citation_skips += 1
+                    continue
+                if self.SECTION_CITATION_CUE.search(before) or \
+                        self.SECTION_CITATION_CUE.search(after):
+                    self.citation_skips += 1
+                    continue
+
+                named = [
+                    name for name in self.MARKDOWN_NAME.findall(before)
+                    if name in declared and name != source.rsplit('/', 1)[-1]
+                ]
+                if named:
+                    target = named[-1]
+                    if number not in declared[target]:
+                        result['errors'].append(
+                            f"{source}: section pointer §{number} names "
+                            f"{target}, which declares no such section"
+                        )
+                        result['valid'] = False
+                elif number not in everywhere:
+                    result['errors'].append(
+                        f"{source}: section pointer §{number} resolves to no "
+                        "numbered section in this skill"
+                    )
+                    result['valid'] = False
+
     def _skill_sources(self, file_path: Path, content: str):
         """Yield (label, text) for SKILL.md and each of its reference files.
 
@@ -493,7 +591,12 @@ class SkillValidator:
                 )
 
         # --- progressive disclosure -------------------------------------
-        line_count = content.count('\n') + 1
+        # `count('\n') + 1` counted a phantom final line for every file that
+        # ends with a newline, i.e. every well-formed file: a skill with exactly
+        # SKILL_MAX_LINES real lines was reported as one over and failed. The
+        # budget has to mean what it says, so count the lines a reader and
+        # `wc -l` see. The budget itself is unchanged.
+        line_count = len(content.splitlines())
         if line_count > self.SKILL_MAX_LINES:
             result['errors'].append(
                 f"SKILL.md is {line_count} lines (budget {self.SKILL_MAX_LINES}); "
@@ -507,7 +610,11 @@ class SkillValidator:
             if not self._is_safe_path(ref):
                 continue
             try:
-                ref_lines = ref.read_text(encoding='utf-8', errors='ignore').count('\n') + 1
+                ref_lines = len(
+                    ref.read_text(
+                        encoding='utf-8', errors='ignore'
+                    ).splitlines()
+                )
             except (OSError, IOError):
                 continue
             if ref_lines > self.REFERENCE_MAX_LINES:
@@ -518,15 +625,29 @@ class SkillValidator:
 
         # Code samples routinely contain ](...)-looking text; strip fenced and
         # inline code before scanning so they are not mistaken for links.
-        prose = re.sub(r'`[^`\n]*`', '', self._strip_code_fences(content))
-        for link in re.findall(r'\]\((?!https?://|mailto:|#)([^)\s]+)\)', prose):
-            target = (skill_dir / link.split('#')[0]).resolve()
-            if not self._is_within(target, self.repo_root):
-                result['errors'].append(f"Link escapes the repository: {link}")
-                result['valid'] = False
-            elif not target.exists():
-                result['errors'].append(f"Broken relative link: {link}")
-                result['valid'] = False
+        # A reference file's links are checked too: a reference links to its
+        # siblings, and only SKILL.md used to be scanned.
+        for source, text in self._skill_sources(file_path, content):
+            base = (skill_dir / source).parent
+            prose = re.sub(r'`[^`\n]*`', '', self._strip_code_fences(text))
+            for link in re.findall(
+                r'\]\((?!https?://|mailto:|#)([^)\s]+)\)', prose
+            ):
+                target = (base / link.split('#')[0]).resolve()
+                where = '' if source == file_path.name else f'{source}: '
+                if not self._is_within(target, self.repo_root):
+                    result['errors'].append(
+                        f"{where}Link escapes the repository: {link}"
+                    )
+                    result['valid'] = False
+                elif not target.exists():
+                    result['errors'].append(
+                        f"{where}Broken relative link: {link}"
+                    )
+                    result['valid'] = False
+
+        # --- section cross-references (§N) ------------------------------
+        self._check_section_refs(file_path, content, result)
 
     def validate_all(self) -> Dict:
         """
@@ -617,6 +738,10 @@ class SkillValidator:
         print(f"Valid skills: {total_files - error_count}")
         print(f"Skills with errors: {error_count}")
         print(f"Total warnings: {warning_count}")
+        print(
+            f"Section pointers excluded as external citations: "
+            f"{self.citation_skips}"
+        )
         print(f"\nValidation: {'PASSED' if error_count == 0 else 'FAILED'}")
         print("=" * 70)
 

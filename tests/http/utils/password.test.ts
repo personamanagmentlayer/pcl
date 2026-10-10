@@ -171,11 +171,24 @@ describe('Password Utils', () => {
       expect(needs).toBe(true);
     });
 
-    it.skip('should return true for malformed bcrypt hash', () => {
-      const malformedHash = '$2a$10$invalid';
-      const needs = needsRehash(malformedHash);
+    it.each([
+      ['a truncated salt and digest', '$2a$10$invalid'],
+      ['no digest at all', '$2b$10$'],
+      ['a non-bcrypt string', 'not-a-hash'],
+      ['a plausible prefix only', '$2a$12$abc'],
+      ['a single-digit cost', '$2a$4$' + 'x'.repeat(53)],
+    ])('should return true for a hash with %s', (_label, hash) => {
+      // `bcrypt.getRounds` reads only the cost field, so it reports 10 for
+      // '$2a$10$invalid' and the function used to answer "no rehash needed"
+      // for a hash it could not possibly verify. The shape is checked first
+      // and an unparseable hash fails closed.
+      expect(needsRehash(hash)).toBe(true);
+    });
 
-      expect(needs).toBe(true);
+    it('should return false for a well-formed hash at the current cost', async () => {
+      const hash = await hashPassword('TestPassword123');
+
+      expect(needsRehash(hash)).toBe(false);
     });
 
     it('should check salt rounds correctly', async () => {

@@ -1,0 +1,12 @@
+version = 1
+requires-python = ">=3.14"
+
+[[package]]
+name = "httpx"
+version = "0.30.1"
+sdist = { hash = "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff0" }
+
+[[package]]
+name = "pydantic"
+version = "2.12.3"
+sdist = { hash = "sha256:112233445566778899aabbccddeeff00112233445566778899aabbccddeeff00" }

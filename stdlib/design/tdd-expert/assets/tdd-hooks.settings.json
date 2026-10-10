@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -c 'import json,os,re,sys;d=json.load(sys.stdin);p=str(d.get(\"tool_input\",{}).get(\"file_path\",\"\"));t=bool(re.search(r\"(^|/)(tests?|spec|specs|__tests__)/|(_test|_spec|\\.test|\\.spec)\\.[A-Za-z]+$|(^|/)test_[^/]*\\.py$|Tests?\\.(java|kt|cs)$|_test\\.go$\",p));ph=(os.environ.get(\"TDD_PHASE\") or (open(\".tdd-phase\").read() if os.path.exists(\".tdd-phase\") else \"\")).strip().lower();mode=(os.environ.get(\"TDD_GUARD_MODE\") or \"warn\").strip().lower();ok=(not t) or ph in (\"red\",\"rescue\",\"off\");msg=\"TDD guard: %s is a test file and the phase is %r.\\n\"\"  RED is the only phase that may edit tests (T1, T5).\\n\"\"  If you are starting a new cycle:   echo red > .tdd-phase\\n\"\"  If you are in GREEN: fix the implementation, not the test.\\n\"\"  If you are in REFACTOR: a refactor that needs a test edit is not a refactor.\\n\" % (p, ph or \"unset\");sys.exit(0) if ok else (sys.stderr.write(msg), sys.exit(2 if mode==\"block\" else 1))'",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'cmd=\"${TDD_TEST_CMD:-pytest -x -q --tb=short}\"; set -- $cmd; command -v \"$1\" >/dev/null 2>&1 || exit 0; out=$( { eval \"$cmd\"; } 2>&1 | tail -20 ); case \"$out\" in *failed*|*FAILED*|*error*|*ERROR*) printf \"TDD hook - suite is RED after this edit:\\n%s\\n\" \"$out\" >&2; exit 2 ;; esac; printf \"TDD hook - suite green.\\n%s\\n\" \"$out\"'",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

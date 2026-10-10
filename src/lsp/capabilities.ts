@@ -8,7 +8,7 @@ import {
   TextDocumentSyncKind,
   CompletionOptions,
   ServerCapabilities,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 /**
  * Get server capabilities configuration

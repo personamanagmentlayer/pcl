@@ -500,8 +500,18 @@ db.artifacts.createIndex({ visibility: 1, createdAt: -1 });
 
 ### 1. Registry Interface
 
+> **Design sketch, not current source.** The block below is a proposed shape and
+> has never matched the code: it was labelled `src/registry/types.ts`, a file
+> that held a different model (personas, teams and workflows) and has since been
+> deleted along with its only implementation. The interfaces the code actually
+> uses are `Artifact`, `Query` and `IBackend` in
+> [`src/registry/interfaces.ts`](../../src/registry/interfaces.ts) — there is no
+> `orgId`, `ownerId`, `isLatest`, `sourceCode`, `visibility` or `publishedAt`
+> field in them. Read this section as a target to argue with, and the source as
+> what is true today.
+
 ```typescript
-// src/registry/types.ts
+// Proposed — compare with src/registry/interfaces.ts
 
 export type ArtifactType =
   | 'persona'

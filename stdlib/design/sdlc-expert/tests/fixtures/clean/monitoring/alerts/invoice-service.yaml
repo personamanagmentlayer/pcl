@@ -1,0 +1,29 @@
+# Symptom-based rules only. Every page carries its runbook in the payload.
+groups:
+  - name: invoice-service
+    rules:
+      - alert: InvoiceIssueErrorRateHigh
+        expr: |
+          sum(rate(invoice_issue_errors_total[5m]))
+            / sum(rate(invoice_issue_total[5m])) > 0.02
+        for: 5m
+        labels: { severity: page, service: invoice-service }
+        annotations:
+          summary: "Invoice issue success rate below SLO"
+          runbook: "https://github.com/acme/invoice-service/blob/main/runbooks/invoice-issue-error-rate.md"
+
+      - alert: InvoiceIssueBudgetFastBurn
+        expr: slo:error_budget_burn_rate:1h{slo="invoice-issue-availability"} > 14.4
+        for: 5m
+        labels: { severity: page, service: invoice-service }
+        annotations:
+          summary: "Error budget burning fast enough to exhaust inside the response window"
+          runbook: "https://github.com/acme/invoice-service/blob/main/runbooks/invoice-issue-error-rate.md"
+
+      - alert: AuthFailureSpike
+        expr: sum(rate(auth_failures_total[5m])) by (source) > 20
+        for: 5m
+        labels: { severity: page, service: invoice-service, team: security }
+        annotations:
+          summary: "Authentication failures elevated by source"
+          runbook: "https://github.com/acme/invoice-service/blob/main/runbooks/security/auth-failure-spike.md"

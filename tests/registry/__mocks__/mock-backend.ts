@@ -441,10 +441,6 @@ export class MockBackend implements IBackend {
     return 0.6;
   }
 
-  async get(id: string): Promise<any> {
-    return this.read(id);
-  }
-
   // Helper methods for testing
   clear(): void {
     this.artifacts.clear();

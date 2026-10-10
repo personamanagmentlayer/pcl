@@ -13,6 +13,7 @@
 
 import { Request, Response, Router } from 'express';
 import { getHealthAggregator } from '../../observability/health.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -53,13 +54,13 @@ export function createHealthRoute(): Router {
         });
       }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -91,13 +92,13 @@ export function createHealthRoute(): Router {
         });
       }
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -123,13 +124,13 @@ export function createHealthRoute(): Router {
         data: health,
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 
@@ -172,13 +173,13 @@ export function createHealthRoute(): Router {
           },
         });
       } catch (error) {
-        res.status(500).json({
-          success: false,
-          error: {
-            message: error instanceof Error ? error.message : 'Unknown error',
-            code: 'HEALTH_CHECK_ERROR',
-          },
-        });
+        sendOperationalFailure(
+          res,
+          500,
+          'HEALTH_CHECK_ERROR',
+          'A health check could not be completed',
+          error
+        );
       }
     }
   );
@@ -199,13 +200,13 @@ export function createHealthRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'HEALTH_CHECK_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'HEALTH_CHECK_ERROR',
+        'A health check could not be completed',
+        error
+      );
     }
   });
 

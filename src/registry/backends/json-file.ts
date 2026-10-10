@@ -18,13 +18,20 @@ import {
   randomUUID,
   scryptSync,
 } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { Result } from '../../types';
 import { Err, Ok } from '../../types';
 import type {
   Artifact,
+  ArtifactUpdate,
   IBackend,
   Query,
   SearchCriteria,
@@ -32,6 +39,7 @@ import type {
   Transaction,
   Version,
 } from '../interfaces';
+import { compareVersionsDesc } from '../version/order';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -75,6 +83,26 @@ export class JSONFileBackend implements IBackend {
 
   isConnected(): boolean {
     return this.connected;
+  }
+
+  /**
+   * The error every operation returns before `connect()` has run, or `null`.
+   *
+   * Not a formality. `connect()` is what loads the file into `this.data`; the
+   * constructor leaves it empty. So a `create()` on an unconnected backend
+   * inserted into an empty store and — with `autoSave` on, the default — wrote
+   * that store over the existing file, destroying every artefact in it and
+   * reporting success. The memory backend already refused in this state; this
+   * one has more to lose by not refusing.
+   */
+  private notConnected(): { code: 'CONNECTION_ERROR'; message: string } | null {
+    if (this.connected) return null;
+    return {
+      code: 'CONNECTION_ERROR',
+      message:
+        'Backend not connected: call connect() before using the JSON file ' +
+        'backend, or its stored data will not be loaded.',
+    };
   }
 
   constructor(config: JSONFileConfig) {
@@ -173,19 +201,21 @@ export class JSONFileBackend implements IBackend {
   async create(
     artifact: Omit<Artifact, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<Result<Artifact>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const id = randomUUID();
     const now = new Date();
 
+    // `stats` arrives from the caller — `create` takes everything but the id and
+    // the timestamps — so it is kept. Overwriting it with zeros here silently
+    // discarded the counters of every artefact restored from an export, and no
+    // other backend did that.
     const newArtifact: Artifact = {
       ...artifact,
       id,
       createdAt: now,
       updatedAt: now,
-      stats: {
-        downloads: 0,
-        stars: 0,
-        views: 0,
-      },
     };
 
     // Check for duplicate slug
@@ -212,14 +242,17 @@ export class JSONFileBackend implements IBackend {
   }
 
   async read(id: string): Promise<Result<Artifact | null>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const artifact = this.data.artifacts[id];
     return Ok(artifact || null);
   }
 
-  async update(
-    id: string,
-    updates: Partial<Artifact>
-  ): Promise<Result<Artifact>> {
+  async update(id: string, updates: ArtifactUpdate): Promise<Result<Artifact>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const artifact = this.data.artifacts[id];
     if (!artifact) {
       return Err({
@@ -235,6 +268,12 @@ export class JSONFileBackend implements IBackend {
       id, // Preserve ID
       createdAt: artifact.createdAt, // Preserve creation time
       updatedAt: now,
+      // `metadata` and `stats` merge field by field. A plain spread replaced
+      // them wholesale, so `update(id, { metadata: { name: 'x' } })` — the one
+      // call the `ArtifactUpdate` type exists to express — dropped the
+      // description, the version, the tags and the author.
+      metadata: { ...artifact.metadata, ...updates.metadata },
+      stats: { ...artifact.stats, ...updates.stats },
     };
 
     this.data.artifacts[id] = updated;
@@ -248,12 +287,15 @@ export class JSONFileBackend implements IBackend {
   }
 
   async delete(id: string): Promise<Result<boolean>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const artifact = this.data.artifacts[id];
     if (!artifact) {
-      return Err({
-        code: 'NOT_FOUND',
-        message: `Artifact not found: ${id}`,
-      });
+      // `false`, not an error: deleting something absent is a no-op, which is
+      // what the memory and SQL backends report. Only this one raised, so the
+      // same call succeeded or failed depending on the configured backend.
+      return Ok(false);
     }
 
     // Soft delete
@@ -270,11 +312,12 @@ export class JSONFileBackend implements IBackend {
   }
 
   async purge(id: string): Promise<Result<boolean>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     if (!this.data.artifacts[id]) {
-      return Err({
-        code: 'NOT_FOUND',
-        message: `Artifact not found: ${id}`,
-      });
+      // See `delete`: absent means nothing was purged, not a failure.
+      return Ok(false);
     }
 
     delete this.data.artifacts[id];
@@ -293,12 +336,21 @@ export class JSONFileBackend implements IBackend {
   // ═════════════════════════════════════════════════════════════════════════════
 
   async find(query: Query): Promise<Result<Artifact[]>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     let results = Object.values(this.data.artifacts);
 
     // Apply filters
     if (query.filter) {
       if (query.filter.type) {
-        results = results.filter((a) => a.type === query.filter!.type);
+        // `QueryFilter.type` is `ArtifactType | ArtifactType[]`. A strict
+        // comparison against the whole value meant an array matched nothing,
+        // so a multi-type query returned an empty page instead of a union.
+        const types = Array.isArray(query.filter.type)
+          ? query.filter.type
+          : [query.filter.type];
+        results = results.filter((a) => types.includes(a.type));
       }
 
       if (query.filter.tags && query.filter.tags.length > 0) {
@@ -306,6 +358,23 @@ export class JSONFileBackend implements IBackend {
           query.filter!.tags!.some((tag: string) =>
             a.metadata.tags.includes(tag)
           )
+        );
+      }
+
+      // Skills and organization were declared on `QueryFilter` and ignored
+      // here, which is worse than unsupported: the filter was dropped and the
+      // caller got every artefact back as though all of them matched.
+      if (query.filter.skills && query.filter.skills.length > 0) {
+        results = results.filter((a) =>
+          query.filter!.skills!.some((skill: string) =>
+            (a.metadata.skills ?? []).includes(skill)
+          )
+        );
+      }
+
+      if (query.filter.organization) {
+        results = results.filter(
+          (a) => a.metadata.organization === query.filter!.organization
         );
       }
 
@@ -357,6 +426,12 @@ export class JSONFileBackend implements IBackend {
             aVal = a.stats.stars;
             bVal = b.stats.stars;
             break;
+          // `views` is one of the six fields `QuerySort` accepts; falling to
+          // the default meant sorting by it silently did nothing.
+          case 'views':
+            aVal = a.stats.views;
+            bVal = b.stats.views;
+            break;
           default:
             return 0;
         }
@@ -388,6 +463,9 @@ export class JSONFileBackend implements IBackend {
   }
 
   async count(query: Query): Promise<Result<number>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const result = await this.find({ ...query, pagination: undefined });
     if (!result.ok) {
       return Err(result.error);
@@ -396,6 +474,9 @@ export class JSONFileBackend implements IBackend {
   }
 
   async exists(id: string): Promise<Result<boolean>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     return Ok(!!this.data.artifacts[id]);
   }
 
@@ -403,6 +484,9 @@ export class JSONFileBackend implements IBackend {
    * Search artifacts using text search
    */
   async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     let results = Object.values(this.data.artifacts);
 
     // Apply filters first
@@ -625,6 +709,28 @@ export class JSONFileBackend implements IBackend {
   async createVersion(
     version: Omit<Version, 'createdAt'>
   ): Promise<Result<Version>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
+    // Both checks existed on the memory backend only, so the same call created
+    // an orphan version row here, and a second row for a version that already
+    // existed — after which `getVersion` returned whichever was written first.
+    const artifact = this.data.artifacts[version.artifactId];
+    if (!artifact) {
+      return Err({
+        code: 'NOT_FOUND',
+        message: `Artifact with ID "${version.artifactId}" not found`,
+      });
+    }
+
+    const existing = this.data.versions[version.artifactId] ?? [];
+    if (existing.some((v) => v.version === version.version)) {
+      return Err({
+        code: 'DUPLICATE',
+        message: `Version "${version.version}" already exists for artifact "${version.artifactId}"`,
+      });
+    }
+
     const now = new Date();
     const newVersion: Version = {
       ...version,
@@ -646,11 +752,12 @@ export class JSONFileBackend implements IBackend {
   }
 
   async listVersions(artifactId: string): Promise<Result<Version[]>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const versions = this.data.versions[artifactId] || [];
     return Ok(
-      [...versions].sort(
-        (a, b) => b.createdAt.getTime() - a.createdAt.getTime()
-      )
+      [...versions].sort((a, b) => compareVersionsDesc(a.version, b.version))
     );
   }
 
@@ -658,6 +765,9 @@ export class JSONFileBackend implements IBackend {
     artifactId: string,
     version: string
   ): Promise<Result<Version | null>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     const versions = this.data.versions[artifactId] || [];
     const found = versions.find((v) => v.version === version);
     return Ok(found || null);
@@ -668,20 +778,60 @@ export class JSONFileBackend implements IBackend {
   // ═════════════════════════════════════════════════════════════════════════════
 
   async beginTransaction(): Promise<Result<Transaction>> {
-    // Simple snapshot-based transactions
-    const snapshot = JSON.parse(JSON.stringify(this.data));
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
+    // Simple snapshot-based transactions. Serialised through JSON, so the
+    // snapshot's dates come back as strings and have to be revived — restoring
+    // the raw parse left `createdAt` a string and every later `getTime()` threw.
+    const snapshot = this.deserialize(JSON.parse(JSON.stringify(this.data)));
     const transactionId = randomUUID();
+
+    // A transaction finishes exactly once. Without this state these two
+    // closures could both run: a `rollback()` after a successful `commit()`
+    // restored the pre-transaction snapshot over committed data and reported
+    // success, and a second `commit()` wrote it back again. The memory and
+    // SQLite transactions already refused; this one did not.
+    let committed = false;
+    let rolledBack = false;
+
+    const finished = (): Result<void> | null => {
+      if (committed) {
+        return Err({
+          code: 'TRANSACTION_ERROR',
+          message: `Transaction ${transactionId} already committed`,
+        });
+      }
+      if (rolledBack) {
+        return Err({
+          code: 'TRANSACTION_ERROR',
+          message: `Transaction ${transactionId} already rolled back`,
+        });
+      }
+      return null;
+    };
 
     return Ok({
       id: transactionId,
       commit: async () => {
+        const already = finished();
+        if (already) return already;
+
+        committed = true;
         if (this.config.autoSave) {
           this.save();
         }
         return Ok(undefined);
       },
       rollback: async () => {
+        const already = finished();
+        if (already) return already;
+
+        rolledBack = true;
         this.data = snapshot;
+        if (this.config.autoSave) {
+          this.save();
+        }
         return Ok(undefined);
       },
     });
@@ -817,6 +967,9 @@ export class JSONFileBackend implements IBackend {
    * Manually trigger a save (useful when autoSave is false)
    */
   async flush(): Promise<Result<void>> {
+    const closed = this.notConnected();
+    if (closed) return Err(closed);
+
     try {
       this.save();
       return Ok(undefined);
@@ -835,8 +988,9 @@ export class JSONFileBackend implements IBackend {
     if (!existsSync(this.config.filePath)) {
       return 0;
     }
-    const stats = require('fs').statSync(this.config.filePath);
-    return stats.size;
+    // `require` is not defined in this package's ESM output: this line threw
+    // `ReferenceError` once built, while passing under the test transform.
+    return statSync(this.config.filePath).size;
   }
 
   /**

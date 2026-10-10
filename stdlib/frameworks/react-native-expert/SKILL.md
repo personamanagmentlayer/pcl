@@ -18,6 +18,7 @@ tags:
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # React Native Expert

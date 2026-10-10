@@ -9,6 +9,20 @@
 import { parse as parseYAML } from 'yaml';
 
 /**
+ * How demanding a skill is, as `complexity:` in a SKILL.md frontmatter.
+ *
+ * Spelled identically to `SkillComplexity` in src/registry/skill-metadata, so
+ * `pcl skill publish` can carry the document's value into the artifact metadata
+ * that `pcl skill search --complexity` filters on. Declared here rather than
+ * imported to keep the loader free of a registry dependency.
+ */
+export type SkillComplexityLevel =
+  | 'beginner'
+  | 'intermediate'
+  | 'advanced'
+  | 'expert';
+
+/**
  * Skill metadata from YAML frontmatter
  * Supports both Claude Code and Agent Skills specifications
  */
@@ -35,7 +49,13 @@ export interface SkillMetadata {
   conflicts?: string | string[]; // Comma-delimited or array
   version?: string;
   category?: string;
-  complexity?: 'low' | 'medium' | 'high';
+  /**
+   * One of the four levels of `SkillComplexity` (src/registry/skill-metadata).
+   * The same four are what the LSP completes for this frontmatter field and
+   * what `pcl skill create --complexity` writes; this union said
+   * `low | medium | high`, a fifth vocabulary nothing produced or consumed.
+   */
+  complexity?: SkillComplexityLevel;
 }
 
 /**
@@ -53,7 +73,7 @@ export interface PCLSkill {
   }>;
   tools?: string[];
   dependencies?: string[];
-  complexity?: 'low' | 'medium' | 'high';
+  complexity?: SkillComplexityLevel;
   conflicts?: string[];
   metadata?: {
     author?: string;
@@ -295,6 +315,13 @@ export function toSkillMd(skill: PCLSkill): string {
 
 /**
  * Extract code examples from markdown
+ *
+ * CRLF-tolerant, like `parseSkillMd`'s frontmatter split. An LF-only pattern
+ * found 7 examples across the 201 shipped skills because 192 of those files are
+ * checked out with `\r\n`: every `### heading` + fenced block in them was
+ * invisible, so `pcl skill info` listed no examples and the Agent Skills check
+ * warned "No examples provided" for skills full of them (measured 2026-10-10).
+ * The heading is `[^\r\n]+?` rather than `.+?` so it cannot swallow the `\r`.
  */
 function extractExamples(
   markdown: string
@@ -302,7 +329,8 @@ function extractExamples(
   const examples: Array<{ description: string; code: string }> = [];
 
   // Match ### headings followed by code blocks
-  const pattern = /###\s+(.+?)\n\n```(?:\w+)?\n([\s\S]+?)\n```/g;
+  const pattern =
+    /###[ \t]+([^\r\n]+?)\r?\n\r?\n```(?:\w+)?\r?\n([\s\S]+?)\r?\n```/g;
   let match;
 
   while ((match = pattern.exec(markdown)) !== null) {

@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { Location } from 'vscode-languageserver/node';
+import { Location } from 'vscode-languageserver/node.js';
 import { URI } from 'vscode-uri';
 import { findSkillFiles } from '../skills/skill-discovery';
 import { parseSkillMd } from '../skills/skill-loader';

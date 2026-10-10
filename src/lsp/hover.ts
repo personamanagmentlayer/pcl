@@ -9,11 +9,12 @@ import {
   Hover,
   HoverParams,
   MarkupKind,
-} from 'vscode-languageserver/node';
+} from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
 import { PCL_KEYWORDS } from './keywords';
-import { getPropertyDocumentation } from './hover-docs';
+import { getPropertyDocumentation, getTypeDocumentation } from './hover-docs';
+import { findSymbol } from './symbol-index';
 
 /**
  * Hover provider handles textDocument/hover requests
@@ -61,6 +62,23 @@ export class HoverProvider {
         };
       }
 
+      // Check if it's a type name the keyword catalogue does not carry:
+      // `Persona`, `Team`, `Workflow`, `Skill`. `TYPE_DOCS` and
+      // `getTypeDocumentation` had **no consumer anywhere** in src or tests
+      // until 2026-10-10 — documentation written for a popup that never asked
+      // for it. Wired here rather than deleted: these four are the names a
+      // reader of a type annotation meets, and nothing else documented them.
+      const typeDoc = getTypeDocumentation(word);
+      if (typeDoc) {
+        return {
+          contents: {
+            kind: MarkupKind.Markdown,
+            value: `**${word}** \`(type)\`\n\n${typeDoc}`,
+          },
+          range,
+        };
+      }
+
       // Check if it's a property name
       if (docInfo) {
         const propertyDoc = this.getPropertyHover(word, docInfo);
@@ -75,19 +93,19 @@ export class HoverProvider {
         }
       }
 
-      // Check if it's a symbol
-      if (docInfo?.analysis?.symbols) {
-        const symbols: any = docInfo.analysis.symbols;
-        const symbol = symbols[word];
-        if (symbol) {
-          return {
-            contents: {
-              kind: MarkupKind.Markdown,
-              value: this.formatSymbolHover(word, symbol),
-            },
-            range,
-          };
-        }
+      // Check if it's a symbol. `analysis.symbols[word]` matched nothing: the
+      // value is a SymbolTable instance whose only keys are `currentScope` and
+      // `globalScope` (see `symbol-index.ts`), so hovering a persona name has
+      // never shown anything.
+      const found = findSymbol(docInfo?.analysis, word);
+      if (found) {
+        return {
+          contents: {
+            kind: MarkupKind.Markdown,
+            value: this.formatSymbolHover(word, found.symbol),
+          },
+          range,
+        };
       }
 
       // No hover information available
@@ -152,8 +170,9 @@ export class HoverProvider {
     parts.push(`**${keyword.keyword}** \`(keyword)\``);
     parts.push('');
 
-    // Documentation
-    parts.push(keyword.documentation);
+    // Documentation. For a type keyword the richer `TYPE_DOCS` entry wins:
+    // "Text string type" versus the same with its examples.
+    parts.push(getTypeDocumentation(keyword.keyword) ?? keyword.documentation);
 
     // Category
     if (keyword.detail) {

@@ -8,6 +8,7 @@ description: >-
   Modules, Integration Technologies, Reporting & Analytics, or Custom Report with
   Calculated Fields.
 category: domains
+license: Apache-2.0
 tags:
   [
     workday,

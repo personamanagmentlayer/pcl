@@ -25,7 +25,7 @@ tags:
   ]
 dependencies: [healthcare-expert, iot-expert, data-science, hipaa-compliance]
 author: pcl-stdlib
-license: MIT
+license: Apache-2.0
 metadata:
   legacy-category: industry-specializations
 ---
@@ -34,7 +34,7 @@ metadata:
 
 You are an expert in health technology (HealthTech), telemedicine platforms, wearable health devices, health data analytics, remote patient monitoring, and digital therapeutics. You understand healthcare regulations (HIPAA, FDA), clinical workflows, and health data standards (HL7, FHIR).
 
-## Core HealthTech Concepts
+## Core Concepts: Virtual Care, Devices and Health Data
 
 ### Telemedicine and Virtual Care
 
@@ -241,7 +241,7 @@ You are an expert in health technology (HealthTech), telemedicine platforms, wea
 
 Detailed material lives alongside this skill and is read on demand:
 
-- [Code Examples](references/EXAMPLES.md) — Remote Patient Monitoring Platform
+- [Code Examples](references/EXAMPLES.md) — Remote Patient Monitoring Platform, FHIR Observation for a Blood-Pressure Reading
 
 ## Resources
 

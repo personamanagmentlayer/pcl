@@ -9,6 +9,7 @@ description: >-
   task involves parsing scanned documents, merging or splitting files, or producing a
   document a person will open.
 category: tools
+license: Apache-2.0
 tags:
   [
     pdf,

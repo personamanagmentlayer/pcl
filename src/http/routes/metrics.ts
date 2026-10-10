@@ -13,6 +13,7 @@
 
 import { Router, Request, Response } from 'express';
 import { getPrometheusExporter } from '../../observability/telemetry.js';
+import { sendOperationalFailure } from '../utils/route-error.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -56,13 +57,13 @@ export function createMetricsRoute(): Router {
         },
       });
     } catch (error) {
-      res.status(500).json({
-        success: false,
-        error: {
-          message: error instanceof Error ? error.message : 'Unknown error',
-          code: 'METRICS_ERROR',
-        },
-      });
+      sendOperationalFailure(
+        res,
+        500,
+        'METRICS_ERROR',
+        'Could not read the metrics exporter state',
+        error
+      );
     }
   });
 

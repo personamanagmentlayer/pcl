@@ -17,8 +17,18 @@ vi.mock('fs/promises');
 vi.mock('glob');
 vi.mock('../../../src/parser');
 vi.mock('../../../src/codegen', () => ({
+  // The build passes the program's declarations as the third argument, so a
+  // `requires(...)` fragment and an `extends` parent reach the written prompt.
+  // Mocked away, the omission this mock once hid was invisible: the prompt is
+  // asserted to carry the context it was built with.
+  collectGenerationContext: vi.fn(() => ({
+    personas: new Map(),
+    skills: new Map(),
+  })),
   generatePrompt: vi.fn(
-    (persona) => `PROMPT for ${persona.id?.name || 'persona'}`
+    (persona, _options, context) =>
+      `PROMPT for ${persona.id?.name || 'persona'}` +
+      (context ? ' [with context]' : ' [NO CONTEXT]')
   ),
   generateJSON: vi.fn(() => '{"type": "program"}'),
   generateMarkdown: vi.fn(() => '# Documentation'),
@@ -245,6 +255,20 @@ describe('PCL Build Command', () => {
       expect(writeFile).toHaveBeenCalledWith(
         expect.stringContaining('TEST.prompt.txt'),
         expect.stringContaining('PROMPT for TEST'),
+        'utf-8'
+      );
+    });
+
+    it('builds the prompt with the program declarations, not without', async () => {
+      setupValidBuild();
+
+      await buildCommand({ target: 'prompt' });
+
+      // Without the context, `requires(...)` and `extends` resolve to nothing
+      // and the written file loses every fragment and inherited property.
+      expect(writeFile).toHaveBeenCalledWith(
+        expect.stringContaining('TEST.prompt.txt'),
+        expect.stringContaining('[with context]'),
         'utf-8'
       );
     });

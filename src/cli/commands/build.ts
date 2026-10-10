@@ -11,6 +11,7 @@ import type { PersonaDeclaration } from '../../ast';
 import type { BuildTarget, PCLPackage } from '../../build/package-format.js';
 import { validatePackage } from '../../build/package-format.js';
 import {
+  collectGenerationContext,
   generateJSON,
   generateMarkdown,
   generatePrompt,
@@ -19,18 +20,11 @@ import {
 import { parseSource } from '../../loader';
 
 // Color utilities
-const colors = {
-  reset: '\x1b[0m',
-  green: '\x1b[32m',
-  cyan: '\x1b[36m',
-  yellow: '\x1b[33m',
-  red: '\x1b[31m',
-  dim: '\x1b[2m',
-};
-
-function color(c: keyof typeof colors, text: string): string {
-  return `${colors[c]}${text}${colors.reset}`;
-}
+// A local colour table with an unconditional `color()` stood here, so every
+// line this command printed stayed coloured under `--no-color`, under
+// NO_COLOR and on a pipe. The shared helper is the one `--no-color` switches
+// off; the keys used here all exist in it.
+import { color } from '../utils/colors.js';
 
 interface BuildOptions {
   config?: string; // Path to pcl.json
@@ -196,8 +190,14 @@ async function buildTarget(
         return;
       }
 
+      // The program's other declarations, or `requires(...)` and `extends`
+      // resolve to nothing and the built prompt silently loses every inherited
+      // property and every fragment's verified constraint — in a file written
+      // to disk, where nobody would notice.
+      const context = collectGenerationContext(program);
+
       for (const persona of personas) {
-        output = generatePrompt(persona as PersonaDeclaration);
+        output = generatePrompt(persona as PersonaDeclaration, {}, context);
         extension = '.prompt.txt';
 
         const personaName = (persona as PersonaDeclaration).id.name;

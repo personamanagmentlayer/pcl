@@ -14,6 +14,7 @@ import {
   getLatestVersion,
   compareVersionDetails,
 } from '../../../src/http/services/version.service';
+import { createArtifact } from '../../../src/http/services/artifact.service';
 import type {
   CreateVersionInput,
   UpdateVersionInput,
@@ -49,10 +50,51 @@ function createTestVersionInput(
 
 const TEST_USER_ID = 'user_test_456';
 
+// ============================================================================
+// Owned artifacts
+// ============================================================================
+
+/**
+ * Create an artifact owned by TEST_USER_ID and return its id.
+ *
+ * The version service authorizes every mutation against the parent artifact's
+ * author, so a version can only be created under an artifact that exists and
+ * belongs to the caller. Labels are cached: two calls with the same label name
+ * the same artifact.
+ */
+const ownedArtifacts = new Map<string, string>();
+
+async function ownedArtifact(label: string): Promise<string> {
+  const cached = ownedArtifacts.get(label);
+  if (cached) {
+    return cached;
+  }
+
+  const artifact = await createArtifact(
+    {
+      type: 'persona',
+      metadata: {
+        name: `Version Fixture ${label}`,
+        description: `Artifact owned by the version service test suite (${label})`,
+        version: '1.0.0',
+        tags: [],
+      },
+      source: 'persona Fixture { name: "Fixture" }',
+      published: true,
+    },
+    TEST_USER_ID,
+    'version-test-owner'
+  );
+
+  ownedArtifacts.set(label, artifact.id);
+  return artifact.id;
+}
+
 // Generate unique artifact ID for each test to avoid version conflicts
 let testCounter = 0;
-function getUniqueArtifactId(): string {
-  return `artifact_test_${Date.now()}_${testCounter++}`;
+async function getUniqueArtifactId(): Promise<string> {
+  // Counter only, no wall clock: the suite must be reproducible.
+  return ownedArtifact(`unique_${testCounter++}`);
 }
 
 // ============================================================================
@@ -64,14 +106,14 @@ describe('Version Creation', () => {
     it('should create a new version successfully', async () => {
       const input = createTestVersionInput();
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
 
       expect(result).toBeDefined();
       expect(result.id).toMatch(/^version_/);
-      expect(result.artifactId).toMatch(/^artifact_test_/);
+      expect(result.artifactId).toMatch(/^artifact_/);
       expect(result.version).toBe('1.0.0');
       expect(result.source).toBe(input.source);
       expect(result.published).toBe(true);
@@ -86,7 +128,7 @@ describe('Version Creation', () => {
         published: false,
       });
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
@@ -106,7 +148,7 @@ describe('Version Creation', () => {
         metadata,
       });
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
@@ -125,7 +167,7 @@ describe('Version Creation', () => {
         metadata,
       });
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
@@ -139,7 +181,7 @@ describe('Version Creation', () => {
     it('should initialize downloads to 0', async () => {
       const input = createTestVersionInput({ version: '1.0.2' });
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
@@ -151,7 +193,7 @@ describe('Version Creation', () => {
       const before = new Date();
       const input = createTestVersionInput({ version: '1.0.3' });
       const result = await createVersion(
-        getUniqueArtifactId(),
+        await getUniqueArtifactId(),
         input,
         TEST_USER_ID
       );
@@ -168,7 +210,7 @@ describe('Version Creation', () => {
 
   describe('createVersion - duplicate prevention', () => {
     it('should prevent duplicate versions', async () => {
-      const artifactId = 'artifact_duplicate_test';
+      const artifactId = await ownedArtifact('duplicate_test');
       const input = createTestVersionInput({ version: '1.0.0' });
 
       await createVersion(artifactId, input, TEST_USER_ID);
@@ -184,18 +226,21 @@ describe('Version Creation', () => {
     it('should allow same version for different artifacts', async () => {
       const input = createTestVersionInput({ version: '1.0.0' });
 
-      const result1 = await createVersion('artifact_a', input, TEST_USER_ID);
-      const result2 = await createVersion('artifact_b', input, TEST_USER_ID);
+      const artifactA = await ownedArtifact('a');
+      const artifactB = await ownedArtifact('b');
 
-      expect(result1.artifactId).toBe('artifact_a');
-      expect(result2.artifactId).toBe('artifact_b');
+      const result1 = await createVersion(artifactA, input, TEST_USER_ID);
+      const result2 = await createVersion(artifactB, input, TEST_USER_ID);
+
+      expect(result1.artifactId).toBe(artifactA);
+      expect(result2.artifactId).toBe(artifactB);
       expect(result1.version).toBe(result2.version);
     });
   });
 
   describe('createVersion - semver validation', () => {
     it('should enforce newer version requirement', async () => {
-      const artifactId = 'artifact_semver_test';
+      const artifactId = await ownedArtifact('semver_test');
 
       await createVersion(
         artifactId,
@@ -216,7 +261,7 @@ describe('Version Creation', () => {
     });
 
     it('should allow incrementing major version', async () => {
-      const artifactId = 'artifact_major_test';
+      const artifactId = await ownedArtifact('major_test');
 
       await createVersion(
         artifactId,
@@ -234,7 +279,7 @@ describe('Version Creation', () => {
     });
 
     it('should allow incrementing minor version', async () => {
-      const artifactId = 'artifact_minor_test';
+      const artifactId = await ownedArtifact('minor_test');
 
       await createVersion(
         artifactId,
@@ -252,7 +297,7 @@ describe('Version Creation', () => {
     });
 
     it('should allow incrementing patch version', async () => {
-      const artifactId = 'artifact_patch_test';
+      const artifactId = await ownedArtifact('patch_test');
 
       await createVersion(
         artifactId,
@@ -270,7 +315,7 @@ describe('Version Creation', () => {
     });
 
     it('should reject equal version', async () => {
-      const artifactId = 'artifact_equal_test';
+      const artifactId = await ownedArtifact('equal_test');
 
       await createVersion(
         artifactId,
@@ -296,8 +341,9 @@ describe('Version Creation', () => {
 describe('Version Retrieval', () => {
   describe('getVersionById', () => {
     it('should retrieve version by ID', async () => {
+      const artifactId = await ownedArtifact('retrieve');
       const created = await createVersion(
-        'artifact_retrieve',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
@@ -319,7 +365,7 @@ describe('Version Retrieval', () => {
 
   describe('getArtifactVersion', () => {
     it('should retrieve specific version by version string', async () => {
-      const artifactId = 'artifact_specific';
+      const artifactId = await ownedArtifact('specific');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0' }),
@@ -338,7 +384,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should retrieve latest published version with "latest" keyword', async () => {
-      const artifactId = 'artifact_latest';
+      const artifactId = await ownedArtifact('latest');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: true }),
@@ -357,7 +403,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should skip unpublished versions when fetching latest', async () => {
-      const artifactId = 'artifact_latest_published';
+      const artifactId = await ownedArtifact('latest_published');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: true }),
@@ -384,7 +430,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should throw error when no published versions exist', async () => {
-      const artifactId = 'artifact_no_published';
+      const artifactId = await ownedArtifact('no_published');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: false }),
@@ -402,7 +448,7 @@ describe('Version Retrieval', () => {
 
   describe('getLatestVersion', () => {
     it('should get latest published version by default', async () => {
-      const artifactId = 'artifact_get_latest';
+      const artifactId = await ownedArtifact('get_latest');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: true }),
@@ -420,7 +466,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should include unpublished when publishedOnly is false', async () => {
-      const artifactId = 'artifact_latest_unpub';
+      const artifactId = await ownedArtifact('latest_unpub');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: true }),
@@ -447,7 +493,7 @@ describe('Version Retrieval', () => {
 
   describe('listArtifactVersions', () => {
     it('should list all versions of an artifact', async () => {
-      const artifactId = 'artifact_list';
+      const artifactId = await ownedArtifact('list');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0' }),
@@ -471,7 +517,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should return versions sorted by semver (newest first)', async () => {
-      const artifactId = 'artifact_sorted';
+      const artifactId = await ownedArtifact('sorted');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0' }),
@@ -503,7 +549,7 @@ describe('Version Retrieval', () => {
     });
 
     it('should include both published and unpublished versions', async () => {
-      const artifactId = 'artifact_mixed';
+      const artifactId = await ownedArtifact('mixed');
       await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0', published: true }),
@@ -529,14 +575,16 @@ describe('Version Retrieval', () => {
 describe('Version Update', () => {
   describe('updateVersion', () => {
     it('should update version source', async () => {
+      const artifactId = await ownedArtifact('update');
       const created = await createVersion(
-        'artifact_update',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
 
       const newSource = 'persona UpdatedPersona { name: "Updated" }';
       const updated = await updateVersion(
+        artifactId,
         created.id,
         { source: newSource },
         TEST_USER_ID
@@ -547,13 +595,15 @@ describe('Version Update', () => {
     });
 
     it('should update published status', async () => {
+      const artifactId = await ownedArtifact('pub_update');
       const created = await createVersion(
-        'artifact_pub_update',
+        artifactId,
         createTestVersionInput({ version: '1.0.0', published: false }),
         TEST_USER_ID
       );
 
       const updated = await updateVersion(
+        artifactId,
         created.id,
         { published: true },
         TEST_USER_ID
@@ -563,13 +613,15 @@ describe('Version Update', () => {
     });
 
     it('should update metadata', async () => {
+      const artifactId = await ownedArtifact('meta_update');
       const created = await createVersion(
-        'artifact_meta_update',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
 
       const updated = await updateVersion(
+        artifactId,
         created.id,
         {
           metadata: {
@@ -585,8 +637,9 @@ describe('Version Update', () => {
     });
 
     it('should merge metadata with existing', async () => {
+      const artifactId = await ownedArtifact('meta_merge');
       const created = await createVersion(
-        'artifact_meta_merge',
+        artifactId,
         createTestVersionInput({
           version: '1.0.0',
           metadata: createTestMetadata({
@@ -599,6 +652,7 @@ describe('Version Update', () => {
       );
 
       const updated = await updateVersion(
+        artifactId,
         created.id,
         {
           metadata: { breaking: true },
@@ -612,8 +666,9 @@ describe('Version Update', () => {
     });
 
     it('should update timestamp', async () => {
+      const artifactId = await ownedArtifact('timestamp');
       const created = await createVersion(
-        'artifact_timestamp',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
@@ -622,6 +677,7 @@ describe('Version Update', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       const updated = await updateVersion(
+        artifactId,
         created.id,
         { source: 'new source' },
         TEST_USER_ID
@@ -634,7 +690,12 @@ describe('Version Update', () => {
 
     it('should throw error for non-existent version', async () => {
       await expect(
-        updateVersion('version_nonexistent', { published: true }, TEST_USER_ID)
+        updateVersion(
+          await ownedArtifact('update_missing'),
+          'version_nonexistent',
+          { published: true },
+          TEST_USER_ID
+        )
       ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
@@ -650,13 +711,14 @@ describe('Version Update', () => {
 describe('Version Deletion', () => {
   describe('deleteVersion', () => {
     it('should delete version', async () => {
+      const artifactId = await ownedArtifact('delete');
       const created = await createVersion(
-        'artifact_delete',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
 
-      await deleteVersion(created.id, TEST_USER_ID);
+      await deleteVersion(artifactId, created.id, TEST_USER_ID);
 
       await expect(getVersionById(created.id)).rejects.toMatchObject({
         statusCode: 404,
@@ -665,7 +727,7 @@ describe('Version Deletion', () => {
     });
 
     it('should remove version from artifact listing', async () => {
-      const artifactId = 'artifact_delete_list';
+      const artifactId = await ownedArtifact('delete_list');
       const v1 = await createVersion(
         artifactId,
         createTestVersionInput({ version: '1.0.0' }),
@@ -677,7 +739,7 @@ describe('Version Deletion', () => {
         TEST_USER_ID
       );
 
-      await deleteVersion(v1.id, TEST_USER_ID);
+      await deleteVersion(artifactId, v1.id, TEST_USER_ID);
 
       const list = await listArtifactVersions(artifactId);
       expect(list.total).toBe(1);
@@ -686,7 +748,11 @@ describe('Version Deletion', () => {
 
     it('should throw error for non-existent version', async () => {
       await expect(
-        deleteVersion('version_nonexistent', TEST_USER_ID)
+        deleteVersion(
+          await ownedArtifact('delete_missing'),
+          'version_nonexistent',
+          TEST_USER_ID
+        )
       ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
@@ -702,8 +768,9 @@ describe('Version Deletion', () => {
 describe('Download Tracking', () => {
   describe('trackVersionDownload', () => {
     it('should increment download count', async () => {
+      const artifactId = await ownedArtifact('download');
       const created = await createVersion(
-        'artifact_download',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
@@ -720,8 +787,9 @@ describe('Download Tracking', () => {
     });
 
     it('should track multiple downloads', async () => {
+      const artifactId = await ownedArtifact('multi_download');
       const created = await createVersion(
-        'artifact_multi_download',
+        artifactId,
         createTestVersionInput({ version: '1.0.0' }),
         TEST_USER_ID
       );
@@ -835,7 +903,7 @@ describe('Semver Comparison', () => {
 
 describe('Edge Cases', () => {
   it('should handle artifact with single version', async () => {
-    const artifactId = 'artifact_single';
+    const artifactId = await ownedArtifact('single');
     await createVersion(
       artifactId,
       createTestVersionInput({ version: '1.0.0' }),
@@ -851,7 +919,7 @@ describe('Edge Cases', () => {
 
   it('should handle version 0.0.1', async () => {
     const result = await createVersion(
-      'artifact_zero',
+      await ownedArtifact('zero'),
       createTestVersionInput({ version: '0.0.1' }),
       TEST_USER_ID
     );
@@ -861,7 +929,7 @@ describe('Edge Cases', () => {
 
   it('should handle large version numbers', async () => {
     const result = await createVersion(
-      'artifact_large',
+      await ownedArtifact('large'),
       createTestVersionInput({ version: '999.999.999' }),
       TEST_USER_ID
     );
@@ -871,7 +939,7 @@ describe('Edge Cases', () => {
 
   it('should handle minimal source code', async () => {
     const result = await createVersion(
-      'artifact_minimal',
+      await ownedArtifact('minimal'),
       createTestVersionInput({
         version: '1.0.0',
         source: 'minimal123', // 10 characters minimum
@@ -884,7 +952,7 @@ describe('Edge Cases', () => {
 
   it('should handle empty metadata', async () => {
     const result = await createVersion(
-      'artifact_empty_meta',
+      await ownedArtifact('empty_meta'),
       createTestVersionInput({
         version: '1.0.0',
         metadata: {
@@ -900,16 +968,17 @@ describe('Edge Cases', () => {
   });
 
   it('should handle concurrent version updates', async () => {
+    const artifactId = await ownedArtifact('concurrent');
     const created = await createVersion(
-      'artifact_concurrent',
+      artifactId,
       createTestVersionInput({ version: '1.0.0' }),
       TEST_USER_ID
     );
 
     // Simulate concurrent updates
     const [update1, update2] = await Promise.all([
-      updateVersion(created.id, { published: true }, TEST_USER_ID),
-      updateVersion(created.id, { published: false }, TEST_USER_ID),
+      updateVersion(artifactId, created.id, { published: true }, TEST_USER_ID),
+      updateVersion(artifactId, created.id, { published: false }, TEST_USER_ID),
     ]);
 
     // Last write wins

@@ -549,3 +549,98 @@ def example_adaptive_learning():
 if __name__ == "__main__":
     example_adaptive_learning()
 ```
+
+### Weighted Grade Book and a FERPA-Safe Export
+
+Demonstrates a category-weighted course grade that distinguishes missing work
+from excused work, and the de-identified export that lets the same learner
+records leave the system without carrying direct identifiers.
+
+```python
+import hashlib
+import hmac
+import os
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Dict, List, Optional
+
+# Weights are a property of the course, declared once. Categories that have
+# nothing graded yet are renormalised away rather than scored as zero.
+CATEGORY_WEIGHTS = {
+    "homework": Decimal("0.30"),
+    "quizzes": Decimal("0.20"),
+    "project": Decimal("0.20"),
+    "final": Decimal("0.30"),
+}
+
+
+@dataclass(frozen=True)
+class ScoreEntry:
+    item_id: str
+    category: str
+    standard_code: str                  # e.g. CCSS.MATH.CONTENT.6.RP.A.3
+    points_possible: Decimal
+    points_earned: Optional[Decimal]    # None means not yet graded
+    excused: bool = False
+
+
+def course_grade(entries: List[ScoreEntry]) -> Dict[str, object]:
+    graded: Dict[str, List[ScoreEntry]] = {}
+    for entry in entries:
+        # An excused item and an ungraded item are different facts about a
+        # learner, and neither is evidence of a zero. Both leave the
+        # denominator; only a graded, non-excused item enters it.
+        if entry.excused or entry.points_earned is None:
+            continue
+        graded.setdefault(entry.category, []).append(entry)
+
+    weighted_sum = Decimal("0")
+    live_weight = Decimal("0")
+    per_category: Dict[str, Decimal] = {}
+
+    for category, weight in CATEGORY_WEIGHTS.items():
+        items = graded.get(category)
+        if not items:
+            continue
+        possible = sum((i.points_possible for i in items), Decimal("0"))
+        earned = sum((i.points_earned for i in items), Decimal("0"))
+        fraction = earned / possible
+        per_category[category] = (fraction * 100).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        weighted_sum += fraction * weight
+        live_weight += weight
+
+    overall = (weighted_sum / live_weight) if live_weight else Decimal("0")
+    return {
+        "category_percent": per_category,
+        "weight_graded_so_far": live_weight,
+        "overall_percent": (overall * 100).quantize(Decimal("0.01"), ROUND_HALF_UP),
+    }
+
+
+def deidentified_row(learner_id: str, grade: Dict[str, object], entries: List[ScoreEntry]) -> Dict[str, object]:
+    # FERPA and COPPA both turn on re-identifiability, not on intent. An export
+    # to a vendor or a research partner carries no name, email or student
+    # number - only a pseudonym derived under a key that never leaves the
+    # district, so the mapping back to the learner stays on this side.
+    key = os.environ["EDTECH_EXPORT_HMAC_KEY"].encode()
+    pseudonym = hmac.new(key, learner_id.encode(), hashlib.sha256).hexdigest()[:16]
+    return {
+        "learner_pseudonym": pseudonym,
+        "overall_percent": grade["overall_percent"],
+        "standards_assessed": sorted({e.standard_code for e in entries}),
+    }
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("EDTECH_EXPORT_HMAC_KEY", os.urandom(16).hex())
+    roster = [
+        ScoreEntry("hw-1", "homework", "CCSS.MATH.CONTENT.6.RP.A.3", Decimal("20"), Decimal("18")),
+        ScoreEntry("hw-2", "homework", "CCSS.MATH.CONTENT.6.RP.A.3", Decimal("20"), None),
+        ScoreEntry("qz-1", "quizzes", "CCSS.MATH.CONTENT.6.NS.B.3", Decimal("25"), Decimal("21")),
+        ScoreEntry("qz-2", "quizzes", "CCSS.MATH.CONTENT.6.NS.B.3", Decimal("25"), None, excused=True),
+        ScoreEntry("pr-1", "project", "CCSS.MATH.CONTENT.6.SP.B.5", Decimal("50"), Decimal("46")),
+    ]
+    grade = course_grade(roster)
+    print(grade)
+    print(deidentified_row("student-000421", grade, roster))
+```

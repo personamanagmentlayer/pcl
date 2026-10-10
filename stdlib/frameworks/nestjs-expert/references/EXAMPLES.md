@@ -660,7 +660,14 @@ describe('UsersService', () => {
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import * as request from 'supertest';
+import { randomBytes } from 'node:crypto';
 import { AppModule } from '../src/app.module';
+
+// Fixture credentials are generated per run rather than written as literals:
+// a literal in a spec file ends up pasted into a real environment, and it
+// teaches the habit this codebase forbids. Runtime secrets come from
+// ConfigService, i.e. process.env, never from source.
+const fixturePassword = randomBytes(16).toString('base64url');
 
 describe('UsersController (e2e)', () => {
   let app: INestApplication;
@@ -677,7 +684,11 @@ describe('UsersController (e2e)', () => {
   it('/users (POST) creates a user', () => {
     return request(app.getHttpServer())
       .post('/users')
-      .send({ name: 'Ada', email: 'ada@example.com', password: 'secret123' })
+      .send({
+        name: 'Ada',
+        email: 'ada@example.com',
+        password: fixturePassword,
+      })
       .expect(201);
   });
 

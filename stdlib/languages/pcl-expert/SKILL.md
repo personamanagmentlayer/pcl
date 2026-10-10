@@ -8,6 +8,7 @@ description: >-
   task involves Language Design & Specification, Compiler Architecture, Language Server
   Protocol, or Model Context Protocol.
 category: languages
+license: Apache-2.0
 tags:
   [
     pcl,
@@ -38,6 +39,48 @@ allowed-tools:
 
 Master expert in **Persona Control Language (PCL)** - a domain-specific programming language and compiler for AI persona management. Comprehensive expertise in language design, compiler architecture, runtime execution, tooling ecosystem, and standards compliance.
 
+## Core Concepts
+
+PCL is a declarative configuration language for AI personas, compiled in strict
+phases — lexer → parser → semantic analyzer → codegen — to five targets: system
+prompt, TypeScript, JSON, YAML, Markdown. It **mediates** a model invocation it
+never performs, and names nothing to execute: there is no syntax for it (ADR-013).
+The host registers the verifiers, providers, skill fragments and capabilities.
+
+- **A persona is nine properties and three blocks**: `intent`, `tone`, `depth`,
+  `verbosity`, `output_format`, `tier`, `temperature`, `max_tokens`,
+  `prompt_cache`, plus `skills`, `constraints` and `tags`. That is everything the
+  runtime applies. A persona may also be written as an ARAL `aral.persona.v1`
+  manifest: PCL validates every section and acts on few, and `pcl explain` prints
+  per key whether PCL **applies** a key or merely **carries** it. PCL claims **no
+  ARAL conformance profile** (ADR-004 + Amendment A1).
+- **A constraint is guidance until an author writes the arrow.** `"never leak a
+credential" -> secrets` binds the sentence to a contract — a name in `verify { }`
+  bound to a host verifier (E_SEMANTIC_025 if unbound) — which refuses the output.
+  PCL never infers a verifier from prose. Expression constraints are checked by the
+  compiler against literals; what it cannot check is reported as not enforced
+  (E_SEMANTIC_014) instead of presented as a rule.
+- **Iteration is bounded at compile time.** `A <->(N) B` and `loop Step times N`
+  take N in 1..100 — missing is E_SEMANTIC_011, out of range E_SEMANTIC_012 — so
+  the worst-case number of model calls is readable before the run.
+- **Composition and inheritance are separate.** `requires(...)` unions skill
+  fragments with attribution, monotonically on checks: a fragment adds a contract
+  binding, never replaces one (E_SEMANTIC_028), and never widens a tool policy.
+  `extends` takes a single parent and inherits values but **never the contract**:
+  every contract name the parent binds, the child must bind itself
+  (E_SEMANTIC_033) — a child of a governed persona cannot be ungoverned.
+  `implements` requires a shape and provides nothing (E_SEMANTIC_035).
+- **A capability carries a shape, never an implementation.** Arguments and results
+  are validated against `input`/`output` in both directions with no coercion, an
+  unknown field refuses, a result re-enters the prompt sanitized as data, the audit
+  records digests only, and `max_capability_rounds` (1-10, default 1) bounds the
+  loop; reaching it while the model is still asking **fails closed**.
+- **Failure is declarative and fail-closed**: retry with backoff, `on_failure:
+escalate`, `fallback`, `timeout`, `when`, over a seven-class error taxonomy; a
+  gate failure is never retried nor fallen back.
+- **Execution is reproducible**: the cast is fixed at start, provider routing
+  breaks ties by declaration order, and `pcl eval` replays offline with no key.
+
 ## Advanced Features
 
 ### What the runtime does for cost, quality and resilience
@@ -58,7 +101,6 @@ What exists instead, declared in the file and enforced:
 ```pcl
 persona Auditor {
   intent: "review a diff"
-  tier: balanced            // the host maps tiers to models
   prompt_cache: true        // cache the system prompt; priced read vs write
 
   providers {               // ADR-011: one of three mechanisms
@@ -70,6 +112,11 @@ persona Auditor {
   verify { secrets: "output.no-secrets" }   // a contract, fail-closed
 }
 ```
+
+`tier` (the host's model-and-provider pairing) and `providers { }` (a
+declared provider choice) are mutually exclusive on the same persona —
+`E_SEMANTIC_046` refuses the combination, because it is a decidable conflict
+about who picks the provider, not a precedence to resolve silently at load.
 
 - **Cost**: `tier`, `prompt_cache` with read/write pricing, per-persona cost and
   token analytics on the event stream, and `tokenBudget` on the runtime —
@@ -451,7 +498,6 @@ Detailed material lives alongside this skill and is read on demand:
 
 ## Maintenance
 
-**Status**: ✅ Active
-**Last Updated**: 2026-01-31
+**Last Updated**: 2026-10-10
 **Maintainer**: PCL Core Team
-**License**: MIT
+**License**: Apache-2.0

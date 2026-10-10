@@ -7,6 +7,7 @@ description: >-
   supply chain, demand planning or forecasting, inventory and safety stock, procurement,
   supplier management, warehousing, or logistics optimization.
 category: domains
+license: Apache-2.0
 tags:
   [
     supply-chain,

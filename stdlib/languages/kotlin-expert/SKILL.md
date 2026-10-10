@@ -6,6 +6,7 @@ description: >-
   user mentions Android, coroutines, multiplatform, or JVM, or when the task involves
   Kotlin Fundamentals, Android Development, Kotlin Multiplatform, or Kotlin Style.
 category: languages
+license: Apache-2.0
 tags: [kotlin, android, coroutines, multiplatform, jvm]
 allowed-tools:
   - Read

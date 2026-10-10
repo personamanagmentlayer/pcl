@@ -28,6 +28,13 @@
  * **Nothing declared is ignored.** A key neither schema knows is an error, not
  * a shrug: an unread key is the defect this project exists to remove.
  *
+ * The `.pcl` grammar is looser — `PersonaMember ::= Assignment` lets a persona
+ * declare any property, and the analyzer keeps it with a warning. The two meet
+ * in the **writer**: a property the document schema has no spelling for is not
+ * written and is reported by `unwritableMembers`, exactly as a method or a hook
+ * is, so the asymmetry costs a named loss rather than a document PCL cannot
+ * read back.
+ *
  * @module @pcl/loader/persona-builder
  */
 
@@ -40,7 +47,13 @@ import {
   isAralSection,
 } from '../semantic/aral-persona';
 import type { DocMap, DocSeq, DocValue } from './document';
-import { entry, field } from './document';
+import {
+  CAPABILITY_LIST_KEY,
+  CONSTRAINT_BLOCK_KEY,
+  DISPLAY_NAME_KEY,
+  entry,
+  field,
+} from './document';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              THE PCL-NATIVE SCHEMA
@@ -75,6 +88,11 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'capabilities',
   'max_capability_rounds',
   'providers',
+  // The document-only spellings a `constraints` / `capabilities` collision
+  // moves the PCL construct to, so the reader accepts what the writer emits.
+  CONSTRAINT_BLOCK_KEY,
+  CAPABILITY_LIST_KEY,
+  DISPLAY_NAME_KEY,
 ];
 
 /** Native keys whose value is a plain scalar property of the persona. */
@@ -114,6 +132,16 @@ export interface BuildOptions {
   readonly body?: string | null;
   /** Reported in diagnostics so an author knows which schema they are held to. */
   readonly file?: string;
+  /**
+   * The persona was named by the key it sits under in a program document, so
+   * that key is its identity and no section may override it.
+   *
+   * Without this, an ARAL persona in a program document was renamed by its own
+   * `identity.canonical_name`: a persona written under the key `Auditor` came
+   * back called something else, silently, leaving every `requires`, `extends`
+   * and team member that referenced `Auditor` pointing at nothing.
+   */
+  readonly nameIsFromKey?: boolean;
 }
 
 export interface BuildResult {
@@ -133,6 +161,27 @@ export function buildPersona(
   const builder = new PersonaBuilder(root, schema, options, errors);
   const persona = builder.build();
   return { persona, errors, schema };
+}
+
+/**
+ * Reads the `constraints` and `verify` blocks of a **skill** document with the
+ * persona's own readers (ADR-009 D3).
+ *
+ * A skill is a contract fragment: it carries the same two blocks a persona
+ * carries, and `ConstraintBlock` and `PersonaVerifyDeclaration` are the same
+ * AST nodes in both. Reading them here rather than reimplementing them in the
+ * skill builder is what keeps one grammar to one meaning — a second copy of the
+ * bound-constraint reader would be a second thing to forget, which is how the
+ * two skill *writers* had already drifted into emitting different fields.
+ */
+export function readSharedBlocks(root: DocMap): {
+  readonly members: readonly AST.PersonaMember[];
+  readonly errors: readonly PCLError[];
+} {
+  const errors: PCLError[] = [];
+  const builder = new PersonaBuilder(root, 'native', {}, errors);
+  const members = builder.readBlocksOnly(['constraints', 'verify']);
+  return { members, errors };
 }
 
 /**
@@ -172,6 +221,20 @@ class PersonaBuilder {
     private readonly options: BuildOptions,
     private readonly errors: PCLError[]
   ) {}
+
+  /**
+   * Reads only the named keys and returns the members they produced.
+   *
+   * The seam `readSharedBlocks` uses: no name, no body, no header clauses —
+   * just the blocks a skill document shares with a persona one.
+   */
+  readBlocksOnly(keys: readonly string[]): readonly AST.PersonaMember[] {
+    for (const item of this.root.entries) {
+      if (!keys.includes(item.key)) continue;
+      this.readMember(item.key, item.value, item.keySpan);
+    }
+    return this.members;
+  }
 
   build(): AST.PersonaDeclaration | null {
     const name = this.readName();
@@ -215,7 +278,7 @@ class PersonaBuilder {
    */
   private readName(): AST.Identifier | null {
     const candidates: [DocValue | undefined, string][] =
-      this.schema === 'aral'
+      this.schema === 'aral' && this.options.nameIsFromKey !== true
         ? [
             [
               this.path('identity', 'canonical_name'),
@@ -273,9 +336,52 @@ class PersonaBuilder {
       return;
     }
 
-    if (this.schema === 'aral' && isAralSection(key)) {
+    // `constraints` is the second key that names two different things. A
+    // **sequence** is the PCL `constraints { }` block, a **mapping** is the
+    // ARAL section — the same one-token rule `capabilities` uses just above,
+    // and the same one the `.pcl` grammar applies, so a file and a document can
+    // never read the same persona two different ways.
+    //
+    // Checked before the section branch, because an ARAL document that carried
+    // a block was refused outright: `E_SEMANTIC_007 ARAL section 'constraints'
+    // must be an object`, for a persona whose source was perfectly legal.
+    if (key === 'constraints' && value.kind === 'seq') {
+      this.readConstraints(value);
+      return;
+    }
+
+    // The two document-only spellings a collision moves the construct to: a
+    // persona that declares *both* the ARAL section and the PCL construct
+    // writes the section under its standard name and the construct here.
+    if (key === CONSTRAINT_BLOCK_KEY) {
+      this.readConstraints(value);
+      return;
+    }
+    if (key === CAPABILITY_LIST_KEY) {
+      this.readCapabilities(value);
+      return;
+    }
+
+    // The display name the registry publishes, which is a `name:` *property* on
+    // a `.pcl` persona and not the persona's identity.
+    if (key === DISPLAY_NAME_KEY) {
+      this.members.push(this.property('name', this.expression(value), keySpan));
+      return;
+    }
+
+    if (isAralSection(key)) {
       // Carried into the AST as the manifest property a `.pcl` persona writes,
       // so ADR-005 6.6 validates it with no new code.
+      //
+      // Accepted in **either** dialect, not only when a discriminator is
+      // present. A `.pcl` persona may declare `metadata:`, `tools:` and
+      // `policies:` with no `schema:` at all — `pcl check` accepts it and
+      // E_SEMANTIC_021 reports the sections as honoured — so a reader that
+      // refused them was holding a document to a stricter grammar than the file
+      // it came from, and `pcl gen --target json` of such a persona produced a
+      // document PCL would not read back. The discriminator selects how
+      // strictly a manifest is *validated*, which is the analyzer's job; it was
+      // never meant to decide what parses.
       this.members.push(this.property(key, this.expression(value), keySpan));
       return;
     }

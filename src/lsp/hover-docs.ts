@@ -1,8 +1,15 @@
 /**
  * PCL Language Server - Hover Documentation
  *
- * Documentation strings for properties and built-in types
+ * Documentation strings for properties and built-in types.
+ *
+ * Every closed vocabulary quoted here comes from `src/types`, never retyped,
+ * and every documented property name is one the compiler accepts without
+ * answering E_SEMANTIC_021. Both are asserted in
+ * `tests/lsp/vocabulary-agreement.test.ts`.
  */
+
+import { MERGE_MODES } from '../types';
 
 /**
  * Property documentation database
@@ -28,37 +35,35 @@ const PROPERTY_DOCS: Record<string, string> = {
   license:
     'License identifier.\n\nExamples: `"MIT"`, `"Apache-2.0"`, `"Proprietary"`',
 
-  // Persona properties
-  config:
-    'Configuration block for LLM model and parameters.\n\nRequired properties: `model`\nOptional: `temperature`, `max_tokens`, `top_p`, `top_k`, `thinking_style`, `response_format`',
-  prompts:
-    'Prompt templates for the persona.\n\nTypically includes: `system` (required), optionally `user` or other prompts.',
-  includes:
-    'Include other persona definitions or skill modules.\n\nExample: `[@pcl/skills/python-expert]`',
-
-  // Config properties
+  // Persona properties the runtime applies
+  //
+  // `config`, `prompts`, `includes`, `top_p`, `top_k`, `thinking_style`,
+  // `response_format`, `system` and `user` used to be documented here. PCL has
+  // no `config` and no `prompts` block, and no syntax that reaches any of the
+  // rest: written as flat properties the analyzer answers E_SEMANTIC_021,
+  // 'not read by the runtime or published to the registry'. Hover text for a
+  // property the language does not have teaches a language that does not exist.
   model:
-    'LLM model identifier.\n\nExamples:\n- `"claude-sonnet-4"`\n- `"gpt-4"`\n- `"gemini-pro"`',
+    'Not applied by the runtime: the host application selects providers and models, and `pcl check` answers E_SEMANTIC_021 for this property.\n\nDeclare the model class instead - `tier: fast`, `balanced` or `deep` - and map tiers with `createRuntime({ tierModels })`.',
   temperature:
-    'Temperature parameter for response randomness.\n\nRange: `0.0` (deterministic) to `1.0` (creative)\nDefault: `0.7`',
+    'Sampling temperature, applied only when written as a number literal.\n\nRange: `0` to `2`; outside it, `pcl check` reports a type mismatch.',
   max_tokens:
-    'Maximum tokens in the response.\n\nTypical values: `1000` - `4000`',
-  top_p:
-    'Top-p (nucleus) sampling parameter.\n\nRange: `0.0` to `1.0`\nDefault: `0.95`',
-  top_k:
-    'Top-k sampling parameter.\n\nLimits vocabulary to top K tokens.\nTypical values: `40` - `100`',
-  thinking_style:
-    'Cognitive style for problem-solving.\n\nOptions:\n- `"analytical"` - Logical, systematic\n- `"creative"` - Innovative, exploratory\n- `"practical"` - Pragmatic, efficient\n- `"critical"` - Evaluative, questioning\n- `"strategic"` - Long-term, planned\n- `"systematic"` - Methodical, organized',
-  response_format:
-    'Expected format of responses.\n\nOptions:\n- `"text"` - Plain text\n- `"json"` - JSON object\n- `"markdown"` - Markdown formatted\n- `"code"` - Code snippet\n- `"structured"` - Structured data',
+    'Maximum tokens of one response, applied only when written as a positive integer literal.\n\nExample: `max_tokens: 4096`',
 
   // Team properties
   members:
     'Array of persona references that form the team.\n\nExample: `[DEVELOPER, REVIEWER, TESTER]`',
   primary:
     'Primary persona for decision-making.\n\nMust be one of the members.\nExample: `DEVELOPER`',
+  // Built from MERGE_MODES, the only place a merge mode is declared. The five
+  // values this once listed - Primary, Consensus, Voting, Weighted,
+  // FirstComplete - were all refused: two are not merge modes at all, and the
+  // three that name one were capitalised, so the runtime's switch missed them
+  // and the team fell through to its conflict-order fallback in silence.
   merge:
-    "Strategy for merging multiple persona responses.\n\nOptions:\n- `Primary` - Use primary persona's response\n- `Consensus` - Combine responses that agree\n- `Voting` - Majority vote\n- `Weighted` - Weighted combination\n- `FirstComplete` - First to complete",
+    "How a team's member responses become one answer.\n\nOne of: " +
+    MERGE_MODES.map((mode) => '`' + mode + '`').join(', ') +
+    '.\n\nExample: `merge: consensus`',
   quorum:
     'Required number of members for consensus.\n\nFormat: `required/total`\nExample: `2/3` (2 out of 3 must agree)',
   conflict:
@@ -85,11 +90,6 @@ const PROPERTY_DOCS: Record<string, string> = {
   // Skill properties
   items:
     'List of skill items or capabilities.\n\nExample: `["Python", "TypeScript", "Code Review"]`',
-
-  // Prompt properties
-  system:
-    'System prompt defining persona behavior.\n\nShould describe:\n- Role and responsibilities\n- Expertise and knowledge\n- Communication style\n- Constraints and limitations',
-  user: 'User prompt template (optional).\n\nCan include placeholders for dynamic content.',
 };
 
 /**

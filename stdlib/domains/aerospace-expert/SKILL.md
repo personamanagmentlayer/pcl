@@ -7,6 +7,7 @@ description: >-
   or air traffic control, or when the task involves Aerospace Systems, Aviation
   Technologies, Standards and Regulations, or Flight Operations.
 category: domains
+license: Apache-2.0
 tags: [aerospace, aviation, flight, maintenance, safety, atc]
 allowed-tools:
   - Read

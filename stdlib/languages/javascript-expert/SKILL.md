@@ -483,3 +483,15 @@ Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Modern JavaScript (ES2024+), Node.js Development, Modern Tooling, Testing
 - [Common Patterns](references/PATTERNS.md) — Module Pattern, Factory Pattern, Singleton Pattern, Observer Pattern
+
+## Resources
+
+Primary sources:
+
+- **MDN JavaScript reference** — <https://developer.mozilla.org/en-US/docs/Web/JavaScript>
+- **ECMA-262, the language specification (living draft)** — <https://tc39.es/ecma262/>
+- **TC39 proposals and their stages** — <https://github.com/tc39/proposals>
+- **Node.js API documentation** — <https://nodejs.org/api/>
+- **ESLint rules reference** — <https://eslint.org/docs/latest/rules/>
+- **Vitest documentation** — <https://vitest.dev/>
+- **Can I use** (runtime and browser support for a feature) — <https://caniuse.com/>

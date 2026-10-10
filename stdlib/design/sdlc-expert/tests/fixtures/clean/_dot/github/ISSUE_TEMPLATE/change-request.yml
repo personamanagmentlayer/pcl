@@ -1,0 +1,27 @@
+name: Change request
+description: Phase 1 Intake. The gate is Committed; this form is the gate.
+labels: ["intake"]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: Problem, description: The observable symptom and its evidence }
+    validations: { required: true }
+  - type: input
+    id: requester
+    attributes: { label: Requester, description: A named person who answers questions during Specify }
+    validations: { required: true }
+  - type: dropdown
+    id: risk_class
+    attributes:
+      label: Provisional risk class
+      description: R0-R4 per docs/adr or the life-cycle charter. Nobody classifies their own R3 or R4 alone.
+      options: ["R0", "R1", "R2", "R3", "R4"]
+    validations: { required: true }
+  - type: input
+    id: owner
+    attributes: { label: Owner, description: The team accountable for delivering and operating it }
+    validations: { required: true }
+  - type: input
+    id: origin
+    attributes: { label: Traceable origin, description: Customer, incident id, regulation or measured outcome }
+    validations: { required: true }

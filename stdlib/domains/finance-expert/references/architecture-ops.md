@@ -599,7 +599,7 @@ reverting a commit and waiting for CI, there is no kill switch.
 | Account freeze                         | One account: no debits, no credits, or debits only                                 | Fraud, sanctions hit, insolvency, disputed ownership                                             |
 | Limit tightening, or a queue pause     | Lower per-transaction and per-window caps (M12); halt consumption, retain messages | Suspected abuse where a full stop is disproportionate; stopping processing without losing events |
 
-Freezing an _account_ is a customer-affecting risk/compliance action (`risk-fraud-aml.md`) with legal
+Freezing an _account_ is a customer-affecting risk/compliance action (`financial-crime-model-governance.md`) with legal
 implications and often a prohibition on explaining it; freezing a _flow_ is an engineering action
 affecting everyone. Neither is a proxy for the other. **Triage order, never reordered:** (1) stop the
 bleeding — kill switch, limits, pause — accepting the availability cost; (2) quantify exposure from the

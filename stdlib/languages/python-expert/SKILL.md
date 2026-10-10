@@ -372,3 +372,19 @@ Always write clean, readable, and Pythonic code that leverages modern Python fea
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Modern Python (3.12+), Async Programming, Web Frameworks, Testing
+
+## Resources
+
+Primary sources:
+
+- **Python documentation index** — <https://docs.python.org/3/>
+- **The Python Language Reference** — <https://docs.python.org/3/reference/>
+- **What's New in Python** (per release, start at the version you target) —
+  <https://docs.python.org/3/whatsnew/>
+- **PEP index** — <https://peps.python.org/>
+- **PEP 8, style guide for Python code** — <https://peps.python.org/pep-0008/>
+- **`typing` module reference** — <https://docs.python.org/3/library/typing.html>
+- **Python release and end-of-life schedule** — <https://devguide.python.org/versions/>
+- **pytest documentation** — <https://docs.pytest.org/en/stable/>
+- **Ruff documentation** — <https://docs.astral.sh/ruff/>
+- **uv documentation** — <https://docs.astral.sh/uv/>

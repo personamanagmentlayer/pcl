@@ -8,6 +8,7 @@ description: >-
   feature it cannot currently accommodate, or when the task involves extracting functions,
   splitting modules, breaking dependencies, or paying down technical debt.
 category: workflows
+license: Apache-2.0
 tags:
   [
     refactoring,

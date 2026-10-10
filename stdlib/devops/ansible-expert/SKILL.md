@@ -7,6 +7,7 @@ description: >-
   code, playbooks, or roles, or when the task involves Ansible Architecture, Basic
   Inventory, YAML Inventory, or Dynamic Inventory.
 category: devops
+license: Apache-2.0
 tags: [ansible, automation, configuration-management, iac, playbooks, roles]
 allowed-tools:
   - Read

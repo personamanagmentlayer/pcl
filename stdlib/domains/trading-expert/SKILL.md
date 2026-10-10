@@ -7,6 +7,7 @@ description: >-
   high-frequency trading, or when the task involves Trading Systems, Market Data, or
   Execution.
 category: domains
+license: Apache-2.0
 tags: [trading, algorithmic-trading, quant, markets, finance, hft]
 allowed-tools:
   - Read

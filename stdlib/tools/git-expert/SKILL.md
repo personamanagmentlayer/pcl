@@ -154,6 +154,39 @@ git reflog expire --expire=now --all
 git gc --prune=now --aggressive
 ```
 
+## Anti-Patterns to Avoid
+
+- **Rewriting published history.** `rebase`, `commit --amend` or `filter-repo` on
+  a branch others have fetched forces every one of them to recover by hand, and
+  `push --force` silently discards whatever was pushed in between. Rewrite only
+  what is still local; to undo something already published use `git revert`. If
+  you must force, use `--force-with-lease` so a push that would drop someone
+  else's commit fails instead.
+- **Committing generated artefacts.** `node_modules/`, `dist/`, lockfile
+  conflicts you resolved by regenerating, coverage output: they make every diff
+  unreadable and every merge a conflict. Ignore them and commit the manifest.
+- **Committing a secret and "removing it" in the next commit.** The blob stays
+  reachable, and on any remote it has already been fetched. Rotate the
+  credential first — that is the fix — then purge with `git-filter-repo` if the
+  history must be clean.
+- **Long-lived branches.** A branch open for weeks accumulates a merge nobody can
+  review and conflicts nobody can resolve safely. Integrate daily; put unfinished
+  work behind a flag rather than behind a branch.
+- **`git add -A` without reading the diff.** It is how debug code, local config
+  and large files get committed. Stage deliberately (`git add -p`) and read
+  `git diff --staged` before committing.
+- **`git reset --hard` or `git checkout -- .` to abandon an experiment.** The
+  reflog recovers commits, not uncommitted work: anything never committed is
+  gone. Commit it on a scratch branch or `git stash` it first.
+- **Committing conflict markers.** `<<<<<<<` reaching the branch means the merge
+  was resolved by saving the file, not by resolving it. Build and test after every
+  resolution; `git diff --check` catches the markers.
+- **`--no-verify`.** It skips exactly the hook that was about to tell you
+  something. Fix what the hook reports, or remove the hook — bypassing it per
+  commit means neither.
+- **Large binaries without LFS.** Every clone pays for every version of them
+  forever. Track them with Git LFS, or keep them out of the repository.
+
 ## Approach
 
 When working with Git:
@@ -174,3 +207,20 @@ Always use Git workflows that match your team's conventions and maintain a clean
 Detailed material lives alongside this skill and is read on demand:
 
 - [Core Expertise](references/CORE_CONCEPTS.md) — Essential Git Commands, Advanced Git Techniques, Branching Strategies, Conflict Resolution, Advanced Configuration, Best Practices
+
+## Resources
+
+Primary sources:
+
+- **Git reference manual** (every command, the authoritative description) —
+  <https://git-scm.com/docs>
+- **Pro Git**, Chacon & Straub, free and current — <https://git-scm.com/book/en/v2>
+- **Release notes** (what changed in each version, including default changes) —
+  <https://github.com/git/git/tree/master/Documentation/RelNotes>
+- **`gitglossary`** (what "index", "ref", "upstream" precisely mean) —
+  <https://git-scm.com/docs/gitglossary>
+- **git-filter-repo** (the supported replacement for `filter-branch`) —
+  <https://github.com/newren/git-filter-repo>
+- **Git LFS** — <https://git-lfs.com/>
+- **Conventional Commits 1.0.0** — <https://www.conventionalcommits.org/en/v1.0.0/>
+- **Trunk Based Development** — <https://trunkbaseddevelopment.com/>

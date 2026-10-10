@@ -6,6 +6,7 @@ description: >-
   user mentions CI/CD, automation, infrastructure, or culture, or when the task involves
   DevOps Culture or Culture & Process.
 category: devops
+license: Apache-2.0
 tags: [devops, ci-cd, automation, infrastructure, culture]
 allowed-tools:
   - Read

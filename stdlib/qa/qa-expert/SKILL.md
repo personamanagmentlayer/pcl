@@ -6,6 +6,7 @@ description: >-
   when the user mentions testing, test automation, quality assurance, or Selenium, or when
   the task involves Testing Types, QA Processes, Test Strategy, or Defect Management.
 category: qa
+license: Apache-2.0
 tags: [qa, testing, test-automation, quality-assurance, selenium]
 allowed-tools:
   - Read

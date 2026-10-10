@@ -17,6 +17,7 @@ import {
   TokenType,
   getOperatorPrecedence,
   isAssignmentOperator,
+  isIdentifier,
 } from '../lexer';
 import type {
   DeclaredBackoffStrategy,
@@ -200,10 +201,19 @@ export class Parser {
     // `capability Search { … }` is contextual: the word is not reserved, so a
     // file that uses it as an identifier still parses (the rule `verify` and
     // `on_violation` already follow).
+    //
+    // The name is matched with `isIdentifier`, not `=== IDENTIFIER`: the lexer
+    // classifies an all-uppercase word as PERSONA_ID, and `WEB_SEARCH` is the
+    // natural spelling for a tool id. With the narrower test the declaration
+    // fell through to an expression statement and vanished, so the analyzer
+    // then told the author to declare a capability they had just declared
+    // (E_SEMANTIC_042 on a name the file defines). The guard must be exactly as
+    // permissive as `parseIdentifier`, which accepts PERSONA_ID.
     if (
       this.peek().type === TokenType.IDENTIFIER &&
       this.peek().value === 'capability' &&
-      this.peekNext()?.type === TokenType.IDENTIFIER
+      this.peekNext() !== undefined &&
+      isIdentifier(this.peekNext()!)
     ) {
       return this.parseCapabilityDeclaration(decorators, modifiers);
     }
@@ -2088,7 +2098,13 @@ export class Parser {
     // Break statement
     if (this.matchKeyword('break')) {
       let label: AST.Identifier | null = null;
-      if (this.check(TokenType.IDENTIFIER)) {
+      // `isIdentifier`, not `check(IDENTIFIER)`: the lexer classifies an
+      // all-uppercase word as PERSONA_ID, so the narrower test dropped the
+      // name and the author was blamed for what followed — `break OUTER` got
+      // "Unknown identifier: OUTER" instead of the refusal the analyzer
+      // means to give, and `loop OUTER {` got `Expected "{"` for a brace it
+      // had written. The guard must match `parseIdentifier`.
+      if (isIdentifier(this.peek())) {
         label = this.parseIdentifier();
       }
       return {
@@ -2101,7 +2117,13 @@ export class Parser {
     // Continue statement
     if (this.matchKeyword('continue')) {
       let label: AST.Identifier | null = null;
-      if (this.check(TokenType.IDENTIFIER)) {
+      // `isIdentifier`, not `check(IDENTIFIER)`: the lexer classifies an
+      // all-uppercase word as PERSONA_ID, so the narrower test dropped the
+      // name and the author was blamed for what followed — `break OUTER` got
+      // "Unknown identifier: OUTER" instead of the refusal the analyzer
+      // means to give, and `loop OUTER {` got `Expected "{"` for a brace it
+      // had written. The guard must match `parseIdentifier`.
+      if (isIdentifier(this.peek())) {
         label = this.parseIdentifier();
       }
       return {
@@ -4138,7 +4160,13 @@ export class Parser {
     this.expectKeyword('loop');
 
     let label: AST.Identifier | null = null;
-    if (this.check(TokenType.IDENTIFIER)) {
+    // `isIdentifier`, not `check(IDENTIFIER)`: the lexer classifies an
+    // all-uppercase word as PERSONA_ID, so the narrower test dropped the
+    // name and the author was blamed for what followed — `break OUTER` got
+    // "Unknown identifier: OUTER" instead of the refusal the analyzer
+    // means to give, and `loop OUTER {` got `Expected "{"` for a brace it
+    // had written. The guard must match `parseIdentifier`.
+    if (isIdentifier(this.peek())) {
       label = this.parseIdentifier();
     }
 
@@ -4228,7 +4256,13 @@ export class Parser {
     this.expectKeyword('break');
 
     let label: AST.Identifier | null = null;
-    if (this.check(TokenType.IDENTIFIER)) {
+    // `isIdentifier`, not `check(IDENTIFIER)`: the lexer classifies an
+    // all-uppercase word as PERSONA_ID, so the narrower test dropped the
+    // name and the author was blamed for what followed — `break OUTER` got
+    // "Unknown identifier: OUTER" instead of the refusal the analyzer
+    // means to give, and `loop OUTER {` got `Expected "{"` for a brace it
+    // had written. The guard must match `parseIdentifier`.
+    if (isIdentifier(this.peek())) {
       label = this.parseIdentifier();
     }
 
@@ -4246,7 +4280,13 @@ export class Parser {
     this.expectKeyword('continue');
 
     let label: AST.Identifier | null = null;
-    if (this.check(TokenType.IDENTIFIER)) {
+    // `isIdentifier`, not `check(IDENTIFIER)`: the lexer classifies an
+    // all-uppercase word as PERSONA_ID, so the narrower test dropped the
+    // name and the author was blamed for what followed — `break OUTER` got
+    // "Unknown identifier: OUTER" instead of the refusal the analyzer
+    // means to give, and `loop OUTER {` got `Expected "{"` for a brace it
+    // had written. The guard must match `parseIdentifier`.
+    if (isIdentifier(this.peek())) {
       label = this.parseIdentifier();
     }
 

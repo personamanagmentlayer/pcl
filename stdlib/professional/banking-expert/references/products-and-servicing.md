@@ -463,7 +463,8 @@ different schedule from tiering on a credit balance, which must not share a band
 it is where a **credit facility** exists. Once there is a limit, a term, an affordability assessment
 and an APR you are inside the consumer-credit regime: pre-contract information, creditworthiness
 assessment, forbearance and persistent-debt obligations, arrears and default notices, credit-reference
-reporting, and provisioning under IFRS 9 or CECL. That is `lending-credit.md`, and the handoff must be
+reporting, and provisioning under IFRS 9 or CECL. That is `lending-credit.md` and
+`credit-impairment-and-problem-exposures.md`, and the handoff must be
 explicit in the data model — a deposit arrangement with a _linked facility_, not a deposit arrangement
 with a negative balance and some special cases. The ECL treatment of the undrawn commitment in
 particular gets missed because the product is filed under "current account".
@@ -649,7 +650,7 @@ data you can export and import, and that is where implementations fail:
   failed payment at the originator.
 - **The switch is a payments-integrity event.** Redirection interacts with Confirmation of
   Payee/Verification of Payee and with instant rails: a redirected payment must still satisfy the
-  payee-verification outcome the payer was shown. See `payments-and-messaging.md`.
+  payee-verification outcome the payer was shown. See `payment-operations-and-controls.md`.
 
 ## 11. Complaints and vulnerable customers
 
@@ -755,8 +756,8 @@ customer's balance is affected by all of them.
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Authorisation**          | Decides in ~1s: valid card, not blocked, within limit/available balance, risk-scored, SCA satisfied where required | Creates a **hold** against available balance (`finance-expert` M13) — never a ledger posting | The hold amount may not equal the final amount (fuel, hotels, tips, dynamic currency). The hold must carry its own expiry per scheme rules and MCC, and expiring it must release funds, not strand them                      |
 | **Clearing / presentment** | Receives the transaction in the scheme's clearing file, matches it to the authorisation                            | Releases the hold, posts to the ledger                                                       | Match failures: partial shipments, delayed presentment beyond hold expiry, a presentment with no authorisation. Each needs a defined path — the common defect is double-counting a matched presentment and an unexpired hold |
-| **Settlement**             | Net settlement with the scheme, funded from the bank's settlement account                                          | The bank's own liquidity, per currency, per scheme, at intraday granularity (B7)             | Scheme settlement windows and the bank's own funding are two different clocks; see `payments-and-messaging.md`                                                                                                               |
-| **Billing** (credit cards) | Statement, minimum payment, interest on revolving balances                                                         | A credit product                                                                             | `lending-credit.md` — affordability, persistent debt, arrears, provisioning                                                                                                                                                  |
+| **Settlement**             | Net settlement with the scheme, funded from the bank's settlement account                                          | The bank's own liquidity, per currency, per scheme, at intraday granularity (B7)             | Scheme settlement windows and the bank's own funding are two different clocks; see `payment-operations-and-controls.md`                                                                                                      |
+| **Billing** (credit cards) | Statement, minimum payment, interest on revolving balances                                                         | A credit product                                                                             | `lending-credit.md` — affordability, persistent debt, arrears; `credit-impairment-and-problem-exposures.md` — provisioning                                                                                                   |
 
 **Disputes as an issuer.** The customer's rights against the bank and the bank's rights against the
 acquirer are two different systems, and confusing them is the most common issuer defect.

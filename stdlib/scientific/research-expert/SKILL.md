@@ -7,6 +7,7 @@ description: >-
   experimental design, or when the task involves Research Design, Statistical Analysis, or
   Data Analysis.
 category: scientific
+license: Apache-2.0
 tags: [research, methodology, statistics, academic-writing, experimental-design]
 allowed-tools:
   - Read

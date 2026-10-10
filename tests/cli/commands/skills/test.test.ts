@@ -95,7 +95,7 @@ Instructions here.
 
       expect(readFile).toHaveBeenCalledWith('/path/to/skill.md', 'utf-8');
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Testing skill')
+        expect.stringContaining('Checking skill')
       );
     });
 
@@ -140,7 +140,7 @@ Instructions here.
     });
   });
 
-  describe('Example Testing', () => {
+  describe('Example Checks', () => {
     it('should test all examples', async () => {
       await skillTestCommand('/path/to/skill.md', {});
 
@@ -180,7 +180,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✓ Pass')
+        expect.stringContaining('✓ Complete')
       );
     });
 
@@ -195,7 +195,7 @@ Instructions here.
       );
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✗ Fail')
+        expect.stringContaining('✗ Incomplete')
       );
     });
 
@@ -210,7 +210,7 @@ Instructions here.
       );
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✗ Fail')
+        expect.stringContaining('✗ Incomplete')
       );
     });
   });
@@ -414,14 +414,14 @@ Instructions here.
   });
 
   describe('Summary Display', () => {
-    it('should display summary with pass/fail counts', async () => {
+    it('should display summary with complete/incomplete counts', async () => {
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Summary')
       );
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringMatching(/Results:.*passed.*failed/)
+        expect.stringMatching(/Results:.*complete.*incomplete/)
       );
     });
 
@@ -429,7 +429,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringMatching(/Success Rate:.*%/)
+        expect.stringMatching(/Complete:.*%/)
       );
     });
 
@@ -448,7 +448,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Success Rate: 100.0%')
+        expect.stringContaining('Complete: 100.0%')
       );
     });
   });
@@ -468,7 +468,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✓ Pass')
+        expect.stringContaining('✓ Complete')
       );
     });
 
@@ -483,7 +483,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✓ Pass')
+        expect.stringContaining('✓ Complete')
       );
     });
 
@@ -501,7 +501,7 @@ Instructions here.
       await skillTestCommand('/path/to/skill.md', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('✓ Pass')
+        expect.stringContaining('✓ Complete')
       );
     });
   });
@@ -582,10 +582,10 @@ Instructions here.
       );
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('1 passed, 1 failed')
+        expect.stringContaining('1 complete, 1 incomplete')
       );
       expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Success Rate: 50.0%')
+        expect.stringContaining('Complete: 50.0%')
       );
     });
   });

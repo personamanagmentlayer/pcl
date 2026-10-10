@@ -6,6 +6,7 @@ description: >-
   Use when the user mentions system design, architecture, scalability, distributed systems,
   or patterns, or when the task involves Architecture Patterns or Design Principles.
 category: design
+license: Apache-2.0
 tags: [system-design, architecture, scalability, distributed-systems, patterns]
 allowed-tools:
   - Read

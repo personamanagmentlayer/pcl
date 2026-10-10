@@ -6,6 +6,7 @@ description: >-
   Use when the user mentions agriculture, precision agriculture, agtech, or crop
   management, or when the task involves Farm Management or AgTech Solutions.
 category: domains
+license: Apache-2.0
 tags: [agriculture, farming, precision-agriculture, agtech, crop-management]
 allowed-tools:
   - Read

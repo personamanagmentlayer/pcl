@@ -19,8 +19,19 @@ export interface CacheEntry {
   /** Cached response */
   response: any;
 
-  /** Timestamp when cached */
+  /** Timestamp when cached. Age is measured from here, so TTL uses it. */
   timestamp: number;
+
+  /**
+   * Timestamp of the last read that hit this entry, or of its insertion.
+   *
+   * Separate from `timestamp` on purpose: expiry is measured from when an entry
+   * was written, recency from when it was last used. `evictLRU` ranked by
+   * `timestamp` and so evicted by insertion order — it discarded the entry read
+   * a millisecond earlier and kept a colder one, which is FIFO wearing the name
+   * LRU.
+   */
+  lastAccess: number;
 
   /** Number of cache hits */
   hits: number;

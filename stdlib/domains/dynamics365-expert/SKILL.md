@@ -8,6 +8,7 @@ description: >-
   Dynamics 365 Applications, Dataverse Platform, Customization & Development, or Plugin
   Development.
 category: domains
+license: Apache-2.0
 tags:
   [
     microsoft,

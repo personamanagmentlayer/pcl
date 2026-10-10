@@ -119,18 +119,27 @@ describe('@pcl/sdk — the removed state model is gone', () => {
     }
   });
 
-  it('still exports the branded ids that are actually used', () => {
-    // The registry types them, so they stay. Deleting a whole file's worth of
-    // dead types must not take the live ones with it.
-    const api = import('../src/index');
+  it('no longer exports the branded ids, because nothing types them', async () => {
+    // This case used to assert the opposite, for a reason it stated: "the
+    // registry types them, so they stay". The registry that typed them was
+    // `src/registry/types.ts` — the second, personas/teams/workflows model —
+    // and it is gone along with `FileBackend`, its only implementation. With
+    // that pair deleted, `tests/public-surface.test.ts` reported `PersonaId`,
+    // `TeamId`, `WorkflowId`, `SkillId`, `SemVer` and `UUID` as exported and
+    // imported nowhere, so they were removed too. The live model identifies an
+    // artefact with a plain `string`.
+    const api = (await import('../src/index')) as Record<string, unknown>;
 
-    return api.then((loaded) => {
-      const exported = loaded as unknown as Record<string, unknown>;
-      for (const name of ['PersonaId', 'TeamId', 'WorkflowId', 'SkillId']) {
-        expect(exported[name], `${name} should still be exported`).toBeTypeOf(
-          'function'
-        );
-      }
-    });
+    for (const name of [
+      'PersonaId',
+      'TeamId',
+      'WorkflowId',
+      'SkillId',
+      'SemVer',
+      'UUID',
+      'Brand',
+    ]) {
+      expect(api[name], `${name} should no longer be exported`).toBeUndefined();
+    }
   });
 });

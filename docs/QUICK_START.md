@@ -287,18 +287,27 @@ check and the run stops if it fails. See
 
 ## CLI reference
 
-| Command                 | What it does                                                   |
-| ----------------------- | -------------------------------------------------------------- |
-| `pcl check <file>`      | Lex, parse and analyse; `--strict` fails on warnings           |
-| `pcl fmt <file>`        | Format to the standard style                                   |
-| `pcl parse <file>`      | Print the AST                                                  |
-| `pcl lex <file>`        | Print the tokens                                               |
-| `pcl gen <file>`        | Generate `--target prompt`, `typescript`, `json` or `markdown` |
-| `pcl run <file>`        | Execute a workflow with a provider from the environment        |
-| `pcl eval <suite.json>` | Run an offline evaluation suite                                |
-| `pcl repl`              | Interactive session                                            |
-| `pcl init`              | Start a project (`pcl.json`)                                   |
-| `pcl build`             | Build the project per `pcl.json`                               |
+| Command                                           | What it does                                                   |
+| ------------------------------------------------- | -------------------------------------------------------------- |
+| `pcl check <file>`                                | Lex, parse and analyse; `--strict` fails on warnings           |
+| `pcl fmt <file>`                                  | Format to the standard style                                   |
+| `pcl parse <file>`                                | Print the AST                                                  |
+| `pcl lex <file>`                                  | Print the tokens                                               |
+| `pcl gen <file>`                                  | Generate `--target prompt`, `typescript`, `json` or `markdown` |
+| `pcl gen <file> --target prompt --persona <name>` | The compiled prompt of one persona, alone                      |
+| `pcl run <file>`                                  | Execute a workflow with a provider from the environment        |
+| `pcl eval <suite.json>`                           | Run an offline evaluation suite                                |
+| `pcl repl`                                        | Interactive session                                            |
+| `pcl init`                                        | Start a project (`pcl.json`)                                   |
+| `pcl build`                                       | Build the project per `pcl.json`                               |
+
+`--target prompt` emits **every** persona the file declares, each under a
+`──────── persona <name> ────────` header, with the note on stderr so a
+redirected prompt stays clean. `--persona <name>` emits that one persona
+verbatim — no header, nothing added — which is the form to pipe into a provider.
+The prompt resolves `extends` and `requires(...)`: what it prints includes the
+inherited properties and the required fragments' instructions and verified
+constraints, so it is what the runtime applies and not a subset of it.
 
 `pcl help` lists the registry and skill commands too.
 

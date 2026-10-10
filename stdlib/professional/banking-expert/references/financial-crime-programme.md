@@ -8,14 +8,15 @@ This file is the **institution's programme**: who is accountable, which obligati
 model is built, what evidence it produces, and what happens when a supervisor examines it. It is not about how
 a detector works.
 
-| Topic                                                                                                                                | Owner                                  |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
-| Features, scoring, name-matching algorithms, fuzzy-match tuning, model mechanics, graph typologies                                   | `finance-expert` → `risk-fraud-aml.md` |
-| Vendor selection, screening/monitoring platform implementation, list-data plumbing products                                          | `regtech-expert`                       |
-| Screening placement in the payment path, ISO 20022 field content, cover payments, returns                                            | `payments-and-messaging.md`            |
-| Ledger, postings, reversal, reconciliation, the audit trail itself                                                                   | `finance-expert` M1–M20 (esp. **M14**) |
-| Partner-programme financial crime, sponsor-bank oversight of a fintech's book                                                        | `bank-partnership-baas.md`             |
-| **Governance, EWRA, CDD/KYB lifecycle, screening and monitoring operating models, SAR, correspondent DD, exams, lookbacks, metrics** | **this file**                          |
+| Topic                                                                                                                                | Owner                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Features, scoring, name-matching algorithms, fuzzy-match tuning, model mechanics, graph typologies                                   | `finance-expert` → `risk-fraud-credit.md`, `financial-crime-model-governance.md` |
+| Vendor selection, screening/monitoring platform implementation, list-data plumbing products                                          | `regtech-expert`                                                                 |
+| Screening placement in the payment path and returns                                                                                  | `payment-operations-and-controls.md`                                             |
+| ISO 20022 field content and cover payments                                                                                           | `payments-and-messaging.md`                                                      |
+| Ledger, postings, reversal, reconciliation, the audit trail itself                                                                   | `finance-expert` M1–M20 (esp. **M14**)                                           |
+| Partner-programme financial crime, sponsor-bank oversight of a fintech's book                                                        | `bank-partnership-baas.md`                                                       |
+| **Governance, EWRA, CDD/KYB lifecycle, screening and monitoring operating models, SAR, correspondent DD, exams, lookbacks, metrics** | **this file**                                                                    |
 
 Cross-link; do not duplicate. If you are writing about Jaro-Winkler thresholds or a gradient-boosted alert
 model, you are in `finance-expert`'s file.
@@ -345,19 +346,19 @@ pause.
 
 **Name matching itself is out of scope here** — normalisation, transliteration, phonetic encoding,
 token-set scoring and secondary-identifier disambiguation belong to `finance-expert`'s
-`risk-fraud-aml.md`. What this file governs is what surrounds the matcher: which lists, at what
+`financial-crime-model-governance.md`. What this file governs is what surrounds the matcher: which lists, at what
 currency, over which population, with what evidence, and who owns the cut-off.
 
 ### 5.2 Screening points
 
-| Point                                  | What is screened                                                                                                                   | Timing                                                                           |
-| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Prospect / pre-onboarding              | Applicant; for entities, directors, UBOs, authorised signatories                                                                   | Before the relationship is established                                           |
-| Onboarding decision                    | The same set                                                                                                                       | At decision                                                                      |
-| The whole book, standing               | Every party record and every related party                                                                                         | On a schedule and on list change                                                 |
-| Party attribute change                 | The changed record                                                                                                                 | On the event                                                                     |
-| Payment initiation and receipt         | Counterparties not in your book, free-text fields, and non-party data (goods, vessels, jurisdictions) where the programme requires | Per message, for cross-border and non-exempt flows — `payments-and-messaging.md` |
-| Trade finance and non-payment products | Documents, goods, vessels, ports, end users                                                                                        | Per transaction                                                                  |
+| Point                                  | What is screened                                                                                                                   | Timing                                                                                    |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Prospect / pre-onboarding              | Applicant; for entities, directors, UBOs, authorised signatories                                                                   | Before the relationship is established                                                    |
+| Onboarding decision                    | The same set                                                                                                                       | At decision                                                                               |
+| The whole book, standing               | Every party record and every related party                                                                                         | On a schedule and on list change                                                          |
+| Party attribute change                 | The changed record                                                                                                                 | On the event                                                                              |
+| Payment initiation and receipt         | Counterparties not in your book, free-text fields, and non-party data (goods, vessels, jurisdictions) where the programme requires | Per message, for cross-border and non-exempt flows — `payment-operations-and-controls.md` |
+| Trade finance and non-payment products | Documents, goods, vessels, ports, end users                                                                                        | Per transaction                                                                           |
 
 ### 5.3 The Instant Payments Regulation inversion — verified
 
@@ -463,7 +464,7 @@ population, and how was it calibrated?"
 
 The **typologies themselves and the detector shapes that catch them** — structuring, layering, pass-through,
 dormant-then-active, profile inconsistency, and their characteristic false positives — belong to
-`finance-expert`'s `risk-fraud-aml.md`. This file governs the inventory around them: the link to the EWRA, the
+`finance-expert`'s `financial-crime-model-governance.md`. This file governs the inventory around them: the link to the EWRA, the
 parameter provenance, the tuning evidence, the versioning and the reproducibility.
 
 ### 6.2 Thresholds and the tuning cycle

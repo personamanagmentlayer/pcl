@@ -168,6 +168,57 @@ When working with AWS:
 
 Always design AWS infrastructure that is secure, reliable, performant, and cost-effective.
 
+## Anti-Patterns
+
+- **Long-lived IAM access keys in application config or CI.** A key that never
+  expires is a credential leak waiting for a log line or a committed `.env`.
+  Use the role the compute already has: an instance profile on EC2, the task
+  role on ECS, IRSA on EKS, and an OIDC-federated role for GitHub Actions or
+  GitLab CI (`sts:AssumeRoleWithWebIdentity`). Keep keys only for the few
+  external callers that cannot federate, and rotate them on a schedule.
+- **Buckets that are public by default.** Enable S3 Block Public Access at the
+  account level and leave it on. Serve public assets through CloudFront with an
+  Origin Access Control, and hand out time-limited presigned URLs for
+  user-specific objects instead of relaxing the bucket policy.
+- **Security groups open to `0.0.0.0/0`.** Especially on 22 and 3389: the port
+  is scanned within minutes. Reference the _source security group_ for
+  service-to-service traffic, put admin access behind SSM Session Manager (no
+  inbound rule at all), and keep `0.0.0.0/0` for 443 on a load balancer only.
+- **No lifecycle policy on object storage.** Storage you never expire is a bill
+  that only grows. Attach lifecycle rules that transition to Infrequent Access
+  and Glacier classes and expire objects and incomplete multipart uploads;
+  Intelligent-Tiering covers the case where the access pattern is unknown.
+- **`AdministratorAccess` attached to an application or to a human's daily
+  role.** Grant the actions the workload performs, add a permissions boundary
+  so a role cannot widen itself, and use IAM Access Analyzer's generated policy
+  from observed CloudTrail activity as the starting point.
+- **Single-AZ RDS with manual snapshots as the backup plan.** Enable Multi-AZ
+  and automated backups, then _restore_ a snapshot on a schedule - an untested
+  backup is a hypothesis, not a recovery plan.
+- **Unencrypted volumes and buckets, decided per resource.** Turn on
+  account-level default encryption for EBS and S3 with a customer-managed KMS
+  key, so a forgotten `--encrypted` flag cannot produce plaintext storage.
+- **CloudTrail disabled, or writing into the same account it audits.** An
+  attacker with admin in that account can erase the trail. Use an organization
+  trail delivering to a dedicated log-archive account, with log file validation
+  and a bucket policy that denies deletion.
+- **Hardcoded account IDs, regions and ARNs in application code.** Read them
+  from the environment, SSM Parameter Store or Secrets Manager, so the same
+  artefact deploys to every account unchanged.
+- **Treating CloudWatch alarms as a dashboard.** An alarm that notifies nobody
+  protects nothing: route alarms to a destination a human watches, and alarm on
+  user-visible symptoms (error rate, latency) rather than only on CPU.
+
+## Resources
+
+- AWS documentation index: https://docs.aws.amazon.com/
+- AWS Well-Architected Framework: https://aws.amazon.com/architecture/well-architected/
+- IAM security best practices: https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html
+- AWS CLI v2 command reference: https://awscli.amazonaws.com/v2/documentation/api/latest/index.html
+- Service announcements and release notes: https://aws.amazon.com/new/
+- AWS Security Blog: https://aws.amazon.com/blogs/security/
+- Service quotas, the limits that shape a design: https://docs.aws.amazon.com/general/latest/gr/aws_service_limits.html
+
 ## Reference Documentation
 
 Detailed material lives alongside this skill and is read on demand:

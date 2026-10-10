@@ -566,7 +566,7 @@ SELECT $5, $1, $2, $4, $3, 'ACTIVE', now() + $6::interval, $7 FROM reserved RETU
 ```
 
 Zero rows returned means insufficient available balance: return a specific error naming the limit and the
-shortfall; never partially reserve (limit design and velocity rules: `risk-fraud-aml.md`). Capture posts the real entry and decrements `reserved_minor` in the
+shortfall; never partially reserve (limit design and velocity rules: `risk-fraud-credit.md`). Capture posts the real entry and decrements `reserved_minor` in the
 same transaction; release decrements it and closes the hold. Every hold carries an `expires_at` derived
 from the rail (card auth windows are in `payments.md`) and a sweeper releases expired ones. Two things go
 wrong, and both are SLOs rather than tickets:

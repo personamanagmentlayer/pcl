@@ -155,10 +155,16 @@ describe('Params Utils', () => {
       expect(result).toBe(999999999);
     });
 
-    it.skip('should handle negative zero', () => {
-      // Note: parseInt('-0') returns 0, not -0 (IEEE 754 quirk)
+    it('should return negative zero for "-0"', () => {
+      // The skipped test this replaces asserted `toBe(0)` with a comment
+      // claiming parseInt('-0') returns 0. It returns -0, and `toBe` compares
+      // with Object.is, so the assertion could never hold. -0 and 0 are equal
+      // under ==, <, > and arithmetic, so no caller can observe a difference,
+      // but the value is -0 and the test now says so.
       const result = getNumberParam('-0');
-      expect(result).toBe(0);
+
+      expect(Object.is(result, -0)).toBe(true);
+      expect(result === 0).toBe(true);
     });
   });
 

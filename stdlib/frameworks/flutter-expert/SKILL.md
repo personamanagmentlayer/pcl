@@ -17,6 +17,7 @@ tags: [mobile, flutter, dart, cross-platform, ui, state-management]
 category: frameworks
 phase: 6
 author: PCL Stdlib Team
+license: Apache-2.0
 ---
 
 # Flutter Expert

@@ -1104,29 +1104,29 @@ describe('JSONFileBackend', () => {
       }
     });
 
-    it('should list versions sorted by date', async () => {
-      await backend.createVersion({
-        artifactId,
-        version: '1.0.0',
-        source: 'v1',
-        published: true,
-      });
-
-      await backend.createVersion({
-        artifactId,
-        version: '2.0.0',
-        source: 'v2',
-        published: true,
-      });
+    it('lists versions by descending semantic-version precedence', async () => {
+      // Was "sorted by date", and asserted only that the first timestamp was
+      // greater **or equal** to the second — true of any order when both rows
+      // are written in the same millisecond, which they are. Ordering by
+      // creation time also put a late patch of an old line above a current
+      // major. `tests/registry/backends/contract.test.ts` holds the full case.
+      for (const version of ['2.0.0', '10.0.0', '9.0.0']) {
+        await backend.createVersion({
+          artifactId,
+          version,
+          source: `v${version}`,
+          published: true,
+        });
+      }
 
       const result = await backend.listVersions(artifactId);
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.value.length).toBe(2);
-        // Should be sorted by creation date descending
-        expect(result.value[0].createdAt.getTime()).toBeGreaterThanOrEqual(
-          result.value[1].createdAt.getTime()
-        );
+        expect(result.value.map((v) => v.version)).toEqual([
+          '10.0.0',
+          '9.0.0',
+          '2.0.0',
+        ]);
       }
     });
 
