@@ -5,6 +5,7 @@
 
 import type { Message } from '../index';
 import { CostTracker, CostTrackerRegistry } from './cost-tracker';
+import { WorkflowConfigurationError } from '../workflow/errors';
 import { FallbackChain, FallbackChainBuilder } from './fallback';
 import { HealthMonitorRegistry, ProviderHealthMonitor } from './health';
 import {
@@ -35,6 +36,151 @@ export interface ProviderCapabilities {
 
   /** Supported models */
   readonly models: readonly string[];
+
+  /**
+   * Which model ids belong to this provider (see {@link ModelNamespace}).
+   *
+   * Optional, and absent means **unchecked**: a host that ships its own
+   * `AIProvider` keeps working unchanged, and gets no guarantee — the same
+   * explicit trade `requireSignatures` makes. Every provider shipped here
+   * declares one.
+   */
+  readonly modelNamespace?: ModelNamespace;
+}
+
+/**
+ * Whether a model id belongs to a provider.
+ *
+ * **A decision, not a catalogue**, and that distinction is the whole design.
+ * `models` above is a catalogue, and a catalogue goes stale:
+ * `OpenAIProvider.capabilities.models` stops at `gpt-4-turbo-preview`, three
+ * model generations back, so `setDefaultModel('gpt-4o-mini')` throws today for
+ * a model that provider serves perfectly well. A vendor's naming scheme
+ * outlives its catalogue, so ownership is asked, never looked up.
+ *
+ * A decision also composes: a chain or a route owns a model only if every
+ * member does ({@link intersectModelNamespace}), which a pattern could not
+ * express — and that intersection is what stops a model id from crossing a
+ * vendor boundary.
+ *
+ * `unconstrained` is for a provider whose model ids are genuinely arbitrary —
+ * an Ollama tag, an Azure deployment name. It means unchecked, said out loud
+ * with its reason rather than left to be discovered.
+ */
+export type ModelNamespace =
+  | {
+      readonly kind: 'owned';
+      /** True when this provider is the one that serves `model`. */
+      readonly owns: (model: string) => boolean;
+      /** Human-readable scheme, for the message a refusal carries. */
+      readonly describe: string;
+    }
+  | { readonly kind: 'unconstrained'; readonly why: string };
+
+/** A namespace from a predicate over the model id. */
+export function ownedModels(
+  describe: string,
+  owns: (model: string) => boolean
+): ModelNamespace {
+  return { kind: 'owned', owns, describe };
+}
+
+/** A namespace from a prefix list, which is how most vendors name models. */
+export function modelsNamed(
+  describe: string,
+  ...prefixes: readonly string[]
+): ModelNamespace {
+  const lowered = prefixes.map((prefix) => prefix.toLowerCase());
+  return ownedModels(describe, (model) => {
+    const id = model.toLowerCase();
+    return lowered.some((prefix) => id.startsWith(prefix));
+  });
+}
+
+/**
+ * The namespace of a provider that delegates to several others.
+ *
+ * A model is owned only when **every** member owns it: the wrapper may send to
+ * any of them, so a model only some would accept is one it cannot promise.
+ * Narrowing is the only safe direction — the same rule
+ * `intersectCapabilities` follows for the other six capabilities.
+ *
+ * Two consequences worth stating. A chain or route over two vendors owns
+ * **nothing**, so a pinned model is refused rather than handed to whichever
+ * source the rule picked — exactly the defect this exists to close. And a
+ * member that cannot judge (`unconstrained`) does not veto the others: it is
+ * treated as owning everything, because a provider with arbitrary model ids
+ * carries no evidence either way, and inventing a refusal from no evidence
+ * would break a legitimate vendor-plus-local-mirror chain.
+ */
+export function intersectModelNamespace(
+  members: readonly AIProvider[]
+): ModelNamespace {
+  const judges = members
+    .map((member) => member.capabilities.modelNamespace)
+    .filter(
+      (namespace): namespace is Extract<ModelNamespace, { kind: 'owned' }> =>
+        namespace?.kind === 'owned'
+    );
+
+  if (judges.length === 0) {
+    const names = members.map((member) => member.name).join(', ');
+    return {
+      kind: 'unconstrained',
+      why: `no member declares a model namespace (${names || 'no member'})`,
+    };
+  }
+
+  return ownedModels(
+    judges.map((namespace) => namespace.describe).join(' and '),
+    (model) => judges.every((namespace) => namespace.owns(model))
+  );
+}
+
+/**
+ * Refused: a model id that does not belong to the provider about to be called.
+ *
+ * Raised **before** the request leaves the process, so the failure names the
+ * mismatch instead of arriving as a vendor 404 three layers down — and so it
+ * is never a silent cross-vendor call.
+ *
+ * A `WorkflowConfigurationError`, which is the classification and not a
+ * detail: the mismatch is a function of the configuration, so it is identical
+ * on every attempt. `isRetryable` is an allowlist and would have excluded it
+ * either way, but an unclassified error would have been reported as
+ * `UNCLASSIFIED` in the run record while the taxonomy header promises that
+ * every failure the executor can observe is classified.
+ */
+export class ModelNotOwnedError extends WorkflowConfigurationError {
+  constructor(
+    readonly provider: string,
+    readonly model: string,
+    readonly namespace: string,
+    context: string
+  ) {
+    super(
+      `Provider "${provider}" was asked for model "${model}", which is not one of its own (${namespace}). ` +
+        `${context} A provider is never sent a model id it does not serve: the call is refused here rather than failing as an unknown model at the vendor.`
+    );
+    // `WorkflowError` already sets `name` from the most derived constructor.
+  }
+}
+
+/**
+ * Whether `provider` may be asked for `model`.
+ *
+ * `true` when no namespace is declared or the provider is unconstrained: that
+ * is unchecked, which the type documents, not a pass this function invented.
+ */
+export function providerOwnsModel(
+  provider: AIProvider,
+  model: string
+): boolean {
+  const namespace = provider.capabilities.modelNamespace;
+  if (namespace === undefined || namespace.kind === 'unconstrained') {
+    return true;
+  }
+  return namespace.owns(model);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

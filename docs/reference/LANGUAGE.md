@@ -720,6 +720,12 @@ persona Formatter {
   A persona whose tier the host did not map fails when invoked instead of
   silently using another model. A provider set with `setPersonaProvider`
   takes precedence over the tier.
+  **`tier` and `providers { }` are mutually exclusive on the same persona**
+  ([E_SEMANTIC_046](ERROR-CODES.md#e_semantic_046-providers-tier-conflict)):
+  a tier is the host's `{ model, provider? }` pairing, and a `providers { }`
+  block picks the provider itself — two sources of truth for the same
+  decision, decidable from the file, so they are refused at compile time
+  rather than resolved by precedence at load time.
 - **`prompt_cache: true`** asks providers to cache the persona's system prompt
   (Anthropic: a cache breakpoint on the system prompt; OpenAI caches
   automatically). A cache write costs more than a normal input token and a
@@ -888,9 +894,43 @@ Refusals: [E_SEMANTIC_037](ERROR-CODES.md#e_semantic_037-providers-mode-conflict
 [E_SEMANTIC_039](ERROR-CODES.md#e_semantic_039-providers-weights-or-vote-do-not-add-up)
 (weights or a vote that do not add up),
 [E_SEMANTIC_040](ERROR-CODES.md#e_semantic_040-unknown-judge) (an undeclared
-judge) and
+judge),
 [E_SEMANTIC_041](ERROR-CODES.md#e_semantic_041-judge-is-an-ensemble) (a judge
-that is itself an ensemble).
+that is itself an ensemble) and
+[E_SEMANTIC_046](ERROR-CODES.md#e_semantic_046-providers-tier-conflict) (the
+same persona also declares `tier`).
+
+#### Which provider, and which model
+
+A provider is never sent a model id it does not own. The provider a persona
+runs on is resolved first — an explicit per-persona provider, then a declared
+`providers { }` chain/route/ensemble, then the tier's binding, then the
+runtime default — and a tier's model is carried only when a `providers { }`
+block did **not** win the provider (`src/runtime/index.ts`, `Runtime.load`).
+That alone is not a proof of agreement: a `tierModels` entry giving a model and
+no provider pairs that model with whatever the runtime default is, which is the
+host's own pairing to get right.
+
+So the model is checked again, on the provider that will actually be called.
+Immediately before the request leaves the process, `buildRequest` asks that
+provider whether the model id is one of its own
+(`ProviderCapabilities.modelNamespace`); a mismatch is refused there as
+`ModelNotOwnedError` rather than reaching the vendor as an unknown model. A
+chain, a route or an ensemble owns a model only if **every** member does, so a
+cross-vendor block owns nothing and refuses any pinned model.
+
+A provider that declares no namespace, or declares itself `unconstrained`
+(Azure deployment names, Ollama local tags, and every provider reached through
+`ProviderAdapter`), is **unchecked**. That default keeps every host-written
+`AIProvider` working, and a host can both see the gap and close it:
+
+- `createRuntime({ requireModelOwnership: true })` refuses to send a model id
+  to a provider that cannot judge it, naming the provider and the reason it
+  could not answer. Off by default — the same explicit trade
+  `requireSignatures` makes: a runtime that has not turned it on has no
+  guarantee, and one that has gets it from every provider or gets a refusal.
+- `security audit` lists the loaded personas whose provider cannot judge a
+  model id, so the gap is readable before it is turned into a refusal.
 
 ### Declared capabilities
 

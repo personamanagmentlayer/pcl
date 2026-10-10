@@ -53,6 +53,12 @@ export class OllamaProvider implements AIProvider {
       'qwen',
       'llava', // Vision model
     ],
+    // An Ollama tag is whatever the operator pulled or built locally
+    // (`my-finetune:latest`), so no scheme can decide what belongs here.
+    modelNamespace: {
+      kind: 'unconstrained',
+      why: 'an Ollama model id is a local tag the operator chooses, so no naming scheme can judge it',
+    },
   };
 
   private readonly client: Ollama;

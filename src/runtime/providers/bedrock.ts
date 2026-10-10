@@ -17,7 +17,7 @@ import type {
   FinishReason,
   TokenUsage,
 } from './index';
-import { historyRole } from './index';
+import { historyRole, ownedModels } from './index';
 import { rejectsSamplingParameters } from '../../providers/anthropic-models';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -42,6 +42,63 @@ export interface BedrockProviderConfig {
 // AWS Bedrock Provider
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Cross-region inference profile prefixes.
+ *
+ * A region prefix is only a prefix: it must have a vendor segment behind it, or
+ * it is not a model id at all.
+ */
+const BEDROCK_REGIONS: ReadonlySet<string> = new Set([
+  'us',
+  // AWS GovCloud carries its own inference-profile prefix. Cheap to include,
+  // and fail-closed if it turns out unused.
+  'us-gov',
+  'eu',
+  'apac',
+  'global',
+]);
+
+/**
+ * Model providers Bedrock serves, as the first segment of a model id.
+ *
+ * A closed list of **vendors**, not of models: vendors change on the scale of
+ * years. Add one here when AWS adds one; a missing vendor fails closed, as a
+ * refused id rather than a call to the wrong place.
+ */
+const BEDROCK_VENDORS: ReadonlySet<string> = new Set([
+  'ai21',
+  'amazon',
+  'anthropic',
+  'cohere',
+  'deepseek',
+  'luma',
+  'meta',
+  'mistral',
+  'openai',
+  'qwen',
+  'stability',
+  'twelvelabs',
+  'writer',
+]);
+
+/**
+ * Whether `model` is shaped like a Bedrock model id.
+ *
+ * `<vendor>.<model>` or `<region>.<vendor>.<model>`, and the part after the
+ * vendor must be non-empty: `us.` and `anthropic.` name nothing.
+ */
+function isBedrockModelId(model: string): boolean {
+  const segments = model.toLowerCase().split('.');
+  const withoutRegion =
+    segments.length > 2 && BEDROCK_REGIONS.has(segments[0]!)
+      ? segments.slice(1)
+      : segments;
+
+  const [vendor, ...rest] = withoutRegion;
+  if (vendor === undefined || !BEDROCK_VENDORS.has(vendor)) return false;
+  return rest.join('.').length > 0;
+}
+
 export class BedrockProvider implements AIProvider {
   readonly name = 'bedrock';
 
@@ -59,6 +116,37 @@ export class BedrockProvider implements AIProvider {
       'amazon.titan-text-express-v1',
       'meta.llama2-70b-chat-v1',
     ],
+    // Structural, and **anchored on the vendor segment**.
+    //
+    // A Bedrock id is `<vendor>.<model>`, optionally prefixed by a cross-region
+    // inference profile (`us.anthropic.…`). Neither form is the vendor's own id:
+    // `claude-haiku-4-5` is not a Bedrock model.
+    //
+    // Two shapes were wrong before this one, and both were caught by a matrix
+    // rather than by reading:
+    //
+    //   - A **flat prefix list** mixing regions and vendors claimed `us.` with
+    //     no vendor behind it, so a hand-written `us.claude-haiku-4-5` passed
+    //     the guard and reached the vendor as an unknown model — the exact
+    //     failure this guard exists to pre-empt, on the provider whose ids are
+    //     hardest to write by hand. It also owned no `global.…` profile and no
+    //     `openai.`/`deepseek.`/`qwen.`/`writer.`/`stability.` model, refusing
+    //     six classes of legitimate id.
+    //   - A **purely structural** `<segment>.<segment>` predicate claimed
+    //     `gpt-3.5-turbo` and `gemini-1.5-pro`, because vendor ids carry version
+    //     dots. In a chain `[Bedrock, OpenAI]` both members would then own
+    //     `gpt-3.5-turbo`, so the intersection would too, and a plain OpenAI id
+    //     could be sent to Bedrock. A worse hole than the one being fixed.
+    //
+    // So the vendor segment is a closed list on purpose — that is not the
+    // catalogue pathology `ModelNamespace` argues against, because it enumerates
+    // **vendors**, which change on the scale of years, not **models**, which
+    // change on the scale of weeks. `gpt-3` is not a vendor, which is precisely
+    // why this form cannot cross-claim where the structural one did.
+    modelNamespace: ownedModels(
+      'Bedrock model ids: <vendor>.<model>, optionally prefixed by a region profile (us|eu|apac|global)',
+      isBedrockModelId
+    ),
   };
 
   private readonly client: BedrockRuntimeClient;

@@ -144,6 +144,14 @@ function audit(context: CommandContext): CommandResult {
         config.manifestPolicy?.forbidCredentialExposure ?? false,
       capabilities: capabilities.offered,
       capabilityRounds: capabilities.rounds,
+      // Whether this persona's provider can refuse a model id that is not its
+      // own. Reported because the check is optional: a provider that declares
+      // no namespace is unchecked, and a gap a host cannot see is a gap it
+      // cannot decide about. `createRuntime({ requireModelOwnership: true })`
+      // turns the gap into a refusal.
+      modelOwnership:
+        persona.getProvider()?.capabilities.modelNamespace?.kind === 'owned',
+      provider: persona.getProvider()?.name ?? null,
     };
   });
 
@@ -152,6 +160,7 @@ function audit(context: CommandContext): CommandResult {
   const declarative = rows.filter(
     (row) => row.contracts.length === 0 && row.unverifiedConstraints > 0
   );
+  const unchecked = rows.filter((row) => !row.modelOwnership);
 
   const lines = [
     `${rows.length} persona(s); ${rows.length - ungoverned.length} with a verified contract`,
@@ -186,12 +195,22 @@ function audit(context: CommandContext): CommandResult {
             'Those sentences instruct the model; they do not stop it.',
         ]
       : []),
+    ...(unchecked.length > 0
+      ? [
+          '',
+          `${unchecked.length} persona(s) run on a provider that cannot judge a model id: ` +
+            `${unchecked.map((row) => `${row.name} (${row.provider ?? 'no provider'})`).join(', ')}. ` +
+            'A model id sent to such a provider is not checked against a namespace. ' +
+            'Pass createRuntime({ requireModelOwnership: true }) to refuse rather than trust.',
+        ]
+      : []),
   ];
 
   return noop(lines.join('\n'), {
     personas: rows,
     governed: rows.length - ungoverned.length,
     ungoverned: ungoverned.map((row) => row.name),
+    uncheckedModelOwnership: unchecked.map((row) => row.name),
   });
 }
 

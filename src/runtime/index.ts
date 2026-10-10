@@ -70,6 +70,7 @@ import type {
   Tool,
   ToolCall,
 } from './providers';
+import { ModelNotOwnedError, providerOwnsModel } from './providers';
 import {
   buildDeclaredChain,
   intersectCapabilities,
@@ -1012,6 +1013,8 @@ export class PersonaInstance {
   /** Host allowlist backing the `verify` contract; null when none applies. */
   private verifiers: VerifierRegistry | null = null;
   private tokenBudget: TokenBudget | null = null;
+  /** See {@link PersonaInstance.setRequireModelOwnership}. Off by default. */
+  private requireModelOwnership = false;
   /** What each declared capability runs, from the host (ADR-013 D1). */
   private capabilityHandlers: ReadonlyMap<string, CapabilityHandler> | null =
     null;
@@ -2375,11 +2378,71 @@ ${request.prompt}`
       ...(tools.length > 0 ? { tools } : {}),
       temperature: config.temperature,
       maxTokens: config.maxTokens,
-      model: config.model ?? undefined,
+      model: this.assertModelOwned(config.model),
       cache: config.promptCache ? { systemPrompt: true } : undefined,
       metadata: { persona: this.state.name, ...options.metadata },
       signal: options.signal,
     };
+  }
+
+  /**
+   * The model id to send, or a refusal if it is not this provider's own.
+   *
+   * Placed here rather than at each send site on purpose: `buildRequest` is the
+   * single place a request gets a model, so a foreign model id cannot be
+   * assembled at all — the buffered path and the streaming path are covered by
+   * construction instead of by two checks that have to stay in step.
+   *
+   * A provider that declares no namespace, or declares itself unconstrained,
+   * is **unchecked** — see {@link ModelNamespace}. That is a stated limit, not
+   * a check that silently does not happen.
+   */
+  private assertModelOwned(model: string | null): string | undefined {
+    if (model === null || model === '') return undefined;
+    const provider = this.provider;
+    if (!provider) return model;
+
+    const namespace = provider.capabilities.modelNamespace;
+
+    // A host that demanded the guarantee gets it everywhere, including from a
+    // provider that cannot judge. Without this, the protection a host believes
+    // it has depends on which provider a route happened to pick — and the
+    // whole deprecated `src/providers` layer reaches the runtime through
+    // `ProviderAdapter`, which declares itself unconstrained, so an entire
+    // vendor set would be silently exempt.
+    if (this.requireModelOwnership && namespace?.kind !== 'owned') {
+      throw new ModelNotOwnedError(
+        provider.name,
+        model,
+        namespace === undefined
+          ? 'no declared namespace'
+          : `unconstrained: ${namespace.why}`,
+        `Persona "${this.state.name}" would have sent it, and this runtime was created with requireModelOwnership: true, so a provider that cannot judge a model id is refused rather than trusted.`
+      );
+    }
+
+    if (providerOwnsModel(provider, model)) return model;
+
+    throw new ModelNotOwnedError(
+      provider.name,
+      model,
+      namespace?.kind === 'owned'
+        ? namespace.describe
+        : 'no declared namespace',
+      `Persona "${this.state.name}" would have sent it.`
+    );
+  }
+
+  /**
+   * Whether this persona refuses a provider that cannot judge a model id.
+   *
+   * Set by the `Runtime` from `RuntimeConfig.requireModelOwnership`, the same
+   * way the verifier registry and the token budget are handed down: the policy
+   * belongs to the host, and a persona built outside a runtime keeps the
+   * permissive default that every existing caller already had.
+   */
+  setRequireModelOwnership(required: boolean): void {
+    this.requireModelOwnership = required;
   }
 
   private placeholderResponse(message: Message, duration: number): Response {
@@ -3297,6 +3360,27 @@ export interface RuntimeConfig {
    * classical-only, knowing that it chose (ADR-012 D3).
    */
   readonly requireHybridSignatures?: boolean;
+  /**
+   * Refuse to send a model id to a provider that cannot judge whether it owns
+   * it.
+   *
+   * `ProviderCapabilities.modelNamespace` is optional, so a provider that
+   * declares none — any host-written `AIProvider`, and every provider reached
+   * through `ProviderAdapter`, which declares itself unconstrained — is
+   * **unchecked**. That default keeps every existing host working, and it means
+   * a host cannot otherwise tell whether it has the guarantee at all: the
+   * protection would depend on which provider a route happened to pick.
+   *
+   * **Off by default**, and that is the same explicit trade
+   * {@link RuntimeConfig.requireSignatures} makes: a runtime that has not
+   * turned this on has no guarantee, and one that has gets it from every
+   * provider or gets a refusal naming the one that could not answer.
+   *
+   * `security audit` reports which loaded personas run on a provider that can
+   * judge, so the gap is readable before it is turned into a refusal.
+   */
+  readonly requireModelOwnership?: boolean;
+
   /**
    * Cumulative token budgets (OWASP LLM04).
    *
@@ -4782,10 +4866,27 @@ export class Runtime {
     // `depth` silently removed the depth instruction altogether.
     assertDeclaredVocabulary(name, config);
 
+    // The model id is only applied when the provider it was paired with is the
+    // one that won.
+    //
+    // `binding` is the tier's `{ model, provider? }` — one pairing, decided by
+    // the host. When a declared `providers { }` block wins the provider, the
+    // tier's model half no longer has its other half, and carrying it alone is
+    // how `route: cost` to OpenAI came to send an Anthropic model id: measured,
+    // zero diagnostics, and the vendor answered with an unknown-model error
+    // three layers down.
+    //
+    // `setPersonaProvider` has always done exactly this for an explicit
+    // provider ("the host now owns the model choice through that provider's
+    // default"). This is the same rule, finally applied to the path ADR-011
+    // added — and the invariant, not just the symptom: the model comes from
+    // the binding only when the provider does.
+    const model = declaredChain ? null : (binding?.model ?? null);
+
     const instance = new PersonaInstance(
       name,
       name,
-      { ...config, model: binding?.model ?? null },
+      { ...config, model },
       provider ?? undefined
     );
     if (!explicit && config.tier && !binding) {
@@ -4794,6 +4895,9 @@ export class Runtime {
 
     instance.setVerifiers(this.config.verifiers ?? null);
     instance.setTokenBudget(this.tokenBudgetTracker);
+    instance.setRequireModelOwnership(
+      this.config.requireModelOwnership ?? false
+    );
     const capabilities = this.resolvePersonaCapabilities(
       name,
       namespace,

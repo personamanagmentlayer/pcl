@@ -14,7 +14,7 @@ import type {
   TokenUsage,
   ToolCall,
 } from './index';
-import { historyRole } from './index';
+import { historyRole, modelsNamed } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // DeepSeek Provider Configuration
@@ -45,6 +45,7 @@ export class DeepSeekProvider implements AIProvider {
     maxTokens: 8192,
     maxContextWindow: 64_000, // 64K tokens for DeepSeek
     models: ['deepseek-chat', 'deepseek-coder'],
+    modelNamespace: modelsNamed('DeepSeek model ids (deepseek-*)', 'deepseek-'),
   };
 
   private readonly client: OpenAI;

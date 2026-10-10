@@ -5,6 +5,7 @@
 
 import { OpenAIProvider } from '../../../src/runtime/providers/openai';
 import type { GenerationRequest } from '../../../src/runtime/providers';
+import { ModelNotOwnedError } from '../../../src/runtime/providers';
 import { message } from '../../helpers/result';
 
 // Mock OpenAI SDK
@@ -592,10 +593,24 @@ describe('OpenAIProvider', () => {
       expect(provider.getDefaultModel()).toBe('gpt-4');
     });
 
-    it('should throw for unsupported model', () => {
+    it('should throw for a model that is not an OpenAI model', () => {
+      // Checked against the provider's **namespace**, not against
+      // `capabilities.models`: that list stops at `gpt-4-turbo-preview`, so the
+      // catalogue check refused current models and let a vendor mismatch
+      // through the constructor. The refusal names the scheme it applied.
       expect(() => {
         provider.setDefaultModel('unknown-model');
-      }).toThrow("Model 'unknown-model' not supported by OpenAI provider");
+      }).toThrow(ModelNotOwnedError);
+      expect(() => {
+        provider.setDefaultModel('claude-haiku-4-5');
+      }).toThrow(/not one of its own/);
+    });
+
+    it('should accept a current model the catalogue does not list', () => {
+      expect(provider.capabilities.models).not.toContain('gpt-4o-mini');
+
+      expect(() => provider.setDefaultModel('gpt-4o-mini')).not.toThrow();
+      expect(provider.getDefaultModel()).toBe('gpt-4o-mini');
     });
 
     it('should accept all supported models', () => {

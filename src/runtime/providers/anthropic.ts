@@ -11,6 +11,7 @@ import {
 } from '../../providers/anthropic-models';
 import {
   historyRole,
+  modelsNamed,
   requestOptions,
   type AIProvider,
   type ProviderCapabilities,
@@ -58,6 +59,7 @@ export class AnthropicProvider implements AIProvider {
       ...ANTHROPIC_MODEL_CATALOG.map((m) => m.contextWindow)
     ),
     models: ANTHROPIC_MODEL_CATALOG.map((m) => m.id),
+    modelNamespace: modelsNamed('Anthropic model ids (claude-*)', 'claude-'),
   };
 
   private client: Anthropic;

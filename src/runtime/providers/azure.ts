@@ -58,6 +58,13 @@ export class AzureOpenAIProvider implements AIProvider {
       'gpt-35-turbo-16k',
       'gpt-4-vision',
     ],
+    // A request names an Azure **deployment**, not a model: the name is chosen
+    // by whoever created it in the resource, so nothing here can judge it.
+    // Unchecked, and it says so rather than implying a guarantee.
+    modelNamespace: {
+      kind: 'unconstrained',
+      why: 'an Azure request names a deployment chosen by the resource owner, not a vendor model id',
+    },
   };
 
   private readonly client: OpenAI;

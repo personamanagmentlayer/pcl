@@ -120,6 +120,13 @@ export class ScriptedProvider implements AIProvider {
     maxTokens: 1_000_000,
     maxContextWindow: 1_000_000,
     models: [],
+    // A replay serves whatever model the case pins, including a vendor id, so
+    // nothing here may refuse one. Unchecked on purpose: an offline run is not
+    // the place to decide which vendor owns a name.
+    modelNamespace: {
+      kind: 'unconstrained',
+      why: 'a scripted provider replays whatever model an eval case pins',
+    },
   };
 
   private readonly script: Script;

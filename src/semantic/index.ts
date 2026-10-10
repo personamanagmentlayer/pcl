@@ -22,6 +22,7 @@ import {
 } from './aral-persona';
 import {
   checkImplementedInterfaces,
+  effectiveProperty,
   effectiveProviders,
   isEnsemble,
   resolveEffectivePersona,
@@ -1352,6 +1353,8 @@ export class SemanticAnalyzer {
   private currentScope: Scope;
   private errors: PCLError[] = [];
   private warnings: PCLError[] = [];
+  /** Findings already reported, so one finding is never pushed twice. */
+  private readonly reported = new Set<string>();
   private readonly source: string; // Source file path
   private readonly sourceCode: string | undefined; // Actual source code
   private readonly strict: boolean;
@@ -2758,6 +2761,29 @@ export class SemanticAnalyzer {
     // persona can be an ensemble without a line of its own saying so.
     const block = effectiveProviders(effective);
     if (!block) return;
+
+    // ── Two ways to choose a provider, one persona ───────────────────────────
+    //
+    // `tier` is a host pairing of `{ model, provider? }`; `providers { }` is a
+    // declared chain, route or ensemble. When both are present the block wins
+    // the provider and the tier keeps the model, so a route to one vendor used
+    // to carry another vendor's model id — measured, with no diagnostic, and
+    // the vendor answered with an unknown model three layers down.
+    //
+    // The runtime now refuses to carry the model across that boundary, but a
+    // file that says two contradictory things about where a persona runs must
+    // not compile in the first place: the author gets to say which one they
+    // meant, rather than discovering which one the resolution order picked.
+    const tier = effectiveProperty(effective, ['tier']);
+    if (tier) {
+      this.error(
+        `Persona "${decl.id.name}" declares both tier and providers { }: a tier is a model class the host maps to a model and a provider, and a providers block chooses the provider itself`,
+        tier.span,
+        ErrorCode.SEMANTIC_PROVIDERS_TIER_CONFLICT,
+        'Keep `providers { }` and drop `tier` — each source then uses the model the host configured it with; or keep `tier` and drop the block, mapping the tier with createRuntime({ tierModels })'
+      );
+      return;
+    }
 
     // ── The mechanism, and the keys that belong to it ────────────────────────
     if (block.route && block.fuse) {
@@ -6177,6 +6203,26 @@ export class SemanticAnalyzer {
     return richMessage;
   }
 
+  /**
+   * One finding is reported once.
+   *
+   * A variable initializer is type-inferred twice — once while collecting
+   * declarations (`collectVariable`) and once while checking them
+   * (`checkVariableDeclaration`) — so every diagnostic reachable from
+   * `inferExpressionType` was pushed twice: `let a = 1 / 0` reported
+   * `E_SEMANTIC_010` two times, and `let f = (x) => x` reported the unknown
+   * `x` two times. Two diagnostics identical in code, span and message are
+   * always the same finding seen twice, never two findings, so the key is the
+   * finding itself rather than the pass that produced it. A rule that should
+   * fire twice at one span fires with two different messages and is unaffected
+   * (a mutual team cycle, for instance, reports each team by name).
+   */
+  private identity(code: ErrorCodeType, message: string, span?: Span): string {
+    const start = span ? span.start.offset : -1;
+    const end = span ? span.end.offset : -1;
+    return `${code}|${start}|${end}|${message}`;
+  }
+
   private error(
     message: string,
     span?: Span,
@@ -6184,6 +6230,9 @@ export class SemanticAnalyzer {
     suggestion?: string
   ): void {
     const richMessage = this.formatErrorWithContext(message, span, suggestion);
+    const key = this.identity(code, richMessage, span);
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
     this.errors.push(createError(code, richMessage, { span }));
   }
 
@@ -6194,6 +6243,9 @@ export class SemanticAnalyzer {
     suggestion?: string
   ): void {
     const richMessage = this.formatErrorWithContext(message, span, suggestion);
+    const key = this.identity(code, richMessage, span);
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
     this.warnings.push(createError(code, richMessage, { span }));
   }
 }
@@ -6257,18 +6309,4 @@ export function analyze(
 ): Result<AnalysisResult, PCLError[]> {
   const analyzer = new SemanticAnalyzer(options);
   return analyzer.analyze(program);
-}
-
-/**
- * Full pipeline: parse + analyze
- */
-export function check(
-  source: string,
-  options?: AnalyzerOptions
-): Result<AnalysisResult, PCLError[]> {
-  // This would import from parser
-  // const parseResult = parse(source, { source: options?.source });
-  // if (!parseResult.ok) return parseResult;
-  // return analyze(parseResult.value, options);
-  throw new Error('Not implemented - requires parser import');
 }

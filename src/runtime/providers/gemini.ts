@@ -16,7 +16,7 @@ import type {
   FinishReason,
   TokenUsage,
 } from './index';
-import { historyRole } from './index';
+import { historyRole, modelsNamed } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Gemini Provider Configuration
@@ -47,6 +47,11 @@ export class GeminiProvider implements AIProvider {
     maxTokens: 8192,
     maxContextWindow: 1_000_000, // 1M tokens for Pro/Flash
     models: ['gemini-1.5-pro', 'gemini-1.5-flash', 'gemini-1.0-pro'],
+    modelNamespace: modelsNamed(
+      'Google model ids (gemini-*, models/gemini-*)',
+      'gemini-',
+      'models/gemini-'
+    ),
   };
 
   private readonly client: GoogleGenerativeAI;

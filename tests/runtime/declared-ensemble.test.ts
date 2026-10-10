@@ -34,6 +34,7 @@ import type {
   AIProvider,
   GenerationResponse,
 } from '../../src/runtime/providers';
+import { ModelNotOwnedError } from '../../src/runtime/providers';
 
 function message(content: string): Message {
   return {
@@ -448,5 +449,59 @@ describe('what an ensemble is, and what it costs', () => {
     expect(() => runtime.load(parsed.value.program)).toThrow(
       /fuses provider "ghost", which the host has not registered/
     );
+  });
+
+  it('propagates a deterministic member failure instead of discarding it', async () => {
+    // A member that throws was captured as a `provider-failed` candidate, and
+    // the quorum then decided whether the rest sufficed. Right for a transient
+    // failure — that is what a quorum is for — and wrong for anything
+    // deterministic: a `ModelNotOwnedError` fails identically on every attempt,
+    // so "discard it and fuse the others" turns a misconfigured source into a
+    // silently missing one, and an ensemble whose whole point is N sources
+    // answers from N-1 without saying so.
+    //
+    // With quorum 0.5 and one healthy source out of two, the old behaviour
+    // produced a successful fused answer. It must fail closed.
+    const healthy = says('a', 'approve');
+    const broken = new MockProvider();
+    Object.defineProperty(broken, 'name', { value: 'b' });
+    vi.spyOn(broken, 'generateResponse').mockImplementation(() => {
+      throw new ModelNotOwnedError(
+        'b',
+        'gpt-4o-mini',
+        'b ids (claude-*)',
+        'probe'
+      );
+    });
+
+    const runtime = build(
+      `persona Gate {
+  intent: "g"
+  providers { a: 0.5  b: 0.5  fuse: weighted_vote(approve, reject)  quorum: 0.5 }
+}`,
+      { a: healthy, b: broken }
+    );
+
+    await expect(
+      runtime.getPersona('Gate')!.process(message('ship?'))
+    ).rejects.toThrow(ModelNotOwnedError);
+  });
+
+  it('still discards a transient member failure, so the quorum can decide', async () => {
+    // The other half of the rule: a provider that is simply down stays a
+    // discarded candidate. Propagating that would make a quorum meaningless.
+    const runtime = build(
+      `persona Gate {
+  intent: "g"
+  providers { a: 0.5  down: 0.5  fuse: weighted_vote(approve, reject)  quorum: 0.5 }
+}`,
+      { a: says('a', 'approve'), down: says('down', null) }
+    );
+
+    const response = await runtime
+      .getPersona('Gate')!
+      .process(message('ship?'));
+
+    expect(response.content).toBe('approve');
   });
 });

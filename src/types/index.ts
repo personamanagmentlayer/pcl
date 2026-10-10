@@ -10,46 +10,22 @@
  * @license Apache-2.0
  */
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              BRANDED TYPES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Creates a branded type for nominal typing
- */
-declare const __brand: unique symbol;
-type Brand<T, B extends string> = T & { readonly [__brand]: B };
-
-/** Unique identifier for personas (uppercase) */
-export type PersonaId = Brand<string, 'PersonaId'>;
-
-/** Unique identifier for teams */
-export type TeamId = Brand<string, 'TeamId'>;
-
-/** Unique identifier for workflows */
-export type WorkflowId = Brand<string, 'WorkflowId'>;
-
-/** Unique identifier for skills */
-export type SkillId = Brand<string, 'SkillId'>;
-
-/** Unique identifier for modules */
-
-/** Unique identifier for registries */
-
-/** Semantic version string */
-export type SemVer = Brand<string, 'SemVer'>;
-
-/** URL string */
-
-/** UUID string */
-export type UUID = Brand<string, 'UUID'>;
-
-// Brand constructors
-export const PersonaId = (id: string): PersonaId =>
-  id.toUpperCase() as PersonaId;
-export const TeamId = (id: string): TeamId => id as TeamId;
-export const WorkflowId = (id: string): WorkflowId => id as WorkflowId;
-export const SkillId = (id: string): SkillId => id as SkillId;
+// There is no branded-identifier section here any more, and this note is why,
+// so that nobody reinstates one without a consumer.
+//
+// `PersonaId`, `TeamId`, `WorkflowId`, `SkillId`, `SemVer` and `UUID`, their
+// four brand constructors and the `Brand` helper behind them were imported by
+// exactly one pair of files — `src/registry/types.ts` and
+// `src/registry/file-backend.ts`, the second registry model — and by nothing
+// else. Deleting that pair made `tests/public-surface.test.ts` report all six
+// as exported and imported nowhere, which is how this surface is meant to end;
+// the sibling brands for modules, registries and URLs had already gone the same
+// way on 2026-09-30, leaving comments with nothing beneath them that are now
+// cleared too.
+//
+// The live model identifies an artefact with a plain `string` (`Artifact.id` in
+// `src/registry/interfaces.ts`). Nominal ids should arrive with the code that
+// uses them, in the same change.
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RESULT TYPES
@@ -539,6 +515,17 @@ export const ErrorCode = {
    */
   SEMANTIC_CAPABILITY_OUTSIDE_POLICY: 'E_SEMANTIC_045',
 
+  /**
+   * A persona declares both `tier` and `providers { }`.
+   *
+   * Two answers to "where does this persona run", and they disagree: the block
+   * wins the provider while the tier still supplied the model, so a route to
+   * one vendor carried another vendor's model id. Decidable from the file, so
+   * the author says which they meant instead of inheriting the resolution
+   * order's answer.
+   */
+  SEMANTIC_PROVIDERS_TIER_CONFLICT: 'E_SEMANTIC_046',
+
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
   // is a **diagnostic** — it names a defect in a source file and carries a
@@ -753,15 +740,7 @@ export const PCLError = (
   details: options?.details,
 });
 
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              REGISTRY TYPES
-// ═══════════════════════════════════════════════════════════════════════════════
-
-// ═══════════════════════════════════════════════════════════════════════════════
-//                              EXPORTS
-// ═══════════════════════════════════════════════════════════════════════════════
-
-export type {
-  // Re-export all types for convenience
-  Brand,
-};
+// `Brand` was re-exported here and is gone with the branded identifier types
+// it existed for; see the note at the top of this file. The empty `REGISTRY
+// TYPES` and `EXPORTS` headings it sat under went with it, since every
+// declaration above is exported where it is declared.

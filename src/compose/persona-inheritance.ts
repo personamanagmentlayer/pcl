@@ -168,6 +168,26 @@ export function isEnsemble(effective: EffectivePersona): boolean {
   return effectiveProviders(effective)?.fuse != null;
 }
 
+/**
+ * A scalar property of the effective persona, by any of its spellings.
+ *
+ * Reads the resolved members rather than the declaration's own, so a property a
+ * parent set is found: a child that declares `providers { }` while inheriting
+ * `tier` is the same conflict as one that declares both itself, and a check
+ * that only looked at the child would miss half the cases.
+ */
+export function effectiveProperty(
+  effective: EffectivePersona,
+  names: readonly string[]
+): AST.PropertyDeclaration | null {
+  for (const entry of effective.members) {
+    if (entry.member.kind !== 'PropertyDeclaration') continue;
+    const property = entry.member as AST.PropertyDeclaration;
+    if (names.includes(property.name.name)) return property;
+  }
+  return null;
+}
+
 /** The contract names a persona's own `verify { }` block binds. */
 export function ownContractNames(
   decl: AST.PersonaDeclaration

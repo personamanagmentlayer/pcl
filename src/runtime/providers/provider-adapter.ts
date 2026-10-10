@@ -91,6 +91,14 @@ export class ProviderAdapter implements AIProvider {
       maxTokens,
       maxContextWindow,
       models: catalogue.map((model) => model.id),
+      // The bridged `Provider` interface has no notion of an owned namespace,
+      // and the catalogue is loaded asynchronously, so there is nothing here
+      // that can decide. Unchecked, with the reason, rather than a scheme
+      // guessed from a provider name.
+      modelNamespace: {
+        kind: 'unconstrained',
+        why: `the adapted provider "${this.provider.name}" declares no model namespace`,
+      },
     };
   }
 

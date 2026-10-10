@@ -17,6 +17,7 @@ import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { VerifierRegistry } from '../../src/runtime/gates';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
+import { AnthropicProvider } from '../../src/runtime/providers/anthropic';
 
 const PROGRAM = `
 persona Auditor {
@@ -624,5 +625,34 @@ persona Researcher {
     const result = await run(build(), '/persona security audit');
 
     expect(result.summary).not.toContain('can invoke');
+  });
+
+  it('security audit names the personas whose provider cannot judge a model id', async () => {
+    // The model-ownership check is optional: a provider that declares no
+    // namespace, or declares itself unconstrained — which `ScriptedProvider`
+    // does, and so does every provider reached through `ProviderAdapter` — is
+    // unchecked. An audit that did not say so would leave a host unable to see
+    // a guarantee it does not have, which is the whole reason the flag exists.
+    const result = await run(build(), '/persona security audit');
+
+    expect(result.ok).toBe(true);
+    expect(result.summary).toContain('cannot judge a model id');
+    expect(result.summary).toContain('requireModelOwnership');
+    expect(result.data?.uncheckedModelOwnership).not.toEqual([]);
+  });
+
+  it('security audit stays quiet when every provider can judge', async () => {
+    const parsed = parse(PROGRAM);
+    if (!parsed.ok) throw new Error('parse');
+    const runtime = createRuntime();
+    runtime.setDefaultProvider(
+      new AnthropicProvider({ apiKey: 'test-key-not-used' })
+    );
+    runtime.load(parsed.value.program);
+
+    const result = await run(runtime, '/persona security audit');
+
+    expect(result.summary).not.toContain('cannot judge a model id');
+    expect(result.data?.uncheckedModelOwnership).toEqual([]);
   });
 });

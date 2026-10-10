@@ -10,6 +10,7 @@ import type {
   GenerationResponse,
   GenerationChunk,
 } from './index';
+import { modelsNamed } from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mock Provider Configuration
@@ -52,6 +53,7 @@ export class MockProvider implements AIProvider {
     maxTokens: 4096,
     maxContextWindow: 8192,
     models: ['mock-1', 'mock-turbo'],
+    modelNamespace: modelsNamed('mock model ids (mock-*)', 'mock-'),
   };
 
   private responseIndex = 0;

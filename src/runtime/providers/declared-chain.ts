@@ -33,6 +33,7 @@ import type {
   GenerationResponse,
   ProviderCapabilities,
 } from './index';
+import { intersectModelNamespace } from './index';
 
 /** What a chain reports after answering, for the run record (ADR-011 D11). */
 export interface ChainOutcome {
@@ -206,21 +207,32 @@ export function intersectCapabilities(
     );
   }
 
-  // Written field by field rather than by iterating keys: a seventh capability
+  // Written field by field rather than by iterating keys: an eighth capability
   // then fails to compile here, which is the point. A generic merge would have
   // silently carried a new field through with the first provider's value.
-  return members.slice(1).reduce<ProviderCapabilities>((merged, provider) => {
-    const next = provider.capabilities;
-    return {
-      streaming: merged.streaming && next.streaming,
-      toolCalling: merged.toolCalling && next.toolCalling,
-      vision: merged.vision && next.vision,
-      maxTokens: Math.min(merged.maxTokens, next.maxTokens),
-      maxContextWindow: Math.min(
-        merged.maxContextWindow,
-        next.maxContextWindow
-      ),
-      models: merged.models.filter((model) => next.models.includes(model)),
-    };
-  }, first.capabilities);
+  const folded = members.slice(1).reduce<ProviderCapabilities>(
+    (merged, provider) => {
+      const next = provider.capabilities;
+      return {
+        streaming: merged.streaming && next.streaming,
+        toolCalling: merged.toolCalling && next.toolCalling,
+        vision: merged.vision && next.vision,
+        maxTokens: Math.min(merged.maxTokens, next.maxTokens),
+        maxContextWindow: Math.min(
+          merged.maxContextWindow,
+          next.maxContextWindow
+        ),
+        models: merged.models.filter((model) => next.models.includes(model)),
+        // Folded over the whole list below, not pairwise: ownership is a
+        // decision, and two decisions do not merge into a value.
+        modelNamespace: undefined,
+      };
+    },
+    { ...first.capabilities, modelNamespace: undefined }
+  );
+
+  // The namespace is the one capability whose mismatch produced a wrong call
+  // rather than a missing feature: a chain over two vendors owns no model, so
+  // a pinned model is refused instead of handed to whichever source answered.
+  return { ...folded, modelNamespace: intersectModelNamespace(members) };
 }

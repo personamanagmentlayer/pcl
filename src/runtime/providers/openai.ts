@@ -13,7 +13,13 @@ import type {
   Tool,
   ToolCall,
 } from './index';
-import { historyRole, requestOptions } from './index';
+import {
+  historyRole,
+  ModelNotOwnedError,
+  ownedModels,
+  providerOwnsModel,
+  requestOptions,
+} from './index';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OpenAI Provider Configuration
@@ -59,6 +65,26 @@ export class OpenAIProvider implements AIProvider {
       'gpt-3.5-turbo-0125',
       'gpt-3.5-turbo-1106',
     ],
+    // Declared as a scheme, not from the list above: that list stops three
+    // model generations back, and a vendor's naming outlives its catalogue.
+    //
+    // The reasoning-model family is matched with a boundary rather than as a
+    // bare prefix. `o1`, `o3`, `o4` as prefixes owned `o1anything` and
+    // `o4-whatever` — no collision with another shipped provider today, but a
+    // namespace that claims arbitrary strings is one cross-claim away from
+    // sending someone else's model id here.
+    modelNamespace: ownedModels(
+      'OpenAI model ids (gpt-*, o1/o3/o4 and -suffixed, chatgpt-*, text-embedding-*)',
+      (model) => {
+        const id = model.toLowerCase();
+        return (
+          id.startsWith('gpt-') ||
+          id.startsWith('chatgpt-') ||
+          id.startsWith('text-embedding-') ||
+          /^o[134](?:-|$)/.test(id)
+        );
+      }
+    ),
   };
 
   private client: OpenAI;
@@ -318,8 +344,22 @@ export class OpenAIProvider implements AIProvider {
    * Update the default model
    */
   setDefaultModel(model: string): void {
-    if (!this.capabilities.models.includes(model)) {
-      throw new Error(`Model '${model}' not supported by OpenAI provider`);
+    // Checked against the **namespace**, not against `capabilities.models`.
+    //
+    // That list stops at `gpt-4-turbo-preview`, three model generations back,
+    // so this method refused `gpt-4o-mini` — a model the provider serves — while
+    // the constructor's `defaultModel` was never checked at all. One path
+    // validated against a stale catalogue and the other not validated: the
+    // catalogue is a catalogue, and the naming scheme is what is stable.
+    if (!providerOwnsModel(this, model)) {
+      throw new ModelNotOwnedError(
+        this.name,
+        model,
+        this.capabilities.modelNamespace?.kind === 'owned'
+          ? this.capabilities.modelNamespace.describe
+          : 'no declared namespace',
+        'setDefaultModel refused it.'
+      );
     }
     this.defaultModel = model;
   }

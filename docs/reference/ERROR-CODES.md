@@ -1237,6 +1237,32 @@ persona P {
 
 ---
 
+### E_SEMANTIC_046: Providers Tier Conflict
+
+**Severity**: Error
+
+**Description**: A persona declares both `tier` and a `providers { }` block. Checked on the **effective** persona, so an inherited `tier` under a declared block (and the reverse) is caught too.
+
+`tier` is a host pairing of `{ model, provider? }`: the host maps a tier to a model and, optionally, a provider. `providers { }` chooses the provider itself — a fallback chain, a route or an ensemble. The two disagree about who picks the provider, and when both are present the block wins the provider while the model still came unconditionally from the tier's binding: a route to one vendor could carry another vendor's model id. That was measured with **zero diagnostics** — a `tier: fast` persona routed by `providers { … route: cost }` compiled clean, routed to the cheaper source, and handed it the other vendor's model, which the vendor answered as an unknown model three layers down.
+
+The runtime now refuses to carry a tier model across a block's provider choice regardless, and separately refuses any model id a resolved provider does not own (`ModelNotOwnedError` — see [Which provider, and which model](LANGUAGE.md#which-provider-and-which-model)). But the file itself must not say two contradictory things about where a persona runs: the author says which one they meant, rather than discovering which one the resolution order picked.
+
+**Example**:
+
+```pcl
+persona Routed {
+  intent: "probe"
+  tier: fast                              // ⛔ a host model-and-provider pairing
+  providers { anthropic  openai  route: cost }  // ⛔ and a provider choice of its own
+}
+```
+
+**Quick Fix**: Keep `providers { }` and drop `tier` — each source then uses the model the host configured it with; or keep `tier` and drop the block, mapping the tier with `createRuntime({ tierModels })`.
+
+**See also**: [Persona Tiers and Prompt Caching](LANGUAGE.md#persona-tiers-and-prompt-caching), [Several providers for one persona](LANGUAGE.md#several-providers-for-one-persona).
+
+---
+
 ## Runtime Errors
 
 Runtime errors occur during program execution.

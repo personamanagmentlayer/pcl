@@ -26,7 +26,11 @@
  */
 
 import type * as AST from '../../ast';
-import { WorkflowConfigurationError } from '../workflow/errors';
+import {
+  isRetryable,
+  WorkflowConfigurationError,
+  WorkflowError,
+} from '../workflow/errors';
 import { intersectCapabilities } from './declared-chain';
 import {
   assembleJudgePrompt,
@@ -164,9 +168,12 @@ export class DeclaredEnsembleProvider implements AIProvider {
   /**
    * Calls every source, then checks each answer against the persona's contract.
    *
-   * A source that fails is a discarded candidate rather than a failed send: the
-   * quorum decides whether the rest suffices. A candidate that fails the
-   * contract is discarded **here**, before the fusion, so a leaked secret is
+   * A source whose failure is **transient** is a discarded candidate rather
+   * than a failed send: the quorum decides whether the rest suffices. A
+   * deterministic or terminal failure is not — it propagates, because
+   * discarding it would let the quorum paper over a misconfiguration or fuse an
+   * answer out of a cancelled run (see the catch below). A candidate that fails
+   * the contract is discarded **here**, before the fusion, so a leaked secret is
    * never laundered by a synthesis (D8.1).
    */
   private async collect(
@@ -184,6 +191,26 @@ export class DeclaredEnsembleProvider implements AIProvider {
             error: null as string | null,
           };
         } catch (error) {
+          // A classified failure keeps its class — the same rule
+          // `generateResponse` and `processStream` already apply, and this
+          // catch did not.
+          //
+          // Capturing **every** throw as a failed candidate means the quorum
+          // then decides whether the rest suffices. That is right for a
+          // transient failure, which is the whole reason a quorum exists. It is
+          // wrong for anything deterministic or terminal: a model id the member
+          // does not own (`ModelNotOwnedError`) fails identically on every
+          // attempt, so "discard it and fuse the others" turns a misconfigured
+          // source into a silently missing one — and an ensemble whose point is
+          // ×N sources answered from N−1 without saying so. A cancelled or
+          // timed-out run was swallowed the same way, and could still be fused
+          // into an answer.
+          //
+          // `isRetryable` is the existing line between the two: the transient
+          // failures of a persona or team. Those stay candidates; everything
+          // else propagates and fails the send closed.
+          if (error instanceof WorkflowError && !isRetryable(error))
+            throw error;
           return {
             source,
             text: null,
