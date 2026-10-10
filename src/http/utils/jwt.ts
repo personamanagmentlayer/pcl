@@ -5,6 +5,8 @@
 import crypto from 'crypto';
 import jwt, { type Secret } from 'jsonwebtoken';
 
+import { isHardened } from './environment';
+
 /**
  * JWT payload structure
  */
@@ -38,16 +40,34 @@ export interface JWTConfig {
 }
 
 /**
+ * The secret this repository ships, and therefore the one secret that is
+ * certainly compromised: it is readable by anyone who can read this file.
+ *
+ * Named rather than repeated, so the comparison below cannot drift from the
+ * fallback above it — which is how a check against the wrong literal would have
+ * become a check that never fires.
+ */
+const DEVELOPMENT_SECRET = 'dev-secret-change-in-production';
+
+/**
  * Get JWT configuration from environment
  */
 export function getJWTConfig(): JWTConfig {
-  const secret = process.env.JWT_SECRET || 'dev-secret-change-in-production';
+  const secret = process.env.JWT_SECRET || DEVELOPMENT_SECRET;
 
-  if (
-    process.env.NODE_ENV === 'production' &&
-    secret === 'dev-secret-change-in-production'
-  ) {
-    throw new Error('JWT_SECRET must be set in production environment');
+  // Refused unless the environment **explicitly** relaxes it.
+  //
+  // This used to read `NODE_ENV === 'production'`, so a deployment that never
+  // set the variable — or misspelled it — accepted a secret published in this
+  // repository, and anyone holding it could forge a token for any user. An
+  // unset environment is not a development environment; it is an unknown one,
+  // and the only safe reading of an unknown one is the strict reading.
+  if (secret === DEVELOPMENT_SECRET && isHardened()) {
+    throw new Error(
+      'JWT_SECRET must be set: the built-in development secret is public, so it is refused ' +
+        'outside an explicit development or test environment. ' +
+        'Set JWT_SECRET, or set NODE_ENV=development to use the development secret locally.'
+    );
   }
 
   return {

@@ -11,13 +11,28 @@ import express, { type Express, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { createServer, type Server } from 'http';
 import swaggerUi from 'swagger-ui-express';
-import { initTelemetry } from '../observability/telemetry.js';
+import {
+  initTelemetry,
+  isInitialized_ as isTelemetryInitialized,
+} from '../observability/telemetry.js';
 import { openApiSpec } from './docs/openapi.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { requestLogger } from './middleware/logger.js';
 import { apiLimiter } from './middleware/rate-limit.js';
-import { routes } from './routes/index.js';
+import { createRoutes } from './routes/index.js';
 import type { RegistryConfig } from './types/config.js';
+import { resolveHardenedCorsOrigin } from './utils/cors-origin.js';
+import {
+  collectStartupProblems,
+  formatStartupRefusal,
+  summarizeStartupRefusal,
+} from './utils/preflight.js';
+import {
+  deploymentPosture,
+  hardenedBecause,
+  isHardened,
+  isTestEnvironment,
+} from './utils/environment.js';
 
 /**
  * HTTP Registry Server
@@ -26,6 +41,14 @@ export class HTTPRegistryServer {
   private app: Express;
   private server: Server | null = null;
   private config: RegistryConfig;
+  /**
+   * Why no cross-origin request is answered, when none is. Null otherwise.
+   *
+   * Resolved while the middleware is wired and printed at startup: a server
+   * that answers no cross-origin request must not look like one that answers
+   * every request, and the operator finds out before their first browser does.
+   */
+  private corsDeniedBecause: string | null = null;
 
   constructor(config: Partial<RegistryConfig> = {}) {
     this.config = {
@@ -53,10 +76,22 @@ export class HTTPRegistryServer {
   private initializeObservability(): void {
     const telemetryEnabled = process.env.TELEMETRY_ENABLED !== 'false';
 
+    if (isTelemetryInitialized()) {
+      // Telemetry is process-wide and `initTelemetry` throws on a second call.
+      // A second server in the same process — or a restart — must not fail on
+      // that: the running telemetry already covers it.
+      console.log('[Observability] Telemetry already initialized, reusing it');
+      return;
+    }
+
     if (telemetryEnabled) {
       initTelemetry({
         serviceName: process.env.SERVICE_NAME || 'pcl-http-server',
-        environment: process.env.NODE_ENV || 'development',
+        // Not `|| 'development'`. An unset variable labelled every span and
+        // metric `development` while the server ran hardened — a dashboard
+        // reading its own fleet as local work is how an unconfigured
+        // deployment stays unnoticed. Reported as what it is.
+        environment: process.env.NODE_ENV?.trim() || 'unspecified',
         metrics: {
           enabled: process.env.METRICS_ENABLED !== 'false',
           port: parseInt(process.env.METRICS_PORT || '9464', 10),
@@ -112,19 +147,27 @@ export class HTTPRegistryServer {
       })
     );
 
-    // CORS with restricted origins (use ALLOWED_ORIGINS env var in production)
-    const allowedOrigins = process.env.ALLOWED_ORIGINS
-      ? process.env.ALLOWED_ORIGINS.split(',')
-      : this.config.cors.origin === '*'
-        ? ['http://localhost:3000', 'http://localhost:5173'] // Dev defaults
-        : this.config.cors.origin;
+    // The permissive origin is taken only when the environment **explicitly**
+    // relaxes it, and the hardened branch never substitutes a host the operator
+    // did not name.
+    //
+    // Reading `NODE_ENV === 'production'` meant a deployment that never set the
+    // variable served `this.config.cors.origin`, whose default is `'*'` — a
+    // wildcard nobody configured. The first fix for that substituted a
+    // localhost pair when nothing was configured, which was **worse**: an array
+    // origin makes `cors` reflect the request Origin and still emit
+    // `Access-Control-Allow-Credentials`, so a page on the victim's own dev
+    // server could read authenticated production responses. Measured, not
+    // reasoned — see `utils/cors-origin`, which owns the decision and the
+    // reason it grants nothing.
+    const resolvedOrigin = isHardened()
+      ? resolveHardenedCorsOrigin(this.config.cors.origin)
+      : { origin: this.config.cors.origin, deniedBecause: null };
+    this.corsDeniedBecause = resolvedOrigin.deniedBecause;
 
     this.app.use(
       cors({
-        origin:
-          process.env.NODE_ENV === 'production'
-            ? allowedOrigins
-            : this.config.cors.origin,
+        origin: resolvedOrigin.origin,
         credentials: this.config.cors.credentials,
       })
     );
@@ -139,8 +182,14 @@ export class HTTPRegistryServer {
     // Request logging
     this.app.use(requestLogger);
 
-    // Global rate limiting (applied to all routes) - disabled in test mode
-    if (process.env.NODE_ENV !== 'test') {
+    // Global rate limiting (applied to all routes) - disabled in test mode.
+    //
+    // Narrower than the relaxed posture on purpose: a test run is relaxed here,
+    // development is not, because silently disabling rate limiting in
+    // development is a regression nothing asked for. Normalised through the
+    // same module as the posture, so `NODE_ENV=" test "` cannot mean one thing
+    // here and another there.
+    if (!isTestEnvironment()) {
       this.app.use('/api', apiLimiter);
     }
   }
@@ -190,7 +239,10 @@ export class HTTPRegistryServer {
     });
 
     // Mount API routes
-    this.app.use('/api/v1', routes);
+    this.app.use(
+      '/api/v1',
+      createRoutes({ costRegistry: this.config.costRegistry })
+    );
 
     // 404 handler
     this.app.use((req: Request, res: Response) => {
@@ -218,6 +270,30 @@ export class HTTPRegistryServer {
   async start(): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
+        // Asserted **before** listening, and all of it at once.
+        //
+        // `getJWTConfig` refuses the public development secret while hardened,
+        // which is right — but it was called per request. So a misconfigured
+        // server booted, printed its banner, passed its own `/health` (no token
+        // needed), was marked ready by its orchestrator, and then threw a plain
+        // `Error` on every `/auth/*` route and every `authenticate()` call. That
+        // error is not an `APIException`, so the handler masked it to "An
+        // internal error occurred" and the guidance reached only the log.
+        //
+        // The preflight collects every problem — the secret, the CORS policy —
+        // and prints one legible block naming each one, its consequence and the
+        // exact line that fixes it. An operator who fixes one must not have to
+        // boot again to discover the next.
+        //
+        // Empty in a relaxed posture, always: `development` and `test` are
+        // never hardened, so a local run is never blocked here.
+        const problems = collectStartupProblems(this.config.cors);
+        if (problems.length > 0) {
+          console.error(formatStartupRefusal(problems));
+          reject(new Error(summarizeStartupRefusal(problems)));
+          return;
+        }
+
         this.server = createServer(this.app);
 
         this.server.listen(this.config.port, this.config.host, () => {
@@ -234,11 +310,23 @@ export class HTTPRegistryServer {
 ║  Health:     http://${this.config.host}:${this.config.port}/health                ║
 ║  Version:    http://${this.config.host}:${this.config.port}/version               ║
 ║                                                                ║
-║  Environment: ${process.env.NODE_ENV || 'development'}                            ║
+║  Environment: ${process.env.NODE_ENV || '(not set)'}                              ║
+║  Posture:     ${deploymentPosture()}                                 ║
 ║  Node.js:    ${process.version}                             ║
 ║                                                                ║
 ╚════════════════════════════════════════════════════════════════╝
           `);
+
+          // A silent hardening is the same defect as a silent relaxation: the
+          // operator cannot see which branch they are on. Printed only when the
+          // environment did not say — `production` and `development` are
+          // self-explanatory, an unset or misspelled value is not.
+          const reason = hardenedBecause();
+          if (reason !== null) console.warn(`⚠ ${reason}`);
+          if (this.corsDeniedBecause !== null) {
+            console.warn(`⚠ CORS: ${this.corsDeniedBecause}`);
+          }
+
           resolve();
         });
 
@@ -253,6 +341,13 @@ export class HTTPRegistryServer {
 
   /**
    * Stop the server
+   *
+   * `Server.close` stops accepting connections and waits for requests already
+   * dispatched to a handler to finish, so no drain of our own is needed. A
+   * request whose bytes arrived but which Node has not parsed yet is reset —
+   * that is platform behaviour, not something this method can hold open.
+   *
+   * Idempotent: stopping an already-stopped or never-started server resolves.
    */
   async stop(): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -261,13 +356,22 @@ export class HTTPRegistryServer {
         return;
       }
 
-      this.server.close((error) => {
-        if (error) {
+      const server = this.server;
+      this.server = null;
+
+      server.close((error) => {
+        // A server that was created but never reached the listening state (a
+        // failed start) reports ERR_SERVER_NOT_RUNNING. Stopping is still the
+        // outcome the caller asked for, so do not surface it as a failure.
+        if (
+          error &&
+          (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+        ) {
           reject(error);
-        } else {
-          console.log('PCL HTTP Registry Server stopped');
-          resolve();
+          return;
         }
+        console.log('PCL HTTP Registry Server stopped');
+        resolve();
       });
     });
   }

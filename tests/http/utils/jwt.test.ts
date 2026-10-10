@@ -33,15 +33,26 @@ describe('JWT Utils', () => {
     delete process.env.JWT_SECRET;
     delete process.env.JWT_EXPIRES_IN;
     delete process.env.JWT_REFRESH_EXPIRES_IN;
-    delete process.env.NODE_ENV;
+    // Declared, not deleted. These tests used to run with no NODE_ENV at all,
+    // which is precisely the configuration that silently accepted the public
+    // development secret: the suite was exercising the hole. A test run is a
+    // `test` environment, and saying so is what entitles it to the development
+    // secret.
+    process.env.NODE_ENV = 'test';
   });
 
   describe('getJWTConfig', () => {
-    it('should return default config in development mode', () => {
+    it('should return default config in an explicit test environment', () => {
       const config = getJWTConfig();
       expect(config.secret).toBe('dev-secret-change-in-production');
       expect(config.expiresIn).toBe('24h');
       expect(config.refreshExpiresIn).toBe('30d');
+    });
+
+    it('should return default config in an explicit development environment', () => {
+      process.env.NODE_ENV = 'development';
+
+      expect(getJWTConfig().secret).toBe('dev-secret-change-in-production');
     });
 
     it('should use environment variables when provided', () => {
@@ -55,12 +66,34 @@ describe('JWT Utils', () => {
       expect(config.refreshExpiresIn).toBe('14d');
     });
 
-    it('should throw error in production without JWT_SECRET', () => {
+    it('should throw in production without JWT_SECRET', () => {
       process.env.NODE_ENV = 'production';
 
-      expect(() => getJWTConfig()).toThrow(
-        'JWT_SECRET must be set in production environment'
-      );
+      expect(() => getJWTConfig()).toThrow(/JWT_SECRET must be set/);
+    });
+
+    it('should throw when NODE_ENV is not set at all', () => {
+      // The defect this replaces: the check read `NODE_ENV === 'production'`,
+      // so an unset variable accepted a secret published in this repository and
+      // anyone holding it could forge a token for any user. An unset
+      // environment is an unknown one, not a development one.
+      delete process.env.NODE_ENV;
+
+      expect(() => getJWTConfig()).toThrow(/JWT_SECRET must be set/);
+    });
+
+    it('should throw when NODE_ENV is misspelled', () => {
+      // A typo must not be read as permission.
+      process.env.NODE_ENV = 'producton';
+
+      expect(() => getJWTConfig()).toThrow(/JWT_SECRET must be set/);
+    });
+
+    it('should accept an explicit secret whatever the environment', () => {
+      delete process.env.NODE_ENV;
+      process.env.JWT_SECRET = 'an-operator-chosen-secret';
+
+      expect(getJWTConfig().secret).toBe('an-operator-chosen-secret');
     });
 
     it('should allow custom secret in production', () => {

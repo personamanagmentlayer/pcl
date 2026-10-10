@@ -6,6 +6,8 @@ import type { Request, Response, NextFunction } from 'express';
 import type { APIError } from '../types/response.js';
 import { trace, context } from '@opentelemetry/api';
 
+import { isHardened } from '../utils/environment.js';
+
 /**
  * Custom API error class
  */
@@ -38,6 +40,61 @@ function getTraceContext(): { traceId?: string; spanId?: string } {
     // OpenTelemetry not initialized, ignore
   }
   return {};
+}
+
+/**
+ * Recognise a body-parser failure and map it to a stable code and message.
+ *
+ * body-parser marks its own errors with a 4xx `status` and `expose: true`.
+ * Anything without those markers is not treated as a client fault, so an
+ * internal error that happens to carry a `statusCode` cannot downgrade itself
+ * out of a 500.
+ */
+function asBodyParserError(
+  error: Error
+): { status: number; code: string; message: string } | null {
+  const candidate = error as Error & {
+    status?: unknown;
+    expose?: unknown;
+    type?: unknown;
+  };
+
+  const status = typeof candidate.status === 'number' ? candidate.status : 0;
+  if (candidate.expose !== true || status < 400 || status >= 500) {
+    return null;
+  }
+
+  switch (candidate.type) {
+    case 'entity.parse.failed':
+      return {
+        status: 400,
+        code: 'MALFORMED_BODY',
+        message: 'Request body is not valid JSON',
+      };
+    case 'entity.too.large':
+      return {
+        status: 413,
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request body exceeds the maximum accepted size',
+      };
+    case 'entity.verify.failed':
+    case 'request.aborted':
+    case 'request.size.invalid':
+      return {
+        status,
+        code: 'MALFORMED_BODY',
+        message: 'Request body could not be read',
+      };
+    case 'charset.unsupported':
+    case 'encoding.unsupported':
+      return {
+        status: 415,
+        code: 'UNSUPPORTED_MEDIA_TYPE',
+        message: 'Request body uses an unsupported charset or encoding',
+      };
+    default:
+      return null;
+  }
 }
 
 /**
@@ -78,6 +135,34 @@ export function errorHandler(
     };
 
     res.status(error.statusCode).json(response);
+    return;
+  }
+
+  // Handle body-parser failures (malformed JSON, payload above the limit,
+  // unsupported charset or encoding). These carry their own 4xx status and are
+  // client faults: reporting them as 500 would both blame the server and, in a
+  // non-production environment, echo the raw parser message back. The status is
+  // honoured, the code is stable, and the message is fixed — never the
+  // parser's, which can quote the offending request bytes.
+  const bodyParserError = asBodyParserError(error);
+  if (bodyParserError) {
+    const response: APIError = {
+      success: false,
+      error: {
+        type: `/errors/${bodyParserError.code.toLowerCase()}`,
+        title: 'Bad Request',
+        status: bodyParserError.status,
+        detail: bodyParserError.message,
+        instance: req.path,
+        code: bodyParserError.code,
+        message: bodyParserError.message,
+        timestamp: new Date().toISOString(),
+        traceId,
+        spanId,
+      },
+    };
+
+    res.status(bodyParserError.status).json(response);
     return;
   }
 
@@ -134,22 +219,23 @@ export function errorHandler(
   }
 
   // Default error response
+  const disclosable = isHardened()
+    ? 'An internal error occurred'
+    : error.message;
   const response: APIError = {
     success: false,
     error: {
       type: '/errors/internal',
       title: 'Internal Server Error',
       status: 500,
-      detail:
-        process.env.NODE_ENV === 'production'
-          ? 'An internal error occurred'
-          : error.message,
+      // Withheld unless the environment **explicitly** relaxes it. Reading
+      // `NODE_ENV === 'production'` meant a deployment that never set the
+      // variable echoed internal messages — stack-adjacent text, driver errors,
+      // file paths — to any client that could trigger a 500 (OWASP A10).
+      detail: disclosable,
       instance: req.path,
       code: 'INTERNAL_ERROR',
-      message:
-        process.env.NODE_ENV === 'production'
-          ? 'An internal error occurred'
-          : error.message,
+      message: disclosable,
       timestamp: new Date().toISOString(),
       traceId,
       spanId,
