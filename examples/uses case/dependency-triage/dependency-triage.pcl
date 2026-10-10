@@ -1,0 +1,165 @@
+/**
+ * Dependency advisory triage — a governed two-step run.
+ *
+ * The question this file answers: a security advisory lands on a dependency;
+ * is THIS project affected, and what is the remediation?
+ *
+ * What is declarative here, and therefore knowable before anything runs:
+ *   - the worst-case number of model calls,
+ *   - which providers each persona may run on, and how one is chosen,
+ *   - the shape each answer must have, checked by code and not by a model,
+ *   - the objective evidence the run depends on (the project's own manifest),
+ *   - what happens when any of that fails.
+ *
+ * What is NOT here, by design: no implementation. `ManifestLookup` carries a
+ * shape; the host registers the function. The verifier identifiers below are
+ * names, never paths or commands (ADR-001, ADR-013).
+ */
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Capability: a shape the host implements (ADR-013).
+// ─────────────────────────────────────────────────────────────────────────────
+
+capability ManifestLookup {
+  description: "Look up one package in this project's own package.json: whether it is declared, the declared range, and the version installed in node_modules"
+  input {
+    package: String
+  }
+  output {
+    declared: Bool
+    range: String?
+    installed: String?
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Step 1 — decide whether this project is affected.
+// ─────────────────────────────────────────────────────────────────────────────
+
+persona Triager {
+  intent: "Decide whether this project is affected by a dependency advisory, and answer with exactly one JSON verdict object"
+  tone: vigilant
+  depth: standard
+  output_format: json
+  temperature: 0.0
+  max_tokens: 700
+
+  // One source answers, chosen by the host's cost table. Deterministic:
+  // smallest costPer1M wins, declaration order breaks a tie.
+  providers {
+    anthropic
+    openai
+    route: cost
+  }
+
+  // The verdict must parse and match the declared shape, or it is not an
+  // answer. Checked by host code, never by the model's own say-so.
+  verify {
+    verdict: "triage.verdict-shape"
+  }
+
+  // One bounded retry of the model when the contract refuses: the cost of
+  // this persona is at most 2 model calls per round, and it says so.
+  on_violation: regenerate(1)
+
+  // The lookup is the only tool offered, and the policy says so twice:
+  // `capabilities` is what this persona may invoke, `tools.allowlist` is
+  // what the policy permits. A capability outside the policy is never offered.
+  capabilities: [ManifestLookup]
+  max_capability_rounds: 2
+  tools: {
+    allowlist: [{ id: "ManifestLookup" }]
+  }
+
+  constraints {
+    // Bound to the contract above by the arrow: a control, not a wish.
+    //
+    // The shape is stated HERE and nowhere else. It reaches the system prompt
+    // because the persona declares it, so the model that must produce the
+    // shape is the one told about it — and the contract that refuses a wrong
+    // shape sits on the same declaration. A shape described only in the host
+    // prompt would leave the model guessing on an escalated or regenerated
+    // round, where the host prompt is no longer the input.
+    "Answer with exactly one JSON object and no prose around it, holding exactly the keys: package (string), affected (boolean), severity (one of critical, high, medium, low, none), rationale (string). Use severity none when the project is not affected" -> verdict
+
+    // Unbound: guidance injected into the prompt, and the prompt says it is
+    // guidance. PCL never turns a sentence into a check by reading it.
+    "Call ManifestLookup before deciding whether this project is affected"
+    "An advisory about a package this project does not declare is not a finding"
+    "Assume nothing about the installed version that the lookup did not report"
+
+    // Checked by the compiler against the literal above.
+    temperature <= 0.2
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Step 2 — write the remediation plan.
+// ─────────────────────────────────────────────────────────────────────────────
+
+persona Remediator {
+  intent: "Turn an accepted advisory verdict into a short, ordered remediation plan for this project"
+  tone: pragmatic
+  depth: detailed
+  output_format: json
+  temperature: 0.1
+  max_tokens: 1200
+
+  // Fallback chain: the second source is called ONLY if the first failed.
+  // One answer, one model call — or two on a failure. Never both for quorum.
+  providers {
+    anthropic
+    openai
+    order: sequential
+    retries: 1
+  }
+
+  verify {
+    plan: "triage.plan-shape"
+  }
+  on_violation: regenerate(1)
+
+  constraints {
+    "Answer with exactly one JSON object and no prose around it, holding exactly the keys: package (string), steps (array of 1 to 6 strings), verification (string). No other key is accepted and no nested object is accepted" -> plan
+    "The input is the accepted verdict for one package; plan for that package only"
+    "Order the steps so that the first one stops the exposure"
+    "Name the declared range to change, not a version you were not told about"
+    temperature <= 0.2
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The run.
+// ─────────────────────────────────────────────────────────────────────────────
+
+workflow DependencyTriage {
+  // Objective evidence, host-registered, re-run on escalation: the package the
+  // verdict names must really be declared by this project, and the advisory's
+  // vulnerable range must really overlap the installed version. A model cannot
+  // talk its way past this step.
+  gates {
+    affected: "triage.affected-package"
+  }
+
+  // A failed model call is retried twice with exponential backoff and jitter.
+  // A failed GATE never is — only escalation may address it.
+  retry: {
+    count: 2
+    delay: 1s
+    backoff: exponential
+    maxDelay: 10s
+  }
+
+  // The gate failed: Triager receives the failure report, with the verifier
+  // output marked untrusted, and answers again. The gate is then re-verified.
+  on_failure: escalate(Triager, 1)
+
+  // The whole run, not one call.
+  timeout: 5m
+
+  // Evaluated by the runtime, not by a model. An empty advisory runs nothing
+  // and ends `skipped`.
+  when: !isEmpty(input)
+
+  steps: Triager -> gate(affected) -> Remediator
+}

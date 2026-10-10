@@ -1,0 +1,8 @@
+{
+  "id": "PCL-DEMO-0002",
+  "package": "semver",
+  "vulnerable_range": "<7.0.0",
+  "patched": "7.0.0",
+  "severity": "medium",
+  "summary": "Versions before 7.0.0 mis-parse a pre-release identifier and can select a version the declared range excludes."
+}

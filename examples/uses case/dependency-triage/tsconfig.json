@@ -1,0 +1,10 @@
+{
+  "//": "Typechecks this example under the repository's strict settings. tsx runs TypeScript without checking it, so a wrong property name would only surface as a missing value at run time — which it did, once, while this example was written.",
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../..",
+    "types": ["node"]
+  },
+  "include": ["**/*.ts"]
+}
