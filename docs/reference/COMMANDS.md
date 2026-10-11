@@ -100,6 +100,13 @@ nothing and says so.
 language is refused rather than pasted into a prompt. `context` bounds
 `memory.shortTerm` and applies **immediately**, not at the next message.
 
+The window counts **messages of every kind**, not exchanges: a persona records
+the incoming message, each capability request it made, each result or refusal it
+got back, and the accepted answer. One exchange with two capability rounds is
+six messages, so `compact` (10) holds fewer turns of a tool-using assistant than
+of a plain one. A rejected answer is never recorded — a contract that refuses an
+answer would otherwise see it handed back to the model on the next message.
+
 Neither has a file spelling: a session sets them, and a declaration cannot be
 silently overridden by one.
 

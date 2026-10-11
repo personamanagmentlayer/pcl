@@ -571,8 +571,11 @@ workflow W {
         ['claude-haiku-4-5', true, 0.1, 512],
         ['claude-haiku-4-5', true, 0.1, 512],
       ]);
-      // The current message is the prompt, not part of the history.
-      expect(requests.map((r) => r.historyLength)).toEqual([0, 1]);
+      // The current message is the prompt, not part of the history — so the
+      // first call carries none. The second carries two: the first step's
+      // message *and* the answer it produced, because memory records both
+      // sides (ADR-017).
+      expect(requests.map((r) => r.historyLength)).toEqual([0, 2]);
     });
 
     it('reads the system prompt from the simulated cache on later calls', async () => {

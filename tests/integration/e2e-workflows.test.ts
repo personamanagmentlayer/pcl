@@ -181,9 +181,18 @@ describe('End-to-End: Persona Workflows', () => {
     // Second message
     await persona.process(createMessage('What is my name?'));
 
+    // Both sides of the conversation, in order (ADR-017): two questions and
+    // the two answers they got. Asserted as a sequence of roles rather than a
+    // count, because the count alone passed while only the questions were
+    // kept — which is the defect this now pins.
     const memory = persona.getState().memory;
-    expect(memory.shortTerm.length).toBe(2);
+    expect(
+      memory.shortTerm.map((entry) =>
+        entry.from === 'Assistant' ? 'assistant' : 'user'
+      )
+    ).toEqual(['user', 'assistant', 'user', 'assistant']);
     expect(memory.shortTerm[0].content).toContain('Alice');
+    expect(memory.shortTerm[1].content).toBeTruthy();
   });
 
   it('should handle persona context and facts', () => {

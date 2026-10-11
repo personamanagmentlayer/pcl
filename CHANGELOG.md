@@ -19,6 +19,32 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Fixed (BREAKING — a persona's memory recorded only the questions it was asked)
+
+`memory.shortTerm` held the **incoming** side of a conversation and nothing
+else: `addToMemory` ran on the message and never on the response, and a send's
+capability requests and results lived inside that send's round loop and died
+with it. A persona could not see, on its second message, what it had answered on
+the first, which tool it had already run, or what that tool returned — so a
+tool-using assistant re-invoked the same capability for information it had been
+given moments earlier.
+
+A persona now records everything that happened, in order: the incoming message,
+each capability request, each result or refusal, and the accepted response. Two
+rules are unchanged and now stated: a **rejected** generation is still never
+recorded (handing the model an answer a contract refused would undo the
+refusal), while the capability rounds a rejected attempt ran **are** recorded,
+because they ran.
+
+**Breaking.** `memory.shortTerm` is longer for the same conversation, and the
+`context` window counts messages of every kind rather than exchanges — one
+exchange with two capability rounds is six messages. A host that read
+`shortTerm.length` as a question count, or that sized `context` in exchanges,
+must be adjusted. Per-request history is larger, which
+`src/runtime/context-budget.ts` and the token budget already bound.
+
+See ADR-017.
+
 ### Fixed (BREAKING — three HTTP security decisions failed open on an unset `NODE_ENV`)
 
 `src/http` read `process.env.NODE_ENV === 'production'` at three points to

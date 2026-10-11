@@ -1264,6 +1264,11 @@ export class PersonaInstance {
       startTime
     );
 
+    // Recorded before the event, exactly as the incoming message is: a handler
+    // reading `persona` off the event sees the conversation the response is
+    // already part of.
+    this.recordResponse(response);
+
     this.emit({ type: 'persona:response', persona: this.state, response });
 
     return response;
@@ -1275,8 +1280,10 @@ export class PersonaInstance {
    * A persona with no `verify` block runs no verifier and costs nothing extra.
    * Under a contract, each generation is verified on its own; a rejected one
    * is never returned, never emitted as `persona:response` and never written
-   * to memory (only the input message is). Its tokens are still counted, by
-   * `generateResponse`, so accounting does not hide rejected work.
+   * to memory — handing the model, on the next message, the answer a contract
+   * refused would undo the refusal. Its tokens are still counted, by
+   * `generateResponse`, so accounting does not hide rejected work, and the
+   * capability rounds it ran *are* in memory, because they ran (ADR-017).
    */
   private async generateVerified(
     message: Message,
@@ -1508,6 +1515,7 @@ export class PersonaInstance {
         options,
         startTime
       );
+      this.recordResponse(response);
       this.emit({ type: 'persona:response', persona: this.state, response });
       yield { chunk: response.content, done: true, response };
       return;
@@ -1592,6 +1600,10 @@ export class PersonaInstance {
         };
 
         this.updateStats(duration);
+
+        // The complete output has passed every prefix check by now, so this is
+        // an accepted response and belongs in the conversation like any other.
+        this.recordResponse(response);
 
         this.emit({
           type: 'persona:response',
@@ -1843,6 +1855,44 @@ export class PersonaInstance {
     return this.state.memory.facts.get(key);
   }
 
+  /**
+   * Records the accepted response, so the next message sees what this one
+   * answered (ADR-017).
+   *
+   * `from` is the persona itself, which is what makes it an assistant turn for
+   * every provider adapter (`historyRole`). A response attributed to anyone
+   * else would come back to the model as something it was told rather than
+   * something it said.
+   *
+   * Only an **accepted** response reaches here: `generateVerified` returns a
+   * rejected generation to nobody, and writing one would hand the model, on
+   * the next message, the very answer a contract refused.
+   */
+  private recordResponse(response: Response): void {
+    this.addToMemory({
+      id: response.id,
+      from: this.state.name,
+      to: null,
+      content: response.content,
+      metadata: {},
+      timestamp: response.timestamp,
+    });
+  }
+
+  /**
+   * Appends one message to the conversation and trims to the declared window.
+   *
+   * Everything that happened is recorded, in the order it happened (ADR-017):
+   * the incoming message, each capability request the model made, each result
+   * or refusal it got back, and the accepted response. An agent that could not
+   * see what it had already run would run it again — and did, until this
+   * carried more than the incoming side.
+   *
+   * The window counts **messages, of every kind**: one exchange with two
+   * capability rounds is six entries, not two. `context: minimal` (2) is
+   * therefore a window of two messages and not of two exchanges, which is what
+   * it always said and now actually means something.
+   */
   private addToMemory(message: Message): void {
     const shortTerm = [...this.state.memory.shortTerm, message];
 
@@ -2042,16 +2092,19 @@ export class PersonaInstance {
       // exchange. Results with nothing in front of them read as volunteered
       // data, and a model that cannot see what it asked for asks again — every
       // such round is a call spent re-deciding something already decided.
-      conversation = [
-        ...conversation,
-        this.capabilityRequestMessage(response, asked),
-      ];
+      //
+      // Each of these also enters the persona's memory, in order (ADR-017):
+      // the invocation **happened**, with whatever side effect the host's
+      // handler had, so the next message must be able to see that it did. A
+      // regenerated attempt records its own rounds too — it ran them.
+      const request = this.capabilityRequestMessage(response, asked);
+      conversation = [...conversation, request];
+      this.addToMemory(request);
 
       for (const call of asked) {
-        conversation = [
-          ...conversation,
-          await this.serveCapability(call, declared, options),
-        ];
+        const served = await this.serveCapability(call, declared, options);
+        conversation = [...conversation, served];
+        this.addToMemory(served);
       }
     }
 
