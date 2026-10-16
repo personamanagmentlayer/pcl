@@ -226,7 +226,6 @@ export function compile(
 
   const analysisResult = analyzeProgram(parseResult.value.program, {
     source: options?.source,
-    sourceCode: source,
     strict: options?.strict,
   });
   if (!analysisResult.ok) {

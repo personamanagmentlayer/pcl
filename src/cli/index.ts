@@ -72,6 +72,123 @@ const BANNER = `
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 `;
 
+/**
+ * What `pcl <command> --help` prints, per command.
+ *
+ * `--help` used to be read **only** when no command followed it, so
+ * `pcl check --help` fell through to the dispatcher with `--help` consumed and
+ * no file. The harmless half was `Error: No file specified`. The dangerous
+ * half was `init`, `build` and `install`, which need no file: `pcl init --help`
+ * **wrote `pcl.json` and `src/index.pcl` into the current directory**, with no
+ * confirmation and no backup, overwriting an existing manifest.
+ *
+ * So the gate below runs before the dispatcher, for every command, and a
+ * command absent from this table still gets the general help rather than
+ * running. Asking a tool what it does may never change the disk.
+ */
+const COMMAND_HELP: Readonly<Record<string, string>> = {
+  parse: `Usage: pcl parse <file> [-f json|pretty]
+
+Parse a PCL file and print its AST. Reports parse errors with their span.`,
+  lex: `Usage: pcl lex <file>
+
+Print the token stream of a PCL file. \`tokenize\` is the same command.`,
+  check: `Usage: pcl check <file> [--strict] [-f json]
+
+Parse and analyse a PCL file. Prints every diagnostic with its code and span.
+  --strict   treat warnings as errors (exit 1)`,
+  fmt: `Usage: pcl fmt <file> [-o <file>]
+
+Format a PCL file in the standard style. Writes to stdout unless -o is given.
+\`format\` is the same command.`,
+  gen: `Usage: pcl gen <file> -t <target> [-o <file>] [--persona <name>]
+
+Generate an artefact from a PCL file.
+  -t, --target      prompt | typescript | javascript | json | yaml | markdown
+  --persona         with -t prompt: emit this persona alone
+  --prompt-style    with -t prompt: generic (default), claude, openai, gemini
+\`generate\` is the same command.`,
+  run: `Usage: pcl run <file> [--persona <name>] [--json]
+
+Run a workflow, with a provider taken from the environment.`,
+  eval: `Usage: pcl eval <suite.json> [--json]
+
+Run an offline evaluation suite. No API key is used: every turn is scripted.`,
+  keygen: `Usage: pcl keygen [prefix]
+
+Write an Ed25519 and an ML-DSA-65 key pair. ML-DSA-65 needs OpenSSL 3.5.`,
+  sign: `Usage: pcl sign <file> --signer <label> [--key-ed25519 <f>] [--key-ml-dsa-65 <f>] [--out <f>]
+
+Sign every persona in a file, detached. Both halves are produced by default.`,
+  verify: `Usage: pcl verify <file> --signer <label> [--signature <f>] [--require-hybrid]
+
+Check a file against its detached signature.`,
+  repl: `Usage: pcl repl [file] [--watch]
+
+Start an interactive session accepting both commands and PCL source.
+  --watch   reload the file on every save`,
+  cmd: `Usage: pcl cmd <command...>
+
+Run one persona command and exit. Exit code 1 if the command is refused.
+\`pcl /persona <...>\` is the same surface written as the command itself.`,
+  init: `Usage: pcl init [--force]
+
+Initialise a new PCL project: writes pcl.json and src/index.pcl.
+  --force   overwrite an existing pcl.json
+
+This command WRITES FILES. It does nothing when --help is given.`,
+  build: `Usage: pcl build [--out <dir>]
+
+Build the project described by pcl.json.
+
+This command WRITES FILES. It does nothing when --help is given.`,
+  install: `Usage: pcl install [packages...]
+
+Install the dependencies pcl.json declares.
+
+This command WRITES FILES. It does nothing when --help is given.`,
+  registry: `Usage: pcl registry <subcommand> [args]
+
+  init                 Initialise a new registry database
+  create <file>        Create an artifact from a PCL file
+  search <query>       Search for artifacts
+  list                 List all artifacts
+  info <id|slug>       Show artifact details
+  publish <id|slug>    Publish an artifact
+  delete <id|slug>     Delete an artifact
+  export <file>        Export registry data
+  import <file>        Import registry data`,
+  skill: `Usage: pcl skill <subcommand> [args]
+
+  create <name>     Write a new SKILL.md from a template
+  wizard            Interactive skill creation
+  import <source>   Import skill(s) from SKILL.md
+  export <source>   Export a skill to SKILL.md
+  validate <source> Validate a skill against the specification
+  lint <file>       Lint a skill for quality
+  compile <file>    Compile a skill, print its hash and metadata
+  optimize <file>   Rewrite a skill to spend fewer tokens
+  test <file>       Check a skill's examples and dependencies
+  list              List discovered skills
+  info <name|path>  Show skill details
+  install <ref>     Install a skill from the registry or stdlib
+  publish <file>    Publish a skill
+  search [query]    Search published skills`,
+  completion: `Usage: pcl completion [--shell bash|zsh|fish|powershell]
+
+Print a shell completion script.`,
+  version: `Usage: pcl version
+
+Print the version. \`pcl --version\` is the same thing.`,
+};
+
+/** `tokenize` is `lex`, `generate` is `gen`, `format` is `fmt`. */
+const COMMAND_ALIASES: Readonly<Record<string, string>> = {
+  tokenize: 'lex',
+  generate: 'gen',
+  format: 'fmt',
+};
+
 const HELP = `
 Usage: pcl <command> [options] [file]
 
@@ -136,6 +253,9 @@ Options:
   -t, --target <target>  Generation target (prompt, typescript, json, markdown)
   --persona <name>       gen --target prompt: emit this persona alone
                          (default: every persona the file declares)
+  --prompt-style <name>  gen --target prompt: generic (default), claude,
+                         openai or gemini. Not a provider choice — that is
+                         the persona's own provider: declaration
   -q, --quiet            Suppress output
   -v, --verbose          Verbose output
   --no-color             Disable colored output
@@ -388,6 +508,8 @@ interface CommandOptions {
   workspace?: string;
   /** Program a session loads before its first command (`pcl cmd`, `pcl repl`). */
   file?: string;
+  /** `gen -t prompt --prompt-style`: which dialect the prompt is rendered in. */
+  promptStyle?: string;
 }
 
 /** Options of `pcl run` that take a value. */
@@ -559,6 +681,48 @@ function declaredPersonas(program: Program): DeclaredPersona[] {
 /**
  * Gen command - generate code from a PCL file
  */
+/**
+ * Names what a document export leaves behind, on stderr.
+ *
+ * `PERSONA-FORMATS.md` said these members were "reported rather than dropped
+ * quietly", and `unwritableMembers` was written to do exactly that — but
+ * nothing in the CLI ever called it. A `fn` in a persona passed `✓`, vanished
+ * from the generated YAML, and the re-import passed `✓` again: the silent loss
+ * the paragraph next to it says ADR-006 fixed.
+ *
+ * JSON and YAML only: those two are **inputs** as well as outputs, so a loss
+ * there is a persona that comes back different. The prompt, Markdown and
+ * TypeScript targets are one-way renderings and lose a great deal by design.
+ *
+ * On stderr, never stdout: the output may be piped into a file or a tool.
+ */
+async function reportUnwritableMembers(
+  program: Program,
+  target: string
+): Promise<void> {
+  const { unwritableMembers } = await import('../loader/index.js');
+
+  for (const statement of program.statements) {
+    if (statement.kind !== 'PersonaDeclaration') continue;
+    const persona = statement as PersonaDeclaration;
+    const lost = unwritableMembers(persona);
+    if (lost.length === 0) continue;
+
+    console.error(
+      color(
+        'yellow',
+        `warning: persona ${persona.id.name} declares ${lost.join(', ')}, which ${target.toUpperCase()} has no spelling for`
+      )
+    );
+    console.error(
+      color(
+        'dim',
+        `         The export omits ${lost.length > 1 ? 'them' : 'it'}; re-importing gives a different persona. Keep this one in .pcl.`
+      )
+    );
+  }
+}
+
 async function commandGen(
   file: string,
   options: CommandOptions
@@ -642,14 +806,30 @@ async function commandGen(
         // prompt` writes one file per persona: a prompt target that printed
         // the first persona and said nothing about the rest was the odd one
         // out, and the omission was invisible.
+        // Refused rather than silently rendered as `generic`: a style the
+        // emitter does not know would produce a different artefact from the
+        // one the command asked for, with nothing saying so.
+        const STYLES = ['generic', 'claude', 'openai', 'gemini'] as const;
+        const style = options.promptStyle ?? 'generic';
+        if (!(STYLES as readonly string[]).includes(style)) {
+          console.error(
+            color('red', `Error: Unknown --prompt-style "${style}"`)
+          );
+          console.error(color('dim', `  One of: ${STYLES.join(', ')}`));
+          return 1;
+        }
+        const promptOptions = {
+          provider: style as (typeof STYLES)[number],
+        };
+
         output =
           selected.length === 1
-            ? generatePrompt(selected[0].declaration, {}, context)
+            ? generatePrompt(selected[0].declaration, promptOptions, context)
             : selected
                 .map(
                   ({ name, declaration }) =>
                     `──────── persona ${name} ────────\n\n` +
-                    generatePrompt(declaration, {}, context)
+                    generatePrompt(declaration, promptOptions, context)
                 )
                 .join('\n\n');
 
@@ -665,6 +845,7 @@ async function commandGen(
         break;
       }
       case 'json':
+        await reportUnwritableMembers(parseResult.value.program, target);
         output = generateJSON(parseResult.value.program);
         break;
       case 'typescript':
@@ -675,6 +856,9 @@ async function commandGen(
         output = generateMarkdown(parseResult.value.program);
         break;
       default:
+        if (target === 'yaml') {
+          await reportUnwritableMembers(parseResult.value.program, target);
+        }
         output = generate(parseResult.value.program, { target });
     }
 
@@ -900,6 +1084,15 @@ async function main(): Promise<number> {
       options.format = args[++i] as any;
     } else if (arg === '-t' || arg === '--target') {
       options.target = args[++i] as any;
+    } else if (arg === '--prompt-style') {
+      // The per-provider prompt renderings have existed in the library since
+      // the prompt target did (`generateCode({ provider: 'claude' })`), and
+      // the CLI had no way to reach them: the documentation advertised
+      // `--provider claude`, a flag that belongs to `pcl run` and that `gen`
+      // never read. Named for what it does, because `provider:` already means
+      // "where the persona runs" (ADR-023) and one word with two meanings is
+      // how a flag stops being checkable.
+      options.promptStyle = args[++i];
     } else if (arg === '--persona') {
       options.persona = args[++i];
     } else if (arg === '-q' || arg === '--quiet') {
@@ -1037,9 +1230,24 @@ async function main(): Promise<number> {
     console.log(`PCL ${VERSION}`);
     return 0;
   }
-  if (showHelp && !command) {
-    console.log(BANNER);
-    console.log(HELP);
+  // Before the dispatcher, and for **every** command: asking a tool what it
+  // does may never run it, and three of these commands write files.
+  if (showHelp) {
+    if (!command) {
+      console.log(BANNER);
+      console.log(HELP);
+      return 0;
+    }
+    const topic = COMMAND_ALIASES[command] ?? command;
+    const text = COMMAND_HELP[topic];
+    if (text) {
+      console.log(text);
+    } else {
+      // An unknown command with --help still must not fall through to the
+      // dispatcher: print what is known rather than do something.
+      console.log(BANNER);
+      console.log(HELP);
+    }
     return 0;
   }
 

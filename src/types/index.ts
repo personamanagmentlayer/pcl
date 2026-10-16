@@ -234,6 +234,17 @@ export const MERGE_MODES: readonly MergeMode[] = [
 ] as const;
 
 /**
+ * `MessageMetadata.priority` — declared **here** and nowhere else.
+ *
+ * It lived inline in `MessageMetadata`, which was fine while nothing else
+ * read it. ADR-018 D9 makes a router predicate constrain it, and a vocabulary
+ * written twice is how `tone: rigorous` came to be accepted by the language
+ * and refused by the runtime for a day.
+ */
+export const MESSAGE_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
+export type MessagePriority = (typeof MESSAGE_PRIORITIES)[number];
+
+/**
  * Context size levels
  */
 export type ContextSize = 'minimal' | 'compact' | 'standard' | 'full';
@@ -525,6 +536,85 @@ export const ErrorCode = {
    * order's answer.
    */
   SEMANTIC_PROVIDERS_TIER_CONFLICT: 'E_SEMANTIC_046',
+
+  // ── router (ADR-018) ──────────────────────────────────────────────────
+  // Reserved in the diagnostic-code register of the roadmap before being
+  // written, which is the rule ADR-023 and ADR-024 broke by taking these
+  // four numbers first.
+
+  /**
+   * A router declares no `fallback`, so dispatch is not total.
+   *
+   * Fail-closed, ADR-018 D4: a router that returned nothing when no rule
+   * matched would push the decision back to the host at the one moment the
+   * file was supposed to make it, and the failure would appear in production
+   * on the first unanticipated request.
+   */
+  SEMANTIC_ROUTER_WITHOUT_FALLBACK: 'E_SEMANTIC_047',
+
+  /**
+   * A `route:` or `fallback:` names something that is not a declared persona
+   * or team (ADR-018 D5). A router may not name a capability, a tool, a
+   * provider, a model, a skill — or another router: depth is exactly one, so
+   * a cycle is impossible by construction rather than detected.
+   */
+  SEMANTIC_ROUTER_UNKNOWN_TARGET: 'E_SEMANTIC_048',
+
+  /**
+   * The router's shape is wrong: no rule at all, a rule with no predicate
+   * (which would make every later rule and the fallback unreachable), a rule
+   * with no `route:`, or `rules` / `fallback` / `route` declared twice.
+   */
+  SEMANTIC_ROUTER_MALFORMED: 'E_SEMANTIC_049',
+
+  /**
+   * A rule can never fire because an earlier rule matches everything it
+   * matches (ADR-018 D6). Decidable here, and so decided — which is the
+   * whole reason predicates are set memberships and not expressions.
+   */
+  SEMANTIC_ROUTER_UNREACHABLE_RULE: 'E_SEMANTIC_050',
+
+  /**
+   * An unknown routing field, or a value outside its vocabulary. A rule may
+   * constrain `topic`, `tags` and `priority` — the fields a request carries
+   * and something fills (ADR-018 D2).
+   */
+  SEMANTIC_ROUTER_UNKNOWN_FIELD: 'E_SEMANTIC_051',
+
+  /** A router's name collides with another router, a persona or a team. */
+  SEMANTIC_ROUTER_DUPLICATE_NAME: 'E_SEMANTIC_052',
+
+  /**
+   * A persona declares both `provider:` and `providers { }`.
+   *
+   * One spelling per arity (ADR-023): `provider:` names the single source a
+   * persona runs on, `providers { }` declares a chain, a route or an ensemble
+   * over several. Declaring both says where the persona runs twice, and
+   * nothing in the file says which wins — so neither does.
+   */
+  SEMANTIC_PROVIDER_SPELLING_CONFLICT: 'E_SEMANTIC_056',
+
+  /**
+   * `providers { }` with one bare source and no mechanism.
+   *
+   * It behaves exactly as `provider:` does, so the block spells a single
+   * source in the grammar meant for several. A warning, not an error: the
+   * behaviour is right, only the spelling is the wrong one of two.
+   */
+  SEMANTIC_PROVIDERS_SINGLE_SOURCE: 'E_SEMANTIC_057',
+
+  /**
+   * `weights { }` and `merge: weighted` do not match (ADR-024).
+   *
+   * Either the block weighs nothing — a key without a consumer, the defect
+   * ADR-011 D3 refuses for providers — or the mode has nothing to weigh, in
+   * which case every member defaults to 1 and `weighted` silently *is*
+   * `majority`.
+   */
+  SEMANTIC_TEAM_WEIGHTS_WITHOUT_CONSUMER: 'E_SEMANTIC_058',
+
+  /** A `weights { }` entry names a persona the team does not have, or twice. */
+  SEMANTIC_TEAM_WEIGHT_INVALID: 'E_SEMANTIC_059',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`

@@ -147,6 +147,19 @@ export function generateSymbolCompletions(
 /**
  * Generate completion items for enum values
  */
+/**
+ * Values that do not stand alone, and what they need beside them.
+ *
+ * `merge: weighted` with no `weights { }` is refused (`E_SEMANTIC_058`):
+ * without weights every member weighs the same and the mode silently *is*
+ * `majority`. The editor may not offer a value and leave the author to
+ * discover that from a compile error — the rule this file exists for is that
+ * the editor offers nothing the compiler refuses.
+ */
+const COMPANION_REQUIRED: Readonly<Record<string, string>> = {
+  'merge:weighted': 'a weights { } block',
+};
+
 export function generateEnumCompletions(
   property: string,
   values: string[]
@@ -157,7 +170,9 @@ export function generateEnumCompletions(
     const item: CompletionItem = {
       label: value,
       kind: CompletionItemKind.EnumMember,
-      detail: `Value for ${property}`,
+      detail: COMPANION_REQUIRED[`${property}:${value}`]
+        ? `Value for ${property} — needs ${COMPANION_REQUIRED[`${property}:${value}`]}`
+        : `Value for ${property}`,
       insertText: `"${value}"`,
       sortText: `2_${value}`,
     };

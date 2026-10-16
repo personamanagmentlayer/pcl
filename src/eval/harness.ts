@@ -230,7 +230,6 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
   }
   const analysis = analyze(parsed.value.program, {
     source: evalCase.sourceName,
-    sourceCode: evalCase.source,
   });
   if (!analysis.ok) {
     return invalid(analysis.error.map((error) => `semantic: ${error.message}`));

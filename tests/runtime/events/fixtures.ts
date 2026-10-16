@@ -268,6 +268,15 @@ export function allEvents(): RuntimeEvent[] {
       merged: response,
     },
     {
+      // A router decision. `rule` is an index, never a name: the fallback is
+      // `null`, which is the distinction a reader needs (ADR-018 D8).
+      type: 'router:selected',
+      router: 'Support',
+      target: 'Auditor',
+      targetKind: 'persona',
+      rule: 1,
+    },
+    {
       type: 'team:member-failed',
       team,
       member: 'Critic',

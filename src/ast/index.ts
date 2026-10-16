@@ -105,7 +105,8 @@ export type Declaration =
   | ImportDeclaration
   | ExportDeclaration
   | ModuleDeclaration
-  | CapabilityDeclaration;
+  | CapabilityDeclaration
+  | RouterDeclaration;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //                           Persona Declaration
@@ -513,6 +514,7 @@ export type TeamMember =
   | TeamQuorumDeclaration
   | TeamConflictDeclaration
   | TeamDelegateDeclaration
+  | TeamWeightsDeclaration
   | PropertyDeclaration
   | HookDeclaration;
 
@@ -559,6 +561,92 @@ export interface TeamDelegateEntry extends ASTNode {
   /** A bare word, or a string when the subject is not an identifier. */
   readonly topic: Identifier | StringLiteral;
   readonly member: PersonaReference;
+}
+
+/**
+ * `weights { Auditor: 0.6  Writer: 0.4 }` — what `merge: weighted` weighs.
+ *
+ * Declared because it had no file spelling at all: `TeamConfig.weights` was
+ * only ever set by a command, so a team that declared `merge: weighted` in a
+ * file loaded with an **empty** weight map, every member defaulted to 1, and
+ * the mode was `majority` under another name — declared and inert, with no
+ * diagnostic.
+ *
+ * The block and the mode require each other (ADR-024): weights with nothing
+ * to weigh is a key without a consumer, and `weighted` with nothing to weigh
+ * is a mode that does not do what it says.
+ */
+/**
+ * `router Support { rules: [ … ] fallback: GENERAL }` — ADR-018.
+ *
+ * A dispatch table from request **metadata** to one persona or one team. It is
+ * the generalisation of `team { delegate { subject: Member } }` to the whole
+ * program, and it shares that construct's inputs on purpose: the three fields
+ * `MessageMetadata` already carries and a caller already supplies.
+ *
+ * Four properties the shape exists to make decidable:
+ *
+ * - **Total.** `fallback` is mandatory (`E_SEMANTIC_047`), so a router that
+ *   compiles always names a target.
+ * - **Deterministic.** Rules are evaluated in textual order and the first
+ *   match wins. No scores, no priorities, no tie-breaks — there are no ties.
+ * - **Decidable.** Predicates are set memberships rather than expressions,
+ *   which is what lets the analyzer decide reachability (`E_SEMANTIC_050`).
+ * - **Confers nothing.** A target is a persona or a team, never a capability,
+ *   a skill, a provider or another router: depth is exactly one, so a cycle is
+ *   impossible by construction (ADR-018 D5).
+ */
+export interface RouterDeclaration extends ASTNode {
+  readonly kind: 'RouterDeclaration';
+  readonly decorators: readonly Decorator[];
+  readonly modifiers: readonly Modifier[];
+  readonly id: Identifier;
+  readonly rules: readonly RouterRule[];
+  /** Mandatory; null only on a malformed declaration the analyzer refuses. */
+  readonly fallback: PersonaReference | null;
+  /** Spans of the `rules:` members, so a duplicate can be reported in place. */
+  readonly rulesSpans: readonly Span[];
+  /** Spans of the `fallback:` members, same reason. */
+  readonly fallbackSpans: readonly Span[];
+}
+
+/** One row of the table: a conjunction of predicates, and the target. */
+export interface RouterRule extends ASTNode {
+  readonly kind: 'RouterRule';
+  readonly predicates: readonly RouterPredicate[];
+  /** Null only on a malformed rule the analyzer refuses. */
+  readonly route: PersonaReference | null;
+}
+
+/**
+ * One field constrained by one rule.
+ *
+ * A single-valued field (`topic`, `priority`) takes **any of** its values; a
+ * multi-valued one (`tags`) takes **all of** them. That is the only reading of
+ * each that is not a trap — "the subject is one of these" and "the message
+ * carries these tags" — and `explain` prints it in those words.
+ */
+export interface RouterPredicate extends ASTNode {
+  readonly kind: 'RouterPredicate';
+  /** As written, so an unknown one can be reported by name. */
+  readonly field: Identifier;
+  readonly values: readonly RouterPredicateValue[];
+}
+
+export interface RouterPredicateValue extends ASTNode {
+  readonly kind: 'RouterPredicateValue';
+  readonly value: string;
+}
+
+export interface TeamWeightsDeclaration extends ASTNode {
+  readonly kind: 'TeamWeightsDeclaration';
+  readonly entries: readonly TeamWeightEntry[];
+}
+
+export interface TeamWeightEntry extends ASTNode {
+  readonly kind: 'TeamWeightEntry';
+  readonly member: Identifier;
+  readonly weight: NumberLiteral;
 }
 
 export interface PersonaReference extends ASTNode {

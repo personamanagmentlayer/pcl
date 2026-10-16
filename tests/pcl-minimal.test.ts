@@ -24,9 +24,7 @@ function compile(source: string) {
     return Err(parseResult.value.errors);
   }
 
-  const analysisResult = analyze(parseResult.value.program, {
-    sourceCode: source,
-  });
+  const analysisResult = analyze(parseResult.value.program);
   if (!analysisResult.ok) {
     return analysisResult;
   }

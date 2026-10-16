@@ -151,7 +151,14 @@ describe('← the editor offers nothing the compiler refuses', () => {
     [
       'merge',
       (v: string) =>
-        `persona A { intent: "a" }\npersona B { intent: "b" }\nteam T {\n  members: [A, B]\n  merge: ${v}\n}\n`,
+        `persona A { intent: "a" }\npersona B { intent: "b" }\nteam T {\n  members: [A, B]\n  merge: ${v}\n` +
+        // `weighted` is the one value with a companion: without `weights { }`
+        // it is refused (E_SEMANTIC_058), because every member would weigh the
+        // same and the mode would silently be `majority`. The editor says so
+        // in the completion detail; here the renderer writes what a user
+        // would have to write.
+        (v === 'weighted' ? `  weights { A: 0.6  B: 0.4 }\n` : '') +
+        `}\n`,
     ],
   ])('every offered %s value compiles clean', (property, render) => {
     const offered = getPropertyValueCompletions(property).map((i) => i.label);

@@ -16,6 +16,14 @@ vi.mock('fs');
 vi.mock('fs/promises');
 vi.mock('glob');
 vi.mock('../../../src/parser');
+// `pcl build` now analyses before it generates (A7): it used to parse and emit
+// without ever running the semantic phase, so it shipped artefacts from files
+// `pcl check` refuses. This harness mocks the compiler, so it mocks that phase
+// too — the analysis itself is exercised against the real CLI in
+// `tests/cli/commands/build-config.test.ts`.
+vi.mock('../../../src/semantic', () => ({
+  analyze: vi.fn(() => ({ ok: true, value: { errors: [], warnings: [] } })),
+}));
 vi.mock('../../../src/codegen', () => ({
   // The build passes the program's declarations as the third argument, so a
   // `requires(...)` fragment and an `extends` parent reach the written prompt.

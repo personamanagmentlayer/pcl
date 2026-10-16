@@ -160,7 +160,77 @@ export function effectiveProviders(
   const found = effective.members.find(
     (entry) => entry.member.kind === 'PersonaProvidersDeclaration'
   );
-  return found ? (found.member as AST.PersonaProvidersDeclaration) : null;
+  if (found) return found.member as AST.PersonaProvidersDeclaration;
+
+  // `provider: X` **is** the one-source case of the same mechanism (ADR-023),
+  // so it is desugared here and nowhere else: the analyzer's refusals, the
+  // runtime's chain, inheritance and every target then see one shape. A second
+  // resolution path for the single-provider case is exactly what ADR-011
+  // forbade — one way to invoke, or the guarantees hold on only one of them.
+  return singleProviderBlock(effectiveProperty(effective, ['provider']));
+}
+
+/**
+ * The block `provider: X` means, or null when it means nothing yet.
+ *
+ * Null for an absent property **and** for a value that is not a name: the
+ * analyzer reports that one (`E_SEMANTIC_021`), and synthesising a source
+ * called `undefined` would turn a reportable mistake into a load-time crash
+ * about a provider the host never registered.
+ *
+ * The synthesised node carries the property's own span, so a refusal points at
+ * the line the author wrote rather than at a node that exists nowhere.
+ */
+export function singleProviderBlock(
+  property: AST.PropertyDeclaration | null
+): AST.PersonaProvidersDeclaration | null {
+  const name = providerPropertyName(property);
+  if (property === null || name === null) return null;
+
+  return {
+    kind: 'PersonaProvidersDeclaration',
+    span: property.span,
+    sources: [
+      {
+        kind: 'PersonaProviderSource',
+        span: property.initializer?.span ?? property.span,
+        name: {
+          kind: 'Identifier',
+          span: property.initializer?.span ?? property.span,
+          name,
+        },
+        // A single source has nothing to weigh, order, route or fuse: every
+        // one of those keys is refused on a one-source block by the checks
+        // that already exist, and none of them is invented here.
+        weight: null,
+      },
+    ],
+    order: null,
+    retries: null,
+    route: null,
+    fuse: null,
+    quorum: null,
+  };
+}
+
+/**
+ * The host registry key `provider:` names, in either spelling.
+ *
+ * Both are accepted on purpose. `provider: anthropic` matches the sources of
+ * `providers { }`, which are identifiers; `provider: "azure-openai"` reaches a
+ * host key that is not identifier-shaped, and a host chooses its own keys.
+ */
+export function providerPropertyName(
+  property: AST.PropertyDeclaration | null
+): string | null {
+  const value = property?.initializer;
+  if (!value) return null;
+  if (value.kind === 'StringLiteral') {
+    const text = (value as AST.StringLiteral).value.trim();
+    return text.length > 0 ? text : null;
+  }
+  if (value.kind === 'Identifier') return (value as AST.Identifier).name;
+  return null;
 }
 
 /** True when the persona calls every provider it declares and fuses them. */

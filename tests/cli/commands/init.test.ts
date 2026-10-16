@@ -7,6 +7,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { initCommand } from '../../../src/cli/commands/init';
+import { parse } from '../../../src/parser';
+import { analyze } from '../../../src/semantic';
 import type { PCLPackage } from '../../../src/build/package-format';
 
 // Mock modules
@@ -237,12 +239,77 @@ describe('PCL Init Command', () => {
       const indexPath = join(mockCwd, 'src', 'index.pcl');
       expect(writeFile).toHaveBeenCalledWith(
         indexPath,
-        expect.stringContaining('persona EXAMPLE'),
+        expect.stringContaining('persona Assistant'),
         'utf-8'
       );
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('✓ Created src/index.pcl')
       );
+    });
+
+    /**
+     * The scaffold is the first PCL anybody reads, so it is held to the
+     * compiler rather than to a string match.
+     *
+     * It used to declare `config: { model, temperature }` and
+     * `prompts: { system: … }` — members the compiler reads as nothing. A new
+     * project's first `pcl check` answered with two E_SEMANTIC_021 warnings,
+     * and `pcl build` reported success while emitting a prompt whose only line
+     * was `Name: EXAMPLE`: the model, the temperature and the whole system
+     * prompt were dropped in silence. A `stringContaining('persona …')`
+     * assertion cannot see that, which is why it did not.
+     */
+    it('generates a template the compiler reads with no diagnostics', async () => {
+      await initCommand();
+
+      const written = vi
+        .mocked(writeFile)
+        .mock.calls.find((call) => call[0].toString().includes('index.pcl'));
+      const source = String(written![1]);
+
+      const parsed = parse(source);
+      if (!parsed.ok) {
+        throw new Error('parse() is expected to return Ok');
+      }
+      const analysis = analyze(parsed.value.program);
+      if (!analysis.ok) {
+        throw new Error('analyze() is expected to return Ok');
+      }
+
+      // Zero *diagnostics*, not zero errors — and narrowing on `ok` above
+      // proves neither: both phases return Ok while carrying findings. An
+      // unread member is reported as a *warning*, in a separate array, so
+      // asserting only `errors` would have passed against the broken scaffold.
+      const diagnostics = [
+        ...parsed.value.errors,
+        ...parsed.value.warnings,
+        ...analysis.value.errors,
+        ...analysis.value.warnings,
+      ];
+      expect(diagnostics.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
+    });
+
+    it('declares only members the runtime applies or the registry publishes', async () => {
+      await initCommand();
+
+      const source = String(
+        vi
+          .mocked(writeFile)
+          .mock.calls.find((call) =>
+            call[0].toString().includes('index.pcl')
+          )![1]
+      );
+
+      // `model:` is not a PCL declaration at all — a persona declares a model
+      // *class* (`tier`) and the host maps it, which is what keeps a file
+      // portable across providers. A scaffold teaching `model:` teaches the
+      // one thing the language deliberately does not do.
+      expect(source).not.toMatch(/^\s*model:/m);
+      expect(source).not.toMatch(/^\s*config:/m);
+      expect(source).not.toMatch(/^\s*prompts:/m);
+
+      expect(source).toMatch(/^\s*intent:/m);
+      expect(source).toMatch(/^\s*tier:/m);
     });
 
     it('should include project name in template', async () => {

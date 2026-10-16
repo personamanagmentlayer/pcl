@@ -23,7 +23,10 @@ import {
   type RuntimeEvent,
   type TeamInstance,
 } from '../../../src/runtime';
-import type { MergeMode } from '../../../src/types';
+import { createRuntime } from '../../../src/runtime';
+import { parse } from '../../../src/parser';
+import { analyze } from '../../../src/semantic';
+import { ErrorCode, type MergeMode } from '../../../src/types';
 import { MERGE_MODE_SET } from '../../../src/runtime/cognitive';
 
 const MESSAGE: Message = {
@@ -255,6 +258,124 @@ describe('roundrobin', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              DELEGATE
 // ═══════════════════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                               RANDOM
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                  AN UNKNOWN MODE IS REFUSED, NOT DEGRADED
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('an unknown merge mode', () => {
+  const team = (mode: string) =>
+    `persona P { intent: "x" }
+team T { members: [P] merge: ${mode} }`;
+
+  function analyzed(mode: string) {
+    const parsed = parse(team(mode));
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
+    const result = analyze(parsed.value.program);
+    if (!result.ok) throw new Error('analyze() is expected to return Ok');
+    return { program: parsed.value.program, diagnostics: result.value.errors };
+  }
+
+  it('is refused by the analyzer', () => {
+    const { diagnostics } = analyzed('bogus');
+    expect(diagnostics.map((d) => d.code)).toEqual([
+      ErrorCode.SEMANTIC_TYPE_MISMATCH,
+    ]);
+    expect(diagnostics[0]!.message).toContain("Unknown merge mode 'bogus'");
+  });
+
+  it('names the lower-case spelling when only the case is wrong', () => {
+    // `merge: Debate` is what the v1.0.0 showcase taught, and it used to
+    // compile clean and silently mean "pick one".
+    const { diagnostics } = analyzed('Debate');
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.message).toContain('merge: debate');
+  });
+
+  it('is refused by the runtime too, which never defaults', () => {
+    // An AST can be built programmatically or loaded without analysis, so the
+    // guarantee may not live in the analyzer alone (ADR-002 A1).
+    const { program } = analyzed('bogus');
+    expect(() => createRuntime({}).load(program)).toThrow(
+      /declares merge mode "bogus"/
+    );
+  });
+
+  it('accepts every mode the vocabulary declares', () => {
+    for (const mode of MERGE_MODE_SET) {
+      // `weighted` is the one mode that needs a companion block: without
+      // weights it silently means `majority` (ADR-024, E_SEMANTIC_058).
+      const body =
+        mode === 'weighted'
+          ? `merge: weighted weights { P: 1 }`
+          : `merge: ${mode}`;
+      const parsed = parse(`persona P { intent: "x" }
+team T { members: [P] ${body} }`);
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      const result = analyze(parsed.value.program);
+      if (!result.ok) throw new Error('analyze() is expected to return Ok');
+      expect(result.value.errors, mode).toEqual([]);
+    }
+  });
+});
+
+describe('random', () => {
+  it('elects the same member twice for the same round', async () => {
+    const run = async () => {
+      const a = member('Alpha', 'from Alpha');
+      const b = member('Beta', 'from Beta');
+      const c = member('Gamma', 'from Gamma');
+      const members = [a.instance, b.instance, c.instance];
+      const { team } = teamOf(members, 'random');
+      return (await team.process(MESSAGE, members)).metadata.context?.random;
+    };
+
+    // `Math.random()` made this exact assertion fail roughly two times in
+    // three. The whole governed-execution model rests on it holding.
+    const first = await run();
+    for (let attempt = 0; attempt < 20; attempt++) {
+      expect(await run()).toBe(first);
+    }
+  });
+
+  it('does not depend on the order the members answered in', async () => {
+    const elect = async (order: PersonaInstance[]) => {
+      const { team } = teamOf(order, 'random');
+      return (await team.process(MESSAGE, order)).metadata.context?.random;
+    };
+
+    const a = member('Alpha', 'from Alpha');
+    const b = member('Beta', 'from Beta');
+    const c = member('Gamma', 'from Gamma');
+
+    expect(await elect([a.instance, b.instance, c.instance])).toBe(
+      await elect([c.instance, a.instance, b.instance])
+    );
+  });
+
+  it('spreads the draw over the members instead of favouring one', async () => {
+    const elected = new Set<unknown>();
+
+    for (let round = 0; round < 30; round++) {
+      const a = member('Alpha', `from Alpha, round ${round}`);
+      const b = member('Beta', `from Beta, round ${round}`);
+      const c = member('Gamma', `from Gamma, round ${round}`);
+      const members = [a.instance, b.instance, c.instance];
+      const { team } = teamOf(members, 'random');
+      const merged = await team.process(MESSAGE, members);
+      elected.add(merged.metadata.context?.random);
+    }
+
+    // A deterministic draw that always returned the same member would be
+    // `primary` under another name.
+    expect(elected).toEqual(new Set(['Alpha', 'Beta', 'Gamma']));
+  });
+});
 
 describe('delegate', () => {
   it('routes a declared subject to one member, and skips the merge', async () => {

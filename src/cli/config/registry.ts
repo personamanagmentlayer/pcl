@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { homedir } from 'os';
 import { join, dirname } from 'path';
 import type { IBackend } from '../../registry/index.js';
+import { globalConfigDir, projectConfigPath } from './project-root.js';
 import {
   MemoryBackend,
   JSONFileBackend,
@@ -87,12 +88,17 @@ const DEFAULT_CONFIG: CLIConfig = {
 };
 
 /**
- * Configuration file paths
+ * Where configuration lives: one global file, one per project.
+ *
+ * `local` used to be `join(process.cwd(), '.pcl', 'config.json')`, so a
+ * command run from a subdirectory of a project silently read the **global**
+ * registry — measured, with no message. It is now the project root's file,
+ * found by walking up, and null outside any project.
  */
-function getConfigPaths(): { global: string; local: string } {
+function getConfigPaths(): { global: string; local: string | null } {
   return {
-    global: join(homedir(), '.pcl', 'config.json'),
-    local: join(process.cwd(), '.pcl', 'config.json'),
+    global: join(globalConfigDir(), 'config.json'),
+    local: projectConfigPath(),
   };
 }
 
@@ -102,23 +108,69 @@ function getConfigPaths(): { global: string; local: string } {
 export function loadConfig(): CLIConfig {
   const paths = getConfigPaths();
 
+  // A real cascade, global first then project, rather than first-match-wins.
+  //
+  // It used to return the first file it found, whole. A project config that
+  // set only `providers` therefore **erased** the user's global backends and
+  // fell back to `DEFAULT_CONFIG` for them — the global file was never read
+  // at all. That is the opposite of what a per-project file is for: it
+  // overrides the keys it states, and inherits the rest.
+  let merged: Partial<CLIConfig> | null = null;
+
   for (const [scope, path] of [
-    ['local', paths.local],
     ['global', paths.global],
+    ['local', paths.local],
   ] as const) {
-    if (!existsSync(path)) continue;
+    if (path === null || !existsSync(path)) continue;
     try {
-      return withDefaults(
-        JSON.parse(readFileSync(path, 'utf-8')) as Partial<CLIConfig>
-      );
+      const parsed = JSON.parse(
+        readFileSync(path, 'utf-8')
+      ) as Partial<CLIConfig>;
+      merged = merged === null ? parsed : mergeConfig(merged, parsed);
     } catch (error) {
+      // A malformed file is reported and skipped, never silently replaced by
+      // the defaults: a typo in the project file must not switch a publish
+      // over to the global registry.
       console.warn(
-        `Warning: Failed to parse ${scope} config: ${error instanceof Error ? error.message : String(error)}`
+        `Warning: Failed to parse ${scope} config (${path}): ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  return DEFAULT_CONFIG;
+  return merged === null ? DEFAULT_CONFIG : withDefaults(merged);
+}
+
+/**
+ * `over` layered on `under`, one level deep per section.
+ *
+ * Backends are merged **by name**, so a project may add a backend or redefine
+ * one of the global backends without restating the others. Scalars like
+ * `registry.default` are replaced, which is what an override means.
+ */
+function mergeConfig(
+  under: Partial<CLIConfig>,
+  over: Partial<CLIConfig>
+): Partial<CLIConfig> {
+  const registry =
+    under.registry || over.registry
+      ? {
+          ...under.registry,
+          ...over.registry,
+          backends: {
+            ...under.registry?.backends,
+            ...over.registry?.backends,
+          },
+        }
+      : undefined;
+
+  return {
+    ...under,
+    ...over,
+    ...(registry ? { registry } : {}),
+    ...(under.providers || over.providers
+      ? { providers: { ...under.providers, ...over.providers } }
+      : {}),
+  };
 }
 
 /**
@@ -147,7 +199,7 @@ export function saveConfig(
   scope: 'global' | 'local' = 'global'
 ): void {
   const paths = getConfigPaths();
-  const path = scope === 'global' ? paths.global : paths.local;
+  const path = scope === 'global' ? paths.global : localConfigPathForWrite();
 
   // Ensure directory exists
   const dir = dirname(path);
@@ -310,11 +362,23 @@ function expandEnvVars(value: string): string {
 }
 
 /**
+ * The local config path, or where one would be created.
+ *
+ * `getConfigPaths().local` is null outside a project, because there is no
+ * project to configure. A caller that is about to **write** still needs a
+ * place: that is the current directory, which is what `pcl registry init
+ * --local` means when run outside a project.
+ */
+function localConfigPathForWrite(): string {
+  return getConfigPaths().local ?? join(process.cwd(), '.pcl', 'config.json');
+}
+
+/**
  * Initialize configuration directory
  */
 export function initConfigDir(scope: 'global' | 'local' = 'global'): string {
   const paths = getConfigPaths();
-  const path = scope === 'global' ? paths.global : paths.local;
+  const path = scope === 'global' ? paths.global : localConfigPathForWrite();
   const dir = dirname(path);
 
   if (!existsSync(dir)) {
@@ -335,11 +399,14 @@ export function hasConfig(scope?: 'global' | 'local'): boolean {
   }
 
   if (scope === 'local') {
-    return existsSync(paths.local);
+    return paths.local !== null && existsSync(paths.local);
   }
 
   // Check both
-  return existsSync(paths.local) || existsSync(paths.global);
+  return (
+    (paths.local !== null && existsSync(paths.local)) ||
+    existsSync(paths.global)
+  );
 }
 
 /**
@@ -347,5 +414,5 @@ export function hasConfig(scope?: 'global' | 'local'): boolean {
  */
 export function getConfigPath(scope: 'global' | 'local' = 'global'): string {
   const paths = getConfigPaths();
-  return scope === 'global' ? paths.global : paths.local;
+  return scope === 'global' ? paths.global : localConfigPathForWrite();
 }

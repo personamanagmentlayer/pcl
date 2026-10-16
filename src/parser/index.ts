@@ -82,6 +82,28 @@ const VALUE_START_TOKENS: ReadonlySet<TokenType> = new Set([
   TokenType.MINUS,
 ]);
 
+/**
+ * A usable identifier from a quoted declaration name.
+ *
+ * Only ever used to make the diagnostic concrete: `persona "Auth API Builder"`
+ * is told to write `AuthAPIBuilder`. The parser does not accept the quoted
+ * form — one thing with two spellings is the defect ADR-023 removed the same
+ * day — but a message that names the exact replacement is the difference
+ * between a fix and a guess.
+ */
+function identifierFromString(value: string): string {
+  const cleaned = value
+    .split(/[^A-Za-z0-9_]+/)
+    .filter((part) => part.length > 0)
+    .map((part, index) =>
+      index === 0 ? part : part[0]!.toUpperCase() + part.slice(1)
+    )
+    .join('');
+
+  if (cleaned.length === 0) return 'Unnamed';
+  return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
+}
+
 export class Parser {
   private tokens: Token[] = [];
   private current: number = 0;
@@ -216,6 +238,18 @@ export class Parser {
       isIdentifier(this.peekNext()!)
     ) {
       return this.parseCapabilityDeclaration(decorators, modifiers);
+    }
+
+    // `router Support { … }` — contextual for the same reason, and with the
+    // same `isIdentifier` test: an all-uppercase router name is natural, and
+    // the lexer classifies it as PERSONA_ID (ADR-018 D9).
+    if (
+      this.peek().type === TokenType.IDENTIFIER &&
+      this.peek().value === 'router' &&
+      this.peekNext() !== undefined &&
+      isIdentifier(this.peekNext()!)
+    ) {
+      return this.parseRouterDeclaration(decorators, modifiers);
     }
 
     // Declaration keywords
@@ -1272,6 +1306,17 @@ export class Parser {
       return this.parseTeamDelegateDeclaration();
     }
 
+    // `weights` is a lexer keyword, so the token is KEYWORD and not
+    // IDENTIFIER — `checkContextual` would never fire. The `{` lookahead is
+    // kept so a team carrying `weights: …` as a plain property still parses
+    // as one rather than failing on a missing brace.
+    if (
+      this.checkKeyword('weights') &&
+      this.peekNext()?.type === TokenType.LBRACE
+    ) {
+      return this.parseTeamWeightsDeclaration();
+    }
+
     // Property
     return this.parsePropertyDeclaration(decorators, []);
   }
@@ -1398,6 +1443,199 @@ export class Parser {
       entries,
       span: this.makeSpan(start, this.previous().span.end),
     };
+  }
+
+  /** `weights { Auditor: 0.6  Writer: 0.4 }` — what `merge: weighted` weighs. */
+  private parseTeamWeightsDeclaration(): AST.TeamWeightsDeclaration {
+    const start = this.peek().span.start;
+    this.expectKeyword('weights');
+    this.expect(TokenType.LBRACE, 'Expected "{" after "weights"');
+
+    const entries: AST.TeamWeightEntry[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const entryStart = this.peek().span.start;
+      const member = this.parseIdentifier();
+      this.expect(TokenType.COLON, 'Expected ":" after the weighted member');
+      const weight = this.parseNumberLiteral();
+      entries.push({
+        kind: 'TeamWeightEntry',
+        member,
+        weight,
+        span: this.makeSpan(entryStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) this.consumeOptionalSemicolon();
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" after the weights block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'TeamWeightsDeclaration',
+      entries,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `router Support { rules: [ { … } ] fallback: GENERAL }` — ADR-018 D9.
+   *
+   * The parser accepts a shape and records what it saw; **it decides
+   * nothing**. A missing `fallback`, a duplicated `rules`, an unknown field,
+   * a rule with no predicate and an unreachable rule are all refused by the
+   * analyzer, with a span and a fix — reporting them here would mean a parse
+   * error where a diagnostic belongs, and would stop the file at the first
+   * one instead of listing them.
+   */
+  private parseRouterDeclaration(
+    decorators: AST.Decorator[],
+    modifiers: AST.Modifier[]
+  ): AST.RouterDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // `router`
+    const id = this.parseIdentifier();
+    this.expect(TokenType.LBRACE, 'Expected "{" to start router body');
+
+    const rules: AST.RouterRule[] = [];
+    let fallback: AST.PersonaReference | null = null;
+    const rulesSpans: Span[] = [];
+    const fallbackSpans: Span[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const memberStart = this.peek().span.start;
+
+      if (this.checkContextual('rules', TokenType.COLON)) {
+        this.advance(); // `rules`
+        this.advance(); // `:`
+        this.expect(TokenType.LBRACKET, 'Expected "[" after "rules"');
+        while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+          rules.push(this.parseRouterRule());
+          if (!this.match(TokenType.COMMA)) break;
+        }
+        this.expect(TokenType.RBRACKET, 'Expected "]" after the rules list');
+        this.consumeOptionalSemicolon();
+        rulesSpans.push(this.makeSpan(memberStart, this.previous().span.end));
+        continue;
+      }
+
+      if (
+        this.checkKeyword('fallback') ||
+        this.checkContextual('fallback', TokenType.COLON)
+      ) {
+        this.advance(); // `fallback`
+        this.expect(TokenType.COLON, 'Expected ":" after "fallback"');
+        const target = this.parsePersonaReference();
+        if (fallback === null) fallback = target;
+        this.consumeOptionalSemicolon();
+        fallbackSpans.push(
+          this.makeSpan(memberStart, this.previous().span.end)
+        );
+        continue;
+      }
+
+      this.error('Expected "rules" or "fallback" in a router body');
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end router body');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'RouterDeclaration',
+      decorators,
+      modifiers,
+      id,
+      rules,
+      fallback,
+      rulesSpans,
+      fallbackSpans,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `{ topic: "billing", tags: ["x"], route: BILLING }`. */
+  private parseRouterRule(): AST.RouterRule {
+    const start = this.peek().span.start;
+    this.expect(TokenType.LBRACE, 'Expected "{" to start a router rule');
+
+    const predicates: AST.RouterPredicate[] = [];
+    let route: AST.PersonaReference | null = null;
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const memberStart = this.peek().span.start;
+
+      // `route:` is the target; every other key is a predicate, whatever it
+      // is called — an unknown field is the analyzer's to name
+      // (E_SEMANTIC_051), not a parse error.
+      const isRoute =
+        this.peek().value === 'route' &&
+        this.peekNext()?.type === TokenType.COLON;
+
+      if (isRoute) {
+        this.advance();
+        this.advance();
+        const target = this.parsePersonaReference();
+        if (route === null) route = target;
+      } else {
+        const field = this.parseIdentifier();
+        this.expect(TokenType.COLON, 'Expected ":" after a router field');
+        const values = this.parseRouterPredicateValues();
+        predicates.push({
+          kind: 'RouterPredicate',
+          field,
+          values,
+          span: this.makeSpan(memberStart, this.previous().span.end),
+        });
+      }
+
+      if (!this.match(TokenType.COMMA)) break;
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end a router rule');
+
+    return {
+      kind: 'RouterRule',
+      predicates,
+      route,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * One value or a list of them.
+   *
+   * A bare word and a string are both accepted and both become a string:
+   * `priority: urgent` reads naturally unquoted, `topic: "release-notes"`
+   * needs quotes, and the analyzer checks each value against the vocabulary
+   * of its field rather than against how it was written.
+   */
+  private parseRouterPredicateValues(): AST.RouterPredicateValue[] {
+    const read = (): AST.RouterPredicateValue => {
+      const token = this.peek();
+      if (this.check(TokenType.STRING)) {
+        const literal = this.parseStringLiteral();
+        return {
+          kind: 'RouterPredicateValue',
+          value: literal.value,
+          span: literal.span,
+        };
+      }
+      const name = this.parseIdentifier();
+      return {
+        kind: 'RouterPredicateValue',
+        value: name.name,
+        span: name.span ?? token.span,
+      };
+    };
+
+    if (!this.match(TokenType.LBRACKET)) return [read()];
+
+    const values: AST.RouterPredicateValue[] = [];
+    while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+      values.push(read());
+      if (!this.match(TokenType.COMMA)) break;
+    }
+    this.expect(TokenType.RBRACKET, 'Expected "]" after a router value list');
+    return values;
   }
 
   private parseWorkflowDeclaration(
@@ -3091,6 +3329,32 @@ export class Parser {
   }
 
   private parseIdentifier(): AST.Identifier {
+    // `persona "AuthAPIBuilder"` is the single most common way a PCL file
+    // written from the older documentation fails: 65 occurrences across the
+    // guides, and the cause of 58 of the 110 blocks that did not parse.
+    // `Expected identifier` is true and tells the author nothing, so the
+    // string case gets its own sentence naming what to write.
+    //
+    // Refused rather than accepted, deliberately. Accepting it would give one
+    // thing two spellings, which is the defect ADR-023 removed from
+    // `provider:` on the same day — and a quoted name is not a name: it would
+    // admit `persona "my persona"`, which nothing could then reference.
+    if (this.check(TokenType.STRING)) {
+      const token = this.advance();
+      const suggested = identifierFromString(token.value);
+      // Recovered, not thrown: the author gets **one** sentence naming the
+      // fix instead of a cascade from a declaration that then fails to open.
+      this.errors.push(
+        createError(
+          ErrorCode.PARSE_UNEXPECTED_TOKEN,
+          `A declaration is named by an identifier, not a string at ${token.span.start.line}:${token.span.start.column}` +
+            `\n\nSuggestion: write \`${suggested}\`, and keep the human-readable form in the display name: \`name: ${JSON.stringify(token.value)}\``,
+          { span: token.span, details: { found: token.value } }
+        )
+      );
+      return { kind: 'Identifier', name: suggested, span: token.span };
+    }
+
     const token = this.expect(
       [TokenType.IDENTIFIER, TokenType.PERSONA_ID, TokenType.KEYWORD],
       'Expected identifier'

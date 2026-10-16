@@ -134,7 +134,6 @@ export async function runCommand(
     }
     const analysis = analyze(parsed.value.program, {
       source: file,
-      sourceCode: source,
     });
     if (!analysis.ok) {
       reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);

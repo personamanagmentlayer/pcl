@@ -153,23 +153,44 @@ async function createProjectStructure(
   // Create index.pcl
   const mainFile = join(srcDir, 'index.pcl');
   if (!existsSync(mainFile)) {
+    // Every member below is one the runtime applies or the registry
+    // publishes. The scaffold used to declare `config: { model, temperature }`
+    // and `prompts: { system: … }`, which the compiler reads as nothing: a new
+    // project's first `pcl check` answered with two E_SEMANTIC_021 warnings,
+    // and `pcl build` then reported success while emitting a prompt whose only
+    // line was the persona's name. The first file PCL writes has to be a file
+    // PCL reads.
     const template = `// ${pkg.name}
 // ${pkg.description || 'PCL Persona Definitions'}
 
-persona EXAMPLE {
-  name: "Example Persona"
+persona Assistant {
+  // Published to the registry.
+  name: "Example Assistant"
   version: "${pkg.version}"
+  description: "A starting point: replace the intent with your own."
 
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.7
+  // Applied by the runtime. \`intent\` is the persona's system prompt.
+  intent: "You are a helpful assistant. Answer clearly, and say so when you do not know."
+
+  // How it speaks.
+  tone: professional
+  depth: standard
+  verbosity: concise
+
+  // A model *class*, not a model name: the host maps a tier to a concrete
+  // model, so this file stays portable across providers.
+  tier: balanced
+  temperature: 0.7
+
+  // Reaches the system prompt as the persona's expertise.
+  skills {
+    "clear technical writing"
   }
 
-  prompts: {
-    system: """
-    You are a helpful AI assistant.
-    Provide clear, concise, and accurate responses.
-    """
+  // A constraint with no \`-> contract\` is guidance, and the prompt says so.
+  // Bind one to a verifier to make it a refusal instead.
+  constraints {
+    "never present an unverified claim as a fact"
   }
 }
 `;

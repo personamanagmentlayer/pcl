@@ -407,16 +407,33 @@ describe('Governed workflows (ADR-003)', () => {
       expect(persona('prompt_cache: true').errors).toEqual([]);
     });
 
-    it.each(['model: "claude-opus-5"', 'provider: "anthropic"'])(
-      'warns that "%s" is not applied by the runtime',
+    it('warns that "model" is not applied by the runtime', () => {
+      const { errors, warnings } = persona('model: "claude-opus-5"');
+      expect(errors).toEqual([]);
+      expect(codes(warnings)).toEqual([
+        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      ]);
+    });
+
+    // `provider:` used to warn alongside `model:`. It is applied since
+    // ADR-023 — the one-source spelling of `providers { }` — so a warning
+    // here would now be the false statement.
+    it.each(['provider: "anthropic"', 'provider: anthropic'])(
+      'applies "%s" with no diagnostic',
       (property) => {
         const { errors, warnings } = persona(property);
         expect(errors).toEqual([]);
-        expect(codes(warnings)).toEqual([
-          ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-        ]);
+        expect(warnings).toEqual([]);
       }
     );
+
+    it('warns when provider: does not name a provider', () => {
+      const { errors, warnings } = persona('provider: 42');
+      expect(errors).toEqual([]);
+      expect(codes(warnings)).toEqual([
+        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      ]);
+    });
 
     it('validates temperature and max_tokens literals', () => {
       expect(codes(persona('temperature: 3').errors)).toEqual([

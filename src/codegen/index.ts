@@ -1445,6 +1445,51 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
 }
 
 /**
+ * A router as plain data, for every target that carries it.
+ *
+ * One function, four consumers: the JSON and YAML documents, the TypeScript
+ * constant and the Markdown table. A router emitted four times by four hands
+ * is four chances for a target to disagree about which rule fires first, and
+ * rule **order is the semantics** here.
+ */
+function routerToPlain(
+  declaration: AST.RouterDeclaration,
+  refToString: (ref: AST.PersonaReference) => string | null
+): {
+  id: string;
+  rules: Array<{ when: Record<string, string[]>; route: string | null }>;
+  fallback: string | null;
+} {
+  return {
+    id: declaration.id.name,
+    // An array, never a map: the order is the dispatch order, and a format
+    // whose order depended on key handling would change which rule wins.
+    rules: declaration.rules.map((rule) => {
+      const when: Record<string, string[]> = {};
+      for (const predicate of rule.predicates) {
+        when[predicate.field.name] = predicate.values.map((v) => v.value);
+      }
+      return {
+        when,
+        route: rule.route ? refToString(rule.route) : null,
+      };
+    }),
+    fallback: declaration.fallback ? refToString(declaration.fallback) : null,
+  };
+}
+
+/** `weights { A: 0.6 }` as a plain record, for every target that carries it. */
+function weightEntries(
+  declaration: AST.TeamWeightsDeclaration
+): Record<string, number> {
+  const weights: Record<string, number> = {};
+  for (const entry of declaration.entries) {
+    weights[entry.member.name] = entry.weight.value;
+  }
+  return weights;
+}
+
+/**
  * A constraint as the document spells it — the arrow included.
  *
  * The same three shapes `personaToNative` writes: a bound constraint keeps the
@@ -1492,6 +1537,7 @@ class JSONGenerator {
       workflows: {},
       skills: {},
       capabilities: {},
+      routers: {},
     };
 
     for (const stmt of program.statements) {
@@ -1502,6 +1548,13 @@ class JSONGenerator {
         case 'TeamDeclaration':
           this.addTeam(config.teams, stmt);
           break;
+        case 'RouterDeclaration': {
+          const router = routerToPlain(stmt as AST.RouterDeclaration, (ref) =>
+            this.personaRefToString(ref)
+          );
+          config.routers[router.id] = router;
+          break;
+        }
         case 'WorkflowDeclaration':
           this.addWorkflow(config.workflows, stmt);
           break;
@@ -1603,6 +1656,11 @@ class JSONGenerator {
             member as AST.TeamDelegateDeclaration,
             (ref) => this.personaRefToString(ref)
           );
+          break;
+        }
+
+        case 'TeamWeightsDeclaration': {
+          team.weights = weightEntries(member as AST.TeamWeightsDeclaration);
           break;
         }
       }
@@ -2000,6 +2058,9 @@ class YAMLGenerator {
     const capabilities = program.statements.filter(
       (s) => s.kind === 'CapabilityDeclaration'
     ) as AST.CapabilityDeclaration[];
+    const routers = program.statements.filter(
+      (s) => s.kind === 'RouterDeclaration'
+    ) as AST.RouterDeclaration[];
 
     // Generate sections
     if (personas.length > 0) {
@@ -2017,6 +2078,28 @@ class YAMLGenerator {
       this.indentLevel++;
       for (const team of teams) {
         lines.push(...this.generateTeam(team));
+      }
+      this.indentLevel--;
+      lines.push('');
+    }
+
+    if (routers.length > 0) {
+      lines.push('routers:');
+      this.indentLevel++;
+      for (const router of routers) {
+        const plain = routerToPlain(router, (ref) =>
+          this.personaRefToString(ref)
+        );
+        const indent = '  '.repeat(this.indentLevel);
+        lines.push(`${indent}${plain.id}:`);
+        lines.push(`${indent}  rules:`);
+        for (const rule of plain.rules) {
+          lines.push(`${indent}    - route: ${rule.route ?? 'null'}`);
+          for (const [field, values] of Object.entries(rule.when)) {
+            lines.push(`${indent}      ${field}: [${values.join(', ')}]`);
+          }
+        }
+        lines.push(`${indent}  fallback: ${plain.fallback ?? 'null'}`);
       }
       this.indentLevel--;
       lines.push('');
@@ -2154,6 +2237,16 @@ class YAMLGenerator {
           lines.push(`${innerIndent}delegates:`);
           for (const [topic, delegate] of Object.entries(entries)) {
             lines.push(`${innerIndent}  ${topic}: ${delegate}`);
+          }
+          break;
+        }
+
+        case 'TeamWeightsDeclaration': {
+          lines.push(`${innerIndent}weights:`);
+          for (const [name, weight] of Object.entries(
+            weightEntries(member as AST.TeamWeightsDeclaration)
+          )) {
+            lines.push(`${innerIndent}  ${name}: ${weight}`);
           }
           break;
         }
@@ -2690,8 +2783,15 @@ class TypeScriptGenerator {
     this.blank();
 
     // Imports
+    //
+    // `@pcl/sdk/runtime`, not `@pcl/runtime`: the twenty-package `@pcl/*`
+    // family of the original plan was never published, and this repository
+    // ships one package with subpaths (ADR-021). Emitting the planned name
+    // made **every generated TypeScript artefact unbuildable** — the module
+    // does not exist on npm. `tests/codegen/generated-imports.test.ts` holds
+    // the emitted specifier to a subpath `package.json` actually declares.
     this.line(
-      "import { createRuntime, createPersona, createTeam } from '@pcl/runtime';"
+      "import { createRuntime, createPersona, createTeam } from '@pcl/sdk/runtime';"
     );
     this.blank();
 
@@ -2711,6 +2811,9 @@ class TypeScriptGenerator {
         break;
       case 'TeamDeclaration':
         this.generateTeam(stmt as AST.TeamDeclaration);
+        break;
+      case 'RouterDeclaration':
+        this.generateRouter(stmt as AST.RouterDeclaration);
         break;
       case 'WorkflowDeclaration':
         this.generateWorkflow(stmt as AST.WorkflowDeclaration);
@@ -3110,6 +3213,19 @@ class TypeScriptGenerator {
     this.line('}');
   }
 
+  /** The dispatch table, as data: selection is decided by the runtime. */
+  private generateRouter(decl: AST.RouterDeclaration): void {
+    const plain = routerToPlain(decl, personaRefName);
+    this.line(`export const ${plain.id}Router = {`);
+    this.indent();
+    this.line(`id: '${plain.id}',`);
+    this.line(`rules: ${JSON.stringify(plain.rules)},`);
+    this.line(`fallback: ${JSON.stringify(plain.fallback)},`);
+    this.dedent();
+    this.line('} as const;');
+    this.blank();
+  }
+
   private generateTeam(decl: AST.TeamDeclaration): void {
     const name = decl.id.name;
     const members: string[] = [];
@@ -3117,6 +3233,7 @@ class TypeScriptGenerator {
     let mergeMode = 'primary';
     let quorum: { required: number; total: number } | null = null;
     let conflictOrder: string[] = [];
+    let weights: Record<string, number> = {};
     let delegates: Record<string, string> = {};
     const topic: string | null = null;
     const timeout = 30000;
@@ -3151,6 +3268,9 @@ class TypeScriptGenerator {
           member as AST.TeamDelegateDeclaration,
           personaRefName
         );
+      }
+      if (member.kind === 'TeamWeightsDeclaration') {
+        weights = weightEntries(member as AST.TeamWeightsDeclaration);
       }
       if (member.kind === 'TeamQuorumDeclaration') {
         const q = member as AST.TeamQuorumDeclaration;
@@ -3187,6 +3307,9 @@ class TypeScriptGenerator {
     }
     if (Object.keys(delegates).length > 0) {
       this.line(`delegates: ${JSON.stringify(delegates)},`);
+    }
+    if (Object.keys(weights).length > 0) {
+      this.line(`weights: ${JSON.stringify(weights)},`);
     }
     if (topic) {
       this.line(`topic: ${JSON.stringify(topic)},`);
@@ -3721,6 +3844,7 @@ class MarkdownGenerator {
     const personas: AST.PersonaDeclaration[] = [];
     const teams: AST.TeamDeclaration[] = [];
     const workflows: AST.WorkflowDeclaration[] = [];
+    const routers: AST.RouterDeclaration[] = [];
     const capabilities: AST.CapabilityDeclaration[] = [];
 
     for (const stmt of program.statements) {
@@ -3730,6 +3854,9 @@ class MarkdownGenerator {
           break;
         case 'TeamDeclaration':
           teams.push(stmt as AST.TeamDeclaration);
+          break;
+        case 'RouterDeclaration':
+          routers.push(stmt as AST.RouterDeclaration);
           break;
         case 'WorkflowDeclaration':
           workflows.push(stmt as AST.WorkflowDeclaration);
@@ -3787,6 +3914,16 @@ class MarkdownGenerator {
 
       for (const team of teams) {
         this.generateTeamDoc(team);
+      }
+    }
+
+    // Routers section
+    if (routers.length > 0) {
+      this.h2('Routers');
+      this.blank();
+
+      for (const router of routers) {
+        this.generateRouterDoc(router);
       }
     }
 
@@ -4057,6 +4194,7 @@ class MarkdownGenerator {
     let mergeMode = 'primary';
     let quorum: { required: number; total: number } | null = null;
     let delegates: Record<string, string> = {};
+    let weights: Record<string, number> = {};
     let conflictOrder: string[] = [];
 
     for (const member of decl.body.members) {
@@ -4092,6 +4230,9 @@ class MarkdownGenerator {
             member as AST.TeamDelegateDeclaration,
             personaRefName
           );
+          break;
+        case 'TeamWeightsDeclaration':
+          weights = weightEntries(member as AST.TeamWeightsDeclaration);
           break;
         // JSON, YAML and TypeScript have all carried `conflictOrder` since the
         // clause existed; Markdown had no case for it, so the one document a
@@ -4136,6 +4277,56 @@ class MarkdownGenerator {
       this.blank();
     }
 
+    const weighted = Object.entries(weights);
+    if (weighted.length > 0) {
+      // The one document a person reads must say what `merge: weighted`
+      // actually weighs; without it the mode reads as a synonym of majority.
+      this.h4('Weights');
+      for (const [member, weight] of weighted) {
+        this.line(`- ${member}: ${weight}`);
+      }
+      this.blank();
+    }
+
+    this.line('---');
+    this.blank();
+  }
+
+  /**
+   * The dispatch table, in reading order.
+   *
+   * **Numbered**, because the order is the semantics: the first matching rule
+   * wins, and a table rendered as an unordered list would lose the only
+   * thing a reader needs to predict the outcome. The fallback is the last
+   * row on purpose — that is when it fires.
+   */
+  private generateRouterDoc(decl: AST.RouterDeclaration): void {
+    this.h3(decl.id.name);
+    this.blank();
+
+    const plain = routerToPlain(decl, personaRefName);
+
+    this.line('| # | Matches when | Routes to |');
+    this.line('| --- | --- | --- |');
+
+    plain.rules.forEach((rule, index) => {
+      const predicates = Object.entries(rule.when).map(([field, values]) =>
+        // A single-valued field takes any of its values, a multi-valued one
+        // takes all of them — printed in those words, because the difference
+        // is invisible in the file and decides whether a rule fires.
+        field === 'tags'
+          ? `carries all of \`${values.join('`, `')}\``
+          : `${field} is one of \`${values.join('`, `')}\``
+      );
+      this.line(
+        `| ${index + 1} | ${predicates.join(' **and** ')} | ${rule.route ?? '—'} |`
+      );
+    });
+
+    this.line(
+      `| — | nothing above matched | **${plain.fallback ?? '—'}** (fallback) |`
+    );
+    this.blank();
     this.line('---');
     this.blank();
   }

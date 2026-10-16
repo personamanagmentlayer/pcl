@@ -20,6 +20,7 @@ import type {
   ContextSize,
   Depth,
   MergeMode,
+  MessagePriority,
   OutputFormat,
   PersonaTier,
   Result,
@@ -40,6 +41,7 @@ import {
   CONTEXT_WINDOW_MESSAGES,
   DEPTH_BY_LEVEL,
   languageName,
+  MERGE_MODE_SET,
   OUTPUT_FORMAT_SET,
   SESSION_SETTABLE_KEYS,
   SPAWN_LIMITS,
@@ -141,9 +143,24 @@ export interface Message {
   readonly timestamp: Date;
 }
 
+/**
+ * What a router decided, and **why** (ADR-018 D8).
+ *
+ * `rule` is the index of the rule that matched, or `null` for the fallback.
+ * The distinction is the one a reader needs and a trace cannot reconstruct:
+ * "no rule matched" and "rule 3 matched" are different facts about the same
+ * request, and only the first of them is a reason to look at the table.
+ */
+export interface RoutingDecision {
+  readonly router: string;
+  readonly target: string;
+  readonly targetKind: 'persona' | 'team';
+  readonly rule: number | null;
+}
+
 export interface MessageMetadata {
   readonly topic?: string;
-  readonly priority?: 'low' | 'normal' | 'high' | 'urgent';
+  readonly priority?: MessagePriority;
   readonly replyTo?: string;
   readonly tags?: readonly string[];
   readonly context?: Record<string, unknown>;
@@ -726,6 +743,21 @@ export type RuntimeEvent =
     }
   | {
       /**
+       * A router chose a target (ADR-018 D8).
+       *
+       * `rule` is the index of the rule that decided, or **null** for the
+       * fallback — the distinction a reader needs and a trace cannot
+       * reconstruct: "no rule matched" and "rule 3 matched" are different
+       * facts about the same request.
+       */
+      type: 'router:selected';
+      router: string;
+      target: string;
+      targetKind: 'persona' | 'team';
+      rule: number | null;
+    }
+  | {
+      /**
        * One member did not answer. Emitted for every failed attempt, so a team
        * that quietly runs short of one opinion is visible. `willRetry` says
        * whether the member is tried again after `delayMs`.
@@ -937,6 +969,77 @@ function fragmentFromDeclaration(
   }
 
   return { name, instructions, items, constraints, verify, tools };
+}
+
+/** The name a `PersonaReference` denotes, for a router target. */
+function getPersonaRefNameOf(reference: AST.PersonaReference): string {
+  const ref = reference.ref;
+  switch (ref.type) {
+    case 'id':
+      return ref.id.name;
+    case 'qualified':
+      return ref.path.parts.map((part) => part.name).join('::');
+    case 'spawn':
+      // A spawn in a routing target is refused by the analyzer; reduced to
+      // the persona name here so a hand-built AST cannot crash the dispatch.
+      return ref.persona.name;
+  }
+}
+
+/**
+ * Whether a rule matches this metadata (ADR-018 D3).
+ *
+ * A rule matches when **every** predicate it declares matches. Per field, the
+ * meaning of a list is the meaning of the field:
+ *
+ * - `topic` and `priority` hold one value, so a list means **any of**;
+ * - `tags` is a set, so a list means **all of**.
+ *
+ * An absent field never matches a predicate over it: a message with no topic
+ * does not match `topic: "billing"`, it falls through. Topics are compared
+ * case-insensitively, exactly as `resolveDelegate` already compares them.
+ */
+function routerRuleMatches(
+  rule: AST.RouterRule,
+  metadata: MessageMetadata
+): boolean {
+  for (const predicate of rule.predicates) {
+    const wanted = predicate.values.map((value) => value.value);
+
+    switch (predicate.field.name) {
+      case 'topic': {
+        const topic = metadata.topic;
+        if (topic === undefined) return false;
+        const lowered = topic.toLowerCase();
+        if (!wanted.some((value) => value.toLowerCase() === lowered)) {
+          return false;
+        }
+        break;
+      }
+
+      case 'priority': {
+        const priority = metadata.priority;
+        if (priority === undefined) return false;
+        if (!wanted.includes(priority)) return false;
+        break;
+      }
+
+      case 'tags': {
+        const tags = metadata.tags;
+        if (tags === undefined) return false;
+        if (!wanted.every((value) => tags.includes(value))) return false;
+        break;
+      }
+
+      default:
+        // Refused by the analyzer (E_SEMANTIC_051). A hand-built AST that
+        // carries one matches nothing rather than matching everything: fail
+        // closed, so an unknown predicate cannot widen a rule.
+        return false;
+    }
+  }
+
+  return true;
 }
 
 function contextWindow(config: PersonaConfig): number {
@@ -3122,10 +3225,45 @@ export class TeamInstance {
     };
   }
 
+  /**
+   * `merge: random` — un choix sans préférence, et malgré tout reproductible.
+   *
+   * Ce mode n'était pas dans la roadmap d'origine ; il est **gardé** parce
+   * qu'un départage sans biais entre membres équivalents est utile, et
+   * **corrigé** parce que `Math.random()` contredisait la reproductibilité sur
+   * laquelle repose tout le modèle d'exécution gouverné : deux exécutions du
+   * même fichier sur les mêmes réponses élisaient des membres différents, et
+   * rien dans l'enregistrement de run ne permettait de rejouer le tirage.
+   *
+   * Le tirage est donc **clé par le tour lui-même** : l'identité de l'équipe,
+   * puis le couple (membre, réponse) de chaque participant en ordre canonique
+   * — donc indépendant de l'ordre d'arrivée, qui n'est pas déterministe quand
+   * les membres répondent en parallèle. Même tour, même gagnant ; une seule
+   * réponse qui change redistribue le tirage.
+   *
+   * Ce n'est pas de l'aléa cryptographique et rien ne doit s'en servir comme
+   * tel : qui connaît les réponses connaît le gagnant.
+   */
   private mergeRandom(responses: Response[]): Response {
-    // Random selection
-    const index = Math.floor(Math.random() * responses.length);
-    const selectedResponse = responses[index];
+    // Canonical order first: the draw must not depend on arrival order.
+    const candidates = [...responses].sort((a, b) => {
+      const left = JSON.stringify([a.personaId, a.content]);
+      const right = JSON.stringify([b.personaId, b.content]);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+
+    const digest = digestEvidence({
+      team: this.state.id,
+      round: candidates.map((response) => [
+        response.personaId,
+        response.content,
+      ]),
+    });
+
+    // 52 bits: exactly representable as a Number, and far above any member
+    // count, so the modulo bias is not measurable.
+    const draw = Number.parseInt(digest.slice(0, 13), 16);
+    const selectedResponse = candidates[draw % candidates.length];
 
     return {
       ...selectedResponse,
@@ -3473,6 +3611,9 @@ export class Runtime {
   private readonly runningWorkflows: Map<string, WorkflowExecutorImpl> =
     new Map();
   private readonly workflowDeclarations: Map<string, AST.WorkflowDeclaration> =
+    new Map();
+  /** Routers, beside the workflows, loaded from the program (ADR-018 D8). */
+  private readonly routerDeclarations: Map<string, AST.RouterDeclaration> =
     new Map();
   /**
    * Declarations kept so an instance can be built again: `spawn` needs to
@@ -4359,6 +4500,9 @@ export class Runtime {
         case 'WorkflowDeclaration':
           this.loadWorkflow(stmt as AST.WorkflowDeclaration, namespace);
           break;
+        case 'RouterDeclaration':
+          this.loadRouter(stmt as AST.RouterDeclaration, namespace);
+          break;
         case 'ModuleDeclaration': {
           const module = stmt as AST.ModuleDeclaration;
           const name = module.id.parts.map((p) => p.name).join('::');
@@ -4497,6 +4641,98 @@ export class Runtime {
   /**
    * Get or create a team instance
    */
+  /** The routers this runtime loaded, in declaration order. */
+  getRouterNames(): string[] {
+    return [...this.routerDeclarations.keys()];
+  }
+
+  getRouter(name: string): AST.RouterDeclaration | undefined {
+    return this.routerDeclarations.get(name);
+  }
+
+  /**
+   * Which target a router selects for this metadata — **pure and synchronous**
+   * (ADR-018 D7).
+   *
+   * Reads no clock, no history, no memory, no counter, no model, no random
+   * source and no host state. Given the same program and the same metadata it
+   * returns the same decision in every process, at every hour. That is a
+   * stronger guarantee than anything else in this runtime makes, and it is
+   * cheap only because the inputs were chosen for it: the three fields a
+   * request already carries.
+   *
+   * No model is called, so this is testable without a provider.
+   */
+  route(
+    routerName: string,
+    metadata: MessageMetadata = {}
+  ): Result<RoutingDecision, Error> {
+    const declaration = this.routerDeclarations.get(routerName);
+    if (!declaration) {
+      const known = [...this.routerDeclarations.keys()];
+      return Err(
+        new WorkflowConfigurationError(
+          `Unknown router: ${routerName}.` +
+            (known.length > 0
+              ? ` Loaded routers: ${known.join(', ')}.`
+              : ' This runtime has loaded no router.')
+        )
+      );
+    }
+
+    for (const [index, rule] of declaration.rules.entries()) {
+      if (!rule.route) continue;
+      if (!routerRuleMatches(rule, metadata)) continue;
+      const target = getPersonaRefNameOf(rule.route);
+      return Ok({
+        router: routerName,
+        target,
+        targetKind: this.teams.has(target) ? 'team' : 'persona',
+        rule: index,
+      });
+    }
+
+    // `fallback` is mandatory and re-checked at load, so this is total.
+    const target = getPersonaRefNameOf(declaration.fallback!);
+    return Ok({
+      router: routerName,
+      target,
+      targetKind: this.teams.has(target) ? 'team' : 'persona',
+      rule: null,
+    });
+  }
+
+  /**
+   * Route, then send to whatever was selected.
+   *
+   * An unknown router, or a target that is not loaded or not active, is an
+   * `Err` — **never a silent substitution**. Selecting a persona that cannot
+   * answer and quietly answering with another would make the routing table a
+   * suggestion.
+   */
+  async sendVia(
+    routerName: string,
+    content: string,
+    metadata: MessageMetadata = {}
+  ): Promise<Result<Response, Error>> {
+    const decision = this.route(routerName, metadata);
+    if (!decision.ok) return Err(decision.error);
+
+    const { target, targetKind, rule } = decision.value;
+
+    this.emit({
+      type: 'router:selected',
+      router: routerName,
+      target,
+      targetKind,
+      rule,
+    });
+
+    return targetKind === 'team'
+      ? this.sendToTeam(target, content, metadata)
+      : this.send(target, content, metadata);
+  }
+
   getTeam(name: string): TeamInstance | undefined {
     return this.teams.get(name);
   }
@@ -5663,6 +5899,7 @@ export class Runtime {
     let quorum: { required: number; total: number } | null = null;
     let conflictOrder: string[] = [];
     let delegates: Record<string, string> = {};
+    let weights: Array<[string, number]> = [];
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -5685,7 +5922,30 @@ export class Runtime {
         case 'TeamMergeDeclaration': {
           const mergeDecl = member as AST.TeamMergeDeclaration;
           if (mergeDecl.mode.kind === 'SimpleMergeMode') {
+            // Refused here as well as in the analyzer, for the reason ADR-002
+            // A1 gives about iteration bounds: an AST can be built
+            // programmatically or loaded without analysis, and an unknown mode
+            // used to reach `mergeResponses`, miss every case and fall through
+            // to "pick one". A team that asked for `debate` and silently got
+            // `primary` is the degradation this runtime fails closed on.
+            if (!MERGE_MODE_SET.has(mergeDecl.mode.mode)) {
+              throw new WorkflowConfigurationError(
+                `Team "${decl.id.name}" declares merge mode "${mergeDecl.mode.mode}", which this runtime does not implement. ` +
+                  `One of: ${[...MERGE_MODE_SET].join(', ')}.`
+              );
+            }
             mergeMode = mergeDecl.mode.mode;
+          }
+          break;
+        }
+
+        case 'TeamWeightsDeclaration': {
+          // Wired together with its consumer (`mergeWeighted`), never on its
+          // own: `TeamConfig.weights` was settable by command and by nothing
+          // else, so `merge: weighted` in a file loaded an empty map and every
+          // member fell back to 1 — `majority` under another name (ADR-024).
+          for (const entry of (member as AST.TeamWeightsDeclaration).entries) {
+            weights.push([entry.member.name, entry.weight.value]);
           }
           break;
         }
@@ -5745,6 +6005,7 @@ export class Runtime {
 
     memberNames = memberNames.map(resolve);
     conflictOrder = conflictOrder.map(resolve);
+    weights = weights.map(([member, weight]) => [resolve(member), weight]);
     delegates = Object.fromEntries(
       Object.entries(delegates).map(([topic, member]) => [
         topic,
@@ -5776,6 +6037,7 @@ export class Runtime {
       ...(quorum ? { quorum } : {}),
       ...(conflictOrder.length > 0 ? { conflictOrder } : {}),
       ...(Object.keys(delegates).length > 0 ? { delegates } : {}),
+      ...(weights.length > 0 ? { weights: new Map(weights) } : {}),
     };
 
     const instance = new TeamInstance(
@@ -5791,6 +6053,26 @@ export class Runtime {
 
     this.teams.set(name, instance);
     this.emit({ type: 'team:formed', team: instance.getState() });
+  }
+
+  private loadRouter(decl: AST.RouterDeclaration, namespace = ''): void {
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    if (this.routerDeclarations.has(name)) {
+      throw new WorkflowConfigurationError(`Duplicate router: ${name}`);
+    }
+
+    // Re-checked here as well as in the analyzer, for the reason ADR-002 A1
+    // gives: an AST can be built programmatically or loaded without analysis,
+    // and a router with no fallback would then return nothing on the first
+    // unanticipated request — the exact failure D4 exists to prevent.
+    if (decl.fallback === null) {
+      throw new WorkflowConfigurationError(
+        `Router "${name}" declares no fallback, so a request matching no rule would reach nobody (E_SEMANTIC_047)`
+      );
+    }
+
+    this.routerDeclarations.set(name, decl);
   }
 
   private loadWorkflow(decl: AST.WorkflowDeclaration, namespace = ''): void {

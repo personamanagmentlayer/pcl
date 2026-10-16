@@ -50,6 +50,23 @@ describe('Registry Configuration', () => {
     vi.mocked(existsSync).mockReturnValue(false);
   });
 
+  /**
+   * `existsSync` for a real project at `/project`.
+   *
+   * The local config path is no longer `cwd + '/.pcl/config.json'` taken on
+   * faith: it is the config of the **project root**, found by walking up
+   * (B1). So a test that wants a local config has to describe a project — the
+   * `.pcl` directory that marks one — and not only the file inside it. That
+   * is what a project on disk looks like, and asserting against less was how
+   * running from a subdirectory came to read the global registry in silence.
+   */
+  function projectWith(...existing: string[]) {
+    const present = new Set([`${mockCwd}/.pcl`, ...existing]);
+    vi.mocked(existsSync).mockImplementation((path) =>
+      present.has(String(path))
+    );
+  }
+
   // ───────────────────────────────────────────────────────────────────────────
   // loadConfig
   // ───────────────────────────────────────────────────────────────────────────
@@ -65,15 +82,75 @@ describe('Registry Configuration', () => {
         },
       };
 
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path === mockLocalConfigPath;
-      });
+      projectWith(mockLocalConfigPath);
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(localConfig));
 
       const config = loadConfig();
 
       expect(config).toEqual(localConfig);
       expect(readFileSync).toHaveBeenCalledWith(mockLocalConfigPath, 'utf-8');
+    });
+
+    test('layers the project config over the global one, key by key', () => {
+      // It used to return the **first** file it found, whole. A project file
+      // that set only `providers` therefore erased the user's global
+      // backends: the global file was never read at all, and the defaults
+      // took its place. A per-project file overrides what it states and
+      // inherits the rest (B2).
+      projectWith(mockLocalConfigPath, mockGlobalConfigPath);
+      vi.mocked(readFileSync).mockImplementation((path) =>
+        String(path) === mockGlobalConfigPath
+          ? JSON.stringify({
+              registry: {
+                default: 'global',
+                backends: {
+                  global: { type: 'json-file', filePath: '/tmp/g.json' },
+                },
+              },
+              providers: { default: 'anthropic' },
+            })
+          : JSON.stringify({
+              registry: {
+                default: 'project',
+                backends: { project: { type: 'memory' } },
+              },
+            })
+      );
+
+      const config = loadConfig();
+
+      // The project wins where it speaks...
+      expect(config.registry.default).toBe('project');
+      expect(config.registry.backends.project).toEqual({ type: 'memory' });
+      // ...and inherits where it is silent.
+      expect(config.registry.backends.global).toEqual({
+        type: 'json-file',
+        filePath: '/tmp/g.json',
+      });
+      expect(config.providers?.default).toBe('anthropic');
+    });
+
+    test('a project file that sets only providers keeps the global backends', () => {
+      projectWith(mockLocalConfigPath, mockGlobalConfigPath);
+      vi.mocked(readFileSync).mockImplementation((path) =>
+        String(path) === mockGlobalConfigPath
+          ? JSON.stringify({
+              registry: {
+                default: 'global',
+                backends: {
+                  global: { type: 'json-file', filePath: '/tmp/g.json' },
+                },
+              },
+            })
+          : JSON.stringify({ providers: { default: 'openai' } })
+      );
+
+      const config = loadConfig();
+
+      expect(config.providers?.default).toBe('openai');
+      // The exact regression: this used to be the DEFAULT backend set.
+      expect(config.registry.default).toBe('global');
+      expect(Object.keys(config.registry.backends)).toEqual(['global']);
     });
 
     test('loads global config if local does not exist', () => {
@@ -112,9 +189,7 @@ describe('Registry Configuration', () => {
         .spyOn(console, 'warn')
         .mockImplementation(() => {});
 
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path === mockLocalConfigPath;
-      });
+      projectWith(mockLocalConfigPath);
       vi.mocked(readFileSync).mockReturnValue('{ invalid json }');
 
       const config = loadConfig();
@@ -796,11 +871,19 @@ describe('Registry Configuration', () => {
     });
 
     test('returns true if local config exists', () => {
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path === mockLocalConfigPath;
-      });
+      projectWith(mockLocalConfigPath);
 
       expect(hasConfig('local')).toBe(true);
+    });
+
+    test('returns false for a local config outside any project', () => {
+      // The file is there, but nothing marks the directory as a project, so
+      // there is no project whose config it could be.
+      vi.mocked(existsSync).mockImplementation(
+        (path) => String(path) === mockLocalConfigPath
+      );
+
+      expect(hasConfig('local')).toBe(false);
     });
 
     test('returns false if specified config does not exist', () => {
@@ -815,9 +898,7 @@ describe('Registry Configuration', () => {
 
       expect(hasConfig()).toBe(false);
 
-      vi.mocked(existsSync).mockImplementation((path) => {
-        return path === mockLocalConfigPath;
-      });
+      projectWith(mockLocalConfigPath);
 
       expect(hasConfig()).toBe(true);
     });

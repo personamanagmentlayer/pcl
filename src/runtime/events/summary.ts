@@ -206,6 +206,21 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
+    case 'router:selected':
+      return summary(
+        'info',
+        `Router "${event.router}" selected ${event.target}` +
+          (event.rule === null
+            ? ' (fallback: no rule matched)'
+            : ` (rule ${event.rule + 1})`),
+        {
+          router: event.router,
+          target: event.target,
+          targetKind: event.targetKind,
+          rule: event.rule,
+        }
+      );
+
     case 'team:merge':
       return summary(
         'info',

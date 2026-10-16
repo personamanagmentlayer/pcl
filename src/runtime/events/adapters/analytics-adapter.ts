@@ -74,6 +74,7 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'workflow:paused': 'Workflow Held',
     'team:delegated': 'Team Delegated Subject',
     'team:merge': 'Team Responses Merged',
+    'router:selected': 'Router Selected a Target',
     'team:member-failed': 'Team Member Failed',
     'workflow:started': 'Workflow Started',
     'workflow:step': 'Workflow Step',

@@ -18,6 +18,11 @@ import {
   generateTypeScript,
 } from '../../codegen';
 import { parseSource } from '../../loader';
+import { analyze } from '../../semantic';
+import {
+  findProjectManifest,
+  findProjectRoot,
+} from '../config/project-root.js';
 
 // Color utilities
 // A local colour table with an unconditional `color()` stood here, so every
@@ -31,21 +36,36 @@ interface BuildOptions {
   watch?: boolean;
   verbose?: boolean;
   target?: BuildTarget;
+  /** `build.minify` of pcl.json, read once and passed to the emitters. */
+  minify?: boolean;
 }
 
 /**
  * Build PCL project
  */
 export async function buildCommand(options: BuildOptions = {}): Promise<void> {
-  const cwd = process.cwd();
-  const configPath = options.config || join(cwd, 'pcl.json');
+  // Found by walking up, like `git` and `npm`: building from a subdirectory
+  // of a project used to report `pcl.json not found`, and the source and
+  // output directories are relative to the **project root**, not to wherever
+  // the shell happens to sit.
+  // An explicit `--config` is taken as given: resolving it would rewrite an
+  // absolute POSIX path under Windows, and the caller already said where.
+  const configPath = options.config ?? findProjectManifest();
 
-  // Load pcl.json
-  if (!existsSync(configPath)) {
+  if (configPath === null || !existsSync(configPath)) {
     console.error(color('red', 'Error: pcl.json not found'));
-    console.log(color('dim', 'Run "pcl init" to create a new project'));
+    console.log(
+      color(
+        'dim',
+        findProjectRoot() === null
+          ? 'Run "pcl init" to create a new project'
+          : 'This directory is inside a PCL project that has no pcl.json. Run "pcl init" at its root.'
+      )
+    );
     process.exit(1);
   }
+
+  const cwd = dirname(configPath);
 
   const pkg: PCLPackage = JSON.parse(readFileSync(configPath, 'utf-8'));
 
@@ -61,8 +81,44 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
 
   console.log(color('cyan', `Building ${pkg.name}@${pkg.version}...\n`));
 
+  // An option that silently does nothing is the defect this check exists for.
+  // `bundle` and `sourcemap` have been declarable since the format was written
+  // and are read by nothing, so a build with them on is byte-identical to a
+  // build with them off. Refusing is fail-closed and honest; accepting and
+  // ignoring is the "declared and inert" pathology moved into a config file.
+  const unimplemented = (['bundle', 'sourcemap'] as const).filter(
+    (key) => pkg.build?.[key] === true
+  );
+  if (unimplemented.length > 0) {
+    console.error(
+      color(
+        'red',
+        `Error: pcl.json enables ${unimplemented.join(' and ')}, which this version does not implement`
+      )
+    );
+    console.error(
+      color(
+        'dim',
+        '  Remove the key rather than leave it on: a build with it set is byte-identical to one without.'
+      )
+    );
+    process.exit(1);
+  }
+
   const srcDir = pkg.build?.srcDir || 'src';
   const outDir = pkg.build?.outDir || 'dist';
+  const minify = pkg.build?.minify === true;
+  const skipTypeCheck = pkg.build?.skipTypeCheck === true;
+  const strict = pkg.build?.strict === true;
+
+  if (skipTypeCheck) {
+    console.log(
+      color(
+        'yellow',
+        'skipTypeCheck: building without semantic analysis — diagnostics are not reported'
+      )
+    );
+  }
   const targets = options.target
     ? [options.target]
     : pkg.build?.targets || ['prompt', 'json'];
@@ -119,17 +175,49 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
 
       const program = parseResult.value.program;
 
+      // `pcl build` parsed and generated without ever analysing: it shipped
+      // artefacts from a program `pcl check` would have refused. That is also
+      // what made `strict` and `skipTypeCheck` inert — there was no type check
+      // for them to configure.
+      if (!skipTypeCheck) {
+        const analysis = analyze(program);
+        const diagnostics = analysis.ok
+          ? analysis.value
+          : { errors: analysis.error, warnings: [] };
+
+        for (const warning of diagnostics.warnings) {
+          console.error(
+            color('yellow', `  ${relativePath}: ${warning.message}`)
+          );
+        }
+        for (const error of diagnostics.errors) {
+          console.error(color('red', `  ${relativePath}: ${error.message}`));
+        }
+
+        const refused =
+          diagnostics.errors.length > 0 ||
+          (strict && diagnostics.warnings.length > 0);
+        if (refused) {
+          console.error(
+            color(
+              'red',
+              `✗ ${relativePath}: ${diagnostics.errors.length} error(s)` +
+                (strict
+                  ? `, ${diagnostics.warnings.length} warning(s) under strict`
+                  : '')
+            )
+          );
+          errorCount++;
+          continue;
+        }
+      }
+
       // Build for each target
       for (const target of targets) {
-        await buildTarget(
-          program,
-          relativePath,
-          target,
-          cwd,
-          srcDir,
-          outDir,
-          options
-        );
+        await buildTarget(program, relativePath, target, cwd, srcDir, outDir, {
+          ...options,
+          minify,
+        });
       }
 
       console.log(color('green', `✓ ${relativePath}`));
@@ -218,7 +306,10 @@ async function buildTarget(
     }
 
     case 'json':
-      output = generateJSON(program);
+      // `build.minify` was declared in the package format and read by nobody:
+      // a build with it on produced a byte-identical file. The JSON emitter
+      // has honoured `minify` all along; nothing passed it.
+      output = generateJSON(program, { minify: options.minify === true });
       extension = '.json';
       break;
 

@@ -179,6 +179,39 @@ describe('pcl run', () => {
     expect(stderr.join('\n')).toContain('E_SEMANTIC_021');
   });
 
+  /**
+   * One diagnostic, rendered once.
+   *
+   * `run` passed `sourceCode` to `analyze`, which made the analyzer build a
+   * source excerpt *into the diagnostic's message* — and the CLI renderer then
+   * rendered the span again. Every warning came out twice, in two different
+   * layouts, while `pcl check` (which never passed `sourceCode`) printed it
+   * once. Asserting `toContain('E_SEMANTIC_021')` could not see it: the code
+   * header came from the CLI and appeared once either way. What doubled was
+   * the location line and its caret gutter, so that is what is counted.
+   */
+  it('renders a diagnostic once, not once per renderer', async () => {
+    const file = write(
+      'once.pcl',
+      `persona Writer {\n  intent: "Write"\n  model: "x"\n}\nworkflow W {\n  steps: Writer\n}\n`
+    );
+
+    await runCommand(file, {}, deps({ Writer: [{ content: 'ok' }] }));
+
+    const out = stderr.join('\n');
+    expect(out).toContain('E_SEMANTIC_021');
+    expect(out.match(/once\.pcl:\d+:\d+/g) ?? []).toHaveLength(1);
+
+    // Marker *lines*, not caret characters: the CLI draws one caret per column
+    // of the span, so a single diagnostic legitimately prints `^^^^^^^^^^`.
+    // Both renderers emitted exactly one such line, which is why counting
+    // lines separates them and counting carets does not.
+    const markerLines = out
+      .split('\n')
+      .filter((line) => /^\s*\|\s+\^+\s*$/.test(line));
+    expect(markerLines).toHaveLength(1);
+  });
+
   it('reads the provider key from the environment only', async () => {
     const file = write('draft.pcl', DRAFT);
 

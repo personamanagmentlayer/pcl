@@ -25,6 +25,7 @@ import {
   effectiveProperty,
   effectiveProviders,
   isEnsemble,
+  providerPropertyName,
   resolveEffectivePersona,
   unboundInheritedContracts,
   type EffectivePersona,
@@ -42,6 +43,8 @@ import {
   DEPTH_LEVELS,
   durationToMs,
   ErrorCode,
+  MERGE_MODES,
+  MESSAGE_PRIORITIES,
   Ok,
   PROVIDER_ORDERS,
   PROVIDER_QUORUM_LIMITS,
@@ -1186,8 +1189,11 @@ export class SymbolTable {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export interface AnalyzerOptions {
-  source?: string; // Source file path or identifier
-  sourceCode?: string; // Actual source code for error messages
+  /**
+   * File path or identifier the program came from. Travels on every
+   * diagnostic as `details.file`; it is never rendered here.
+   */
+  source?: string;
   strict?: boolean;
   modulePath?: string; // Path to the module being analyzed
 }
@@ -1347,7 +1353,62 @@ function personaProperty(
   return null;
 }
 
+/** A rule's constraints, normalised: `null` means "does not constrain it". */
+interface RouterRuleShape {
+  readonly topic: ReadonlySet<string> | null;
+  readonly priority: ReadonlySet<string> | null;
+  readonly tags: ReadonlySet<string> | null;
+}
+
+/**
+ * True when every request `b` matches, `a` matches too — so `b` is dead.
+ *
+ * The three fields read differently, and each reading is the one that is not
+ * a trap (ADR-018 D3):
+ *
+ * - `topic` and `priority` hold **one** value, so a list means *any of*.
+ *   `a` subsumes `b` when `a` does not constrain the field at all, or when
+ *   every value `b` accepts is one `a` accepts.
+ * - `tags` is a **set**, so a list means *all of*. A rule requiring fewer
+ *   tags matches more messages, so `a` subsumes `b` when `a`'s required tags
+ *   are a subset of `b`'s.
+ */
+function subsumesRouterRule(a: RouterRuleShape, b: RouterRuleShape): boolean {
+  const anyOf = (
+    wide: ReadonlySet<string> | null,
+    narrow: ReadonlySet<string> | null
+  ): boolean => {
+    if (wide === null) return true;
+    if (narrow === null) return false;
+    for (const value of narrow) if (!wide.has(value)) return false;
+    return true;
+  };
+
+  const allOf = (
+    wide: ReadonlySet<string> | null,
+    narrow: ReadonlySet<string> | null
+  ): boolean => {
+    if (wide === null) return true;
+    if (narrow === null) return false;
+    for (const tag of wide) if (!narrow.has(tag)) return false;
+    return true;
+  };
+
+  return (
+    anyOf(a.topic, b.topic) &&
+    anyOf(a.priority, b.priority) &&
+    allOf(a.tags, b.tags)
+  );
+}
+
 export class SemanticAnalyzer {
+  /**
+   * Router names, so a target can be told from a router before the symbol
+   * table says anything else about it — `route: SomeRouter` has its own
+   * sentence, because "not a persona or a team" would not explain why.
+   */
+  private readonly routerNames = new Set<string>();
+
   private symbolTable: SymbolTable;
   private globalScope: Scope;
   private currentScope: Scope;
@@ -1356,7 +1417,6 @@ export class SemanticAnalyzer {
   /** Findings already reported, so one finding is never pushed twice. */
   private readonly reported = new Set<string>();
   private readonly source: string; // Source file path
-  private readonly sourceCode: string | undefined; // Actual source code
   private readonly strict: boolean;
 
   // Module visibility tracking
@@ -1398,7 +1458,6 @@ export class SemanticAnalyzer {
 
   constructor(options: AnalyzerOptions = {}) {
     this.source = options.source ?? '<anonymous>';
-    this.sourceCode = options.sourceCode;
     this.strict = options.strict ?? false;
     this.symbolTable = new SymbolTable();
     this.globalScope = this.symbolTable.getGlobalScope();
@@ -1485,6 +1544,9 @@ export class SemanticAnalyzer {
         break;
       case 'CapabilityDeclaration':
         this.collectCapability(stmt as AST.CapabilityDeclaration);
+        break;
+      case 'RouterDeclaration':
+        this.collectRouter(stmt as AST.RouterDeclaration);
         break;
       case 'ImportDeclaration':
         this.collectImport(stmt as AST.ImportDeclaration);
@@ -1773,13 +1835,32 @@ export class SemanticAnalyzer {
         }
         return;
 
-      case 'model':
+      // `provider:` **is** applied since ADR-023: it is the one-source case of
+      // `providers { }`, desugared in `effectiveProviders` and executed by the
+      // same chain. Only the shape of the value is checked here; whether the
+      // host registered that key is a load-time refusal, like every other
+      // provider name (ADR-011 D2).
       case 'provider':
+        if (providerPropertyName(prop) === null) {
+          this.warning(
+            `'provider' is applied only when it names a provider`,
+            value?.span ?? prop.span,
+            ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+            `Write the host's registry key, e.g. "provider: anthropic" or provider: "azure-openai"; for several providers use a providers { } block`
+          );
+        }
+        return;
+
+      // `model:` stays unapplied, and that is a decision rather than a gap: a
+      // model id in a file pins a persona to one vendor's catalogue, while
+      // `tier` names a model **class** the host maps. ADR-011's tier mapping
+      // is the supported spelling.
+      case 'model':
         this.warning(
-          `'${name}' is not applied by the runtime: the host application selects providers and models`,
+          `'model' is not applied by the runtime: the host maps a model class to a concrete model`,
           prop.span,
           ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-          `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels })`
+          `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels }); to choose the provider, write "provider: anthropic"`
         );
         return;
 
@@ -2371,6 +2452,9 @@ export class SemanticAnalyzer {
       case 'WorkflowDeclaration':
         this.checkWorkflow(stmt as AST.WorkflowDeclaration);
         break;
+      case 'RouterDeclaration':
+        this.checkRouter(stmt as AST.RouterDeclaration);
+        break;
       case 'FunctionDeclaration':
         this.checkFunction(stmt as AST.FunctionDeclaration);
         break;
@@ -2762,6 +2846,51 @@ export class SemanticAnalyzer {
     const block = effectiveProviders(effective);
     if (!block) return;
 
+    // ── One spelling per arity (ADR-023) ────────────────────────────────────
+    //
+    // `provider:` names the single source; `providers { }` declares a chain, a
+    // route or an ensemble over several. Both at once says where the persona
+    // runs twice, and the file does not say which wins — so neither does this
+    // compiler. Read from the effective members, because the conflict is just
+    // as real when one of the two is inherited.
+    const declaredBlock =
+      effective.members.find(
+        (entry) => entry.member.kind === 'PersonaProvidersDeclaration'
+      )?.member ?? null;
+    const providerProperty = effectiveProperty(effective, ['provider']);
+
+    if (declaredBlock && providerProperty) {
+      this.error(
+        `Persona "${decl.id.name}" declares both provider: and providers { }: provider: names the single source a persona runs on, providers { } declares several`,
+        providerProperty.span,
+        ErrorCode.SEMANTIC_PROVIDER_SPELLING_CONFLICT,
+        'Drop `provider:` and name that source inside the block, or drop the block if one source is what you meant'
+      );
+      return;
+    }
+
+    // A bare one-source block is `provider:` written in the grammar meant for
+    // several. The behaviour is right, so this is a warning — but leaving two
+    // spellings for one meaning is how `provider:` and `providers { }` came to
+    // answer the same question differently in the first place.
+    if (
+      declaredBlock &&
+      block.sources.length === 1 &&
+      !block.route &&
+      !block.fuse &&
+      !block.order &&
+      !block.retries &&
+      !block.quorum &&
+      block.sources[0]!.weight === null
+    ) {
+      this.warning(
+        `Persona "${decl.id.name}" declares a providers { } block with one source and no chain, route or fusion`,
+        block.span,
+        ErrorCode.SEMANTIC_PROVIDERS_SINGLE_SOURCE,
+        `Write "provider: ${block.sources[0]!.name.name}" — providers { } is for several sources; keep the block if you are about to add one, or a retries:/order: key`
+      );
+    }
+
     // ── Two ways to choose a provider, one persona ───────────────────────────
     //
     // `tier` is a host pairing of `{ model, provider? }`; `providers { }` is a
@@ -2776,11 +2905,15 @@ export class SemanticAnalyzer {
     // meant, rather than discovering which one the resolution order picked.
     const tier = effectiveProperty(effective, ['tier']);
     if (tier) {
+      // Name the spelling the author used: `provider:` and `providers { }`
+      // reach this check through the same desugaring, and a message about a
+      // block the file does not contain sends them looking for it.
+      const spelling = declaredBlock ? 'providers { }' : 'provider:';
       this.error(
-        `Persona "${decl.id.name}" declares both tier and providers { }: a tier is a model class the host maps to a model and a provider, and a providers block chooses the provider itself`,
+        `Persona "${decl.id.name}" declares both tier and ${spelling} — a tier is a model class the host maps to a model and a provider, and ${spelling} chooses the provider itself`,
         tier.span,
         ErrorCode.SEMANTIC_PROVIDERS_TIER_CONFLICT,
-        'Keep `providers { }` and drop `tier` — each source then uses the model the host configured it with; or keep `tier` and drop the block, mapping the tier with createRuntime({ tierModels })'
+        `Keep \`${spelling}\` and drop \`tier\` — the source then uses the model the host configured it with; or keep \`tier\` and drop ${declaredBlock ? 'the block' : 'the property'}, mapping the tier with createRuntime({ tierModels })`
       );
       return;
     }
@@ -3880,6 +4013,243 @@ export class SemanticAnalyzer {
     return valid;
   }
 
+  /**
+   * A router's name is a symbol, so a collision with a persona or a team is
+   * caught by the same mechanism that catches any other (`E_SEMANTIC_052`).
+   */
+  private collectRouter(decl: AST.RouterDeclaration): void {
+    const name = decl.id.name;
+    if (this.currentScope.hasLocal(name)) {
+      this.error(
+        `"${name}" is declared twice`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_ROUTER_DUPLICATE_NAME,
+        'A router shares its namespace with personas and teams: rename one of them'
+      );
+      return;
+    }
+    this.routerNames.add(name);
+    this.currentScope.define({
+      name,
+      type: BuiltinTypes.Any,
+      kind: 'variable',
+      declaration: decl,
+      span: decl.id.span,
+    });
+  }
+
+  /**
+   * `router` refusals (ADR-018 D4, D5, D6).
+   *
+   * Every one is decidable from the file, so every one is an error rather
+   * than a behaviour discovered at the first unanticipated request. That is
+   * the whole reason a predicate is a **set membership** and not an
+   * expression: subsumption between two set constraints is decidable, and
+   * between two expressions it is not.
+   */
+  private checkRouter(decl: AST.RouterDeclaration): void {
+    const name = decl.id.name;
+
+    // ── shape ──────────────────────────────────────────────────────────
+    if (decl.rulesSpans.length > 1) {
+      this.error(
+        `Router "${name}" declares rules twice; the second would silently win`,
+        decl.rulesSpans[1]!,
+        ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+        'Keep one rules: [ … ] list and merge the entries into it'
+      );
+    }
+    if (decl.fallbackSpans.length > 1) {
+      this.error(
+        `Router "${name}" declares a fallback twice; the second would silently win`,
+        decl.fallbackSpans[1]!,
+        ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+        'Keep one fallback:'
+      );
+    }
+
+    if (decl.fallback === null) {
+      this.error(
+        `Router "${name}" declares no fallback: a request matching no rule would reach nobody`,
+        decl.span,
+        ErrorCode.SEMANTIC_ROUTER_WITHOUT_FALLBACK,
+        'Add fallback: <Persona>, or move the target of the last unconditional rule to it'
+      );
+    }
+
+    if (decl.rules.length === 0) {
+      this.error(
+        `Router "${name}" declares no rule, so it always selects its fallback`,
+        decl.span,
+        ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+        'Declare the persona directly instead of routing to it'
+      );
+    }
+
+    // ── targets ────────────────────────────────────────────────────────
+    const checkTarget = (
+      reference: AST.PersonaReference | null,
+      what: string
+    ): void => {
+      if (reference === null) return;
+      const target = this.getPersonaRefName(reference);
+      const symbol = this.currentScope.lookup(target);
+
+      if (this.routerNames.has(target)) {
+        this.error(
+          `Router "${name}" ${what} "${target}", which is a router`,
+          reference.span,
+          ErrorCode.SEMANTIC_ROUTER_UNKNOWN_TARGET,
+          'A router may not route to a router: depth is exactly one, so a cycle is impossible by construction (ADR-018 D5)'
+        );
+        return;
+      }
+
+      if (!symbol) {
+        this.error(
+          `Router "${name}" ${what} "${target}", which is not a declared persona or team`,
+          reference.span,
+          ErrorCode.SEMANTIC_ROUTER_UNKNOWN_TARGET,
+          'Declare it, import it, or route to a persona or team of this program'
+        );
+        return;
+      }
+
+      if (
+        !(symbol.type instanceof PersonaType) &&
+        !(symbol.type instanceof TeamType)
+      ) {
+        this.error(
+          `Router "${name}" ${what} "${target}", which is not a persona or a team`,
+          reference.span,
+          ErrorCode.SEMANTIC_ROUTER_UNKNOWN_TARGET,
+          'A router selects who answers, not what they may use: a capability, a skill, a tool or a provider is not a target'
+        );
+      }
+    };
+
+    checkTarget(decl.fallback, 'falls back to');
+
+    // ── rules ──────────────────────────────────────────────────────────
+    const shapes: Array<RouterRuleShape | null> = [];
+
+    for (const [index, rule] of decl.rules.entries()) {
+      checkTarget(rule.route, `routes to`);
+
+      if (rule.route === null) {
+        this.error(
+          `Rule ${index + 1} of router "${name}" names no target`,
+          rule.span,
+          ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+          'Add route: <Persona>'
+        );
+      }
+
+      if (rule.predicates.length === 0) {
+        this.error(
+          `Rule ${index + 1} of router "${name}" has no predicate, so it matches every request`,
+          rule.span,
+          ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+          'An unconditional rule is a fallback written in the wrong place: move its target to fallback:'
+        );
+        shapes.push(null);
+        continue;
+      }
+
+      shapes.push(this.routerRuleShape(name, index, rule));
+    }
+
+    // ── reachability (D6) ──────────────────────────────────────────────
+    for (let later = 1; later < shapes.length; later++) {
+      const b = shapes[later];
+      if (!b) continue;
+      for (let earlier = 0; earlier < later; earlier++) {
+        const a = shapes[earlier];
+        if (!a) continue;
+        if (!subsumesRouterRule(a, b)) continue;
+
+        this.error(
+          `Rule ${later + 1} of router "${name}" can never fire: rule ${earlier + 1} matches every request it matches`,
+          decl.rules[later]!.span,
+          ErrorCode.SEMANTIC_ROUTER_UNREACHABLE_RULE,
+          `Move it before rule ${earlier + 1}, or narrow rule ${earlier + 1}`
+        );
+        break;
+      }
+    }
+  }
+
+  /** A rule's predicates, validated and normalised for the subsumption test. */
+  private routerRuleShape(
+    router: string,
+    index: number,
+    rule: AST.RouterRule
+  ): RouterRuleShape | null {
+    const shape: {
+      topic: Set<string> | null;
+      priority: Set<string> | null;
+      tags: Set<string> | null;
+    } = { topic: null, priority: null, tags: null };
+    let usable = true;
+
+    for (const predicate of rule.predicates) {
+      const field = predicate.field.name;
+      const values = predicate.values.map((v) => v.value);
+
+      if (values.length === 0) {
+        this.error(
+          `Rule ${index + 1} of router "${router}" constrains "${field}" with no value`,
+          predicate.span,
+          ErrorCode.SEMANTIC_ROUTER_MALFORMED,
+          'A predicate with an empty list matches nothing: give it a value or remove it'
+        );
+        usable = false;
+        continue;
+      }
+
+      switch (field) {
+        case 'topic':
+          // Matched case-insensitively, as `resolveDelegate` already matches
+          // an incoming topic: two spellings of one subject are one subject.
+          shape.topic = new Set(values.map((v) => v.toLowerCase()));
+          break;
+
+        case 'tags':
+          shape.tags = new Set(values);
+          break;
+
+        case 'priority': {
+          const unknown = values.filter(
+            (v) => !(MESSAGE_PRIORITIES as readonly string[]).includes(v)
+          );
+          if (unknown.length > 0) {
+            this.error(
+              `"${unknown[0]}" is not a priority`,
+              predicate.span,
+              ErrorCode.SEMANTIC_ROUTER_UNKNOWN_FIELD,
+              `The vocabulary is ${MESSAGE_PRIORITIES.join(', ')}`
+            );
+            usable = false;
+            break;
+          }
+          shape.priority = new Set(values);
+          break;
+        }
+
+        default:
+          this.error(
+            `"${field}" is not a routing field`,
+            predicate.field.span,
+            ErrorCode.SEMANTIC_ROUTER_UNKNOWN_FIELD,
+            'A rule may constrain topic, tags or priority — the fields a request carries and something fills (ADR-018 D2)'
+          );
+          usable = false;
+      }
+    }
+
+    return usable ? shape : null;
+  }
+
   private checkTeam(decl: AST.TeamDeclaration): void {
     const teamSymbol = this.currentScope.lookup(decl.id.name);
     if (!teamSymbol || !(teamSymbol.type instanceof TeamType)) return;
@@ -3889,7 +4259,9 @@ export class SemanticAnalyzer {
     const memberList: string[] = [];
     let quorumDecl: AST.TeamQuorumDeclaration | null = null;
     let conflictDecl: AST.TeamConflictDeclaration | null = null;
+    let mergeDecl: AST.TeamMergeDeclaration | null = null;
     const delegateDecls: AST.TeamDelegateDeclaration[] = [];
+    const weightsDecls: AST.TeamWeightsDeclaration[] = [];
 
     for (const member of decl.body.members) {
       if (member.kind === 'TeamMembersDeclaration') {
@@ -3960,12 +4332,19 @@ export class SemanticAnalyzer {
             `Add '${personaName}' to the members list, or choose from available members: ${availableMembers}`
           );
         }
+      } else if (member.kind === 'TeamMergeDeclaration') {
+        mergeDecl = member as AST.TeamMergeDeclaration;
+        this.validateTeamMerge(mergeDecl);
+      } else if (member.kind === 'TeamWeightsDeclaration') {
+        weightsDecls.push(member as AST.TeamWeightsDeclaration);
       } else if (member.kind === 'TeamQuorumDeclaration') {
         quorumDecl = member as AST.TeamQuorumDeclaration;
       } else if (member.kind === 'TeamConflictDeclaration') {
         conflictDecl = member as AST.TeamConflictDeclaration;
       } else if (member.kind === 'TeamDelegateDeclaration') {
         delegateDecls.push(member as AST.TeamDelegateDeclaration);
+      } else if (member.kind === 'PropertyDeclaration') {
+        this.checkUnreadTeamProperty(member as AST.PropertyDeclaration);
       }
     }
 
@@ -3980,9 +4359,200 @@ export class SemanticAnalyzer {
     }
 
     this.validateTeamDelegates(delegateDecls, memberList);
+    this.validateTeamWeights(weightsDecls, mergeDecl, memberList, decl);
 
     // Note: Circular reference detection is done in a separate pass
     // after all teams are collected (see detectAllCircularReferences)
+  }
+
+  /**
+   * `merge:` names a mode the runtime implements — **fail closed**.
+   *
+   * The grammar accepts any identifier, so `merge: bogus` reached
+   * `mergeResponses`, missed every `case`, and fell through to the `default:`
+   * branch, which picks one answer by the declared conflict order. A team that
+   * asked for `debate` and silently got "pick one" is the degradation this
+   * language exists to refuse, and the same hole swallowed `merge: Debate` —
+   * the capitalised spelling the v1.0.0 showcase taught.
+   *
+   * An error, not a warning: the file names a behaviour and gets a different
+   * one. The command surface already refused the same value
+   * (`src/commands/executor.ts:514`), so the two halves now agree.
+   */
+  private validateTeamMerge(decl: AST.TeamMergeDeclaration): void {
+    // `merge: debate(rounds: 3)` is a configured mode with its own node and
+    // its own checks; only the bare form is a vocabulary question.
+    if (decl.mode.kind !== 'SimpleMergeMode') return;
+
+    const given: string = decl.mode.mode;
+    if ((MERGE_MODES as readonly string[]).includes(given)) return;
+
+    // The vocabulary is lower-case. `Debate` is the single most likely
+    // mistake, so name the fix rather than only the list.
+    const lowered = given.toLowerCase();
+    const suggestion = (MERGE_MODES as readonly string[]).includes(lowered)
+      ? `Write "merge: ${lowered}" — merge modes are lower-case`
+      : `Write one of: ${MERGE_MODES.join(', ')}`;
+
+    this.error(
+      `Unknown merge mode '${given}'`,
+      decl.mode.span,
+      ErrorCode.SEMANTIC_TYPE_MISMATCH,
+      suggestion
+    );
+  }
+
+  /**
+   * A team property nothing reads.
+   *
+   * The team loader handles **no** `PropertyDeclaration` at all: a body of
+   * `personas:`, `coordinator:`, `mergeMode:`, `weights:` and `config:`
+   * compiled clean, emitted `{"id": "CODE_REVIEW_TEAM"}` and produced a team
+   * with no members — six declarations, zero diagnostics. That is the exact
+   * shape the v1.0.0 documentation taught, so the silence was not theoretical.
+   *
+   * A warning rather than an error, like its persona counterpart: a file may
+   * legitimately carry fields for a host that reads the AST itself, and
+   * `--strict` turns it into a failure. The message names the spelling that
+   * works, because every one of those five keys *has* one.
+   */
+  private checkUnreadTeamProperty(prop: AST.PropertyDeclaration): void {
+    const name = prop.name.name;
+
+    /** The near-miss spellings, and what to write instead. */
+    const instead: Readonly<Record<string, string>> = {
+      personas: 'members: [A, B]',
+      member: 'members: [A, B]',
+      coordinator: 'primary: A',
+      lead: 'primary: A',
+      mergeMode: 'merge: debate',
+      merge_mode: 'merge: debate',
+      strategy: 'merge: debate',
+      weights: 'a weights { A: 0.6  B: 0.4 } block',
+      conflictOrder: 'conflict: A > B',
+      delegates: 'a delegate { subject: Member } block',
+      rounds: 'nothing — a debate has no declarable round count',
+      config: 'the keys themselves, at the top level of the team body',
+    };
+
+    const fix = instead[name];
+    this.warning(
+      `'${name}' is not read by the runtime on a team`,
+      prop.span,
+      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      fix
+        ? `Write ${fix}`
+        : 'A team reads members, primary, merge, weights { }, quorum, conflict and delegate { }. Remove it, or keep it knowingly as documentation'
+    );
+  }
+
+  /**
+   * `weights { }` and `merge: weighted` require each other (ADR-024).
+   *
+   * `TeamConfig.weights` had no file spelling: it was set by a command and
+   * nowhere else, so `merge: weighted` declared in a file loaded with an empty
+   * map, every member fell back to a weight of 1, and the mode was `majority`
+   * wearing another name — with no diagnostic at all.
+   *
+   * Both directions are errors, for the same reason the provider checks are
+   * (ADR-011 D3): a key whose consumer is absent reads exactly like a key that
+   * works, and a mode that silently means another mode is worse.
+   */
+  private validateTeamWeights(
+    declarations: readonly AST.TeamWeightsDeclaration[],
+    mergeDecl: AST.TeamMergeDeclaration | null,
+    memberList: readonly string[],
+    team: AST.TeamDeclaration
+  ): void {
+    const weighted =
+      mergeDecl !== null &&
+      mergeDecl.mode.kind === 'SimpleMergeMode' &&
+      mergeDecl.mode.mode === 'weighted';
+
+    if (declarations.length === 0) {
+      if (weighted) {
+        this.error(
+          `Team "${team.id.name}" merges by weight and declares no weights`,
+          mergeDecl!.span,
+          ErrorCode.SEMANTIC_TEAM_WEIGHTS_WITHOUT_CONSUMER,
+          memberList.length > 0
+            ? `Add a block, e.g. weights { ${memberList
+                .map((name, index) => `${name}: ${index === 0 ? '0.6' : '0.4'}`)
+                .slice(0, 2)
+                .join(
+                  '  '
+                )} } — without it every member weighs the same and "weighted" means "majority"`
+            : 'Declare the team members, then weight them in a weights { } block'
+        );
+      }
+      return;
+    }
+
+    if (!weighted) {
+      this.error(
+        `Team "${team.id.name}" declares weights and no merge to apply them`,
+        declarations[0]!.span,
+        ErrorCode.SEMANTIC_TEAM_WEIGHTS_WITHOUT_CONSUMER,
+        'Write `merge: weighted`, or drop the block — only that mode reads these weights'
+      );
+      return;
+    }
+
+    const seen = new Set<string>();
+    for (const declaration of declarations) {
+      for (const entry of declaration.entries) {
+        const name = entry.member.name;
+
+        if (seen.has(name)) {
+          this.error(
+            `Member '${name}' is weighted twice`,
+            entry.span,
+            ErrorCode.SEMANTIC_TEAM_WEIGHT_INVALID,
+            'A member carries one weight: keep the entry you meant and remove the other'
+          );
+          continue;
+        }
+        seen.add(name);
+
+        if (!memberList.includes(name)) {
+          this.error(
+            `Weighted persona '${name}' is not a team member`,
+            entry.member.span,
+            ErrorCode.SEMANTIC_TEAM_WEIGHT_INVALID,
+            memberList.length > 0
+              ? `Weight one of: ${memberList.join(', ')}`
+              : "Declare the team's members before weighting them"
+          );
+        }
+
+        // Strictly positive: a member weighted 0 can never win, which is
+        // "remove the member" written in a way nothing says out loud. Not
+        // required to sum to 1, unlike provider fusion weights — no quorum
+        // counts a share of team weight, so normalising would be a constraint
+        // with no consumer.
+        const weight = entry.weight.value;
+        if (!(weight > 0) || weight > 1) {
+          this.error(
+            `Invalid weight ${weight} for '${name}': expected a number greater than 0 and at most 1`,
+            entry.weight.span,
+            ErrorCode.SEMANTIC_TEAM_WEIGHT_INVALID,
+            'A weight multiplies the confidence of that member; 0 would make it unable ever to win, so remove the member instead'
+          );
+        }
+      }
+    }
+
+    // A member the block forgets silently keeps the default of 1, which can
+    // outweigh a member the author deliberately weighted down.
+    const missing = memberList.filter((name) => !seen.has(name));
+    if (missing.length > 0) {
+      this.error(
+        `Team "${team.id.name}" weights some members and not ${missing.map((name) => `'${name}'`).join(', ')}`,
+        declarations[0]!.span,
+        ErrorCode.SEMANTIC_TEAM_WEIGHT_INVALID,
+        `An unweighted member defaults to 1 and would outweigh every weight below it. Weight all of: ${memberList.join(', ')}`
+      );
+    }
   }
 
   /**
@@ -6154,53 +6724,36 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Generate rich error message with code snippet
+   * Folds a suggestion into the message, and renders nothing else.
+   *
+   * This used to build a source excerpt — location line, gutter, caret — into
+   * the diagnostic's `message`, whenever the caller had passed `sourceCode`.
+   * It was a second renderer, duplicating `formatDiagnostic` in
+   * `src/cli/utils/diagnostics.ts`, and the two composed rather than replacing
+   * each other: `pcl run` printed every diagnostic **twice**, once in the
+   * analyzer's layout and once in the CLI's, because `run` was the command
+   * that passed `sourceCode`. `pcl check`, which did not pass it, printed each
+   * one once — the same program, two different outputs, decided by an option
+   * nobody connected to presentation.
+   *
+   * It also put terminal layout inside a data field: `compile()` in
+   * `src/index.ts` hands its caller `PCLError[]`, so an SDK consumer received
+   * a pre-rendered excerpt in `.message` with no way to render it themselves,
+   * and `pcl eval`'s failure lists embedded multi-line snippets. A diagnostic
+   * carries a message, a code and a span; turning those into text belongs to
+   * whoever is displaying them — the CLI renderer or the LSP client — which is
+   * why the LSP, the one consumer that never passed `sourceCode`, was the only
+   * one getting clean messages.
+   *
+   * The `\n\nSuggestion: ` spelling is kept: `formatDiagnostic` splits the
+   * message on exactly that separator to recover the help line.
    */
-  private formatErrorWithContext(
-    message: string,
-    span?: Span,
-    suggestion?: string
-  ): string {
-    if (!span || !this.sourceCode) {
-      // No span or source code - return simple message
-      if (suggestion) {
-        return `${message}\n\nSuggestion: ${suggestion}`;
-      }
-      return message;
-    }
-
-    const lines = this.sourceCode.split('\n');
-    const errorLine = span.start.line;
-    const errorCol = span.start.column;
-
-    // Validate line number
-    if (errorLine < 1 || errorLine > lines.length) {
-      return message;
-    }
-
-    const lineContent = lines[errorLine - 1];
-
-    // Build rich error message
-    let richMessage = message + '\n\n';
-
-    // Source location
-    richMessage += `  ${this.source}:${errorLine}:${errorCol}\n\n`;
-
-    // Show the error line with line number
-    const lineNumStr = String(errorLine);
-    const lineNumWidth = lineNumStr.length;
-    const padding = ' '.repeat(lineNumWidth + 1);
-
-    richMessage += `${padding}|\n`;
-    richMessage += `${lineNumStr} | ${lineContent}\n`;
-    richMessage += `${padding}| ${' '.repeat(errorCol - 1)}^\n`;
-
-    // Add suggestion if provided
+  private withSuggestion(message: string, suggestion?: string): string {
     if (suggestion) {
-      richMessage += `\nSuggestion: ${suggestion}`;
+      return `${message}\n\nSuggestion: ${suggestion}`;
     }
 
-    return richMessage;
+    return message;
   }
 
   /**
@@ -6223,17 +6776,34 @@ export class SemanticAnalyzer {
     return `${code}|${start}|${end}|${message}`;
   }
 
+  /**
+   * Where a diagnostic came from, as data rather than as rendered text.
+   *
+   * `options.source` used to be read only by the excerpt renderer that lived
+   * in `withSuggestion`; removing that renderer left the option assigned and
+   * never read — an inert option is the defect this change exists to remove,
+   * so the file name now travels on every diagnostic instead. A consumer of
+   * `compile()` can say *which* file a finding is in without the analyzer
+   * having formatted anything, and `pcl eval`, which reports findings from
+   * several cases at once, can attribute them.
+   */
+  private origin(): Record<string, unknown> {
+    return { file: this.source };
+  }
+
   private error(
     message: string,
     span?: Span,
     code: ErrorCodeType = ErrorCode.TYPE_MISMATCH,
     suggestion?: string
   ): void {
-    const richMessage = this.formatErrorWithContext(message, span, suggestion);
-    const key = this.identity(code, richMessage, span);
+    const fullMessage = this.withSuggestion(message, suggestion);
+    const key = this.identity(code, fullMessage, span);
     if (this.reported.has(key)) return;
     this.reported.add(key);
-    this.errors.push(createError(code, richMessage, { span }));
+    this.errors.push(
+      createError(code, fullMessage, { span, details: this.origin() })
+    );
   }
 
   private warning(
@@ -6242,11 +6812,13 @@ export class SemanticAnalyzer {
     code: ErrorCodeType = ErrorCode.TYPE_MISMATCH,
     suggestion?: string
   ): void {
-    const richMessage = this.formatErrorWithContext(message, span, suggestion);
-    const key = this.identity(code, richMessage, span);
+    const fullMessage = this.withSuggestion(message, suggestion);
+    const key = this.identity(code, fullMessage, span);
     if (this.reported.has(key)) return;
     this.reported.add(key);
-    this.warnings.push(createError(code, richMessage, { span }));
+    this.warnings.push(
+      createError(code, fullMessage, { span, details: this.origin() })
+    );
   }
 }
 
