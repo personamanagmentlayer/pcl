@@ -1,0 +1,53 @@
+# src/registry
+
+> Artifact registry: `RegistryManager` over a pluggable `IBackend` (memory, JSON-file, SQLite, PostgreSQL), with optional caching (`ICache`), search (`elasticsearch.ts`) and version (`SemverManager`) layers. Not an `exports` subpath or build entry — reachable only through `src/cli` and the `.` package entry.
+
+## Role in the pipeline
+
+Off to the side of compile/execute: this is where a published skill or persona artifact lives once `pcl skill publish`/`pcl registry publish` sends it somewhere, and where `pcl skill search`/`pcl registry list` reads it back from. Independent of the compiler phases; it stores and queries documents, it does not parse or run PCL.
+
+## Entry points
+
+`src/registry/index.ts`: `RegistryManager` (the high-level API every CLI command actually calls), `MemoryBackend`/`JSONFileBackend`/`PostgreSQLBackend`/`SQLiteBackend` (the four `IBackend` implementations), `RedisCache`/`MemoryCache`/`MultiLayerCache`, `ElasticsearchBackend`, `SemverManager`. `src/cli/config/registry.ts`'s `createBackend`/`createRegistry`/`openRegistryOrExit` (outside this directory, in `src/cli`) is the single construction path every CLI command goes through — see Invariants.
+
+## Consumed by
+
+`src/cli/config/registry.ts` (`createRegistry`), `src/cli/commands/install.ts`, `src/cli/commands/registry/{create,list,search}.ts`, `src/cli/commands/skills/publish.ts`, `src/cli/registry-version-source.ts`, `src/cli/utils/output.ts`, `src/commands/families/ecosystem.ts`, `src/runtime/index.ts` (type-only, `IRegistry`), `src/skills/skill-resolver.ts` (`manager.ts` directly), `src/index.ts` (`export * from './registry'`).
+
+## Depends on
+
+`src/types` only. No dependency on `src/ast`, `src/parser` or any compiler phase, and no dependency on `src/runtime` beyond being depended _on_ by it (type-only).
+
+## Key files
+
+| group              | files                                                                          | notes                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------ | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Contract**       | `interfaces.ts` (749), `errors.ts` (214)                                       | `IBackend`, `ICache`, `CacheBackend`, `Artifact`/`ArtifactMetadata`/`Query`/`SearchCriteria` — the shapes every backend and every CLI caller agree on; `RegistryError` and its typed subclasses (`ValidationError`, `NotFoundError`, `DuplicateError`, `ConnectionError`, `TransactionError`, `CacheError`, `SearchError`, `VersionError`, `PermissionError`, `ConfigurationError`) plus the `is*Error`/`toRegistryError` guards. |
+| **Manager**        | `manager.ts` (663)                                                             | `RegistryManager` — the one high-level API; wraps a backend, an optional cache, slug generation and artifact validation.                                                                                                                                                                                                                                                                                                          |
+| **Backends**       | `backends/{memory,json-file,sqlite,postgresql,unimplemented}.ts`               | `memory.ts` and `json-file.ts` are the fully-functional backends used by default and by most tests; `sqlite.ts`/`postgresql.ts` implement storage but their query/version layer is deliberately unbuilt and refuses via `unimplemented.ts`'s `notImplemented` rather than returning an empty/zero result (see Invariants).                                                                                                        |
+| **Cache**          | `cache/{memory-cache,multi-layer-cache,redis-cache}.ts` (+ `redis-cache.d.ts`) | Optional caching layer over a backend; no CLI command currently wires a cache into `createRegistry` (checked 2026-10-11 — `src/cli/config/registry.ts`'s `createRegistry` constructs a `RegistryManager` with a backend only, no cache option passed).                                                                                                                                                                            |
+| **Search**         | `search/elasticsearch.ts` (+ `.d.ts`)                                          | An `ElasticsearchBackend` for `SearchCriteria`-based queries; like the cache layer, built and tested but not constructed by any CLI command.                                                                                                                                                                                                                                                                                      |
+| **Versioning**     | `version/{order,semver-manager}.ts`                                            | `SemverManager` (version history, rollback, constraint resolution) and `order.ts` (pure semver ordering); no CLI command path constructs a `SemverManager` (checked 2026-10-11), though `order.ts`-style comparison logic is exercised by `cli/registry-version-source.ts` separately.                                                                                                                                            |
+| **Skill metadata** | `skill-metadata.ts`, `skill-registry.ts`                                       | Consumed directly by `cli/commands/skills/search.ts`, distinct from the generic `Artifact`/`RegistryManager` path.                                                                                                                                                                                                                                                                                                                |
+| **Provenance**     | `provenance.ts`                                                                | Attaches a `src/security/signature.ts` signature to registry metadata; no consumer outside its own test (checked 2026-10-11).                                                                                                                                                                                                                                                                                                     |
+
+## Declared but unconsumed
+
+Not in the sense of dead exports — every class here is re-exported from `index.ts` and individually tested. The gap is wiring: `RedisCache`/`MemoryCache`/`MultiLayerCache`, `ElasticsearchBackend`, `SemverManager` and `provenance.ts` are complete, tested subsystems that no CLI command or `createRegistry` call path actually constructs (checked 2026-10-11 against `src/cli/config/registry.ts` and every `src/cli/commands/registry/*.ts` file). A user running `pcl registry` today always gets an uncached backend with no version history and no search-engine-backed query, regardless of what the registry module itself is capable of.
+
+## Published surface
+
+Not independently published: no `./registry` exports subpath, not a `tsup` build entry of its own. Reachable via the `.` entry (`src/index.ts`'s `export * from './registry'`) and as source bundled into `cli`.
+
+## Tests
+
+`tests/registry/*`: `backends/{contract,json-file,json-file-resilience,memory,missing-driver,postgresql,sqlite}.test.ts`, `backends-integration.test.ts`, `benchmarks.test.ts`, `cache/{memory-cache,metrics,multi-layer-cache,redis-cache}.test.ts`, `errors.test.ts`, `esm-only.test.ts`, `manager.test.ts`, `manager-mediation.test.ts`, `memory-backend.test.ts`, `provenance.test.ts`, `search/elasticsearch.test.ts`, `skill-metadata.test.ts`, `skill-registry.test.ts`, `version/{order,semver-manager}.test.ts`, plus a shared `__mocks__/mock-backend.ts` used across the backend contract tests.
+
+## Invariants and gotchas
+
+- `src/cli/config/registry.ts`'s `createRegistry`/`openRegistryOrExit` is the **single** construction path every CLI command uses — `openRegistryOrExit` exists specifically because a missing-backend-configuration error used to surface through a command's generic catch as "Unexpected error," which a missing configuration is not (`src/cli/config/registry.ts:252-263`). Do not let a new command construct a `RegistryManager` or backend directly.
+- `openRegistryOrExit` exits with status 1 rather than returning an error `Result`, deliberately: no caller can proceed without a registry, and a half-done registry operation is judged worse than a hard refusal (`src/cli/config/registry.ts:261-263`).
+- SQLite's and PostgreSQL's query/version operations refuse rather than silently answering "none" (`src/registry/backends/unimplemented.ts:7-13`). They used to return `Ok([])`/`Ok(0)`/`Ok(null)`, which is indistinguishable from a genuinely empty registry — `pcl registry list` printed nothing and exited zero while the artifacts sat in the database, and `RegistryManager.stats()` reported a total of 0. The refusal names the backend, the operation, and what the caller can do instead (use JSON-file or memory until the query layer lands) — do not revert this to a default-empty answer for convenience.
+- A prior `findOne` lookup inside `manager.ts` used to run and have its result discarded while a second, separate lookup of the same filter ran right after (`src/registry/manager.ts:182`) — watch for that duplicate-query pattern when touching lookup logic here.
+- `version` on a stored artifact is checked, not taken on trust (`src/registry/manager.ts:357`) — it used to be accepted as given, which let a caller claim a version the backend never actually recorded.
+- `json-file.ts`'s commit path used to write a successful commit twice under a race (`src/registry/backends/json-file.ts:793`) and could leave an orphan version row for a version that already existed (`:716`) — both are closed; treat any change to its commit/write sequencing as security- and correctness-sensitive, not a simple refactor.
