@@ -91,8 +91,14 @@ jobs:
       - name: 📦 Install dependencies
         run: npm ci
 
+      # `npm run build`, not a second entry list. This job's `npm pack` output
+      # became the GitHub release tarball while the npm tarball came from
+      # `prepublishOnly` → `npm run build`, so one tag shipped two different
+      # artefacts: the npm one missing the seven compiler-phase entries, the
+      # GitHub one missing `lsp/server`, `http/server` and five more — and the
+      # `pcl-lsp` bin with them, since `post-build-lsp.mjs` never ran.
       - name: 🏗️ Build project
-        run: npm run build:all
+        run: npm run build
 
       - name: 📦 Create tarball
         run: npm pack
