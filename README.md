@@ -73,13 +73,13 @@ pub persona SEC {
 pub team SecurityReview {
   members: [SEC, AUDIT, ARCHI, CRITIC]
   primary: SEC
-  merge: Debate
+  merge: debate
   quorum: 3/4
 }
 
 // Define a code review workflow
 pub workflow CodeReview {
-  steps: DEV -> (ARCHI || SEC) -> CRITIC -> merge(Consensus)
+  steps: DEV -> (ARCHI || SEC) -> CRITIC -> merge(consensus)
   timeout: 60s
   fallback: SIMPLIFY
 }
@@ -161,7 +161,7 @@ Anthropic Claude • OpenAI GPT • Google Gemini • DeepSeek • Ollama • Az
 - ✅ **Model Context Protocol (MCP)** - Expose personas as standardized AI services
 - ✅ **Registry System** - 4 backends (Memory, JSON, SQLite, PostgreSQL)
 - ✅ **Observability** - Metrics, SLO tracking, tracing, telemetry, health checks
-- ✅ **Code Generation** - Multi-target compilation (TypeScript, Python, JSON, YAML, Markdown)
+- ✅ **Code Generation** - Six targets: system prompt, TypeScript, JavaScript, JSON, YAML, Markdown
 
 **[🎯 Complete Features List →](docs/FEATURES.md)**
 

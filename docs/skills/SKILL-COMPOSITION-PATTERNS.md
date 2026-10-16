@@ -1,7 +1,43 @@
 # Skill Composition Patterns
 
-**Version**: 1.0
-**Last Updated**: 2026-01-22
+**Last verified against the compiler:** 2026-10-16
+
+> **Read this as a design guide. None of its `pcl` blocks compile, and the
+> reason is one missing mechanism rather than a scatter of typos.**
+>
+> Every pattern here is built on **naming a library skill from a `.pcl`
+> file** — `skills: [python-basics, flask-framework, …]`. A `skills { }`
+> block takes **descriptive strings**, and there is no spelling that resolves
+> a registry or stdlib name. That bridge is decision **D2** of 2026-10-16 and
+> is not built. Until it is, the blocks are marked `text`.
+>
+> Two further constructs here do not exist either: the `router { }` blocks
+> (its design was accepted as **ADR-018** and narrowed on the way — routing is
+> decided on request **metadata**, never by matching text — and the grammar is
+> not shipped), and `config: { }` inside a skill.
+>
+> **What exists today, and carries most of what this guide teaches:**
+>
+> ```text
+> skill EvidenceFirst {
+>   category: "discipline"
+>   instructions: "Cite a file and a line for every claim."
+>   constraints { "never assert a behaviour without naming where it lives" }
+> }
+>
+> persona Reviewer requires(EvidenceFirst) {
+>   intent: "review a patch"
+>   skills { "security review" "performance analysis" }
+> }
+> ```
+>
+> `requires(...)` composes a declared `skill` — its instructions, items,
+> constraints and contract bindings — and **every contribution is attributed
+> to the fragment it came from**. Composition is a union that is _monotonic on
+> checks_: a fragment can add a contract binding, never replace one, and a
+> fragment whose tools fall outside the persona's policy is refused. That is
+> the layering this guide is about; only the library-reference spelling is
+> missing.
 
 ---
 
@@ -65,7 +101,7 @@ Domain Layer (Business/domain knowledge)
 
 **persona.pcl**:
 
-```pcl
+```text
 persona PythonWebDeveloper {
   intent: "Expert Python web developer"
 
@@ -99,7 +135,7 @@ persona PythonWebDeveloper {
 
 ❌ **Bad**:
 
-```pcl
+```text
 skills: [
   // 20 unrelated skills mixed together
   python-basics,
@@ -302,7 +338,7 @@ used in conflicting-skill-1.
 
 #### Strategy 2: Priority-Based Selection
 
-```pcl
+```text
 persona Developer {
   skills: [
     core-skill,        // Priority 1
@@ -340,7 +376,7 @@ Load skills based on context, file type, or user request.
 
 ### Pattern 1: File-Type Based
 
-```pcl
+```text
 router CodeAssistant {
   rules: [
     {
@@ -361,7 +397,7 @@ router CodeAssistant {
 
 ### Pattern 2: Task-Based
 
-```pcl
+```text
 router TaskRouter {
   rules: [
     {
@@ -382,7 +418,7 @@ router TaskRouter {
 
 ### Pattern 3: Complexity-Based
 
-```pcl
+```text
 router AdaptiveAssistant {
   rules: [
     {
@@ -422,7 +458,7 @@ router AdaptiveAssistant {
 
 Instead of:
 
-```pcl
+```text
 skills: [
   python-basics,           // 500 tokens
   python-syntax,           // 400 tokens
@@ -434,7 +470,7 @@ skills: [
 
 Merge into:
 
-```pcl
+```text
 skills: [
   python-fundamentals      // 1200 tokens (optimized)
 ]
@@ -458,7 +494,7 @@ python-web-database (900 tokens)
 
 Load only what's needed:
 
-```pcl
+```text
 persona WebDeveloper {
   skills: [
     python-web-routing,   // Always needed
@@ -515,7 +551,7 @@ skill-c
 
 ### Example 1: Full-Stack Developer Persona
 
-```pcl
+```text
 persona FullStackDeveloper {
   intent: "Expert full-stack web developer"
 
@@ -553,7 +589,7 @@ persona FullStackDeveloper {
 
 ### Example 2: Data Scientist Persona
 
-```pcl
+```text
 persona DataScientist {
   intent: "Expert data scientist"
 
@@ -582,7 +618,7 @@ persona DataScientist {
 
 ### Example 3: Security Auditor Persona
 
-```pcl
+```text
 persona SecurityAuditor {
   intent: "Security expert for code auditing"
 
@@ -670,8 +706,8 @@ pcl skill lint my-skill.md
 ## Resources
 
 - [Skill Authoring Guide](./SKILL-AUTHORING-GUIDE.md)
-- [Standard Library Examples](../stdlib/)
-- [CLI Tooling Reference](../.roadmap/SKILLS-TOOLING-SUMMARY.md)
+- Standard Library Examples _(not written)_
+- [CLI Tooling Reference] _(internal, not published)_
 
 ---
 

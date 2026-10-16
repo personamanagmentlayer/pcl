@@ -218,6 +218,7 @@ Becomes:
 **Example:**
 
 ```pcl
+// ⛔ this block demonstrates the errors; it is not meant to compile
 persona SEC {}
 persona SEC {}  // ❌ Error: Duplicate persona 'SEC'
 
@@ -465,7 +466,7 @@ return processed;
 └──────────┘
 ```
 
-**Implementation:** [src/runtime/persona.ts](../src/runtime/persona.ts)
+**Implementation:** [src/runtime/index.ts](../src/runtime/index.ts)
 
 ---
 
@@ -640,7 +641,7 @@ Round 2:
             Final Synthesis
 ```
 
-**Implementation:** [src/runtime/teams/](../src/runtime/teams/)
+**Implementation:** `TeamInstance` in [src/runtime/index.ts](../src/runtime/index.ts)
 
 **Coverage:** 0% tested ❌ (TODO: Add tests)
 
@@ -654,7 +655,7 @@ Round 2:
 ┌─────────────────────────────────────────────────────────────┐
 │                    Workflow Definition                       │
 │                                                              │
-│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(Debate) ──▶ CRITIC     │
+│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(debate) ──▶ CRITIC     │
 │                                                              │
 └────────────┬────────────────────────────────────────────────┘
              │
@@ -682,7 +683,7 @@ Round 2:
 - **Merge Points:** Combine parallel outputs
 - **Error Handling:** Retry, fallback, timeout
 
-**Implementation:** [src/runtime/workflow.ts](../src/runtime/workflow.ts)
+**Implementation:** [src/runtime/workflow/executor.ts](../src/runtime/workflow/executor.ts)
 
 ---
 
@@ -910,144 +911,119 @@ try {
 
 ## Examples
 
-### Example 1: Simple Persona Execution
+> **Rewritten 2026-10-16, and executed before being written down.** The four
+> examples here used to call an API that does not exist:
+> `runtime.loadPersona(source)`, `runtime.execute()`, `runtime.loadTeam()`,
+> `runtime.executeTeam()`, `runtime.registerProvider()`, `enableProfiling()`,
+> `runtime.getProfile()`, `runtime.createSnapshot()`.
+>
+> Two differences are not cosmetic. `load` takes a **parsed program**, not a
+> source string — compilation is a separate phase, and skipping it is what
+> `pcl build` used to do (A7). And providers are passed to `createRuntime`,
+> not registered afterwards: a persona resolves its provider at load, so a
+> provider registered later would arrive too late.
+
+### Example 1: one persona
 
 ```typescript
-import { createRuntime } from '@pcl/sdk';
+import { parse } from '@pcl/sdk/parser';
+import { createRuntime } from '@pcl/sdk/runtime';
 
-// Initialize runtime
-const runtime = createRuntime();
+const runtime = createRuntime({
+  // Providers are supplied up front: a persona resolves its own at load.
+  providers: new Map([['anthropic', myAnthropicClient]]),
+});
 
-// Load persona from PCL
-runtime.loadPersona(`
+const parsed = parse(`
   persona HELPER {
     intent: "Provide helpful assistance"
     tone: friendly
+    provider: anthropic
   }
 `);
+if (!parsed.ok) throw new Error('parse failed');
 
-// Execute
-const response = await runtime.execute('HELPER', {
-  content: 'How do I install PCL?',
-});
+runtime.load(parsed.value.program);
+runtime.activate('HELPER');
 
-console.log(response.content);
+const answer = await runtime.send('HELPER', 'How do I install PCL?');
+if (answer.ok) console.log(answer.value.content);
 ```
 
-### Example 2: Team Collaboration
+`send` returns a `Result`, like every fallible call in this API: there is no
+exception to forget to catch.
+
+### Example 2: a team
 
 ```typescript
-import { createRuntime } from '@pcl/sdk';
-
-const runtime = createRuntime();
-
-// Load team
-runtime.loadTeam(`
-  persona RESEARCHER {
-    intent: "Research topics thoroughly"
-  }
-
-  persona WRITER {
-    intent: "Write clear explanations"
-  }
+const parsed = parse(`
+  persona WRITER { intent: "draft an article" provider: anthropic }
+  persona EDITOR { intent: "tighten a draft"  provider: anthropic }
 
   team CONTENT_CREATORS {
-    members: [RESEARCHER, WRITER]
-    merge: Chain
+    members: [WRITER, EDITOR]
+    merge: chain          // each member transforms the previous output
   }
 `);
+if (!parsed.ok) throw new Error('parse failed');
 
-// Researcher gathers info, Writer produces content
-const response = await runtime.executeTeam('CONTENT_CREATORS', {
-  content: 'Explain quantum computing',
-});
+runtime.load(parsed.value.program);
+for (const name of ['WRITER', 'EDITOR']) runtime.activate(name);
+
+const answer = await runtime.sendToTeam('CONTENT_CREATORS', 'Write about PCL');
+if (answer.ok) console.log(answer.value.content);
 ```
 
-### Example 3: Custom Provider
+Members must be **activated**: `sendToTeam` consults only active members, so a
+team whose members were loaded and never activated merges nothing.
+
+### Example 3: watching execution
 
 ```typescript
-import { BaseProvider } from '@pcl/sdk/providers';
+const events: string[] = [];
+const unsubscribe = runtime.on((event) => events.push(event.type));
 
-class MyCustomProvider extends BaseProvider {
-  async complete(request) {
-    const response = await fetch('https://my-llm-api.com/complete', {
-      method: 'POST',
-      body: JSON.stringify({
-        prompt: request.system + '\n' + request.messages,
-        max_tokens: request.maxTokens,
-      }),
-    });
+runtime.load(
+  parse('persona HELPER { intent: "help" provider: anthropic }').value.program
+);
+runtime.activate('HELPER');
+await runtime.send('HELPER', 'test');
+unsubscribe();
 
-    return {
-      content: response.text,
-      model: 'my-custom-model',
-      usage: response.tokens,
-    };
-  }
-}
-
-// Register custom provider
-runtime.registerProvider('custom', new MyCustomProvider());
-
-// Use in persona
-runtime.loadPersona(`
-  persona CUSTOM {
-    intent: "Use custom LLM"
-    model: "custom"
-  }
-`);
+console.log(events.join(', '));
+// persona:activated, persona:message, persona:response
 ```
 
----
+`runtime.on` returns its own unsubscribe function. There is no
+`enableProfiling(runtime)` and no `runtime.getProfile()`: the event stream is
+the observability surface, and `src/observability` consumes it.
 
-## Debugging
-
-### Debug Mode
-
-```bash
-# Enable debug logging
-DEBUG=pcl:* npm start
-
-# Specific modules
-DEBUG=pcl:parser,pcl:runtime npm start
-```
-
-### Performance Profiling
+### Example 4: saving and restoring a persona
 
 ```typescript
-import { createRuntime, enableProfiling } from '@pcl/sdk';
+const persona = runtime.getPersona('HELPER');
+if (!persona) throw new Error('not loaded');
 
-const runtime = createRuntime();
-enableProfiling(runtime);
+await runtime.send('HELPER', 'first question');
 
-// Execute
-await runtime.execute('HELPER', { content: 'test' });
+const saved = {
+  state: persona.getState(),
+  shortTermMemory: [],
+  contextData: {},
+  factsData: {},
+};
 
-// View profile
-const profile = runtime.getProfile();
-console.log(profile);
-// {
-//   parsing: 12ms,
-//   compilation: 45ms,
-//   execution: 1234ms,
-//   llm_call: 1180ms,
-//   total: 1291ms
-// }
+await runtime.send('HELPER', 'second question');
+// stats.messagesProcessed === 2
+
+const restored = persona.restore(saved);
+if (!restored.ok) throw restored.error;
+// stats.messagesProcessed === 1 again
 ```
 
-### State Inspection
-
-```typescript
-// Inspect persona state
-const state = persona.getState();
-console.log(state.memory.shortTerm); // Recent messages
-console.log(state.stats); // Usage statistics
-
-// Create snapshot
-const snapshot = runtime.createSnapshot();
-// Restore later
-runtime.restore(snapshot);
-```
+There is no `runtime.createSnapshot()`. A whole-runtime snapshot goes through
+`createSnapshotManager()` (`src/runtime/snapshot.ts`), which takes the
+runtime's state maps; a single persona is saved and restored as above.
 
 ---
 
@@ -1055,21 +1031,21 @@ runtime.restore(snapshot);
 
 ### Architecture Documents
 
-- [Compiler Architecture](./architecture/COMPILER.md)
-- [Runtime Architecture](./architecture/RUNTIME.md)
-- [Provider System](./architecture/PROVIDERS.md)
+- [Compiler Architecture](./reference/LANGUAGE.md)
+- [Runtime Architecture](./guides/GOVERNED-EXECUTION.md)
+- [Provider System](./PROVIDERS.md)
 
 ### API Reference
 
 - [Parser API](./api/PARSER.md)
-- [Runtime API](./api/RUNTIME.md)
+- [Runtime API](./guides/GOVERNED-EXECUTION.md)
 - [Codegen API](./api/CODEGEN.md)
 
 ### Guides
 
-- [Building Custom Providers](./guides/CUSTOM_PROVIDERS.md)
-- [Memory Management](./guides/MEMORY.md)
-- [Team Orchestration](./guides/TEAMS.md)
+- [Building Custom Providers](./PROVIDERS.md)
+- [Memory Management](./guides/GOVERNED-EXECUTION.md)
+- [Team Orchestration](./reference/LANGUAGE.md)
 
 ### Testing
 

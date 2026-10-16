@@ -623,7 +623,7 @@ const result = await registry.find({
 
 - Read [REGISTRY-SYSTEM.md](../api/REGISTRY-SYSTEM.md) for architecture details
 - Check [examples/](../../examples/) for complete applications
-- See [migrations/](../../migrations/) for database schemas
+- See migrations/ _(not written)_ for database schemas
 - Review [tests/registry/](../../tests/registry/) for usage patterns
 
 ## Support

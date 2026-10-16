@@ -726,10 +726,10 @@ Warning: Skill A allows 'Write', Skill B prohibits 'Write'
 
 ## Next Steps
 
-- Read the [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) for advanced composition strategies
-- Review [Governance Model](GOVERNANCE_MODEL.md) for compliance integration
+- Read the [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md) for advanced composition strategies
+- Review [Governance Model](../GOVERNANCE_MODEL.md) for compliance integration
 - Explore [Example Personas](../examples/personas/) for real-world patterns
-- Browse [Skill Catalog](../stdlib/catalog/README.md) for available skills
+- Browse Skill Catalog _(not written)_ for available skills
 
 ## Support
 

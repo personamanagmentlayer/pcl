@@ -366,7 +366,7 @@ await server.start(transport);
 
 ### VS Code
 
-[Complete Guide →](./vscode-integration.md)
+Complete Guide → _(not written)_
 
 **Extension:** Install `pcl-vscode` extension
 
@@ -379,7 +379,7 @@ await server.start(transport);
 
 ### Cursor
 
-[Complete Guide →](./cursor-integration.md)
+Complete Guide → _(not written)_
 
 **Setup:** Same as Claude Code configuration
 
@@ -648,8 +648,8 @@ class HttpSseTransport implements McpTransport {
 
 - **MCP Specification**: https://modelcontextprotocol.io/
 - **Claude Code Integration**: [claude-code-integration.md](./claude-code-integration.md)
-- **Examples**: [examples.md](./examples.md)
-- **Troubleshooting**: [troubleshooting.md](./troubleshooting.md)
+- **Examples**: [examples.md](../providers/examples.md)
+- **Troubleshooting**: [troubleshooting.md](../providers/troubleshooting.md)
 - **GitHub**: https://github.com/pcl-lang/pcl
 
 ---

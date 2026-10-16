@@ -230,7 +230,7 @@ npm run parse examples/showcase.pcl
 
 **Configure GitHub Copilot**:
 
-- Copilot will automatically read [.github/copilot-instructions.md](.github/copilot-instructions.md)
+- Copilot will automatically read [.github/copilot-instructions.md](../../.github/copilot-instructions.md)
 - This provides 500+ lines of PCL-specific guidance for AI pair programming
 
 **Debugging**:
@@ -301,10 +301,10 @@ pcl-lite/
 
 ### 📚 Documentation
 
-- [README.md](README.md) - Project overview and features
-- [CHANGELOG.md](CHANGELOG.md) - Version history and release notes
-- [GitHub Copilot Instructions](.github/copilot-instructions.md) - Coding standards and patterns
-- [PCL Bootstrap Specification](.roadmap/bootstrap/BOOTSTRAP_EN.md) - Persona system deep dive
+- README.md _(not written)_ - Project overview and features
+- CHANGELOG.md _(not written)_ - Version history and release notes
+- [GitHub Copilot Instructions](../../.github/copilot-instructions.md) - Coding standards and patterns
+- [PCL Bootstrap Specification] _(internal, not published)_ - Persona system deep dive
 
 ### 🔧 Language Reference
 
@@ -370,10 +370,10 @@ Reload the TypeScript server:
 
 ### Learn More
 
-- **[Syntax Reference](./docs/reference/SYNTAX.md)** - Complete syntax guide with examples
-- **[Getting Started Guide](./docs/guides/GETTING-STARTED.md)** - Detailed tutorials
-- **[Examples](./docs/examples/)** - Real-world PCL examples
-- **[Formal Grammar](./src/grammar/pcl.ebnf)** - EBNF specification
+- **[Syntax Reference](../reference/SYNTAX.md)** - Complete syntax guide with examples
+- **[Getting Started Guide](../guides/GETTING-STARTED.md)** - Detailed tutorials
+- **Examples _(not written)_** - Real-world PCL examples
+- **[Formal Grammar](../../src/grammar/pcl.ebnf)** - EBNF specification
 
 ### Write More Complex Personas
 
@@ -385,27 +385,16 @@ team SECURITY_REVIEW {
   merge: consensus
 }
 
-// Workflow orchestration
+// Workflow orchestration. A step is a persona, a team or another workflow,
+// and the expression under `steps:` composes them with operators — there is
+// no `step X { }` form, and no `action:`: what a persona does is its intent.
 workflow SECURE_CODE_REVIEW {
-  input: code: String
-  output: report: String
+  input: String
+  output: String
 
-  steps {
-    step analyze {
-      persona: SEC
-      action: "Analyze code for vulnerabilities"
-    }
-
-    step audit {
-      persona: AUDIT
-      action: "Check compliance"
-    }
-
-    step recommend {
-      persona: ARCHI
-      action: "Suggest improvements"
-    }
-  }
+  steps: SEC -> AUDIT -> ARCHI
+  timeout: 120s
+  on_failure: fail
 }
 ```
 
@@ -419,7 +408,7 @@ workflow SECURE_CODE_REVIEW {
 6. **Commit with conventional commits**: `git commit -m "feat: add new feature"`
 7. **Push and create a Pull Request**
 
-Read [GitHub Copilot Instructions](.github/copilot-instructions.md) for coding standards.
+Read [GitHub Copilot Instructions](../../.github/copilot-instructions.md) for coding standards.
 
 ### Report Issues
 
@@ -447,7 +436,7 @@ Please include:
 
 ## License
 
-PCL is licensed under **Apache-2.0**. See [LICENSE](LICENSE) for details.
+PCL is licensed under **Apache-2.0**. See [LICENSE](../../LICENSE) for details.
 
 ---
 

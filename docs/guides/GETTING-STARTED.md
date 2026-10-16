@@ -91,7 +91,7 @@ persona Assistant {
 ### Step 2: Compile to TypeScript
 
 ```bash
-npx pcl compile assistant.pcl --format typescript --output assistant.ts
+npx pcl gen assistant.pcl -t typescript -o assistant.ts
 ```
 
 This generates a TypeScript file with a fully functional `AssistantPersona` class!
@@ -198,7 +198,7 @@ You can also use **expression constraints**:
 ```pcl
 constraints {
   "Be concise"
-  maxResponseTime <= 5        // Numeric constraint
+  max_tokens <= 4000        // Numeric constraint
   temperature >= 0.0          // Range constraint
 }
 ```
@@ -218,7 +218,7 @@ PCL can generate code in multiple formats:
 ### JSON (Data Exchange)
 
 ```bash
-pcl compile assistant.pcl --format json --output assistant.json
+pcl gen assistant.pcl -t json -o assistant.json
 ```
 
 Output:
@@ -240,7 +240,7 @@ Output:
 ### YAML (Configuration)
 
 ```bash
-pcl compile assistant.pcl --format yaml --output config.yaml
+pcl gen assistant.pcl -t yaml -o config.yaml
 ```
 
 Output:
@@ -260,7 +260,7 @@ personas:
 ### Markdown (Documentation)
 
 ```bash
-pcl compile assistant.pcl --format markdown --output README.md
+pcl gen assistant.pcl -t markdown -o README.md
 ```
 
 Generates professional documentation with:
@@ -272,7 +272,7 @@ Generates professional documentation with:
 ### TypeScript (Production Code)
 
 ```bash
-pcl compile assistant.pcl --format typescript --output assistant.ts
+pcl gen assistant.pcl -t typescript -o assistant.ts
 ```
 
 Generates executable classes with:
@@ -285,18 +285,18 @@ Generates executable classes with:
 ### Prompts (LLM Deployment)
 
 ```bash
-# Generic format
-pcl compile assistant.pcl --format prompt --output prompt.txt
+# The whole file: one prompt per persona, with a header between them
+pcl gen assistant.pcl -t prompt -o prompt.txt
 
-# Claude-optimized (XML-style)
-pcl compile assistant.pcl --format prompt --provider claude --output claude.txt
-
-# OpenAI-optimized (Imperative Markdown)
-pcl compile assistant.pcl --format prompt --provider openai --output openai.txt
-
-# Gemini-optimized (Contextual)
-pcl compile assistant.pcl --format prompt --provider gemini --output gemini.txt
+# One persona alone, emitted verbatim so it can be piped to a provider
+pcl gen assistant.pcl -t prompt --persona Assistant
 ```
+
+> **There is no per-provider prompt flag.** These four commands used to read
+> `--provider claude|openai|gemini`, suggesting a vendor-tuned rendering.
+> `--provider` belongs to `pcl run`, which _invokes_ a provider; a generated
+> prompt is the same text whoever reads it. Choosing the provider is a persona
+> declaration — `provider: anthropic` — not a codegen flag.
 
 ---
 
@@ -462,6 +462,7 @@ The semantic analyzer validates these constraints at compile time!
 ```pcl
 persona CustomerSupport {
   intent = "Assist customers with product questions and issues"
+  max_tokens = 4000
 
   skills {
     "Product knowledge"
@@ -475,7 +476,7 @@ persona CustomerSupport {
     "Provide step-by-step solutions"
     "Escalate complex issues to human agents"
     "Always ask for clarification when unsure"
-    maxResponseTime <= 10
+    max_tokens <= 4000
   }
 }
 ```
@@ -535,7 +536,7 @@ persona DataAnalyst {
 vim personas.pcl
 
 # 2. Generate TypeScript
-pcl compile personas.pcl --format typescript --output personas.ts
+pcl gen personas.pcl -t typescript -o personas.ts
 
 # 3. Use in your app
 import { createAssistant } from './personas';
@@ -545,9 +546,9 @@ import { createAssistant } from './personas';
 
 ```bash
 # Generate prompts for all providers
-pcl compile persona.pcl --format prompt --provider claude -o claude.txt
-pcl compile persona.pcl --format prompt --provider openai -o openai.txt
-pcl compile persona.pcl --format prompt --provider gemini -o gemini.txt
+pcl gen persona.pcl -t prompt -o claude.txt
+pcl gen persona.pcl -t prompt -o openai.txt
+pcl gen persona.pcl -t prompt -o gemini.txt
 
 # Deploy to each provider
 # - Claude: Use claude.txt as system prompt
@@ -559,7 +560,7 @@ pcl compile persona.pcl --format prompt --provider gemini -o gemini.txt
 
 ```bash
 # Generate YAML config
-pcl compile personas.pcl --format yaml --output config.yaml
+pcl gen personas.pcl -t yaml -o config.yaml
 
 # Deploy to Kubernetes
 kubectl create configmap personas --from-file=config.yaml
@@ -578,7 +579,7 @@ kubectl create configmap personas --from-file=config.yaml
 
 ```bash
 # Compile PCL to various formats
-pcl compile <file> [options]
+pcl gen <file> [options]
 
 # Check syntax (parse only)
 pcl check <file>
@@ -604,13 +605,13 @@ pcl --help
 
 ```bash
 # Generate JSON
-pcl compile personas.pcl --format json --output personas.json
+pcl gen personas.pcl -t json -o personas.json
 
 # Generate TypeScript with 4-space indent
-pcl compile personas.pcl --format typescript --indent 4 --output personas.ts
+pcl gen personas.pcl -t typescript -o personas.ts
 
 # Generate Claude prompt
-pcl compile personas.pcl --format prompt --provider claude --output claude.txt
+pcl gen personas.pcl -t prompt -o claude.txt
 
 # Check syntax only
 pcl check personas.pcl
@@ -822,7 +823,7 @@ persona RateLimited {
 
 ## Quick Reference Card
 
-```pcl
+```text
 // PERSONA STRUCTURE
 persona Name [extends Parent] [implements Shape] [requires(Skill)] {
   // Intent (required)
@@ -857,7 +858,7 @@ UnionType: T | U
 matches in               // String/Array
 
 // COMPILATION
-pcl compile file.pcl --format <json|yaml|markdown|typescript|prompt>
+pcl gen file.pcl -t <json|yaml|markdown|typescript|prompt>
 ```
 
 ---

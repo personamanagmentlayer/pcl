@@ -35,6 +35,7 @@ A feedback loop now declares the maximum number of rounds on the operator. The
 bound is an integer between 1 and 100.
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 // Before: ran exactly as if the bound were 3
 workflow Review {
   steps: Developer <-> Reviewer
@@ -118,6 +119,7 @@ only place where they are checked.
 contradicts the constraint:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Assistant {
   temperature: 1.5
   constraints {

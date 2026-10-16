@@ -416,7 +416,7 @@ persona Analyst {
     "Show your work"
   ]
 
-  tags: [analysis, data, statistics]
+  tags: ["analysis", "data", "statistics"]
 }
 ```
 
@@ -656,9 +656,9 @@ runtime.on((event) => {
 
 ## Next Steps
 
-- **[PCL Language Guide](./LANGUAGE_GUIDE.md)** - Learn PCL syntax
+- **PCL Language Guide _(not written)_** - Learn PCL syntax
 - **[Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)** - Create custom personas
-- **[Skills Integration](./SKILLS_INTEGRATION_GUIDE.md)** - Add skills to personas
+- **[Skills Integration](skills/SKILLS_INTEGRATION_GUIDE.md)** - Add skills to personas
 - **[API Reference](./api/)** - Complete API documentation
 
 ---

@@ -219,11 +219,11 @@ echo '{"artifacts":{},"versions":{},"lastModified":"'$(date -u +%Y-%m-%dT%H:%M:%
 ### Create a Python Expert Persona
 
 ```pcl
-# python-expert.pcl
+// python-expert.pcl
 persona PythonExpert {
-  intent "Expert in Python development and testing"
-  tone professional
-  depth detailed
+  intent: "Expert in Python development and testing"
+  tone: professional
+  depth: detailed
 
   skills {
     "Python 3.11+"

@@ -637,9 +637,9 @@ ENABLE_BENCHMARKS=true npm test -- tests/registry/benchmarks.test.ts
 
 ### Roadmap
 
-- 📋 [Roadmap](.roadmap/ROADMAP.md) - Full development plan
-- 📋 [Phase 1.2 Complete](.roadmap/status/PHASE-1.2-COMPLETE.md)
-- 📋 [Phase 1.3 Complete](.roadmap/status/PHASE-1.3-COMPLETE.md)
+- 📋 [Roadmap] _(internal, not published)_ - Full development plan
+- 📋 [Phase 1.2 Complete] _(internal, not published)_
+- 📋 [Phase 1.3 Complete] _(internal, not published)_
 
 ---
 

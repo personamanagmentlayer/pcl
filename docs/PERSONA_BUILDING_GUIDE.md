@@ -1,8 +1,74 @@
 # Persona Building Guide
 
-**PCL Standard Library v2.0.0**
+**PCL Standard Library** · **Last verified against the compiler:** 2026-10-16
 
-Comprehensive guide for designing, building, and optimizing AI personas using the PCL Standard Library's 173 expert skills.
+A guide for designing AI personas with the standard library's **213** expert
+skills.
+
+> **Read this as a design guide, not as a syntax reference.**
+>
+> Every code block below is marked `text`, not `pcl`, and that is deliberate:
+> **none of it compiles.** Four constructs it uses do not exist —
+> `persona "Name"` (a persona is named by an identifier, not a string),
+> `skills = [ … ]` (the block is `skills { }`), the `+ [ … ]` append operator,
+> and `governance { }` / `compliance { }`.
+>
+> The deeper gap is not syntax. The guide is built on **naming a standard
+> library skill from a `.pcl` file** — `"stdlib/languages/python-expert"` —
+> and there is no spelling for that today. A persona's `skills { }` block
+> takes descriptive strings, and `requires(...)` composes a `skill`
+> declaration written in PCL. Bridging the two is recorded as decision **D2**
+> of 2026-10-16 and is not built yet.
+>
+> `governance { }` and `compliance { }` belong to phase 4.3 of the original
+> roadmap, dated **2027**. They are future work, not current syntax.
+>
+> **What is sound and usable right now** is everything this guide is actually
+> about: the skill-selection framework, the four composition strategies, the
+> six archetypes, the sizing guidance and the risk classification. Use those
+> to decide _what_ a persona should be, then write it in the grammar of
+> [reference/SYNTAX.md](reference/SYNTAX.md).
+
+## What a persona looks like today
+
+This one compiles, and is checked by the test suite:
+
+```pcl
+// A reusable contract fragment, composed into the persona below.
+skill EvidenceFirst {
+  category: "discipline"
+  instructions: "Cite a file and a line for every claim about the codebase."
+
+  constraints {
+    "never assert a behaviour without naming where it is implemented"
+  }
+}
+
+persona DataPlatformEngineer requires(EvidenceFirst) {
+  intent: "build and operate data platforms and pipelines"
+  tone: pragmatic
+  depth: thorough
+  output_format: markdown
+  temperature: 0.2
+  max_tokens: 8000
+
+  // Descriptive strings, not library paths — that bridge is decision D2.
+  skills {
+    "Python and SQL for data work"
+    "Snowflake, Databricks and dbt modelling"
+    "Spark and Airflow pipelines"
+    "Kafka streaming"
+  }
+
+  constraints {
+    "never move personal data outside the declared region"
+  }
+
+  tags {
+    data
+  }
+}
+```
 
 ## Table of Contents
 
@@ -76,7 +142,7 @@ A well-designed persona is:
 
 Start with specific tasks, identify needed skills:
 
-```pcl
+```text
 // Task: "Build a REST API for user authentication"
 
 persona "AuthAPIBuilder" {
@@ -101,7 +167,7 @@ persona "AuthAPIBuilder" {
 
 Start with architecture, add layers:
 
-```pcl
+```text
 // Architecture: Microservices on Kubernetes
 
 persona "MicroservicesArchitect" {
@@ -135,7 +201,7 @@ persona "MicroservicesArchitect" {
 
 Start with domain, add technical skills:
 
-```pcl
+```text
 // Domain: Healthcare data processing
 
 persona "HealthcareDataProcessor" {
@@ -165,7 +231,7 @@ persona "HealthcareDataProcessor" {
 
 Match skills to job roles:
 
-```pcl
+```text
 // Role: DevOps Engineer
 
 persona "DevOpsEngineer" {
@@ -200,7 +266,7 @@ persona "DevOpsEngineer" {
 
 **Skills**: 15-25 | **Risk**: Medium | **Complexity**: High
 
-```pcl
+```text
 persona "FullStackWebDev" {
   version = "1.0.0"
   description = "Modern full-stack web application developer"
@@ -253,7 +319,7 @@ persona "FullStackWebDev" {
 
 **Skills**: 20-30 | **Risk**: High | **Complexity**: Very High
 
-```pcl
+```text
 persona "DataPlatformEngineer" {
   version = "1.0.0"
   description = "Data platform and pipeline engineer"
@@ -308,7 +374,7 @@ persona "DataPlatformEngineer" {
 
 **Skills**: 15-20 | **Risk**: Critical | **Complexity**: High
 
-```pcl
+```text
 persona "SecurityEngineer" {
   version = "1.0.0"
   description = "Application and infrastructure security specialist"
@@ -361,7 +427,7 @@ persona "SecurityEngineer" {
 
 **Skills**: 12-18 | **Risk**: Medium | **Complexity**: Medium
 
-```pcl
+```text
 persona "MobileDeveloper" {
   version = "1.0.0"
   description = "Cross-platform mobile application developer"
@@ -400,7 +466,7 @@ persona "MobileDeveloper" {
 
 **Skills**: 18-25 | **Risk**: Critical | **Complexity**: Very High
 
-```pcl
+```text
 persona "CloudArchitect" {
   version = "1.0.0"
   description = "Multi-cloud infrastructure architect"
@@ -458,7 +524,7 @@ persona "CloudArchitect" {
 
 **Skills**: 15-22 | **Risk**: High | **Complexity**: Very High
 
-```pcl
+```text
 persona "MLEngineer" {
   version = "1.0.0"
   description = "Machine learning model development and deployment"
@@ -505,7 +571,7 @@ persona "MLEngineer" {
 
 Define skills in capability groups:
 
-```pcl
+```text
 persona "EnterpriseArchitect" {
   capabilities {
     backend = [
@@ -549,7 +615,7 @@ persona "EnterpriseArchitect" {
 
 Load skills based on project context:
 
-```pcl
+```text
 persona "AdaptiveDeveloper" {
   project_type = var.project_type  // "web", "mobile", "backend"
 
@@ -582,7 +648,7 @@ persona "AdaptiveDeveloper" {
 
 Create base personas and extend:
 
-```pcl
+```text
 // Base persona
 persona "BaseDeveloper" {
   skills = [
@@ -618,7 +684,7 @@ persona "FullStackJSDeveloper" extends "JavascriptDeveloper" {
 
 Define reusable skill combinations:
 
-```pcl
+```text
 // Define skill groups
 skill_groups {
   "modern_web_stack" = [
@@ -669,7 +735,7 @@ persona "ModernWebDev" {
 
 **Pattern 1: Development Environment**
 
-```pcl
+```text
 persona "DevEnvironmentDev" {
   skills = [/* ... */]
 
@@ -687,7 +753,7 @@ persona "DevEnvironmentDev" {
 
 **Pattern 2: Staging Environment**
 
-```pcl
+```text
 persona "StagingDev" {
   skills = [/* ... */]
 
@@ -713,7 +779,7 @@ persona "StagingDev" {
 
 **Pattern 3: Production Environment**
 
-```pcl
+```text
 persona "ProductionOps" {
   skills = [/* ... */]
 
@@ -807,7 +873,7 @@ def test_persona_respects_constraints():
 
 ### Version Management
 
-```pcl
+```text
 persona "VersionedDev" {
   version = "2.1.0"  // Persona version
 
@@ -835,7 +901,7 @@ persona "VersionedDev" {
 
 ### Deprecation Strategy
 
-```pcl
+```text
 persona "ModernDev" {
   skills = [
     "stdlib/languages/typescript-expert",
@@ -858,7 +924,7 @@ persona "ModernDev" {
 
 ### Monitoring and Analytics
 
-```pcl
+```text
 persona "AnalyzedDev" {
   skills = [/* ... */]
 
@@ -915,7 +981,7 @@ persona, exactly which sections are carried.
 
 ## Next Steps
 
-- Review [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md) for loading and usage
+- Review [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) for loading and usage
 - Read [Governance Model](GOVERNANCE_MODEL.md) for compliance details
 - Explore [Skill Catalog](../stdlib/catalog/README.md) to discover available skills
 - Study [Example Personas](../examples/personas/) for patterns

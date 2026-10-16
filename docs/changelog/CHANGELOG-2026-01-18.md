@@ -188,8 +188,8 @@ pcl registry import backup.json
 - [DATABASE-FREE-REGISTRY.md](../registry/DATABASE-FREE-REGISTRY.md) - Complete guide
 - [REGISTRY-CHEATSHEET.md](../registry/REGISTRY-CHEATSHEET.md) - Quick reference
 - [TEST-RESULTS.md](../registry/TEST-RESULTS.md) - Detailed test log
-- [docs/guides/JSON-FILE-BACKEND.md](docs/guides/JSON-FILE-BACKEND.md) - Backend guide
-- [docs/guides/QUICK-START-LOCAL.md](docs/guides/QUICK-START-LOCAL.md) - 5-minute setup
+- [docs/guides/JSON-FILE-BACKEND.md](../guides/JSON-FILE-BACKEND.md) - Backend guide
+- [docs/guides/QUICK-START-LOCAL.md](../guides/QUICK-START-LOCAL.md) - 5-minute setup
 
 ### Contributors
 

@@ -15,7 +15,7 @@
 team MyTeam {
   members: [PERSONA1, PERSONA2]
   primary: PERSONA1
-  merge: Primary
+  merge: primary
   quorum: 2/3
   conflict: PERSONA1 > PERSONA2
 }
@@ -529,7 +529,7 @@ this.error(
 
 team SecurityTeam {
   members: [SEC, CRYPTO, AUDIT]
-  merge: Consensus
+  merge: consensus
   quorum: 2/3
 }
 
@@ -540,7 +540,7 @@ team CodeReviewTeam {
     DEVOPS
   ]
   primary: ARCHITECT
-  merge: Primary
+  merge: primary
 }
 ```
 
@@ -634,7 +634,7 @@ npm run test:coverage -- parser
 
 ## 📞 Getting Help
 
-- **Architecture questions**: See [PARSER-ENHANCEMENTS.md](./PARSER-ENHANCEMENTS.md)
+- **Architecture questions**: See PARSER-ENHANCEMENTS.md _(not written)_
 - **Grammar reference**: See [src/grammar/pcl.ebnf](../../src/grammar/pcl.ebnf)
 - **Examples**: See [examples/](../../examples/)
 - **Issues**: GitHub Issues with `parser` label

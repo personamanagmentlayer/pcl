@@ -460,9 +460,9 @@ interface ASTVisitor<T> {
 | Document                                                      | Purpose                     |
 | ------------------------------------------------------------- | --------------------------- |
 | [copilot-instructions.md](../.github/copilot-instructions.md) | Coding standards & patterns |
-| [ROADMAP.md](../.roadmap/ROADMAP.md)                          | Project phases & timeline   |
-| [QUICK-STATUS.md](../.roadmap/QUICK-STATUS.md)                | Current capabilities        |
-| [pcl_todo.md](../.roadmap/pcl_todo.md)                        | Active task list            |
+| ROADMAP.md _(internal, not published)_                        | Project phases & timeline   |
+| [QUICK-STATUS.md] _(internal, not published)_                 | Current capabilities        |
+| [pcl_todo.md] _(internal, not published)_                     | Active task list            |
 | [src/grammar/pcl.ebnf](../src/grammar/pcl.ebnf)               | Language syntax             |
 
 ---

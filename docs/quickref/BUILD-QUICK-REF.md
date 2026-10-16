@@ -29,6 +29,7 @@ pcl install @pcl/stdlib --save
 ## pcl.json
 
 **Minimal**:
+
 ```json
 {
   "name": "my-package",
@@ -38,6 +39,7 @@ pcl install @pcl/stdlib --save
 ```
 
 **With Build Config**:
+
 ```json
 {
   "name": "my-package",
@@ -72,6 +74,7 @@ pcl install @pcl/stdlib --save
 ## Common Workflows
 
 ### New Project
+
 ```bash
 pcl init
 cd my-project
@@ -80,12 +83,14 @@ pcl build
 ```
 
 ### Add Dependency
+
 ```bash
 pcl install my-persona --save
 pcl build
 ```
 
 ### Production Build
+
 ```bash
 pcl install --production
 pcl build --minify
@@ -106,16 +111,19 @@ my-project/
 ## Options
 
 ### Init Options
+
 - `--force` - Overwrite existing pcl.json
 - `--verbose` - Show detailed output
 
 ### Build Options
+
 - `--target <target>` - Build target (prompt, json, typescript, etc.)
 - `--config <path>` - Path to pcl.json
 - `--watch` - Watch for changes
 - `--verbose` - Show detailed output
 
 ### Install Options
+
 - `--save` - Save to dependencies
 - `--save-dev` - Save to devDependencies
 - `--production` - Skip devDependencies
@@ -124,16 +132,19 @@ my-project/
 ## Troubleshooting
 
 ### pcl.json not found
+
 ```bash
 pcl init
 ```
 
 ### Build errors
+
 ```bash
 pcl build --verbose
 ```
 
 ### Dependency conflicts
+
 ```bash
 rm pcl-lock.json
 pcl install
@@ -141,4 +152,4 @@ pcl install
 
 ## Full Documentation
 
-See [docs/BUILD-SYSTEM.md](docs/BUILD-SYSTEM.md) for complete guide.
+See [docs/BUILD-SYSTEM.md](../BUILD-SYSTEM.md) for complete guide.

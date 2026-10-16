@@ -176,12 +176,27 @@ Implements ::= 'implements' TypeReference (',' TypeReference)*
 Requires   ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
 
 PersonaMember ::=
-  | Assignment
+  | Assignment                (* intent:, tone:, tier:, provider:, … *)
   | StructuredAssignment
   | SkillBlock
   | ConstraintBlock
   | TagBlock
+  | ProvidersBlock            (* providers { } — several sources *)
+  | VerifyBlock               (* verify { } *)
+  | 'on_violation' ':' Identifier
+  | 'on_stream' ':' Identifier
+  | 'capabilities' ':' '[' Identifier (',' Identifier)* ']'
   | MethodDeclaration
+
+ProvidersBlock ::= 'providers' '{' ProviderSource+ ProviderKey* '}'
+ProviderSource ::= Identifier (':' NumberLiteral)?      (* name, fusion weight *)
+ProviderKey    ::= 'order'   ':' ('sequential' | 'fastest' | 'health-based')
+                 | 'retries' ':' IntLiteral             (* 0–10 *)
+                 | 'route'   ':' ('cost' | 'quality' | 'latency')
+                 | 'fuse'    ':' Fusion
+                 | 'quorum'  ':' NumberLiteral          (* 0–1 *)
+Fusion         ::= 'judge' '(' Identifier ')'
+                 | 'weighted_vote' '(' Identifier (',' Identifier)* ')'
 
 Assignment           ::= Identifier ('=' | ':') Expression
 StructuredAssignment ::= Identifier ':' (ObjectValue | ArrayValue)
@@ -361,7 +376,7 @@ skills {
 
 A `skill` is a **contract fragment**: the reusable part of a persona, composed
 with `requires(...)`. It is not a SKILL.md file — see
-[SKILL-AUTHORING-GUIDE](../SKILL-AUTHORING-GUIDE.md) for those.
+[SKILL-AUTHORING-GUIDE](../skills/SKILL-AUTHORING-GUIDE.md) for those.
 
 ```ebnf
 SkillDeclaration ::= 'skill' Identifier '{' SkillMember* '}'
@@ -422,6 +437,9 @@ ExprConstraint ::= Identifier ComparisonOp Expression
 
 ```pcl
 persona Auditor {
+  intent: "review a patch"
+  temperature: 0.2
+  max_tokens: 8000
   verify { secrets: "output.no-secrets" }
 
   constraints {
@@ -432,9 +450,10 @@ persona Auditor {
     "Always assume breach"
     "Apply least privilege"
 
-    // Expression constraints: checked by the compiler
-    maxTokens <= 8000
-    maxTokens >= 1000
+    // Expression constraints: checked by the compiler. The field must be
+    // one the persona declares, in the same spelling it declared it.
+    max_tokens <= 8000
+    max_tokens >= 1000
     temperature >= 0.0
     temperature <= 1.0
   }
@@ -484,14 +503,50 @@ TeamMember ::=
   | 'quorum'   ':' IntLiteral '/' IntLiteral
   | 'conflict' ':' PersonaReference ('>' PersonaReference)*
   | 'delegate' '{' DelegateEntry* '}'
+  | 'weights'  '{' WeightEntry* '}'
   | Assignment
+
+WeightEntry ::= Identifier ':' NumberLiteral   (* 0 < w <= 1 *)
 
 DelegateEntry ::= (Identifier | StringLiteral) ':' PersonaReference
 
 PersonaReference ::= Identifier
                    | QualifiedIdentifier
                    | IntLiteral 'x' Identifier   (* spawn: 3xAuditor *)
+
+MergeMode ::= 'primary' | 'consensus' | 'majority' | 'dissent' | 'compare'
+            | 'append'  | 'debate'    | 'chain'    | 'vote'    | 'weighted'
+            | 'roundrobin' | 'random'
 ```
+
+### Merge modes
+
+`merge:` says how several members' answers become one. Seven modes pick **one**
+answer and consult `conflict:` to do it; five **combine** every answer and have
+no winner to pick.
+
+| Mode         | Picks or combines | Rule                                                                                                                                          |
+| ------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `primary`    | picks             | The `primary:` member's answer; without one, the `conflict:` order decides                                                                    |
+| `majority`   | picks             | Highest `confidence`; a tie is decided by `conflict:`                                                                                         |
+| `weighted`   | picks             | Highest `weight x confidence`; a tie is decided by `conflict:`                                                                                |
+| `vote`       | picks             | Answers are tallied after normalisation (trimmed, lower-cased, whitespace collapsed); the largest group wins, a tie is decided by `conflict:` |
+| `roundrobin` | picks             | Rotates the lead across requests, in `conflict:` order                                                                                        |
+| `random`     | picks             | An unbiased draw among the members — see below                                                                                                |
+| `chain`      | picks             | Members run in sequence; the last transformation is the result, the intermediates travel in the `team:merge` event                            |
+| `consensus`  | combines          | Every answer, under a consensus header                                                                                                        |
+| `append`     | combines          | Every answer, each labelled with its member                                                                                                   |
+| `debate`     | combines          | Every answer as a position, under the declared `topic`                                                                                        |
+| `dissent`    | combines          | The lead answer, then what each other member said against it                                                                                  |
+| `compare`    | combines          | Every answer side by side, with its confidence                                                                                                |
+
+`merge: random` is **reproducible**, which is the only way it can exist in PCL:
+the draw is keyed by the round itself — the team's identity and each member's
+(name, answer) pair in canonical order — so it does not depend on the order the
+members answered in, and replaying the same round elects the same member.
+A different round redistributes the draw. It is **not** cryptographic
+randomness: anyone who knows the answers knows the winner, so nothing may use
+it as a source of unpredictability.
 
 `delegate { subject: Member }` routes a message whose `metadata.topic` matches
 the subject to that member alone — a narrowing, never an escalation: the
@@ -502,9 +557,31 @@ subjects case-insensitively as the runtime does.
 `conflict:` declares precedence: every merge that has to pick one answer
 consults it, as a tie-break and as the choice of last resort.
 
+`weights { }` is what `merge: weighted` weighs, and the two **require each
+other** (`E_SEMANTIC_058`). Without the block every member weighed the same and
+`weighted` silently _was_ `majority`; without the mode the weights weigh
+nothing. Every member must carry a weight, strictly above 0 and at most 1
+(`E_SEMANTIC_059`): a member left out would keep the default of 1 and outweigh
+every weight below it, and a member at 0 can never win — which is "remove the
+member" written in a way nothing says out loud. The weights are **not** required
+to sum to 1, unlike provider fusion weights: no quorum counts a share of team
+weight, so normalising would be a constraint with no consumer.
+
+**A team reads `members`, `primary`, `merge`, `weights { }`, `quorum`,
+`conflict` and `delegate { }`, and nothing else.** Any other property is
+reported (`E_SEMANTIC_021`) rather than dropped: `personas:`, `coordinator:`,
+`mergeMode:` and `config:` each used to compile clean and produce a team with
+no members.
+
 **Example:**
 
 ```pcl
+team WeightedPanel {
+  members: [SecurityExpert, Auditor]
+  merge: weighted
+  weights { SecurityExpert: 0.7  Auditor: 0.3 }
+}
+
 team SecurityReview {
   members: [SecurityExpert, Auditor, Architect]
   primary: SecurityExpert
@@ -520,11 +597,28 @@ team SecurityReview {
 
 ### Workflow Declaration
 
-⚠️ **Note:** Parser support limited, full support coming.
+Workflows are one of the most complete parts of the language: seven
+operators, bounded iteration checked at compile time (1–100), gates that
+run host-registered verifiers in an isolated container with a SHA-256
+evidence digest, and an ordered retry / escalate / fallback matrix.
+
+> The note that stood here — _“Parser support limited, full support
+> coming”_ — was left over from before any of that landed, and turned a
+> finished feature into one a reader would avoid.
 
 ```ebnf
-WorkflowDeclaration ::=
-  'workflow' Identifier '{' WorkflowExpression* '}'
+WorkflowDeclaration ::= 'workflow' Identifier '{' WorkflowMember* '}'
+
+WorkflowMember ::=
+  | 'steps'      ':' WorkflowExpression
+  | 'input'      ':' TypeReference
+  | 'output'     ':' TypeReference
+  | 'timeout'    ':' Duration
+  | 'retry'      ':' RetryConfig
+  | 'fallback'   ':' PersonaReference
+  | 'when'       ':' Expression
+  | 'gates'      '{' GateBinding* '}'
+  | 'on_failure' ':' FailurePolicy
 
 WorkflowExpression ::=
   | SequenceExpr
@@ -535,18 +629,22 @@ WorkflowExpression ::=
   | MergeExpr
 ```
 
+The step expression lives under **`steps:`**. A bare expression in the body is
+a parse error.
+
 **Examples:**
 
 ```pcl
-workflow CodeReview {
-  // Sequential
-  Developer -> Reviewer -> Approver
+workflow Sequential {
+  steps: Developer -> Reviewer -> Approver
+}
 
-  // Parallel
-  (SecurityReview || CodeReview || PerformanceReview)
+workflow Parallel {
+  steps: (SecurityReview || PerformanceReview) -> Approver
+}
 
-  // With merge
-  (Reviewer1 || Reviewer2) -> merge(Consensus)
+workflow Merged {
+  steps: (Reviewer1 || Reviewer2) -> merge(consensus)
 }
 ```
 
@@ -736,6 +834,124 @@ persona Formatter {
   and record them in `metadata.context.droppedParameters`.
 - **`model`** and **`provider`** are not applied: the host selects providers
   and models ([E_SEMANTIC_021](ERROR-CODES.md#e_semantic_021-property-not-applied)).
+
+### Choosing the provider
+
+A persona says where it runs, and the spelling follows the **arity**:
+
+| Sources | Spelling              | Means                                     |
+| ------- | --------------------- | ----------------------------------------- |
+| one     | `provider: anthropic` | run on that source                        |
+| several | `providers { … }`     | a fallback chain, a route, or an ensemble |
+
+```pcl
+persona Assistant {
+  intent: "answer support questions"
+  provider: anthropic            // the host's registry key
+}
+```
+
+The value is the key the host registered the provider under:
+`createRuntime({ providers: new Map([["anthropic", client]]) })`. Write it as an
+identifier, or as a string when the key is not identifier-shaped
+(`provider: "azure-openai"`). A key the host did not register fails **at load**,
+by name, with the keys it does know — the same refusal a `providers { }` block
+gives, because it is the same code: `provider:` is the one-source case of the
+block, and there is one invocation path, not two.
+
+Three rules follow from that, and each is a diagnostic:
+
+- Declaring **both** spellings is `E_SEMANTIC_056`. The file would say where
+  the persona runs twice.
+- A `providers { }` block with **one** bare source is `E_SEMANTIC_057`, a
+  warning: it says no more than `provider:` does. A one-source block that
+  carries `retries:` or `order:` is doing something and is left alone.
+- `provider:` with `tier:` is `E_SEMANTIC_046`, exactly as a block with `tier:`
+  is — a tier is a model **class** the host maps to a model _and a provider_,
+  so the two disagree about who chooses.
+
+`model:` is **not** applied, and that is a decision rather than a gap: a model id
+in a file pins the persona to one vendor's catalogue. Declare `tier: fast |
+balanced | deep` and map it with `createRuntime({ tierModels })`.
+
+### Routers
+
+A `router` is a dispatch table from a request's **metadata** to one persona or
+one team. It is the generalisation of `team { delegate { subject: Member } }`
+to the whole program, and it reads the same inputs on purpose.
+
+```ebnf
+RouterDeclaration ::= 'router' Identifier '{' RouterMember+ '}'
+
+RouterMember ::= 'rules'    ':' '[' (RouterRule (',' RouterRule)*)? ']'
+               | 'fallback' ':' PersonaReference
+
+RouterRule   ::= '{' RouterMember2 (',' RouterMember2)* ','? '}'
+RouterMember2 ::= 'route'    ':' PersonaReference
+                | 'topic'    ':' (StringLiteral | StringList)
+                | 'tags'     ':' StringList
+                | 'priority' ':' (Priority | PriorityList)
+
+Priority     ::= 'low' | 'normal' | 'high' | 'urgent'
+```
+
+`rules` and `fallback` each appear once; the order between them is free.
+`router` is **contextual**: the word followed by an identifier starts a
+declaration, and anywhere else it stays an ordinary name.
+
+**Example:**
+
+```pcl
+persona DEV     { intent: "write and debug code" }
+persona ANALYST { intent: "analyse data" }
+persona GENERAL { intent: "answer general questions" }
+team    Panel   { members: [DEV, ANALYST]  merge: consensus }
+
+router Support {
+  rules: [
+    { priority: urgent, tags: ["incident"], route: Panel },
+    { tags: ["code", "debug"],              route: DEV },
+    { topic: ["billing", "invoice"],        route: ANALYST }
+  ]
+  fallback: GENERAL
+}
+```
+
+**Semantics.** Rules are read in textual order; the first rule whose
+predicates **all** match selects the target. There are no scores and no rule
+priorities, because textual order is already a total order and a second
+ordering would be a second place to look.
+
+| Predicate                                      | Matches when                                |
+| ---------------------------------------------- | ------------------------------------------- |
+| `topic: "billing"`                             | the topic equals it, **case-insensitively** |
+| `topic: ["billing", "invoice"]`                | the topic is **one of** them                |
+| `priority: urgent`, `priority: [high, urgent]` | the priority is one of them                 |
+| `tags: ["code", "debug"]`                      | the message carries **all** of them         |
+
+A single-valued field takes _any of_; a multi-valued one takes _all of_. An
+absent field never matches a predicate over it.
+
+**What the analyzer refuses**, all decidable from the file:
+
+| Code             | Refused                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `E_SEMANTIC_047` | no `fallback` — dispatch must be total                                               |
+| `E_SEMANTIC_048` | a target that is not a persona or a team; **a router may not route to a router**     |
+| `E_SEMANTIC_049` | no rule, a rule with no predicate, a rule with no target, `rules`/`fallback` twice   |
+| `E_SEMANTIC_050` | a rule an earlier rule already subsumes                                              |
+| `E_SEMANTIC_051` | a field that is not `topic`, `tags` or `priority`, or a value outside its vocabulary |
+| `E_SEMANTIC_052` | a name already taken by a router, a persona or a team                                |
+
+**A router confers nothing.** The selected persona runs with exactly its own
+contract, tool policy and capabilities: selection changes _who answers_, never
+_what they may do_.
+
+**At runtime**, `route(name, metadata)` is **pure and synchronous** — no clock,
+no history, no model, no random source — so the same request decides the same
+way in every process. `sendVia(name, content, metadata)` routes and sends, and
+emits `router:selected` carrying the index of the rule that decided, or `null`
+for the fallback.
 
 ### Several providers for one persona
 
@@ -1132,7 +1348,7 @@ let isEnabled: Bool = true
 
 ### Persona Declaration (Complete Reference)
 
-```pcl
+```text
 persona PersonaName {
   // Property assignments
   property1 = value1
@@ -1599,6 +1815,22 @@ ComparisonOp       ::= '==' | '!=' | '<' | '>' | '<=' | '>=' | 'matches' | 'in'
 ---
 
 ## Lifecycle Hooks
+
+> **Not implemented. None of the syntax in this section parses today.**
+>
+> `src/parser/index.ts` excludes hook decorators from the loop that collects
+> them, so `parseHookDeclaration` and `AST.HookDeclaration` are unreachable by
+> construction: a `@onActivate { … }` in a persona is reported as an unknown
+> command (`E_PARSE_015`), not as a hook.
+>
+> The section is kept rather than deleted because the design question it
+> raises is open and has to be answered before any of it is built: **a hook
+> body is executable code in a `.pcl` file**, which is what this language
+> refuses (`gate: "npm test"` was rejected for the same reason). Whatever
+> replaces it will be declarative — the event stream and `on_failure`
+> policies already cover most of what the examples below use hooks for.
+>
+> Read this section as a **proposal**, not as a reference.
 
 Lifecycle hooks let you execute code at specific points in a persona's, team's, or workflow's lifecycle. Hooks are defined using the `@hookName` decorator syntax.
 
@@ -2070,7 +2302,7 @@ test('onError hook handles failures', async () => {
 
 - [Parser API](../api/PARSER.md)
 - [Semantic Analyzer API](../api/SEMANTIC.md)
-- [Type System Reference](./TYPE-SYSTEM.md)
+- Type System Reference _(not written)_
 - [Getting Started Guide](../guides/GETTING-STARTED.md)
 
 ---

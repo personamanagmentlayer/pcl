@@ -197,9 +197,22 @@ persona. Round-trip is a compiler invariant with a test behind it.
 > **silent data loss** now that YAML is an input — export, re-import, and a
 > governed persona would come back ungoverned.
 
-Members with **no document spelling** — methods (`fn`), hooks, nested personas,
-`requires(...)` — are reported rather than dropped quietly. A persona using them
-should stay in `.pcl`.
+Members with **no document spelling** — methods (`fn`), hooks, nested personas
+— are reported rather than dropped quietly:
+
+```
+$ pcl gen persona.pcl -t yaml
+warning: persona Assistant declares fn assist, which YAML has no spelling for
+         The export omits it; re-importing gives a different persona. Keep this one in .pcl.
+```
+
+The warning goes to **stderr**, so it never lands inside a redirected export,
+and it is printed for the two document targets only — JSON and YAML are
+_inputs_ as well as outputs, so a loss there is a persona that comes back
+different. The prompt, Markdown and TypeScript targets are one-way renderings
+and lose a great deal by design.
+
+A persona using these members should stay in `.pcl`.
 
 ---
 

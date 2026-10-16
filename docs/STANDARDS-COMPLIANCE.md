@@ -1,14 +1,27 @@
-# PCL Standards Compliance Guide
+# PCL and the standards it follows
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-23
-**Compliance Score:** 100% ✅
+**Last reviewed against the code:** 2026-10-16
 
----
+> **This document used to open with "Compliance Score: 100%".** That claim is
+> withdrawn, for two reasons.
+>
+> **A percentage is not a measurement.** No tool in this repository computes
+> it, so nothing could have refuted it. PCL _implements_ the mechanisms below
+> and has tests for them; it holds no certification and runs no conformance
+> suite from any of the standards bodies named here.
+>
+> **Most of this surface has no launcher.** RFC 7807 responses, the Prometheus
+> endpoint, the SLO routes and the health probes all live in `src/http`, and
+> the package ships two binaries — `pcl` and `pcl-lsp`. There is no
+> `pcl serve`. Everything below is therefore a **library mechanism**, exercised
+> by the test suite, and not a service a reader can start and query. The
+> validation section at the end used to tell you to `curl localhost:3000`.
 
 ## Overview
 
-PCL implements industry-standard practices for error handling, observability, and API design. This document details PCL's compliance with major standards and best practices.
+PCL implements industry-standard practices for error handling, observability
+and API design. This document details what is implemented, where it lives and
+which test exercises it.
 
 ---
 
@@ -49,7 +62,7 @@ PCL implements industry-standard practices for error handling, observability, an
 ## RFC 7807 - Problem Details for HTTP APIs
 
 **Standard:** [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 ### Response Format
 
@@ -152,7 +165,7 @@ POST /api/v1/artifacts
 ## OpenTelemetry Semantic Conventions
 
 **Standard:** [OpenTelemetry Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 ### Metric Names
 
@@ -229,7 +242,7 @@ task.execute; // Task execution
 ## SLO & Error Budget Tracking
 
 **Standard:** [Google SRE Book - Service Level Objectives](https://sre.google/sre-book/service-level-objectives/)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 ### SLO Configuration
 
@@ -361,7 +374,7 @@ GET /api/v1/slo/presets/common
 ## Result Type Pattern
 
 **Standard:** Rust Result<T, E> pattern
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 PCL uses Result types for fallible operations:
 
@@ -386,7 +399,7 @@ if (result.ok) {
 ## Circuit Breaker Pattern
 
 **Standard:** Netflix Hystrix / Resilience4j
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 PCL implements full circuit breaker pattern in provider health monitoring:
 
@@ -411,7 +424,7 @@ const monitor = new ProviderHealthMonitor('anthropic', {
 ## Kubernetes Health Checks
 
 **Standard:** Kubernetes Probe Conventions
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 **Liveness Probe:**
 
@@ -440,7 +453,7 @@ readinessProbe:
 ## Prometheus Metrics
 
 **Standard:** [Prometheus Naming Conventions](https://prometheus.io/docs/practices/naming/)
-**Compliance:** ✅ 100%
+**Status:** implemented in `src/`, exercised by the test suite — not certified
 
 **Conventions:**
 
@@ -462,7 +475,7 @@ gen_ai_client_token_usage{type="input"}
 ## W3C Trace Context
 
 **Standard:** [W3C Trace Context](https://www.w3.org/TR/trace-context/)
-**Compliance:** ✅ 100% (via OpenTelemetry)
+**Status:** implemented in `src/`, exercised by the test suite — not certified (via OpenTelemetry)
 
 PCL uses OpenTelemetry which implements W3C Trace Context:
 
@@ -481,42 +494,51 @@ tracestate: pcl=t61rcWkgMzE
 
 ---
 
-## Compliance Summary
+## Summary — what is implemented, and where
 
-| Standard                           | Compliance | Notes                        |
-| ---------------------------------- | ---------- | ---------------------------- |
-| RFC 7807                           | ✅ 100%    | Full problem details support |
-| OpenTelemetry Semantic Conventions | ✅ 100%    | AI/LLM metrics aligned       |
-| Google SRE SLO/Error Budget        | ✅ 100%    | Complete implementation      |
-| Rust Result Pattern                | ✅ 100%    | Type-safe error handling     |
-| Netflix Hystrix Circuit Breaker    | ✅ 100%    | Full pattern implementation  |
-| Kubernetes Health Checks           | ✅ 100%    | Liveness & readiness probes  |
-| Prometheus Naming                  | ✅ 100%    | All conventions followed     |
-| W3C Trace Context                  | ✅ 100%    | Via OpenTelemetry            |
+A percentage used to stand here. It is replaced by the two things a reader can
+act on: the file that implements the mechanism, and the test that exercises it.
 
-**Overall Compliance: 100%** ✅
+| Standard                           | Implemented in                                                                        | Exercised by                                        | Reachable without a launcher?             |
+| ---------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------- |
+| RFC 7807 problem details           | `src/http/middleware/error-handler.ts`, `src/http/types/response.ts`                  | `tests/http/middleware/error-handler.test.ts`       | no — HTTP only                            |
+| OpenTelemetry semantic conventions | `src/observability/`                                                                  | `tests/observability/semantic-conventions.test.ts`  | yes, as a library                         |
+| SLO and error budget               | `src/observability/slo.ts`                                                            | `tests/observability/slo.test.ts`                   | the computation yes; the `/slo` routes no |
+| `Result<T, E>`                     | `src/types/index.ts`, used across the compiler and runtime                            | the whole suite                                     | yes                                       |
+| Circuit breaker                    | `src/runtime/providers/health.ts`                                                     | `tests/runtime/providers/`                          | yes, as a library                         |
+| Liveness and readiness probes      | `src/http/routes/health.ts`                                                           | `tests/observability/health.test.ts`                | no — HTTP only                            |
+| Prometheus metric naming           | `src/observability/metrics.ts`, `src/http/routes/metrics.ts`                          | `tests/observability/metrics.test.ts`               | the naming yes; the endpoint no           |
+| W3C Trace Context                  | **none of PCL's own** — provided by the OpenTelemetry SDK when the host configures it | `tests/observability/tracing.test.ts` (correlation) | depends on the host                       |
+
+Two honest qualifications, both of which the percentage hid:
+
+- **Nothing here is certified.** No conformance suite from any of these
+  standards bodies is run against PCL.
+- **The last row is not PCL's work.** `traceparent` propagation comes from the
+  OpenTelemetry SDK a host installs and configures. Counting it as a PCL
+  feature was the clearest case of the score flattering itself.
 
 ---
 
-## Validation
+## How to check these claims
 
-### Automated Compliance Checks
+The commands that used to be here were `curl http://localhost:3000/...`. **The
+package has no command that starts that server**, so they could not be run by
+a reader — which is exactly how an unverifiable claim survives.
+
+What can be run is the suite that exercises the same code:
 
 ```bash
-# Validate RFC 7807 compliance
-curl http://localhost:3000/api/v1/invalid | jq '.error | keys'
-# Should include: type, title, status, detail, instance
-
-# Validate Prometheus metrics
-curl http://localhost:9464/metrics | grep -E "^(ai|gen_ai|workflow|task)_"
-
-# Validate OpenTelemetry trace context
-curl -H "traceparent: 00-550e8400e29b41d4a716446655440000-00f067aa0ba902b7-01" \
-  http://localhost:3000/api/v1/health/status | jq '.data.error.traceId'
-
-# Validate SLO tracking
-curl http://localhost:3000/api/v1/slo | jq '.data.slos'
+npx vitest run tests/http/middleware/error-handler.test.ts  # RFC 7807 shape
+npx vitest run tests/observability/metrics.test.ts          # Prometheus metrics
+npx vitest run tests/observability/semantic-conventions.test.ts
+npx vitest run tests/observability/slo.test.ts              # SLO + error budget
+npx vitest run tests/observability/health.test.ts           # health probes
+npx vitest run tests/observability/tracing.test.ts          # trace correlation
 ```
+
+A reader who wants to query a live server needs a launcher, which is open
+work — not a step missing from this page.
 
 ---
 

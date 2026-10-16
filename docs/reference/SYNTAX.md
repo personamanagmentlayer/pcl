@@ -1,695 +1,279 @@
-# PCL Syntax Reference
+# PCL Syntax — quick reference
 
-**Version**: 1.0.0 | **Last Updated**: 2026-01-17
+**Last verified against the compiler:** 2026-10-16
 
-This document provides a human-readable reference for PCL (Persona Control Language) syntax. For the formal EBNF grammar specification, see [src/grammar/pcl.ebnf](../../src/grammar/pcl.ebnf).
-
----
-
-## Table of Contents
-
-- [Program Structure](#program-structure)
-- [Persona Declarations](#persona-declarations)
-- [Team Declarations](#team-declarations)
-- [Workflow Declarations](#workflow-declarations)
-- [Configuration Blocks](#configuration-blocks)
-- [Prompt Blocks](#prompt-blocks)
-- [Expressions](#expressions)
-- [Comments](#comments)
+> **Rewritten.** This page taught a persona shape PCL does not have:
+> `config: { model, temperature, max_tokens }` and
+> `prompts: { system: """…""" }`, with `prompts` marked **required**. A file
+> written that way compiled — `✓ Check passed` — and the declared system
+> prompt appeared **zero times** in the generated output. The reader got a
+> green check, an artefact, and an empty persona, which is worse than a loud
+> failure because it looks like it worked.
+>
+> Every snippet below has been run through the parser and the analyzer. The
+> full specification is [LANGUAGE.md](LANGUAGE.md); this page is the summary.
 
 ---
 
-## Program Structure
+## Program structure
 
-A PCL program consists of one or more declarations:
+A `.pcl` file is a sequence of declarations. Order does not matter: a persona
+may reference a team declared below it.
 
 ```pcl
-// Import statements (optional)
-import { SomePersona } from "@pcl/stdlib"
+persona Auditor { intent: "review a diff for security issues" }
+persona Writer  { intent: "turn findings into release notes" }
 
-// Persona declarations
-persona MY_PERSONA {
-  // persona body
+team Review {
+  members: [Auditor, Writer]
+  merge: consensus
 }
 
-// Team declarations
-team MY_TEAM {
-  // team body
-}
-
-// Workflow declarations
-workflow MY_WORKFLOW {
-  // workflow body
+workflow Release {
+  steps: Auditor -> Writer
 }
 ```
 
 ---
 
-## Persona Declarations
+## Persona
 
-### Basic Syntax
+A persona is a declaration. The runtime applies the properties below and
+**nothing else** — anything other key is reported (`E_SEMANTIC_021`) rather
+than silently dropped.
 
 ```pcl
-persona IDENTIFIER {
-  name: "Display Name"
-  version: "1.0.0"
+persona Auditor {
+  intent: "review a diff for security issues"   // the one that matters most
+  tone: critical             // formal, professional, friendly, creative,
+                             // critical, balanced, concise, direct, casual,
+                             // socratic
+  depth: thorough            // shallow, standard, detailed, thorough,
+                             // exhaustive
+  verbosity: concise         // minimal, concise, normal, detailed, verbose
+  output_format: markdown    // prose, markdown, json, yaml, code, table,
+                             // RFC, PRD, ADR, C4
+  temperature: 0.2
+  max_tokens: 4096
+  provider: anthropic        // one source; providers { } for several
+  prompt_cache: true
 
-  metadata: {
-    category: "category_name"
-    description: "Brief description"
-    author: "Author Name"
+  skills {
+    "OWASP Top 10"
+    "threat modelling"
   }
 
-  config: {
-    model: "model-name"
-    temperature: 0.7
-    max_tokens: 2000
+  constraints {
+    "never quote a secret"
   }
 
-  prompts: {
-    system: """System prompt content"""
-    user: """User prompt template"""
+  tags {
+    security
   }
 }
 ```
 
-### Example
+### What each group is for
+
+| Group         | Keys                                                                                 | Applied by                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Behaviour     | `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens` | the system prompt and the request                                                                                                            |
+| Model         | `tier`, `prompt_cache`                                                               | the host's tier mapping. **`tier` and a provider choice are mutually exclusive** (`E_SEMANTIC_046`): a tier maps to a model _and_ a provider |
+| Where it runs | `provider:` (one) or `providers { }` (several)                                       | the provider layer (ADR-011, ADR-023)                                                                                                        |
+| Content       | `skills { }`, `constraints { }`, `tags { }`                                          | the system prompt                                                                                                                            |
+| Contract      | `verify { }`, `on_violation:`, `on_stream:`                                          | the verifier layer (ADR-005)                                                                                                                 |
+| Capabilities  | `capabilities: [Search]`, `max_capability_rounds`                                    | the invocation loop (ADR-013)                                                                                                                |
+| Composition   | `extends`, `implements`, `requires(...)`                                             | the single resolution in `compose/`                                                                                                          |
+
+### There is no `config:` and no `prompts:`
+
+A persona's system prompt is **built** from what it declares. There is no key
+that carries prompt text, and model settings are top-level properties:
 
 ```pcl
-persona CODE_REVIEWER {
-  name: "Code Reviewer"
-  version: "2.0.0"
+// ⛔ compiles, applies nothing — both keys are reported as unread
+persona Wrong {
+  config:  { model: "claude-sonnet-4", temperature: 0.3 }
+  prompts: { system: """You are an expert reviewer.""" }
+}
 
-  metadata: {
-    category: "development"
-    description: "Expert code reviewer focusing on quality and security"
-    author: "PCL Team"
-    tags: ["code-review", "security", "quality"]
-  }
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.3
-    max_tokens: 4000
-    thinking_budget: 10000
-  }
-
-  prompts: {
-    system: """
-    You are an expert code reviewer with deep knowledge of:
-    - Software design patterns and best practices
-    - Security vulnerabilities (OWASP Top 10)
-    - Performance optimization
-    - Code maintainability and readability
-
-    Review code thoroughly and provide actionable feedback.
-    """
-  }
+// ✅ the same intent, in the form the runtime reads
+persona Right {
+  intent: "review code as an expert reviewer"
+  temperature: 0.3
+  tier: deep
 }
 ```
 
-### Property Reference
-
-| Property   | Type   | Required | Description                      |
-| ---------- | ------ | -------- | -------------------------------- |
-| `name`     | String | ✅       | Display name for the persona     |
-| `version`  | String | ✅       | Semantic version (e.g., "1.0.0") |
-| `metadata` | Object | ✅       | Metadata information             |
-| `config`   | Object | ❌       | Model configuration              |
-| `prompts`  | Object | ✅       | System and user prompts          |
+`name`, `version`, `description`, `author`, `license` are **registry**
+metadata: published by `pcl registry create`, never applied at runtime.
 
 ---
 
-## Team Declarations
-
-Teams group multiple personas together with coordination logic.
-
-### Basic Syntax
+## Team
 
 ```pcl
-team IDENTIFIER {
-  name: "Team Name"
-  description: "Team description"
-
-  members: [
-    PERSONA_ID,
-    ANOTHER_PERSONA_ID
-  ]
-
-  coordinator: COORDINATOR_PERSONA_ID
-
-  config: {
-    merge_mode: "consensus"
-    voting_threshold: 0.66
+team Review {
+  members: [Auditor, Writer]
+  primary: Auditor
+  merge: consensus
+  quorum: 2/2
+  conflict: Auditor > Writer
+  delegate {
+    security: Auditor
+    "release-notes": Writer
   }
 }
 ```
 
-### Example
+A team reads `members`, `primary`, `merge`, `weights { }`, `quorum`,
+`conflict` and `delegate { }`. Anything else is reported — `personas:`,
+`coordinator:` and `mergeMode:` used to compile clean and produce a team with
+no members.
+
+### Merge modes
+
+Seven pick **one** answer and consult `conflict:`; five **combine** every
+answer.
+
+| Picks one                                                                  | Combines all                                          |
+| -------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `primary`, `majority`, `weighted`, `vote`, `roundrobin`, `random`, `chain` | `consensus`, `append`, `debate`, `dissent`, `compare` |
+
+Modes are **lower-case**. `merge: debate` is refused — it used to compile and
+silently mean `primary`.
+
+`merge: weighted` requires a `weights { }` block, and the block requires the
+mode (`E_SEMANTIC_058`):
 
 ```pcl
-team SECURITY_REVIEW {
-  name: "Security Review Team"
-  description: "Comprehensive security analysis team"
-
-  members: [
-    SECURITY_ANALYST,
-    CODE_REVIEWER,
-    PENETRATION_TESTER
-  ]
-
-  coordinator: SECURITY_LEAD
-
-  config: {
-    merge_mode: "consensus"
-    voting_threshold: 0.75
-    parallel_execution: true
-  }
-}
-```
-
-### Merge Modes
-
-| Mode         | Description                     |
-| ------------ | ------------------------------- |
-| `primary`    | Use first persona's response    |
-| `consensus`  | Require agreement from majority |
-| `weighted`   | Weight responses by confidence  |
-| `sequential` | Execute in order, pass results  |
-| `parallel`   | Run all simultaneously          |
-
----
-
-## Workflow Declarations
-
-Workflows define multi-step processes with conditional logic and error handling.
-
-### Basic Syntax
-
-```pcl
-workflow IDENTIFIER {
-  name: "Workflow Name"
-  description: "Workflow description"
-
-  config: {
-    timeout: 300000
-    retry_attempts: 3
-    error_handling: "stop"
-  }
-
-  steps: [
-    {
-      id: "step1"
-      persona: PERSONA_ID
-      input: { /* input data */ }
-      conditions: { /* conditional logic */ }
-    }
-  ]
-}
-```
-
-### Example
-
-```pcl
-workflow CODE_REVIEW_PROCESS {
-  name: "Automated Code Review"
-  description: "Multi-stage code review with security checks"
-
-  config: {
-    timeout: 600000  // 10 minutes
-    retry_attempts: 2
-    error_handling: "continue"
-  }
-
-  steps: [
-    {
-      id: "static_analysis"
-      persona: CODE_ANALYZER
-      input: {
-        code: "{{ input.code }}",
-        language: "{{ input.language }}"
-      }
-    },
-    {
-      id: "security_scan"
-      persona: SECURITY_ANALYST
-      input: {
-        code: "{{ input.code }}",
-        findings: "{{ steps.static_analysis.output }}"
-      },
-      conditions: {
-        run_if: "steps.static_analysis.success"
-      }
-    },
-    {
-      id: "final_review"
-      persona: CODE_REVIEWER
-      input: {
-        code: "{{ input.code }}",
-        static_results: "{{ steps.static_analysis.output }}",
-        security_results: "{{ steps.security_scan.output }}"
-      }
-    }
-  ]
+team Panel {
+  members: [Auditor, Writer]
+  merge: weighted
+  weights { Auditor: 0.7  Writer: 0.3 }
 }
 ```
 
 ---
 
-## Configuration Blocks
+## Workflow
 
-Configuration blocks specify model parameters and runtime settings.
+A workflow is built from operators, not from statements.
 
-### Structure
+The step expression goes under `steps:`. A bare expression in the body is a
+parse error — `steps:` is what tells the parser a workflow expression follows,
+and the keys around it (`timeout`, `retry`, `on_failure`) are what make the
+run governed.
 
 ```pcl
-config: {
-  // Model selection
-  model: "model-name"
+workflow Release {
+  steps: Auditor -> Writer                   // sequence
+  timeout: 60s
+}
 
-  // Generation parameters
-  temperature: 0.7       // 0.0-1.0 (creativity)
-  max_tokens: 2000       // Max response length
-  top_p: 0.9            // Nucleus sampling
-  frequency_penalty: 0.0 // Reduce repetition
-  presence_penalty: 0.0  // Encourage diversity
+workflow Wide {
+  steps: (Auditor || Reviewer) -> Writer     // parallel, then sequence
+}
 
-  // Extended thinking (Claude)
-  thinking_budget: 10000 // Extended thinking tokens
-
-  // Timeouts and retries
-  timeout: 30000        // Milliseconds
-  retry_attempts: 3     // Number of retries
-  retry_delay: 1000     // Delay between retries
-
-  // Streaming
-  stream: false         // Enable response streaming
+workflow Bounded {
+  steps: Writer <->(3) Auditor               // feedback loop, bound required
+  on_failure: fail
 }
 ```
+
+A workflow body reads `input`, `output`, `steps`, `timeout`, `retry`,
+`fallback`, `when`, `gates { }` and `on_failure`.
+
+| Operator         | Meaning                                                 |
+| ---------------- | ------------------------------------------------------- |
+| `A -> B`         | B runs after A                                          |
+| `A \|\| B`       | A and B run in parallel                                 |
+| `A \| B`         | choice                                                  |
+| `A ~> B`         | asynchronous hand-off                                   |
+| `A <->(N) B`     | bounded feedback, **N is mandatory** (`E_SEMANTIC_011`) |
+| `A >>> B`        | streamed hand-off                                       |
+| `A :: B`         | scoped step                                             |
+| `loop X times N` | bounded repetition                                      |
+| `gate(a, b)`     | a step gated by host-registered verifiers               |
+
+Every iteration carries a bound. That is not a style rule: the worst-case
+number of model calls has to be readable from the file.
 
 ---
 
-## Prompt Blocks
-
-Prompts define the instructions sent to the AI model.
-
-### System Prompts
-
-System prompts set the persona's behavior and expertise:
+## Skill
 
 ```pcl
-prompts: {
-  system: """
-  You are an expert [role] with deep knowledge of:
-  - Skill 1
-  - Skill 2
-  - Skill 3
+skill SecureCoding {
+  category: "security"
+  instructions: "Flag any unparameterised query."
+  items: ["input validation", "output encoding"]
 
-  Your approach:
-  1. Analyze thoroughly
-  2. Provide clear explanations
-  3. Suggest best practices
-  """
+  constraints {
+    "cite the line number"
+  }
+}
+
+persona Dev requires(SecureCoding) {
+  intent: "write and review application code"
 }
 ```
 
-### User Prompt Templates
-
-User prompts can include template variables:
-
-````pcl
-prompts: {
-  user: """
-  Review the following {{ language }} code:
-
-  ```{{ language }}
-  {{ code }}
-````
-
-Focus on: {{ focus_areas }}
-"""
-}
-
-````
-
-### Multi-line Strings
-
-PCL supports three string formats:
-
-1. **Triple-quoted strings** (preserves formatting):
-   ```pcl
-   """
-   Multi-line
-   content
-   """
-````
-
-2. **Raw strings** (no escape sequences):
-
-   ```pcl
-   r"C:\path\to\file.txt"
-   ```
-
-3. **Template strings** (with interpolation):
-   ```pcl
-   `Hello ${name}, welcome!`
-   ```
-
----
-
-## Expressions
-
-### Literals
-
-```pcl
-// Strings
-"double quotes"
-'single quotes'
-"""triple quotes for multi-line"""
-`template ${variable} string`
-
-// Numbers
-42          // Integer
-3.14        // Float
-0xFF        // Hexadecimal
-0b1010      // Binary
-
-// Booleans
-true
-false
-
-// Null
-null
-```
-
-### Operators
-
-| Category   | Operators                        | Example              |
-| ---------- | -------------------------------- | -------------------- |
-| Arithmetic | `+`, `-`, `*`, `/`, `%`, `**`    | `2 + 2`, `x * y`     |
-| Comparison | `==`, `!=`, `<`, `>`, `<=`, `>=` | `age >= 18`          |
-| Logical    | `&&`, `\|\|`, `!`                | `a && b`, `!valid`   |
-| String     | `+` (concat)                     | `"Hello " + "World"` |
-
-### Built-in Functions
-
-```pcl
-// String operations
-len("text")           // Length
-upper("text")         // Uppercase
-lower("text")         // Lowercase
-trim("  text  ")      // Remove whitespace
-
-// Array operations
-len([1, 2, 3])        // Array length
-concat([1], [2, 3])   // Concatenate arrays
-
-// Type checking
-typeof(value)         // Get type name
-```
+A skill is composed into a persona with `requires(...)`: it contributes its
+instructions, items, constraints and contract bindings, and each contribution
+is attributed to the fragment it came from.
 
 ---
 
 ## Comments
 
-PCL supports three comment styles:
-
-### Line Comments
-
 ```pcl
-// This is a line comment
-persona MY_PERSONA {  // Inline comment
-  name: "Example"
-}
-```
+// line comment
 
-### Block Comments
+/* block
+   comment */
 
-```pcl
-/*
- * This is a
- * block comment
- */
-persona MY_PERSONA {
-  /* Inline block */
-  name: "Example"
-}
-```
-
-### Documentation Comments
-
-```pcl
-/// This persona handles code reviews
-/// @category development
-/// @version 2.0.0
-persona CODE_REVIEWER {
-  // ...
-}
+/// documentation comment, attached to the declaration below
+persona Documented { intent: "x" }
 ```
 
 ---
 
-## Identifiers
+## Identifiers and reserved words
 
-### Naming Conventions
+Identifiers are letters, digits and `_`, not starting with a digit.
+`UPPER_SNAKE` and `PascalCase` are both common for personas; the compiler does
+not care.
 
-| Type      | Format             | Example          |
-| --------- | ------------------ | ---------------- |
-| Personas  | `UPPER_SNAKE_CASE` | `CODE_REVIEWER`  |
-| Teams     | `UPPER_SNAKE_CASE` | `SECURITY_TEAM`  |
-| Workflows | `UPPER_SNAKE_CASE` | `REVIEW_PROCESS` |
-| Variables | `snake_case`       | `user_input`     |
-| Types     | `PascalCase`       | `PersonaType`    |
-
-### Reserved Keywords
-
-The following keywords are reserved and cannot be used as identifiers:
-
-**Declarations**: `persona`, `team`, `workflow`, `skill`, `type`, `interface`, `enum`, `fn`
-
-**Control Flow**: `if`, `else`, `match`, `for`, `while`, `break`, `continue`, `return`
-
-**Modifiers**: `pub`, `priv`, `async`, `static`
-
-**Literals**: `true`, `false`, `null`
-
-**Operators**: `and`, `or`, `not`, `in`, `is`
+Contextual keywords — `skills`, `constraints`, `tags`, `members`, `steps`,
+`timeout`, `retry`, `fallback`, `quorum`, `conflict`, `weights`, `topic`,
+`depth`, `verbosity`, `tone`, `context`, `lang`, `trace`, `audit`, `times`,
+`until` — are recognised by position, so a property of the same name still
+parses.
 
 ---
 
-## Type System
+## What PCL deliberately does not have
 
-### Basic Types
+This section exists because the page it replaces taught several of these.
 
-| Type     | Description     | Example            |
-| -------- | --------------- | ------------------ |
-| `String` | Text values     | `"Hello"`          |
-| `Int`    | Integers        | `42`               |
-| `Float`  | Decimal numbers | `3.14`             |
-| `Bool`   | Boolean values  | `true`, `false`    |
-| `Array`  | Lists           | `[1, 2, 3]`        |
-| `Object` | Key-value maps  | `{ key: "value" }` |
+| Not in PCL                  | Why, and what to write                                                                                                                    |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `try` / `catch`             | failure is declarative: `on_failure: fail \| escalate(P, N) \| fallback` (ADR-003)                                                        |
+| `if` / `else` in a workflow | `when:` preconditions, `\|` choice, `gate()`                                                                                              |
+| `fn` with a body            | PCL declares and governs; the **host** executes. A capability is declared (`capability Search { }`) and implemented by the host (ADR-013) |
+| A command or path to run    | a `.pcl` file never names something to execute. `gate: "npm test"` was rejected for exactly this                                          |
+| Unbounded loops             | every iterative construct carries a bound                                                                                                 |
 
-### Optional Types
-
-```pcl
-let maybe_value: String? = null;  // Optional string
-```
-
-### Generic Types
-
-```pcl
-Array<String>   // Array of strings
-Map<String, Int>  // Map with string keys and integer values
-```
+The reasoning behind the last four is one decision, not four: PCL promises
+that the worst-case cost and the observable effect of a file can be decided
+**at compile time**. A construct that would require running the program to
+know them does not get in.
 
 ---
 
-## Error Handling
+## See also
 
-### Try-Catch Blocks
-
-```pcl
-workflow SAFE_PROCESS {
-  steps: [
-    {
-      id: "risky_operation"
-      persona: PROCESSOR
-      error_handling: {
-        strategy: "retry"
-        max_attempts: 3
-        fallback: {
-          persona: SAFE_FALLBACK
-        }
-      }
-    }
-  ]
-}
-```
-
-### Workflow Error Strategies
-
-| Strategy   | Behavior                       |
-| ---------- | ------------------------------ |
-| `stop`     | Stop execution on error        |
-| `continue` | Skip failed step, continue     |
-| `retry`    | Retry with exponential backoff |
-| `fallback` | Use alternate persona          |
-
----
-
-## Best Practices
-
-### 1. Use Descriptive Names
-
-✅ **Good**:
-
-```pcl
-persona CODE_SECURITY_ANALYST {
-  name: "Code Security Analyst"
-}
-```
-
-❌ **Bad**:
-
-```pcl
-persona CSA {
-  name: "CSA"
-}
-```
-
-### 2. Version Your Personas
-
-```pcl
-persona MY_PERSONA {
-  version: "2.1.0"  // Major.Minor.Patch
-}
-```
-
-### 3. Document Complex Logic
-
-```pcl
-workflow COMPLEX_PROCESS {
-  // First, analyze the input for potential issues
-  // This step is critical for security validation
-  steps: [
-    {
-      id: "security_check"
-      // ...
-    }
-  ]
-}
-```
-
-### 4. Use Configuration Defaults
-
-```pcl
-config: {
-  temperature: 0.7     // Default for balanced creativity
-  max_tokens: 2000     // Sufficient for most tasks
-  timeout: 30000       // 30 seconds
-}
-```
-
----
-
-## Complete Example
-
-Here's a full PCL program demonstrating multiple features:
-
-```pcl
-// Security code review system
-persona SECURITY_ANALYST {
-  name: "Security Analyst"
-  version: "1.0.0"
-
-  metadata: {
-    category: "security"
-    description: "Identifies security vulnerabilities in code"
-    tags: ["security", "owasp", "vulnerabilities"]
-  }
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.3
-    max_tokens: 3000
-  }
-
-  prompts: {
-    system: """
-    You are a security expert specializing in:
-    - OWASP Top 10 vulnerabilities
-    - Secure coding practices
-    - Common attack vectors
-
-    Analyze code for security issues and provide remediation guidance.
-    """
-  }
-}
-
-persona CODE_REVIEWER {
-  name: "Code Reviewer"
-  version: "1.0.0"
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.5
-  }
-
-  prompts: {
-    system: """Expert code reviewer focusing on quality and maintainability."""
-  }
-}
-
-team REVIEW_TEAM {
-  name: "Complete Review Team"
-
-  members: [
-    SECURITY_ANALYST,
-    CODE_REVIEWER
-  ]
-
-  config: {
-    merge_mode: "sequential"
-  }
-}
-
-workflow CODE_REVIEW {
-  name: "Automated Code Review"
-
-  config: {
-    timeout: 300000
-    retry_attempts: 2
-  }
-
-  steps: [
-    {
-      id: "security"
-      persona: SECURITY_ANALYST
-      input: { code: "{{ input.code }}" }
-    },
-    {
-      id: "quality"
-      persona: CODE_REVIEWER
-      input: {
-        code: "{{ input.code }}",
-        security_findings: "{{ steps.security.output }}"
-      }
-    }
-  ]
-}
-```
-
----
-
-## See Also
-
-- [Formal Grammar Specification](../../src/grammar/pcl.ebnf) - EBNF grammar
-- [Getting Started Guide](../guides/GETTING-STARTED.md) - Beginner tutorial
-- [Language Reference](LANGUAGE.md) - Detailed language semantics
-- [Error Codes](ERROR-CODES.md) - Error reference
-- [Examples](../examples/) - Code examples
-
----
-
-**Questions?** See the [PCL Documentation](../README.md) for more information.
+- **[LANGUAGE.md](LANGUAGE.md)** — the full specification, with the grammar
+- **[ERROR-CODES.md](ERROR-CODES.md)** — every diagnostic, with its fix
+- **[PERSONA-FORMATS.md](PERSONA-FORMATS.md)** — the JSON and YAML spellings

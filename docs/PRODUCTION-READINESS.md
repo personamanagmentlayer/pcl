@@ -8,7 +8,16 @@
 
 ## Executive Summary
 
-PCL has **excellent architectural foundations**, comprehensive documentation, 100% standards compliance, and **production-grade testing infrastructure**. With **5,720 tests** (96.3% pass rate) and **50%+ coverage**, PCL is rapidly approaching production readiness.
+PCL has solid architectural foundations, extensive documentation and a large
+test suite.
+
+> **Figures withdrawn, 2026-10-16.** This paragraph carried "100% standards
+> compliance", "5,720 tests (96.3% pass rate)" and "50%+ coverage". The
+> compliance percentage was never computed by anything (see
+> [STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md)), and the other two were
+> a snapshot that drifted. Numbers belong in one place, with the command that
+> produced them and the date they were produced — not restated in prose that
+> nothing updates.
 
 **Current Production Readiness Score: 78/100** (+33 from 2026-01-23)
 
@@ -27,7 +36,7 @@ PCL has **excellent architectural foundations**, comprehensive documentation, 10
 - ✅ **8 LLM Providers** - Mock, Claude, OpenAI, Gemini, DeepSeek, Ollama, Azure, Bedrock
 - ✅ **IDE Support** - Full LSP, VSCode extension, syntax highlighting
 - ✅ **Skills Ecosystem** - Agent Skills and Claude Code compatibility
-- ✅ **Standards Compliance** - RFC 7807, OpenTelemetry, SLO tracking (100%)
+- ✅ **Standards mechanisms** - RFC 7807, OpenTelemetry, SLO tracking implemented and tested (no certification, and no launcher for the HTTP surface)
 
 ### Documentation (Excellent)
 
@@ -303,9 +312,9 @@ npm run build
 **Public Resources:**
 
 - [GitHub Issues](https://github.com/personalayer/pcl/issues)
-- [API Documentation](docs/api/)
-- [Getting Started Guide](docs/guides/GETTING-STARTED-CURRENT.md)
-- [Standards Compliance](docs/STANDARDS-COMPLIANCE.md)
+- API Documentation _(not written)_
+- [Getting Started Guide](guides/GETTING-STARTED-CURRENT.md)
+- [Standards Compliance](STANDARDS-COMPLIANCE.md)
 
 ### Reporting Issues
 
@@ -388,7 +397,7 @@ If you discover production-readiness issues:
 **Strengths:**
 
 - ✅ **Excellent architecture and design patterns**
-- ✅ **100% standards compliance** (RFC 7807, OpenTelemetry, SLO)
+- ✅ **Standards mechanisms implemented** (RFC 7807, OpenTelemetry, SLO) — see the caveats in STANDARDS-COMPLIANCE.md
 - ✅ **Comprehensive documentation** + testing guides
 - ✅ **Strong security model**
 - ✅ **Production-grade testing** (5,720 tests, 96.3% pass rate)
@@ -417,4 +426,4 @@ If you discover production-readiness issues:
 
 **Questions?** Open an issue on [GitHub](https://github.com/personalayer/pcl/issues)
 
-**Want to help?** See [Testing Roadmap](docs/testing/COVERAGE_ROADMAP.md) for Phase 2-3 tasks
+**Want to help?** See [Testing Roadmap](testing/COVERAGE_ROADMAP.md) for Phase 2-3 tasks

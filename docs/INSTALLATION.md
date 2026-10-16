@@ -265,7 +265,7 @@ npm run test:watch
 - **Vitest**: Testing framework
 - **TypeScript**: Type checking
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for detailed setup.
+See DEVELOPMENT.md _(not written)_ for detailed setup.
 
 ---
 
@@ -377,7 +377,7 @@ Remove the completion lines added to your shell configuration files (`.bashrc`, 
 - **[Quick Start Guide](QUICK_START.md)** - Get started quickly
 - **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Detailed tutorial
 - **[Core Concepts](CORE_CONCEPTS.md)** - Learn the fundamentals
-- **[CLI Commands](COMMANDS.md)** - Command reference
+- **CLI Commands _(not written)_** - Command reference
 
 ---
 

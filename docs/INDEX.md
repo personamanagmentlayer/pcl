@@ -1,431 +1,121 @@
-# PCL Documentation Index
+# Documentation index
+
+**Generated from the files that exist.** Last rebuilt: 2026-10-16.
+
+> This page used to list **146 links, 86 of which pointed at nothing** —
+> an `api/` reference, a `GOVERNANCE/` directory, a `SPEC/` directory, a
+> `test/` tree and a dozen guides, none of which exist. An index is the
+> one document whose entire job is to be true about what exists, so this
+> one is now generated from the tree and guarded by
+> `tests/docs/links-resolve.test.ts`.
+
+Start with **[README.md](README.md)**.
+
+## Top level
+
+- **[PCL Integration with AI Platforms](AI_PLATFORM_INTEGRATION.md)** — This guide shows how to integrate PCL with various AI platforms and assistants.
+- **[PCL Build System & Package Manager](BUILD-SYSTEM.md)** — The PCL Build System provides a comprehensive solution for managing PCL projects, including:
+- **[Claude Quick Reference Card for PCL](CLAUDE-QUICK-REFERENCE.md)**
+- **[PCL Copilot Quick Reference Card](COPILOT-QUICK-REFERENCE.md)**
+- **[PCL Core Concepts](CORE_CONCEPTS.md)** — pcl
+- **[PCL Features](FEATURES.md)** — - ✅ Parse PCL files to AST
+- **[Governance Model for PCL Skills](GOVERNANCE_MODEL.md)** — Comprehensive governance framework for AI personas using the PCL Standard Library, ensuring security, compliance, and auditability.
+- **[How PCL Works: Architecture & Internals](HOW_PCL_WORKS.md)** — 1. Overview
+- **[PCL Installation Guide](INSTALLATION.md)** — bash
+- **[PCL MCP Integration Guide](MCP_INTEGRATION_GUIDE.md)** — PCL integrates with the Model Context Protocol (MCP) to expose personas, teams, and workflows as tools and resources for IDE clients…
+- **[Memory & Context Management Guide](MEMORY_CONTEXT.md)** — 1. Overview
+- **[PCL Observability Guide](OBSERVABILITY.md)** — 1. Overview
+- **[PCL Documentation Organization](ORGANIZATION.md)** — This document describes the organization of PCL documentation to make it easy to find what you need.
+- **[Persona Building Guide](PERSONA_BUILDING_GUIDE.md)** — A guide for designing AI personas with the standard library's 213 expert
+- **[PCL Production Readiness Status](PRODUCTION-READINESS.md)** — PCL has solid architectural foundations, extensive documentation and a large
+- **[PCL Project Structure](PROJECT-STRUCTURE.md)** — This document describes the organization of the PCL project directory.
+- **[PCL Provider System](PROVIDERS.md)** — The PCL Provider System enables seamless integration with multiple AI model providers (Anthropic, OpenAI, Google, etc.) through a…
+- **[PCL Quick Start](QUICK_START.md)** — Every command and every snippet on this page was run against this version of
+- **[PCL and the standards it follows](STANDARDS-COMPLIANCE.md)** — PCL implements industry-standard practices for error handling, observability
+- **[VS Code Configuration Guide for PCL](VSCODE_SETUP.md)** — This directory contains VS Code workspace configuration for optimal development experience with PCL (Persona Control Language).
+
+## Reference — the language itself
+
+- **[PCL command reference](reference/COMMANDS.md)** — A command is an operation on a live runtime: it activates a persona,
+- **[PCL Error Code Reference](reference/ERROR-CODES.md)** — This document provides a comprehensive reference for all error and warning codes in the PCL (Persona Control Language) compiler.
+- **[PCL Language Reference](reference/LANGUAGE.md)** — 1. Lexical Grammar
+- **[Persona definition formats](reference/PERSONA-FORMATS.md)** — A persona can be written in .pcl, .yaml / .yml, .json or
+- **[PCL Syntax — quick reference](reference/SYNTAX.md)** — A .pcl file is a sequence of declarations. Order does not matter: a persona
+
+## Guides
+
+- **[Composition and inheritance: sharing a persona's governed parts](guides/COMPOSITION.md)** — PCL has two ways to share, and they do different jobs:
+- **[PCL Event System Guide](guides/EVENT-SYSTEM.md)** — The PCL runtime emits a single, typed RuntimeEvent union covering persona,
+- **[Getting Started with PCL (Current Features)](guides/GETTING-STARTED-CURRENT.md)** — PCL is currently in Phase 1 completion with these working features:
+- **[Getting Started with PCL](guides/GETTING-STARTED.md)** — 1. What is PCL?
+- **[Governed Execution: Host Integration Guide](guides/GOVERNED-EXECUTION.md)** — This guide shows how a host application runs PCL workflows whose progress
+- **[Grammar Update Guide for PCL Contributors](guides/GRAMMAR-UPDATES.md)** — This guide explains when and how to update the PCL grammar when adding new language features.
+- **[Hot reload and persona swapping](guides/HOT-RELOAD.md)** — Edit a persona file, save it, and keep the conversation. A swap replaces what the
+- **[JSON File Backend - Database-Free Local Registry](guides/JSON-FILE-BACKEND.md)** — The JSON File Backend provides a simple, dependency-free way to persist your PCL registry locally without requiring PostgreSQL or SQLite.
+- **[Migration Guide: Bounded Feedback Loops and Verified Constraints](guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md)** — This release makes two guarantees explicit that PCL previously implied without
+- **[Multi-Language Integration Guide](guides/MULTI-LANGUAGE.md)** — PCL is a language-agnostic persona definition system. While it's written in TypeScript, you can use PCL-defined personas in any…
+- **[Quick Start - Local Development (No Database Required!)](guides/QUICK-START-LOCAL.md)** — Get started with PCL registry in under 1 minute - no database installation needed!
+- **[PCL Registry Usage Guide](guides/REGISTRY-USAGE.md)** — Complete guide to using the PCL Registry System for managing AI personas, teams, workflows, and skills.
+- **[Testing Architecture: scripts/ vs tests/](guides/TESTING-ARCHITECTURE.md)** — - Unit tests (.test.ts) - Test individual components
+- **[VS Code Setup Guide for PCL Development](guides/VSCODE-SETUP.md)** — Complete guide to configuring Visual Studio Code for optimal PCL development experience.
+
+## API
+
+- **[PCL Code Generator API Documentation](api/CODEGEN.md)** — The PCL code generator transforms validated AST into various output formats. It supports multiple languages and use cases through a…
+- **[Events API Reference](api/EVENTS.md)** — Complete reference for the PCL Runtime event system: the RuntimeEvent union
+- **[Parser Enhancement Quick Reference](api/PARSER-QUICK-REFERENCE.md)** — typescript
+- **[PCL Parser API Documentation](api/PARSER.md)** — The PCL parser is a hand-written recursive descent parser that transforms PCL source code into an Abstract Syntax Tree (AST). It…
+- **[PCL Registry System Architecture](api/REGISTRY-ARCHITECTURE.md)** — The PCL Registry System is a multi-backend, distributed, enterprise-grade storage and retrieval system for personas, teams, workflows,…
+- **[PCL Registry System v2.0](api/REGISTRY-SYSTEM.md)** — The PCL Registry System is a production-ready, multi-backend storage solution for managing personas, teams, workflows, and skills. It…
+- **[PCL Semantic Analyzer API Documentation](api/SEMANTIC.md)** — The PCL semantic analyzer performs type checking, symbol resolution, and constraint validation on parsed AST. It ensures programs are…
+
+## Skills
+
+- **[Agent Skills Specification Compatibility](skills/AGENT-SKILLS-COMPATIBILITY.md)** — PCL is fully compatible with the Agent Skills specification, enabling PCL personas to use skills from the broader AI agent ecosystem.
+- **[Claude Code Skill Compatibility](skills/CLAUDE-CODE-COMPATIBILITY.md)** — PCL Skills are designed to be fully compatible with Claude Code's SKILL.md format, allowing seamless integration between both systems.
+- **[PCL Skills CLI - Complete Usage Guide](skills/CLI-USAGE.md)** — The PCL Skills CLI provides comprehensive command-line tools for managing skills in both Agent Skills and Claude Code formats. Import,…
+- **[PCL Skill Authoring Guide](skills/SKILL-AUTHORING-GUIDE.md)** — 1. Introduction
+- **[Skill Composition Patterns](skills/SKILL-COMPOSITION-PATTERNS.md)** — 1. Introduction
+- **[Skill Marketplace Guidelines](skills/SKILL-MARKETPLACE-GUIDELINES.md)** — 1. Introduction
+- **[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** — Complete guide for integrating and using skills from the PCL Standard Library in your AI personas.
+- **[Skill Runtime System](skills/SKILL_RUNTIME.md)** — Complete guide to PCL's skill runtime system - loading, compiling, merging, and executing skills with personas.
+
+## Quick reference
+
+- **[PCL Build System - Quick Reference](quickref/BUILD-QUICK-REF.md)** — bash
+- **[🚀 Quick Start Guide](quickref/QUICKSTART.md)** — This guide will walk you through installing PCL, writing your first persona, and running it through the compiler.
+- **[PCL Skills CLI - Quick Reference](quickref/SKILLS-CLI-QUICK-REF.md)** — bash
+
+## MCP integration
+
+- **[Model Context Protocol (MCP) Integration](mcp/README.md)** — PCL now supports the Model Context Protocol (MCP), enabling seamless integration with Claude Code, Cursor, VS Code, and other…
+- **[Claude Code Integration Guide](mcp/claude-code-integration.md)** — Connect PCL personas to Claude Code via the Model Context Protocol (MCP).
+
+## changelog
+
+- **[Changelog - 2026-01-18](changelog/CHANGELOG-2026-01-18.md)** — Successfully implemented and fixed a zero-dependency JSON File backend for the PCL registry system, making it possible to use the…
+
+## examples/skills/python-expert
+
+- **[Python Expert](examples/skills/python-expert/SKILL.md)** — You are an expert Python developer with deep knowledge of Python 3.10+ features, standard library best practices, and modern development…
+
+## providers
 
-Complete guide to all PCL documentation, organized by topic and phase.
+- **[PCL Providers Guide](providers/README.md)** — Complete guide to using AI providers in PCL (Persona Configuration Language).
+- **[Provider Examples](providers/examples.md)** — Complete working examples for all PCL providers.
+- **[Migration Guide: Provider System Updates](providers/migration.md)** — Guide for upgrading to PCL's enhanced provider system with 8 providers and advanced features.
+- **[Provider Quick Reference](providers/quick-reference.md)** — Fast reference for PCL provider usage.
+- **[Provider Troubleshooting Guide](providers/troubleshooting.md)** — Solutions to common issues when using PCL providers.
 
----
+## registry
 
-## 🚀 Getting Started
+- **[🎉 Database-Free PCL Registry - Complete Guide](registry/DATABASE-FREE-REGISTRY.md)** — We created a JSON File Backend that stores everything in a simple, human-readable JSON file.
+- **[PCL Registry - Quick Reference](registry/REGISTRY-CHEATSHEET.md)** — bash
+- **[PCL Registry CLI - Test Results](registry/TEST-RESULTS.md)** — Successfully tested the database-free PCL registry with the JSON File Backend!
 
-### New Users
-- [Getting Started Guide (Current Features)](guides/GETTING-STARTED-CURRENT.md) - Start here!
-- [README.md](../README.md) - Project overview and quick start
-- [Installation Guide](#installation) - Setup instructions
+## testing
 
-### Core Concepts
-- [PCL Specification v1](../SPEC/PCL_SPEC_v1.md) - Official language specification (RFC-style)
-- [Language Grammar](../SPEC/PCL_GRAMMAR.md) - Formal grammar definition
-- [Type System](../SPEC/PCL_TYPE_SYSTEM.md) - Type system documentation
-
----
-
-## 📚 Phase 1: Core Language (100% Complete)
-
-### Parser & Compiler
-- [Parser Documentation](api/PARSER.md) - Parser API and usage
-- [Semantic Analyzer](api/SEMANTIC.md) - Type checking and analysis
-- [AST Reference](api/AST.md) - Abstract Syntax Tree nodes
-- [Code Generation](api/CODEGEN.md) - Code generation to various formats
-
-### Runtime & Execution
-- [Runtime Documentation](api/RUNTIME.md) - Runtime system overview
-- [Provider System](api/PROVIDERS.md) - LLM provider architecture
-- [Expression Evaluator](api/EXPRESSIONS.md) - Expression evaluation
-
-### Registry System
-- [Registry Architecture](api/REGISTRY.md) - Multi-backend registry
-- [Backend Comparison](api/REGISTRY-BACKENDS.md) - Memory, JSON, SQLite, PostgreSQL
-- [Search & Indexing](api/REGISTRY-SEARCH.md) - Full-text search
-
-### CLI Commands
-- [CLI Reference](api/CLI.md) - Command-line interface
-- [Registry Commands](api/CLI-REGISTRY.md) - 7 registry commands
-
-### Phase 1 Completion
-- [Phase 1.2-1.4 Complete](.roadmap/status/PHASE-1.2-1.4-COMPLETE.md) - Registry completion summary
-
----
-
-## 💻 Phase 2.1: IDE Support (100% Complete)
-
-### Language Server Protocol
-- [LSP Overview](.roadmap/status/PHASE-2.1-COMPLETE.md) - Complete LSP implementation summary
-- [Server Architecture](lsp/SERVER-ARCHITECTURE.md) - LSP server design
-- [Provider System](lsp/PROVIDERS.md) - Individual providers
-
-### LSP Features
-- **Diagnostics** - Real-time error detection
-- **Completion** - IntelliSense with 26 keywords, 13 snippets
-- **Hover** - Documentation on hover (30+ properties)
-- **Definition** - Go to definition (Ctrl+Click)
-- **References** - Find all references
-- **Symbols** - Document outline
-- **Formatting** - Auto-format code
-
-### VSCode Extension
-- [Extension README](../vscode-pcl/README.md) - VSCode extension documentation
-- [Installation Guide](../vscode-pcl/README.md#installation) - Setup instructions
-- [Features Guide](../vscode-pcl/README.md#features) - What the extension provides
-
-### Phase Completion Documents
-- [Phase 2.1 Complete](.roadmap/status/PHASE-2.1-COMPLETE.md) - Full phase summary (700 lines)
-- [Day 1-2 Complete](.roadmap/status/PHASE-2.1-DAY1-2-COMPLETE.md) - Server scaffold
-- [Day 3-5 Complete](.roadmap/status/PHASE-2.1-DAY3-5-COMPLETE.md) - Document manager
-- [Day 6-8 Complete](.roadmap/status/PHASE-2.1-DAY6-8-COMPLETE.md) - Diagnostics
-- [Day 11-13 Complete](.roadmap/status/PHASE-2.1-DAY11-13-COMPLETE.md) - Completion
-- [Day 14-15 Complete](.roadmap/status/PHASE-2.1-DAY14-15-COMPLETE.md) - Hover
-
----
-
-## 🎯 Phase 2.2: Skills Ecosystem (100% Complete)
-
-### Skills Overview
-- [Skills Ecosystem Complete](.roadmap/status/PHASE-2.2-CLAUDE-CODE-SKILLS.md) - Full phase summary (700 lines)
-- [Claude Code Compatibility](skills/CLAUDE-CODE-COMPATIBILITY.md) - Claude Code integration guide (2,800 lines)
-- [Agent Skills Compatibility](skills/AGENT-SKILLS-COMPATIBILITY.md) - agentskills.io integration (1,500 lines)
-
----
-
-## 🛠️ Phase 2.3: Skills CLI (100% Complete)
-
-### Skills CLI Documentation
-
-- [Skills CLI Complete](../PHASE-2.3-COMPLETE.md) - Full phase summary
-- [CLI Usage Guide](skills/CLI-USAGE.md) - Comprehensive CLI documentation (660 lines)
-- [Quick Reference](../SKILLS-CLI-QUICK-REF.md) - Command quick reference
-
-### Skills Commands
-
-- **import** - Import skills from SKILL.md format
-- **export** - Export skills to SKILL.md format
-- **validate** - Validate skills against specifications
-- **list** - List all discovered skills
-- **info** - Show detailed skill information
-
-### Skills CLI Compatibility
-
-- **Agent Skills**: 100% validation support
-- **Claude Code**: 95% validation support
-- **Bidirectional**: Import/export both formats
-
----
-
-## 📦 Phase 2.4: Build System & Package Manager (100% Complete)
-
-### Build System Documentation
-
-- [Build System Complete](../PHASE-2.4-COMPLETE.md) - Full phase summary
-- [Build System Guide](BUILD-SYSTEM.md) - Comprehensive guide (700+ lines)
-- [Quick Reference](../BUILD-QUICK-REF.md) - Command quick reference
-
-### Package Management Commands
-
-- **pcl init** - Initialize new PCL projects
-- **pcl build** - Build projects to multiple formats
-- **pcl install** - Install and manage dependencies
-- **Lock Files** - Reproducible builds with pcl-lock.json
-- **Dependency Resolution** - Automatic transitive dependencies
-
-### Build Output Targets
-
-- **prompt** - Text prompts (.prompt.txt) per persona
-- **json** - JSON representation (.json)
-- **yaml** - YAML representation (.yaml)
-- **typescript** - TypeScript types (.ts)
-- **markdown** - Documentation (.md)
-
-### Build System Features
-
-- NPM-compatible package format
-- Semantic versioning support
-- Version ranges (^, ~, >=, etc.)
-- Circular dependency detection
-- Version conflict detection
-
-### Ecosystem Specifications
-
-- [Agent Skills Spec](https://agentskills.io/specification) - Official Agent Skills specification
-- [Claude Code Skills](https://code.claude.com/docs/en/skills) - Official Claude Code documentation
-- [PCL Skills Format](skills/PCL-SKILLS-FORMAT.md) - PCL native skill format
-
-### Skills Usage
-- [Creating Skills](skills/CREATING-SKILLS.md) - How to write skills
-- [Using Skills](skills/USING-SKILLS.md) - How to use skills in personas
-- [Skill Loader API](../src/skills/skill-loader.ts) - TypeScript API reference
-- [Example Skills](../examples/skills/) - Production-ready examples
-
-### Example Skills
-- [Python Expert](../examples/skills/python-expert/SKILL.md) - Python programming skill (270 lines)
-- More skills coming in standard library
-
-### Compatibility
-- **Agent Skills**: 100% compatible (all required + optional fields)
-- **Claude Code**: 95% compatible (100% core features)
-- **Bidirectional**: Import/export both formats
-- **Progressive Disclosure**: 3-tier loading pattern supported
-
----
-
-## 🏛️ Governance & Compliance
-
-### Security & Standards
-- [Security Model](../GOVERNANCE/PCL_SECURITY_MODEL.md) - ISO 27001/42001 security architecture
-- [Governance Framework](../GOVERNANCE/PCL_GOVERNANCE.md) - ISO 38500 governance
-- [Security Policy](../SECURITY.md) - Security practices and reporting
-
-### Standards Compliance
-- **ISO/IEC 27001** - Information Security Management
-- **ISO/IEC 42001** - AI Management System
-- **OWASP LLM Top 10** - LLM security best practices
-- **EU AI Act** - High-risk AI regulation
-- **NIST SP 800-207** - Zero Trust Architecture
-
-### Compliance Documents
-- [Standards Alignment](../GOVERNANCE/STANDARDS-ALIGNMENT.md) - How PCL meets standards
-- [Risk Classification](../GOVERNANCE/RISK-CLASSIFICATION.md) - AI risk levels
-- [Audit Logging](../GOVERNANCE/AUDIT-LOGGING.md) - Compliance logging
-
----
-
-## 📖 Tutorials & Guides
-
-### Beginner
-- [Getting Started](guides/GETTING-STARTED-CURRENT.md) - Your first PCL program
-- [Basic Personas](guides/BASIC-PERSONAS.md) - Creating simple personas
-- [Type System Basics](guides/TYPES-BASICS.md) - Understanding types
-
-### Intermediate
-- [Team Composition](guides/TEAMS.md) - Multi-agent teams
-- [Workflow Orchestration](guides/WORKFLOWS.md) - Complex workflows
-- [Registry Usage](guides/REGISTRY.md) - Using the registry system
-- [Skills Integration](guides/SKILLS.md) - Using skills from ecosystem
-
-### Advanced
-- [Custom Providers](guides/CUSTOM-PROVIDERS.md) - Building LLM providers
-- [Plugin System](guides/PLUGINS.md) - Extending PCL
-- [Performance Tuning](guides/PERFORMANCE.md) - Optimization techniques
-- [Security Hardening](guides/SECURITY-HARDENING.md) - Production security
-
----
-
-## 🔧 API Reference
-
-### Core APIs
-- [Parser API](api/PARSER.md) - `parse()`, `parseExpression()`, etc.
-- [Semantic API](api/SEMANTIC.md) - `analyze()`, type checking
-- [Runtime API](api/RUNTIME.md) - `createRuntime()`, execution
-- [Registry API](api/REGISTRY.md) - `RegistryManager`, backends
-
-### LSP APIs
-- [LSP Server API](api/LSP-SERVER.md) - Language server API
-- [Document Manager](api/LSP-DOCUMENT-MANAGER.md) - Document lifecycle
-- [Providers](api/LSP-PROVIDERS.md) - Completion, hover, etc.
-
-### Skills APIs
-- [Skill Loader](api/SKILL-LOADER.md) - Load and convert skills
-- [Skill Resolver](api/SKILL-RESOLVER.md) - Resolve skill references
-- [Skill Compiler](api/SKILL-COMPILER.md) - Compile skills
-
-### Code Generation
-- [Code Generator](api/CODEGEN.md) - Generate code
-- [JSON Export](api/CODEGEN-JSON.md) - Export to JSON
-- [YAML Export](api/CODEGEN-YAML.md) - Export to YAML
-- [Markdown Export](api/CODEGEN-MARKDOWN.md) - Documentation generation
-
----
-
-## 📋 Examples
-
-### Basic Examples
-- [Hello World](../examples/hello-world.pcl) - Simplest persona
-- [Simple Persona](../examples/simple-persona.pcl) - Basic structure
-- [Type Examples](../examples/types.pcl) - Type system features
-
-### Advanced Examples
-- [Multi-Agent Team](../examples/team-example.pcl) - Team composition
-- [Complex Workflow](../examples/workflow-example.pcl) - Orchestration
-- [Full Application](../examples/full-app/) - Complete application
-
-### Skill Examples
-- [Python Expert](../examples/skills/python-expert/SKILL.md) - Programming skill
-- [Code Review](../examples/skills/code-review/SKILL.md) - Review skill
-- [Data Analysis](../examples/skills/data-analysis/SKILL.md) - Analysis skill
-
-### Test Examples
-- [Parser Tests](../test/parser/) - Parser test cases
-- [Semantic Tests](../test/semantic/) - Type checker tests
-- [Runtime Tests](../test/runtime/) - Execution tests
-- [Skills Tests](../test/skills/) - Skill loader tests
-
----
-
-## 🛣️ Roadmap & Planning
-
-### Project Roadmap
-- [ROADMAP.md](../.roadmap/ROADMAP.md) - Complete project roadmap
-- [Current Status](../.roadmap/ROADMAP.md#current-focus-2026-01-18) - What's done
-
-### Phase Completion Documents
-- [Phase 0 Complete](../.roadmap/status/PHASE-0-COMPLETE.md) - Foundation
-- [Phase 1 Complete](../.roadmap/status/PHASE-1.2-1.4-COMPLETE.md) - Core language
-- [Phase 2.1 Complete](../.roadmap/status/PHASE-2.1-COMPLETE.md) - LSP
-- [Phase 2.2 Complete](../.roadmap/status/PHASE-2.2-CLAUDE-CODE-SKILLS.md) - Skills
-- [Phase 2.3 Complete](phases/SKILLS-CLI-COMPLETE.md) - Skills CLI
-- [Phase 2.4 Complete](phases/PHASE-2.4-COMPLETE.md) - Build System
-- [Phase 2 Validation](phases/PHASE-2-VALIDATION.md) - Phase 2 validation
-- [Phase 2 Complete](phases/PHASE-2-COMPLETE.md) - Phase 2 summary
-
-### Current Phases (In Progress)
-- [Phase 2.5-2.7 Plan](phases/PHASE-2.5-2.7-PLAN.md) - IDE Extensions, Skills Library, Registry
-- [Phase 2.5-2.7 Progress](phases/PHASE-2.5-2.7-PROGRESS.md) - Current progress
-
-### Session Summaries
-- [Session 2026-01-18 Final](sessions/SESSION-2026-01-18-FINAL.md) - Latest session summary
-- [Session Summary Detailed](sessions/SESSION-SUMMARY-DETAILED.md) - Detailed progress
-
-### Future Plans
-- [Phase 3 Plan](../.roadmap/PHASE-3-PLAN.md) - Advanced features
-
----
-
-## 🧪 Testing & Quality
-
-### Test Suites
-- [Test Overview](../test/README.md) - Testing strategy
-- [Unit Tests](../test/README.md#unit-tests) - Component tests
-- [Integration Tests](../test/README.md#integration-tests) - End-to-end tests
-- [Benchmarks](../test/benchmarks/) - Performance benchmarks
-
-### Quality Assurance
-- [Code Style Guide](../CONTRIBUTING.md#code-style) - Coding standards
-- [Review Process](../CONTRIBUTING.md#review-process) - PR guidelines
-- [Security Testing](../GOVERNANCE/SECURITY-TESTING.md) - Security validation
-
----
-
-## 🤝 Contributing
-
-### Getting Involved
-- [Contributing Guide](../CONTRIBUTING.md) - How to contribute
-- [Code of Conduct](../CODE_OF_CONDUCT.md) - Community guidelines
-- [Development Setup](../CONTRIBUTING.md#development-setup) - Local development
-
-### Community
-- [Discussions](https://github.com/personalayer/pcl/discussions) - Ask questions
-- [Issues](https://github.com/personalayer/pcl/issues) - Report bugs
-- [Pull Requests](https://github.com/personalayer/pcl/pulls) - Contribute code
-
----
-
-## 📜 Legal & Licensing
-
-### Licenses
-- [LICENSE](../LICENSE) - Apache 2.0 license
-- [NOTICE](../NOTICE) - Third-party notices
-- [Copyright](../COPYRIGHT) - Copyright information
-
-### Policies
-- [Security Policy](../SECURITY.md) - Vulnerability reporting
-- [Privacy Policy](../PRIVACY.md) - Data handling
-- [Terms of Use](../TERMS.md) - Usage terms
-
----
-
-## 🔍 Quick Reference
-
-### Quick Start Guides
-
-- [Quickstart Guide](quickref/QUICKSTART.md) - Get started in 5 minutes
-- [Build System Quick Ref](quickref/BUILD-QUICK-REF.md) - Build commands reference
-- [Skills CLI Quick Ref](quickref/SKILLS-CLI-QUICK-REF.md) - Skills commands reference
-
-### Common Tasks
-
-| Task | Documentation |
-|------|---------------|
-| Install PCL | [README.md](../README.md#installation) |
-| Quick Start | [Quickstart Guide](quickref/QUICKSTART.md) |
-| Create first persona | [Getting Started](guides/GETTING-STARTED-CURRENT.md) |
-| Initialize PCL project | [Build System Guide](BUILD-SYSTEM.md) |
-| Build PCL project | [Build Quick Ref](quickref/BUILD-QUICK-REF.md) |
-| Install dependencies | [Build System Guide](BUILD-SYSTEM.md) |
-| Use VSCode extension | [Extension README](../vscode-pcl/README.md) |
-| Import Agent Skills | [Agent Skills Guide](skills/AGENT-SKILLS-COMPATIBILITY.md) |
-| Import Claude Code skills | [Claude Code Guide](skills/CLAUDE-CODE-COMPATIBILITY.md) |
-| Manage skills | [Skills CLI Quick Ref](quickref/SKILLS-CLI-QUICK-REF.md) |
-| Set up registry | [Registry Guide](guides/REGISTRY.md) |
-| Run tests | [Testing Guide](../test/README.md) |
-| Deploy to production | [Deployment Guide](guides/DEPLOYMENT.md) |
-
-### API Quick Links
-
-| API | Link |
-|-----|------|
-| `parse()` | [Parser API](api/PARSER.md#parse) |
-| `analyze()` | [Semantic API](api/SEMANTIC.md#analyze) |
-| `createRuntime()` | [Runtime API](api/RUNTIME.md#createRuntime) |
-| `RegistryManager` | [Registry API](api/REGISTRY.md#RegistryManager) |
-| `parseSkillMd()` | [Skill Loader](../src/skills/skill-loader.ts) |
-
-### Specification Quick Links
-
-| Spec | Link |
-|------|------|
-| Language Grammar | [PCL_GRAMMAR.md](../SPEC/PCL_GRAMMAR.md) |
-| Type System | [PCL_TYPE_SYSTEM.md](../SPEC/PCL_TYPE_SYSTEM.md) |
-| Security Model | [PCL_SECURITY_MODEL.md](../GOVERNANCE/PCL_SECURITY_MODEL.md) |
-| Agent Skills | [agentskills.io/specification](https://agentskills.io/specification) |
-| Claude Code Skills | [code.claude.com/docs](https://code.claude.com/docs/en/skills) |
-
----
-
-## 📊 Documentation Statistics
-
-| Category | Documents | Lines |
-|----------|-----------|-------|
-| Core Specs | 5 | ~10,000 |
-| API Reference | 15 | ~5,000 |
-| Tutorials | 10 | ~3,000 |
-| Examples | 25+ | ~2,000 |
-| Phase Completions | 8 | ~5,000 |
-| Skills Documentation | 3 | ~5,500 |
-| Governance | 6 | ~4,000 |
-| **Total** | **70+** | **~35,000** |
-
----
-
-## 🆕 Latest Updates (2026-01-18)
-
-### Phase 2.1: LSP Implementation ✅
-- Complete Language Server Protocol with 8 features
-- VSCode extension with syntax highlighting
-- Real-time diagnostics, completion, hover, navigation
-- [Full documentation](.roadmap/status/PHASE-2.1-COMPLETE.md)
-
-### Phase 2.2: Skills Ecosystem ✅
-- 100% compatible with Agent Skills specification
-- 95% compatible with Claude Code SKILL.md format
-- Bidirectional conversion (PCL ↔ SKILL.md)
-- [Full documentation](.roadmap/status/PHASE-2.2-CLAUDE-CODE-SKILLS.md)
-- [Claude Code guide](skills/CLAUDE-CODE-COMPATIBILITY.md)
-- [Agent Skills guide](skills/AGENT-SKILLS-COMPATIBILITY.md)
-
----
-
-## 📞 Support
-
-### Getting Help
-- **Documentation**: Start with this index
-- **Examples**: Check [examples/](../examples/)
-- **Discussions**: [GitHub Discussions](https://github.com/personalayer/pcl/discussions)
-- **Issues**: [GitHub Issues](https://github.com/personalayer/pcl/issues)
-
-### Reporting Issues
-- **Bugs**: Use [bug report template](.github/ISSUE_TEMPLATE/bug_report.md)
-- **Features**: Use [feature request template](.github/ISSUE_TEMPLATE/feature_request.md)
-- **Security**: Email security@pcl.dev (see [SECURITY.md](../SECURITY.md))
-
----
-
-**Last Updated**: 2026-01-18
-**Documentation Version**: 1.0.0
-**PCL Version**: 1.0.0-alpha
+- **[PCL Test Coverage Roadmap](testing/COVERAGE_ROADMAP.md)** — PCL has achieved Phase 1 milestone with 5,720 tests (5,507 passing - 96.3% pass rate) through systematic expansion in Sessions 5-10.…
+- **[HTTP Utilities and Schemas Test Suite Summary](testing/HTTP_TESTS_SUMMARY.md)** — Comprehensive test coverage for HTTP utilities and schemas with 234 total tests across 5 test files.
+- **[PCL Testing Status Report](testing/TESTING_STATUS.md)** — PCL has achieved production-grade test coverage with comprehensive testing across all major modules through a systematic expansion from…
+- **[Test Coverage Improvements - Parser & Compiler Modules](testing/TEST_COVERAGE_IMPROVEMENTS.md)** — Comprehensive test suite created to improve coverage for parser, AST, semantic analysis, and code generation modules. 241 new tests have…

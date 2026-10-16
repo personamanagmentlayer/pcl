@@ -699,7 +699,7 @@ for (const name of registry.list()) {
 1. **Check documentation**
    - [Provider Guide](./README.md)
    - [Examples](./examples.md)
-   - [API Reference](../api/providers.md)
+   - API Reference _(not written)_
 
 2. **Search existing issues**
    - [GitHub Issues](https://github.com/personalayer/pcl/issues)

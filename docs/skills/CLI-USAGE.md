@@ -698,7 +698,7 @@ See [src/cli/commands/skills.ts](../../src/cli/commands/skills.ts) for the TypeS
 - [Claude Code Compatibility](CLAUDE-CODE-COMPATIBILITY.md)
 - [Agent Skills Compatibility](AGENT-SKILLS-COMPATIBILITY.md)
 - [Skill Loader API](../../src/skills/skill-loader.ts)
-- [Example Skills](../../examples/skills/)
+- Example Skills _(not written)_
 
 ---
 

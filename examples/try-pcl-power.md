@@ -2,6 +2,17 @@
 
 This guide demonstrates PCL's most powerful features with hands-on examples.
 
+> **Audited 2026-10-16, and only in part.** The sections on providers and on
+> team merging were checked against the compiler and corrected. The rest was
+> **not**: several TypeScript snippets below call classes that the `@pcl/sdk`
+> package does not export (`ContextPrioritizer`, `SemanticDeduplicator`,
+> `KnowledgeSharing`, `PersonaInstance.processStream`,
+> `ProviderRegistry.getHealthMonitor`), the `router { }` block does not parse
+> today, and the cost figures are illustrative rather than measured.
+>
+> Treat an unmarked snippet as an intention, not as an API. The verified
+> language surface is [docs/reference/LANGUAGE.md](../docs/reference/LANGUAGE.md).
+
 ## 🚀 Quick Demo: What Makes PCL Powerful?
 
 ### 1. **Interactive REPL** - Instant Experimentation
@@ -45,24 +56,37 @@ node examples/compiled/examples/memory-demo.js
 
 ### Feature 1: Multi-Provider Abstraction
 
-PCL works with **any AI provider** - switch seamlessly:
+PCL works with any AI provider the host registers. The spelling follows the
+**arity**: `provider:` for one, `providers { }` for several.
 
-```typescript
-// Same persona, different providers
+```pcl
+// One source.
 persona Assistant {
-  provider: "claude"      // Anthropic Claude
-  // provider: "openai"   // OpenAI GPT
-  // provider: "google"   // Google Gemini
-  // provider: "deepseek" // DeepSeek
+  intent: "answer support questions"
+  provider: anthropic        // the key the host registered
+}
+
+// Several sources: a fallback chain here, and `route:` or `fuse:` for the
+// other two mechanisms.
+persona Resilient {
+  intent: "answer support questions"
+  providers { anthropic, openai  order: fastest  retries: 2 }
 }
 ```
 
-**Automatic Features:**
+The value is the host's registry key:
+`createRuntime({ providers: new Map([["anthropic", client]]) })`. A key the host
+did not register **fails at load**, by name. Declaring both spellings at once is
+refused (`E_SEMANTIC_047`), and a `providers { }` block with a single bare source
+is warned about (`E_SEMANTIC_048`) — it says no more than `provider:` does.
 
-- Circuit breaker pattern (auto-disable failing providers)
-- Rate limiting (stay within API limits)
-- Cost tracking (monitor spending per provider)
-- Health monitoring (real-time provider status)
+`model:` is deliberately **not** applied: a model id in a file pins the persona
+to one vendor's catalogue. Declare `tier: fast | balanced | deep` and map it with
+`createRuntime({ tierModels })`.
+
+**Not verified here:** circuit breaking, rate limiting, cost tracking and health
+monitoring live in the deprecated `src/providers` layer and are not reachable
+through the documented API.
 
 ### Feature 2: Team Collaboration
 
@@ -73,22 +97,19 @@ Create teams of personas with 7 merge strategies:
 cat > code-review-team.pcl << 'EOF'
 persona SecurityExpert {
   name: "Security Guru"
-  instructions: "Find security vulnerabilities"
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  intent: "Find security vulnerabilities"
+  provider: anthropic
 }
 
 persona PerformanceExpert {
   name: "Performance Optimizer"
-  instructions: "Identify performance bottlenecks"
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  intent: "Identify performance bottlenecks"
+  provider: anthropic
 }
 
 team CodeReviewers {
   members: [SecurityExpert, PerformanceExpert]
   merge: debate
-  rounds: 2
 }
 EOF
 
@@ -96,15 +117,18 @@ EOF
 npm run check code-review-team.pcl
 ```
 
-**7 Merge Strategies:**
+**12 merge modes.** Seven pick **one** answer and consult the team's
+`conflict:` order to do it; five **combine** every answer.
 
-1. **Primary** - Use first response
-2. **Consensus** - Combine similar answers
-3. **Majority** - Democratic voting
-4. **Append** - Concatenate all responses
-5. **Debate** - Iterative refinement (powerful!)
-6. **Chain** - Sequential processing pipeline
-7. **Weighted** - Importance-based combination
+| Picks one                                          | Combines all                                       |
+| -------------------------------------------------- | -------------------------------------------------- |
+| `primary` — the declared lead                      | `consensus` — every answer, under one header       |
+| `majority` — highest confidence                    | `append` — every answer, labelled                  |
+| `weighted` — highest weight × confidence           | `debate` — every answer as a position              |
+| `vote` — the largest group of identical answers    | `dissent` — the lead, then what the others opposed |
+| `roundrobin` — rotates the lead across requests    | `compare` — side by side, with confidence          |
+| `random` — an unbiased but **reproducible** draw   |                                                    |
+| `chain` — sequential; the last transformation wins |                                                    |
 
 ### Feature 3: Skill Modules
 
@@ -132,6 +156,12 @@ persona Developer {
 ```
 
 ### Feature 4: Dynamic Routing
+
+> **Not implemented.** The block below does not parse today
+> (`E_PARSE_001: Unexpected token: COLON`). Its design was accepted as ADR-018
+> and narrowed on the way: routing is decided on request **metadata**
+> (`topic`, `tags`, `priority`), never by matching text. What exists now is
+> `team { delegate { subject: Member } }`, which routes on `metadata.topic`.
 
 Smart persona selection based on task:
 
@@ -271,6 +301,10 @@ router SupportRouter {
 
 ## 📊 Performance & Cost Benefits
 
+> **Illustrative, not measured.** The figures below were never produced by a
+> benchmark in this repository. They show the shape of the saving a context
+> budget gives, not a result PCL has demonstrated.
+
 ### Memory System Impact (Phase 2.3)
 
 **Without PCL Memory:**
@@ -303,7 +337,7 @@ router SupportRouter {
 **With PCL Teams:**
 
 - ✅ Declarative team configuration
-- ✅ 7 built-in merge strategies
+- ✅ 12 built-in merge modes
 - ✅ Automatic retry, fallback, and error handling
 
 ---
@@ -317,7 +351,8 @@ router SupportRouter {
 cat > test-merges.ts << 'EOF'
 import { TeamInstance } from '@pcl/sdk';
 
-const strategies = ['primary', 'consensus', 'majority', 'append', 'debate', 'chain', 'weighted'];
+const strategies = ['primary', 'consensus', 'majority', 'dissent', 'compare',
+  'append', 'debate', 'chain', 'vote', 'weighted', 'roundrobin', 'random'];
 
 for (const strategy of strategies) {
   const team = new TeamInstance({

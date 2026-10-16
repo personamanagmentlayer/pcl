@@ -43,6 +43,7 @@ pcl init --force --verbose
 ```
 
 This creates:
+
 - `pcl.json` - Project manifest
 - `src/index.pcl` - Example persona file
 - `src/` - Source directory
@@ -93,6 +94,7 @@ pcl install --production
 The `pcl.json` file is the project manifest for PCL projects.
 
 **Minimal Example**:
+
 ```json
 {
   "name": "my-persona-library",
@@ -102,6 +104,7 @@ The `pcl.json` file is the project manifest for PCL projects.
 ```
 
 **Complete Example**:
+
 ```json
 {
   "name": "my-persona-library",
@@ -137,59 +140,71 @@ The `pcl.json` file is the project manifest for PCL projects.
     "exclude": ["node_modules/**", "dist/**", "**/*.test.pcl"],
     "bundle": true,
     "minify": false,
-    "sourcemap": true,
     "strict": true
-  },
-
-  "scripts": {
-    "build": "pcl build",
-    "test": "pcl test",
-    "dev": "pcl build --watch"
   }
 }
 ```
+
+> **Three things this block used to claim, and none of them worked.**
+>
+> - `"sourcemap": true` — read by nothing. `pcl build` now **refuses** it
+>   rather than accepting it and producing an identical artefact.
+>   `"bundle"` is the same.
+> - `"scripts"` — PCL runs nothing. There is no script runner, and there will
+>   not be one by accident: a manifest that names a command to execute is the
+>   construct this project refuses (the same reason `gate: "npm test"` was
+>   rejected). Put the scripts in `package.json`, where npm runs them.
+> - `"test": "pcl test"` — there is no `pcl test` sub-command. The suite is
+>   run by the project's own test runner; `pcl eval <suite.json>` is the
+>   offline evaluation harness.
+>
+> The keys that do work: `outDir`, `srcDir`, `targets`, `include`, `exclude`,
+> `minify`, `strict` and `skipTypeCheck`.
 
 ### Field Reference
 
 #### Package Metadata
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `name` | string | ✅ Yes | Package name (npm naming rules) |
-| `version` | string | ✅ Yes | Semantic version (x.y.z) |
-| `description` | string | ❌ No | Brief description |
-| `license` | string | ❌ No | License type (e.g., "MIT") |
-| `author` | string/object | ❌ No | Author information |
+| Field         | Type          | Required | Description                     |
+| ------------- | ------------- | -------- | ------------------------------- |
+| `name`        | string        | ✅ Yes   | Package name (npm naming rules) |
+| `version`     | string        | ✅ Yes   | Semantic version (x.y.z)        |
+| `description` | string        | ❌ No    | Brief description               |
+| `license`     | string        | ❌ No    | License type (e.g., "MIT")      |
+| `author`      | string/object | ❌ No    | Author information              |
 
 **Name Rules**:
+
 - Lowercase letters, numbers, hyphens, dots, underscores
 - Can be scoped: `@org/package-name`
 - Follow npm package naming conventions
 
 **Version Rules**:
+
 - Must follow semver: `major.minor.patch`
 - Can include prerelease: `1.0.0-beta.1`
 - Can include build metadata: `1.0.0+build.123`
 
 #### PCL Entry Points
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `main` | string | Main PCL file (default: "index.pcl") |
-| `personas` | string[] | Persona entry points |
-| `teams` | string[] | Team entry points |
-| `workflows` | string[] | Workflow entry points |
-| `skills` | string[] | Skill directories |
+| Field       | Type     | Description                          |
+| ----------- | -------- | ------------------------------------ |
+| `main`      | string   | Main PCL file (default: "index.pcl") |
+| `personas`  | string[] | Persona entry points                 |
+| `teams`     | string[] | Team entry points                    |
+| `workflows` | string[] | Workflow entry points                |
+| `skills`    | string[] | Skill directories                    |
 
 #### Dependencies
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `dependencies` | object | Runtime dependencies |
-| `devDependencies` | object | Development-only dependencies |
+| Field              | Type   | Description                              |
+| ------------------ | ------ | ---------------------------------------- |
+| `dependencies`     | object | Runtime dependencies                     |
+| `devDependencies`  | object | Development-only dependencies            |
 | `peerDependencies` | object | Peer dependencies (version requirements) |
 
 **Version Specifiers**:
+
 - Exact: `"1.2.3"`
 - Caret: `"^1.2.3"` (>=1.2.3 <2.0.0)
 - Tilde: `"~1.2.3"` (>=1.2.3 <1.3.0)
@@ -198,19 +213,20 @@ The `pcl.json` file is the project manifest for PCL projects.
 
 #### Build Configuration
 
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `srcDir` | string | "src" | Source directory |
-| `outDir` | string | "dist" | Output directory |
-| `targets` | string[] | ["prompt", "json"] | Build targets |
-| `include` | string[] | ["**/*.pcl"] | File patterns to include |
-| `exclude` | string[] | ["node_modules/**", "dist/**"] | File patterns to exclude |
-| `bundle` | boolean | false | Bundle dependencies |
-| `minify` | boolean | false | Minify output |
-| `sourcemap` | boolean | false | Generate source maps |
-| `strict` | boolean | false | Enable strict type checking |
+| Field       | Type     | Default                        | Description                 |
+| ----------- | -------- | ------------------------------ | --------------------------- |
+| `srcDir`    | string   | "src"                          | Source directory            |
+| `outDir`    | string   | "dist"                         | Output directory            |
+| `targets`   | string[] | ["prompt", "json"]             | Build targets               |
+| `include`   | string[] | ["**/*.pcl"]                   | File patterns to include    |
+| `exclude`   | string[] | ["node_modules/**", "dist/**"] | File patterns to exclude    |
+| `bundle`    | boolean  | false                          | Bundle dependencies         |
+| `minify`    | boolean  | false                          | Minify output               |
+| `sourcemap` | boolean  | false                          | Generate source maps        |
+| `strict`    | boolean  | false                          | Enable strict type checking |
 
 **Available Targets**:
+
 - `prompt` - Generate text prompts (.prompt.txt) for each persona
 - `json` - Generate JSON representation (.json)
 - `yaml` - Generate YAML representation (.yaml)
@@ -219,8 +235,8 @@ The `pcl.json` file is the project manifest for PCL projects.
 
 #### Scripts
 
-| Field | Type | Description |
-|-------|------|-------------|
+| Field     | Type   | Description                    |
+| --------- | ------ | ------------------------------ |
 | `scripts` | object | Command shortcuts (key: value) |
 
 Scripts can be run with `npm run <script-name>`.
@@ -234,6 +250,7 @@ Scripts can be run with `npm run <script-name>`.
 Generates individual `.prompt.txt` files for each persona.
 
 **Input** (`src/expert.pcl`):
+
 ```pcl
 persona PYTHON_EXPERT {
   name: "Python Expert"
@@ -264,6 +281,7 @@ persona CODE_REVIEWER {
 ```
 
 **Output**:
+
 - `dist/PYTHON_EXPERT.prompt.txt` - Prompt for Python Expert
 - `dist/CODE_REVIEWER.prompt.txt` - Prompt for Code Reviewer
 
@@ -272,6 +290,7 @@ persona CODE_REVIEWER {
 Generates JSON representation of the entire program.
 
 **Output** (`dist/expert.json`):
+
 ```json
 {
   "statements": [
@@ -295,6 +314,7 @@ Generates JSON representation of the entire program.
 Generates TypeScript types from PCL definitions.
 
 **Output** (`dist/expert.ts`):
+
 ```typescript
 export interface PythonExpert {
   name: string;
@@ -314,16 +334,19 @@ export interface PythonExpert {
 Generates human-readable documentation.
 
 **Output** (`dist/expert.md`):
+
 ```markdown
 # Python Expert
 
 **Version**: 1.0.0
 
 ## Configuration
+
 - Model: claude-sonnet-4
 - Temperature: 0.7
 
 ## System Prompt
+
 You are an expert Python developer.
 ```
 
@@ -366,16 +389,17 @@ pcl install my-persona@latest --save
 
 PCL supports semantic versioning with the following operators:
 
-| Specifier | Meaning | Example |
-|-----------|---------|---------|
-| `1.2.3` | Exact version | Install exactly 1.2.3 |
-| `^1.2.3` | Caret range | >=1.2.3 <2.0.0 |
-| `~1.2.3` | Tilde range | >=1.2.3 <1.3.0 |
-| `>=1.0.0` | Comparison | Greater than or equal |
-| `latest` | Latest version | Install newest version |
-| `*` | Any version | Install newest version |
+| Specifier | Meaning        | Example                |
+| --------- | -------------- | ---------------------- |
+| `1.2.3`   | Exact version  | Install exactly 1.2.3  |
+| `^1.2.3`  | Caret range    | >=1.2.3 <2.0.0         |
+| `~1.2.3`  | Tilde range    | >=1.2.3 <1.3.0         |
+| `>=1.0.0` | Comparison     | Greater than or equal  |
+| `latest`  | Latest version | Install newest version |
+| `*`       | Any version    | Install newest version |
 
 **Examples**:
+
 ```json
 {
   "dependencies": {
@@ -393,6 +417,7 @@ PCL supports semantic versioning with the following operators:
 The `pcl-lock.json` file ensures reproducible builds by locking exact versions of all dependencies.
 
 **Structure**:
+
 ```json
 {
   "version": "1.0.0",
@@ -418,6 +443,7 @@ The `pcl-lock.json` file ensures reproducible builds by locking exact versions o
 ```
 
 **When to commit**:
+
 - ✅ **Always commit** `pcl-lock.json` to version control
 - ✅ Ensures all developers use same versions
 - ✅ Enables reproducible builds in CI/CD
@@ -445,6 +471,7 @@ Warning: Version conflict for my-package: 1.0.0 vs 2.0.0
 ```
 
 **Conflict Resolution**:
+
 1. Use highest compatible version
 2. Install conflicting versions separately
 3. Warn user about potential issues
@@ -577,7 +604,7 @@ Add PCL commands to `package.json`:
     "build:watch": "pcl build --watch",
     "build:prod": "pcl build --minify --bundle",
     "install:prod": "pcl install --production",
-    "test": "pcl test"
+    "test": "vitest run"
   }
 }
 ```
@@ -585,6 +612,7 @@ Add PCL commands to `package.json`:
 ### CI/CD Integration
 
 **GitHub Actions**:
+
 ```yaml
 name: Build and Test
 
@@ -609,17 +637,18 @@ jobs:
         run: pcl build
 
       - name: Test
-        run: pcl test
+        run: npm test # there is no `pcl test`
 ```
 
 ### Pre-commit Hooks
 
 **Using Husky**:
+
 ```json
 {
   "husky": {
     "hooks": {
-      "pre-commit": "pcl build && pcl test"
+      "pre-commit": "pcl build && npm test"
     }
   }
 }
@@ -634,6 +663,7 @@ jobs:
 **Problem**: `Error: pcl.json not found`
 
 **Solution**:
+
 ```bash
 # Initialize a new project
 pcl init
@@ -647,6 +677,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `Error: Invalid pcl.json`
 
 **Solution**:
+
 - Check JSON syntax (no trailing commas)
 - Validate required fields: `name`, `version`
 - Ensure `name` follows npm naming rules (lowercase, hyphens, no spaces)
@@ -657,6 +688,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `No PCL files found in src/`
 
 **Solution**:
+
 - Check `build.include` patterns in `pcl.json`
 - Verify PCL files exist in source directory
 - Check `build.exclude` patterns aren't too broad
@@ -668,6 +700,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `Error: Package not found: my-package`
 
 **Solution**:
+
 - Check package name spelling
 - Verify package exists in registry
 - Try `pcl install my-package@latest`
@@ -677,6 +710,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `Warning: Version conflict for package`
 
 **Solution**:
+
 - Review dependency versions in `pcl.json`
 - Use compatible version ranges (^, ~)
 - Consider updating conflicting packages
@@ -686,6 +720,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `Error: Circular dependency detected`
 
 **Solution**:
+
 - Review dependency graph
 - Refactor to break circular references
 - Consider extracting shared code to separate package
@@ -697,6 +732,7 @@ pcl build --config ./path/to/pcl.json
 **Problem**: `Could not parse pcl-lock.json`
 
 **Solution**:
+
 ```bash
 # Delete and regenerate lock file
 rm pcl-lock.json
@@ -708,6 +744,7 @@ pcl install
 **Problem**: `Installed versions don't match lock file`
 
 **Solution**:
+
 ```bash
 # Reinstall from lock file
 rm -rf pcl_modules/
@@ -731,20 +768,20 @@ import { initCommand } from '@pcl/cli/commands/init';
 await initCommand({
   name: 'my-project',
   version: '1.0.0',
-  verbose: true
+  verbose: true,
 });
 
 // Build project
 await buildCommand({
   config: './pcl.json',
   target: 'prompt',
-  verbose: true
+  verbose: true,
 });
 
 // Install dependencies
 await installCommand(['@pcl/stdlib'], {
   save: true,
-  verbose: true
+  verbose: true,
 });
 ```
 
@@ -757,8 +794,8 @@ const pkg: PCLPackage = {
   name: 'my-package',
   version: '1.0.0',
   dependencies: {
-    '@pcl/stdlib': '^1.0.0'
-  }
+    '@pcl/stdlib': '^1.0.0',
+  },
 };
 
 const result = validatePackage(pkg);
@@ -775,7 +812,7 @@ import { resolveDependencies } from '@pcl/build/dependency-resolver';
 const tree = await resolveDependencies(pkg, {
   registry: 'https://registry.pcl.dev',
   production: false,
-  verbose: true
+  verbose: true,
 });
 
 console.log('Flattened dependencies:', tree.flattened);
@@ -806,11 +843,11 @@ console.log('Flattened dependencies:', tree.flattened);
 
 ## Related Documentation
 
-- [CLI Usage](CLI-USAGE.md)
-- [PCL Language Guide](LANGUAGE.md)
+- [CLI Usage](skills/CLI-USAGE.md)
+- [PCL Language Guide](reference/LANGUAGE.md)
 - [Package Format Specification](../src/build/package-format.ts)
 - [Skills CLI](skills/CLI-USAGE.md)
-- [Registry System](REGISTRY.md)
+- Registry System _(not written)_
 
 ---
 

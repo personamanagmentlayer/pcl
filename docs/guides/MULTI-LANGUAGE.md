@@ -13,6 +13,7 @@ PCL is a **language-agnostic** persona definition system. While it's written in 
 3. **Runtime libraries** - Native TypeScript, adapters for others
 
 **Supported Languages:**
+
 - ✅ **TypeScript** - Native, first-class support
 - ✅ **Python** - Via YAML/JSON + runtime
 - ✅ **Go** - Via JSON + runtime
@@ -68,7 +69,7 @@ persona Assistant {
 ### Generate TypeScript
 
 ```bash
-npx pcl compile personas.pcl --format typescript --output personas.ts
+npx pcl gen personas.pcl -t typescript -o personas.ts
 ```
 
 ### Use in TypeScript
@@ -80,7 +81,7 @@ const assistant = createAssistant();
 assistant.activate();
 
 // Process messages
-const response = await assistant.process("Help me organize my tasks");
+const response = await assistant.process('Help me organize my tasks');
 console.log(response);
 
 // Context management
@@ -114,22 +115,23 @@ Python integration uses **YAML/JSON configs** + Python runtime adapter.
 ### Step 1: Generate YAML
 
 ```bash
-npx pcl compile personas.pcl --format yaml --output personas.yaml
+npx pcl gen personas.pcl -t yaml -o personas.yaml
 ```
 
 Output `personas.yaml`:
+
 ```yaml
-version: "1.0.0"
+version: '1.0.0'
 
 personas:
   Assistant:
     id: Assistant
-    intent: "Help users with their daily tasks"
+    intent: 'Help users with their daily tasks'
     skills:
-      - "Task management"
-      - "Information retrieval"
+      - 'Task management'
+      - 'Information retrieval'
     constraints:
-      - "Be concise and helpful"
+      - 'Be concise and helpful'
 ```
 
 ### Step 2: Install Python Runtime
@@ -229,8 +231,8 @@ print(response.content[0].text)
 ### Alternative: Use Provider-Specific Prompts
 
 ```bash
-# Generate Claude-optimized prompt
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+# Generate a Claude-styled prompt
+npx pcl gen personas.pcl -t prompt --prompt-style claude -o claude_prompt.txt
 ```
 
 Then in Python:
@@ -286,7 +288,7 @@ Go integration uses **JSON configs** + Go runtime adapter.
 ### Step 1: Generate JSON
 
 ```bash
-npx pcl compile personas.pcl --format json --output personas.json
+npx pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### Step 2: Create Go Adapter
@@ -427,7 +429,7 @@ func main() {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+npx pcl gen personas.pcl -t prompt -o claude_prompt.txt
 ```
 
 ```go
@@ -475,7 +477,7 @@ Rust integration uses **JSON configs** + Rust runtime adapter.
 ### Step 1: Generate JSON
 
 ```bash
-npx pcl compile personas.pcl --format json --output personas.json
+npx pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### Step 2: Add Dependencies
@@ -591,7 +593,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl compile personas.pcl --format prompt --provider claude --output claude_prompt.txt
+npx pcl gen personas.pcl -t prompt -o claude_prompt.txt
 ```
 
 ```rust
@@ -617,7 +619,7 @@ Shell integration uses **YAML/JSON** + command-line tools.
 ### Step 1: Generate YAML
 
 ```bash
-pcl compile personas.pcl --format yaml --output personas.yaml
+pcl gen personas.pcl -t yaml -o personas.yaml
 ```
 
 ### Step 2: Extract Persona with yq
@@ -677,7 +679,7 @@ curl https://api.anthropic.com/v1/messages \
 
 ```bash
 # Generate prompt
-pcl compile personas.pcl --format prompt --provider claude --output prompt.txt
+pcl gen personas.pcl -t prompt -o prompt.txt
 
 # Use directly
 SYSTEM_PROMPT=$(cat prompt.txt)
@@ -719,8 +721,8 @@ For languages without adapters, use raw JSON/YAML parsing.
 ### YAML Schema
 
 ```yaml
-version: "1.0.0"
-$schema: "https://pcl-lang.org/schema/v1.yaml"
+version: '1.0.0'
+$schema: 'https://pcl-lang.org/schema/v1.yaml'
 
 personas:
   <PersonaName>:
@@ -745,13 +747,13 @@ personas:
 
 ### 1. Choose the Right Format
 
-| Language | Recommended Format | Why |
-|----------|-------------------|-----|
-| TypeScript | TypeScript | Native support, type safety |
-| Python | YAML + Adapter | Human-readable, easy parsing |
-| Go | JSON + Adapter | Native JSON support |
-| Rust | JSON + Adapter | serde integration |
-| Shell | YAML + yq | Easy querying |
+| Language   | Recommended Format | Why                          |
+| ---------- | ------------------ | ---------------------------- |
+| TypeScript | TypeScript         | Native support, type safety  |
+| Python     | YAML + Adapter     | Human-readable, easy parsing |
+| Go         | JSON + Adapter     | Native JSON support          |
+| Rust       | JSON + Adapter     | serde integration            |
+| Shell      | YAML + yq          | Easy querying                |
 
 ### 2. Use Provider-Specific Prompts
 
@@ -759,13 +761,13 @@ Generate optimized prompts for each LLM:
 
 ```bash
 # For Claude deployments
-pcl compile personas.pcl --format prompt --provider claude -o claude.txt
+pcl gen personas.pcl -t prompt -o claude.txt
 
 # For OpenAI deployments
-pcl compile personas.pcl --format prompt --provider openai -o openai.txt
+pcl gen personas.pcl -t prompt -o openai.txt
 
 # For Gemini deployments
-pcl compile personas.pcl --format prompt --provider gemini -o gemini.txt
+pcl gen personas.pcl -t prompt -o gemini.txt
 ```
 
 ### 3. Version Control Configs
@@ -784,9 +786,9 @@ Add to `package.json`:
 ```json
 {
   "scripts": {
-    "build": "pcl compile personas.pcl --format typescript --output personas.ts",
-    "build:python": "pcl compile personas.pcl --format yaml --output personas.yaml",
-    "build:go": "pcl compile personas.pcl --format json --output personas.json",
+    "build": "pcl gen personas.pcl -t typescript -o personas.ts",
+    "build:python": "pcl gen personas.pcl -t yaml -o personas.yaml",
+    "build:go": "pcl gen personas.pcl -t json -o personas.json",
     "build:all": "npm run build && npm run build:python && npm run build:go"
   }
 }
@@ -800,13 +802,13 @@ Or use Makefile:
 build-all: personas.ts personas.yaml personas.json
 
 personas.ts: personas.pcl
-	pcl compile personas.pcl --format typescript --output personas.ts
+	pcl gen personas.pcl -t typescript -o personas.ts
 
 personas.yaml: personas.pcl
-	pcl compile personas.pcl --format yaml --output personas.yaml
+	pcl gen personas.pcl -t yaml -o personas.yaml
 
 personas.json: personas.pcl
-	pcl compile personas.pcl --format json --output personas.json
+	pcl gen personas.pcl -t json -o personas.json
 ```
 
 ### 5. Share Personas Across Projects
@@ -827,9 +829,9 @@ Generate for all languages:
 #!/bin/bash
 for file in personas/*.pcl; do
   base=$(basename "$file" .pcl)
-  pcl compile "$file" --format typescript --output "dist/ts/$base.ts"
-  pcl compile "$file" --format yaml --output "dist/yaml/$base.yaml"
-  pcl compile "$file" --format json --output "dist/json/$base.json"
+  pcl gen "$file" -t typescript -o "dist/ts/$base.ts"
+  pcl gen "$file" -t yaml -o "dist/yaml/$base.yaml"
+  pcl gen "$file" -t json -o "dist/json/$base.json"
 done
 ```
 
@@ -867,16 +869,16 @@ my-ai-project/
 echo "Generating PCL outputs..."
 
 # TypeScript
-pcl compile personas/assistant.pcl --format typescript --output typescript/personas.ts
+pcl gen personas/assistant.pcl -t typescript -o typescript/personas.ts
 
 # Python
-pcl compile personas/assistant.pcl --format yaml --output python/personas.yaml
+pcl gen personas/assistant.pcl -t yaml -o python/personas.yaml
 
 # Go
-pcl compile personas/assistant.pcl --format json --output go/personas.json
+pcl gen personas/assistant.pcl -t json -o go/personas.json
 
 # Rust
-pcl compile personas/assistant.pcl --format json --output rust/personas.json
+pcl gen personas/assistant.pcl -t json -o rust/personas.json
 
 echo "✅ All formats generated successfully"
 ```
@@ -885,15 +887,16 @@ echo "✅ All formats generated successfully"
 
 ## Summary
 
-| Language | Format | Adapter Needed | Complexity | Type Safety |
-|----------|--------|----------------|------------|-------------|
-| TypeScript | TypeScript | ❌ No | Low | ✅ Full |
-| Python | YAML | ✅ Yes | Medium | ⚠️ Runtime |
-| Go | JSON | ✅ Yes | Medium | ✅ structs |
-| Rust | JSON | ✅ Yes | Medium | ✅ Full |
-| Shell | YAML/JSON | ✅ Yes (yq/jq) | High | ❌ None |
+| Language   | Format     | Adapter Needed | Complexity | Type Safety |
+| ---------- | ---------- | -------------- | ---------- | ----------- |
+| TypeScript | TypeScript | ❌ No          | Low        | ✅ Full     |
+| Python     | YAML       | ✅ Yes         | Medium     | ⚠️ Runtime  |
+| Go         | JSON       | ✅ Yes         | Medium     | ✅ structs  |
+| Rust       | JSON       | ✅ Yes         | Medium     | ✅ Full     |
+| Shell      | YAML/JSON  | ✅ Yes (yq/jq) | High       | ❌ None     |
 
 **Recommendation:**
+
 - Use **TypeScript** for new projects (best experience)
 - Use **YAML** for Python (human-readable)
 - Use **JSON** for Go/Rust (native support)

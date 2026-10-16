@@ -107,7 +107,7 @@ Build system resources:
 
 1. [Build Quick Reference](quickref/BUILD-QUICK-REF.md) - Commands overview
 2. [Build System Guide](BUILD-SYSTEM.md) - Complete guide
-3. [Phase 2.4 Complete](phases/PHASE-2.4-COMPLETE.md) - Build system details
+3. Phase 2.4 Complete _(not written)_ - Build system details
 
 ### I Want to Use Skills
 
@@ -123,8 +123,8 @@ Skills resources:
 IDE integration:
 
 1. [VSCode Setup](guides/VSCODE-SETUP.md) - VSCode extension setup
-2. [Phase 2.1 Complete](../.roadmap/status/PHASE-2.1-COMPLETE.md) - LSP features
-3. [Phase 2.5-2.7 Plan](phases/PHASE-2.5-2.7-PLAN.md) - JetBrains/Neovim plans
+2. [Phase 2.1 Complete] _(internal, not published)_ - LSP features
+3. Phase 2.5-2.7 Plan _(not written)_ - JetBrains/Neovim plans
 
 ### I Need API Documentation
 
@@ -141,15 +141,15 @@ Contributing resources:
 
 1. [Contributing Guide](../CONTRIBUTING.md) - How to contribute
 2. [Project Structure](PROJECT-STRUCTURE.md) - Codebase organization
-3. [Phase Documentation](phases/) - Current development status
+3. Phase Documentation _(not written)_ - Current development status
 
 ### I Found a Security Issue
 
 Security resources:
 
 1. [Security Policy](../SECURITY.md) - Vulnerability reporting
-2. [Security Hardening](SECURITY_HARDENING.md) - Best practices
-3. [Security Bootstrap](SECURITY_BOOTSTRAP.md) - Security setup
+2. Security Hardening _(internal, not published)_ - Best practices
+3. Security Bootstrap _(not written)_ - Security setup
 
 ---
 

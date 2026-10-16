@@ -9,8 +9,17 @@ Run any of them through the CLI:
 ```bash
 npx pcl check examples/personas/fullstack-developer.pcl
 npx pcl gen examples/personas/fullstack-developer.pcl --target prompt
-npx pcl explain examples/personas/fullstack-developer.pcl
+
+# `explain` is a command of the session surface, not a sub-command:
+# there is no `pcl explain`. It prints which constraints are verified and
+# which are only guidance, and which declared capabilities are withheld.
+npx pcl cmd "/persona explain FullStackDeveloper"   --file examples/personas/fullstack-developer.pcl
 ```
+
+A persona that binds a contract needs the host to register the verifier it
+names, so `explain` on this file reports the missing verifier rather than
+inventing one. That refusal is the feature: a contract bound to a verifier
+nobody registered is not a contract.
 
 `pcl check` reports warnings as well as errors. Two appear often in these files
 and both are informative rather than defects:

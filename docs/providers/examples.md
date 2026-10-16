@@ -655,7 +655,7 @@ console.log('Cost: FREE (local)');
 ## Next Steps
 
 - [Provider Guide](./README.md) - Complete provider documentation
-- [API Reference](../api/providers.md) - Detailed API docs
+- API Reference _(not written)_ - Detailed API docs
 - [Troubleshooting](./troubleshooting.md) - Common issues
 
 ---

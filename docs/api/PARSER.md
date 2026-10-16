@@ -11,6 +11,7 @@
 The PCL parser is a hand-written recursive descent parser that transforms PCL source code into an Abstract Syntax Tree (AST). It provides robust error recovery, detailed diagnostics, and complete type information.
 
 **Key Features:**
+
 - ✅ Full persona declaration support
 - ✅ Expression parsing with precedence
 - ✅ Error recovery and detailed diagnostics
@@ -83,10 +84,12 @@ const result = parse(source, options);
 Parses PCL source code and returns a result containing either the AST or parse errors.
 
 **Parameters:**
+
 - `source: string` - The PCL source code to parse
 - `options?: ParseOptions` - Optional parser configuration (reserved for future use)
 
 **Returns:** `ParseResult`
+
 ```typescript
 interface ParseResult {
   value: {
@@ -98,6 +101,7 @@ interface ParseResult {
 ```
 
 **Example:**
+
 ```typescript
 const result = parse('persona Helper { intent = "Help" }');
 
@@ -149,20 +153,21 @@ Declares an AI persona with configuration, skills, and constraints.
 ```typescript
 interface PersonaDeclaration {
   kind: 'PersonaDeclaration';
-  id: Identifier;                    // Persona name
-  extends: TypeReference[];          // Parent personas (inheritance)
-  members: PersonaMember[];          // Configuration, skills, constraints
+  id: Identifier; // Persona name
+  extends: TypeReference[]; // Parent personas (inheritance)
+  members: PersonaMember[]; // Configuration, skills, constraints
   span: Span;
 }
 
 type PersonaMember =
-  | AssignmentExpression             // intent = "..."
-  | SkillBlock                       // skills { ... }
-  | ConstraintBlock                  // constraints { ... }
-  | MethodDeclaration;               // Custom methods (limited support)
+  | AssignmentExpression // intent = "..."
+  | SkillBlock // skills { ... }
+  | ConstraintBlock // constraints { ... }
+  | MethodDeclaration; // Custom methods (limited support)
 ```
 
 **Example AST:**
+
 ```typescript
 // persona SecurityExpert extends Expert {
 //   intent = "Security analysis"
@@ -218,8 +223,8 @@ interface ConstraintBlock {
 }
 
 type Constraint =
-  | StringConstraint                 // "Always assume breach"
-  | ExprConstraint;                  // maxResponseTime <= 5
+  | StringConstraint // "Always assume breach"
+  | ExprConstraint; // max_tokens <= 4000
 
 interface StringConstraint {
   kind: 'StringConstraint';
@@ -229,9 +234,9 @@ interface StringConstraint {
 
 interface ExprConstraint {
   kind: 'ExprConstraint';
-  field: Identifier;                 // Field name (e.g., maxResponseTime)
-  op: ComparisonOp;                  // Operator (<=, >=, ==, !=, <, >, matches, in)
-  value: Expression;                 // Constraint value
+  field: Identifier; // Field name (e.g., max_tokens)
+  op: ComparisonOp; // Operator (<=, >=, ==, !=, <, >, matches, in)
+  value: Expression; // Constraint value
   span: Span;
 }
 ```
@@ -288,6 +293,7 @@ type Expression =
 ```
 
 **Binary Operators (with precedence):**
+
 1. Logical OR: `||`
 2. Logical AND: `&&`
 3. Equality: `==`, `!=`
@@ -296,6 +302,7 @@ type Expression =
 6. Multiplicative: `*`, `/`, `%`
 
 **Example:**
+
 ```typescript
 // intent = "Help users" + " effectively"
 {
@@ -317,8 +324,8 @@ Every AST node includes source location information for error reporting.
 
 ```typescript
 interface Span {
-  start: number;    // Starting character offset
-  end: number;      // Ending character offset
+  start: number; // Starting character offset
+  end: number; // Ending character offset
 }
 ```
 
@@ -332,8 +339,8 @@ Parse errors include detailed diagnostic information:
 
 ```typescript
 interface ParseError {
-  message: string;        // Human-readable error message
-  span: Span;            // Location of the error
+  message: string; // Human-readable error message
+  span: Span; // Location of the error
   severity: 'error' | 'warning';
 }
 ```
@@ -363,6 +370,7 @@ const result = parse(`
 ```
 
 **Recovery Strategies:**
+
 1. **Statement synchronization** - Skip to next statement on error
 2. **Block recovery** - Continue parsing sibling blocks
 3. **Expression recovery** - Use error tokens for invalid expressions
@@ -374,9 +382,11 @@ const result = parse(`
 ### ✅ Fully Supported
 
 #### 1. Persona Declarations
+
 ```pcl
 persona Assistant {
   intent = "Help users"
+  max_tokens = 4000
 
   skills {
     "Task management"
@@ -385,12 +395,13 @@ persona Assistant {
 
   constraints {
     "Be concise"
-    maxResponseTime <= 5
+    max_tokens <= 4000
   }
 }
 ```
 
 #### 2. Persona Inheritance
+
 ```pcl
 persona SecurityExpert extends Expert {
   intent = "Security analysis"
@@ -398,6 +409,7 @@ persona SecurityExpert extends Expert {
 ```
 
 #### 3. Expression Constraints
+
 ```pcl
 constraints {
   "String constraint"
@@ -408,6 +420,7 @@ constraints {
 ```
 
 #### 4. Complex Expressions
+
 ```pcl
 intent = "Help " + userName + " with " + taskType
 maxRetries = 3 * retryMultiplier
@@ -415,6 +428,7 @@ isEnabled = hasPermission && !isDisabled
 ```
 
 #### 5. Type References
+
 ```pcl
 persona TypedPersona {
   response: String
@@ -428,25 +442,31 @@ persona TypedPersona {
 The following features are **parsed but have limitations**:
 
 #### 1. Team Declarations
+
 ```pcl
-// Partially supported - awaiting parser enhancement
+// Fully supported. The members list takes `:` and a bracketed list — the
+// braced form below was never the grammar.
 team ReviewTeam {
-  members {
-    Reviewer1
-    Reviewer2
-  }
+  members: [Reviewer1, Reviewer2]
+  merge: consensus
+  conflict: Reviewer1 > Reviewer2
 }
 ```
 
 #### 2. Workflow Declarations
+
 ```pcl
-// Partially supported - awaiting parser enhancement
+// Fully supported. The step expression goes under `steps:`, and the keys
+// around it are what make the run governed.
 workflow CodeReview {
-  Reviewer -> Approver -> Merger
+  steps: Reviewer -> Approver -> Merger
+  timeout: 60s
+  on_failure: fail
 }
 ```
 
 #### 3. Skill Declarations
+
 ```pcl
 // Not yet supported - awaiting parser enhancement
 skill ThreatModeling {
@@ -455,8 +475,12 @@ skill ThreatModeling {
 ```
 
 #### 4. Method Declarations
+
 ```pcl
-// Not yet supported - awaiting parser enhancement
+// ⛔ Not supported, and not planned. A method body is executable code in a
+// `.pcl` file, which is what this language refuses: PCL declares and governs,
+// the host executes. The declarative equivalent is a capability — declared
+// here, implemented by the host (ADR-013).
 persona AdvancedPersona {
   method analyze(input: String): String {
     return "Analysis: " + input
@@ -464,7 +488,14 @@ persona AdvancedPersona {
 }
 ```
 
-**Impact:** Code generators are ready for these features. Once parser is enhanced, all generators will work immediately with no rework needed.
+**Corrected 2026-10-16.** Two of the three blocks above said _"awaiting
+parser enhancement"_ about features that are finished: teams and workflows
+both parse, and workflows are among the most complete parts of the language.
+A document that calls a finished feature unsupported turns a reader away from
+it — the same defect as a stale warning, in the opposite direction.
+
+The third is not awaiting anything. A method body will not be implemented;
+see [What PCL deliberately does not have](../reference/SYNTAX.md#what-pcl-deliberately-does-not-have).
 
 ---
 
@@ -472,21 +503,22 @@ persona AdvancedPersona {
 
 ### Current Parser Limitations
 
-| Feature | Support Level | Workaround | Timeline |
-|---------|--------------|------------|----------|
-| Personas | ✅ Full | - | Available |
-| Persona Inheritance | ✅ Full | - | Available |
-| Skills | ✅ Full | - | Available |
-| Constraints (String) | ✅ Full | - | Available |
-| Constraints (Expr) | ✅ Full | - | Available |
-| Teams | ⚠️ Partial | Use JSON/YAML config | Parser enhancement (HIGH priority) |
-| Workflows | ⚠️ Partial | Use JSON/YAML config | Parser enhancement (HIGH priority) |
-| Skill Declarations | ❌ None | Inline in personas | Parser enhancement |
-| Method Declarations | ❌ None | Extend classes manually | Parser enhancement |
+| Feature              | Support Level | Workaround              | Timeline                           |
+| -------------------- | ------------- | ----------------------- | ---------------------------------- |
+| Personas             | ✅ Full       | -                       | Available                          |
+| Persona Inheritance  | ✅ Full       | -                       | Available                          |
+| Skills               | ✅ Full       | -                       | Available                          |
+| Constraints (String) | ✅ Full       | -                       | Available                          |
+| Constraints (Expr)   | ✅ Full       | -                       | Available                          |
+| Teams                | ⚠️ Partial    | Use JSON/YAML config    | Parser enhancement (HIGH priority) |
+| Workflows            | ⚠️ Partial    | Use JSON/YAML config    | Parser enhancement (HIGH priority) |
+| Skill Declarations   | ❌ None       | Inline in personas      | Parser enhancement                 |
+| Method Declarations  | ❌ None       | Extend classes manually | Parser enhancement                 |
 
 ### Token Limitations
 
 The lexer currently does not support:
+
 - ❌ Duration literals (`5s`, `1m`, `1h`)
 - ❌ Regular expression literals (`/pattern/flags`)
 - ❌ Template strings (`` `Hello ${name}` ``)
@@ -532,8 +564,7 @@ if (result.errors.length > 0) {
 
   // Find intent
   const intent = persona.members.find(
-    m => m.kind === 'AssignmentExpression' &&
-         m.left.name === 'intent'
+    (m) => m.kind === 'AssignmentExpression' && m.left.name === 'intent'
   );
 
   if (intent && intent.kind === 'AssignmentExpression') {
@@ -560,7 +591,7 @@ const source = `
 
     constraints {
       "Always assume breach"
-      maxResponseTime <= 5
+      max_tokens <= 4000
     }
   }
 `;
@@ -588,7 +619,9 @@ const result = parse(source);
 
 if (result.errors.length > 0) {
   for (const error of result.errors) {
-    console.error(`Error at ${error.span.start}-${error.span.end}: ${error.message}`);
+    console.error(
+      `Error at ${error.span.start}-${error.span.end}: ${error.message}`
+    );
   }
 }
 
@@ -603,16 +636,16 @@ import { parse, type AST } from '@pcl/sdk';
 
 function findAllPersonas(program: AST.Program): AST.PersonaDeclaration[] {
   return program.statements.filter(
-    stmt => stmt.kind === 'PersonaDeclaration'
+    (stmt) => stmt.kind === 'PersonaDeclaration'
   ) as AST.PersonaDeclaration[];
 }
 
 function getSkills(persona: AST.PersonaDeclaration): string[] {
-  const skillBlock = persona.members.find(
-    m => m.kind === 'SkillBlock'
-  ) as AST.SkillBlock | undefined;
+  const skillBlock = persona.members.find((m) => m.kind === 'SkillBlock') as
+    | AST.SkillBlock
+    | undefined;
 
-  return skillBlock?.items.map(item => item.value) ?? [];
+  return skillBlock?.items.map((item) => item.value) ?? [];
 }
 
 const source = `
@@ -680,7 +713,7 @@ traverse(result.value.program, {
   },
   visitSkillBlock(node) {
     console.log(`Found ${node.items.length} skills`);
-  }
+  },
 });
 ```
 
@@ -690,14 +723,15 @@ traverse(result.value.program, {
 
 ### Parse Performance
 
-| File Size | Parse Time | Memory |
-|-----------|-----------|--------|
-| 1 KB | < 1ms | ~50 KB |
-| 10 KB | < 10ms | ~500 KB |
-| 100 KB | < 50ms | ~5 MB |
-| 1 MB | < 500ms | ~50 MB |
+| File Size | Parse Time | Memory  |
+| --------- | ---------- | ------- |
+| 1 KB      | < 1ms      | ~50 KB  |
+| 10 KB     | < 10ms     | ~500 KB |
+| 100 KB    | < 50ms     | ~5 MB   |
+| 1 MB      | < 500ms    | ~50 MB  |
 
 **Optimization Tips:**
+
 1. Reuse parsed ASTs when possible
 2. Parse incrementally for large files
 3. Use streaming for very large corpora
@@ -705,6 +739,7 @@ traverse(result.value.program, {
 ### AST Size
 
 Approximate AST node count vs source size:
+
 - **1 KB source** → ~50-100 nodes
 - **10 KB source** → ~500-1000 nodes
 - **100 KB source** → ~5000-10000 nodes
@@ -724,7 +759,7 @@ import type {
   PersonaDeclaration,
   Expression,
   Statement,
-  Span
+  Span,
 } from '@pcl/sdk';
 ```
 
@@ -761,6 +796,7 @@ npm run test:parser
 ```
 
 **Coverage:**
+
 - ✅ Persona declarations
 - ✅ Expression parsing
 - ✅ Error recovery

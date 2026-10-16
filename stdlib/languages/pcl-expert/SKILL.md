@@ -47,12 +47,20 @@ prompt, TypeScript, JSON, YAML, Markdown. It **mediates** a model invocation it
 never performs, and names nothing to execute: there is no syntax for it (ADR-013).
 The host registers the verifiers, providers, skill fragments and capabilities.
 
-- **A persona is nine properties and three blocks**: `intent`, `tone`, `depth`,
-  `verbosity`, `output_format`, `tier`, `temperature`, `max_tokens`,
-  `prompt_cache`, plus `skills`, `constraints` and `tags`. That is everything the
-  runtime applies. A persona may also be written as an ARAL `aral.persona.v1`
-  manifest: PCL validates every section and acts on few, and `pcl explain` prints
-  per key whether PCL **applies** a key or merely **carries** it. PCL claims **no
+- **A persona is eleven properties and three blocks**: `intent`, `tone`,
+  `depth`, `verbosity`, `output_format`, `tier`, `temperature`, `max_tokens`,
+  `prompt_cache`, `max_capability_rounds` and `provider`, plus `skills`,
+  `constraints` and `tags`. That is everything the runtime applies.
+  `provider:` names the **single** source the persona runs on; `providers { }`
+  declares several — a chain, a route or an ensemble. Declaring both is
+  refused (ADR-023).
+  `model:` is **not** applied: a model id in a file pins the persona to one
+  vendor's catalogue, so the host maps a `tier` instead. A persona may also be written as an ARAL `aral.persona.v1`
+  manifest: PCL validates every section and acts on few, and
+  `/persona explain <Name>` prints per key whether PCL **applies** a key or
+  merely **carries** it. (It is a session command — `pcl cmd "/persona
+explain P"` or the REPL — not a `pcl explain` sub-command, which does not
+  exist.) PCL claims **no
   ARAL conformance profile** (ADR-004 + Amendment A1).
 - **A constraint is guidance until an author writes the arrow.** `"never leak a
 credential" -> secrets` binds the sentence to a contract — a name in `verify { }`

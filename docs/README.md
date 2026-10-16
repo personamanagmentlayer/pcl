@@ -43,9 +43,9 @@ persona Assistant {
 **Generate for any platform:**
 
 ```bash
-pcl compile assistant.pcl --format typescript    # TypeScript classes
-pcl compile assistant.pcl --format yaml          # Configuration files
-pcl compile assistant.pcl --format prompt        # LLM prompts (Claude, GPT, Gemini)
+pcl gen assistant.pcl -t typescript    # TypeScript classes
+pcl gen assistant.pcl -t yaml          # Configuration files
+pcl gen assistant.pcl -t prompt        # LLM prompts (Claude, GPT, Gemini)
 ```
 
 ---
@@ -155,7 +155,7 @@ Detailed specifications:
 
 Standard Library documentation:
 
-- **[Skills Integration Guide](./SKILLS_INTEGRATION_GUIDE.md)** - How to use skills
+- **[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - How to use skills
 - **[Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)** - Build governed personas
 - **[Governance Model](./GOVERNANCE_MODEL.md)** - Compliance framework
 
@@ -183,7 +183,7 @@ persona Assistant {
 ### Generate TypeScript
 
 ```bash
-npx pcl compile assistant.pcl --format typescript --output assistant.ts
+npx pcl gen assistant.pcl -t typescript -o assistant.ts
 ```
 
 ### Use in Your App
@@ -274,25 +274,25 @@ persona PreciseAssistant {
 
 Define customer support personas with specific skills and constraints, deploy across multiple channels.
 
-**[See full example →](./examples/customer-support.md)**
+**See full example → _(not written)_**
 
 ### 2. Code Review Assistant
 
 Create specialized personas for code review, security analysis, and best practices enforcement.
 
-**[See full example →](./examples/code-reviewer.md)**
+**See full example → _(not written)_**
 
 ### 3. Multi-Agent Teams
 
 Coordinate multiple personas working together with defined roles and workflows.
 
-**[See full example →](./examples/multi-agent-team.md)**
+**See full example → _(not written)_**
 
 ### 4. Multi-Provider Deployment
 
 Deploy the same persona across Claude, OpenAI, and Gemini with provider-specific optimizations.
 
-**[See full example →](./examples/multi-provider.md)**
+**See full example → _(not written)_**
 
 ---
 
@@ -442,7 +442,7 @@ Context: You are an assistant specialized in...
 
 ```bash
 # Compile PCL to various formats
-pcl compile <file> --format <format> --output <output>
+pcl gen <file> -t <format> -o <output>
 
 # Check syntax
 pcl check <file>
@@ -457,21 +457,30 @@ pcl --help
 ### Formats
 
 ```bash
---format json           # JSON output
---format yaml           # YAML output
---format markdown       # Markdown documentation
---format typescript     # TypeScript classes
---format prompt         # LLM prompts
+-t json                 # JSON output
+-t yaml                 # YAML output
+-t markdown             # Markdown documentation
+-t typescript           # TypeScript classes
+-t prompt               # LLM prompts
 ```
 
-### Providers (for prompts)
+> The generation target is `-t` / `--target`. `--format` exists, but it
+> selects the format of the CLI's **own report** (json, yaml, table, pretty),
+> so `--format typescript` did nothing at all.
+
+### Prompt styles (`-t prompt` only)
 
 ```bash
---provider generic      # Generic format
---provider claude       # Claude-optimized (XML)
---provider openai       # OpenAI-optimized (Markdown)
---provider gemini       # Gemini-optimized (Contextual)
+--prompt-style generic  # Default
+--prompt-style claude   # XML-tagged
+--prompt-style openai   # Imperative Markdown
+--prompt-style gemini   # Contextual
 ```
+
+> The flag used to be documented as `--provider`, which `pcl gen` never read:
+> `--provider` belongs to `pcl run`, where it names the provider that answers.
+> This one picks a **rendering**, and is spelled accordingly — `provider:` in
+> a persona means where that persona runs (ADR-023).
 
 ---
 
@@ -534,7 +543,7 @@ Parser has limited support for:
 - IDE extensions
 - Package manager
 
-**[See full roadmap →](../.roadmap/ROADMAP.md)**
+**See full roadmap → _(internal, not published)_**
 
 ---
 
@@ -565,8 +574,8 @@ Parser has limited support for:
 We welcome contributions! See:
 
 - [Contributing Guide](../CONTRIBUTING.md)
-- [Development Guide](../DEVELOPMENT.md)
-- [Code of Conduct](../CODE_OF_CONDUCT.md)
+- Development Guide _(not written)_
+- Code of Conduct _(not written)_
 
 ### Resources
 
@@ -609,8 +618,8 @@ PCL is released under the MIT License. See [LICENSE](../LICENSE) for details.
 
 ### Project
 
-- [Roadmap](../.roadmap/ROADMAP.md)
-- [Status](../.roadmap/STATUS.md)
+- Roadmap _(internal, not published)_
+- [Status] _(internal, not published)_
 - [Contributing](../CONTRIBUTING.md)
 
 ---

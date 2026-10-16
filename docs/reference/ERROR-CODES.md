@@ -26,6 +26,7 @@ Parse errors occur during the lexical analysis and syntax parsing phase.
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona Alice {
   intent: "Developer"
   @ // Unexpected token
@@ -45,6 +46,7 @@ persona Alice {
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona Alice {
   intent: "Developer"
 // Missing closing brace
@@ -63,6 +65,7 @@ persona Alice {
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 team MyTeam
   members: [Alice, Bob] // Missing opening brace
 }
@@ -93,6 +96,131 @@ Postfix iteration bound "(20)" on "<->" is deprecated because it is ambiguous wi
 ```
 
 **Quick Fix**: Move the bound onto the operator: `Buyer <->(20) Seller`.
+
+---
+
+### E_PARSE_004: Invalid Escape Sequence
+
+**Severity**: Error · **Emitted by**: the lexer
+
+**Description**: A string literal contains an escape the lexer does not know.
+
+**Quick Fix**: Use one of `\n`, `\t`, `\r`, `\\`, `\"`, `\'`, `\0`, or a `\u{…}` code point.
+
+---
+
+### E_PARSE_005: Unterminated String
+
+**Severity**: Error · **Emitted by**: the lexer
+
+**Description**: A string literal reaches the end of the line, or the end of the file, without its closing quote.
+
+**Quick Fix**: Close the quote. For text spanning lines, use a `"""triple-quoted"""` string.
+
+---
+
+### E_PARSE_007: Document Invalid
+
+**Severity**: Error · **Emitted by**: the document loader
+
+**Description**: A JSON, YAML or Markdown persona could not be read at all — the underlying parser rejected it. The message carries that parser's own complaint and the position it reported, mapped back to the file.
+
+**Quick Fix**: Fix the document's syntax. A YAML tab, an unquoted `:` inside a value and a trailing comma in JSON are the three usual causes.
+
+---
+
+### E_PARSE_008: Document Too Large
+
+**Severity**: Error · **Emitted by**: the document loader
+
+**Description**: The document exceeds **2 MiB** and was **not read**. A persona definition is a configuration file; a file this size is almost certainly not one.
+
+The bound exists so that an untrusted document — one arriving from a registry or an HTTP body — cannot make the loader allocate without limit.
+
+**Quick Fix**: Split the file, or check that you pointed at the right one.
+
+---
+
+### E_PARSE_009: Document Too Deep
+
+**Severity**: Error · **Emitted by**: the document loader
+
+**Description**: The document nests deeper than **32** levels. Same reason as `E_PARSE_008`: a bound a reader can know, rather than a stack overflow.
+
+**Quick Fix**: Flatten the structure. A persona has no legitimate use for that depth.
+
+---
+
+### E_PARSE_010: Missing Frontmatter
+
+**Severity**: Error · **Emitted by**: the Markdown persona loader
+
+**Description**: A Markdown persona must start with YAML frontmatter.
+
+**Example**:
+
+```markdown
+---
+name: Auditor
+tone: critical
+---
+
+Review a diff for security issues.
+```
+
+**Quick Fix**: Write the structured fields between two `---` lines, and the intent below them.
+
+---
+
+### E_PARSE_011: Unknown Field
+
+**Severity**: Error · **Emitted by**: the document loaders
+
+**Description**: The document declares a field the schema does not have. Refused rather than ignored — a misspelt field that compiles silently is the defect this whole page exists to prevent.
+
+**Quick Fix**: Check the spelling against [PERSONA-FORMATS.md](PERSONA-FORMATS.md), or remove the field.
+
+---
+
+### E_PARSE_012: Invalid Field Type
+
+**Severity**: Error · **Emitted by**: the document loaders
+
+**Description**: A field carries a value of the wrong shape — `temperature: "hot"`, a name that is not a valid identifier, a list where an object was expected.
+
+**Quick Fix**: The message names the type expected and the one found.
+
+---
+
+### E_PARSE_013: Conflicting Field
+
+**Severity**: Error · **Emitted by**: the Markdown persona loader
+
+**Description**: The same thing is declared twice, in two places, with nothing to say which wins. The common case: an `intent` in the frontmatter _and_ a Markdown body, which is also the intent.
+
+**Quick Fix**: Keep one. For a Markdown persona the body is the intent, so remove the frontmatter field or empty the body.
+
+---
+
+### E_PARSE_014: Missing Field
+
+**Severity**: Error · **Emitted by**: the document loaders
+
+**Description**: A field the schema requires is absent — most often the persona's name.
+
+**Quick Fix**: The message names the field and, for an ARAL manifest, the section it belongs to.
+
+---
+
+### E_PARSE_015: Invalid Command
+
+**Severity**: Error · **Emitted by**: the command parser
+
+**Description**: A `/persona …` command could not be read: it is empty, its family is unknown, or its arguments do not fit the family.
+
+This is also what a **lifecycle hook** produces. `@onActivate { … }` in a persona is read as a command, not as a hook, because hooks are not implemented — see the banner on [Lifecycle Hooks](LANGUAGE.md#lifecycle-hooks).
+
+**Quick Fix**: The message lists the fifteen families. `/persona help` lists them too.
 
 ---
 
@@ -134,6 +262,28 @@ team MyTeam {
 
 ---
 
+### E_TYPE_003: Type Not Assignable
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A value's type is not assignable to the type the position requires.
+
+> **Known sharp edge.** Literal types are never widened, so `let a = 1` followed by `a = 2` reports _Type '2' is not assignable to type '1'_. The `let` / `const` surface is itself unimplemented — see the note on the imperative constructs in [SYNTAX.md](SYNTAX.md#what-pcl-deliberately-does-not-have).
+
+**Quick Fix**: Annotate the declaration with the wider type, or correct the value.
+
+---
+
+### E_TYPE_004: Missing Property
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A property is read on a type that does not declare it.
+
+**Quick Fix**: Check the spelling, or declare the property on the type.
+
+---
+
 ## Semantic Errors
 
 Semantic errors are validation errors detected during semantic analysis (Phase 1.0).
@@ -147,6 +297,7 @@ Semantic errors are validation errors detected during semantic analysis (Phase 1
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Alice { intent: "Developer" }
 persona Bob { intent: "Reviewer" }
 
@@ -182,6 +333,7 @@ Suggestion: Remove the duplicate occurrence of 'Alice' from the members list
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Alice { intent: "Developer" }
 persona Bob { intent: "Reviewer" }
 persona Charlie { intent: "Manager" }
@@ -219,6 +371,7 @@ Suggestion: Add 'Charlie' to the members list, or choose from available members:
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona A { intent: "Test" }
 persona B { intent: "Test" }
 
@@ -255,6 +408,7 @@ Suggestion: Change quorum to at most 2/3, or add more team members
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 team TeamA {
   members: [TeamB]
 }
@@ -312,6 +466,7 @@ Suggestion: Remove the else branch or change the condition to a dynamic expressi
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona A { intent: "Test" }
 
 workflow TestWorkflow {
@@ -346,6 +501,7 @@ Suggestion: Use a dynamic condition that can become false, or use 'loop N times'
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 type MyType = { value: string }
 
 team T {
@@ -428,6 +584,7 @@ Suggestion: Add all members to conflict order, e.g.: conflict: A > B > C
 **Example (Non-member)**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona A { intent: "Test" }
 persona B { intent: "Test" }
 persona C { intent: "Test" }
@@ -465,6 +622,7 @@ Suggestion: Remove C from conflict order, or add them to the members list
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Developer { intent: "Implement changes" }
 persona Reviewer { intent: "Review changes" }
 
@@ -500,6 +658,7 @@ Suggestion: Declare the bound on the operator, e.g. "A <->(3) B" (3 was the impl
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Trainer { intent: "Train the model" }
 persona Evaluator { intent: "Evaluate the model" }
 
@@ -535,6 +694,7 @@ Suggestion: Use a whole number of rounds between 1 and 100, e.g. "A <->(3) B"
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Assistant {
   temperature: 1.5
   constraints {
@@ -646,6 +806,7 @@ Suggestion: Remove or relax one of the two constraints
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 workflow Release {
   gates { tests: "typescript.test" }
   steps: Developer -> gate(tests, lint)
@@ -683,6 +844,7 @@ Suggestion: Declare it, e.g. gates { lint: "typescript.test" }
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 workflow Release {
   gates { tests: "npm test" }
   steps: gate(tests)
@@ -716,6 +878,7 @@ Conditions support literals, comparisons, arithmetic, `!`, `&&`, `||`, member ac
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 workflow Nightly {
   when: is_business_hours
   steps: Report
@@ -748,7 +911,11 @@ Suggestion: Only 'input' can be referenced here
 
 **Severity**: Warning
 
-**Description**: A persona property is not applied by the runtime: `model` and `provider` (the host selects providers and models), or `temperature` / `max_tokens` written as something other than a number literal.
+**Description**: A persona property is not applied by the runtime: `model` (the host maps a model **class** to a concrete model), `temperature` / `max_tokens` written as something other than a number literal, or `provider` written as something that is not a provider name.
+
+`provider:` itself **is** applied — it names the single source a persona runs on. Only a value that is neither an identifier nor a non-empty string warns here, because there is nothing to resolve. See [E_SEMANTIC_056](#e_semantic_056-provider-spelling-conflict).
+
+It also covers a **team** property nothing reads. The team loader handles no plain property at all, so `personas:`, `coordinator:`, `mergeMode:`, `config:` and friends used to compile clean and produce a team with no members. Each is now reported with the spelling that works (`members:`, `primary:`, `merge:`, `weights { }`).
 
 **Example**:
 
@@ -783,6 +950,7 @@ It is also the code of the **ARAL manifest report**: a persona written in the `a
 **Example**:
 
 ```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
 persona Auditor {
   verify { secrets: "output.no-secrets" }
   verify { shape: "output.json-schema" }
@@ -1241,7 +1409,7 @@ persona P {
 
 **Severity**: Error
 
-**Description**: A persona declares both `tier` and a `providers { }` block. Checked on the **effective** persona, so an inherited `tier` under a declared block (and the reverse) is caught too.
+**Description**: A persona declares both `tier` and a provider choice of its own — either `provider:` or a `providers { }` block. Checked on the **effective** persona, so an inherited `tier` under a declared block (and the reverse) is caught too. The message names the spelling the file actually uses.
 
 `tier` is a host pairing of `{ model, provider? }`: the host maps a tier to a model and, optionally, a provider. `providers { }` chooses the provider itself — a fallback chain, a route or an ensemble. The two disagree about who picks the provider, and when both are present the block wins the provider while the model still came unconditionally from the tier's binding: a route to one vendor could carry another vendor's model id. That was measured with **zero diagnostics** — a `tier: fast` persona routed by `providers { … route: cost }` compiled clean, routed to the cheaper source, and handed it the other vendor's model, which the vendor answered as an unknown model three layers down.
 
@@ -1263,73 +1431,260 @@ persona Routed {
 
 ---
 
-## Runtime Errors
-
-Runtime errors occur during program execution.
-
-### E_RUNTIME_001: Persona Not Found
+### E_SEMANTIC_047: Router Without a Fallback
 
 **Severity**: Error
 
-**Description**: Attempted to activate a persona that doesn't exist in the runtime.
+**Description**: A `router { }` declares no `fallback:`, so a request matching no rule would reach nobody.
 
-**Quick Fix**: Ensure the persona is defined and loaded before attempting to activate it.
+This is what fail-closed means for dispatch. The alternative — a router that returns nothing — pushes the decision back to the host at the one moment the file was supposed to make it, and the failure appears in production on the first unanticipated request. **A router that compiles always names a target.**
+
+Re-checked at load as well: an AST can be built programmatically or loaded without analysis, and a guarantee that lives only in the analyzer is not a guarantee the runtime has.
+
+**Quick Fix**: Add `fallback: <Persona>`, or move the target of the last unconditional rule to it.
 
 ---
 
-### E_RUNTIME_002: Team Not Found
+### E_SEMANTIC_048: Unknown Routing Target
 
 **Severity**: Error
 
-**Description**: Attempted to activate a team that doesn't exist in the runtime.
+**Description**: A `route:` or `fallback:` names something that is not a declared persona or team.
 
-**Quick Fix**: Ensure the team is defined and loaded before attempting to activate it.
+A router selects **who answers**, never **what they may use**: a capability, a skill, a tool, a provider or a model is not a target. A name that resolves to a **router** gets its own sentence — a router may not route to a router, so depth is exactly one and a cycle is impossible by construction rather than detected (the argument that forbids a judge from being an ensemble, [E_SEMANTIC_041](#e_semantic_041-providers-judge-is-ensemble)).
+
+**Quick Fix**: Declare it, import it, or route to a persona or team of this program.
 
 ---
 
-## Workflow Errors
-
-Workflow errors occur during workflow execution.
-
-### E_WORKFLOW_001: Workflow Timeout
+### E_SEMANTIC_049: Malformed Router
 
 **Severity**: Error
 
-**Description**: A workflow execution exceeded its timeout limit.
+**Description**: Four shapes, one code:
 
-**Quick Fix**: Increase the timeout value or optimize the workflow steps.
+| Shape                                | Why it is refused                                                                                                                                   |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rules: []`                          | the router always selects its fallback — declare that persona directly                                                                              |
+| a rule with no predicate             | it matches every request, which makes every later rule and the fallback unreachable; an unconditional rule is a fallback written in the wrong place |
+| a rule with no `route:`              | it names no target                                                                                                                                  |
+| `rules` or `fallback` declared twice | the second would silently win                                                                                                                       |
+
+**Quick Fix**: The message names which of the four it is, and the fix.
 
 ---
 
-### E_WORKFLOW_002: Workflow Cancelled
+### E_SEMANTIC_050: Unreachable Routing Rule
 
 **Severity**: Error
 
-**Description**: A workflow execution was cancelled by the user or system.
+**Description**: A rule can never fire, because an earlier rule matches every request it matches.
 
-**Quick Fix**: This is informational; no action required unless unexpected.
+Reachability is decidable here, and so it is decided. Rule _B_ is unreachable when an earlier rule _A_ subsumes it:
 
----
+- for `topic` and `priority` — single-valued fields, so a list means _any of_ — _A_ does not constrain the field, or _B_'s values are a subset of _A_'s;
+- for `tags` — a set, so a list means _all of_ — _A_'s required tags are a subset of _B_'s. **Requiring fewer tags matches more messages.**
 
-## Validation Errors
-
-General validation errors.
-
-### E_VALIDATION_001: Required Field Missing
-
-**Severity**: Error
-
-**Description**: A required field is missing from a declaration.
+**This diagnostic is the whole reason predicates are set memberships and not expressions**: subsumption between two set constraints is decidable, between two expressions it is not.
 
 **Example**:
 
 ```pcl
-persona Alice {
-  // Missing required 'intent' field
+// ⛔ this block demonstrates the error; it is not meant to compile
+router R {
+  rules: [
+    { tags: ["code"], route: DEV },
+    { tags: ["code", "debug"], route: ANALYST }   // ⛔ rule 1 already matched
+  ]
+  fallback: GENERAL
 }
 ```
 
-**Quick Fix**: Add the required field to the declaration.
+**Quick Fix**: Move it before the rule that shadows it, or narrow that rule. The message names both indices.
+
+---
+
+### E_SEMANTIC_051: Unknown Routing Field or Value
+
+**Severity**: Error
+
+**Description**: A rule constrains a field that is not a routing field, or gives one a value outside its vocabulary.
+
+A rule may constrain `topic`, `tags` and `priority` — the fields `MessageMetadata` carries and a caller supplies. `complexity` and `confidence` are **produced by nothing in PCL**, so a predicate reading them would read nothing; `metadata.context` is excluded because it is `Record<string, unknown>`, so a predicate over it could be neither typed nor checked.
+
+The priority vocabulary is `low`, `normal`, `high`, `urgent`.
+
+**Quick Fix**: Constrain a field a request carries, or correct the value.
+
+---
+
+### E_SEMANTIC_052: Duplicate Router Name
+
+**Severity**: Error
+
+**Description**: A router's name is already taken — by another router, a persona or a team. They share one namespace, because a routing target is named the same way whatever it is.
+
+**Quick Fix**: Rename one of them.
+
+---
+
+### E_SEMANTIC_056: Provider Spelling Conflict
+
+**Severity**: Error
+
+**Description**: A persona declares both `provider:` and a `providers { }` block.
+
+PCL has one spelling per arity (ADR-023): `provider:` names the **single** source a persona runs on, `providers { }` declares a chain, a route or an ensemble over **several**. Both at once states where the persona runs twice, and nothing in the file says which wins — so the compiler does not pick one either.
+
+Checked on the **effective** persona, so the conflict is caught when one of the two is inherited.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  intent: "help"
+  provider: anthropic                 // ⛔ one source here
+  providers { anthropic  openai }     // ⛔ and several there
+}
+```
+
+**Quick Fix**: Drop `provider:` and name that source inside the block, or drop the block if one source is what you meant.
+
+**See also**: [E_SEMANTIC_057](#e_semantic_057-providers-single-source), [Choosing the provider](LANGUAGE.md#choosing-the-provider).
+
+---
+
+### E_SEMANTIC_057: Providers Single Source
+
+**Severity**: Warning
+
+**Description**: A `providers { }` block names one source and declares no chain, route or fusion — no `order:`, `retries:`, `route:`, `fuse:`, `quorum:` and no weight.
+
+It behaves exactly as `provider:` does, so it spells a single source in the grammar meant for several. A warning rather than an error: the behaviour is right, only the spelling is the wrong one of the two. A one-source block that carries `retries:` or `order:` is doing something and is left alone.
+
+**Example**:
+
+```pcl
+persona Assistant {
+  intent: "help"
+  providers { anthropic }   // ⚠ says no more than `provider: anthropic`
+}
+```
+
+**Quick Fix**: Write `provider: anthropic`. Keep the block if you are about to add a second source, or a `retries:` / `order:` key.
+
+**See also**: [E_SEMANTIC_056](#e_semantic_056-provider-spelling-conflict), [Choosing the provider](LANGUAGE.md#choosing-the-provider).
+
+---
+
+### E_SEMANTIC_058: Team Weights Without Consumer
+
+**Severity**: Error
+
+**Description**: `weights { }` and `merge: weighted` do not match — one is declared without the other.
+
+`TeamConfig.weights` had no file spelling at all: it was set by a command and by nothing else. A team that declared `merge: weighted` in a file therefore loaded with an **empty** weight map, every member fell back to the default weight of 1, and `weight x confidence` reduced to `confidence` — so `weighted` silently _was_ `majority`. The reverse, a block with no mode to apply it, is a key whose consumer is absent, which [E_SEMANTIC_038](#e_semantic_038-providers-key-without-consumer) already refuses for providers.
+
+Both directions are errors, because both describe a behaviour the team does not have.
+
+**Example**:
+
+```pcl
+team Panel {
+  members: [Auditor, Writer]
+  merge: weighted            // ⛔ nothing to weigh: this is `majority`
+}
+```
+
+**Quick Fix**: Add the block — `weights { Auditor: 0.6  Writer: 0.4 }` — or choose the mode that matches what you meant.
+
+**See also**: [E_SEMANTIC_059](#e_semantic_059-team-weight-invalid), [Teams](LANGUAGE.md#teams).
+
+---
+
+### E_SEMANTIC_059: Team Weight Invalid
+
+**Severity**: Error
+
+**Description**: A `weights { }` entry cannot be applied. Four cases:
+
+| Case                              | Why it is refused                                                                                   |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- |
+| the persona is not a team member  | nothing would read the weight                                                                       |
+| the same member is weighted twice | a member carries one weight; one of the two would silently lose                                     |
+| the weight is `0`, or above `1`   | a member at 0 can never win, which is "remove the member" written in a way nothing says out loud    |
+| a member is left unweighted       | it keeps the default of **1** and would outweigh every weight below it — the opposite of the intent |
+
+Weights are **not** required to sum to 1, unlike provider fusion weights: no quorum counts a share of team weight, so normalising would be a constraint with no consumer.
+
+**Example**:
+
+```pcl
+team Panel {
+  members: [Auditor, Writer]
+  merge: weighted
+  weights { Auditor: 0.6 }   // ⛔ Writer defaults to 1 and outweighs Auditor
+}
+```
+
+**Quick Fix**: Weight every member, each strictly above 0 and at most 1.
+
+**See also**: [E_SEMANTIC_058](#e_semantic_058-team-weights-without-consumer), [Teams](LANGUAGE.md#teams).
+
+---
+
+### E_SEMANTIC_010: Division By Zero
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A constant expression divides by zero. Decidable at compile time, so it is decided there.
+
+**Quick Fix**: Use a non-zero divisor, or guard the expression at runtime.
+
+---
+
+## Runtime failures — classes, not codes
+
+> **Three families were removed here on 2026-10-16.** `E_RUNTIME_001`,
+> `E_RUNTIME_002`, `E_WORKFLOW_001`, `E_WORKFLOW_002` and `E_VALIDATION_001`
+> were documented on this page and **emitted by nothing** — they do not even
+> appear in the `ErrorCode` map. Three of the six families this page announced
+> were entirely phantom, while fourteen codes the compiler really emits were
+> missing. A page that calls itself a comprehensive reference has to be one.
+
+A failure during execution is not a diagnostic. It has no source span, nobody
+fixes a file because of it, and a **caller handles it** — so it is a typed
+class, and its class is what decides whether the runtime retries, falls back
+or escalates. That decision is the reason the taxonomy exists
+(`src/runtime/workflow/errors.ts`).
+
+Every one extends `WorkflowError` and carries a `code`:
+
+| Class                        | `code`                   | Raised when                                                                                                            |
+| ---------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `ProviderInvocationError`    | `PROVIDER_INVOCATION`    | a provider refused, timed out or returned nothing usable                                                               |
+| `TeamQuorumError`            | `TEAM_QUORUM`            | too few members answered for the declared quorum                                                                       |
+| `TeamMemberTimeoutError`     | `TEAM_MEMBER_TIMEOUT`    | one member exceeded the team's timeout                                                                                 |
+| `GateFailedError`            | `GATE_FAILED`            | a `gate(...)` verifier refused. **Never retried, never bypassed by `fallback`**                                        |
+| `PersonaContractError`       | `PERSONA_CONTRACT`       | the output failed a contract the persona's `verify { }` binds                                                          |
+| `WorkflowTimeoutError`       | `WORKFLOW_TIMEOUT`       | the whole run exceeded `timeout:`                                                                                      |
+| `WorkflowCancelledError`     | `WORKFLOW_CANCELLED`     | the run was cancelled                                                                                                  |
+| `WorkflowConfigurationError` | `WORKFLOW_CONFIGURATION` | the program is not runnable: an unregistered provider or verifier, an unresolvable parent, a quorum nobody can satisfy |
+
+`ModelNotOwnedError` extends `WorkflowConfigurationError`: a persona would
+have sent a model id to a provider that does not own it.
+
+**Why the distinction is load-bearing.** `on_failure: retry` applies to a
+`ProviderInvocationError`, which is transient. It does **not** apply to a
+`GateFailedError` — retrying a deterministic verifier produces the same
+refusal, and a policy that retried it would turn a control into a delay. Nor
+to a `WorkflowConfigurationError`, which no number of attempts can fix.
+
+Two operational codes do exist in the `ErrorCode` map for the boundaries that
+return rather than throw — `RUNTIME_ERROR` (the program parsed but
+`Runtime.load` refused it) and `CODEGEN_ERROR` — alongside the registry and
+transaction codes (`CONNECTION_ERROR`, `NOT_FOUND`, `DUPLICATE`, …). They
+carry no span, by the same logic.
 
 ---
 

@@ -69,7 +69,7 @@ pub persona DEV {
 pub team ArchitectureReview {
   members: [ARCHI, SEC, DEV, CRITIC]
   primary: ARCHI
-  merge: Consensus
+  merge: consensus
   quorum: 3/4
 }
 ```
@@ -89,13 +89,8 @@ pub team ArchitectureReview {
 pub team SecurityReview {
   members: [SEC, AUDIT, ARCHI, CRITIC]
   primary: SEC
-  merge: Debate
-
-  config {
-    rounds: 3
-    consensus: 0.7
-    timeout: 60s
-  }
+  merge: debate
+  conflict: SEC > AUDIT > ARCHI > CRITIC
 
   fallback: SIMPLIFY
 }
@@ -127,12 +122,7 @@ pub workflow ParallelReview {
 
 ```pcl
 pub workflow CodeReview {
-  steps: [
-    DEV,
-    (ARCHI || SEC),
-    merge(Consensus),
-    CRITIC
-  ]
+  steps: DEV -> (ARCHI || SEC) -> merge(consensus) -> CRITIC
   timeout: 60s
   fallback: SIMPLIFY
 }
@@ -152,7 +142,7 @@ Execute in order: A, then B, then C
 Execute simultaneously, combine results
 ```
 
-**With Merge:** `(A || B) -> merge(Debate) -> C`
+**With Merge:** `(A || B) -> merge(debate) -> C`
 
 ```
 A and B run in parallel, results debated, passed to C
@@ -178,7 +168,7 @@ Choose path based on condition
 team Research {
   members: [ANALYST, EXPERT, CRITIC]
   primary: ANALYST
-  merge: Primary
+  merge: primary
 }
 ```
 
@@ -191,7 +181,7 @@ Use when: One persona has final authority
 ```pcl
 team DesignReview {
   members: [ARCHI, UX, SEC]
-  merge: Consensus
+  merge: consensus
 }
 ```
 
@@ -204,7 +194,7 @@ Use when: All voices should be heard equally
 ```pcl
 team DecisionMakers {
   members: [PM, TECH, BUSINESS]
-  merge: Majority
+  merge: majority
   weights: [0.4, 0.3, 0.3]
 }
 ```
@@ -218,11 +208,7 @@ Use when: Democratic decision-making needed
 ```pcl
 team Strategists {
   members: [OPTIMIST, PESSIMIST, REALIST]
-  merge: Debate
-  config {
-    rounds: 3
-    consensus: 0.7
-  }
+  merge: debate
 }
 ```
 
@@ -235,7 +221,7 @@ Use when: Multiple rounds of discussion needed
 ```pcl
 team Evaluators {
   members: [CRITIC_A, CRITIC_B, CRITIC_C]
-  merge: Compare
+  merge: compare
 }
 ```
 
@@ -248,7 +234,7 @@ Use when: User should see all perspectives
 ```pcl
 team Pipeline {
   members: [RESEARCHER, ANALYST, WRITER]
-  merge: Chain
+  merge: chain
 }
 ```
 
@@ -279,8 +265,16 @@ skill CodeReview {
 ### Using Skills
 
 ```pcl
-persona Developer {
-  skills: [CodeReview, Testing, Documentation]
+persona Developer requires(CodeReview) {
+  intent: "write and review application code"
+
+  // A `skills { }` block takes descriptive strings. To compose a declared
+  // `skill` — with its instructions, constraints and contract bindings —
+  // use `requires(...)`.
+  skills {
+    "testing"
+    "documentation"
+  }
 }
 ```
 
@@ -321,12 +315,11 @@ context SessionContext {
 
 ```pcl
 persona Assistant {
-  context: SessionContext
+  intent: "answer questions in a continuing conversation"
 
-  fn respond(input: String) -> String {
-    context.add_message({role: "user", content: input})
-    // Use context.conversation_history for response
-  }
+  // How much conversation the persona carries. It bounds `memory.shortTerm`,
+  // so the setting is observable rather than advisory.
+  context: full      // minimal | compact | standard | full
 }
 ```
 
@@ -348,32 +341,60 @@ persona SafeAssistant {
 }
 ```
 
-### Parametric Constraints
+### Expression constraints
+
+An expression constraint is checked **by the compiler**, against the literal
+values the persona declares — so the field has to be one the persona declares,
+in the same spelling.
 
 ```pcl
 persona FastResponder {
+  intent: "answer quickly"
+  max_tokens: 500
+  temperature: 0.3
+
   constraints {
-    maxResponseTime <= 5s
-    maxTokens <= 500
+    max_tokens <= 500
     temperature >= 0.3
   }
 }
 ```
 
-### Complex Constraints
+### Bound constraints — the only ones that are controls
+
+A sentence becomes a control where, and only where, an author writes the
+arrow. The name on the right is a contract of the persona's `verify { }`
+block, bound to a verifier the host registered.
 
 ```pcl
 persona SecureAgent {
+  intent: "handle customer records"
+  verify { secrets: "output.no-secrets" }
+
   constraints {
-    if data.contains_pii then
-      require_encryption: true
-
-    allowed_domains: ["company.com", "trusted.org"]
-
-    rate_limit: 100 requests/hour
+    "never put a credential in the answer" -> secrets   // refused if violated
+    "prefer the regional endpoint"                       // guidance only
   }
 }
 ```
+
+PCL never infers a verifier from prose: a constraint without an arrow is
+guidance, and the system prompt says so rather than presenting it as a rule
+the runtime enforces.
+
+> **What used to stand here did not parse, and taught something worse.** The
+> block showed `if data.contains_pii then …`, `allowed_domains: [...]` and
+> `rate_limit: 100 requests/hour` — none of which the grammar accepts, and the
+> last of which _looks like a control without being one_.
+>
+> **A constraint block cannot stop a request.** It reaches the model as text.
+> Rate limiting is a host concern and belongs where a counter and a refusal
+> live: `createRateLimiter` from `@pcl/sdk/runtime` (token bucket, with a
+> queue bound). Writing it as a constraint would be the clearest possible case
+> of a guarantee nobody implements.
+>
+> Conditionals are not in the language either — see
+> [SYNTAX.md](reference/SYNTAX.md#what-pcl-deliberately-does-not-have).
 
 ---
 
@@ -410,42 +431,82 @@ persona FullStack {
 
 ## Routing
 
-**Dynamic persona selection** based on request characteristics.
-
-### Simple Router
+**Which persona or team answers**, decided by the request's metadata.
 
 ```pcl
-router QueryRouter {
+persona DEV      { intent: "write and debug code" }
+persona ANALYST  { intent: "analyse data" }
+persona GENERAL  { intent: "answer general questions" }
+team    Panel    { members: [DEV, ANALYST]  merge: consensus }
+
+router Support {
   rules: [
-    { tags: ["code", "debug"], route: DEV },
-    { tags: ["analysis", "data"], route: ANALYST },
-    { skills: ["math"], route: MATHEMATICIAN }
+    { priority: urgent, tags: ["incident"], route: Panel },
+    { tags: ["code", "debug"],              route: DEV },
+    { topic: ["billing", "invoice"],        route: ANALYST }
   ]
   fallback: GENERAL
 }
 ```
 
-### Advanced Router
+Rules are read **in order**, and the first one whose predicates **all** match
+selects the target. `fallback` is mandatory, so a router that compiles always
+names someone.
 
-```pcl
-router SmartRouter {
-  rules: [
-    {
-      condition: complexity > 0.8,
-      route: EXPERT_TEAM,
-      priority: 10
-    },
-    {
-      condition: contains(tags, "urgent"),
-      route: FAST_RESPONDER,
-      priority: 9
-    }
-  ]
+| Predicate                             | Matches when                            |
+| ------------------------------------- | --------------------------------------- |
+| `topic: "billing"`                    | the topic equals it, case-insensitively |
+| `topic: ["billing", "invoice"]`       | the topic is **one of** them            |
+| `priority: urgent` / `[high, urgent]` | the priority is one of them             |
+| `tags: ["code", "debug"]`             | the message carries **all** of them     |
 
-  confidence_threshold: 0.7
-  fallback_chain: [GENERAL, BACKUP, SIMPLIFY]
-}
+A single-valued field takes _any of_; a multi-valued one takes _all of_ —
+"the subject is one of these" and "the message carries these tags". Any-of
+over tags is two rules, which also makes the precedence between them visible
+instead of hidden inside one.
+
+An absent field never matches a predicate over it: a message with no topic
+falls through rather than matching `topic: "billing"`.
+
+### Four things the router deliberately will not do
+
+The design was narrowed on the way (ADR-018), and each cut has a reason:
+
+- **No `condition: complexity > 0.8`, no `confidence_threshold`.** Nothing in
+  PCL produces a complexity or a confidence, so a predicate reading them would
+  read nothing. `response.confidence` is the standing lesson: escalation
+  triggers leaned on it and it never existed.
+- **No `priority: 10` on a rule.** Textual order is already a total order, so
+  there are no ties to break — and a second ordering would be a second place
+  to look.
+- **No routing to skills.** A table that loaded a different skill set per
+  message would make a governed persona a different persona on each request,
+  decided by caller-supplied data. "Python work gets the Python skills" is two
+  personas, each declaring its own, and a router selecting between them.
+- **No `fallback_chain`.** A chain is a resilience mechanism; it belongs to
+  `providers { }` and to a workflow's `fallback:`. A router answers one
+  question: who answers.
+
+A router **confers nothing**. The selected persona runs with exactly its own
+contract, tool policy and capabilities — selection changes who answers, never
+what they are allowed to do.
+
+### Using it
+
+```typescript
+// Pure and synchronous: no model call, so it is testable without a provider.
+const decision = runtime.route('Support', { tags: ['code', 'debug'] });
+// → { target: 'DEV', targetKind: 'persona', rule: 1 }
+
+// Or route and send in one step.
+const answer = await runtime.sendVia('Support', 'why is this broken', {
+  tags: ['code', 'debug'],
+});
 ```
+
+`rule` is the index of the rule that decided, or `null` for the fallback —
+"no rule matched" and "rule 2 matched" are different facts about the same
+request. The `router:selected` event carries both.
 
 ---
 
@@ -477,12 +538,9 @@ state_machine ReviewProcess {
 
 ```pcl
 workflow LongRunning {
-  steps: [Step1, Step2, Step3, Step4]
-
-  snapshot: after_each_step
-  restore_on_failure: true
-
+  steps: Step1 -> Step2 -> Step3 -> Step4
   timeout: 3600s
+  on_failure: fail
 }
 ```
 
@@ -495,15 +553,22 @@ workflow LongRunning {
 ### Try-Catch
 
 ```pcl
+// Failure handling is declarative. There is no `try`/`catch`, and no method
+// body: a workflow states what happens when a step fails, and the runtime
+// enforces it with compile-time bounds.
 persona ResilientAgent {
-  fn process(data: Any) -> Result<String, Error> {
-    try {
-      return analyze(data)
-    } catch (error) {
-      log_error(error)
-      return fallback_response()
-    }
-  }
+  intent: "process data and report what it could not process"
+}
+
+persona Simplifier {
+  intent: "produce a reduced answer when the full one is unavailable"
+}
+
+workflow Resilient {
+  steps: ResilientAgent
+  retry: { count: 3, delay: 1s, backoff: exponential, jitter: true }
+  fallback: Simplifier
+  on_failure: fail
 }
 ```
 
@@ -512,12 +577,8 @@ persona ResilientAgent {
 ```pcl
 workflow ReliableExecution {
   steps: PRIMARY
-  fallback: [BACKUP, SIMPLE, SAFE]
-
-  retry {
-    max_attempts: 3
-    backoff: exponential
-  }
+  fallback: BACKUP
+  retry: { count: 3, delay: 1s, backoff: exponential, jitter: true }
 }
 ```
 
@@ -525,11 +586,11 @@ workflow ReliableExecution {
 
 ## Learn More
 
-- **[Type System](TYPE_SYSTEM.md)** - Types in PCL
-- **[Commands Reference](COMMANDS.md)** - CLI commands
+- **Type System _(not written)_** - Types in PCL
+- **Commands Reference _(not written)_** - CLI commands
 - **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Practical tutorial
-- **[Skills Guide](SKILLS_INTEGRATION_GUIDE.md)** - Working with skills
-- **[Workflow Patterns](guides/WORKFLOW-PATTERNS.md)** - Common patterns
+- **[Skills Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - Working with skills
+- **Workflow Patterns _(not written)_** - Common patterns
 
 ---
 

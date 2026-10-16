@@ -18,35 +18,61 @@ Comprehensive governance framework for AI personas using the PCL Standard Librar
 
 ## Governance Overview
 
-> **Implementation status.** This document describes the target governance
-> model. The `governance { … }` blocks, quoted persona names
-> (`persona "Name"`) and the `allowed_tools` / `prohibited_tools` constraint
-> syntax shown below are not accepted by the current PCL parser, and no PCL
-> component enforces tool permissions today. What PCL enforces now:
+> **Implementation status — corrected 2026-10-16.**
 >
-> - **Expression constraints** (`maxTokens <= 8000`) are verified by the
->   compiler against the persona's literal values. Constraints it cannot verify
->   are reported with warning `E_SEMANTIC_014`.
-> - **String constraints** (`"Never modify production data"`) are injected into
->   the system prompt as guidance for the model. They are not a security
->   control.
-> - **Workflow iteration** is bounded: feedback loops declare a maximum number
->   of rounds (`A <->(3) B`).
+> This banner used to say that _"no PCL component enforces tool permissions
+> today"_ and advise re-implementing them in the host. **That has been false
+> since ADR-013**, and the error was costly in the quiet direction: a reader
+> duplicated a control that already exists, or concluded PCL was no use for
+> governance. Documentation can do harm by under-claiming.
+>
+> **Syntax.** The `governance { … }` / `compliance { … }` blocks, the quoted
+> persona names (`persona "Name"`) and the `allowed_tools` /
+> `prohibited_tools` constraint syntax shown below **are not accepted by the
+> parser**. The governance and compliance blocks belong to phase 4.3 of the
+> original roadmap, dated **2027**. Read those as intent.
+>
+> **What PCL enforces today, with the code that does it:**
+>
+> - **Tool permissions are enforced.** An ARAL `tools.allowlist` /
+>   `tools.denylist` becomes a contract
+>   (`buildManifestContracts` → `createToolAllowlistVerifier`,
+>   `src/verifiers/tool-allowlist.ts`), and composition may never widen it:
+>   `assertFragmentToolsAllowed` refuses a fragment whose tools fall outside
+>   the persona's policy. Along an inheritance chain allowlists are
+>   **narrowed** and denylists **unioned**.
+> - **A capability outside the policy is never offered to the model**
+>   (`offeredTools`, ADR-013). `declared` and `offered` are reported
+>   separately, so a capability the policy withholds is visible as withheld
+>   rather than silently absent.
+> - **The honest limit**, which the verifier's own header states: PCL invokes
+>   the capabilities a persona _declares_ and governs those directly. For
+>   anything outside them, the check is over what the output **announces**
+>   (`[[tool:<id>]]`), so a pass means "this output announced no forbidden
+>   tool", never "this persona used no forbidden tool".
+> - **Expression constraints** (`max_tokens <= 8000`) are verified by the
+>   compiler against the persona's literal values; what it cannot verify is
+>   reported (`E_SEMANTIC_014`).
+> - **String constraints** are guidance injected into the system prompt, and
+>   the prompt says which constraints are verified and which are not.
+> - **Workflow iteration is bounded** — `A <->(3) B`, with the bound required.
 > - **Deterministic gates** (`gates { tests: "typescript.test" }`,
->   `gate(tests)`) make a workflow depend on verifiers registered by the host
->   application. Gates fail closed and cannot be bypassed by `retry` or
->   `fallback`.
+>   `gate(tests)`) run host-registered verifiers in an isolated container.
+>   They fail closed and cannot be bypassed by `retry` or `fallback`.
 > - **Failure policies** (`retry`, `on_failure: escalate(P, N)`, `timeout`,
 >   `fallback`, `when`) are enforced by the runtime, with compile-time bounds.
-> - **Model selection** is declarative (`tier: fast | balanced | deep`) and
->   resolved by the host; a persona cannot name its own model or provider.
+> - **Signed persona identity** (ADR-012) — hybrid Ed25519 + ML-DSA-65 over a
+>   manifest, **off by default**, and the runtime says so rather than implying
+>   a guarantee.
+> - **Model and provider.** `tier: fast | balanced | deep` is a model class
+>   the host maps. A persona **does** choose its provider — `provider:` for
+>   one, `providers { }` for several (ADR-011, ADR-023) — and the runtime
+>   refuses to carry a tier's model across that choice.
 >
 > See the [governed execution guide](guides/GOVERNED-EXECUTION.md).
 >
-> Until native enforcement is available, enforce tool permissions, approvals
-> and audit requirements in the host that executes the persona, for example
-> Claude Code permission rules or your agent runtime's tool allowlist, and
-> treat the declarations in this document as a specification of intent.
+> What still belongs to the host: approvals for side effects, and the audit
+> sink. Everything above is enforced by PCL itself.
 
 ### Why Governance Matters
 
@@ -928,10 +954,10 @@ monitoring_config = {
 
 ## Next Steps
 
-- Review [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md) for skill loading
+- Review [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) for skill loading
 - Read [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) for composition patterns
 - Study [Example Personas](../examples/personas/) for governance implementations
-- Explore [Compliance Templates](../templates/compliance/) for framework-specific configs
+- Compliance templates are **not shipped**: `templates/compliance/` does not exist. The compliance blocks they would fill belong to phase 4.3, dated 2027
 
 ## Support
 

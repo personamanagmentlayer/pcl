@@ -20,20 +20,20 @@ PCL is fully compatible with the [Agent Skills specification](https://agentskill
 
 ### PCL vs Agent Skills vs Claude Code
 
-| Feature | PCL | Agent Skills | Claude Code |
-|---------|-----|--------------|-------------|
-| **Format** | SKILL.md or .skill.pcl | SKILL.md (spec) | SKILL.md |
-| **Frontmatter** | YAML | YAML | YAML |
-| **Name constraints** | Flexible | Strict (lowercase, hyphens) | Strict |
-| **Description** | 1-1024 chars | 1-1024 chars | 1-1024 chars |
-| **Metadata** | Arbitrary | Arbitrary `metadata:` field | Limited fields |
-| **Allowed tools** | Array | Space-delimited | Array |
-| **License** | In metadata | Top-level field | In metadata |
-| **Compatibility** | N/A | Top-level field | N/A |
-| **Versioning** | `version` field | In `metadata` | In metadata |
-| **Scripts** | ✅ `scripts/` dir | ✅ `scripts/` dir | ✅ Supported |
-| **References** | ✅ Relative links | ✅ `references/` dir | ✅ Relative links |
-| **Assets** | ✅ Any files | ✅ `assets/` dir | ✅ Any files |
+| Feature              | PCL                    | Agent Skills                | Claude Code       |
+| -------------------- | ---------------------- | --------------------------- | ----------------- |
+| **Format**           | SKILL.md or .skill.pcl | SKILL.md (spec)             | SKILL.md          |
+| **Frontmatter**      | YAML                   | YAML                        | YAML              |
+| **Name constraints** | Flexible               | Strict (lowercase, hyphens) | Strict            |
+| **Description**      | 1-1024 chars           | 1-1024 chars                | 1-1024 chars      |
+| **Metadata**         | Arbitrary              | Arbitrary `metadata:` field | Limited fields    |
+| **Allowed tools**    | Array                  | Space-delimited             | Array             |
+| **License**          | In metadata            | Top-level field             | In metadata       |
+| **Compatibility**    | N/A                    | Top-level field             | N/A               |
+| **Versioning**       | `version` field        | In `metadata`               | In metadata       |
+| **Scripts**          | ✅ `scripts/` dir      | ✅ `scripts/` dir           | ✅ Supported      |
+| **References**       | ✅ Relative links      | ✅ `references/` dir        | ✅ Relative links |
+| **Assets**           | ✅ Any files           | ✅ `assets/` dir            | ✅ Any files      |
 
 **Compatibility Score: 100%** for all required fields
 
@@ -45,8 +45,8 @@ PCL is fully compatible with the [Agent Skills specification](https://agentskill
 
 ```yaml
 ---
-name: skill-name              # REQUIRED: 1-64 chars, lowercase, hyphens
-description: What this does   # REQUIRED: 1-1024 chars
+name: skill-name # REQUIRED: 1-64 chars, lowercase, hyphens
+description: What this does # REQUIRED: 1-1024 chars
 ---
 ```
 
@@ -60,7 +60,7 @@ license: Apache-2.0
 compatibility: Requires git, docker, jq, and internet access
 metadata:
   author: pcl-org
-  version: "1.0.0"
+  version: '1.0.0'
   category: document-processing
 allowed-tools: Bash(git:*) Bash(jq:*) Read Write
 ---
@@ -68,14 +68,14 @@ allowed-tools: Bash(git:*) Bash(jq:*) Read Write
 
 ### Field Constraints
 
-| Field | PCL Support | Notes |
-|-------|-------------|-------|
-| `name` | ✅ Full | Validates lowercase + hyphens |
-| `description` | ✅ Full | 1-1024 char limit enforced |
-| `license` | ✅ Full | Maps to `metadata.license` |
-| `compatibility` | ✅ Full | Maps to `metadata.compatibility` |
-| `metadata` | ✅ Full | Arbitrary key-value pairs |
-| `allowed-tools` | ✅ Full | Converts space-delimited ↔ array |
+| Field           | PCL Support | Notes                            |
+| --------------- | ----------- | -------------------------------- |
+| `name`          | ✅ Full     | Validates lowercase + hyphens    |
+| `description`   | ✅ Full     | 1-1024 char limit enforced       |
+| `license`       | ✅ Full     | Maps to `metadata.license`       |
+| `compatibility` | ✅ Full     | Maps to `metadata.compatibility` |
+| `metadata`      | ✅ Full     | Arbitrary key-value pairs        |
+| `allowed-tools` | ✅ Full     | Converts space-delimited ↔ array |
 
 ---
 
@@ -109,6 +109,7 @@ my-skill/
 ```
 
 **PCL can load from either format:**
+
 - `SKILL.md` → Parsed as Agent Skills format
 - `skill.pcl` → Parsed as PCL native format (richer features)
 
@@ -176,8 +177,11 @@ skill DataAnalysis {
   Instructions here...
   """
 }
+```
 
-// Exported SKILL.md (Agent Skills format)
+**Exported SKILL.md (Agent Skills format):**
+
+```markdown
 ---
 name: data-analysis
 description: Analyze datasets with pandas, matplotlib, seaborn
@@ -185,7 +189,7 @@ license: MIT
 compatibility: Requires Python 3.8+, pandas, matplotlib
 metadata:
   author: data-team
-  version: "2.1.0"
+  version: '2.1.0'
   category: analytics
 allowed-tools: Read Write Bash(python:*)
 ---
@@ -202,6 +206,7 @@ Instructions here...
 Agent Skills uses a **three-tier loading strategy** that PCL fully supports:
 
 ### Tier 1: Metadata (~50-100 tokens)
+
 ```typescript
 // Loaded at startup for all skills
 {
@@ -212,13 +217,15 @@ Agent Skills uses a **three-tier loading strategy** that PCL fully supports:
 ```
 
 ### Tier 2: Instructions (<5000 tokens)
+
 ```markdown
 # Full SKILL.md body loaded when skill is activated
 ```
 
 ### Tier 3: Resources (on-demand)
+
 ```markdown
-See [API Reference](references/API.md) for details.
+See API Reference _(not written)_ for details.
 Run: scripts/extract.py input.pdf
 ```
 
@@ -229,7 +236,7 @@ class SkillLoader {
   // Tier 1: Fast metadata scan
   async scanSkillMetadata(dir: string): Promise<SkillMetadata[]> {
     const skills = await findSkillFiles(dir);
-    return skills.map(file => parseMetadataOnly(file)); // <100 tokens each
+    return skills.map((file) => parseMetadataOnly(file)); // <100 tokens each
   }
 
   // Tier 2: Load full instructions
@@ -283,6 +290,10 @@ persona DEVELOPER {
 ### Pattern 2: Tool-Based (No Shell)
 
 ```pcl
+// ⛔ Illustrative. The ARAL `tools:` section is an **object** with
+// `allowlist` / `denylist`, each entry naming an id and a purpose — not a
+// list of tool schemas. A tool schema belongs to the host; PCL declares
+// which ids a persona may use (ADR-013).
 persona API_AGENT {
   name: "API Agent"
 
@@ -311,22 +322,25 @@ Agent Skills has **strict name requirements**. PCL validates names according to 
 function validateSkillName(name: string): ValidationResult {
   // Must be 1-64 characters
   if (name.length < 1 || name.length > 64) {
-    return { valid: false, error: "Name must be 1-64 characters" };
+    return { valid: false, error: 'Name must be 1-64 characters' };
   }
 
   // Must be lowercase letters, numbers, hyphens only
   if (!/^[a-z0-9-]+$/.test(name)) {
-    return { valid: false, error: "Name must be lowercase letters, numbers, hyphens only" };
+    return {
+      valid: false,
+      error: 'Name must be lowercase letters, numbers, hyphens only',
+    };
   }
 
   // Cannot start or end with hyphen
   if (name.startsWith('-') || name.endsWith('-')) {
-    return { valid: false, error: "Name cannot start or end with hyphen" };
+    return { valid: false, error: 'Name cannot start or end with hyphen' };
   }
 
   // Cannot have consecutive hyphens
   if (name.includes('--')) {
-    return { valid: false, error: "Name cannot have consecutive hyphens" };
+    return { valid: false, error: 'Name cannot have consecutive hyphens' };
   }
 
   return { valid: true };
@@ -336,12 +350,14 @@ function validateSkillName(name: string): ValidationResult {
 **Examples:**
 
 ✅ Valid:
+
 - `pdf-processing`
 - `data-analysis`
 - `code-review`
 - `git-workflow`
 
 ❌ Invalid:
+
 - `PDF-Processing` (uppercase)
 - `-pdf` (starts with hyphen)
 - `pdf--processing` (consecutive hyphens)
@@ -354,11 +370,13 @@ function validateSkillName(name: string): ValidationResult {
 Agent Skills uses **space-delimited** format. PCL supports both:
 
 ### Agent Skills Format
+
 ```yaml
 allowed-tools: Read Write Bash(python:*) Bash(git:*)
 ```
 
 ### PCL Native Format
+
 ```yaml
 allowed-tools:
   - Read
@@ -414,14 +432,14 @@ pcl skill export ./my-skill.pcl --format agentskills -o ~/.agentskills/my-skill/
 pcl skill validate ~/.agentskills/my-skill/ --spec agentskills
 
 # Publish to registry (both formats)
-pcl publish my-skill --formats pcl,agentskills,claude-code
+pcl skill publish my-skill.pcl   # one artifact; there is no --formats
 ```
 
 ---
 
 ## Example: Complete Agent Skills Skill
 
-```markdown
+````markdown
 ---
 name: git-workflow
 description: Manage git repositories with best practices for commits, branches, PRs. Use when working with version control, creating commits, or managing branches.
@@ -429,7 +447,7 @@ license: MIT
 compatibility: Requires git CLI
 metadata:
   author: pcl-org
-  version: "1.2.0"
+  version: '1.2.0'
   category: development
   keywords: git,version-control,commits,branches
 allowed-tools: Bash(git:*) Read Write
@@ -455,10 +473,12 @@ When creating commits:
    ```bash
    git commit -S -m "feat: add user authentication"
    ```
+````
 
 ## Branch Strategy
 
 Follow Git Flow:
+
 - `main` - production-ready code
 - `develop` - integration branch
 - `feature/*` - new features
@@ -468,6 +488,7 @@ Follow Git Flow:
 ## Examples
 
 ### Create Feature Branch
+
 ```bash
 git checkout develop
 git pull origin develop
@@ -475,6 +496,7 @@ git checkout -b feature/user-auth
 ```
 
 ### Clean Commit
+
 ```bash
 git add src/auth/
 git commit -m "feat(auth): implement JWT authentication
@@ -489,15 +511,16 @@ Fixes #42"
 ## Scripts
 
 Run the commit template installer:
+
 ```bash
 bash scripts/install-commit-template.sh
 ```
 
 ## References
 
-- [Git Flow Guide](references/GIT-FLOW.md)
-- [Commit Message Convention](references/COMMITS.md)
-- [Branch Naming](references/BRANCHES.md)
+- Git Flow Guide _(not written)_
+- Commit Message Convention _(not written)_
+- Branch Naming _(not written)_
 
 ---
 
@@ -505,7 +528,8 @@ bash scripts/install-commit-template.sh
 pcl_version: 1.0.0
 tested_with: git 2.40+
 -->
-```
+
+````
 
 ---
 
@@ -568,9 +592,10 @@ tested_with: git 2.40+
 **Step 1:** Import skills
 ```bash
 pcl skill import ~/.agentskills/ -o ./skills/
-```
+````
 
 **Step 2:** Use in personas
+
 ```pcl
 persona MyPersona {
   skills: [
@@ -581,6 +606,7 @@ persona MyPersona {
 ```
 
 **Step 3:** Optionally convert to PCL native format for enhanced features
+
 ```bash
 pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/skill.pcl
 ```
@@ -588,19 +614,22 @@ pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/sk
 ### From PCL to Agent Skills
 
 **Step 1:** Export with validation
+
 ```bash
 pcl skill export ./my-skill.pcl --format agentskills -o ~/.agentskills/my-skill/ --validate
 ```
 
 **Step 2:** Verify with skills-ref
+
 ```bash
 skills-ref validate ~/.agentskills/my-skill/
 ```
 
 **Step 3:** Share or publish
+
 ```bash
 # Publish to registry
-pcl publish my-skill --format agentskills
+pcl skill publish my-skill.pcl   # there is no --format on publish
 ```
 
 ---
@@ -608,17 +637,20 @@ pcl publish my-skill --format agentskills
 ## Resources
 
 ### Specifications
+
 - [Agent Skills Specification](https://agentskills.io/specification)
 - [Claude Code Skills](https://code.claude.com/docs/en/skills)
 - [PCL Skills Documentation](./CLAUDE-CODE-COMPATIBILITY.md)
 
 ### Tools
+
 - [skills-ref](https://github.com/agentskills/agentskills) - Reference implementation
 - PCL CLI - `pcl skill` commands
 - Agent Skills Registry - [agentskills.io](https://agentskills.io)
 
 ### Examples
-- [examples/skills/python-expert/](../../examples/skills/python-expert/) - PCL example
+
+- examples/skills/python-expert/ _(not written)_ - PCL example
 - [Agent Skills Registry](https://agentskills.io/home) - Community skills
 
 ---
@@ -635,6 +667,7 @@ pcl publish my-skill --format agentskills
 - Bidirectional conversion working
 
 **PCL extends Agent Skills with:**
+
 - Type system (optional)
 - Programmatic composition
 - Dependency management

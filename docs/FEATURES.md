@@ -229,17 +229,33 @@ pcl build <file> --target json        # Generate JSON schema
 
 ## Code Generation ✅
 
-### Supported Targets
+### Supported targets — six, and the list is closed (ADR-022)
 
-- ✅ **System Prompts** - AI chat interfaces
-- ✅ **TypeScript** - Type-safe execution
-- ✅ **Python** - Python integration
-- ✅ **JSON** - Configuration export
-- ✅ **Markdown** - Documentation
-- ✅ **11 languages total**:
-  - TypeScript, Python, Go, Rust
-  - Java, C#, JavaScript, Ruby
-  - PHP, Shell, YAML
+| `-t`         | Produces                                           |
+| ------------ | -------------------------------------------------- |
+| `prompt`     | the system prompt, for an LLM interface            |
+| `typescript` | typed code against `@pcl/sdk/runtime`              |
+| `javascript` | the same, untyped                                  |
+| `json`       | the PCL-native document schema — also an **input** |
+| `yaml`       | the same, in YAML — also an **input**              |
+| `markdown`   | documentation                                      |
+
+> **"11 languages total" was withdrawn on 2026-10-16.** `python`, `go`,
+> `rust`, `java`, `csharp`, `ruby`, `php` and `shell` answered
+> `Unknown target`, and were never built for a reason worth stating: a
+> generation target exists to produce an artefact that a **runtime
+> consumes**, and there is no PCL runtime in those languages — nor will there
+> be, since a second implementation would be a second source of truth about
+> what a persona is.
+>
+> Without a runtime, a `python` target could only emit an inert structure,
+> which `json` and `yaml` already do better — they are inputs too, so the
+> round trip is tested.
+>
+> **What is true**: PCL is language-agnostic through those universal formats,
+> and the generated prompt can be sent from anywhere. What does **not** cross
+> the boundary is the governed runtime — contracts, gates, failure policies,
+> bounds. See [MULTI-LANGUAGE.md](guides/MULTI-LANGUAGE.md).
 
 ### Multi-Target Generation
 
@@ -416,10 +432,10 @@ See [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md) for detailed status.
 
 - **[Getting Started](guides/GETTING-STARTED-CURRENT.md)** - Start here
 - **[Core Concepts](CORE_CONCEPTS.md)** - Understand the fundamentals
-- **[Type System](TYPE_SYSTEM.md)** - Type safety in PCL
-- **[Commands Reference](COMMANDS.md)** - CLI command guide
+- **Type System _(not written)_** - Type safety in PCL
+- **Commands Reference _(not written)_** - CLI command guide
 - **[Provider Guide](PROVIDERS.md)** - AI provider integration
-- **[Skills Guide](SKILLS_INTEGRATION_GUIDE.md)** - Build and use skills
+- **[Skills Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - Build and use skills
 - **[MCP Integration](MCP_INTEGRATION_GUIDE.md)** - Expose personas as services
 - **[Testing Guide](testing/TESTING_STATUS.md)** - Test infrastructure
 

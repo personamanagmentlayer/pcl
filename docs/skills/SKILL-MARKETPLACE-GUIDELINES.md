@@ -215,7 +215,7 @@ derived-from:
 
 # My Enhanced Skill
 
-Based on [original-skill](url) by Original Author.
+Based on original-skill _(not written)_ by Original Author.
 
 ## Changes from Original
 
@@ -230,8 +230,8 @@ Based on [original-skill](url) by Original Author.
 
 This skill incorporates concepts from:
 
-- [Source 1](url) by Author 1
-- [Source 2](url) by Author 2
+- Source 1 _(not written)_ by Author 1
+- Source 2 _(not written)_ by Author 2
 ```
 
 ### License Compatibility
@@ -653,8 +653,8 @@ pcl skill stats my-skill
 
 - [Skill Authoring Guide](./SKILL-AUTHORING-GUIDE.md)
 - [Composition Patterns](./SKILL-COMPOSITION-PATTERNS.md)
-- [CLI Reference](../.roadmap/SKILLS-TOOLING-SUMMARY.md)
-- [Standard Library Examples](../stdlib/)
+- [CLI Reference] _(internal, not published)_
+- Standard Library Examples _(not written)_
 
 ---
 

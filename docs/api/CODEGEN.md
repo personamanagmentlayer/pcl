@@ -11,6 +11,7 @@
 The PCL code generator transforms validated AST into various output formats. It supports multiple languages and use cases through a unified API.
 
 **Supported Formats:**
+
 - ✅ **JSON** - Structured data export
 - ✅ **YAML** - Configuration management
 - ✅ **Markdown** - Professional documentation with Mermaid diagrams
@@ -18,6 +19,7 @@ The PCL code generator transforms validated AST into various output formats. It 
 - ✅ **Prompts** - Provider-optimized formats (Claude, OpenAI, Gemini, Generic)
 
 **Key Features:**
+
 - Multiple output formats from single source
 - Provider-specific optimizations
 - Type-safe generated code
@@ -60,23 +62,23 @@ const parseResult = parse(source);
 // Generate JSON
 const json = generateCode(parseResult.value.program, {
   format: 'json',
-  pretty: true
+  pretty: true,
 });
 
 // Generate YAML
 const yaml = generateCode(parseResult.value.program, {
-  format: 'yaml'
+  format: 'yaml',
 });
 
 // Generate TypeScript
 const ts = generateCode(parseResult.value.program, {
-  format: 'typescript'
+  format: 'typescript',
 });
 
 // Generate Claude-optimized prompt
 const prompt = generateCode(parseResult.value.program, {
   format: 'prompt',
-  provider: 'claude'
+  provider: 'claude',
 });
 ```
 
@@ -84,16 +86,16 @@ const prompt = generateCode(parseResult.value.program, {
 
 ```bash
 # Generate YAML config
-pcl compile personas.pcl --format yaml --output config.yaml
+pcl gen personas.pcl -t yaml -o config.yaml
 
 # Generate TypeScript classes
-pcl compile personas.pcl --format typescript --output personas.ts
+pcl gen personas.pcl -t typescript -o personas.ts
 
-# Generate Claude-optimized prompt
-pcl compile personas.pcl --format prompt --provider claude --output prompt.txt
+# Generate a Claude-styled prompt
+pcl gen personas.pcl -t prompt --prompt-style claude -o prompt.txt
 
 # Generate Markdown documentation
-pcl compile personas.pcl --format markdown --output README.md
+pcl gen personas.pcl -t markdown -o README.md
 ```
 
 ---
@@ -105,6 +107,7 @@ pcl compile personas.pcl --format markdown --output README.md
 Main entry point for code generation.
 
 **Parameters:**
+
 - `program: AST.Program` - Validated AST from parser
 - `options: GeneratorOptions` - Output format and configuration
 
@@ -114,26 +117,21 @@ Main entry point for code generation.
 
 ```typescript
 interface GeneratorOptions {
-  format: OutputFormat;           // Output format
-  provider?: PromptProvider;      // For format: 'prompt'
-  pretty?: boolean;               // Pretty print (JSON/TypeScript)
-  indent?: number;                // Indentation (2 or 4 spaces)
-  comments?: boolean;             // Include comments (TypeScript)
-  includeTypes?: boolean;         // Include type definitions
+  format: OutputFormat; // Output format
+  provider?: PromptProvider; // For format: 'prompt'
+  pretty?: boolean; // Pretty print (JSON/TypeScript)
+  indent?: number; // Indentation (2 or 4 spaces)
+  comments?: boolean; // Include comments (TypeScript)
+  includeTypes?: boolean; // Include type definitions
 }
 
-type OutputFormat =
-  | 'json'
-  | 'yaml'
-  | 'markdown'
-  | 'typescript'
-  | 'prompt';
+type OutputFormat = 'json' | 'yaml' | 'markdown' | 'typescript' | 'prompt';
 
 type PromptProvider =
-  | 'generic'     // Generic format (default)
-  | 'claude'      // Anthropic Claude (XML-style)
-  | 'openai'      // OpenAI GPT (Imperative Markdown)
-  | 'gemini';     // Google Gemini (Contextual)
+  | 'generic' // Generic format (default)
+  | 'claude' // Anthropic Claude (XML-style)
+  | 'openai' // OpenAI GPT (Imperative Markdown)
+  | 'gemini'; // Google Gemini (Contextual)
 ```
 
 ### Format-Specific Functions
@@ -168,12 +166,14 @@ generatePrompt(
 Structured data export for programmatic consumption.
 
 **Use Cases:**
+
 - Configuration files
 - Data interchange
 - API responses
 - Storage
 
 **Example Output:**
+
 ```json
 {
   "version": "1.0.0",
@@ -181,23 +181,19 @@ Structured data export for programmatic consumption.
     "Assistant": {
       "id": "Assistant",
       "intent": "Help users with their tasks",
-      "skills": [
-        "Task management",
-        "Information retrieval"
-      ],
-      "constraints": [
-        "Be concise and helpful"
-      ]
+      "skills": ["Task management", "Information retrieval"],
+      "constraints": ["Be concise and helpful"]
     }
   }
 }
 ```
 
 **Options:**
+
 ```typescript
 generateJSON(program, {
-  pretty: true,        // Pretty print with indentation
-  indent: 2           // Spaces per indent level
+  pretty: true, // Pretty print with indentation
+  indent: 2, // Spaces per indent level
 });
 ```
 
@@ -208,37 +204,41 @@ generateJSON(program, {
 Human-readable configuration format.
 
 **Use Cases:**
+
 - Kubernetes/Docker configs
 - CI/CD pipelines
 - Configuration management
 - Infrastructure as Code
 
 **Example Output:**
+
 ```yaml
-version: "1.0.0"
-$schema: "https://pcl-lang.org/schema/v1.yaml"
+version: '1.0.0'
+$schema: 'https://pcl-lang.org/schema/v1.yaml'
 
 personas:
   Assistant:
     id: Assistant
-    intent: "Help users with their tasks"
+    intent: 'Help users with their tasks'
     skills:
-      - "Task management"
-      - "Information retrieval"
+      - 'Task management'
+      - 'Information retrieval'
     constraints:
-      - "Be concise and helpful"
+      - 'Be concise and helpful'
 ```
 
 **Features:**
+
 - Proper string escaping (`:`, `#`, quotes)
 - Schema metadata
 - Clean indentation (2 spaces)
 - YAML 1.2 compliant
 
 **Options:**
+
 ```typescript
 generateYAML(program, {
-  indent: 2           // Spaces per indent level (default: 2)
+  indent: 2, // Spaces per indent level (default: 2)
 });
 ```
 
@@ -249,12 +249,14 @@ generateYAML(program, {
 Professional documentation with diagrams.
 
 **Use Cases:**
+
 - README files
 - GitHub/GitLab documentation
 - Technical specifications
 - Visual workflow documentation
 
 **Example Output:**
+
 ````markdown
 # PCL Documentation
 
@@ -277,13 +279,16 @@ Professional documentation with diagrams.
 **Intent:** Help users with their tasks
 
 **Skills:**
+
 - Task management
 - Information retrieval
 
 **Constraints:**
+
 - Be concise and helpful
 
 **Configuration:**
+
 ```json
 {
   "id": "Assistant",
@@ -294,6 +299,7 @@ Professional documentation with diagrams.
 ````
 
 **Features:**
+
 - Automatic table of contents
 - Syntax-highlighted code blocks
 - Mermaid diagram support (workflows)
@@ -306,12 +312,14 @@ Professional documentation with diagrams.
 Executable classes with runtime integration.
 
 **Use Cases:**
+
 - Production TypeScript applications
 - Type-safe persona management
 - Runtime integration
 - npm packages
 
 **Example Output:**
+
 ```typescript
 // Generated by PCL v1.0.0
 
@@ -321,13 +329,8 @@ import { createPersona } from '@pcl/runtime';
 export const AssistantConfig = {
   id: 'Assistant',
   intent: 'Help users with their tasks',
-  skills: [
-    'Task management',
-    'Information retrieval'
-  ] as const,
-  constraints: [
-    'Be concise and helpful'
-  ] as const
+  skills: ['Task management', 'Information retrieval'] as const,
+  constraints: ['Be concise and helpful'] as const,
 } as const;
 
 // Persona class with full runtime integration
@@ -393,6 +396,7 @@ export function createAssistant(): AssistantPersona {
 ```
 
 **Features:**
+
 - Full class implementation (10+ methods)
 - Type-safe with generics
 - Runtime integration via createPersona
@@ -402,13 +406,14 @@ export function createAssistant(): AssistantPersona {
 - Factory functions
 
 **Usage:**
+
 ```typescript
 import { createAssistant } from './personas';
 
 const assistant = createAssistant();
 assistant.activate();
 
-const response = await assistant.process("Help me with my tasks");
+const response = await assistant.process('Help me with my tasks');
 console.log(response);
 
 assistant.setContext('userName', 'Alice');
@@ -426,6 +431,7 @@ const unsubscribe = assistant.on((event) => {
 LLM-optimized system prompts.
 
 **Use Cases:**
+
 - Claude deployment
 - OpenAI/GPT-4 deployment
 - Gemini deployment
@@ -442,6 +448,7 @@ See [Provider-Specific Prompts](#provider-specific-prompts) for details.
 Section-based format that works with any LLM.
 
 **Example:**
+
 ```
 # Assistant
 
@@ -465,6 +472,7 @@ Help users with their tasks
 Optimized for Anthropic's Claude based on its training data.
 
 **Example:**
+
 ```xml
 <persona>
 <name>Assistant</name>
@@ -485,6 +493,7 @@ Help users with their tasks
 ```
 
 **Features:**
+
 - XML-style tags (matches Claude's training)
 - Hierarchical structure
 - Clear section boundaries
@@ -492,6 +501,7 @@ Help users with their tasks
 **When to use:** Claude API, Claude in production
 
 **Code:**
+
 ```typescript
 const prompt = generatePrompt(program, 'claude');
 ```
@@ -503,6 +513,7 @@ const prompt = generatePrompt(program, 'claude');
 Optimized for OpenAI's GPT models with imperative voice.
 
 **Example:**
+
 ```markdown
 # Assistant
 
@@ -513,16 +524,19 @@ Your purpose is to help users with their tasks.
 ## Your Expertise
 
 You have expertise in:
+
 - Task management
 - Information retrieval
 
 ## Your Guidelines
 
 You must:
+
 - Be concise and helpful
 ```
 
 **Features:**
+
 - Imperative voice ("You are...", "You must...")
 - Markdown structure
 - Direct instructions
@@ -530,6 +544,7 @@ You must:
 **When to use:** OpenAI API, GPT-4, ChatGPT
 
 **Code:**
+
 ```typescript
 const prompt = generatePrompt(program, 'openai');
 ```
@@ -541,6 +556,7 @@ const prompt = generatePrompt(program, 'openai');
 Optimized for Google's Gemini with context-first approach.
 
 **Example:**
+
 ```
 Assistant - Help users with their tasks
 
@@ -557,6 +573,7 @@ When interacting with users, follow these guidelines:
 ```
 
 **Features:**
+
 - Contextual framing
 - Capability emphasis
 - Clear instructions section
@@ -564,6 +581,7 @@ When interacting with users, follow these guidelines:
 **When to use:** Google Gemini API, Bard
 
 **Code:**
+
 ```typescript
 const prompt = generatePrompt(program, 'gemini');
 ```
@@ -581,20 +599,20 @@ const DEFAULT_OPTIONS: GeneratorOptions = {
   pretty: true,
   indent: 2,
   comments: true,
-  includeTypes: true
+  includeTypes: true,
 };
 ```
 
 ### Option Reference
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `format` | OutputFormat | `'json'` | Output format |
-| `provider` | PromptProvider | `'generic'` | Prompt provider (for `format: 'prompt'`) |
-| `pretty` | boolean | `true` | Pretty print output |
-| `indent` | number | `2` | Indentation spaces |
-| `comments` | boolean | `true` | Include comments (TypeScript) |
-| `includeTypes` | boolean | `true` | Include type definitions |
+| Option         | Type           | Default     | Description                              |
+| -------------- | -------------- | ----------- | ---------------------------------------- |
+| `format`       | OutputFormat   | `'json'`    | Output format                            |
+| `provider`     | PromptProvider | `'generic'` | Prompt provider (for `format: 'prompt'`) |
+| `pretty`       | boolean        | `true`      | Pretty print output                      |
+| `indent`       | number         | `2`         | Indentation spaces                       |
+| `comments`     | boolean        | `true`      | Include comments (TypeScript)            |
+| `includeTypes` | boolean        | `true`      | Include type definitions                 |
 
 ---
 
@@ -605,7 +623,14 @@ const DEFAULT_OPTIONS: GeneratorOptions = {
 Generate all formats from a single source:
 
 ```typescript
-import { parse, generateJSON, generateYAML, generateMarkdown, generateTypeScript, generatePrompt } from '@pcl/sdk';
+import {
+  parse,
+  generateJSON,
+  generateYAML,
+  generateMarkdown,
+  generateTypeScript,
+  generatePrompt,
+} from '@pcl/sdk';
 
 const source = `
   persona SecurityExpert {
@@ -635,7 +660,7 @@ const outputs = {
   typescript: generateTypeScript(program),
   claude: generatePrompt(program, 'claude'),
   openai: generatePrompt(program, 'openai'),
-  gemini: generatePrompt(program, 'gemini')
+  gemini: generatePrompt(program, 'gemini'),
 };
 
 // Save to files
@@ -699,7 +724,7 @@ const assistant = createAssistant();
 assistant.activate();
 
 // Process messages
-const response = await assistant.process("Help me organize my tasks");
+const response = await assistant.process('Help me organize my tasks');
 
 // Manage context
 assistant.setContext('userName', 'Alice');
@@ -846,23 +871,24 @@ class StreamingGenerator {
 ### Generation Performance
 
 | Program Size | Statements | Generation Time | Output Size |
-|--------------|-----------|-----------------|-------------|
-| Small | 10 | < 1ms | ~1 KB |
-| Medium | 100 | < 10ms | ~10 KB |
-| Large | 1000 | < 50ms | ~100 KB |
-| Very Large | 10000 | < 500ms | ~1 MB |
+| ------------ | ---------- | --------------- | ----------- |
+| Small        | 10         | < 1ms           | ~1 KB       |
+| Medium       | 100        | < 10ms          | ~10 KB      |
+| Large        | 1000       | < 50ms          | ~100 KB     |
+| Very Large   | 10000      | < 500ms         | ~1 MB       |
 
 ### Format Comparison
 
-| Format | Speed | Output Size | Use Case |
-|--------|-------|-------------|----------|
-| JSON | Fast | Small | Data exchange |
-| YAML | Medium | Medium | Configuration |
-| Markdown | Medium | Large | Documentation |
-| TypeScript | Slow | Large | Production code |
-| Prompt | Fast | Small | LLM deployment |
+| Format     | Speed  | Output Size | Use Case        |
+| ---------- | ------ | ----------- | --------------- |
+| JSON       | Fast   | Small       | Data exchange   |
+| YAML       | Medium | Medium      | Configuration   |
+| Markdown   | Medium | Large       | Documentation   |
+| TypeScript | Slow   | Large       | Production code |
+| Prompt     | Fast   | Small       | LLM deployment  |
 
 **Optimization Tips:**
+
 1. Use JSON for fastest generation
 2. Use streaming for very large outputs
 3. Cache generated code when possible
@@ -881,6 +907,7 @@ npm run test:codegen
 ```
 
 **Test Breakdown:**
+
 - JSON: 8/8 passing
 - YAML: 8/8 passing
 - Markdown: 8/8 passing

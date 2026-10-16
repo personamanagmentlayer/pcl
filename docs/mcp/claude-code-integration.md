@@ -239,20 +239,22 @@ Here's a complete example project:
 
 ```pcl
 persona CodeReviewer {
-  role: "Expert code reviewer focusing on best practices, security, and maintainability"
+  // `intent` is what the runtime applies. `role:` and `instructions:` are
+  // reported as unread (E_SEMANTIC_021), and `capabilities:` takes declared
+  // capability names, not strings (ADR-013).
+  intent: "Review code for security, performance and maintainability"
+  tone: critical
+  output_format: markdown
 
-  instructions: """
-    Review the provided code for:
-    - Security vulnerabilities
-    - Performance issues
-    - Code quality and maintainability
-    - Best practices adherence
-    - Documentation completeness
+  skills {
+    "security vulnerability review"
+    "performance analysis"
+    "documentation completeness"
+  }
 
-    Provide actionable feedback with specific line references.
-  """
-
-  capabilities: ["code-analysis", "security-review"]
+  constraints {
+    "give actionable feedback with specific line references"
+  }
 }
 ```
 
@@ -260,19 +262,19 @@ persona CodeReviewer {
 
 ```pcl
 persona DocumentationWriter {
-  role: "Technical writer specializing in clear, comprehensive documentation"
+  intent: "Write API reference, usage examples and troubleshooting guides"
+  tone: professional
+  output_format: markdown
 
-  instructions: """
-    Create documentation for the provided code:
-    - API reference
-    - Usage examples
-    - Installation guide
-    - Troubleshooting tips
+  skills {
+    "API reference writing"
+    "runnable usage examples"
+    "installation and troubleshooting guides"
+  }
 
-    Write for developers of all skill levels.
-  """
-
-  capabilities: ["documentation", "technical-writing"]
+  constraints {
+    "write for developers of every level, and say what is assumed"
+  }
 }
 ```
 
@@ -567,9 +569,9 @@ server.registerTool(
 ## Next Steps
 
 - **Read the complete MCP guide**: [mcp/README.md](./README.md)
-- **Explore MCP examples**: [mcp/examples.md](./examples.md)
-- **Learn about VS Code integration**: [mcp/vscode-integration.md](./vscode-integration.md)
-- **Cursor setup**: [mcp/cursor-integration.md](./cursor-integration.md)
+- **Explore MCP examples**: [mcp/examples.md](../providers/examples.md)
+- **Learn about VS Code integration**: mcp/vscode-integration.md _(not written)_
+- **Cursor setup**: mcp/cursor-integration.md _(not written)_
 
 ---
 

@@ -446,4 +446,4 @@ async function generateWithRetry(prompt: string, maxRetries = 3) {
 - [Examples](./examples.md)
 - [Troubleshooting](./troubleshooting.md)
 - [Migration](./migration.md)
-- [API Reference](../api/providers.md)
+- API Reference _(not written)_

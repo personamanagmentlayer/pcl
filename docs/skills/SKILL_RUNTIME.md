@@ -745,9 +745,9 @@ enum PromptSection {
 ## Related Documentation
 
 - [Skills Integration Guide](SKILLS_INTEGRATION_GUIDE.md)
-- [Persona Building Guide](PERSONA_BUILDING_GUIDE.md)
-- [Runtime API Reference](api/runtime.md)
-- [Registry System](REGISTRY.md)
+- [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md)
+- Runtime API Reference _(not written)_
+- Registry System _(not written)_
 
 ---
 

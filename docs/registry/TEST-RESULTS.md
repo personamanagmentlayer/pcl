@@ -71,10 +71,10 @@ Configuration:
 
 ```pcl
 persona PythonExpert {
-  intent "Expert in Python development, testing, and best practices"
-  tone professional
-  depth detailed
-  verbosity balanced
+  intent: "Expert in Python development, testing, and best practices"
+  tone: professional
+  depth: detailed
+  verbosity: normal
 
   skills {
     "Python 3.11+"

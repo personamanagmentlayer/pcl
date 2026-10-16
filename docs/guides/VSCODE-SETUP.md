@@ -491,8 +491,8 @@ Errors appear in Problems panel after build.
 ### PCL-Specific
 
 - [Copilot Instructions](../../.github/copilot-instructions.md)
-- [Roadmap](../../.roadmap/ROADMAP.md)
-- [Quick Status](../../.roadmap/QUICK-STATUS.md)
+- Roadmap _(internal, not published)_
+- [Quick Status] _(internal, not published)_
 
 ---
 

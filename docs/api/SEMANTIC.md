@@ -45,6 +45,7 @@ import { parse, analyze } from '@pcl/sdk';
 const parseResult = parse(`
   persona Assistant {
     intent = "Help users"
+  max_tokens = 4000
     maxTokens = 4096
 
     constraints {
@@ -193,10 +194,13 @@ class PersonaType {
 ```pcl
 persona SecurityExpert extends Expert {
   intent = "Security analysis"
+  max_tokens = 4000
   skills { "Threat modeling" }
   constraints {
     "Always assume breach"
-    maxResponseTime <= 5
+    // An expression constraint reads the **effective** persona, so the field
+    // must be declared — here or by the parent.
+    max_tokens <= 4000
   }
 }
 ```
@@ -211,7 +215,7 @@ Creates a `PersonaType`:
   skills: ['Threat modeling'],
   constraints: ['Always assume breach'],
   exprConstraints: [
-    { field: 'maxResponseTime', op: '<=', value: 5 }
+    { field: 'max_tokens', op: '<=', value: 4000 }
   ],
   parent: ExpertPersonaType  // Reference to Expert
 }
@@ -362,14 +366,15 @@ Global Scope
 ```pcl
 persona Expert {
   intent = "Provide expertise"
+  tone = critical
 }
 
 persona SecurityExpert extends Expert {
+  // `tone` is inherited; what the child states, it overrides.
   intent = "Security analysis"
 
-  method analyze(input: String): String {
-    let result = "Analysis: " + input
-    return result
+  constraints {
+    "name the file and line of every finding"
   }
 }
 ```
@@ -505,6 +510,7 @@ constraints {
 #### 2. Operator Compatibility
 
 ```pcl
+// ⛔ this block demonstrates the errors; it is not meant to compile
 persona Test {
   name: String
   count: Int
@@ -570,6 +576,7 @@ String constraints (`"Always cite sources"`) are not verified: code generators
 and the runtime inject them into the system prompt as guidance for the model.
 
 ```pcl
+// ⛔ this block demonstrates the diagnostics; it is not meant to compile
 persona Assistant {
   temperature: 1.5
   maxTokens: Int
@@ -670,6 +677,7 @@ E004: Constraint references unknown field: unknownField
 #### E005: Invalid Operator
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona Test {
   name: String
   constraints {
@@ -984,7 +992,7 @@ describe('Semantic Analyzer', () => {
 
 - [Parser API](./PARSER.md)
 - [Code Generator API](./CODEGEN.md)
-- [Type System Reference](../reference/TYPE-SYSTEM.md)
+- Type System Reference _(not written)_
 - [Error Codes Reference](../reference/ERROR-CODES.md)
 
 ---

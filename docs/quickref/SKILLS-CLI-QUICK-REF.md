@@ -158,7 +158,7 @@ pcl skill info my-skill --verbose
 
 ## Documentation
 
-Full guide: [docs/skills/CLI-USAGE.md](docs/skills/CLI-USAGE.md)
+Full guide: [docs/skills/CLI-USAGE.md](../skills/CLI-USAGE.md)
 
 ## Status
 

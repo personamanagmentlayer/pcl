@@ -16,32 +16,32 @@ PCL Skills are designed to be **fully compatible** with Claude Code's SKILL.md f
 
 ### PCL Skill → Claude Code SKILL.md
 
-| PCL Field | Claude Code Field | Mapping |
-|-----------|------------------|---------|
-| `name` | `name` | Direct 1:1 |
-| `description` | `description` | Direct 1:1 |
-| `version` | *(custom metadata)* | Added as comment |
-| `category` | *(custom metadata)* | Added as comment |
-| `instructions` | Markdown body | Converted to markdown |
-| `examples` | Markdown examples | Formatted as code blocks |
-| `tools` | `allowed-tools` | Direct array mapping |
-| `dependencies` | *(custom metadata)* | Added as comment |
-| `metadata.author` | *(custom metadata)* | Added as comment |
-| `metadata.license` | *(custom metadata)* | Added as comment |
+| PCL Field          | Claude Code Field   | Mapping                  |
+| ------------------ | ------------------- | ------------------------ |
+| `name`             | `name`              | Direct 1:1               |
+| `description`      | `description`       | Direct 1:1               |
+| `version`          | _(custom metadata)_ | Added as comment         |
+| `category`         | _(custom metadata)_ | Added as comment         |
+| `instructions`     | Markdown body       | Converted to markdown    |
+| `examples`         | Markdown examples   | Formatted as code blocks |
+| `tools`            | `allowed-tools`     | Direct array mapping     |
+| `dependencies`     | _(custom metadata)_ | Added as comment         |
+| `metadata.author`  | _(custom metadata)_ | Added as comment         |
+| `metadata.license` | _(custom metadata)_ | Added as comment         |
 
 ### Claude Code SKILL.md → PCL Skill
 
-| Claude Code Field | PCL Field | Mapping |
-|------------------|-----------|---------|
-| `name` | `name` | Direct 1:1 |
-| `description` | `description` | Direct 1:1 |
-| `allowed-tools` | `tools` | Direct array mapping |
-| `model` | `config.model` | Mapped to persona config |
-| `context` | *(workflow property)* | `fork` → isolated workflow |
-| `agent` | *(workflow property)* | Agent type selection |
-| `user-invocable` | `metadata.user_invocable` | Boolean flag |
-| Markdown body | `instructions` | Triple-quoted string |
-| Code examples | `examples` | Extracted and structured |
+| Claude Code Field | PCL Field                 | Mapping                    |
+| ----------------- | ------------------------- | -------------------------- |
+| `name`            | `name`                    | Direct 1:1                 |
+| `description`     | `description`             | Direct 1:1                 |
+| `allowed-tools`   | `tools`                   | Direct array mapping       |
+| `model`           | `config.model`            | Mapped to persona config   |
+| `context`         | _(workflow property)_     | `fork` → isolated workflow |
+| `agent`           | _(workflow property)_     | Agent type selection       |
+| `user-invocable`  | `metadata.user_invocable` | Boolean flag               |
+| Markdown body     | `instructions`            | Triple-quoted string       |
+| Code examples     | `examples`                | Extracted and structured   |
 
 ---
 
@@ -102,7 +102,7 @@ skill PythonExpert {
 
 ### Claude Code Format (`SKILL.md`)
 
-```markdown
+````markdown
 ---
 name: python-expert
 description: Expert-level Python programming with PEP 8 standards. Use when writing Python code, debugging Python, or explaining Python concepts.
@@ -122,6 +122,7 @@ When working with Python code:
 4. **Best practices**: f-strings, pathlib, dataclasses
 
 ## Code Quality
+
 - Use meaningful variable names
 - Keep functions focused (single responsibility)
 - Write docstrings for public functions
@@ -141,6 +142,7 @@ def process_items(
         raise ValueError(f"Limit must be non-negative, got {limit}")
     return items[:limit] if limit else items
 ```
+````
 
 ---
 
@@ -150,7 +152,8 @@ author: PCL Standard Library
 license: MIT
 category: programming
 -->
-```
+
+````
 
 ---
 
@@ -167,7 +170,7 @@ pcl skill export skills/ --format claude-code -o ~/.claude/skills/
 
 # Verify compatibility
 pcl skill export python-expert.skill.pcl --format claude-code --validate
-```
+````
 
 ### Import SKILL.md to PCL
 
@@ -215,6 +218,7 @@ pcl skill import ~/.claude/skills/python-expert/SKILL.md --dry-run
 ### Multi-File Skills
 
 **PCL Approach:**
+
 ```pcl
 skill ComplexSkill {
   name: "complex-skill"
@@ -238,6 +242,7 @@ skill ComplexSkill {
 ```
 
 **Claude Code Approach:**
+
 ```markdown
 ---
 name: complex-skill
@@ -246,11 +251,12 @@ description: Multi-file skill example
 
 # Main Instructions
 
-For detailed API reference, see [reference.md](reference.md).
-For more examples, see [examples.md](examples.md).
+For detailed API reference, see reference.md _(not written)_.
+For more examples, see [examples.md](../providers/examples.md).
 ```
 
 Both approaches maintain the same directory structure:
+
 ```
 complex-skill/
 ├── SKILL.md or complex-skill.skill.pcl
@@ -262,6 +268,7 @@ complex-skill/
 ### Forked Context (Sub-Agents)
 
 **PCL Workflow:**
+
 ```pcl
 skill CodeAnalysis {
   name: "code-analysis"
@@ -275,6 +282,7 @@ workflow CodeAnalysisFlow {
 ```
 
 **Claude Code:**
+
 ```markdown
 ---
 name: code-analysis
@@ -288,21 +296,22 @@ agent: Explore
 
 ## Compatibility Matrix
 
-| Feature | PCL | Claude Code | Interop |
-|---------|-----|-------------|---------|
-| Name/Description | ✅ | ✅ | ✅ 100% |
-| Instructions (Markdown) | ✅ | ✅ | ✅ 100% |
-| Examples | ✅ Structured | ✅ Freeform | ✅ Convertible |
-| Tool Restrictions | ✅ | ✅ | ✅ 100% |
-| Model Selection | ✅ | ✅ | ✅ 100% |
-| Dependencies | ✅ | ⚠️ Comments | ⚠️ Lossy |
-| Type System | ✅ | ❌ | ⚠️ PCL-only |
-| Versioning | ✅ | ⚠️ Comments | ⚠️ Lossy |
-| Programmatic Composition | ✅ | ❌ | ⚠️ PCL-only |
-| Forked Context | ✅ Workflows | ✅ Native | ✅ Compatible |
-| User Invocable | ✅ | ✅ | ✅ 100% |
+| Feature                  | PCL           | Claude Code | Interop        |
+| ------------------------ | ------------- | ----------- | -------------- |
+| Name/Description         | ✅            | ✅          | ✅ 100%        |
+| Instructions (Markdown)  | ✅            | ✅          | ✅ 100%        |
+| Examples                 | ✅ Structured | ✅ Freeform | ✅ Convertible |
+| Tool Restrictions        | ✅            | ✅          | ✅ 100%        |
+| Model Selection          | ✅            | ✅          | ✅ 100%        |
+| Dependencies             | ✅            | ⚠️ Comments | ⚠️ Lossy       |
+| Type System              | ✅            | ❌          | ⚠️ PCL-only    |
+| Versioning               | ✅            | ⚠️ Comments | ⚠️ Lossy       |
+| Programmatic Composition | ✅            | ❌          | ⚠️ PCL-only    |
+| Forked Context           | ✅ Workflows  | ✅ Native   | ✅ Compatible  |
+| User Invocable           | ✅            | ✅          | ✅ 100%        |
 
 **Legend:**
+
 - ✅ Full support
 - ⚠️ Partial support / Lossy conversion
 - ❌ Not supported
@@ -314,6 +323,7 @@ agent: Explore
 ### 1. Start with PCL for Complex Skills
 
 Use PCL when you need:
+
 - Type safety and validation
 - Skill composition and dependencies
 - Programmatic generation
@@ -323,6 +333,7 @@ Use PCL when you need:
 ### 2. Export to Claude Code for Distribution
 
 Export to SKILL.md when:
+
 - Sharing with Claude Code users
 - Publishing to skill marketplace
 - Maximum compatibility needed
@@ -330,6 +341,7 @@ Export to SKILL.md when:
 ### 3. Keep Core Skills Compatible
 
 For maximum portability:
+
 - Use only fields supported by both formats
 - Keep instructions under 500 lines
 - Use standard markdown formatting
@@ -338,6 +350,7 @@ For maximum portability:
 ### 4. Use PCL Extensions for Power Features
 
 Leverage PCL's unique features:
+
 - Skill dependencies and composition
 - Type-checked configurations
 - Automated testing
@@ -360,7 +373,11 @@ pcl skill validate ./pcl-skills/
 ### Phase 2: Enhance with PCL Features
 
 ```pcl
-// Add type safety and dependencies
+// ⛔ Illustrative. `extends:` on a skill, an `@scope/name` reference and a
+// `config: { }` block are not in the grammar — a skill reads `category`,
+// `instructions`, `items`, `examples`, `tools`, `dependencies`, plus
+// `constraints { }` and `verify { }`. Naming a library skill from a `.pcl`
+// file has no spelling yet: that is decision D2 of 2026-10-16.
 skill EnhancedPython {
   extends: @claude-code/python-expert
 
@@ -392,7 +409,7 @@ PCL will support a unified skill registry:
 
 ```bash
 # Publish to PCL registry (includes Claude Code format)
-pcl publish python-expert.skill.pcl
+pcl skill publish python-expert.skill.pcl
 
 # Install from registry (auto-detects format)
 pcl install @pcl/skills/python-expert

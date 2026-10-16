@@ -174,9 +174,9 @@ dist/
 ### For Users
 
 - [README](../README.md) - Start here
-- [Quick Start](QUICKSTART.md) - Get running in 5 minutes
-- [Database-Free Registry](docs/registry/DATABASE-FREE-REGISTRY.md) - No database needed!
-- [Registry Cheatsheet](docs/registry/REGISTRY-CHEATSHEET.md) - Quick command reference
+- [Quick Start](quickref/QUICKSTART.md) - Get running in 5 minutes
+- [Database-Free Registry](registry/DATABASE-FREE-REGISTRY.md) - No database needed!
+- [Registry Cheatsheet](registry/REGISTRY-CHEATSHEET.md) - Quick command reference
 
 ### For Developers
 
@@ -187,10 +187,10 @@ dist/
 
 ### For Contributors
 
-- [Roadmap](.roadmap/ROADMAP.md)
-- [Current Status](.roadmap/status/CURRENT-STATUS.md)
-- [Governance](GOVERNANCE/)
-- [Specifications](SPEC/)
+- [Roadmap] _(internal, not published)_
+- [Current Status] _(internal, not published)_
+- Governance _(not written)_
+- Specifications _(not written)_
 
 ---
 

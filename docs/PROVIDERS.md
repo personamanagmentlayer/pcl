@@ -1357,7 +1357,7 @@ const provider = await getProvider('anthropic', {
 ### PCL Resources
 
 - [PCL GitHub Repository](https://github.com/personalayer/pcl)
-- [Provider Examples](../examples/providers/)
+- Provider Examples _(not written)_
 
 ---
 

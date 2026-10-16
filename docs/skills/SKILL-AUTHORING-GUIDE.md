@@ -672,10 +672,10 @@ pcl skill optimize my-skill.md
 
 ## Resources
 
-- **CLI Reference**: [SKILLS-TOOLING-SUMMARY.md](../.roadmap/SKILLS-TOOLING-SUMMARY.md)
+- **CLI Reference**: [SKILLS-TOOLING-SUMMARY.md] _(internal, not published)_
 - **Composition Patterns**: [SKILL-COMPOSITION-PATTERNS.md](./SKILL-COMPOSITION-PATTERNS.md)
-- **Example Library**: [stdlib/](../stdlib/)
-- **LSP Integration**: [PHASE-2.2C-DAY13-14-COMPLETE.md](../.roadmap/PHASE-2.2C-DAY13-14-COMPLETE.md)
+- **Example Library**: stdlib/ _(not written)_
+- **LSP Integration**: [PHASE-2.2C-DAY13-14-COMPLETE.md] _(internal, not published)_
 
 ---
 
@@ -704,4 +704,4 @@ pcl skill publish .claude/skills/my-skill.md
 
 **Happy Skill Authoring!** 🚀
 
-For questions or contributions, see [CONTRIBUTING.md](../CONTRIBUTING.md).
+For questions or contributions, see [CONTRIBUTING.md](../../CONTRIBUTING.md).

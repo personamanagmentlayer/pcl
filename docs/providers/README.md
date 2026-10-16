@@ -639,7 +639,7 @@ try {
 ## Next Steps
 
 - [Provider Examples](./examples.md) - Complete working examples
-- [API Reference](../api/providers.md) - Detailed API documentation
+- API Reference _(not written)_ - Detailed API documentation
 - [Migration Guide](./migration.md) - Upgrading from previous versions
 - [Troubleshooting](./troubleshooting.md) - Common issues and solutions
 

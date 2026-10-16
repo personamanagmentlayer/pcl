@@ -69,7 +69,8 @@ persona ARCHI_V1 { }
 **6. Syntax Modifications**
 
 ```pcl
-// Adding optional parameters to existing constructs
+// ⛔ Hypothetical. Parameterised declarations are not in the grammar; this
+// block illustrates the *kind* of change that would need one.
 team SECURITY_TEAM(priority: High) {
   members: [SEC, ARCHI]
 }
@@ -705,7 +706,7 @@ runtime.on('persona:${camelToSnake(node.hookName)}', (${node.parameters.join(', 
 #### Step 7: Documentation
 
 - Added to [`docs/reference/LANGUAGE.md`](../reference/LANGUAGE.md) Section 6: Lifecycle Hooks
-- Examples in [`examples/showcase.pcl`](../../examples/showcase.pcl)
+- Examples in `examples/showcase.pcl` _(not written)_
 - Tests in `tests/integration.test.ts`
 
 ---
