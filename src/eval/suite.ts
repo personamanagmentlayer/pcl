@@ -168,12 +168,17 @@ export async function parseEvalSuite(
     const { file, source, ...rest } = entry;
     let text = source;
     let sourceName = `${entry.name} (inline)`;
+    // Where the case's `fn` are looked for (ADR-026 D8): the case file's own
+    // directory, as `pcl check` would look from it, or the suite's for an
+    // inline case. Set here, after the spread, so a suite cannot name it.
+    let projectDir = root;
     if (file !== undefined) {
       const resolved = await resolveInside(root, file);
       text = await readFile(resolved, 'utf8');
       sourceName = file;
+      projectDir = dirname(resolved);
     }
-    cases.push({ ...rest, source: text!, sourceName } as EvalCase);
+    cases.push({ ...rest, source: text!, sourceName, projectDir } as EvalCase);
   }
 
   return { name: parsed.data.name, cases };

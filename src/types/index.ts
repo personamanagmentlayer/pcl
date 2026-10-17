@@ -615,6 +615,61 @@ export const ErrorCode = {
 
   /** A `weights { }` entry names a persona the team does not have, or twice. */
   SEMANTIC_TEAM_WEIGHT_INVALID: 'E_SEMANTIC_059',
+  /**
+   * A `fn` carries a body (ADR-026 D1).
+   *
+   * `fn` declares a capability's **signature**; the calculation it names lives
+   * in the project's implementation folder, in the host's own language. A body
+   * in the file would be code in a `.pcl`, which ADR-025 refuses — and it used
+   * to be worse than refused: it was thrown away, and the TypeScript target
+   * emitted a function whose body was `throw new Error("Not implemented")`.
+   */
+  SEMANTIC_FN_CARRIES_A_BODY: 'E_SEMANTIC_060',
+  /**
+   * A declared `fn` has no implementation in the project (ADR-026 D5).
+   *
+   * Unlike a `capability` — which promises that a **host** will register a
+   * handler, and is therefore checked at load — a `fn` promises a **file in
+   * this project**, which the analyzer can see. A signature with nothing
+   * behind it is an inert promise, so it is refused here rather than at load.
+   */
+  SEMANTIC_FN_WITHOUT_IMPLEMENTATION: 'E_SEMANTIC_061',
+  /**
+   * One capability name, two definitions (ADR-026 D2, D4).
+   *
+   * A `fn` and a `capability` of the same name, two `fn` of one name, or two
+   * implementation files for one name. All three are the same defect: one name
+   * carries one definition. Arbitrating between them would need a precedence
+   * rule, and a silent precedence is a decision nobody wrote.
+   */
+  SEMANTIC_FN_CAPABILITY_COLLISION: 'E_SEMANTIC_062',
+  /**
+   * An imperative construct nothing consumes (ADR-025 D2).
+   *
+   * `try`/`catch`, `throw`, `return`, `match`, `if`/`for`/`while`/`loop` as
+   * statements, `break`/`continue`, an anonymous or arrow function, an
+   * assignment, an index or a ternary. Each parsed and was discarded in
+   * silence, so a file half of which did nothing still reported
+   * `✓ Check passed`. The message names the declarative form that replaces it.
+   */
+  SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED: 'E_SEMANTIC_063',
+  /**
+   * A `let`, `var` or `const` declaration (ADR-025 D2).
+   *
+   * No declaration in the language references one, so nothing reads it and
+   * nothing can mutate it. The day a declaration does reference one, its ADR
+   * implements constant folding, which is decidable.
+   */
+  SEMANTIC_VARIABLE_WITHOUT_CONSUMER: 'E_SEMANTIC_064',
+  /**
+   * A `fn` signature's type cannot become a shape (ADR-026 D1).
+   *
+   * A parameter or return type outside the shape vocabulary, a return type
+   * that is not a shape and does not name a `type` resolving to one, a cycle
+   * between `type` aliases, or a modifier a signature cannot carry (`async`,
+   * type parameters, a decorator).
+   */
+  SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE: 'E_SEMANTIC_065',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -768,6 +823,45 @@ export const PROVIDER_QUORUM_LIMITS = { min: 0, max: 1 } as const;
  * a loop may not be "forever", and a persona that wants more says so.
  */
 export const CAPABILITY_ROUND_LIMITS = { min: 1, max: 10 } as const;
+
+/**
+ * Default folder a project's capability implementations live in (ADR-026 D4).
+ *
+ * Overridable by `capabilities.dir` in the project manifest. The folder is
+ * named by the **manifest**, never by a `.pcl`: a file that travels may not
+ * designate code on the machine that reads it (ADR-013 D1).
+ */
+export const CAPABILITY_IMPLEMENTATION_DIR = 'capabilities';
+
+/**
+ * How the analyzer asks whether this project implements a declared `fn`.
+ *
+ * Injected rather than imported so the analyzer stays a pure function of its
+ * input: a semantic test supplies a fake, `pcl check` supplies one that listed
+ * the folder once. **Absent means nothing is implemented** — a `.pcl` that
+ * arrived from a registry or an HTTP body has no project around it, and its
+ * `fn` declarations are refused (ADR-026 D5), which is the fail-closed
+ * reading.
+ *
+ * Synchronous on purpose: semantic analysis is synchronous, and a resolver
+ * that awaited would make every caller of it asynchronous for one directory
+ * listing.
+ */
+export interface CapabilityImplementationResolver {
+  /**
+   * Every implementation found for this declared name.
+   *
+   * More than one is an error, not a precedence: ADR-026 D4 refuses to pick.
+   * Paths are absolute and already confined to the implementation folder
+   * (ADR-026 D7).
+   */
+  resolve(name: string): readonly string[];
+  /**
+   * The paths that *would* have matched, for a diagnostic that tells the
+   * author which file to create rather than only that one is missing.
+   */
+  candidates(name: string): readonly string[];
+}
 
 /** Types a capability shape may use, because a tool schema can carry them. */
 export const CAPABILITY_SCALAR_TYPES = [

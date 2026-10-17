@@ -6,6 +6,7 @@
  */
 
 import { parse } from '../src/parser';
+import { ErrorCode } from '../src/types';
 import {
   analyze,
   SymbolKind,
@@ -395,7 +396,12 @@ describe('SemanticAnalyzer', () => {
       expect(analysisResult.ok).toBe(true);
     });
 
-    it('should detect duplicate variable declarations', () => {
+    /**
+     * Was "should detect duplicate variable declarations". A variable is now
+     * refused whole (ADR-025 D2): nothing reads one, so whether two share a
+     * name is moot, and each declaration gets its own refusal and span.
+     */
+    it('refuses every variable declaration with E_SEMANTIC_064', () => {
       const source = `
         let x = 1
         let x = 2
@@ -409,14 +415,16 @@ describe('SemanticAnalyzer', () => {
       expect(analysisResult.ok).toBe(true);
       if (!analysisResult.ok) return;
 
-      // Should have errors about duplicate declaration
-      expect(analysisResult.value.errors.length).toBeGreaterThan(0);
-      const hasDuplicateError = analysisResult.value.errors.some(
-        (e) =>
-          e.message.toLowerCase().includes('duplicate') ||
-          e.message.toLowerCase().includes('already')
-      );
-      expect(hasDuplicateError).toBe(true);
+      const { errors } = analysisResult.value;
+      expect(errors.map((e) => e.code)).toEqual([
+        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+      ]);
+      expect(
+        errors.map((e) =>
+          source.slice(e.span!.start.offset, e.span!.end.offset)
+        )
+      ).toEqual(['let x = 1', 'let x = 2']);
     });
   });
 

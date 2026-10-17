@@ -15,7 +15,9 @@
  * @module @pcl/commands/families/ecosystem
  */
 
+import { dirname } from 'node:path';
 import type * as AST from '../../ast';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import { runEvalSuite, type EvalReport } from '../../eval/harness';
 import { ScriptedProvider } from '../../eval/scripted-provider';
 import { loadEvalSuite } from '../../eval/suite';
@@ -210,7 +212,7 @@ async function addArtifact(
     );
   }
 
-  const checked = compile(source, path.path);
+  const checked = compile(source, path.path, dirname(path.path));
   if ('error' in checked) return checked.error;
 
   const persona = checked.program.statements.find(
@@ -263,7 +265,7 @@ async function installArtifact(
   const artifact = await readArtifact(registry, target);
   if (!artifact) return unknownArtifact(target);
 
-  const checked = compile(artifact.source, `${artifact.metadata.name}`);
+  const checked = compile(artifact.source, `${artifact.metadata.name}`, null);
   if ('error' in checked) return checked.error;
 
   const before = new Set(
@@ -440,7 +442,7 @@ async function importModule(
     );
   }
 
-  const checked = compile(source, path.path);
+  const checked = compile(source, path.path, dirname(path.path));
   if ('error' in checked) return checked.error;
 
   const prefix = command.alias?.name ?? context.session.namespace;
@@ -1118,7 +1120,13 @@ function testTarget(command: AST.TestCommand): string | null {
  */
 function compile(
   source: string,
-  file: string
+  file: string,
+  /**
+   * The directory whose project implements this source's `fn`, or null for
+   * source with no project around it — a registry artifact. Null means nothing
+   * is implemented, so its `fn` declarations are refused (ADR-026 D5).
+   */
+  projectDir: string | null
 ): { program: AST.Program } | { error: CommandResult } {
   const parsed = parseSource(source, { file });
   if (!parsed.ok) {
@@ -1135,7 +1143,20 @@ function compile(
     };
   }
 
-  const analysis = analyze(parsed.value.program);
+  const implementations =
+    projectDir === null
+      ? { ok: true as const }
+      : implementationsFrom(projectDir);
+  if (!implementations.ok) {
+    return {
+      error: failed(`"${file}" does not check`, implementations.error),
+    };
+  }
+  const analysis = analyze(parsed.value.program, {
+    source: file,
+    capabilityImplementations:
+      'resolver' in implementations ? implementations.resolver : undefined,
+  });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) {
     return { error: failed(`"${file}" does not check`, errors[0]?.message) };

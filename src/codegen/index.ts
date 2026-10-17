@@ -31,6 +31,10 @@ import {
   resolveEffectivePersona,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
+import {
+  desugarCapabilities,
+  desugarPersona,
+} from '../compose/capability-desugar';
 import { buildToolPolicyPrompt } from '../verifiers/tool-allowlist';
 import { buildCapabilityPrompt, permits } from '../runtime/capabilities';
 import { CAPABILITY_ROUND_LIMITS } from '../types';
@@ -123,7 +127,9 @@ export function collectGenerationContext(
     }
   };
 
-  walk(program.statements, '');
+  // The personas as the runtime knows them: a persona's `fn` is a grant
+  // (ADR-026 D3), and a parent resolved from here must carry it to a child.
+  walk(desugarCapabilities(program).program.statements, '');
   return { personas, skills };
 }
 
@@ -355,7 +361,9 @@ export function generatePrompt(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
-  return generator.generate(persona, context);
+  // A `fn` member is a capability grant (ADR-026 D2, D3), and the prompt names
+  // it where it names every capability — in the section the runtime builds.
+  return generator.generate(desugarPersona(persona), context);
 }
 
 /**
@@ -369,12 +377,17 @@ export function generateTeamPrompt(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
+  // Members as the runtime knows them, `fn` granted (ADR-026 D3) — the same
+  // rewrite `generatePrompt` applies to one persona.
+  const members = new Map(
+    [...personas].map(([name, decl]) => [name, desugarPersona(decl)])
+  );
   // A team's members are personas: the same context resolves their parents, and
   // without one a member that inherits would be emitted as if it did not.
   return generator.generateTeam(
     team,
-    personas,
-    context ?? { personas, skills: new Map() }
+    members,
+    context ?? { personas: members, skills: new Map() }
   );
 }
 
@@ -494,17 +507,6 @@ class PromptGenerator {
       this.line(`Tags: ${props.tags.join(', ')}`);
     }
 
-    // Methods as capabilities
-    if (props.methods.length > 0) {
-      this.blank();
-      this.section('CAPABILITIES');
-      for (const method of props.methods) {
-        this.bullet(
-          `${method.name}: ${method.description || 'Available action'}`
-        );
-      }
-    }
-
     return this.output.join('\n');
   }
 
@@ -606,18 +608,6 @@ class PromptGenerator {
       this.blank();
     }
 
-    // Methods as tools
-    if (props.methods.length > 0) {
-      this.line('<capabilities>');
-      for (const method of props.methods) {
-        this.line(
-          `- ${method.name}: ${method.description || 'Available action'}`
-        );
-      }
-      this.line('</capabilities>');
-      this.blank();
-    }
-
     this.line('</persona>');
 
     return this.output.join('\n');
@@ -675,19 +665,6 @@ class PromptGenerator {
       }
       if (props.depth) {
         this.line(`- Provide ${props.depth} explanations`);
-      }
-      this.blank();
-    }
-
-    // Methods as functions
-    if (props.methods.length > 0) {
-      this.line('## Available Functions');
-      this.blank();
-      this.line('You can perform the following actions:');
-      for (const method of props.methods) {
-        this.line(
-          `- ${method.name}: ${method.description || 'Available action'}`
-        );
       }
       this.blank();
     }
@@ -777,17 +754,6 @@ class PromptGenerator {
       }
       if (props.depth) {
         this.line(`• Explanation depth: ${props.depth}`);
-      }
-      this.blank();
-    }
-
-    // Methods as capabilities
-    if (props.methods.length > 0) {
-      this.line('Your Capabilities:');
-      for (const method of props.methods) {
-        this.line(
-          `• ${method.name}: ${method.description || 'Available action'}`
-        );
       }
       this.blank();
     }
@@ -967,7 +933,6 @@ class PromptGenerator {
     /** Constraints nothing checks: guidance, and the prompt says so. */
     guidance: string[];
     tags: string[];
-    methods: Array<{ name: string; description: string | null }>;
     /** Ancestors, nearest first, for the artefact to name what it inherited. */
     ancestry: string[];
     /** `instructions` of each composed fragment, attributed. */
@@ -996,7 +961,6 @@ class PromptGenerator {
     const verified: string[] = [];
     const guidance: string[] = [];
     const tags: string[] = [];
-    const methods: Array<{ name: string; description: string | null }> = [];
 
     const effective = effectiveFor(persona, this.context);
     const bound = boundContracts(effective, this.context);
@@ -1085,15 +1049,6 @@ class PromptGenerator {
           }
           break;
         }
-
-        case 'MethodDeclaration': {
-          const method = member as AST.MethodDeclaration;
-          methods.push({
-            name: method.name.name,
-            description: null, // Would extract from doc comments
-          });
-          break;
-        }
       }
     }
 
@@ -1145,7 +1100,6 @@ class PromptGenerator {
       verified,
       guidance,
       tags,
-      methods,
       ancestry: [...effective.ancestry],
       fragments: fragmentInstructionsOf(effective, this.context),
       toolPolicy: toolPolicy
@@ -1308,7 +1262,8 @@ export function generateJSON(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'json' as const };
   const generator = new JSONGenerator(opts);
-  return generator.generate(program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
+  return generator.generate(desugarCapabilities(program).program);
 }
 
 /**
@@ -2014,7 +1969,8 @@ export function generateYAML(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'yaml' as const };
   const generator = new YAMLGenerator(opts);
-  return generator.generate(program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
+  return generator.generate(desugarCapabilities(program).program);
 }
 
 class YAMLGenerator {
@@ -2759,7 +2715,8 @@ export function generateTypeScript(
     target: 'typescript' as const,
   };
   const generator = new TypeScriptGenerator(opts);
-  return generator.generate(program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
+  return generator.generate(desugarCapabilities(program).program);
 }
 
 class TypeScriptGenerator {
@@ -2823,12 +2780,6 @@ class TypeScriptGenerator {
         break;
       case 'InterfaceDeclaration':
         this.generateInterface(stmt as AST.InterfaceDeclaration);
-        break;
-      case 'FunctionDeclaration':
-        this.generateFunction(stmt as AST.FunctionDeclaration);
-        break;
-      case 'VariableDeclaration':
-        this.generateVariable(stmt as AST.VariableDeclaration);
         break;
       case 'CapabilityDeclaration':
         this.generateCapability(stmt as AST.CapabilityDeclaration);
@@ -2899,7 +2850,6 @@ class TypeScriptGenerator {
     const skills: string[] = [];
     const constraints: string[] = [];
     const tags: string[] = [];
-    const methods: AST.MethodDeclaration[] = [];
     let intent = '';
     let tone = 'balanced';
     let depth = 'standard';
@@ -2993,9 +2943,6 @@ class TypeScriptGenerator {
           const name = tagItemName(item);
           if (name !== null) tags.push(name);
         }
-      }
-      if (member.kind === 'MethodDeclaration') {
-        methods.push(member as AST.MethodDeclaration);
       }
     }
 
@@ -3166,39 +3113,6 @@ class TypeScriptGenerator {
     this.line(`return this.instance.on(handler);`);
     this.dedent();
     this.line('}');
-
-    // Generate custom methods
-    for (const method of methods) {
-      this.blank();
-      this.line(
-        `/** ${method.name.name} method (custom implementation needed) */`
-      );
-      const params = method.parameters
-        .map((p) => {
-          const pName =
-            p.name.kind === 'Identifier'
-              ? (p.name as AST.Identifier).name
-              : '_';
-          const pType = p.type ? this.typeToString(p.type) : 'any';
-          const opt = p.optional ? '?' : '';
-          return `${pName}${opt}: ${pType}`;
-        })
-        .join(', ');
-
-      const returnType = method.returnType
-        ? this.typeToString(method.returnType)
-        : 'void';
-      const async = method.async ? 'async ' : '';
-
-      this.line(`${async}${method.name.name}(${params}): ${returnType} {`);
-      this.indent();
-      this.line(`// TODO: Implement custom ${method.name.name} logic`);
-      this.line(
-        `throw new Error("Method ${method.name.name} not implemented");`
-      );
-      this.dedent();
-      this.line('}');
-    }
 
     this.dedent();
     this.line('}');
@@ -3587,48 +3501,6 @@ class TypeScriptGenerator {
     this.line('}');
   }
 
-  private generateFunction(decl: AST.FunctionDeclaration): void {
-    const name = decl.id.name;
-    const params = decl.parameters
-      .map((p) => {
-        const pName =
-          p.name.kind === 'Identifier' ? (p.name as AST.Identifier).name : '_';
-        const pType = p.type ? this.typeToString(p.type) : 'any';
-        const opt = p.optional ? '?' : '';
-        return `${pName}${opt}: ${pType}`;
-      })
-      .join(', ');
-
-    const returnType = decl.returnType
-      ? this.typeToString(decl.returnType)
-      : 'void';
-    const async = decl.async ? 'async ' : '';
-
-    this.line(`export ${async}function ${name}(${params}): ${returnType} {`);
-    this.indent();
-    this.line('// TODO: Implement');
-    this.line('throw new Error("Not implemented");');
-    this.dedent();
-    this.line('}');
-  }
-
-  private generateVariable(decl: AST.VariableDeclaration): void {
-    const keyword = decl.declarationKind === 'const' ? 'const' : 'let';
-
-    for (const declarator of decl.declarations) {
-      if (declarator.id.kind === 'Identifier') {
-        const name = (declarator.id as AST.Identifier).name;
-        const type = declarator.type
-          ? `: ${this.typeToString(declarator.type)}`
-          : '';
-        const init = declarator.init
-          ? ` = ${this.exprToString(declarator.init)}`
-          : '';
-        this.line(`export ${keyword} ${name}${type}${init};`);
-      }
-    }
-  }
-
   private typeToString(type: AST.TypeNode): string {
     switch (type.kind) {
       case 'TypeReference': {
@@ -3816,7 +3688,8 @@ export function generateMarkdown(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'markdown' as const };
   const generator = new MarkdownGenerator(opts);
-  return generator.generate(program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
+  return generator.generate(desugarCapabilities(program).program);
 }
 
 class MarkdownGenerator {
@@ -4009,11 +3882,6 @@ class MarkdownGenerator {
     const skills: string[] = [];
     const constraints: string[] = [];
     const tags: string[] = [];
-    const methods: Array<{
-      name: string;
-      params: string[];
-      returnType: string;
-    }> = [];
 
     // Documentation describes the persona that exists, so it documents the
     // effective one: a child's page listing only its own four lines would
@@ -4063,19 +3931,6 @@ class MarkdownGenerator {
             if (name !== null) tags.push(name);
           }
           break;
-        case 'MethodDeclaration': {
-          const method = member as AST.MethodDeclaration;
-          methods.push({
-            name: method.name.name,
-            params: method.parameters.map((p) =>
-              p.name.kind === 'Identifier'
-                ? (p.name as AST.Identifier).name
-                : '_'
-            ),
-            returnType: method.returnType ? 'defined' : 'void',
-          });
-          break;
-        }
       }
     }
 
@@ -4170,14 +4025,6 @@ class MarkdownGenerator {
 
     if (tags.length > 0) {
       this.line(`**Tags:** ${tags.map((t) => `\`${t}\``).join(', ')}`);
-      this.blank();
-    }
-
-    if (methods.length > 0) {
-      this.h4('Methods');
-      for (const method of methods) {
-        this.line(`- \`${method.name}(${method.params.join(', ')})\``);
-      }
       this.blank();
     }
 
@@ -4845,7 +4692,10 @@ export function generate(
       // does what they want, exactly as `effectiveFor` refuses a child whose
       // parent it was not given rather than emitting a persona that does not
       // exist.
-      const personas = program.statements.filter(
+      // A persona's `fn` hoists a declaration before it: the statement list
+      // is read after the rewrite, or the hoisted capability would be counted
+      // as if it were absent and the persona's grant missed (ADR-026 D3).
+      const personas = desugarCapabilities(program).program.statements.filter(
         (s) => s.kind === 'PersonaDeclaration'
       ) as AST.PersonaDeclaration[];
 

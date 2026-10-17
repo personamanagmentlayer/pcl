@@ -47,8 +47,11 @@ import {
   createContainerVerifier,
   createProcessVerifier,
 } from '../../verifiers';
+import type { CapabilityHandler } from '../../runtime/capabilities';
 import { color } from '../utils/colors';
 import { reportDiagnostics } from '../utils/diagnostics';
+import { openProjectCapabilities } from '../utils/project-capabilities';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 
 export const RUN_EXIT = {
   OK: 0,
@@ -99,6 +102,14 @@ export interface RunDependencies {
   ) => AIProvider;
   /** Cancels the run; by default SIGINT does. */
   readonly signal?: AbortSignal;
+  /**
+   * Capability handlers the embedding host supplies (ADR-026 D4).
+   *
+   * Unioned with what the project implements, never overriding it: a collision
+   * between the two is reported, because preferring either silently would run
+   * code whichever author was not looking at.
+   */
+  readonly capabilities?: ReadonlyMap<string, CapabilityHandler>;
   readonly stdout?: (line: string) => void;
   readonly stderr?: (line: string) => void;
 }
@@ -132,8 +143,14 @@ export async function runCommand(
       reportDiagnostics(parsed.value, source, file);
       return RUN_EXIT.FAILED;
     }
+    const implementations = implementationsFrom(dirname(path));
+    if (!implementations.ok) {
+      err(color('red', `Error: ${implementations.error}`));
+      return RUN_EXIT.USAGE;
+    }
     const analysis = analyze(parsed.value.program, {
       source: file,
+      capabilityImplementations: implementations.resolver,
     });
     if (!analysis.ok) {
       reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);
@@ -169,8 +186,30 @@ export async function runCommand(
       model: options.model,
     });
 
+    // What a declared capability actually runs comes from the project, in union
+    // with anything the host wired by hand (ADR-026 D4). A broken
+    // implementation stops the run here, rather than becoming a capability
+    // refusal the model reads in the middle of a send.
+    const opened = await openProjectCapabilities({
+      from: dirname(path),
+      program: parsed.value.program,
+      ...(deps.capabilities ? { host: deps.capabilities } : {}),
+      log: err,
+    });
+    if ('error' in opened) {
+      err(color('red', 'Error: capability implementations'));
+      for (const line of opened.error.split('\n')) err(`  ${line}`);
+      return RUN_EXIT.USAGE;
+    }
+
     // Run ─────────────────────────────────────────────────────────────────────
-    const runtime = createRuntime({ verifiers, tierModels });
+    const runtime = createRuntime({
+      verifiers,
+      tierModels,
+      ...(opened.capabilities.size > 0
+        ? { capabilities: opened.capabilities }
+        : {}),
+    });
     runtime.setDefaultProvider(provider);
     runtime.load(parsed.value.program);
 

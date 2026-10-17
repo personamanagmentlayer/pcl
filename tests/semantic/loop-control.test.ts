@@ -5,9 +5,10 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * The grammar accepts `break` and `continue` so the diagnostic can point at the
- * keyword, but nothing can execute them: a workflow is declarative, and a
- * statement-level one outside a loop has no enclosing loop to act on. Both are
- * rejected at analysis time rather than at execution time.
+ * keyword, but nothing can execute them: inside a workflow they are
+ * `E_SEMANTIC_022`, and as statements they are refused with the rest of the
+ * imperative surface (`E_SEMANTIC_063`, ADR-025 D2). Both are rejected at
+ * analysis time rather than at execution time.
  */
 
 import { parse } from '../../src/parser';
@@ -92,77 +93,34 @@ describe('Loop control statements', () => {
     });
   });
 
-  describe('as a statement', () => {
-    it.each(['break', 'continue'])('rejects a top-level %s', (keyword) => {
-      const { errors } = analyzeSource(keyword);
-
-      expect(codes(errors)).toContain(
-        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL
-      );
-      expect(headlines(errors)).toContainEqual(
-        expect.stringContaining(`'${keyword}' is outside a loop`)
-      );
-    });
-
-    it.each(['break', 'continue'])(
-      'accepts %s inside a while body',
-      (keyword) => {
-        const { errors } = analyzeSource(
-          `fn scan(limit) {\n  while (limit > 0) {\n    ${keyword}\n  }\n}`
-        );
-        expect(codes(errors)).not.toContain(
-          ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL
-        );
-      }
-    );
-
-    it.each(['break', 'continue'])(
-      'rejects %s in a function whose enclosing loop is outside it',
-      (keyword) => {
-        const { errors } = analyzeSource(
-          `fn outer(n) {\n  while (n > 0) {\n    ${keyword}\n  }\n}\n` +
-            `fn inner(n) {\n  ${keyword}\n}`
-        );
-        expect(
-          codes(errors).filter(
-            (c) => c === ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL
-          )
-        ).toHaveLength(1);
-      }
-    );
-
-    it('closes the loop scope again after the body', () => {
-      const { errors } = analyzeSource(
-        `fn scan(n) {\n  while (n > 0) {\n    break\n  }\n  continue\n}`
-      );
-      expect(
-        codes(errors).filter(
-          (c) => c === ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL
-        )
-      ).toHaveLength(1);
-      expect(headlines(errors)).toContainEqual(
-        expect.stringContaining("'continue' is outside a loop")
-      );
-    });
-  });
-
   /**
-   * The third arm of `E_SEMANTIC_022`, reached by nothing until 2026-10-10.
-   *
-   * `checkLoopControl` (`src/semantic/index.ts:2436`) returns after the
-   * `loopDepth === 0` arm, so a labelled `break` is only reported as *labelled*
-   * when it sits inside a loop — outside one it is reported as outside a loop,
-   * and the label is never mentioned. Both precedences are asserted here, so
-   * the two arms cannot be confused for one another.
-   *
-   * The label was also **dropped by the parser** for an all-uppercase name
-   * (`PERSONA_ID`, not `IDENTIFIER`), which made this arm unreachable for
-   * `break OUTER` while looking covered: the author got
-   * `E_TYPE_001 Unknown identifier: OUTER` instead of the refusal the analyzer
-   * means to give. Fixed in `src/parser/index.ts` by the contextual-name guard
-   * sweep; the casings below keep it fixed from this side.
+   * Statement-level `break` and `continue` used to receive `E_SEMANTIC_022`
+   * from a loop-depth tracker that accepted them inside a `for` or `while`
+   * body — a body nothing ever ran. ADR-025 D2 refuses the statement forms
+   * outright as `E_SEMANTIC_063`, so `022` is now the workflow's code alone.
+   * Its labelled arm went with the tracker; what remains asserted here is
+   * that the label still parses for every casing (an all-uppercase label is a
+   * `PERSONA_ID`, and was once dropped into `Unknown identifier: OUTER`).
    */
-  describe('a labelled break or continue', () => {
+  describe('as a statement', () => {
+    it.each(['break', 'continue'])(
+      'refuses a top-level %s as an imperative construct, not as loop control',
+      (keyword) => {
+        const source = keyword;
+        const { errors } = analyzeSource(source);
+
+        expect(codes(errors)).toEqual([
+          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
+        ]);
+        expect(headlines(errors)).toEqual([
+          expect.stringContaining(`'${keyword}' is not part of PCL`),
+        ]);
+        expect(errors[0].message).toContain('<->(N)');
+        const span = errors[0].span!;
+        expect(source.slice(span.start.offset, span.end.offset)).toBe(keyword);
+      }
+    );
+
     it.each([
       ['break', 'outer'],
       ['break', 'OUTER'],
@@ -170,60 +128,32 @@ describe('Loop control statements', () => {
       ['continue', 'outer'],
       ['continue', 'OUTER'],
       ['continue', 'Outer'],
-    ])('rejects %s with the label %s, naming the label', (keyword, label) => {
-      const source = `fn scan(n) {\n  while (n > 0) {\n    ${keyword} ${label}\n  }\n}`;
+    ])('keeps the label of %s %s inside the refused span', (keyword, label) => {
+      const source = `${keyword} ${label}`;
       const { errors } = analyzeSource(source);
 
+      // One refusal, and no `Unknown identifier` for a dropped label.
       expect(codes(errors)).toEqual([
-        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
+        ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
       ]);
-      expect(headlines(errors)).toEqual([
-        `Labelled '${keyword}' is not supported`,
-      ]);
-      expect(errors[0].message).toContain(
-        `Remove the label '${label}': ${keyword} applies to the innermost enclosing loop`
-      );
-
-      // The span covers the keyword and its label, not the enclosing function.
-      const span = errors[0].span;
-      expect(span).toBeDefined();
-      expect(source.slice(span!.start.offset, span!.end.offset)).toBe(
-        `${keyword} ${label}`
-      );
+      const span = errors[0].span!;
+      expect(source.slice(span.start.offset, span.end.offset)).toBe(source);
     });
 
-    /**
-     * Outside a loop the first arm wins. A probe that only checked for
-     * `E_SEMANTIC_022` would pass here on the wrong arm, so the headline is
-     * asserted exactly.
-     */
-    it.each(['break', 'continue'])(
-      'reports a labelled %s outside a loop as outside a loop, not as labelled',
-      (keyword) => {
-        const { errors } = analyzeSource(`${keyword} OUTER`);
+    it.each(['outer', 'OUTER'])(
+      'refuses a statement loop labelled %s once, not once per statement inside it',
+      (label) => {
+        const source = `loop ${label} {
+  break
+}`;
+        const { errors, warnings } = analyzeSource(source);
 
         expect(codes(errors)).toEqual([
-          ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
+          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
         ]);
-        expect(headlines(errors)).toEqual([`'${keyword}' is outside a loop`]);
-        expect(errors[0].message).not.toContain('Labelled');
-      }
-    );
-
-    /**
-     * `loop OUTER { … }` used to produce two parse errors and no statement at
-     * all. It now parses, and its body is a loop scope — so the unlabelled
-     * `break` inside it is accepted, for either casing of the label.
-     */
-    it.each(['outer', 'OUTER'])(
-      'accepts an unlabelled break inside a loop labelled %s',
-      (label) => {
-        const { errors, warnings } = analyzeSource(
-          `loop ${label} {\n  break\n}`
-        );
-
-        expect(errors).toEqual([]);
         expect(warnings).toEqual([]);
+        const span = errors[0].span!;
+        expect(source.slice(span.start.offset, span.end.offset)).toBe(source);
       }
     );
   });

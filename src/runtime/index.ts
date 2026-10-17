@@ -27,7 +27,13 @@ import type {
   Tone,
   Verbosity,
 } from '../types';
-import { CAPABILITY_ROUND_LIMITS, Err, Ok, PERSONA_TIERS } from '../types';
+import {
+  CAPABILITY_IMPLEMENTATION_DIR,
+  CAPABILITY_ROUND_LIMITS,
+  Err,
+  Ok,
+  PERSONA_TIERS,
+} from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
 import type { IRegistry } from '../registry/interfaces';
@@ -57,6 +63,7 @@ import {
   unboundInheritedContracts,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
+import { desugarCapabilities } from '../compose/capability-desugar';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
 // `child_process`, which the runtime entry point deliberately stays free of.
 import { createNoSecretsVerifier } from '../verifiers/no-secrets';
@@ -3734,7 +3741,31 @@ export class Runtime {
   /**
    * Load a program into the runtime
    */
-  load(program: AST.Program): void {
+  load(input: AST.Program): void {
+    // `fn` becomes a capability through the one rewrite the analyzer and the
+    // targets also use (ADR-026 D2), so nothing below knows the `fn` spelling.
+    // A program that reaches here without analysis and carries a `fn` that is
+    // not a signature is refused whole: loading the rest would leave a persona
+    // granted a capability that was never declared, or one whose shapes were
+    // never built. Whether an implementation exists is not asked here — the
+    // runtime's own question is whether a **handler** is registered, and
+    // `resolvePersonaCapabilities` already refuses its absence at load.
+    const { program, problems } = desugarCapabilities(input);
+    const structural = problems.filter(
+      (problem) =>
+        problem.kind !== 'no-implementation' &&
+        problem.kind !== 'ambiguous-implementation'
+    );
+    if (structural.length > 0) {
+      throw new WorkflowConfigurationError(
+        'The program carries `fn` declarations that are not capability signatures: ' +
+          structural
+            .map((problem) => `"${problem.name}" (${problem.kind})`)
+            .join(', ') +
+          '. Run `pcl check` on the file for the full diagnostics (E_SEMANTIC_060…065).'
+      );
+    }
+
     // Fragments first, in a pass of their own: `requires(...)` must resolve
     // whatever the declaration order in the file is. A forward reference that
     // failed only because of line order would be a rule nobody can predict.
@@ -3957,7 +3988,9 @@ export class Runtime {
             `Persona "${name}" declares capability "${capability}", for which the host has registered no handler. ` +
               (registered.length > 0
                 ? `Registered capabilities: ${registered.join(', ')}.`
-                : 'Pass a Map of handlers as RuntimeConfig.capabilities — a capability declares a shape, and the host supplies what runs.')
+                : decl.spelling === 'fn'
+                  ? `A \`fn\` is implemented in the project: create ${CAPABILITY_IMPLEMENTATION_DIR}/${capability}.ts (or .js, .mjs, .cap.json; the folder is \`capabilities.dir\` in pcl.json when set), which \`pcl run\` loads — or pass a handler as RuntimeConfig.capabilities when embedding the runtime.`
+                  : 'Pass a Map of handlers as RuntimeConfig.capabilities — a capability declares a shape, and the host supplies what runs.')
           );
         }
 

@@ -39,6 +39,7 @@ import {
 } from '../runtime/providers/cost-tracker';
 import type { TokenUsage } from '../runtime/providers';
 import type { CapabilityHandler } from '../runtime/capabilities';
+import { implementationsFrom } from '../capabilities/analysis-resolver';
 import { type Script, ScriptedProvider } from './scripted-provider';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -79,6 +80,17 @@ export interface EvalCase {
   readonly source: string;
   /** Name used in diagnostics (e.g. the file name). */
   readonly sourceName?: string;
+  /**
+   * The directory whose project implements this source's `fn` (ADR-026 D8).
+   *
+   * Only **existence** is checked from it — a replay never imports a module or
+   * starts a process, its capability results are the scripted ones below — so
+   * the D5 rule holds in an evaluation as it does in `pcl check`: a case that
+   * declares a `fn` describes a file that must exist. Absent, nothing is
+   * implemented and every `fn` is refused. `loadEvalSuite` sets it to the
+   * directory of the case file, or of the suite for an inline case.
+   */
+  readonly projectDir?: string;
   readonly workflow: string;
   readonly input: unknown;
   readonly script: Script;
@@ -228,8 +240,17 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
       parsed.value.errors.map((error) => `parse: ${error.message}`)
     );
   }
+  const implementations =
+    evalCase.projectDir === undefined
+      ? ({ ok: true } as const)
+      : implementationsFrom(evalCase.projectDir);
+  if (!implementations.ok) {
+    return invalid([`semantic: ${implementations.error}`]);
+  }
   const analysis = analyze(parsed.value.program, {
     source: evalCase.sourceName,
+    capabilityImplementations:
+      'resolver' in implementations ? implementations.resolver : undefined,
   });
   if (!analysis.ok) {
     return invalid(analysis.error.map((error) => `semantic: ${error.message}`));

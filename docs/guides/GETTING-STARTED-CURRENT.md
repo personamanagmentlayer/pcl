@@ -320,7 +320,7 @@ persona SpecializedName extends Name {
 }
 
 // Export
-export Name
+export { Name }
 ```
 
 ### Type System
@@ -381,7 +381,7 @@ persona CodeReviewer {
   }
 }
 
-export CodeReviewer
+export { CodeReviewer }
 ```
 
 ### Example 2: Customer Support Bot
@@ -406,7 +406,7 @@ persona Support {
   }
 }
 
-export Support
+export { Support }
 ```
 
 ### Example 3: Data Analyst
@@ -431,7 +431,7 @@ persona DataAnalyst {
   }
 }
 
-export DataAnalyst
+export { DataAnalyst }
 ```
 
 ---

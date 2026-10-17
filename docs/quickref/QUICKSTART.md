@@ -89,7 +89,7 @@ persona HELPER {
 }
 
 // Export for use in other files
-export HELPER
+export { HELPER }
 ```
 
 ---

@@ -298,25 +298,24 @@ persona Worker {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//                      METHODS, FUNCTIONS, VARIABLES, TYPES
+//                      FN SIGNATURES AND TYPES
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// A `fn` is a capability signature (ADR-026): this block used to pin a target
+// that emitted `throw new Error("Method assist not implemented")` for a fn with
+// a body, and `export let` / `export const` for variables nothing read. Both
+// are now refused at analysis (E_SEMANTIC_060, E_SEMANTIC_064), and what the
+// targets emit for a fn is what they emit for a `capability`.
 const CODE_SHAPED = `
 persona Worker {
   intent: "work"
   depth: thorough
   verbosity: detailed
-  fn assist(input: String, extra?: Float) -> String {
-    return input
-  }
-  async fn compute(x: Int) -> String {
-    return x
-  }
+  fn assist(input: String, extra: Float?) -> { answer: String }
+  fn compute(x: Int) -> { result: String }
 }
 
-fn standalone(a: String, b?: Int) -> String { return a }
-const VERSION: String = "1.0"
-let counter = 0
+fn standalone(a: String, b: Int?) -> { ok: Bool }
 
 type Mixed = String | Bool
 type Both = String & Bool
@@ -326,40 +325,35 @@ type Many = String[]
 describe('the TypeScript target emits the code-shaped declarations', () => {
   const emitted = () => generateTypeScript(programOf(CODE_SHAPED));
 
-  it('declares a persona method with its parameter and return types', () => {
-    expect(emitted()).toContain(
-      'assist(input: string, extra?: number): string {'
-    );
+  it('declares the argument and result types of a persona fn', () => {
+    const typescript = emitted();
+    expect(typescript).toContain('export interface assistInput {');
+    expect(typescript).toContain('export interface assistOutput {');
+    expect(typescript).toContain('export type assistHandler = (');
   });
 
   it('keeps an optional parameter optional', () => {
-    // A generated signature that made every argument required would be a type
-    // error at the first call site, not a silent loss — but still wrong.
-    expect(emitted()).toContain('extra?: number');
+    // A generated argument type that made every field required would be a
+    // type error at the host's first handler, not a silent loss — but wrong.
+    expect(emitted()).toMatch(/extra\?: number/);
   });
 
-  it('does not silently stub a method as implemented', () => {
-    // PCL declares; the host implements. A generated body that returned a
-    // plausible value would be the worst possible default.
-    expect(emitted()).toContain('Method assist not implemented');
-  });
-
-  it('declares an async method', () => {
-    expect(emitted()).toContain('compute(x: number)');
-  });
-
-  it('exports a standalone function with mapped types', () => {
-    expect(emitted()).toContain(
-      'export function standalone(a: string, b?: number): string {'
+  it('never emits a stub that throws, nor a function a host could call', () => {
+    // PCL declares; the host implements. The generated body that threw "not
+    // implemented" compiled, exported and failed at the first call.
+    expect(emitted()).not.toMatch(/not implemented/i);
+    expect(emitted()).not.toMatch(
+      /export (async )?function (assist|standalone)/
     );
   });
 
-  it('exports a const with its type and its initialiser', () => {
-    expect(emitted()).toContain('export const VERSION: string = "1.0";');
+  it('grants the persona its fn as a capability', () => {
+    expect(emitted()).toContain('capabilities: ["assist","compute"],');
   });
 
-  it('exports a let, which has no declared type', () => {
-    expect(emitted()).toContain('export let counter = 0;');
+  it('declares the types of a top-level fn too', () => {
+    expect(emitted()).toContain('export interface standaloneInput {');
+    expect(emitted()).toMatch(/b\?: number/);
   });
 
   it.each([
@@ -401,13 +395,13 @@ type N = Never
   });
 });
 
-describe('the Markdown target documents a method', () => {
-  it('lists it under a Methods heading', () => {
+describe('the Markdown target documents a fn', () => {
+  it('lists it among the persona capabilities, and documents its shapes', () => {
     const emitted = generateMarkdown(programOf(CODE_SHAPED));
 
-    expect(emitted).toContain('Methods');
-    expect(emitted).toContain('assist');
-    expect(emitted).toContain('compute');
+    expect(emitted).toContain('#### Capabilities\n- `assist`\n- `compute`');
+    expect(emitted).toContain('### assist');
+    expect(emitted).toContain('### standalone');
   });
 });
 
@@ -452,11 +446,11 @@ describe('each prompt dialect states the same persona in its own form', () => {
   });
 
   it('gives the OpenAI dialect markdown headings', () => {
-    expect(prompt('openai')).toContain('## Available Functions');
+    expect(prompt('openai')).toContain('## Capabilities');
   });
 
   it('gives the Gemini dialect its own labels', () => {
-    expect(prompt('gemini')).toContain('Your Capabilities:');
+    expect(prompt('gemini')).toContain('Capabilities:');
     expect(prompt('gemini')).toContain('Response length: detailed');
   });
 

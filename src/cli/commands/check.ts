@@ -9,6 +9,8 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
 import { color } from '../utils/colors';
@@ -60,7 +62,18 @@ export function checkCommand(file: string, options: CheckOptions = {}): number {
     return 1;
   }
 
-  const analysis = analyze(program, { source: file });
+  // A `fn` is checked against the project the file sits in, wherever the
+  // command was typed from (ADR-026 D5).
+  const implementations = implementationsFrom(dirname(resolve(file)));
+  if (!implementations.ok) {
+    console.error(color('red', `✗ ${file}: ${implementations.error}`));
+    return 1;
+  }
+
+  const analysis = analyze(program, {
+    source: file,
+    capabilityImplementations: implementations.resolver,
+  });
   if (!analysis.ok) {
     reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);
     return 1;

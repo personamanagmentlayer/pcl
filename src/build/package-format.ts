@@ -31,6 +31,15 @@ export interface PCLPackage {
   // Build configuration
   build?: BuildConfig;
 
+  /**
+   * Where this project keeps its capability implementations (ADR-026 D4).
+   *
+   * The folder is named **here**, in the manifest, and never in a `.pcl`: a
+   * `.pcl` travels, and a file that could name a path would designate code on
+   * the machine that reads it (ADR-013 D1).
+   */
+  capabilities?: CapabilitiesConfig;
+
   // Scripts
   scripts?: Record<string, string>;
 
@@ -56,6 +65,15 @@ export interface Repository {
   type: string;
   url: string;
   directory?: string;
+}
+
+/** Capability implementation settings (ADR-026 D4). */
+export interface CapabilitiesConfig {
+  /**
+   * Folder holding one implementation per declared name, relative to the
+   * project root. Defaults to `capabilities`. Must stay inside the project.
+   */
+  dir?: string;
 }
 
 export interface BuildConfig {
@@ -189,6 +207,27 @@ export function validatePackage(pkg: PCLPackage): {
           `Invalid build target: "${target}". Must be one of: ${validTargets.join(', ')}`
         );
       }
+    }
+  }
+
+  // Validate the capability implementation folder (ADR-026 D4). Reported here
+  // rather than discovered when a run resolves a `fn`: `pcl build` reads this
+  // manifest, and a folder pointing outside the project is a manifest defect.
+  const dir = pkg.capabilities?.dir;
+  if (dir !== undefined) {
+    if (typeof dir !== 'string' || dir.trim() === '') {
+      errors.push(
+        `Invalid capabilities.dir: ${JSON.stringify(dir)}. Must be a non-empty path relative to the project root`
+      );
+    } else if (
+      dir.startsWith('/') ||
+      dir.startsWith('\\') ||
+      /^[A-Za-z]:/.test(dir) ||
+      dir.split(/[\\/]/).includes('..')
+    ) {
+      errors.push(
+        `Invalid capabilities.dir: "${dir}". Must be a relative path inside the project — implementations live in the project, so the folder must too`
+      );
     }
   }
 

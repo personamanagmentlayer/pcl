@@ -935,9 +935,9 @@ It is also the code of the **ARAL manifest report**: a persona written in the `a
 
 **Severity**: Error
 
-**Description**: `break` or `continue` appears outside a loop, or carries a label. PCL has no labelled loop control: the keyword applies to the innermost enclosing loop.
+**Description**: `break` or `continue` appears as a workflow step (`loop (Author -> break) times 3`). A workflow is declarative: a step describes what runs, not how control leaves a loop, and the runtime has no meaning for either keyword. Written as a statement outside a workflow, the same keywords are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused).
 
-**Quick Fix**: Put the statement inside a `for` or `while` body and remove the label. A workflow step uses `loop Body until <condition>` instead.
+**Quick Fix**: State the exit condition instead: `loop Body until <condition>` stops when the condition holds, `loop Body while <condition>` runs while it holds, and `loop Body times N` runs a fixed number of times.
 
 ---
 
@@ -1630,6 +1630,166 @@ team Panel {
 **Quick Fix**: Weight every member, each strictly above 0 and at most 1.
 
 **See also**: [E_SEMANTIC_058](#e_semantic_058-team-weights-without-consumer), [Teams](LANGUAGE.md#teams).
+
+---
+
+### E_SEMANTIC_060: Fn Carries A Body
+
+**Severity**: Error
+
+**Description**: A `fn` has a body. A `fn` declares a capability's **signature** — its parameters are the input shape, its return type the output shape — and the calculation it names lives in the project's implementation folder, in the host's own language (ADR-026 D1). A body in the file would be code in a `.pcl`, which PCL refuses ([E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused)). It used to be worse than refused: the body was discarded, and the TypeScript target emitted an exported function whose body was `throw new Error("Not implemented")`.
+
+The message names the file to create. The statements inside the body are not reported a second time.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+fn analyze(target: String) -> { riskScore: Int } {
+  return 7
+}
+```
+
+**Quick Fix**: Keep the signature, and move the body to `capabilities/analyze.ts` (default export, `async (args, context) => result`), or to `capabilities/analyze.cap.json` for another language (`{ "run": ["python3", "analyze.py"] }`, one JSON request on stdin, one JSON response on stdout).
+
+**See also**: [E_SEMANTIC_061](#e_semantic_061-fn-without-implementation), [Declared capabilities](LANGUAGE.md#declared-capabilities).
+
+---
+
+### E_SEMANTIC_061: Fn Without Implementation
+
+**Severity**: Error
+
+**Description**: A `fn` has no implementation in the project. A `capability` promises that a **host** will register a handler, which the compiler cannot see, so it is checked at load. A `fn` promises a **file in this project**, which the compiler does see — so a signature with nothing behind it is refused at compile time (ADR-026 D5).
+
+The project is the nearest directory holding `pcl.json` or `.pcl/`, looked for from the **file's** directory, not from where the command was typed. The folder is `capabilities/`, or the one `pcl.json` names in `capabilities.dir`. The file is `<name>.ts`, `.js`, `.mjs` or `<name>.cap.json`, matched with exact case. The message lists every path that was looked for.
+
+A file checked outside any project — a `.pcl` from a registry, an HTTP body, an unsaved editor buffer — has nothing implemented, so its `fn` declarations are refused. That is the fail-closed reading: there would be nothing to invoke. `pcl check`, `pcl build`, `pcl run`, `pcl sign`, the REPL, the editor, hot reload and `pcl eval` all ask the same question; `pcl eval` checks that the file exists and never runs it (its capability results are scripted).
+
+**Example**:
+
+```pcl
+// ⛔ fails until capabilities/scan.ts (or .js, .mjs, .cap.json) exists
+persona SEC {
+  intent: "Find vulnerabilities"
+  fn scan(url: String, depth: Int?) -> { findings: Array<String> }
+}
+```
+
+**Quick Fix**: Create one of the listed files. To keep the shape and let the embedding application supply the handler instead, write a `capability` block and pass the handler to `createRuntime({ capabilities })`.
+
+**See also**: [E_SEMANTIC_060](#e_semantic_060-fn-carries-a-body), [E_SEMANTIC_062](#e_semantic_062-fn-capability-collision).
+
+---
+
+### E_SEMANTIC_062: Fn Capability Collision
+
+**Severity**: Error
+
+**Description**: One capability name has two definitions: a `fn` and a `capability` of the same name, two `fn` of one name, or two implementation files for one name (`scan.ts` and `scan.cap.json`). One name carries one signature and one implementation; arbitrating between two would need a precedence rule, and a silent precedence is a decision nobody wrote (ADR-026 D2, D4).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+capability scan {
+  input { url: String }
+  output { findings: Array<String> }
+}
+fn scan(url: String) -> { findings: Array<String> }
+```
+
+**Quick Fix**: Keep one spelling — `fn` when the implementation lives in the project, `capability` when the host application supplies it — and one implementation file.
+
+**See also**: [E_SEMANTIC_061](#e_semantic_061-fn-without-implementation).
+
+---
+
+### E_SEMANTIC_063: Imperative Construct Refused
+
+**Severity**: Error
+
+**Description**: The file contains a construct the grammar parses and nothing in PCL consumes. Each one used to be parsed, discarded, and followed by `✓ Check passed`. PCL accepts a construct only when its worst-case cost and its observable effect are decided at compile time; these would need the program to run (ADR-025).
+
+| Construct                                                           | Declarative form                                                                            |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `try`/`catch`, `throw`                                              | `retry { … }`, `fallback: Persona`, `on_failure: fail` / `on_failure: escalate(Persona, N)` |
+| `if`, `for`, `while`, `loop { }` as statements; `break`, `continue` | a workflow `when:` or `if <condition> then A else B` step; `A <->(N) B` or `loop A times N` |
+| `return`                                                            | a workflow's `output:`; a capability returns from its implementation file                   |
+| `match` (statement or expression)                                   | a `router`, which picks a persona from the request                                          |
+| `a ? b : c`, `if … then … else` as a value                          | the value itself, or a workflow `if` step                                                   |
+| index access `xs[0]`                                                | member access `input.field`, or `length(…)`, `isEmpty(…)`, `isNull(…)`, `isDefined(…)`      |
+| anonymous function, arrow function, object method                   | `fn name(arg: Type) -> { field: Type }`, implemented in `capabilities/<name>.ts` (ADR-026)  |
+| assignment, `++`, `--`                                              | the value, written once where it is used                                                    |
+| `await`, `yield`                                                    | a capability granted with `capabilities: [name]`, which the runtime invokes                 |
+| an expression written as a statement (`f(1)` on its own line)       | the value, in the declaration that uses it                                                  |
+
+It is reported wherever the grammar accepts the construct: at the top level, in a block, a module or an `export`, in a persona, team, skill or workflow body, inside any property value, decorator argument, constraint value or enum initializer, and in the three workflow condition positions (`when:`, an `if` step, a `loop … while`/`until`). Only the outermost construct is reported: an `if` whose body holds a `let` is one diagnostic.
+
+What stays accepted in an expression: literals, identifiers, arrays, objects, templates, and the five forms the workflow evaluator applies — binary, call, member, unary (`!`, `-`, `+`) and parenthesized.
+
+A `fn` body is not reported here: it is `E_SEMANTIC_060` (ADR-026). A command is [E_SEMANTIC_026](#e_semantic_026-command-in-a-file).
+
+**Example**:
+
+```pcl
+persona Reviewer {
+  intent: "Review pull requests"
+  tone: strict ? "formal" : "casual"   // ⛔ nothing evaluates the choice
+}
+```
+
+**Quick Fix**: Write the value (`tone: formal`). If the choice depends on the request, route between two personas with a `router`, or branch with a workflow `if` step.
+
+**See also**: [E_SEMANTIC_064](#e_semantic_064-variable-without-consumer), [Workflow Declaration](LANGUAGE.md#workflow-declaration), [Routers](LANGUAGE.md#routers).
+
+---
+
+### E_SEMANTIC_064: Variable Without Consumer
+
+**Severity**: Error
+
+**Description**: A `let`, `const` or `var` declaration. No declaration in PCL reads a variable, so its value would go nowhere, and nothing could change it. It is refused at the top level, in a block, a module or an `export`, and in a persona, team, skill or workflow body — where `let y = 1` used to be read silently as two properties named `let` and `y` (ADR-025 D2).
+
+**Example**:
+
+```pcl
+let defaultTone = "formal"   // ⛔ nothing reads it
+```
+
+**Quick Fix**: Write the value in the property that uses it (`tone: formal`), or name a shape with `type`.
+
+**See also**: [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused).
+
+---
+
+### E_SEMANTIC_065: Fn Signature Not A Shape
+
+**Severity**: Error
+
+**Description**: A `fn` signature cannot become a capability shape. A shape is what a model's tool call is validated against, field by field, so it carries the shape vocabulary — `String`, `Int`, `Float`, `Bool`, `Array<T>` of one of those, `?` for optional — and nothing else (ADR-026 D1). Refused:
+
+| Written                                        | Why                                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `-> Int`                                       | a result is a shape; a field nobody named is a key the host would guess                     |
+| a parameter or field of another type           | a tool schema cannot carry it                                                               |
+| a `type` alias that resolves outside it        | named by the alias the author wrote                                                         |
+| `type A = B` and `type B = A`                  | a schema has fixed depth                                                                    |
+| `x` with no type, `x: T = v`, `...xs`, `{ a }` | a field needs a name and a type; a default means nothing — the model produces the arguments |
+| `async`, `<T>`, a decorator                    | an invocation is asynchronous by construction, and a schema has no type parameter           |
+
+A `fn` with no return type at all is [E_SEMANTIC_043](#e_semantic_043-invalid-capability-shape), the code a `capability` without `output { }` already gets.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+fn count(text: String) -> Int
+```
+
+**Quick Fix**: Return a shape: `fn count(text: String) -> { total: Int }`, or name a `type` that is one: `type Count = { total: Int }` then `-> Count`.
+
+**See also**: [E_SEMANTIC_060](#e_semantic_060-fn-carries-a-body).
 
 ---
 

@@ -18,12 +18,15 @@
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 
 import type * as AST from '../../ast';
 import { parse } from '../../parser';
 import { analyze } from '../../semantic';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import { resolveEffectivePersona } from '../../compose/persona-inheritance';
+import { desugarCapabilities } from '../../compose/capability-desugar';
 import {
   algorithmAvailable,
   buildManifest,
@@ -255,7 +258,15 @@ function personasOf(
     return { ok: false, code: SIGN_EXIT.FAILED };
   }
 
-  const analysis = analyze(parsed.value.program);
+  const implementations = implementationsFrom(dirname(resolve(file)));
+  if (!implementations.ok) {
+    console.error(`Error: ${file}: ${implementations.error}`);
+    return { ok: false, code: SIGN_EXIT.FAILED };
+  }
+  const analysis = analyze(parsed.value.program, {
+    source: file,
+    capabilityImplementations: implementations.resolver,
+  });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) {
     console.error(
@@ -264,8 +275,13 @@ function personasOf(
     return { ok: false, code: SIGN_EXIT.FAILED };
   }
 
-  const personas = parsed.value.program.statements
-    .filter((statement) => statement.kind === 'PersonaDeclaration')
+  // Signed as the runtime loads them: a persona's `fn` is a capability grant
+  // (ADR-026 D3), and a manifest over the raw parse would authenticate a
+  // persona whose grants are not the ones that run.
+  const personas = desugarCapabilities(parsed.value.program)
+    .program.statements.filter(
+      (statement) => statement.kind === 'PersonaDeclaration'
+    )
     .map((statement) => {
       const declaration = statement as AST.PersonaDeclaration;
       return { name: declaration.id.name, declaration };

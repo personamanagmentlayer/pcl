@@ -43,19 +43,34 @@ pub persona ARCHI {
 
 ### Persona with Functions
 
+A `fn` in a persona declares a capability **and** grants it to that persona. It
+is a signature only: the parameters are what the model must send, the return
+type is what the result is validated against, and the code lives in the
+project — `capabilities/analyze.ts` (or `.js`, `.mjs`, or `analyze.cap.json`
+for another language). `pcl check` fails until that file exists.
+
 ```pcl
-pub persona DEV {
+// ⛔ compiles inside a project that has capabilities/analyze.ts and refactor.ts
+type CodeReport = { issues: Array<String>, score: Int }
+
+persona DEV {
   name: "Developer"
+  intent: "Review and improve code"
 
-  pub fn analyze(code: String) -> CodeReport {
-    // Analysis implementation
-  }
-
-  pub fn refactor(file: String, pattern: String) -> String {
-    // Refactoring logic
-  }
+  fn analyze(code: String) -> CodeReport
+  fn refactor(file: String, pattern: String) -> { patch: String }
 }
 ```
+
+```ts
+// capabilities/analyze.ts — the arguments arrive validated; the result is
+// validated against CodeReport before the model sees it.
+export default async function analyze(args: { code: string }) {
+  return { issues: [], score: 10 };
+}
+```
+
+See [Declared capabilities](reference/LANGUAGE.md#declared-capabilities).
 
 ---
 

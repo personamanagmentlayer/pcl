@@ -157,6 +157,10 @@ export function buildCapability(
 
   const capability: AST.CapabilityDeclaration = {
     kind: 'CapabilityDeclaration',
+    // A document declares a capability the **host** registers, never a file in
+    // a project: a `.yaml` or `.md` persona has no `fn` spelling, and no
+    // project implementation is looked for (ADR-026 D5 applies to `fn` only).
+    spelling: 'capability',
     decorators: [],
     modifiers: [],
     id: { kind: 'Identifier', name: identifier, span: nameSpan },

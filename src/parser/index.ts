@@ -83,6 +83,26 @@ const VALUE_START_TOKENS: ReadonlySet<TokenType> = new Set([
 ]);
 
 /**
+ * Keywords that open a control statement. The grammar keeps them so the
+ * analyzer can refuse each with its span (ADR-025 D2), wherever it is written.
+ */
+const CONTROL_STATEMENT_KEYWORDS: ReadonlySet<string> = new Set([
+  'if',
+  'match',
+  'for',
+  'while',
+  'loop',
+  'try',
+  'return',
+  'break',
+  'continue',
+  'throw',
+]);
+
+/** Keywords that open a variable declaration (refused: ADR-025 D2). */
+const VARIABLE_KEYWORDS: ReadonlySet<string> = new Set(['let', 'const', 'var']);
+
+/**
  * A usable identifier from a quoted declaration name.
  *
  * Only ever used to make the diagnostic concrete: `persona "Auth API Builder"`
@@ -290,26 +310,10 @@ export class Parser {
           return this.parseExportDeclaration();
         case 'module':
           return this.parseModuleDeclaration();
-        case 'if':
-          return this.parseIfStatement();
-        case 'match':
-          return this.parseMatchStatement();
-        case 'for':
-          return this.parseForStatement();
-        case 'while':
-          return this.parseWhileStatement();
-        case 'loop':
-          return this.parseLoopStatement();
-        case 'try':
-          return this.parseTryStatement();
-        case 'return':
-          return this.parseReturnStatement();
-        case 'break':
-          return this.parseBreakStatement();
-        case 'continue':
-          return this.parseContinueStatement();
-        case 'throw':
-          return this.parseThrowStatement();
+      }
+
+      if (CONTROL_STATEMENT_KEYWORDS.has(keyword)) {
+        return this.parseControlStatement(keyword);
       }
     }
 
@@ -325,6 +329,73 @@ export class Parser {
 
     // Expression statement
     return this.parseExpressionStatement();
+  }
+
+  /** One statement introduced by a keyword of {@link CONTROL_STATEMENT_KEYWORDS}. */
+  private parseControlStatement(keyword: string): AST.ControlStatement {
+    switch (keyword) {
+      case 'if':
+        return this.parseIfStatement();
+      case 'match':
+        return this.parseMatchStatement();
+      case 'for':
+        return this.parseForStatement() as AST.ControlStatement;
+      case 'while':
+        return this.parseWhileStatement();
+      case 'loop':
+        return this.parseLoopStatement();
+      case 'try':
+        return this.parseTryStatement();
+      case 'return':
+        return this.parseReturnStatement();
+      case 'break':
+        return this.parseBreakStatement();
+      case 'continue':
+        return this.parseContinueStatement();
+      default:
+        return this.parseThrowStatement();
+    }
+  }
+
+  /**
+   * True when a declaration body holds a statement rather than a member.
+   *
+   * Every body reads a keyword as a property name — `tone`, `depth` and
+   * `merge` are keywords and properties both — so `let y = 1` in a persona
+   * became two properties, `let` and `y`, and `break` became one: parsed, and
+   * discarded with at most an "unread property" warning. A statement keyword
+   * is a statement unless the next token makes it a property (`:`, `=`, `?`),
+   * and `let`/`const`/`var` only when a name follows.
+   */
+  private isImperativeMemberStart(): boolean {
+    const token = this.peek();
+    if (token.type !== TokenType.KEYWORD) return false;
+
+    const next = this.peekNext();
+    if (VARIABLE_KEYWORDS.has(token.value)) {
+      return next !== undefined && isIdentifier(next);
+    }
+    if (!CONTROL_STATEMENT_KEYWORDS.has(token.value)) return false;
+    return (
+      next === undefined ||
+      (next.type !== TokenType.COLON &&
+        next.type !== TokenType.EQ &&
+        next.type !== TokenType.QUESTION)
+    );
+  }
+
+  /**
+   * The statement {@link isImperativeMemberStart} found, kept as a member so
+   * the analyzer refuses it with its span (ADR-025 D2).
+   */
+  private parseImperativeMember(
+    decorators: AST.Decorator[]
+  ): AST.ImperativeMember {
+    const keyword = this.peek().value;
+    if (VARIABLE_KEYWORDS.has(keyword)) {
+      return this.parseVariableDeclaration(decorators);
+    }
+    return this.parseControlStatement(keyword);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -428,6 +499,10 @@ export class Parser {
     // Hook declarations (@onActivate, etc.)
     if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
       return this.parseHookDeclaration(decorators[0]);
+    }
+
+    if (this.isImperativeMemberStart()) {
+      return this.parseImperativeMember(decorators);
     }
 
     // `skills`, `constraints` and `tags` are blocks — `skills { "a" }` — and
@@ -878,6 +953,7 @@ export class Parser {
 
     return {
       kind: 'CapabilityDeclaration',
+      spelling: 'capability',
       decorators,
       modifiers,
       id,
@@ -1280,6 +1356,10 @@ export class Parser {
     // Hook declarations
     if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
       return this.parseHookDeclaration(decorators[0]);
+    }
+
+    if (this.isImperativeMemberStart()) {
+      return this.parseImperativeMember(decorators);
     }
 
     if (this.checkKeyword('members')) {
@@ -1688,6 +1768,10 @@ export class Parser {
     // Hook declarations
     if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
       return this.parseHookDeclaration(decorators[0]);
+    }
+
+    if (this.isImperativeMemberStart()) {
+      return this.parseImperativeMember(decorators);
     }
 
     if (this.checkKeyword('input')) {
@@ -3559,11 +3643,15 @@ export class Parser {
     const decorators = this.parseDecorators();
     const rest = this.match(TokenType.DOT_DOT_DOT);
     const name = this.parseIdentifier();
-    const optional = this.match(TokenType.QUESTION);
+    let optional = this.match(TokenType.QUESTION);
 
     let type: AST.TypeNode | null = null;
     if (this.match(TokenType.COLON)) {
       type = this.parseType();
+      // `depth: Int?` — the spelling a capability shape uses for an optional
+      // field (`output { note: String? }`), so a `fn` signature, which becomes
+      // that shape, reads the same way (ADR-026 D1).
+      if (this.match(TokenType.QUESTION)) optional = true;
     }
 
     let initializer: AST.Expression | null = null;
@@ -3860,6 +3948,10 @@ export class Parser {
 
       while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
         members.push(this.parseTypeObjectMember());
+        // `{ a: String, b: Int }` — commas, as in `output { }`: a `fn` return
+        // type and a `type` naming one are that shape (ADR-026 D1), and two
+        // spellings of one shape would make the comma a trap in one of them.
+        this.match(TokenType.COMMA);
       }
 
       this.expect(TokenType.RBRACE, 'Expected "}"');
@@ -4043,13 +4135,15 @@ export class Parser {
     // Property signature
     this.expect(TokenType.COLON, 'Expected ":"');
     const type = this.parseType();
+    // `note: String?` reads as `note?: String`, the shape spelling (ADR-026 D1).
+    const optionalType = this.match(TokenType.QUESTION);
     this.consumeOptionalSemicolon();
 
     return {
       kind: 'PropertySignature',
       readonly,
       name: name as AST.Identifier | AST.StringLiteral,
-      optional,
+      optional: optional || optionalType,
       type,
       span: this.makeSpan(start, type.span.end),
     };
@@ -4350,7 +4444,11 @@ export class Parser {
         };
       }
 
-      if (this.matchKeyword('of')) {
+      // `of` is not a lexer keyword, so it is matched by spelling: with
+      // `matchKeyword` this branch was unreachable and `for x of xs` got
+      // `Expected "("` instead of the refusal ADR-025 D2 gives it.
+      if (this.peek().value === 'of' && isIdentifier(this.peek())) {
+        this.advance();
         const right = this.parseExpression();
         const body = this.parseBlockStatement();
         return {
@@ -4378,7 +4476,15 @@ export class Parser {
         init = this.parseExpression();
       }
     }
-    this.expect(TokenType.SEMICOLON, 'Expected ";"');
+    // A variable declaration consumes its own `;`, which here is the
+    // separator: expecting a second one made `for (let i = 0; …)` a parse
+    // error instead of the refusal it receives (ADR-025 D2).
+    const separatorConsumed =
+      init?.kind === 'VariableDeclaration' &&
+      this.previous().type === TokenType.SEMICOLON;
+    if (!separatorConsumed) {
+      this.expect(TokenType.SEMICOLON, 'Expected ";"');
+    }
 
     let test: AST.Expression | null = null;
     if (!this.check(TokenType.SEMICOLON)) {
@@ -4864,7 +4970,9 @@ export class Parser {
     const members: AST.SkillMember[] = [];
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-      if (this.checkContextual('items', TokenType.COLON)) {
+      if (this.isImperativeMemberStart()) {
+        members.push(this.parseImperativeMember([]));
+      } else if (this.checkContextual('items', TokenType.COLON)) {
         const itemsStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
@@ -5100,7 +5208,7 @@ export class Parser {
       const declaration = this.parseStatement();
       return {
         kind: 'ExportDeclaration',
-        declaration: declaration as AST.Declaration | null,
+        declaration,
         specifiers: [],
         source: null,
         default: true,
@@ -5182,7 +5290,7 @@ export class Parser {
     const declaration = this.parseStatement();
     return {
       kind: 'ExportDeclaration',
-      declaration: declaration as AST.Declaration | null,
+      declaration,
       specifiers: [],
       source: null,
       default: false,

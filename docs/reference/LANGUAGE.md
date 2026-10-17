@@ -1242,19 +1242,40 @@ type Result = Success | Error
 type Container<T> = { value: T }
 ```
 
-### Variable Declaration
+### Variables and statements are refused
 
-```ebnf
-VariableDeclaration ::=
-  ('let' | 'const') Identifier (':' Type)? '=' Expression
-```
+PCL accepts a construct only when its worst-case cost and its observable effect
+are decided at compile time (ADR-025). The grammar still parses the imperative
+forms below — so the refusal points at the exact construct — and the analyzer
+refuses every one of them, wherever it is written:
 
-**Examples:**
+| Written                                                             | Refused as                                                                   |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `let`, `const`, `var`                                               | [E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-variable-without-consumer)    |
+| `try`/`catch`, `throw`, `return`, `match`                           | [E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused) |
+| `if`, `for`, `while`, `loop { }` as statements, `break`, `continue` | E_SEMANTIC_063                                                               |
+| anonymous and arrow functions, object methods                       | E_SEMANTIC_063                                                               |
+| assignment, `++`, `--`, `await`, `yield`                            | E_SEMANTIC_063                                                               |
+| `a ? b : c`, `if … then … else` as a value, index access `xs[0]`    | E_SEMANTIC_063                                                               |
+| an expression written as a statement                                | E_SEMANTIC_063                                                               |
+
+Each diagnostic names the declarative form that replaces the construct:
+`retry`, `fallback` and `on_failure` for failure handling; a workflow `when:`
+or `if … then … else` step and `A <->(N) B` or `loop A times N` for choice and
+repetition; a `router` for selection; `fn` with an implementation in the
+project's `capabilities/` folder for computation (ADR-026).
 
 ```pcl
-let count = 10
-const maxRetries = 3
-let message: String = "Hello"
+let defaultTone = "formal"   // ⛔ E_SEMANTIC_064: nothing reads a variable
+```
+
+Write the value where it is used instead:
+
+```pcl
+persona Reviewer {
+  intent: "Review pull requests"
+  tone: formal
+}
 ```
 
 ---
@@ -1333,13 +1354,16 @@ Parameter ::= Identifier ':' Type
 
 ### Type Annotations
 
-Variables can have explicit type annotations:
+Types annotate the fields of a `type` shape and the parameters and result of a
+`fn` signature:
 
 ```pcl
-let name: String = "Alice"
-let count: Int = 42
-let score: Float = 98.5
-let isEnabled: Bool = true
+type Profile = {
+  name: String
+  count: Int
+  score: Float
+  isEnabled: Bool
+}
 ```
 
 ---
@@ -1508,7 +1532,8 @@ type
 interface
 enum
 
-// Control flow
+// Control flow — `if … then … else` and `loop` are workflow steps;
+// as statements every word below is refused (E_SEMANTIC_063)
 if
 else
 while
@@ -1531,7 +1556,7 @@ true
 false
 null
 
-// Variable declarations
+// Variable declarations — refused (E_SEMANTIC_064)
 let
 const
 var

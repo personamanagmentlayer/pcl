@@ -15,12 +15,14 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { parseCommand } from '../../commands';
 import { parseFile } from '../../loader';
 import { analyze } from '../../semantic';
 import { createRuntime, type Runtime } from '../../runtime';
 import { color } from '../utils/colors';
+import { openProjectCapabilities } from '../utils/project-capabilities';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import {
   createSdkProvider,
   loadVerifierConfig,
@@ -68,8 +70,13 @@ export interface SessionOptions {
  */
 async function openSession(
   options: SessionOptions
-): Promise<{ runtime: Runtime } | { error: string }> {
+): Promise<{ runtime: Runtime; projectDir: string } | { error: string }> {
   const cwd = process.cwd();
+  // Where the session's implementations come from, and therefore where a line
+  // typed at the prompt is checked from: one directory for both, or a line
+  // could pass `pcl check` against one project and run against another.
+  const projectDir =
+    options.file === undefined ? cwd : dirname(resolve(cwd, options.file));
 
   let verifiers;
   if (options.verifiers !== undefined) {
@@ -89,9 +96,22 @@ async function openSession(
     }
   }
 
+  // The project's capability implementations (ADR-026 D4). No program is known
+  // yet — a session's file is loaded after the runtime exists, and may be
+  // swapped — so the implementation folder itself is what is loaded: every
+  // top-level file in it is an implementation by its own placement.
+  const opened = await openProjectCapabilities({
+    from: projectDir,
+    log: (line) => console.error(color('gray', line)),
+  });
+  if ('error' in opened) return { error: opened.error };
+
   const runtime = createRuntime({
     ...(verifiers ? { verifiers } : {}),
     ...(tierModels ? { tierModels } : {}),
+    ...(opened.capabilities.size > 0
+      ? { capabilities: opened.capabilities }
+      : {}),
   });
 
   const provider = await attachProvider(runtime, options);
@@ -102,7 +122,7 @@ async function openSession(
     if (loaded !== null) return { error: loaded };
   }
 
-  return { runtime };
+  return { runtime, projectDir };
 }
 
 /** Attaches a provider when one is configured. Returns an error message, or null. */
@@ -146,7 +166,12 @@ function loadProgram(runtime: Runtime, path: string): string | null {
     return parsed.value.errors[0].message;
   }
 
-  const analysis = analyze(parsed.value.program);
+  const implementations = implementationsFrom(dirname(path));
+  if (!implementations.ok) return implementations.error;
+  const analysis = analyze(parsed.value.program, {
+    source: path,
+    capabilityImplementations: implementations.resolver,
+  });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) return errors[0].message;
 
@@ -303,7 +328,7 @@ export async function replCommand(
     if (line === '.exit' || line === '.quit' || line === '.q') break;
 
     try {
-      await handle(runtime, line, history);
+      await handle(runtime, line, history, session.projectDir);
     } catch (error) {
       console.log(
         color(
@@ -325,7 +350,8 @@ export async function replCommand(
 async function handle(
   runtime: Runtime,
   line: string,
-  history: readonly string[]
+  history: readonly string[],
+  projectDir: string
 ): Promise<void> {
   if (line === '.help' || line === '.h') {
     console.log(REPL_HELP);
@@ -368,18 +394,29 @@ async function handle(
   }
 
   // PCL source: checked before it is loaded, exactly as a file is.
-  const error = loadSource(runtime, line);
+  const error = loadSource(runtime, line, projectDir);
   console.log(
     error === null ? color('green', '✓ loaded') : color('red', `✗ ${error}`)
   );
 }
 
-function loadSource(runtime: Runtime, source: string): string | null {
+function loadSource(
+  runtime: Runtime,
+  source: string,
+  projectDir: string
+): string | null {
   const parsed = parseFile(source, 'repl.pcl');
   if (!parsed.ok) return parsed.error[0]?.message ?? 'does not parse';
   if (parsed.value.errors.length > 0) return parsed.value.errors[0].message;
 
-  const analysis = analyze(parsed.value.program);
+  // A line typed at the prompt belongs to the project the session was opened
+  // in, which is where its implementations were loaded from.
+  const implementations = implementationsFrom(projectDir);
+  if (!implementations.ok) return implementations.error;
+  const analysis = analyze(parsed.value.program, {
+    source: 'repl.pcl',
+    capabilityImplementations: implementations.resolver,
+  });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) return errors[0].message;
 

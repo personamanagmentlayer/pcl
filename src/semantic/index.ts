@@ -30,7 +30,16 @@ import {
   unboundInheritedContracts,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
+import {
+  desugarCapabilities,
+  type FnProblem,
+} from '../compose/capability-desugar';
+import {
+  findImperativeConstructs,
+  isRefusedImperative,
+} from './imperative-surface';
 import type {
+  CapabilityImplementationResolver,
   ComparisonOp,
   ErrorCodeType,
   PCLError,
@@ -38,6 +47,7 @@ import type {
   Span,
 } from '../types';
 import {
+  CAPABILITY_IMPLEMENTATION_DIR,
   CAPABILITY_ROUND_LIMITS,
   CAPABILITY_SCALAR_TYPES,
   DEPTH_LEVELS,
@@ -643,7 +653,6 @@ export class PersonaType implements Type {
     readonly skills: readonly string[],
     readonly constraints: readonly string[],
     readonly exprConstraints: readonly ConstraintExpression[],
-    readonly methods: Map<string, FunctionType>,
     readonly parent?: PersonaType
   ) {}
 
@@ -667,12 +676,6 @@ export class PersonaType implements Type {
       }
     }
     return false;
-  }
-
-  getMethod(name: string): FunctionType | undefined {
-    const method = this.methods.get(name);
-    if (method) return method;
-    return this.parent?.getMethod(name);
   }
 }
 
@@ -888,17 +891,8 @@ export const Types = {
     intent: string,
     skills: string[],
     constraints: string[],
-    exprConstraints: ConstraintExpression[] = [],
-    methods: Map<string, FunctionType> = new Map()
-  ) =>
-    new PersonaType(
-      name,
-      intent,
-      skills,
-      constraints,
-      exprConstraints,
-      methods
-    ),
+    exprConstraints: ConstraintExpression[] = []
+  ) => new PersonaType(name, intent, skills, constraints, exprConstraints),
   team: (name: string, members: (PersonaType | TeamType)[]) =>
     new TeamType(name, members),
   workflow: (name: string, input: Type, output: Type) =>
@@ -1196,6 +1190,15 @@ export interface AnalyzerOptions {
   source?: string;
   strict?: boolean;
   modulePath?: string; // Path to the module being analyzed
+  /**
+   * What this project implements, for the `fn` existence check (ADR-026 D5).
+   *
+   * Injected, so analysis stays a pure function of its input and a semantic
+   * test needs no filesystem. **Absent means nothing is implemented**: a
+   * `.pcl` that arrived from a registry or an HTTP body has no project around
+   * it, and its `fn` declarations are refused rather than assumed fulfilled.
+   */
+  capabilityImplementations?: CapabilityImplementationResolver;
 }
 
 export interface AnalysisResult {
@@ -1215,16 +1218,6 @@ export interface ModuleInfo {
 }
 
 /**
- * Type narrowing context for control flow analysis
- */
-export interface NarrowingContext {
-  // Map of variable names to their narrowed types in current context
-  narrowedTypes: Map<string, Type>;
-  // Parent context for nested scopes
-  parent: NarrowingContext | null;
-}
-
-/**
  * Semantic Analyzer
  *
  * Performs:
@@ -1232,7 +1225,7 @@ export interface NarrowingContext {
  * - Type checking
  * - Reference resolution
  * - Scope management
- * - Type narrowing and control flow analysis
+ * - Refusal of the imperative surface the grammar parses (ADR-025 D2)
  */
 /** Plain `key: value` entries of an object literal, keyed by name. */
 /**
@@ -1418,6 +1411,8 @@ export class SemanticAnalyzer {
   private readonly reported = new Set<string>();
   private readonly source: string; // Source file path
   private readonly strict: boolean;
+  /** What this project implements, for `fn` (ADR-026 D5). Never read twice. */
+  private readonly capabilityImplementations?: CapabilityImplementationResolver;
 
   // Module visibility tracking
   private currentModule: ModuleInfo | null = null;
@@ -1425,14 +1420,6 @@ export class SemanticAnalyzer {
 
   // Type inference context
   private typeVariables: Map<string, Type> = new Map();
-  private returnType: Type | null = null;
-
-  // Type narrowing context for control flow analysis
-  private narrowingContext: NarrowingContext | null = null;
-
-  // Enclosing `for`/`while` statements, so `break` and `continue` outside one
-  // are rejected instead of parsing into a statement nothing can execute.
-  private loopDepth = 0;
 
   // Fields the persona being collected constrains (`constraints { style == … }`).
   // Such a property is the reference value the analyzer verifies against, so it
@@ -1459,6 +1446,7 @@ export class SemanticAnalyzer {
   constructor(options: AnalyzerOptions = {}) {
     this.source = options.source ?? '<anonymous>';
     this.strict = options.strict ?? false;
+    this.capabilityImplementations = options.capabilityImplementations;
     this.symbolTable = new SymbolTable();
     this.globalScope = this.symbolTable.getGlobalScope();
     this.currentScope = this.globalScope;
@@ -1479,14 +1467,24 @@ export class SemanticAnalyzer {
    * Analyze a program
    */
   analyze(program: AST.Program): Result<AnalysisResult, PCLError[]> {
+    // Zeroth pass: `fn` becomes a capability, once, for every consumer
+    // (ADR-026 D2). Everything after this line sees capabilities only, which
+    // is why no collection or checking branch knows the `fn` spelling.
+    const desugared = this.desugarFunctions(program);
+
+    // The imperative surface is refused before anything reads it, so no
+    // later pass infers a type for — or cascades a diagnostic out of — code
+    // nothing will run (ADR-025 D2).
+    this.refuseImperativeSurface(desugared);
+
     // First pass: collect declarations
-    this.collectDeclarations(program);
+    this.collectDeclarations(desugared);
 
     // Second pass: resolve types and check
-    this.checkProgram(program);
+    this.checkProgram(desugared);
 
     // Third pass: detect circular team references (must be after all teams are checked)
-    this.detectAllCircularReferences(program);
+    this.detectAllCircularReferences(desugared);
 
     // Fourth pass: validate exports
     this.validateExports();
@@ -1498,6 +1496,150 @@ export class SemanticAnalyzer {
       errors: this.errors,
       warnings: this.warnings,
     });
+  }
+
+  /**
+   * Rewrites `fn` into capabilities and reports what could not be rewritten.
+   *
+   * The rewrite itself lives in `src/compose/capability-desugar.ts`, shared
+   * with the runtime and the targets (ADR-026 D2); this method only turns its
+   * findings into diagnostics, so deduplication, origin and suggestions stay
+   * where every other diagnostic gets them.
+   */
+  private desugarFunctions(program: AST.Program): AST.Program {
+    const { program: desugared, problems } = desugarCapabilities(
+      program,
+      this.capabilityImplementations
+    );
+    for (const problem of problems) this.reportFnProblem(problem);
+    return desugared;
+  }
+
+  /** One `fn` refusal, with the declarative form that replaces it. */
+  private reportFnProblem(problem: FnProblem): void {
+    const where = (name: string): string =>
+      `${CAPABILITY_IMPLEMENTATION_DIR}/${name}.ts` +
+      ` (or .js, .mjs, or ${CAPABILITY_IMPLEMENTATION_DIR}/${name}.cap.json for another language)`;
+
+    switch (problem.kind) {
+      case 'body':
+        this.error(
+          `"${problem.name}" declares a body, and a PCL file carries no code`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_CARRIES_A_BODY,
+          `Keep the signature and move the body to ${where(problem.name)}: a \`fn\` declares what the host runs, and the runtime validates its arguments and its result`
+        );
+        return;
+      case 'modifier':
+        this.error(
+          `"${problem.name}" carries ${problem.modifier}, which a signature cannot`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
+          'A capability invocation is asynchronous by construction, and its shapes are a JSON schema: no async, no type parameter, no decorator'
+        );
+        return;
+      case 'missing-return-type':
+        this.error(
+          `"${problem.name}" declares no return type`,
+          problem.span,
+          ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+          'Add `-> { field: Type, … }`: without it the result the host returns is validated against nothing, and an unchecked result reaches the prompt as whatever came back'
+        );
+        return;
+      case 'return-type-not-a-shape':
+        this.error(
+          `"${problem.name}" returns ${problem.described}, which is not a shape`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
+          'A capability result is validated field by field, so it is a shape: write `-> { field: Type, … }`, or name a `type` that is one'
+        );
+        return;
+      case 'parameter-not-a-field': {
+        const reason = {
+          pattern: 'a destructured parameter has no field name',
+          rest: 'a rest parameter has no fixed fields',
+          default:
+            'a default value has no meaning: the model produces the arguments',
+          untyped: 'an untyped parameter cannot be validated',
+        }[problem.reason];
+        this.error(
+          `"${problem.name}" has a parameter that cannot become a field — ${reason}`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
+          `Write each argument as \`name: Type\`, with \`?\` for an optional one. Types a shape carries: ${CAPABILITY_SCALAR_TYPES.join(', ')}, or an Array of one of them`
+        );
+        return;
+      }
+      case 'type-cycle':
+        this.error(
+          `"${problem.name}" names type "${problem.alias}", which refers to itself`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
+          'A shape is a JSON schema of fixed depth, so an alias cycle has no expansion'
+        );
+        return;
+      case 'alias-outside-vocabulary':
+        this.error(
+          `"${problem.name}" names "${problem.alias}", which is ${problem.resolved} — a type a tool schema cannot carry`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
+          `A model produces JSON: a shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')}, an Array of one of them, or a \`type\` resolving to one`
+        );
+        return;
+      case 'collision':
+        this.error(
+          `"${problem.name}" is declared twice`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_CAPABILITY_COLLISION,
+          'One name carries one signature. Two spellings of one name would need a precedence rule, and a silent precedence is a decision nobody wrote'
+        );
+        return;
+      case 'ambiguous-implementation':
+        this.error(
+          `"${problem.name}" is implemented ${problem.paths.length} times: ${problem.paths.join(', ')}`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_CAPABILITY_COLLISION,
+          'Keep one file per capability. Choosing between them by a precedence rule would make which code runs depend on a convention nobody reads'
+        );
+        return;
+      case 'no-implementation':
+        this.error(
+          `"${problem.name}" has no implementation in this project`,
+          problem.span,
+          ErrorCode.SEMANTIC_FN_WITHOUT_IMPLEMENTATION,
+          problem.candidates.length > 0
+            ? `Create one of: ${problem.candidates.join(', ')}. A \`fn\` promises a file in this project, so a signature with nothing behind it is refused here rather than at load`
+            : `Create ${where(problem.name)}. Checking from outside a project finds nothing, which is why a \`.pcl\` that declares a \`fn\` is verified inside its project`
+        );
+        return;
+    }
+  }
+
+  /**
+   * Refuses every imperative construct the grammar parsed (ADR-025 D2).
+   *
+   * The search lives in `imperative-surface.ts`; this method only turns its
+   * findings into diagnostics. Each names the construct, why nothing consumes
+   * it, and the declarative form that says what the author meant.
+   */
+  private refuseImperativeSurface(program: AST.Program): void {
+    for (const refusal of findImperativeConstructs(program)) {
+      if (refusal.kind === 'variable') {
+        this.error(
+          `'${refusal.construct}' declares a variable, and ${refusal.reason}`,
+          refusal.span,
+          ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+          refusal.replacement
+        );
+      } else {
+        this.error(
+          `'${refusal.construct}' is not part of PCL: ${refusal.reason}`,
+          refusal.span,
+          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
+          refusal.replacement
+        );
+      }
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -1533,12 +1675,6 @@ export class SemanticAnalyzer {
       case 'EnumDeclaration':
         this.collectEnum(stmt as AST.EnumDeclaration);
         break;
-      case 'FunctionDeclaration':
-        this.collectFunction(stmt as AST.FunctionDeclaration);
-        break;
-      case 'VariableDeclaration':
-        this.collectVariables(stmt as AST.VariableDeclaration);
-        break;
       case 'SkillDeclaration':
         this.collectSkill(stmt as AST.SkillDeclaration);
         break;
@@ -1573,15 +1709,6 @@ export class SemanticAnalyzer {
       return;
     }
     this.collectedPersonas.add(decl);
-
-    // Collect methods
-    const methods = new Map<string, FunctionType>();
-    for (const member of decl.body.members) {
-      if (member.kind === 'MethodDeclaration') {
-        const method = member as AST.MethodDeclaration;
-        methods.set(method.name.name, this.methodToFunctionType(method));
-      }
-    }
 
     // `extends A`: one parent, whose type the child is assignable to
     // (ADR-010 D1). A parent that is unknown or cyclic resolves to undefined
@@ -1672,7 +1799,6 @@ export class SemanticAnalyzer {
       skills,
       constraints,
       exprConstraints,
-      methods,
       parent
     );
 
@@ -2198,62 +2324,6 @@ export class SemanticAnalyzer {
     }
   }
 
-  private collectFunction(decl: AST.FunctionDeclaration): void {
-    const name = decl.id.name;
-
-    if (this.currentScope.hasLocal(name)) {
-      this.error(`Duplicate function declaration: ${name}`, decl.span);
-      return;
-    }
-
-    const type = this.functionToType(decl);
-
-    this.currentScope.define({
-      name,
-      kind: 'function',
-      type,
-      declaration: decl,
-      span: decl.span,
-      exported: this.hasModifier(decl.modifiers, 'pub'),
-      mutable: false,
-    });
-  }
-
-  private collectVariables(decl: AST.VariableDeclaration): void {
-    for (const declarator of decl.declarations) {
-      if (declarator.id.kind === 'Identifier') {
-        const name = declarator.id.name;
-
-        if (this.currentScope.hasLocal(name)) {
-          this.error(
-            `Duplicate variable declaration: ${name}`,
-            declarator.span
-          );
-          continue;
-        }
-
-        let type: Type;
-        if (declarator.type) {
-          type = this.resolveTypeNode(declarator.type);
-        } else if (declarator.init) {
-          type = this.inferExpressionType(declarator.init);
-        } else {
-          type = BuiltinTypes.Any;
-        }
-
-        this.currentScope.define({
-          name,
-          kind: 'variable',
-          type,
-          declaration: declarator,
-          span: declarator.span,
-          exported: false,
-          mutable: decl.declarationKind !== 'const',
-        });
-      }
-    }
-  }
-
   private collectSkill(decl: AST.SkillDeclaration): void {
     const name = decl.id.name;
 
@@ -2455,39 +2525,11 @@ export class SemanticAnalyzer {
       case 'RouterDeclaration':
         this.checkRouter(stmt as AST.RouterDeclaration);
         break;
-      case 'FunctionDeclaration':
-        this.checkFunction(stmt as AST.FunctionDeclaration);
-        break;
-      case 'VariableDeclaration':
-        this.checkVariableDeclaration(stmt as AST.VariableDeclaration);
-        break;
-      case 'IfStatement':
-        this.checkIfStatement(stmt as AST.IfStatement);
-        break;
-      case 'ForStatement':
-      case 'ForInStatement':
-      case 'ForOfStatement':
-        this.checkForStatement(stmt as any);
-        break;
-      case 'WhileStatement':
-        this.checkWhileStatement(stmt as AST.WhileStatement);
-        break;
-      case 'TryStatement':
-        this.checkTryStatement(stmt as AST.TryStatement);
-        break;
-      case 'ReturnStatement':
-        this.checkReturnStatement(stmt as AST.ReturnStatement);
-        break;
-      case 'ExpressionStatement':
-        this.checkExpression((stmt as AST.ExpressionStatement).expression);
-        break;
-      case 'BlockStatement':
-        this.checkBlock(stmt as AST.BlockStatement);
-        break;
-      case 'BreakStatement':
-      case 'ContinueStatement':
-        this.checkLoopControl(stmt);
-        break;
+      // Variables, control statements, blocks and bare expressions have no
+      // arm: each was refused with its span before this pass (ADR-025 D2),
+      // and checking inside one would only cascade diagnostics out of code
+      // nothing runs. A `fn` has none either: the desugar turned it into a
+      // capability before this pass (ADR-026 D2).
       case 'CommandStatement':
         this.checkCommandStatement(stmt as AST.CommandStatement);
         break;
@@ -2510,37 +2552,6 @@ export class SemanticAnalyzer {
       ErrorCode.SEMANTIC_COMMAND_IN_FILE,
       'Commands drive a live runtime: run it with `pcl repl`, `pcl run`, or Runtime.execute(). A file declares; it does not act'
     );
-  }
-
-  /**
-   * `break` and `continue` only mean something inside a `for` or `while` body.
-   * Anywhere else — at the top level of a file, or in a function body with no
-   * loop — nothing can execute them, so the file is reported as invalid rather
-   * than compiled into a statement that silently does nothing.
-   */
-  private checkLoopControl(
-    stmt: AST.BreakStatement | AST.ContinueStatement
-  ): void {
-    const keyword = stmt.kind === 'BreakStatement' ? 'break' : 'continue';
-
-    if (this.loopDepth === 0) {
-      this.error(
-        `'${keyword}' is outside a loop`,
-        stmt.span,
-        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
-        `Put it inside a 'for' or 'while' body, or remove it. A workflow step uses 'loop Body until <condition>' instead`
-      );
-      return;
-    }
-
-    if (stmt.label) {
-      this.error(
-        `Labelled '${keyword}' is not supported`,
-        stmt.span,
-        ErrorCode.SEMANTIC_UNSUPPORTED_LOOP_CONTROL,
-        `Remove the label '${stmt.label.name}': ${keyword} applies to the innermost enclosing loop`
-      );
-    }
   }
 
   /**
@@ -2814,13 +2825,6 @@ export class SemanticAnalyzer {
     this.checkPersonaContract(decl, effective);
     this.checkProviders(decl, effective);
     this.checkCapabilities(decl, effective);
-
-    // Check methods
-    for (const member of decl.body.members) {
-      if (member.kind === 'MethodDeclaration') {
-        this.checkMethod(member as AST.MethodDeclaration);
-      }
-    }
 
     // Validate constraints
     const symbol = this.currentScope.lookup(decl.id.name);
@@ -3752,6 +3756,11 @@ export class SemanticAnalyzer {
         continue;
       }
 
+      // A refused value (`max_length <= a ? 1 : 2`) already has its
+      // diagnostic (ADR-025 D2); its type is unknowable, so checking the
+      // operator against it would only add a second, misleading one.
+      if (isRefusedImperative(constraint.valueExpr)) continue;
+
       // 2. Evaluate constraint value expression
       const valueType = this.checkExpression(constraint.valueExpr);
 
@@ -3928,18 +3937,6 @@ export class SemanticAnalyzer {
           }
           return BuiltinTypes.Any;
         }
-      }
-    }
-
-    // Check if field exists as a method
-    if (personaType.methods.has(fieldName)) {
-      return personaType.methods.get(fieldName)!;
-    }
-
-    // Check parent persona if exists
-    if (personaType.parent) {
-      if (personaType.parent.methods.has(fieldName)) {
-        return personaType.parent.methods.get(fieldName)!;
       }
     }
 
@@ -5008,6 +5005,10 @@ export class SemanticAnalyzer {
       );
 
     const visit = (node: AST.Expression): void => {
+      // Already refused with its own code (ADR-025 D2); reporting it again as
+      // an unsupported condition would give one mistake two diagnostics.
+      if (isRefusedImperative(node)) return;
+
       switch (node.kind) {
         case 'BooleanLiteral':
         case 'NumberLiteral':
@@ -5466,278 +5467,6 @@ export class SemanticAnalyzer {
     return null;
   }
 
-  private checkFunction(decl: AST.FunctionDeclaration): void {
-    if (!decl.body) return;
-
-    // Enter function scope
-    const funcScope = this.createScope(this.currentScope, 'Function');
-    funcScope.declaration = decl;
-    const savedScope = this.currentScope;
-    this.currentScope = funcScope;
-
-    // Add parameters to function scope
-    for (const param of decl.parameters) {
-      if (param.name.kind === 'Identifier') {
-        const paramType = param.type
-          ? this.resolveTypeNode(param.type)
-          : BuiltinTypes.Any;
-
-        this.currentScope.define({
-          name: param.name.name,
-          kind: 'parameter',
-          type: paramType,
-          declaration: param,
-          span: param.span,
-          exported: false,
-          mutable: true,
-        });
-      }
-    }
-
-    // Set return type for checking return statements
-    const savedReturnType = this.returnType;
-    this.returnType = decl.returnType
-      ? this.resolveTypeNode(decl.returnType)
-      : BuiltinTypes.Void;
-
-    // Check body. A loop outside the function does not enclose its statements,
-    // so `break` inside it needs a loop of its own.
-    const savedLoopDepth = this.loopDepth;
-    this.loopDepth = 0;
-    this.checkBlock(decl.body);
-    this.loopDepth = savedLoopDepth;
-
-    this.returnType = savedReturnType;
-    this.currentScope = savedScope;
-  }
-
-  private checkMethod(decl: AST.MethodDeclaration): void {
-    if (!decl.body) return;
-
-    // Enter method scope
-    const methodScope = this.createScope(this.currentScope, decl.name.name);
-    const savedScope = this.currentScope;
-    this.currentScope = methodScope;
-
-    // Add parameters
-    for (const param of decl.parameters) {
-      if (param.name.kind === 'Identifier') {
-        const paramType = param.type
-          ? this.resolveTypeNode(param.type)
-          : BuiltinTypes.Any;
-
-        this.currentScope.define({
-          name: param.name.name,
-          kind: 'parameter',
-          type: paramType,
-          declaration: param,
-          span: param.span,
-          exported: false,
-          mutable: true,
-        });
-      }
-    }
-
-    // Set return type
-    const savedReturnType = this.returnType;
-    this.returnType = decl.returnType
-      ? this.resolveTypeNode(decl.returnType)
-      : BuiltinTypes.Void;
-
-    // Check body
-    this.checkBlock(decl.body);
-
-    this.returnType = savedReturnType;
-    this.currentScope = savedScope;
-  }
-
-  private checkVariableDeclaration(decl: AST.VariableDeclaration): void {
-    for (const declarator of decl.declarations) {
-      if (declarator.init) {
-        const initType = this.checkExpression(declarator.init);
-
-        if (declarator.type) {
-          const declaredType = this.resolveTypeNode(declarator.type);
-          if (!initType.isAssignableTo(declaredType)) {
-            this.error(
-              `Type '${initType.toString()}' is not assignable to type '${declaredType.toString()}'`,
-              declarator.span,
-              ErrorCode.TYPE_NOT_ASSIGNABLE
-            );
-          }
-        }
-      } else if (decl.declarationKind === 'const') {
-        this.error('const declaration must be initialized', declarator.span);
-      }
-    }
-  }
-
-  private checkIfStatement(stmt: AST.IfStatement): void {
-    const testType = this.checkExpression(stmt.test);
-    if (!testType.isAssignableTo(BuiltinTypes.Bool) && this.strict) {
-      this.warning(
-        `Condition should be a boolean, got '${testType.toString()}'`,
-        stmt.test.span
-      );
-    }
-
-    // Create narrowing context for then branch
-    const savedContext = this.narrowingContext;
-    this.narrowingContext = this.createNarrowingContext(savedContext);
-
-    // Apply type narrowing based on test expression
-    this.applyTypeNarrowing(stmt.test, true);
-
-    // Check then branch with narrowed types
-    this.checkBlock(stmt.consequent);
-
-    // Restore context
-    this.narrowingContext = savedContext;
-
-    // Handle else branch
-    if (stmt.alternate) {
-      // Create narrowing context for else branch
-      this.narrowingContext = this.createNarrowingContext(savedContext);
-
-      // Apply negated narrowing (opposite of test)
-      this.applyTypeNarrowing(stmt.test, false);
-
-      if (stmt.alternate.kind === 'IfStatement') {
-        this.checkIfStatement(stmt.alternate as AST.IfStatement);
-      } else {
-        this.checkBlock(stmt.alternate as AST.BlockStatement);
-      }
-
-      // Restore context
-      this.narrowingContext = savedContext;
-    }
-  }
-
-  private checkForStatement(
-    stmt: AST.ForStatement | AST.ForInStatement | AST.ForOfStatement
-  ): void {
-    const loopScope = this.createScope(this.currentScope, 'for');
-    const savedScope = this.currentScope;
-    this.currentScope = loopScope;
-
-    if (stmt.kind === 'ForInStatement' || stmt.kind === 'ForOfStatement') {
-      const leftNode = stmt.left;
-      if (leftNode.kind === 'Identifier') {
-        this.currentScope.define({
-          name: leftNode.name,
-          kind: 'variable',
-          type: BuiltinTypes.Any,
-          span: leftNode.span,
-          exported: false,
-          mutable: true,
-        });
-      }
-      this.checkExpression(stmt.right);
-    } else if (stmt.kind === 'ForStatement') {
-      if (stmt.init) {
-        if (stmt.init.kind === 'VariableDeclaration') {
-          this.checkVariableDeclaration(stmt.init);
-        } else {
-          this.checkExpression(stmt.init);
-        }
-      }
-      if (stmt.test) {
-        const testType = this.checkExpression(stmt.test);
-        if (!testType.isAssignableTo(BuiltinTypes.Bool) && this.strict) {
-          this.warning(`For condition should be boolean`, stmt.test.span);
-        }
-      }
-      if (stmt.update) {
-        this.checkExpression(stmt.update);
-      }
-    }
-
-    this.checkLoopBody(stmt.body);
-    this.currentScope = savedScope;
-  }
-
-  private checkWhileStatement(stmt: AST.WhileStatement): void {
-    const testType = this.checkExpression(stmt.test);
-    if (!testType.isAssignableTo(BuiltinTypes.Bool) && this.strict) {
-      this.warning(`While condition should be boolean`, stmt.test.span);
-    }
-
-    this.checkLoopBody(stmt.body);
-  }
-
-  /** Checks a loop body with `break` and `continue` in scope. */
-  private checkLoopBody(body: AST.BlockStatement): void {
-    this.loopDepth++;
-    try {
-      this.checkBlock(body);
-    } finally {
-      this.loopDepth--;
-    }
-  }
-
-  private checkTryStatement(stmt: AST.TryStatement): void {
-    this.checkBlock(stmt.block);
-
-    for (const handler of stmt.handlers) {
-      const catchScope = this.createScope(this.currentScope, 'catch');
-      const savedScope = this.currentScope;
-      this.currentScope = catchScope;
-
-      if (handler.param && handler.param.kind === 'Identifier') {
-        const paramType = handler.type
-          ? this.resolveTypeNode(handler.type)
-          : BuiltinTypes.Any;
-
-        this.currentScope.define({
-          name: handler.param.name,
-          kind: 'variable',
-          type: paramType,
-          span: handler.param.span,
-          exported: false,
-          mutable: false,
-        });
-      }
-
-      this.checkBlock(handler.body);
-      this.currentScope = savedScope;
-    }
-
-    if (stmt.finalizer) {
-      this.checkBlock(stmt.finalizer);
-    }
-  }
-
-  private checkReturnStatement(stmt: AST.ReturnStatement): void {
-    if (stmt.argument) {
-      const returnedType = this.checkExpression(stmt.argument);
-
-      if (this.returnType && !returnedType.isAssignableTo(this.returnType)) {
-        this.error(
-          `Type '${returnedType.toString()}' is not assignable to return type '${this.returnType.toString()}'`,
-          stmt.span,
-          ErrorCode.TYPE_NOT_ASSIGNABLE
-        );
-      }
-    } else if (
-      this.returnType &&
-      !BuiltinTypes.Void.isAssignableTo(this.returnType)
-    ) {
-      this.error('Missing return value', stmt.span);
-    }
-  }
-
-  private checkBlock(block: AST.BlockStatement): void {
-    const blockScope = this.createScope(this.currentScope, 'block');
-    const savedScope = this.currentScope;
-    this.currentScope = blockScope;
-
-    for (const stmt of block.statements) {
-      this.checkStatement(stmt);
-    }
-
-    this.currentScope = savedScope;
-  }
-
   private checkExpression(expr: AST.Expression): Type {
     return this.inferExpressionType(expr);
   }
@@ -5747,6 +5476,10 @@ export class SemanticAnalyzer {
   // ─────────────────────────────────────────────────────────────────────────────
 
   private inferExpressionType(expr: AST.Expression): Type {
+    // Refused with its span before inference runs (ADR-025 D2). Inferring it
+    // would cascade diagnostics out of code nothing will run.
+    if (isRefusedImperative(expr)) return BuiltinTypes.Any;
+
     switch (expr.kind) {
       case 'StringLiteral':
         return new LiteralType(
@@ -5787,34 +5520,11 @@ export class SemanticAnalyzer {
       case 'MemberExpression':
         return this.inferMemberExpression(expr as AST.MemberExpression);
 
-      case 'IndexExpression':
-        return this.inferIndexExpression(expr as AST.IndexExpression);
-
       case 'ArrayExpression':
         return this.inferArrayExpression(expr as AST.ArrayExpression);
 
       case 'ObjectExpression':
         return this.inferObjectExpression(expr as AST.ObjectExpression);
-
-      case 'ArrowFunctionExpression':
-        return this.inferArrowFunction(expr as AST.ArrowFunctionExpression);
-
-      case 'FunctionExpression':
-        return this.inferFunctionExpression(expr as AST.FunctionExpression);
-
-      case 'ConditionalExpression':
-        return this.inferConditionalExpression(
-          expr as AST.ConditionalExpression
-        );
-
-      case 'AssignmentExpression':
-        return this.inferAssignmentExpression(expr as AST.AssignmentExpression);
-
-      case 'MatchExpression':
-        return this.inferMatchExpression(expr as AST.MatchExpression);
-
-      case 'AwaitExpression':
-        return this.inferExpressionType((expr as AST.AwaitExpression).argument);
 
       case 'ParenthesizedExpression':
         return this.inferExpressionType(
@@ -5827,13 +5537,6 @@ export class SemanticAnalyzer {
   }
 
   private inferIdentifier(id: AST.Identifier): Type {
-    // Check for narrowed type first (from control flow analysis)
-    const narrowedType = this.getNarrowedType(id.name);
-    if (narrowedType) {
-      return narrowedType;
-    }
-
-    // Fall back to symbol lookup
     const symbol = this.currentScope.lookup(id.name);
     if (!symbol) {
       this.error(`Unknown identifier: ${id.name}`, id.span);
@@ -5958,9 +5661,6 @@ export class SemanticAnalyzer {
         return argType;
       case '~':
         return BuiltinTypes.Int;
-      case '++':
-      case '--':
-        return argType;
       case 'typeof':
         return BuiltinTypes.String;
       default:
@@ -6033,42 +5733,11 @@ export class SemanticAnalyzer {
     }
 
     if (objectType instanceof PersonaType) {
-      const method = objectType.getMethod(propertyName);
-      if (method) return method;
-
       this.error(
         `Method '${propertyName}' does not exist on persona '${objectType.name}'`,
         expr.span
       );
       return BuiltinTypes.Any;
-    }
-
-    return BuiltinTypes.Any;
-  }
-
-  private inferIndexExpression(expr: AST.IndexExpression): Type {
-    const objectType = this.inferExpressionType(expr.object);
-    const indexType = this.inferExpressionType(expr.index);
-
-    if (objectType instanceof ArrayType) {
-      return objectType.elementType;
-    }
-
-    if (objectType instanceof TupleType) {
-      if (
-        indexType instanceof LiteralType &&
-        typeof indexType.value === 'number'
-      ) {
-        const idx = indexType.value;
-        if (idx >= 0 && idx < objectType.elements.length) {
-          return objectType.elements[idx];
-        }
-      }
-      return UnionType.create([...objectType.elements]);
-    }
-
-    if (objectType instanceof ObjectType && objectType.indexSignature) {
-      return objectType.indexSignature.value;
     }
 
     return BuiltinTypes.Any;
@@ -6129,130 +5798,11 @@ export class SemanticAnalyzer {
           optional: false,
           readonly: false,
         });
-      } else if (prop.kind === 'ObjectMethodProperty') {
-        const methodProp = prop as AST.ObjectMethodProperty;
-        const name =
-          methodProp.key.kind === 'Identifier'
-            ? methodProp.key.name
-            : String(methodProp.key.value);
-        const params: FunctionParameter[] = methodProp.parameters.map((p) => ({
-          name: p.name && p.name.kind === 'Identifier' ? p.name.name : '',
-          type: p.type ? this.resolveTypeNode(p.type) : BuiltinTypes.Any,
-          optional: p.optional,
-          rest: p.rest,
-        }));
-
-        members.set(name, {
-          name,
-          type: new FunctionType(params, BuiltinTypes.Any),
-          optional: false,
-          readonly: false,
-        });
       }
+      // An object method is refused (ADR-025 D2) and carries no member type.
     }
 
     return new ObjectType(members);
-  }
-
-  private inferArrowFunction(expr: AST.ArrowFunctionExpression): Type {
-    const params: FunctionParameter[] = expr.parameters.map((p) => ({
-      name: p.name && p.name.kind === 'Identifier' ? p.name.name : '',
-      type: p.type ? this.resolveTypeNode(p.type) : BuiltinTypes.Any,
-      optional: p.optional,
-      rest: p.rest,
-    }));
-
-    let returnType: Type;
-    if (expr.returnType) {
-      returnType = this.resolveTypeNode(expr.returnType);
-    } else if (expr.body.kind !== 'BlockStatement') {
-      // Infer from expression body
-      returnType = this.inferExpressionType(expr.body as AST.Expression);
-    } else {
-      returnType = BuiltinTypes.Void;
-    }
-
-    return new FunctionType(params, returnType);
-  }
-
-  private inferFunctionExpression(expr: AST.FunctionExpression): Type {
-    const params: FunctionParameter[] = expr.parameters.map((p) => ({
-      name: p.name && p.name.kind === 'Identifier' ? p.name.name : '',
-      type: p.type ? this.resolveTypeNode(p.type) : BuiltinTypes.Any,
-      optional: p.optional,
-      rest: p.rest,
-    }));
-
-    const returnType = expr.returnType
-      ? this.resolveTypeNode(expr.returnType)
-      : BuiltinTypes.Void;
-
-    const typeVars = expr.typeParameters.map(
-      (tp) =>
-        new TypeVariable(
-          tp.name.name,
-          tp.constraint ? this.resolveTypeNode(tp.constraint) : undefined,
-          tp.default ? this.resolveTypeNode(tp.default) : undefined
-        )
-    );
-
-    return new FunctionType(params, returnType, typeVars);
-  }
-
-  private inferConditionalExpression(expr: AST.ConditionalExpression): Type {
-    this.checkExpression(expr.test);
-    const consequentType = this.inferExpressionType(expr.consequent);
-    const alternateType = this.inferExpressionType(expr.alternate);
-
-    return UnionType.create([consequentType, alternateType]);
-  }
-
-  private inferAssignmentExpression(expr: AST.AssignmentExpression): Type {
-    const leftType =
-      expr.left.kind === 'Identifier'
-        ? this.inferExpressionType(expr.left as AST.Identifier)
-        : BuiltinTypes.Unknown;
-    const rightType = this.inferExpressionType(expr.right);
-
-    if (!rightType.isAssignableTo(leftType)) {
-      this.error(
-        `Type '${rightType.toString()}' is not assignable to type '${leftType.toString()}'`,
-        expr.span,
-        ErrorCode.TYPE_NOT_ASSIGNABLE
-      );
-    }
-
-    // Check mutability
-    if (expr.left.kind === 'Identifier') {
-      const symbol = this.currentScope.lookup(
-        (expr.left as AST.Identifier).name
-      );
-      if (symbol && !symbol.mutable) {
-        this.error(
-          `Cannot assign to immutable variable '${symbol.name}'`,
-          expr.span
-        );
-      }
-    }
-
-    return rightType;
-  }
-
-  private inferMatchExpression(expr: AST.MatchExpression): Type {
-    this.checkExpression(expr.discriminant);
-
-    const caseTypes: Type[] = [];
-    for (const c of expr.cases) {
-      if (c.consequent.kind === 'BlockStatement') {
-        caseTypes.push(BuiltinTypes.Void);
-      } else {
-        caseTypes.push(
-          this.inferExpressionType(c.consequent as AST.Expression)
-        );
-      }
-    }
-
-    return UnionType.create(caseTypes);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -6347,6 +5897,24 @@ export class SemanticAnalyzer {
   private resolveTypeReference(ref: AST.TypeReference): Type {
     const name = ref.typeName.parts.map((p) => p.name).join('::');
 
+    // `Array<T>` is the one generic the shape vocabulary carries — the type a
+    // capability field, a `fn` signature and a `type` naming one all use
+    // (ADR-013 D2, ADR-026 D1). It was resolved nowhere, so `type Report =
+    // { threats: Array<String> }` failed with "Unknown type: Array" while the
+    // same field in `output { }` passed.
+    if (name === 'Array') {
+      if (ref.typeArguments.length !== 1) {
+        this.error(
+          `Array takes exactly one element type, got ${ref.typeArguments.length}`,
+          ref.span,
+          ErrorCode.TYPE_MISMATCH,
+          'Write Array<String>, Array<Int>, … — one element type'
+        );
+        return BuiltinTypes.Any;
+      }
+      return new ArrayType(this.resolveTypeNode(ref.typeArguments[0]!));
+    }
+
     // Check built-in types
     const builtin = this.currentScope.lookupType(name);
     if (builtin) {
@@ -6374,54 +5942,6 @@ export class SemanticAnalyzer {
   // ─────────────────────────────────────────────────────────────────────────────
   //                           Helper Methods
   // ─────────────────────────────────────────────────────────────────────────────
-
-  private functionToType(decl: AST.FunctionDeclaration): FunctionType {
-    const params: FunctionParameter[] = decl.parameters.map((p) => ({
-      name: p.name && p.name.kind === 'Identifier' ? p.name.name : '',
-      type: p.type ? this.resolveTypeNode(p.type) : BuiltinTypes.Any,
-      optional: p.optional,
-      rest: p.rest,
-    }));
-
-    const returnType = decl.returnType
-      ? this.resolveTypeNode(decl.returnType)
-      : BuiltinTypes.Void;
-
-    const typeVars = decl.typeParameters.map(
-      (tp) =>
-        new TypeVariable(
-          tp.name.name,
-          tp.constraint ? this.resolveTypeNode(tp.constraint) : undefined,
-          tp.default ? this.resolveTypeNode(tp.default) : undefined
-        )
-    );
-
-    return new FunctionType(params, returnType, typeVars);
-  }
-
-  private methodToFunctionType(decl: AST.MethodDeclaration): FunctionType {
-    const params: FunctionParameter[] = decl.parameters.map((p) => ({
-      name: p.name && p.name.kind === 'Identifier' ? p.name.name : '',
-      type: p.type ? this.resolveTypeNode(p.type) : BuiltinTypes.Any,
-      optional: p.optional,
-      rest: p.rest,
-    }));
-
-    const returnType = decl.returnType
-      ? this.resolveTypeNode(decl.returnType)
-      : BuiltinTypes.Void;
-
-    const typeVars = decl.typeParameters.map(
-      (tp) =>
-        new TypeVariable(
-          tp.name.name,
-          tp.constraint ? this.resolveTypeNode(tp.constraint) : undefined,
-          tp.default ? this.resolveTypeNode(tp.default) : undefined
-        )
-    );
-
-    return new FunctionType(params, returnType, typeVars);
-  }
 
   private getPersonaRefName(ref: AST.PersonaReference): string {
     if (ref.ref.type === 'id') {
@@ -6534,189 +6054,6 @@ export class SemanticAnalyzer {
       );
     }
     return false;
-  }
-
-  /**
-   * Convert typeof string to actual type
-   */
-  private typeFromTypeofString(typeString: string): Type | null {
-    switch (typeString) {
-      case 'string':
-        return BuiltinTypes.String;
-      case 'number':
-        return BuiltinTypes.Float;
-      case 'boolean':
-        return BuiltinTypes.Bool;
-      case 'object':
-        return BuiltinTypes.Any; // Could be more specific
-      case 'function':
-        return new FunctionType([], BuiltinTypes.Any);
-      default:
-        return null;
-    }
-  }
-
-  /**
-   * Narrow type based on typeof check
-   * Handles: typeof x === "string", typeof x === "number", etc.
-   */
-  private narrowTypeByTypeofCheck(
-    expr: AST.BinaryExpression,
-    trueBranch: boolean
-  ): void {
-    // Handle: typeof x === "string"
-    if (expr.operator === '===' || expr.operator === '==') {
-      const { left, right } = expr;
-
-      // Check if left is typeof expression and right is string literal
-      if (
-        left.kind === 'UnaryExpression' &&
-        (left as AST.UnaryExpression).operator === 'typeof' &&
-        right.kind === 'StringLiteral'
-      ) {
-        const varExpr = (left as AST.UnaryExpression).argument;
-        if (varExpr.kind === 'Identifier') {
-          const typeString = (right as AST.StringLiteral).value;
-          const narrowedType = this.typeFromTypeofString(typeString);
-
-          if (trueBranch && narrowedType) {
-            this.setNarrowedType(
-              (varExpr as AST.Identifier).name,
-              narrowedType
-            );
-          }
-        }
-      }
-
-      // Also handle reverse: "string" === typeof x
-      if (
-        left.kind === 'StringLiteral' &&
-        right.kind === 'UnaryExpression' &&
-        (right as AST.UnaryExpression).operator === 'typeof'
-      ) {
-        const varExpr = (right as AST.UnaryExpression).argument;
-        if (varExpr.kind === 'Identifier') {
-          const typeString = (left as AST.StringLiteral).value;
-          const narrowedType = this.typeFromTypeofString(typeString);
-
-          if (trueBranch && narrowedType) {
-            this.setNarrowedType(
-              (varExpr as AST.Identifier).name,
-              narrowedType
-            );
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * Narrow type based on null/undefined check
-   * Handles: x !== null, x != null, x === null, etc.
-   */
-  private narrowTypeByNullCheck(
-    expr: AST.BinaryExpression,
-    trueBranch: boolean
-  ): void {
-    const { left, right, operator } = expr;
-
-    // Check for x !== null or x != null
-    if (
-      (operator === '!==' || operator === '!=') &&
-      left.kind === 'Identifier' &&
-      right.kind === 'NullLiteral'
-    ) {
-      if (trueBranch) {
-        // In true branch, remove null from union type
-        const symbol = this.currentScope.lookup((left as AST.Identifier).name);
-        if (symbol && symbol.type instanceof UnionType) {
-          const nonNullTypes = symbol.type.members.filter(
-            (t: Type) => t !== BuiltinTypes.Null && t.toString() !== 'null'
-          );
-          if (nonNullTypes.length > 0) {
-            const narrowed =
-              nonNullTypes.length === 1
-                ? nonNullTypes[0]
-                : new UnionType(nonNullTypes);
-            this.setNarrowedType((left as AST.Identifier).name, narrowed);
-          }
-        }
-      }
-    }
-
-    // Check for x === null
-    if (
-      (operator === '===' || operator === '==') &&
-      left.kind === 'Identifier' &&
-      right.kind === 'NullLiteral'
-    ) {
-      if (trueBranch) {
-        // In true branch, narrow to null type
-        this.setNarrowedType((left as AST.Identifier).name, BuiltinTypes.Null);
-      }
-    }
-  }
-
-  /**
-   * Apply type narrowing based on an expression
-   */
-  private applyTypeNarrowing(expr: AST.Expression, truthy: boolean): void {
-    switch (expr.kind) {
-      case 'BinaryExpression': {
-        const binExpr = expr as AST.BinaryExpression;
-        this.narrowTypeByTypeofCheck(binExpr, truthy);
-        this.narrowTypeByNullCheck(binExpr, truthy);
-        break;
-      }
-
-      case 'UnaryExpression': {
-        // Handle negation - flip truthiness
-        const unExpr = expr as AST.UnaryExpression;
-        if (unExpr.operator === '!') {
-          this.applyTypeNarrowing(unExpr.argument, !truthy);
-        }
-        break;
-      }
-
-      // Could add more narrowing patterns here:
-      // - Identifier (truthiness narrowing)
-      // - Member expressions
-      // - Call expressions (custom type guards)
-    }
-  }
-
-  /**
-   * Create a new narrowing context for control flow analysis
-   */
-  private createNarrowingContext(
-    parent: NarrowingContext | null
-  ): NarrowingContext {
-    return {
-      narrowedTypes: new Map(),
-      parent,
-    };
-  }
-
-  /**
-   * Get narrowed type for a variable in current context
-   */
-  private getNarrowedType(name: string): Type | undefined {
-    let ctx = this.narrowingContext;
-    while (ctx) {
-      const narrowed = ctx.narrowedTypes.get(name);
-      if (narrowed) return narrowed;
-      ctx = ctx.parent;
-    }
-    return undefined;
-  }
-
-  /**
-   * Set narrowed type for a variable in current context
-   */
-  private setNarrowedType(name: string, type: Type): void {
-    if (this.narrowingContext) {
-      this.narrowingContext.narrowedTypes.set(name, type);
-    }
   }
 
   private createScope(parent: Scope | null, kind: string): Scope {

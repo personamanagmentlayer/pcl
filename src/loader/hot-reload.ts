@@ -22,7 +22,10 @@
 
 import { watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import type * as AST from '../ast';
+import { implementationsFrom } from '../capabilities/analysis-resolver';
+import { desugarCapabilities } from '../compose/capability-desugar';
 import type { PersonaSwap, Runtime } from '../runtime';
 import { analyze } from '../semantic';
 import type { PCLError } from '../types';
@@ -102,13 +105,37 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
     // The second phase of `pcl check`, in the same order. A file that would be
     // refused on disk must be refused here, or hot reload becomes the way to
     // load something the compiler rejects.
-    const analysis = analyze(parsed.value.program);
+    // Including what the project implements, as `pcl check` asks it: a `fn`
+    // whose file was deleted is refused here too (ADR-026 D5).
+    const implementations = implementationsFrom(dirname(options.file));
+    if (!implementations.ok) {
+      return refuse('check', implementations.error, []);
+    }
+    const analysis = analyze(parsed.value.program, {
+      source: options.file,
+      ...(implementations.resolver
+        ? { capabilityImplementations: implementations.resolver }
+        : {}),
+    });
     const errors = analysis.ok ? analysis.value.errors : analysis.error;
     if (errors.length > 0) {
       return refuse('check', first(errors), errors);
     }
 
-    const personas = parsed.value.program.statements.filter(
+    // The personas as the runtime knows them: a persona's `fn` is a capability
+    // declaration plus a grant (ADR-026 D3), and swapping the raw parse would
+    // hand over a persona whose `fn` the runtime cannot see.
+    const { program } = desugarCapabilities(parsed.value.program);
+
+    // Hot reload swaps personas, never declarations of capabilities. A signature
+    // that changed would otherwise leave the persona validating arguments and
+    // results against the shape the runtime loaded first — the file would say
+    // one thing and the runtime enforce another, with nothing reported. So a
+    // changed or new signature is refused, and the message says what does work.
+    const drift = capabilityDrift(options.runtime, program.statements, '');
+    if (drift !== null) return refuse('swap', drift, []);
+
+    const personas = program.statements.filter(
       (statement): statement is AST.PersonaDeclaration =>
         statement.kind === 'PersonaDeclaration'
     );
@@ -200,4 +227,49 @@ function isChange(swap: PersonaSwap): boolean {
 
 function first(errors: readonly PCLError[]): string {
   return errors[0]?.message ?? 'unknown error';
+}
+
+/** A capability declaration as a comparable value: its shapes, spans dropped. */
+function signatureOf(decl: AST.CapabilityDeclaration): string {
+  return JSON.stringify([decl.input, decl.output], (key, value: unknown) =>
+    key === 'span' ? undefined : value
+  );
+}
+
+/**
+ * The first capability this file declares differently from the runtime, as the
+ * refusal to print, or null when every signature is the one already loaded.
+ */
+function capabilityDrift(
+  runtime: Runtime,
+  statements: readonly AST.Statement[],
+  namespace: string
+): string | null {
+  for (const statement of statements) {
+    if (statement.kind === 'ModuleDeclaration') {
+      const module = statement as AST.ModuleDeclaration;
+      const name = module.id.parts.map((part) => part.name).join('::');
+      const inner = capabilityDrift(
+        runtime,
+        module.body,
+        namespace === '' ? name : `${namespace}::${name}`
+      );
+      if (inner !== null) return inner;
+      continue;
+    }
+    if (statement.kind !== 'CapabilityDeclaration') continue;
+
+    const decl = statement as AST.CapabilityDeclaration;
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    const loaded = runtime.getCapabilityDeclaration(name);
+    const spelled = decl.spelling === 'fn' ? 'fn' : 'capability';
+    if (loaded === null) {
+      return `${spelled} "${name}" is new in this file. Hot reload swaps personas, not capability declarations — restart the run to load it.`;
+    }
+    if (signatureOf(loaded) !== signatureOf(decl)) {
+      return `${spelled} "${name}" changed its signature. Hot reload swaps personas, not capability declarations, and the runtime would keep validating against the old shape — restart the run to load it.`;
+    }
+  }
+  return null;
 }

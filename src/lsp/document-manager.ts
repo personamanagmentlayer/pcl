@@ -11,8 +11,12 @@ import {
   TextDocuments,
 } from 'vscode-languageserver/node.js';
 
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { implementationsFrom } from '../capabilities/analysis-resolver';
 import { parse } from '../parser';
 import { analyze } from '../semantic';
+import { ErrorCode } from '../types';
 import { DocumentCache } from './document-cache';
 import { DocumentInfo } from './types';
 
@@ -134,14 +138,42 @@ export class DocumentManager {
         docInfo.parseErrors = parseResult.value.errors;
         docInfo.parseWarnings = parseResult.value.warnings;
 
+        // The project the document sits in implements its `fn`, exactly as
+        // `pcl check` asks it (ADR-026 D5) — or the editor and the command
+        // line would disagree about the same file. An unsaved or non-file
+        // document has no project, so its `fn` are refused, which is also
+        // what `pcl check` would say once it is saved outside one.
+        const directory = projectDirectoryOf(uri);
+        const implementations =
+          directory === null
+            ? ({ ok: true } as const)
+            : implementationsFrom(directory);
+
         // Perform semantic analysis
         const analysisResult = analyze(parseResult.value.program, {
           source: uri,
           modulePath: uri,
+          capabilityImplementations: implementations.ok
+            ? implementations.resolver
+            : undefined,
         });
 
         if (analysisResult.ok) {
-          docInfo.analysis = analysisResult.value;
+          docInfo.analysis = implementations.ok
+            ? analysisResult.value
+            : {
+                ...analysisResult.value,
+                // The manifest is the defect, and it is reported as itself:
+                // the `E_SEMANTIC_061` that follows from it would send the
+                // author looking for a file that is not what is wrong.
+                errors: [
+                  {
+                    code: ErrorCode.IO_ERROR,
+                    message: implementations.error,
+                  },
+                  ...analysisResult.value.errors,
+                ],
+              };
         }
       } else {
         docInfo.parseErrors = parseResult.error;
@@ -220,5 +252,22 @@ export class DocumentManager {
    */
   clearCache(): void {
     this.cache.clear();
+  }
+}
+
+/**
+ * The directory a document's project is looked for from, or null when the URI
+ * names no local file: an unsaved buffer, another scheme, or a `file:` URL the
+ * platform cannot turn into a path (`file:///x.pcl` has no drive on Windows,
+ * and `fileURLToPath` throws). Null means no project — every `fn` is refused,
+ * the fail-closed reading — never an exception that would leave the document
+ * without any diagnostics at all.
+ */
+function projectDirectoryOf(uri: string): string | null {
+  if (!uri.startsWith('file:')) return null;
+  try {
+    return dirname(fileURLToPath(uri));
+  } catch {
+    return null;
   }
 }

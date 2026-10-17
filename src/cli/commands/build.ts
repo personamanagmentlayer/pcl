@@ -19,6 +19,7 @@ import {
 } from '../../codegen';
 import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import {
   findProjectManifest,
   findProjectRoot,
@@ -180,7 +181,20 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
       // what made `strict` and `skipTypeCheck` inert — there was no type check
       // for them to configure.
       if (!skipTypeCheck) {
-        const analysis = analyze(program);
+        // Every file of one build sits in one project, but each is asked from
+        // its own directory, as `pcl check` asks it: the two must agree.
+        const implementations = implementationsFrom(dirname(inputPath));
+        if (!implementations.ok) {
+          console.error(
+            color('red', `✗ ${relativePath}: ${implementations.error}`)
+          );
+          errorCount++;
+          continue;
+        }
+        const analysis = analyze(program, {
+          source: relativePath,
+          capabilityImplementations: implementations.resolver,
+        });
         const diagnostics = analysis.ok
           ? analysis.value
           : { errors: analysis.error, warnings: [] };

@@ -14,7 +14,9 @@
  * @module @pcl/commands/families/orchestration
  */
 
+import { dirname } from 'node:path';
 import type * as AST from '../../ast';
+import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
 import type { CommandContext } from '../executor';
@@ -578,7 +580,14 @@ async function importWorkflow(
     return failed(`"${file}" does not parse`, parsed.value.errors[0]?.message);
   }
 
-  const analysis = analyze(parsed.value.program);
+  const implementations = implementationsFrom(dirname(path.path));
+  if (!implementations.ok) {
+    return failed(`"${file}" does not check`, implementations.error);
+  }
+  const analysis = analyze(parsed.value.program, {
+    source: path.path,
+    capabilityImplementations: implementations.resolver,
+  });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) {
     return failed(`"${file}" does not check`, errors[0]?.message);

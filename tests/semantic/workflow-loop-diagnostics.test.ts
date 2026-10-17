@@ -278,9 +278,15 @@ describe('parallel width', () => {
   });
 });
 
+/**
+ * The vehicle is an enum initializer: a `let` used to carry these cases, and a
+ * `let` is now refused whole (`E_SEMANTIC_064`, ADR-025 D2), so its
+ * initializer is no longer inferred. An enum initializer still is — in the
+ * collection pass and again when checked, which is what the last case guards.
+ */
 describe('a constant zero divisor', () => {
   it('warns on division by a literal zero', () => {
-    const source = 'let ratio = 1 / 0';
+    const source = 'enum Ratio { Half = 1 / 0 }';
     const { errors, warnings } = analysisOf(source);
 
     expect(errors).toEqual([]);
@@ -293,7 +299,7 @@ describe('a constant zero divisor', () => {
   });
 
   it('warns on modulo by a literal zero, naming the operation', () => {
-    const { errors, warnings } = analysisOf('let rest = 1 % 0');
+    const { errors, warnings } = analysisOf('enum Rest { One = 1 % 0 }');
 
     expect(errors).toEqual([]);
     expect(codes(warnings)).toEqual([ErrorCode.SEMANTIC_DIVISION_BY_ZERO]);
@@ -303,21 +309,21 @@ describe('a constant zero divisor', () => {
   });
 
   it('says nothing about a non-zero divisor', () => {
-    const { errors, warnings } = analysisOf('let ratio = 1 / 2');
+    const { errors, warnings } = analysisOf('enum Ratio { Half = 1 / 2 }');
 
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
   });
 
   /**
-   * Regression guard. A variable initializer is type-inferred twice — once
-   * while collecting declarations and once while checking them — so every
+   * Regression guard. An initializer is type-inferred twice — once while
+   * collecting declarations and once while checking them — so every
    * diagnostic on the inference path was reported twice. The assertions above
    * use `toEqual([code])` precisely so that a return of the duplication fails
    * them; this one states the property directly.
    */
   it('reports one finding once, not once per analyzer pass', () => {
-    const { warnings } = analysisOf('let ratio = 1 / 0');
+    const { warnings } = analysisOf('enum Ratio { Half = 1 / 0 }');
 
     expect(warnings).toHaveLength(1);
   });

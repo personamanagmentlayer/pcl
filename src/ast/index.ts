@@ -71,7 +71,6 @@ export type Statement =
   | ExpressionStatement
   | ControlStatement
   | CommandStatement
-  | EmptyStatement
   | BlockStatement;
 
 export interface ExpressionStatement extends ASTNode {
@@ -79,14 +78,20 @@ export interface ExpressionStatement extends ASTNode {
   readonly expression: Expression;
 }
 
-export interface EmptyStatement extends ASTNode {
-  readonly kind: 'EmptyStatement';
-}
-
 export interface BlockStatement extends ASTNode {
   readonly kind: 'BlockStatement';
   readonly statements: readonly Statement[];
 }
+
+/**
+ * A statement written where a declaration body expects a member.
+ *
+ * Parsed as the statement it is — not read as a property named `let` or
+ * `break`, which is what a body did with any keyword — so the analyzer refuses
+ * it with its exact span (ADR-025 D2). No file that passes analysis carries
+ * one, so nothing past the analyzer meets it.
+ */
+export type ImperativeMember = ControlStatement | VariableDeclaration;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              DECLARATIONS
@@ -172,7 +177,8 @@ export type PersonaMember =
   | PersonaProvidersDeclaration
   | PersonaCapabilitiesDeclaration
   | HookDeclaration
-  | PersonaDeclaration; // Nested persona
+  | PersonaDeclaration // Nested persona
+  | ImperativeMember;
 
 export interface PropertyDeclaration extends ASTNode {
   readonly kind: 'PropertyDeclaration';
@@ -308,6 +314,15 @@ export type TagItem =
  */
 export interface CapabilityDeclaration extends ASTNode {
   readonly kind: 'CapabilityDeclaration';
+  /**
+   * Which spelling declared it (ADR-026 D2).
+   *
+   * `fn` desugars into this node, and a diagnostic has to say `fn` to an
+   * author who wrote `fn` — but no consumer may branch on it for *behaviour*:
+   * the two spellings mean the same thing, and the only difference in rule is
+   * that a `fn` promises a file in this project (D5).
+   */
+  readonly spelling: 'capability' | 'fn';
   readonly decorators: readonly Decorator[];
   readonly modifiers: readonly Modifier[];
   readonly id: Identifier;
@@ -516,7 +531,8 @@ export type TeamMember =
   | TeamDelegateDeclaration
   | TeamWeightsDeclaration
   | PropertyDeclaration
-  | HookDeclaration;
+  | HookDeclaration
+  | ImperativeMember;
 
 export interface TeamMembersDeclaration extends ASTNode {
   readonly kind: 'TeamMembersDeclaration';
@@ -690,7 +706,8 @@ export type WorkflowMember =
   | WorkflowGatesDeclaration
   | WorkflowOnFailureDeclaration
   | PropertyDeclaration
-  | HookDeclaration;
+  | HookDeclaration
+  | ImperativeMember;
 
 export interface WorkflowInputDeclaration extends ASTNode {
   readonly kind: 'WorkflowInputDeclaration';
@@ -1117,7 +1134,13 @@ export interface ImportNamedSpecifier extends ASTNode {
 
 export interface ExportDeclaration extends ASTNode {
   readonly kind: 'ExportDeclaration';
-  readonly declaration: Declaration | null;
+  /**
+   * Whatever statement follows `export`. Typed as a statement, not a
+   * declaration, because that is what the parser produces: `export HELPER`
+   * carries an expression statement, and `export if …` a control statement —
+   * each refused by the analyzer (ADR-025 D2) only because it can see them.
+   */
+  readonly declaration: Statement | null;
   readonly specifiers: readonly ExportSpecifier[];
   readonly source: StringLiteral | null;
   readonly default: boolean;
@@ -1169,7 +1192,8 @@ export type SkillMember =
   // described. The nodes are the persona's own — one grammar, one meaning.
   | ConstraintBlock
   | PersonaVerifyDeclaration
-  | PropertyDeclaration;
+  | PropertyDeclaration
+  | ImperativeMember;
 
 export interface SkillItemsDeclaration extends ASTNode {
   readonly kind: 'SkillItemsDeclaration';
@@ -1349,15 +1373,10 @@ export type Expression =
   | BinaryExpression
   | ConditionalExpression
   | AssignmentExpression
-  | SequenceExpression
-  | AwaitExpression
-  | YieldExpression
   | MatchExpression
   | IfExpression
-  | TryExpression
   | CommandExpression
   | PersonaLiteralExpression
-  | WorkflowLiteralExpression
   | ParenthesizedExpression
   | SpreadElement
   | TemplateLiteral;
@@ -1591,22 +1610,6 @@ export interface AssignmentExpression extends ASTNode {
   readonly right: Expression;
 }
 
-export interface SequenceExpression extends ASTNode {
-  readonly kind: 'SequenceExpression';
-  readonly expressions: readonly Expression[];
-}
-
-export interface AwaitExpression extends ASTNode {
-  readonly kind: 'AwaitExpression';
-  readonly argument: Expression;
-}
-
-export interface YieldExpression extends ASTNode {
-  readonly kind: 'YieldExpression';
-  readonly argument: Expression | null;
-  readonly delegate: boolean;
-}
-
 export interface MatchExpression extends ASTNode {
   readonly kind: 'MatchExpression';
   readonly discriminant: Expression;
@@ -1627,11 +1630,6 @@ export interface IfExpression extends ASTNode {
   readonly alternate: Expression;
 }
 
-export interface TryExpression extends ASTNode {
-  readonly kind: 'TryExpression';
-  readonly expression: Expression;
-}
-
 export interface CommandExpression extends ASTNode {
   readonly kind: 'CommandExpression';
   readonly command: CommandStatement;
@@ -1640,11 +1638,6 @@ export interface CommandExpression extends ASTNode {
 export interface PersonaLiteralExpression extends ASTNode {
   readonly kind: 'PersonaLiteralExpression';
   readonly id: Identifier;
-}
-
-export interface WorkflowLiteralExpression extends ASTNode {
-  readonly kind: 'WorkflowLiteralExpression';
-  readonly expr: WorkflowExpression;
 }
 
 export interface ParenthesizedExpression extends ASTNode {
@@ -1668,14 +1661,12 @@ export type ControlStatement =
   | ForInStatement
   | ForOfStatement
   | WhileStatement
-  | DoWhileStatement
   | LoopStatement
   | TryStatement
   | ReturnStatement
   | BreakStatement
   | ContinueStatement
-  | ThrowStatement
-  | WithStatement;
+  | ThrowStatement;
 
 export interface IfStatement extends ASTNode {
   readonly kind: 'IfStatement';
@@ -1718,12 +1709,6 @@ export interface WhileStatement extends ASTNode {
   readonly body: BlockStatement;
 }
 
-export interface DoWhileStatement extends ASTNode {
-  readonly kind: 'DoWhileStatement';
-  readonly body: BlockStatement;
-  readonly test: Expression;
-}
-
 export interface LoopStatement extends ASTNode {
   readonly kind: 'LoopStatement';
   readonly label: Identifier | null;
@@ -1764,12 +1749,6 @@ export interface ThrowStatement extends ASTNode {
   readonly argument: Expression;
 }
 
-export interface WithStatement extends ASTNode {
-  readonly kind: 'WithStatement';
-  readonly object: Expression;
-  readonly body: BlockStatement;
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PATTERNS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1779,10 +1758,7 @@ export type Pattern =
   | WildcardPattern
   | LiteralPattern
   | ArrayPatternNode
-  | ObjectPatternNode
-  | TuplePattern
-  | TypePattern
-  | OrPattern;
+  | ObjectPatternNode;
 
 export interface IdentifierPattern extends ASTNode {
   readonly kind: 'IdentifierPattern';
@@ -1815,22 +1791,6 @@ export interface PatternProperty extends ASTNode {
   readonly key: Identifier;
   readonly value: Pattern | null;
   readonly shorthand: boolean;
-}
-
-export interface TuplePattern extends ASTNode {
-  readonly kind: 'TuplePattern';
-  readonly elements: readonly Pattern[];
-}
-
-export interface TypePattern extends ASTNode {
-  readonly kind: 'TypePattern';
-  readonly type: TypeReference;
-  readonly pattern: Pattern;
-}
-
-export interface OrPattern extends ASTNode {
-  readonly kind: 'OrPattern';
-  readonly patterns: readonly Pattern[];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
