@@ -64,6 +64,32 @@ export interface RegistryManagerConfig {
  * - Dependency resolution
  * - Full-text search integration
  */
+type SearchField = NonNullable<SearchCriteria['fields']>[number];
+
+/** What a search without `fields` matches: everything but the source. */
+const DEFAULT_SEARCH_FIELDS: readonly SearchField[] = [
+  'name',
+  'description',
+  'tags',
+  'skills',
+];
+
+/** The text of one searchable field of an artefact. */
+function searchableText(artifact: Artifact, field: SearchField): string[] {
+  switch (field) {
+    case 'name':
+      return [artifact.metadata.name];
+    case 'description':
+      return artifact.metadata.description ? [artifact.metadata.description] : [];
+    case 'tags':
+      return artifact.metadata.tags;
+    case 'skills':
+      return artifact.metadata.skills ?? [];
+    case 'source':
+      return [artifact.source];
+  }
+}
+
 export class RegistryManager implements IRegistry {
   private readonly backend: IBackend;
   private readonly cache?: ICache;
@@ -300,34 +326,38 @@ export class RegistryManager implements IRegistry {
       return this.searchEngine.search(criteria);
     }
 
-    // Fallback to basic text matching in backend
+    // Fallback to basic text matching in backend. The page is cut after
+    // matching, not before: paginating the unfiltered artefacts returned a
+    // short or empty page while matches sat on the next one.
     const findResult = await this.backend.find({
       filter: criteria.filter,
       sort: criteria.sort,
-      pagination: criteria.pagination,
     });
 
     if (!findResult.ok) {
       return Err(findResult.error);
     }
 
-    // Simple text search fallback
+    // `fields` was accepted and never read here: a search restricted to
+    // names still matched descriptions, tags and skills.
     const query = criteria.query.toLowerCase();
-    const filtered = findResult.value.filter((artifact) => {
-      return (
-        artifact.metadata.name.toLowerCase().includes(query) ||
-        artifact.metadata.description?.toLowerCase().includes(query) ||
-        artifact.metadata.tags.some((tag) =>
-          tag.toLowerCase().includes(query)
-        ) ||
-        artifact.metadata.skills?.some((skill) =>
-          skill.toLowerCase().includes(query)
+    const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+    const filtered = findResult.value.filter((artifact) =>
+      fields.some((field) =>
+        searchableText(artifact, field).some((text) =>
+          text.toLowerCase().includes(query)
         )
-      );
-    });
+      )
+    );
+    const page = criteria.pagination
+      ? filtered.slice(
+          criteria.pagination.offset,
+          criteria.pagination.offset + criteria.pagination.limit
+        )
+      : filtered;
 
     // Convert to search results
-    const results: SearchResult[] = filtered.map((artifact) => ({
+    const results: SearchResult[] = page.map((artifact) => ({
       artifact,
       score: 1.0, // No scoring in fallback
       highlights: undefined,

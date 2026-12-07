@@ -5,6 +5,7 @@
 
 import { GoogleProvider } from '../../src/providers/google-provider';
 import type { CompletionRequest } from '../../src/providers/provider-interface';
+import { packageVersion } from '../../src/package-version';
 
 describe('GoogleProvider', () => {
   let provider: GoogleProvider;
@@ -29,7 +30,8 @@ describe('GoogleProvider', () => {
       await provider.initialize({ apiKey: 'test-key' });
       expect(provider.name).toBe('google');
       expect(provider.displayName).toBe('Google');
-      expect(provider.version).toBe('1.0.0');
+      // The adapter ships with the package: its version is the package's.
+      expect(provider.version).toBe(packageVersion());
     });
 
     it('should throw error without API key', async () => {

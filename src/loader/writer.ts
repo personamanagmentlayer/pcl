@@ -17,8 +17,15 @@
  */
 
 import type * as AST from '../ast';
+import { literalSetSource, literalValuesOf, skillItemName } from '../ast';
 import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
+import { assertNoRefusedForms } from '../compose/refused-forms';
+import { implementationKey } from '../compose/capability-identity';
 import { NATIVE_PERSONA_KEYS } from './persona-builder';
+import {
+  settingEntriesToPlain,
+  settingValueToPlain,
+} from './session-settings-document';
 import {
   CAPABILITY_LIST_KEY,
   CONSTRAINT_BLOCK_KEY,
@@ -48,6 +55,10 @@ export { CAPABILITY_LIST_KEY, CONSTRAINT_BLOCK_KEY, DISPLAY_NAME_KEY };
  * the key it sits under (a program document).
  */
 export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
+  // A document has no spelling for the five forms ADR-039 refuses, and a
+  // writer that skipped them would export a persona its source does not
+  // describe. Refused, as `Runtime.load` and the targets refuse them.
+  assertNoRefusedForms(decl, 'Document export');
   const out: PlainObject = {};
   const constraints: PlainValue[] = [];
 
@@ -95,6 +106,14 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
     ? CAPABILITY_LIST_KEY
     : 'capabilities';
 
+  // Lifecycle hooks: `hooks: { onActivate: notify }` (ADR-027 D8). A body,
+  // which the analyzer refuses, has no spelling and is reported instead.
+  const hooks = hooksToPlain(decl.body.members);
+  if (hooks !== null) out.hooks = hooks;
+  // The risk level (ADR-030): canonical, with the spelling when it differs.
+  const risk = riskToPlain(decl.body.members);
+  if (risk !== null) out.risk = risk;
+
   for (const member of decl.body.members) {
     switch (member.kind) {
       case 'PropertyDeclaration': {
@@ -120,28 +139,23 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         break;
       }
 
+      // A persona may declare several skill or tag blocks, and the runtime
+      // applies their union (ADR-010 D3). Assigning here kept the last block
+      // only, so an export silently dropped every earlier one.
       case 'SkillBlock':
-        out.skills = (member as AST.SkillBlock).items
-          .map((item) =>
-            item.kind === 'StringSkill'
-              ? item.value
-              : item.kind === 'IdentifierSkill'
-                ? item.name.name
-                : null
-          )
-          .filter((item): item is string => item !== null);
+        out.skills = unionInOrder(
+          out.skills,
+          (member as AST.SkillBlock).items.map(skillItemName)
+        );
         break;
 
       case 'TagBlock':
-        out.tags = (member as AST.TagBlock).items
-          .map((item) =>
-            item.kind === 'StringTag'
-              ? item.value
-              : item.kind === 'IdentifierTag'
-                ? item.name.name
-                : null
+        out.tags = unionInOrder(
+          out.tags,
+          (member as AST.TagBlock).items.map((item) =>
+            item.kind === 'StringTag' ? item.value : item.name.name
           )
-          .filter((item): item is string => item !== null);
+        );
         break;
 
       case 'ConstraintBlock':
@@ -192,6 +206,38 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         ).capabilities.map(referenceToPlain);
         break;
 
+      case 'PersonaAccessDeclaration':
+        // ADR-015. Written beside its reader from the first day: an access
+        // block an export dropped would re-import as a persona whose every
+        // resource argument is refused — or, worse, read back by a host that
+        // trusted the document as the full policy.
+        out.access = accessToPlain(member as AST.PersonaAccessDeclaration);
+        break;
+
+      case 'PersonaApprovalDeclaration':
+        // ADR-031, written beside its reader: an approval an export dropped
+        // would re-import as a persona that runs Deploy with nobody asked.
+        out.approval = approvalToPlain(member as AST.PersonaApprovalDeclaration);
+        break;
+
+      case 'PersonaMemoryDeclaration':
+      case 'PersonaShareDeclaration':
+        // ADR-020: written beside its reader, so a document keeps what a
+        // persona sees, shares and keeps — a dropped `share { }` would
+        // re-import as a persona that silently stopped receiving.
+        out[member.kind === 'PersonaMemoryDeclaration' ? 'memory' : 'share'] =
+          settingEntriesToPlain(
+            (member as AST.PersonaMemoryDeclaration | AST.PersonaShareDeclaration)
+              .entries
+          );
+        break;
+
+      case 'PersonaCacheDeclaration':
+        out.cache = settingValueToPlain(
+          (member as AST.PersonaCacheDeclaration).value
+        );
+        break;
+
       case 'PersonaProvidersDeclaration':
         // Written since 2026-10-08. It was silently dropped before: a YAML
         // export of a multi-provider persona came back running on the host
@@ -202,7 +248,7 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         );
         break;
 
-      // Hooks, methods and nested personas have no document spelling. They are
+      // Hooks and methods have no document spelling. They are
       // not silently dropped: `canRoundTrip` reports them, and the writers ask
       // before claiming an export is complete.
       default:
@@ -210,6 +256,22 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
     }
   }
 
+  return out;
+}
+
+/** `previous` then each new name not already in it, in order; nulls skipped. */
+function unionInOrder(
+  previous: PlainValue | undefined,
+  names: readonly (string | null)[]
+): string[] {
+  const out = Array.isArray(previous) ? [...(previous as string[])] : [];
+  const seen = new Set(out);
+  for (const name of names) {
+    if (name !== null && !seen.has(name)) {
+      seen.add(name);
+      out.push(name);
+    }
+  }
   return out;
 }
 
@@ -248,6 +310,107 @@ function providersToPlain(block: AST.PersonaProvidersDeclaration): PlainObject {
 }
 
 /**
+ * `access { }` as a plain object (ADR-015).
+ *
+ * The grammar, key for key: one mapping per kind (`resource` keyed by its
+ * namespace), each with its settings as written and its rules as a **list** —
+ * a rule is an `effect`, an optional `mode`, one key per predicate in the
+ * order written, then `resolve_with` and `as`. A predicate appears once per
+ * rule (the analyzer refuses a repeat), which is what makes a mapping lossless.
+ */
+/**
+ * `approval { }` as a document writes it (ADR-031, ADR-038) — the inverse of
+ * `buildApprovalDeclaration`. Durations as `"15m"`, a decider as `role: name`,
+ * `agent: Persona` or `requester: true`, one mapping per entry keyed by what
+ * it gates.
+ */
+export function approvalToPlain(decl: AST.PersonaApprovalDeclaration): PlainObject {
+  const duration = (literal: AST.DurationLiteral) =>
+    `${literal.value}${literal.unit ?? ''}`;
+  const decider = (node: AST.ApprovalDecider, into: PlainObject): void => {
+    switch (node.kind) {
+      case 'ApprovalRole':
+        into.role = node.value.value;
+        return;
+      case 'ApprovalAgent':
+        into.agent = node.persona.name;
+        return;
+      case 'ApprovalRequester':
+        into.requester = true;
+        return;
+    }
+  };
+  const out: PlainObject = {};
+  if (decl.defaultWithin !== null) out.default_within = duration(decl.defaultWithin);
+  if (decl.decider !== null) decider(decl.decider, out);
+  out.entries = decl.entries.map((entry) => {
+    const plain: PlainObject = { [entry.target.name]: entry.name.name };
+    if (entry.within !== null) plain.within = duration(entry.within);
+    if (entry.decider !== null) decider(entry.decider, plain);
+    return plain;
+  });
+  return out;
+}
+
+export function accessToPlain(decl: AST.PersonaAccessDeclaration): PlainObject {
+  const out: PlainObject = {};
+  const resources: PlainObject = {};
+
+  for (const block of decl.blocks) {
+    const body: PlainObject = {};
+    for (const setting of block.settings) {
+      body[setting.name.name] = Array.isArray(setting.value)
+        ? (setting.value as readonly AST.StringLiteral[]).map((item) => item.value)
+        : (setting.value as AST.Identifier).name;
+    }
+    body.rules = block.rules.map(accessRuleToPlain);
+
+    if (block.resource.name === 'resource' && block.namespace !== null) {
+      // Placed where the first `resource K` block was written, so an export
+      // diffs against its source.
+      if (!('resource' in out)) out.resource = resources;
+      resources[block.namespace.name] = body;
+    } else {
+      out[block.resource.name] = body;
+    }
+  }
+
+  if (decl.subjects.length > 0) {
+    out.subject = decl.subjects.map((subject) => ({
+      verified_by: subject.verifier.value,
+      stage: subject.stage.name,
+    }));
+  }
+  if (decl.auditValues !== null) out.audit_values = decl.auditValues.value;
+  return out;
+}
+
+function accessRuleToPlain(rule: AST.AccessRuleDeclaration): PlainObject {
+  const out: PlainObject = { effect: rule.effect };
+  if (rule.mode !== null) out.mode = rule.mode.name;
+  for (const clause of rule.clauses) {
+    out[clause.predicate.name] =
+      clause.operand === null ? true : accessOperandToPlain(clause.operand);
+  }
+  if (rule.resolver !== null) out.resolve_with = rule.resolver.value;
+  if (rule.name !== null) out.as = rule.name.name;
+  return out;
+}
+
+/** A range as the grammar writes it, `"1024..65535"`: one spelling, two places. */
+function accessOperandToPlain(operand: AST.AccessOperand): PlainValue {
+  switch (operand.kind) {
+    case 'StringLiteral':
+    case 'NumberLiteral':
+      return operand.value;
+    case 'AccessRangeOperand':
+      return `${operand.min.value}..${operand.max.value}`;
+    case 'AccessListOperand':
+      return operand.items.map((item) => accessOperandToPlain(item));
+  }
+}
+
+/**
  * One `capability` declaration as a document body, **without** its name — the
  * caller decides whether the name is a key or a `name:` field (ADR-013 D1).
  *
@@ -261,17 +424,102 @@ export function capabilityToNative(
   decl: AST.CapabilityDeclaration
 ): PlainObject {
   const out: PlainObject = {};
+  // `fn` promises a file in the project (ADR-026 D5). Without the spelling a
+  // re-imported `fn` became a host `capability` and lost that check.
+  if (decl.spelling === 'fn') out.spelling = 'fn';
+  // A persona's own `fn` that replaces nothing keeps its bare key; who
+  // declared it is still part of the declaration (ADR-040). An owned key
+  // (`Searchable::search`, `Archivist::search`) carries its owner itself.
+  if (decl.origin.kind === 'persona' && !decl.origin.redefines) {
+    out.owner = decl.origin.name.name;
+  }
   if (decl.description) out.description = decl.description.value;
   if (decl.input) out.input = shapeToPlain(decl.input);
   if (decl.output) out.output = shapeToPlain(decl.output);
   return out;
 }
 
-/** The same capability as a standalone document, name included. */
+/** The same capability as a standalone document, its key as its name. */
 export function capabilityToDocument(
   decl: AST.CapabilityDeclaration
 ): PlainObject {
-  return { name: decl.id.name, ...capabilityToNative(decl) };
+  return { name: implementationKey(decl), ...capabilityToNative(decl) };
+}
+
+/**
+ * One interface as a program document body (ADR-040): what it extends, the
+ * properties and contracts it requires. Its `fn`s are not repeated here —
+ * each is the `capabilities:` entry keyed `Interface::name`.
+ *
+ * A property's type is written as its PCL source and read back through the
+ * parser, as a literal set is. A form with no document spelling — the index
+ * signature, the bare method and `readonly` ADR-040 D5 refuses — is refused
+ * here too, rather than written as something it is not.
+ */
+export function interfaceToNative(decl: AST.InterfaceDeclaration): PlainObject {
+  assertNoRefusedForms(decl, 'Document export');
+  const out: PlainObject = {};
+  if ((decl.extends ?? []).length > 0) {
+    out.extends = decl.extends.map(referenceToPlain);
+  }
+  const properties: PlainObject = {};
+  const verify: string[] = [];
+  for (const member of decl.members) {
+    if (member.kind === 'PropertySignature') {
+      const name =
+        member.name.kind === 'Identifier' ? member.name.name : member.name.value;
+      properties[name] = `${typeSource(member.type)}${member.optional ? '?' : ''}`;
+    } else if (member.kind === 'InterfaceContractDeclaration') {
+      for (const contract of member.contracts) {
+        if (!verify.includes(contract.name)) verify.push(contract.name);
+      }
+    } else if (member.kind === 'MethodDeclaration') {
+      throw new Error(
+        `Interface ${decl.id.name}: fn ${member.name.name} reached the writer undesugared — write the program loadProgramFile() or programAsLoaded() returns`
+      );
+    }
+  }
+  if (Object.keys(properties).length > 0) out.properties = properties;
+  if (verify.length > 0) out.verify = verify;
+  return out;
+}
+
+/** A type as PCL source, for a document that reads it back with the parser. */
+function typeSource(type: AST.TypeNode): string {
+  switch (type.kind) {
+    case 'TypeReference': {
+      const name = type.typeName.parts.map((part) => part.name).join('::');
+      const args = type.typeArguments ?? [];
+      return args.length === 0
+        ? name
+        : `${name}<${args.map(typeSource).join(', ')}>`;
+    }
+    case 'ArrayType':
+      return `${typeSource(type.elementType)}[]`;
+    case 'UnionType':
+      return type.types.map(typeSource).join(' | ');
+    case 'ParenthesizedType':
+      return `(${typeSource(type.type)})`;
+    case 'LiteralType':
+      return type.literal.kind === 'StringLiteral'
+        ? JSON.stringify(type.literal.value)
+        : String(type.literal.value);
+    case 'ObjectType':
+      return `{ ${type.members
+        .map((member) => {
+          if (member.kind !== 'PropertySignature') {
+            throw new Error(`A ${member.kind} has no document form`);
+          }
+          const name =
+            member.name.kind === 'Identifier'
+              ? member.name.name
+              : JSON.stringify(member.name.value);
+          return `${name}${member.optional ? '?' : ''}: ${typeSource(member.type)}`;
+        })
+        .join(', ')} }`;
+    default:
+      throw new Error(`A ${type.kind} type has no document form`);
+  }
 }
 
 function shapeToPlain(shape: AST.CapabilityShape): PlainObject {
@@ -282,13 +530,24 @@ function shapeToPlain(shape: AST.CapabilityShape): PlainObject {
   return out;
 }
 
-/** `String`, `Array<String>`, and `?` when the field is optional. */
+/**
+ * `String`, `Array<String>`, `Path<read>`, `Resource<ticket>`, and `?` when the
+ * field is optional. Every type argument is written: a `Path<write>` exported as
+ * `Path` would re-import as a path the capability may both read and write —
+ * a wider grant than the file made (ADR-015 D1).
+ */
 export function capabilityTypeName(field: AST.CapabilityField): string {
+  // A literal set is written as its PCL source, `"a" | "b"`, and read back by
+  // the capability builder through the PCL parser.
+  const literals = literalValuesOf(field.type);
+  if (literals !== null) {
+    return `${literalSetSource(literals)}${field.optional ? '?' : ''}`;
+  }
   const reference = field.type as AST.TypeReference;
   const name = reference.typeName.parts.map((part) => part.name).join('::');
   const [item] = reference.typeArguments ?? [];
   const inner =
-    name === 'Array' && item && item.kind === 'TypeReference'
+    item && item.kind === 'TypeReference'
       ? `<${(item as AST.TypeReference).typeName.parts
           .map((part) => part.name)
           .join('::')}>`
@@ -321,10 +580,12 @@ export function unwritableMembers(decl: AST.PersonaDeclaration): string[] {
   for (const member of decl.body.members) {
     if (member.kind === 'MethodDeclaration') {
       lost.push(`fn ${(member as AST.MethodDeclaration).name.name}`);
-    } else if (member.kind === 'HookDeclaration') {
-      lost.push('a hook');
-    } else if (member.kind === 'PersonaDeclaration') {
-      lost.push(`nested persona ${(member as AST.PersonaDeclaration).id.name}`);
+    } else if (
+      member.kind === 'HookDeclaration' &&
+      (member as AST.HookDeclaration).capability === null
+    ) {
+      // A hook is written (`hooks:`); only the refused body form is not.
+      lost.push(`a @${(member as AST.HookDeclaration).hookType} body`);
     } else if (
       member.kind === 'PropertyDeclaration' &&
       !isWritableProperty((member as AST.PropertyDeclaration).name.name)
@@ -353,12 +614,117 @@ function isWritableProperty(name: string): boolean {
   );
 }
 
+/**
+ * A workflow's properties — `name: "…"`, `version: "1.0.0"`, `metadata: { … }`
+ * and the like — as the `properties` mapping of its document.
+ *
+ * The workflow writers used to skip them entirely, so `version` and
+ * `description`, which the registry reads, disappeared from every export. A
+ * property whose value is a literal (string, number, boolean, null, list,
+ * mapping) is written; one with a type annotation, no value, or a value that
+ * is an expression has no document spelling and is named by
+ * {@link unwritableWorkflowMembers} instead.
+ */
+export function workflowPropertiesToPlain(
+  decl: AST.WorkflowDeclaration
+): PlainObject {
+  const properties: PlainObject = {};
+  for (const member of decl.body.members) {
+    if (member.kind !== 'PropertyDeclaration') continue;
+    const value = writableWorkflowProperty(member);
+    if (value !== undefined) properties[member.name.name] = value;
+  }
+  return properties;
+}
+
+/** The property's document value, or undefined when it has none. */
+function writableWorkflowProperty(
+  property: AST.PropertyDeclaration
+): PlainValue | undefined {
+  if (
+    property.type !== null ||
+    property.initializer === null ||
+    property.optional ||
+    property.decorators.length > 0 ||
+    property.modifiers.length > 0
+  ) {
+    return undefined;
+  }
+  try {
+    return expressionToPlain(property.initializer);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Workflow members that have no document spelling, by name — reported by
+ * `pcl gen` on stderr for the JSON and YAML targets, exactly as
+ * {@link unwritableMembers} is for a persona, rather than dropped quietly.
+ */
+export function unwritableWorkflowMembers(
+  decl: AST.WorkflowDeclaration
+): string[] {
+  const lost: string[] = [];
+  for (const member of decl.body.members) {
+    if (member.kind === 'HookDeclaration' && member.capability === null) {
+      lost.push(`a @${member.hookType} body`);
+    } else if (
+      member.kind === 'PropertyDeclaration' &&
+      writableWorkflowProperty(member) === undefined
+    ) {
+      lost.push(`property ${member.name.name}`);
+    }
+  }
+  return lost;
+}
+
+/**
+ * An entity's hooks as a document mapping — `{ onActivate: "notify" }` — or
+ * null when it declares none (ADR-027 D8). Persona, team and workflow writers
+ * share it, and `./hook-builder` reads it back.
+ */
+export function hooksToPlain(
+  members: readonly AST.ASTNode[]
+): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  for (const member of members) {
+    if (member.kind !== 'HookDeclaration') continue;
+    const hook = member as AST.HookDeclaration;
+    if (hook.capability !== null) out[hook.hookType] = hook.capability.name;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * `risk: { level, written?, because? }` — the canonical level, the spelling as
+ * written when it is a synonym (`minimal`), and the reason (ADR-030). Null when
+ * the entity declares no level. `./risk-builder` reads it back.
+ */
+export function riskToPlain(
+  members: readonly AST.ASTNode[]
+): Record<string, string> | null {
+  const declared = members.find(
+    (member): member is AST.RiskDeclaration => member.kind === 'RiskDeclaration'
+  );
+  if (!declared) return null;
+  const out: Record<string, string> = {
+    level: declared.level ?? declared.written.name,
+  };
+  if (declared.level !== null && declared.written.name !== declared.level) {
+    out.written = declared.written.name;
+  }
+  if (declared.because !== null) out.because = declared.because.value;
+  return out;
+}
+
 /** True when nothing this persona declares would be lost by a document export. */
 export function canRoundTrip(decl: AST.PersonaDeclaration): boolean {
   // `extends`, `implements` and `requires(...)` now have a document spelling and
   // are read back by `./persona-builder`, so composing or inheriting no longer
-  // costs a round trip (ADR-010). What still has none: methods, hooks and nested
-  // personas — reported by `unwritableMembers`, never dropped in silence.
+  // costs a round trip (ADR-010). What still has none: methods and hook bodies
+  // — reported by `unwritableMembers`, never dropped in silence. A nested
+  // persona is not among them: it no longer parses (E_SEMANTIC_126, ADR-039).
   return unwritableMembers(decl).length === 0;
 }
 

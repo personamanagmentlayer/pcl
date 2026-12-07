@@ -131,6 +131,12 @@ export function traceWorkflows(
                 'pcl.step.id': step.id,
                 'pcl.step.type': step.type,
                 'pcl.step.name': step.name,
+                // A routed step names its target; the router says why
+                // (ADR-019 D3) — the one thing an operator needs to read it.
+                ...(step.route && {
+                  'pcl.step.router': step.route.router,
+                  'pcl.step.target_kind': step.route.targetKind,
+                }),
                 ...(isPersona && {
                   'gen_ai.operation.name': 'invoke_agent',
                   'gen_ai.agent.name': step.name,

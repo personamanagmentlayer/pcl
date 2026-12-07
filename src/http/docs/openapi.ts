@@ -6,26 +6,25 @@ export const openApiSpec = {
   openapi: '3.0.0',
   info: {
     title: 'PCL HTTP Registry API',
-    version: '1.0.0',
+    version: 'v1',
     description:
-      'REST API for remote PCL artifact registry - personas, skills, workflows, and teams',
-    contact: {
-      name: 'PCL Team',
-      url: 'https://github.com/personalayer/pcl',
-    },
+      'REST API of the PCL artifact registry, started by `pcl serve http`. ' +
+      'Authorization is decided per function and per object. Reads are ' +
+      'anonymous for published objects; a bearer token also shows its holder ' +
+      'their own unpublished ones (a token that is presented and does not ' +
+      'verify is refused, not read as anonymous). An object the caller may ' +
+      'not see answers 404, never 403. Writes require ownership. The ' +
+      'operations surfaces require the `operator` role, held only by the ' +
+      'account named by PCL_HTTP_OPERATOR_USERNAME, _EMAIL and _PASSWORD.',
     license: {
-      name: 'MIT',
-      url: 'https://opensource.org/licenses/MIT',
+      name: 'Apache-2.0',
+      url: 'https://www.apache.org/licenses/LICENSE-2.0',
     },
   },
   servers: [
     {
-      url: 'http://localhost:3000/api/v1',
-      description: 'Local development server',
-    },
-    {
-      url: 'https://api.pcl.dev/v1',
-      description: 'Production server',
+      url: 'http://127.0.0.1:3000/api/v1',
+      description: 'The default bind of `pcl serve http`',
     },
   ],
   tags: [
@@ -44,6 +43,11 @@ export const openApiSpec = {
     {
       name: 'Search',
       description: 'Search and discovery',
+    },
+    {
+      name: 'Operations',
+      description:
+        'Probes (anonymous) and operator surfaces (the `operator` role)',
     },
   ],
   paths: {
@@ -173,6 +177,40 @@ export const openApiSpec = {
         },
       },
     },
+    '/auth/refresh': {
+      post: {
+        tags: ['Authentication'],
+        summary: 'Exchange a refresh token',
+        description:
+          'Rotates the refresh token: the one presented is spent. An access token is refused here, and a refresh token is refused as a bearer token. Rate limited to 5 requests per 15 minutes.',
+        responses: {
+          '200': {
+            description: 'New tokens',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/AuthResponse' },
+              },
+            },
+          },
+          '400': { $ref: '#/components/responses/ValidationError' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '429': { $ref: '#/components/responses/RateLimitError' },
+        },
+      },
+    },
+    '/auth/logout': {
+      post: {
+        tags: ['Authentication'],
+        summary: 'Log out',
+        description:
+          'Deletes every refresh token of the caller. Access tokens stay valid until they expire (JWT_EXPIRES_IN).',
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': { description: 'Logged out' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+        },
+      },
+    },
     '/auth/me': {
       get: {
         tags: ['Authentication'],
@@ -207,7 +245,8 @@ export const openApiSpec = {
         tags: ['Artifacts'],
         summary: 'List artifacts',
         description:
-          'Get paginated list of artifacts with filtering and sorting. Rate limited to 100 requests per 15 minutes.',
+          "The artifacts the caller may see, paginated: published ones, plus the caller's own unpublished ones when a token is presented. `total` counts only those. Rate limited to 100 requests per 15 minutes.",
+        security: [{}, { bearerAuth: [] }],
         parameters: [
           {
             name: 'type',
@@ -376,6 +415,9 @@ export const openApiSpec = {
       get: {
         tags: ['Artifacts'],
         summary: 'Get artifact by ID',
+        description:
+          'An unpublished artifact answers 404 to anyone but its author.',
+        security: [{}, { bearerAuth: [] }],
         parameters: [
           {
             name: 'id',
@@ -519,6 +561,180 @@ export const openApiSpec = {
         },
       },
     },
+    '/artifacts/{id}/star': {
+      post: {
+        tags: ['Artifacts'],
+        summary: 'Star an artifact',
+        description:
+          'Star an artifact the caller may see. An unpublished artifact of another author answers 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ArtifactId' }],
+        responses: {
+          '200': { description: 'Starred' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+      delete: {
+        tags: ['Artifacts'],
+        summary: 'Unstar an artifact',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ArtifactId' }],
+        responses: {
+          '200': { description: 'Unstarred' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+    },
+    '/artifacts/{id}/download': {
+      post: {
+        tags: ['Artifacts'],
+        summary: 'Count a download',
+        description:
+          'Counts a download of an artifact the caller may see. Rate limited to 50 per hour.',
+        security: [{}, { bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ArtifactId' }],
+        responses: {
+          '200': { description: 'Download counted' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+          '429': { $ref: '#/components/responses/RateLimitError' },
+        },
+      },
+    },
+    '/artifacts/{artifactId}/versions': {
+      get: {
+        tags: ['Versions'],
+        summary: 'List versions',
+        description:
+          "The versions the caller may see: published ones, and every version of the caller's own artifacts. An artifact the caller may not see answers 404.",
+        security: [{}, { bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ParentArtifactId' }],
+        responses: {
+          '200': { description: 'Versions, newest first' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+      post: {
+        tags: ['Versions'],
+        summary: 'Create a version',
+        description:
+          'Owner of the artifact only. The version must be newer than the latest. Rate limited to 10 per hour.',
+        security: [{ bearerAuth: [] }],
+        parameters: [{ $ref: '#/components/parameters/ParentArtifactId' }],
+        responses: {
+          '201': { description: 'Version created' },
+          '400': { $ref: '#/components/responses/ValidationError' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+          '409': { description: 'Version already exists' },
+          '429': { $ref: '#/components/responses/RateLimitError' },
+        },
+      },
+    },
+    '/artifacts/{artifactId}/versions/latest': {
+      get: {
+        tags: ['Versions'],
+        summary: 'Latest version',
+        description:
+          '`published=false` widens the answer to unpublished versions for the owner only; anyone else receives the latest published version.',
+        security: [{}, { bearerAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/ParentArtifactId' },
+          {
+            name: 'published',
+            in: 'query',
+            schema: { type: 'boolean', default: true },
+          },
+        ],
+        responses: {
+          '200': { description: 'The latest version' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+    },
+    '/artifacts/{artifactId}/versions/{version}': {
+      get: {
+        tags: ['Versions'],
+        summary: 'Get a version by semver',
+        description:
+          'An unpublished version answers 404 to anyone but the owner of the artifact.',
+        security: [{}, { bearerAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/ParentArtifactId' },
+          {
+            name: 'version',
+            in: 'path',
+            required: true,
+            schema: { type: 'string', example: '1.2.0' },
+          },
+        ],
+        responses: {
+          '200': { description: 'The version' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+    },
+    '/artifacts/{artifactId}/versions/{versionId}': {
+      put: {
+        tags: ['Versions'],
+        summary: 'Update a version',
+        description:
+          'Owner of the artifact only. A version addressed under an artifact it does not belong to answers 404.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/ParentArtifactId' },
+          { $ref: '#/components/parameters/VersionId' },
+        ],
+        responses: {
+          '200': { description: 'Version updated' },
+          '400': { $ref: '#/components/responses/ValidationError' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+      delete: {
+        tags: ['Versions'],
+        summary: 'Delete a version',
+        description: 'Owner of the artifact only.',
+        security: [{ bearerAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/ParentArtifactId' },
+          { $ref: '#/components/parameters/VersionId' },
+        ],
+        responses: {
+          '200': { description: 'Version deleted' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+        },
+      },
+    },
+    '/artifacts/{artifactId}/versions/{versionId}/download': {
+      post: {
+        tags: ['Versions'],
+        summary: 'Count a version download',
+        description:
+          'The version must belong to the artifact in the path, and be visible to the caller. Rate limited to 50 per hour.',
+        security: [{}, { bearerAuth: [] }],
+        parameters: [
+          { $ref: '#/components/parameters/ParentArtifactId' },
+          { $ref: '#/components/parameters/VersionId' },
+        ],
+        responses: {
+          '200': { description: 'Download counted' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+          '429': { $ref: '#/components/responses/RateLimitError' },
+        },
+      },
+    },
     '/search': {
       get: {
         tags: ['Search'],
@@ -649,14 +865,435 @@ export const openApiSpec = {
         },
       },
     },
+    '/search/suggestions': {
+      get: {
+        tags: ['Search'],
+        summary: 'Autocomplete suggestions',
+        description:
+          'Names, tags and keywords of published artifacts. Rate limited to 30 requests per minute.',
+        parameters: [{ name: 'q', in: 'query', schema: { type: 'string' } }],
+        responses: {
+          '200': { description: 'Up to 10 suggestions' },
+          '429': { $ref: '#/components/responses/RateLimitError' },
+        },
+      },
+    },
+    '/health/liveness': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Liveness probe',
+        description: 'Anonymous: what an orchestrator probes.',
+        responses: {
+          '200': { description: 'Alive' },
+          '503': { description: 'Not alive' },
+        },
+      },
+    },
+    '/health/readiness': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Readiness probe',
+        description: 'Anonymous: what an orchestrator probes.',
+        responses: {
+          '200': { description: 'Ready' },
+          '503': { description: 'Not ready' },
+        },
+      },
+    },
+    '/metrics': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Where the Prometheus exporter listens',
+        description:
+          'Anonymous. The exporter is a second listener bound to the server host unless METRICS_HOST says otherwise.',
+        responses: {
+          '200': { description: 'Exporter location' },
+          '503': { description: 'Metrics disabled' },
+        },
+      },
+    },
+    '/health/status': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Detailed health of every component',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Healthy or degraded' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '503': { description: 'Unhealthy' },
+        },
+      },
+    },
+    '/health/components': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Registered health components',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Components' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/health/components/{component}': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Health of one component',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'component',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Healthy or degraded' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+          '404': { $ref: '#/components/responses/NotFoundError' },
+          '503': { description: 'Unhealthy' },
+        },
+      },
+    },
+    '/profiler/start': {
+      post: {
+        tags: ['Operations'],
+        summary: 'Start the profiler',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/profiler/stop': {
+      post: {
+        tags: ['Operations'],
+        summary: 'Stop the profiler and return its data',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/profiler/memory': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Process memory',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/profiler/stats': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Runtime statistics',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/profiler/marks': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Profiler marks',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+      delete: {
+        tags: ['Operations'],
+        summary: 'Clear profiler marks',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Cost summary',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/providers': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Cost by provider',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/providers/{provider}': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Cost of one provider',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'provider',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/models': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Cost by model',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/models/{model}': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Cost of one model',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'model',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/export': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Export recorded cost (JSON or CSV)',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/costs/reset': {
+      post: {
+        tags: ['Operations'],
+        summary: 'Reset recorded cost',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/slo': {
+      get: {
+        tags: ['Operations'],
+        summary: 'List SLOs and overall health',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+      post: {
+        tags: ['Operations'],
+        summary: 'Register an SLO',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/slo/presets/common': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Common SLO presets',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/slo/{name}': {
+      get: {
+        tags: ['Operations'],
+        summary: 'Read one SLO',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'name',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+      delete: {
+        tags: ['Operations'],
+        summary: 'Unregister an SLO',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'name',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
+    '/slo/{name}/record': {
+      post: {
+        tags: ['Operations'],
+        summary: 'Record an SLO measurement',
+        description: 'Operator only.',
+        security: [{ bearerAuth: [] }],
+        'x-required-role': 'operator',
+        parameters: [
+          {
+            name: 'name',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Success' },
+          '401': { $ref: '#/components/responses/UnauthorizedError' },
+          '403': { $ref: '#/components/responses/ForbiddenError' },
+        },
+      },
+    },
   },
   components: {
+    parameters: {
+      ArtifactId: {
+        name: 'id',
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+      },
+      ParentArtifactId: {
+        name: 'artifactId',
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+      },
+      VersionId: {
+        name: 'versionId',
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+      },
+    },
     securitySchemes: {
       bearerAuth: {
         type: 'http',
         scheme: 'bearer',
         bearerFormat: 'JWT',
-        description: 'JWT token obtained from /auth/login or /auth/register',
+        description:
+          'Access token from /auth/login, /auth/register or /auth/refresh. A refresh token is not accepted here.',
       },
     },
     schemas: {
@@ -701,8 +1338,9 @@ export const openApiSpec = {
               },
               expiresIn: {
                 type: 'integer',
-                description: 'Token expiry in seconds',
-                example: 3600,
+                description:
+                  'Access-token lifetime in seconds, as configured by JWT_EXPIRES_IN',
+                example: 86400,
               },
             },
           },
@@ -834,6 +1472,24 @@ export const openApiSpec = {
       },
     },
     responses: {
+      ForbiddenError: {
+        description: 'Authenticated, but not permitted',
+        content: {
+          'application/json': {
+            schema: {
+              $ref: '#/components/schemas/ErrorResponse',
+            },
+            example: {
+              success: false,
+              error: {
+                code: 'FORBIDDEN',
+                message: 'Insufficient permissions',
+                timestamp: '2026-10-17T12:00:00Z',
+              },
+            },
+          },
+        },
+      },
       UnauthorizedError: {
         description: 'Authentication required',
         content: {

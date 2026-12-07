@@ -75,6 +75,7 @@ function sign(
       declaration: personaIn(source, ancestor),
     })),
     fragments: [],
+    capabilities: [],
   });
 
   return signManifest(manifest, 'release', {
@@ -114,6 +115,24 @@ describe('with verification required', () => {
     // "No signature" is not "a passing signature".
     expect(() => runtime.load(source)).toThrow(
       /is not signed, and this runtime requires signatures/
+    );
+  });
+
+  it('refuses an AST version 1 signature at load as "re-sign", naming the migration (ADR-040)', () => {
+    const source = program(SOURCE);
+    const current = sign(source, 'A');
+    const v1 = signManifest(
+      { ...current.manifest, astVersion: '1' },
+      'release',
+      {
+        ed25519: ed.privateKey,
+        ...(ml ? { 'ml-dsa-65': ml.privateKey } : {}),
+      }
+    );
+    const runtime = runtimeFor(source, { A: v1 });
+
+    expect(() => runtime.load(source)).toThrow(
+      /Persona "A" failed signature verification: signed against AST version 1, this runtime reads 2 — not tampering: .*`pcl sign <file> --migrate --signer <label> --key-ed25519 <ed25519 private key>`/
     );
   });
 
@@ -165,6 +184,7 @@ persona A {
       own: personaIn(source, 'A'),
       ancestors: [],
       fragments: [],
+      capabilities: [],
     });
     const runtime = runtimeFor(source, {
       A: signManifest(manifest, 'attacker', { ed25519: rogue.privateKey }),

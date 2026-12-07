@@ -37,12 +37,12 @@ Comprehensive test suite created to improve coverage for parser, AST, semantic a
 **Tests:** 37
 **Focus Areas:**
 
-- Nested personas (multiple levels)
+- Nested personas refused at every level (E_SEMANTIC_126)
 - Complex type annotations (nested generics, unions, intersections)
 - Complex expressions (nested objects, arrays, function calls)
 - Complex workflow expressions (all operators combined)
 - Team declarations with all configuration options
-- Decorators and modifiers
+- Decorators refused (E_SEMANTIC_124), modifiers
 - Constraint expressions
 - Import/export statements
 - Pattern matching
@@ -238,7 +238,7 @@ All tests follow best practices:
 
 - All workflow operators combined
 - Deeply nested type annotations
-- Multiple decorator combinations
+- Decorator refusals, including a misspelt hook
 - Complex constraint expressions
 - Circular dependencies
 

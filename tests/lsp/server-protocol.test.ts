@@ -27,6 +27,7 @@ import { DiagnosticSeverity, SymbolKind } from 'vscode-languageserver/node.js';
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { fingerprint, startLspSession, type LspSession } from './harness';
+import { packageVersion } from '../../src/package-version';
 
 /** One persona, one team, one workflow — every outline kind in one file. */
 const DOCUMENT = [
@@ -74,9 +75,12 @@ describe('the language server over the protocol', () => {
     expect(capabilities.documentFormattingProvider).toBe(true);
     expect(capabilities.codeActionProvider).toBeDefined();
     expect(capabilities.renameProvider).toEqual({ prepareProvider: true });
+    expect(capabilities.semanticTokensProvider).toBeDefined();
     expect(session.initializeResult.serverInfo?.name).toBe(
       'PCL Language Server'
     );
+    // The package's version, not the literal '1.0.0' it used to report.
+    expect(session.initializeResult.serverInfo?.version).toBe(packageVersion());
   });
 
   describe('diagnostics', () => {

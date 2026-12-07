@@ -16,7 +16,11 @@
 
 import { dirname } from 'node:path';
 import type * as AST from '../../ast';
-import { implementationsFrom } from '../../capabilities/analysis-resolver';
+import {
+  implementationsFrom,
+  projectAnalysisOptions,
+} from '../../capabilities/analysis-resolver';
+import { programAsLoaded } from '../../compose/loaded-program';
 import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
 import type { CommandContext } from '../executor';
@@ -30,7 +34,7 @@ import { confine } from './paths';
 export function executeTeam(
   context: CommandContext,
   command: AST.TeamCommand
-): CommandResult {
+): CommandResult | Promise<CommandResult> {
   const { runtime } = context;
   const name = command.target?.name ?? null;
 
@@ -67,7 +71,7 @@ export function executeTeam(
           `${state.name}`,
           `  members:  ${state.members.map((m) => m.name).join(', ')}`,
           `  primary:  ${state.primary?.name ?? '(none)'}`,
-          `  merge:    ${state.config.mergeMode}`,
+          `  merge:    ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''}`,
           `  quorum:   ${quorum ? `${quorum.required}/${quorum.total}` : '(all members)'}`,
           `  conflict: ${state.config.conflictOrder.join(' > ') || '(none)'}`,
           `  topic:    ${state.config.topic ?? '(none)'}`,
@@ -112,7 +116,74 @@ export function executeTeam(
     case 'create':
     case 'edit':
       return upsertTeam(context, command);
+
+    case 'handover':
+      return handoverTeam(context, command);
   }
+}
+
+/**
+ * `team handover Review -> Audit Auditor=Reviewer` (ADR-016 D7): the members
+ * kept, moved, dropped and started, each move with its rights delta.
+ */
+async function handoverTeam(
+  context: CommandContext,
+  command: AST.TeamCommand
+): Promise<CommandResult> {
+  const from = command.target!.name;
+  const [destination, ...pairs] = command.options;
+  const map: Record<string, string> = {};
+  for (const pair of pairs) {
+    const value = pair.value;
+    if (value === null || value.kind !== 'StringLiteral') {
+      return failed(
+        `"${pair.name.name}" needs the member of the other team it maps to`,
+        'e.g. /persona team handover Review -> Audit Auditor=Reviewer'
+      );
+    }
+    map[pair.name.name] = (value as AST.StringLiteral).value;
+  }
+
+  const handed = await context.runtime.handoverTeam(from, destination!.name.name, {
+    map,
+  });
+  if (!handed.ok) return failed(handed.error.message);
+
+  const { kept, moved, dropped, started } = handed.value;
+  const lines = [
+    `Handed team ${from} over to ${handed.value.to}: ${kept.length} kept, ${moved.length} moved, ${dropped.length} dropped, ${started.length} started empty`,
+    ...(kept.length > 0 ? [`  kept: ${kept.join(', ')}`] : []),
+    ...moved.map(
+      (member) =>
+        `  moved: ${member.from} -> ${member.to}` +
+        (member.rights.gained.length > 0
+          ? `; gained ${member.rights.gained.join('; ')}`
+          : '') +
+        (member.rights.lost.length > 0
+          ? `; lost ${member.rights.lost.join('; ')}`
+          : '') +
+        (member.rights.undecided.length > 0
+          ? `; undecided ${member.rights.undecided.join('; ')}`
+          : '')
+    ),
+    ...(dropped.length > 0
+      ? [`  dropped (memory discarded): ${dropped.join(', ')}`]
+      : []),
+    ...(started.length > 0 ? [`  started empty: ${started.join(', ')}`] : []),
+  ];
+  return done(lines.join('\n'), {
+    handoverId: handed.value.handoverId,
+    from,
+    to: handed.value.to,
+    kept,
+    moved: moved.map((member) => ({
+      from: member.from,
+      to: member.to,
+      rights: member.rights,
+    })),
+    dropped,
+    started,
+  });
 }
 
 /**
@@ -363,6 +434,8 @@ function drawWorkflow(expr: AST.WorkflowExpression, depth: number): string {
       return `${pad}${personaName(expr.ref)}`;
     case 'WorkflowGateExpr':
       return `${pad}gate(${expr.gates.map((g) => g.name).join(', ')})`;
+    case 'WorkflowRouteExpr':
+      return `${pad}route(${expr.router.name})`;
     case 'WorkflowSequenceExpr':
       return [
         `${pad}sequence`,
@@ -586,14 +659,14 @@ async function importWorkflow(
   }
   const analysis = analyze(parsed.value.program, {
     source: path.path,
-    capabilityImplementations: implementations.resolver,
+    ...projectAnalysisOptions(implementations),
   });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) {
     return failed(`"${file}" does not check`, errors[0]?.message);
   }
 
-  const declarations = parsed.value.program.statements.filter(
+  const declarations = programAsLoaded(parsed.value.program).statements.filter(
     (statement): statement is AST.WorkflowDeclaration =>
       statement.kind === 'WorkflowDeclaration'
   );

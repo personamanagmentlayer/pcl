@@ -20,7 +20,7 @@
 10. [HTTP API Reference](#http-api-reference)
 11. [SLO & Error Budget Tracking](#slo--error-budget-tracking)
 12. [Grafana Dashboards](#grafana-dashboards)
-13. [Standards Compliance](#standards-compliance)
+13. [Standards](#standards)
 14. [Best Practices](#best-practices)
 
 ---
@@ -824,9 +824,9 @@ GET /api/v1/slo/presets/common
 
 ---
 
-## Standards Compliance
+## Standards
 
-PCL implements multiple industry standards for error handling and observability:
+PCL implements practices from several industry standards for error handling and observability. It holds no certification and runs no conformance suite from any standards body:
 
 ### RFC 7807 - Problem Details for HTTP APIs
 
@@ -863,7 +863,7 @@ gen_ai.request.model; // "claude-3-5-sonnet"
 gen_ai.usage.input_tokens; // Token count
 ```
 
-For complete standards compliance details, see [STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md).
+For what is implemented and what is not, see [STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md).
 
 ---
 

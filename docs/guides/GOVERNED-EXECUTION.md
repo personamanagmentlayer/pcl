@@ -16,6 +16,9 @@ which describes what PCL files can declare.
 - [Evaluating workflows offline](#evaluating-workflows-offline)
 - [Tracing](#tracing)
 - [Isolating repository changes](#isolating-repository-changes)
+- [Sealing a persona, and handing over](#sealing-a-persona-and-handing-over)
+- [Approvals: who decides](#approvals-who-decides) — including
+  [an agent is not human oversight](#an-agent-is-not-human-oversight)
 - [Security notes](#security-notes)
 
 ---
@@ -195,6 +198,12 @@ pcl run review.pcl --workflow SafeRefactor \
 
 - **Workflow**: the only workflow of the file, or `--workflow <name>`.
 - **Input**: `--input <text>` or `--input-file <path>` (empty by default).
+- **Request**: `--request <key>=<value>`, repeatable, gives the run the request
+  metadata its `route(R)` steps dispatch on: `topic=<text>`,
+  `priority=low|normal|high|urgent`, and `tags=<tag>` once per tag. It
+  overrides the workflow's `request { }` field by field, and is checked —
+  unknown key, priority outside the vocabulary — before any step runs, by the
+  same validation `runWorkflow(…, { request })` applies (exit code 2).
 - **Provider**: API keys are read only from `ANTHROPIC_API_KEY` or
   `OPENAI_API_KEY`, never from arguments. With both set, Anthropic is used
   unless `--provider openai`. `--model` sets the provider's default model;
@@ -232,6 +241,28 @@ pcl run review.pcl --workflow SafeRefactor \
   output on stdout. `--json` prints `{ workflow, status, runId, output,
 errorCode, error, fallbackUsed, tokens }` and no progress; `--quiet` hides
   progress. `--strict` refuses a file with compiler warnings.
+- **Approvals**: at an interactive terminal with `PCL_AUDIT_SALT` set, the
+  terminal is the approver. `--approver-role <role>` (repeatable) declares a
+  role you hold for this run, self-attested, before anything runs — an
+  approval naming `role("<role>")` is asked of you, any other role is refused
+  without a prompt. An approval naming `requester` needs no role: whoever
+  drives the run confirms. `--allow-agent-approval` is the host's opt-in to
+  `agent(Persona)` deciders; without it a file naming one is refused at load
+  (exit code 2). See [Approvals: who decides](#approvals-who-decides).
+  `pcl repl` and `pcl cmd` ship the same terminal approver and take the same
+  `--approver-role` and `--allow-agent-approval`. In the REPL, a pending
+  approval takes exclusive control of the prompt: the next line typed decides
+  it, never the next command, and the REPL resumes reading commands once the
+  decision is made.
+- **Audit log**: `--audit <dir>` writes the [sealed audit log](AUDIT-LOG.md)
+  in `<dir>`, created or continued, verifiable with `pcl audit verify <dir>`.
+  With the terminal approver, the run first writes who answers its approvals
+  — the pseudonym, the declared roles, `attestation: "self"` — once, after
+  the program is accepted and before any step runs; if that entry cannot be
+  written, nothing runs (exit code 2). Every decision follows as
+  `approval:decided`. Without `--audit` the run keeps no log, and a persona
+  whose file asks for an audit (`audit_level`, risk `high` or above,
+  `autonomous`) is refused at load.
 - **Cancellation**: Ctrl+C aborts in-flight model calls and verifiers.
 - **Exit codes**: `0` completed or skipped, `1` compile error or failed run,
   `2` usage or configuration error (missing key, unknown workflow, unmapped
@@ -388,6 +419,179 @@ approval step in the host.
 
 ---
 
+## Sealing a persona, and handing over
+
+A host that hands its runtime to code it does not fully trust — a plug-in, a
+tool loop, an agent framework — can seal a persona in the file:
+
+```pcl
+persona Assistant {
+  intent: "Answer support questions"
+  lock: "production seal"
+}
+```
+
+From the moment the runtime installs it, every mutation path refuses with a
+`LockedPersonaError` carrying the reason: `configure` and the setters,
+`restore`, `activate` / `deactivate`, `spawn`, re-declaration and hot reload,
+`reset`, a handover away from it, and every `/persona` command that would
+touch it. A team containing it is sealed as well. Each refusal is emitted as
+`persona:lock-refused` — a warning in the event summaries — so the operator who
+sealed the persona sees every attempt to change it. Nothing lifts a lock at run
+time: build a runtime from another file.
+
+Set the provider **before** loading a file with a locked persona:
+`setDefaultProvider` after `load` would give the sealed persona a provider, and
+is refused before anything changes. `pcl repl --watch` warns at start that
+saves to a file declaring a locked persona will be refused.
+
+**Handing over.** The sideways move a name-keyed swap cannot make: keep the
+session, change the persona.
+
+```typescript
+const plan = runtime.canHandover('Assistant', 'PrivilegedAssistant');
+if (plan.ok && plan.value.rights.gained.length > 0) {
+  // An escalation: ask a human before going on.
+}
+const handed = runtime.handover('Assistant', 'PrivilegedAssistant');
+```
+
+The receiver keeps its own declaration — nothing governing travels with the
+memory — and receives the history marked as a record of another persona's
+conversation. Statistics are not merged: each persona keeps the cost it
+incurred, and `persona:handover` carries both. A receiver that already holds
+judgements (facts/context) is refused rather than overwritten; the
+conversation itself is never copied (decided 2026-12-07), so holding one's
+own history is no longer a reason to refuse. `handoverTeam('Review',
+'Audit', { map: { Auditor: 'Reviewer' } })` maps members only as stated; a
+member left out of the receiving team has its judgements discarded, never
+spread over the others. Both are refused whole — nothing changed — with a
+`HandoverRefusedError` naming the step (`locked`, `team-sealed`,
+`target-holds-judgements`, `unknown`, `unknown-member`, `invalid-mapping`,
+`same`).
+
+The rights delta lists, in both directions, the tools and access rules that
+change; an escalating handover is permitted and emitted as a warning, so an
+alert on `persona:handover` with a non-empty `gained` list is the control a
+deployment that wants observability configures. A deployment that wants
+prevention locks the source.
+
+---
+
+## Approvals: who decides
+
+A file puts actions under approval with `approval { }` and workflow
+`approval(...)` steps ([language reference](../reference/LANGUAGE.md#approval)).
+The host supplies what decides them. Every decision goes through one function,
+`obtainApproval`; no answer within the declared time is a refusal.
+
+| Decider in the file             | What the host provides                                                                      | What the audit records                                                                                                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `role("release-manager")`       | `createRuntime({ approvals })` — an `Approver` that asks a human holding the role           | `decider: "human"`, the role, the approver's pseudonym, `attestation`                                                            |
+| `requester`                     | the same `Approver`; the request carries `decider: "requester"` and `role: null`            | `decider: "requester"`, the pseudonym, `attestation`                                                                             |
+| `agent(Gatekeeper)`             | `createRuntime({ allowAgentApproval: true })` — nothing else: the runtime calls the persona | `decider: "agent"`, the persona, the digest of its definition, the provider and model that answered, the digest of its rationale |
+| any, under both autonomous keys | `allowAutonomous: true` and an audit log                                                    | an `approval:bypassed` intent with `decider: "autonomous"` and `waived`: the decider not asked                                   |
+
+Each row is written to the audit log **before** the effect; a row that
+cannot be written means the approval was not obtained. Every decision — a
+refusal, a timeout, a failed decider and a bypass included — is also
+journalled as an `approval:decided` event at the `standard` level, with the
+decider, the role, the pseudonym and the attestation: a "no" is attributable
+too.
+
+### The CLI's approver
+
+`pcl run`, `pcl repl` and `pcl cmd` register the terminal as the approver
+when stdin and stdout are a terminal and `PCL_AUDIT_SALT` is set (at least 16
+bytes). The approver is the OS user, recorded only as an HMAC-SHA-256 under
+that salt; the roles are those given with `--approver-role`, self-attested,
+so every decision says `attestation: "self"`. With `--audit <dir>`, the
+session writes that declaration — pseudonym, roles, `attestation: "self"` —
+to the log once, before anything runs, so each later decision can be read
+against the roles its approver claimed. In the REPL the question is asked at
+its own prompt, and the next line typed answers it.
+
+### The host's approver
+
+```ts
+import { createRuntime } from '@pcl/sdk/runtime';
+
+const runtime = createRuntime({
+  approvals: {
+    async decide(request, signal) {
+      // request.decider: "human" (request.role names the role) or
+      // "requester" (request.role is null). Never "agent": the runtime
+      // decides those itself.
+      const answer = await askSomeone(request, signal); // your UI, SSO, chat…
+      return {
+        verdict: answer.approved ? 'approved' : 'refused',
+        decider: 'human', // required: you attest a human decided
+        role: request.role, // the role you verified, or null for requester
+        approver: answer.pseudonym, // 64-hex HMAC, never an identity
+        attestation: 'host', // you verified the role; 'self' if declared
+      };
+    },
+  },
+  approvalWithinMs: 15 * 60_000, // pcl.json's approval.within, if any
+});
+```
+
+A decision without `decider: "human"`, with another role than the request's,
+or with a role on a `requester` request is refused (`malformed`,
+`role-mismatch`) — and the reason says which. An approver written before
+ADR-038 returns no `decider` and therefore refuses everything, loudly: see
+the migration note in the CHANGELOG.
+
+### An agent is not human oversight
+
+`agent(P)` lets a declared persona decide an approval. It is a **filter**: an
+automated check another model performs. It is not a person reviewing the
+action, and nothing in PCL presents it as one — the requester's prompt calls
+it "a reviewing persona — an automated check, not a human", the targets title
+its entries "approval", never "human approval", `explain` calls it a filter,
+and the audit records `decider: "agent"`. Do not describe it to anyone — a
+regulator, an auditor, a user — as human oversight.
+
+What bounds it (ADR-038):
+
+| Guard                    | Holds by                                                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| G1 — not its own judge   | `P` is not the requester, an ancestor, a descendant, or a persona of the same workflow (`E_SEMANTIC_121`)                                                       |
+| G2 — it only decides     | no capabilities, access, approval, autonomous, hooks, share, memory, cache or verify on `P` (`E_SEMANTIC_122`), re-checked at load                              |
+| G3 — no history          | each decision is a fresh call: empty history, nothing remembered, never served from a cache; `P` reads kind, target, reason and subject only, as delimited JSON |
+| G4 — a closed verdict    | exactly `{"verdict", "rationale"}`, one turn, output capped at 512 tokens, rationale at 1000 characters; anything else refuses                                  |
+| G5 — pinned              | the digest of `P`'s effective definition is taken when it is named; a swap changing it, and any handover to or from `P`, is refused                             |
+| G6 — fails closed        | a provider failure, a timeout, a malformed answer or a cancellation refuses; nothing falls back to a human or to a bypass                                       |
+| G7 — its own audit row   | persona, definition digest, provider and model, rationale digest — never the rationale's text                                                                   |
+| G8 — inheritance narrows | a child may replace an agent by `requester` or a role, never the reverse (`E_SEMANTIC_096`)                                                                     |
+| G10 — the host opts in   | `allowAgentApproval: true`, else the file is refused at load                                                                                                    |
+
+**Threat model, stated plainly.** The subject — the arguments the requester's
+model chose — reaches `P` as data. Delimiting it, escaping `<` and `>`,
+showing `P` nothing else, giving it no tool and accepting only a closed
+verdict limit what a hostile subject can do; they do **not** make prompt
+injection impossible. A subject crafted to persuade `P` can still produce an
+`approved`. That is why an agent decision is a filter in front of an effect,
+and why the effect it guards must still be bounded by `access { }`, the lock,
+contracts and gates, which no decider waives. Where a wrong approval is not
+acceptable, name a role.
+
+Further points a host should weigh:
+
+- **One model judging itself.** When `P` and the requester declare the same
+  provider and tier, the compiler warns (`E_SEMANTIC_123`); the audit records
+  the provider and model of every agent decision either way.
+- **Risk levels.** By the user's decision (ADR-038 Q4), an agent decision
+  satisfies the approval that `risk: high` and `risk: critical` require. A
+  host whose obligations demand a human for those levels should refuse files
+  that name `agent(…)` — by leaving `allowAgentApproval` unset.
+- **Autonomous mode.** With both autonomous keys turned for the requester,
+  no decider is asked, the agent included (D34). The bypass is audited.
+- **Cost.** Each agent decision is one model call, counted against the token
+  budget and refused before it is made if it would exceed it.
+
+---
+
 ## Security notes
 
 - **Untrusted model output.** Gate subjects, verifier output and escalation
@@ -401,6 +605,10 @@ approval step in the host.
   dependency.
 - **Content capture** in traces is off by default for data minimization
   (GDPR art. 5(1)(c)); redaction is best effort.
+- **An agent decider is a filter, not human oversight.** A subject can still
+  persuade it; bound the effect with access rules, the lock and gates, and
+  name a role where a wrong approval is not acceptable
+  ([details](#an-agent-is-not-human-oversight)).
 - **Fail closed** everywhere: unregistered verifiers, unmapped tiers,
   unsupported conditions and invalid bounds stop the run with a
   `WorkflowConfigurationError` instead of degrading silently.

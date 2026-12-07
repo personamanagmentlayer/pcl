@@ -80,6 +80,7 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, Entry>>>> = {
     reset: { line: '/persona reset', expect: 'works' },
     spawn: { line: '/persona spawn 2xAuditor', expect: 'works' },
     isolate: { line: '/persona isolate Auditor', expect: 'works' },
+    handover: { line: '/persona handover Auditor -> Writer', expect: 'works' },
   },
 
   CognitiveCommand: {
@@ -115,6 +116,11 @@ const COMMANDS: Readonly<Record<string, Readonly<Record<string, Entry>>>> = {
       expect: 'works',
     },
     edit: { line: '/persona team edit Review merge=vote', expect: 'works' },
+    handover: {
+      line: '/persona team handover Review -> Pair',
+      expect: 'works',
+      before: ['/persona team create Pair [Auditor, Writer] merge=append'],
+    },
   },
 
   WorkflowCommand: {
@@ -388,7 +394,7 @@ describe('every sub-command the AST declares', () => {
       0
     );
 
-    expect(total).toBe(107);
+    expect(total).toBe(109);
     // Five deliberate refusals (ADR-007 A11) and three that need a run in
     // progress. Any other number means a refusal was added or removed without
     // a decision.

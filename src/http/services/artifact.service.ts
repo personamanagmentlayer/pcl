@@ -118,9 +118,10 @@ class ArtifactStore {
   }
 
   async list(
-    query: ListArtifactsQuery
+    query: ListArtifactsQuery,
+    visible: (artifact: Artifact) => boolean
   ): Promise<{ artifacts: Artifact[]; total: number }> {
-    let artifacts = Array.from(this.artifacts.values());
+    let artifacts = Array.from(this.artifacts.values()).filter(visible);
 
     // Filter by type
     if (query.type) {
@@ -328,16 +329,45 @@ export async function createArtifact(
 }
 
 /**
+ * Who may see an artifact: anyone once it is published, its author always.
+ *
+ * The one rule every read path applies. It is a function rather than a
+ * repeated comparison because four routes once each had to remember it and
+ * none did: `getArtifactById` took a `userId` it never read, so an unpublished
+ * artifact — and its PCL source — was served to an anonymous caller.
+ */
+function isVisibleTo(
+  artifact: Artifact,
+  viewerId: string | undefined
+): boolean {
+  return artifact.published || artifact.authorId === viewerId;
+}
+
+/**
+ * The artifact, if the viewer may see it.
+ *
+ * An artifact the viewer may not see is **not found**, never forbidden: a 403
+ * would confirm that an unpublished artifact with that id exists.
+ */
+async function findVisible(
+  id: string,
+  viewerId: string | undefined
+): Promise<Artifact> {
+  const artifact = await artifactStore.findById(id);
+  if (!artifact || !isVisibleTo(artifact, viewerId)) {
+    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
+  }
+  return artifact;
+}
+
+/**
  * Get artifact by ID
  */
 export async function getArtifactById(
   id: string,
-  userId?: string
+  viewerId?: string
 ): Promise<ArtifactResponse> {
-  const artifact = await artifactStore.findById(id);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+  const artifact = await findVisible(id, viewerId);
 
   // Increment views
   await artifactStore.incrementViews(id);
@@ -346,16 +376,21 @@ export async function getArtifactById(
 }
 
 /**
- * Look up an artifact's author without any side effect.
+ * What the version surface needs to know about a parent artifact, with no
+ * side effect: `getArtifactById` increments the view counter.
  *
- * `getArtifactById` increments the view counter, so it cannot be used for an
- * authorization check. Returns null when the artifact does not exist.
+ * Throws 404 when the artifact does not exist or the viewer may not see it —
+ * the same answer for both, for the reason given at `findVisible`.
  */
-export async function getArtifactOwnerId(
-  artifactId: string
-): Promise<string | null> {
-  const artifact = await artifactStore.findById(artifactId);
-  return artifact ? artifact.authorId : null;
+export async function getVisibleArtifactAccess(
+  artifactId: string,
+  viewerId: string | undefined
+): Promise<{ ownerId: string; isOwner: boolean }> {
+  const artifact = await findVisible(artifactId, viewerId);
+  return {
+    ownerId: artifact.authorId,
+    isOwner: viewerId !== undefined && artifact.authorId === viewerId,
+  };
 }
 
 /**
@@ -366,10 +401,9 @@ export async function updateArtifact(
   input: UpdateArtifactInput,
   userId: string
 ): Promise<ArtifactResponse> {
-  const artifact = await artifactStore.findById(id);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+  // Not found before forbidden: a stranger addressing an unpublished artifact
+  // learns nothing a stranger addressing a missing one does not.
+  const artifact = await findVisible(id, userId);
 
   // Check ownership
   if (artifact.authorId !== userId) {
@@ -419,10 +453,7 @@ export async function deleteArtifact(
   id: string,
   userId: string
 ): Promise<void> {
-  const artifact = await artifactStore.findById(id);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+  const artifact = await findVisible(id, userId);
 
   // Check ownership
   if (artifact.authorId !== userId) {
@@ -438,11 +469,18 @@ export async function deleteArtifact(
 
 /**
  * List artifacts
+ *
+ * Only what the viewer may see is listed — counted in `total` too, so the
+ * pagination does not reveal how many unpublished artifacts exist. Without a
+ * viewer (search, an anonymous caller) that is the published set.
  */
 export async function listArtifacts(
-  query: ListArtifactsQuery
+  query: ListArtifactsQuery,
+  viewerId?: string
 ): Promise<ListArtifactsResponse> {
-  const { artifacts, total } = await artifactStore.list(query);
+  const { artifacts, total } = await artifactStore.list(query, (artifact) =>
+    isVisibleTo(artifact, viewerId)
+  );
 
   const { limit, offset } = query;
 
@@ -464,10 +502,7 @@ export async function starArtifact(
   artifactId: string,
   userId: string
 ): Promise<{ starred: boolean; totalStars: number }> {
-  const artifact = await artifactStore.findById(artifactId);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+  const artifact = await findVisible(artifactId, userId);
 
   await artifactStore.star(artifactId, userId);
 
@@ -484,10 +519,7 @@ export async function unstarArtifact(
   artifactId: string,
   userId: string
 ): Promise<{ starred: boolean; totalStars: number }> {
-  const artifact = await artifactStore.findById(artifactId);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+  const artifact = await findVisible(artifactId, userId);
 
   await artifactStore.unstar(artifactId, userId);
 
@@ -500,11 +532,11 @@ export async function unstarArtifact(
 /**
  * Track download
  */
-export async function trackDownload(artifactId: string): Promise<void> {
-  const artifact = await artifactStore.findById(artifactId);
-  if (!artifact) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
+export async function trackDownload(
+  artifactId: string,
+  viewerId?: string
+): Promise<void> {
+  await findVisible(artifactId, viewerId);
 
   await artifactStore.incrementDownloads(artifactId);
 }

@@ -44,6 +44,7 @@ import {
 import { executeSecurity } from './families/security';
 import { executeState } from './families/state';
 import { executeTeam, executeWorkflow } from './families/orchestration';
+import { commandTargets, type CommandTargets } from './lock-scope';
 import { identifierOf } from './parse';
 import { done, failed, noop, type CommandResult } from './result';
 import { CommandSession } from './session';
@@ -74,10 +75,47 @@ export class CommandExecutor {
     this.session.attach((handler) => runtime.on(handler));
   }
 
+  /**
+   * Every persona and team the statement would change, aliases resolved — what
+   * `Runtime.execute` checks against the locks before dispatching anything
+   * (ADR-016 D2).
+   */
+  targetsOf(statement: AST.CommandStatement): CommandTargets {
+    return commandTargets(statement.command, {
+      resolve: (name) => this.resolve(name),
+      activePersonas: () =>
+        this.runtime.getActivePersonas().map((p) => p.getState().name),
+      allPersonas: () =>
+        this.runtime.getAllPersonas().map((p) => p.getState().name),
+      allTeams: () => this.runtime.getAllTeams().map((t) => t.getState().name),
+      snapshotPersonas: (kind, name) => {
+        const id =
+          kind === 'session' ? this.session.sessions.get(name)?.id : name;
+        const stored =
+          id === undefined ? undefined : this.session.snapshots.loadSnapshot(id);
+        return stored ? stored.personas.map((p) => p.state.name) : null;
+      },
+    });
+  }
+
   async execute(statement: AST.CommandStatement): Promise<CommandResult> {
     const body = statement.command;
 
-    const result = await this.dispatch(body);
+    // The lock, checked before anything runs (ADR-016 D2): a command that
+    // would change a locked persona, or a team a locked member seals, is
+    // refused whole. The instance guards refuse it too, but only once the
+    // personas before it in the command had already changed.
+    const locked = this.runtime.lockRefusalFor(
+      this.targetsOf(statement),
+      `command ${describe(body)}`
+    );
+    const result =
+      locked === null
+        ? await this.dispatch(body)
+        : failed(
+            locked.message,
+            'The persona is sealed by its file: only a runtime built from a different file can change it'
+          );
 
     this.session.remember({
       command: describe(body),
@@ -127,7 +165,9 @@ export class CommandExecutor {
 
   // ── activation ───────────────────────────────────────────────────────────
 
-  private activation(command: AST.ActivationCommand): CommandResult {
+  private activation(
+    command: AST.ActivationCommand
+  ): CommandResult | Promise<CommandResult> {
     switch (command.subKind) {
       case 'activate':
         return this.setActive(command, true);
@@ -141,7 +181,46 @@ export class CommandExecutor {
         return this.spawn(command);
       case 'isolate':
         return this.isolate(command);
+      case 'handover':
+        return this.handover(command);
     }
+  }
+
+  /**
+   * `handover A -> B` (ADR-016 D4). The rights delta is printed on every
+   * handover, gained first — permitted by decision, and never silent (D6).
+   */
+  private async handover(command: AST.ActivationCommand): Promise<CommandResult> {
+    const [from, to] = command.targets.map((t) =>
+      this.resolve(identifierOf(t).name)
+    );
+    const handed = await this.runtime.handover(from!, to!);
+    if (!handed.ok) return failed(handed.error.message, this.knownPersonas());
+
+    const { rights } = handed.value;
+    const list = (label: string, entries: readonly string[]) =>
+      entries.length > 0 ? [`  ${label}: ${entries.join('; ')}`] : [];
+    return done(
+      [
+        `Handed ${from} over to ${to}: ${handed.value.contextKeys} context key(s), ` +
+          `${handed.value.factKeys} fact(s) moved; the conversation stays the session's; ` +
+          `${from} deactivated, statistics kept on each persona`,
+        ...list('rights gained', rights.gained),
+        ...list('rights lost', rights.lost),
+        ...list('undecided', rights.undecided),
+        ...(rights.gained.length === 0 &&
+        rights.lost.length === 0 &&
+        rights.undecided.length === 0
+          ? ['  rights: unchanged']
+          : []),
+      ].join('\n'),
+      {
+        handoverId: handed.value.handoverId,
+        from,
+        to,
+        rights,
+      }
+    );
   }
 
   private setActive(
@@ -511,6 +590,14 @@ export class CommandExecutor {
       }
 
       case 'merge': {
+        // `custom(Name)` selects project code to run, and which code runs is
+        // declared in the file, never chosen by a command (ADR-028 D9).
+        if (text !== null && /^custom\b/.test(text)) {
+          return failed(
+            'A custom merge is declared in a file, never selected by a command',
+            `Declare merge: custom(Name) in the team, or pick one of: ${[...MERGE_MODE_SET].join(', ')}`
+          );
+        }
         if (text === null || !MERGE_MODE_SET.has(text as MergeMode)) {
           return failed(
             `Unknown merge mode "${text ?? ''}"`,
@@ -709,12 +796,12 @@ export class CommandExecutor {
 
     const lines: Readonly<Record<string, string>> = {
       activation:
-        'activation    +ID  -ID  clear  reset  isolate ID  spawn 3xID (spawn 1xID undoes it)',
+        'activation    +ID  -ID  clear  reset  isolate ID  spawn 3xID (spawn 1xID undoes it)  handover A -> B',
       cognitive:
         'cognitive     depth=1-5  verbosity=1-5  tone=WORD  output=FORMAT  lang=fr  context=SIZE',
       configuration:
         'configuration primary=ID  merge=MODE  weights A=1,B=2  quorum=N/M  conflict=A>B  topic=X  delegate s=ID  compose A,B  chain A>B  parallel A,B',
-      team: 'team          team list|show N|load N|unload N|delete N|create N [A,B] merge=M|edit N merge=M',
+      team: 'team          team list|show N|load N|unload N|delete N|create N [A,B] merge=M|edit N merge=M|handover N -> M [A=B]',
       workflow:
         'workflow      workflow list|show N|graph N|run N with "x"|pause|resume|cancel|status|save N|delete N|export N|import "p"  — or an inline pipeline: workflow A -> B as N',
       state:
@@ -728,7 +815,7 @@ export class CommandExecutor {
         'module        module list|create N|import "p" as NS|export N|deps|namespace [N]|alias A=B',
       test: 'test          test run "suite"|create N|assert EXPR|mock N|coverage|benchmark "suite"|report|watch "suite"',
       query:
-        'query         SELECT * FROM personas|teams|workflows|skills|registries [WHERE …] [ORDER BY …] [LIMIT n]  •  query save N …|run N|list|explain',
+        'query         [WITH t AS (…)] SELECT … FROM table [JOIN … ON a == b] [WHERE …] [GROUP BY … [HAVING …]] [ORDER BY …] [LIMIT n] [OFFSET n]  •  query save N …|run N|list|explain  •  tables: personas teams team_members workflows runs skills persona_skills persona_tags registries artifacts trace audit history',
       debug:
         'debug         debug enable|disable|inspect P|stack|watch EXPR|unwatch N|eval EXPR|breakpoint [S|remove S|list]|step',
       security:

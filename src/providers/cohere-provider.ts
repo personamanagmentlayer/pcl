@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Cohere API configuration
@@ -100,7 +101,7 @@ const COHERE_MODELS: ModelInfo[] = [
 export class CohereProvider extends BaseProvider {
   readonly name = 'cohere';
   readonly displayName = 'Cohere';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.cohere.ai/v1';

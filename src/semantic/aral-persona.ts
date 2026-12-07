@@ -28,6 +28,7 @@
 
 import type * as AST from '../ast';
 import type { Span } from '../types';
+import { AUDIT_LEVELS, type AuditPolicy } from '../audit/policy';
 
 export type SectionStatus = 'applied' | 'published' | 'carried';
 
@@ -194,7 +195,7 @@ export const ARAL_PERSONA_SECTIONS: ReadonlyMap<string, AralSection> = new Map([
     'governance',
     {
       status: 'carried' as const,
-      note: 'no lifecycle or approval state in PCL; the registry holds versions only',
+      note: "describes the persona definition's ownership and version approval (governance_model.owner, approver_role; change_management), not run-time oversight of an action; run-time human oversight of an action is approval { } (ADR-031), lock (ADR-016) and risk (ADR-030) — none of which this section configures",
     },
   ],
   [
@@ -216,7 +217,23 @@ export const ARAL_PERSONA_SECTIONS: ReadonlyMap<string, AralSection> = new Map([
     'audit',
     {
       status: 'carried' as const,
-      note: 'PCL records runs and traces on its own; this section does not configure them',
+      note: 'only `auditability.audit_level` and `auditability.record_tool_calls` are read; the rest of the section configures nothing',
+      keys: new Map<string, AralSection>([
+        [
+          'auditability.audit_level',
+          {
+            status: 'applied' as const,
+            note: 'decides what the sealed audit log journals for this persona (ADR-029): "none", "standard" (governance events) or "full" (every event, model calls included). It can raise the host floor, never lower it, and a runtime with no audit log refuses to load the persona',
+          },
+        ],
+        [
+          'auditability.record_tool_calls',
+          {
+            status: 'applied' as const,
+            note: 'true journals every capability call, written before the handler runs; a call whose entry cannot be written does not happen (ADR-029 D3)',
+          },
+        ],
+      ]),
     },
   ],
   [
@@ -328,6 +345,12 @@ export interface AralEnforcement {
    */
   readonly relaxesCredentialExposure: boolean;
   readonly constraints: readonly AralConstraint[];
+  /**
+   * `audit.auditability` (ADR-029): what the sealed audit log journals for
+   * this persona. Null when the persona declares nothing, or declares it in a
+   * shape {@link auditDeclarationProblems} refuses.
+   */
+  readonly audit: AuditPolicy | null;
   readonly appliedKeys: readonly string[];
 }
 
@@ -336,6 +359,7 @@ const EMPTY_ENFORCEMENT: AralEnforcement = {
   forbidCredentialExposure: false,
   relaxesCredentialExposure: false,
   constraints: [],
+  audit: null,
   appliedKeys: [],
 };
 
@@ -422,12 +446,135 @@ export function extractAralEnforcement(
     }
   }
 
+  // ── audit ────────────────────────────────────────────────────────────────
+  const declaredAudit = readAudit(sections.get('audit'));
+  const audit =
+    declaredAudit !== null && declaredAudit.problems.length === 0
+      ? declaredAudit.policy
+      : null;
+  if (audit !== null) {
+    appliedKeys.push('audit.auditability.audit_level');
+    if (declaredAudit!.toolCallsDeclared) {
+      appliedKeys.push('audit.auditability.record_tool_calls');
+    }
+  }
+
   return {
     toolPolicy,
     forbidCredentialExposure,
     relaxesCredentialExposure,
     constraints,
+    audit,
     appliedKeys,
+  };
+}
+
+/** A refusal of an `audit` declaration (ADR-029 D6). */
+export interface AuditDeclarationProblem {
+  /**
+   * `malformed` — a value outside the vocabulary, or a key in a shape PCL
+   * cannot read (`E_SEMANTIC_087`).
+   * `contradiction` — `audit_level: "none"` with `record_tool_calls: true`
+   * (`E_SEMANTIC_088`).
+   */
+  readonly kind: 'malformed' | 'contradiction';
+  readonly message: string;
+  readonly suggestion: string;
+  readonly span: Span;
+}
+
+/**
+ * Why a persona's `audit` section cannot be applied, if it cannot. The
+ * analyzer reports each one; the runtime refuses a persona that has any — an
+ * AST can reach `load` without analysis, and an audit requirement that fails to
+ * read must not degrade to no audit at all.
+ */
+export function auditDeclarationProblems(
+  decl: AST.PersonaDeclaration
+): readonly AuditDeclarationProblem[] {
+  return readAudit(sectionsOf(decl).get('audit'))?.problems ?? [];
+}
+
+interface ReadAudit {
+  readonly policy: AuditPolicy;
+  readonly toolCallsDeclared: boolean;
+  readonly problems: readonly AuditDeclarationProblem[];
+}
+
+/** Reads `audit: { auditability: { audit_level, record_tool_calls } }`. */
+function readAudit(section: AST.ObjectExpression | undefined): ReadAudit | null {
+  if (!section) return null;
+  const auditability = fieldsOf(section).get('auditability');
+  if (auditability === undefined) return null;
+
+  const problems: AuditDeclarationProblem[] = [];
+  const malformed = (message: string, span: Span, suggestion: string) =>
+    problems.push({ kind: 'malformed', message, span, suggestion });
+
+  if (auditability.kind !== 'ObjectExpression') {
+    malformed(
+      "ARAL 'audit.auditability' must be an object",
+      auditability.span,
+      'Write audit: { auditability: { audit_level: "standard", record_tool_calls: true } }'
+    );
+    return { policy: { level: 'none', recordToolCalls: false }, toolCallsDeclared: false, problems };
+  }
+
+  const fields = fieldsOf(auditability as AST.ObjectExpression);
+  const levelExpr = fields.get('audit_level');
+  const toolsExpr = fields.get('record_tool_calls');
+  const level = stringOf(levelExpr);
+  const levels: readonly string[] = AUDIT_LEVELS;
+
+  if (levelExpr === undefined) {
+    malformed(
+      "ARAL 'audit.auditability' declares no audit_level, so nothing says what to journal",
+      auditability.span,
+      `Add audit_level: one of ${AUDIT_LEVELS.map((l) => `"${l}"`).join(', ')}`
+    );
+  } else if (level === null || !levels.includes(level)) {
+    malformed(
+      `ARAL 'audit.auditability.audit_level' must be one of ${AUDIT_LEVELS.map((l) => `"${l}"`).join(', ')}`,
+      levelExpr.span,
+      '"standard" journals the governance events, "full" every event, "none" asks for nothing'
+    );
+  }
+
+  let recordToolCalls: boolean | null = null;
+  if (toolsExpr !== undefined) {
+    if (toolsExpr.kind === 'BooleanLiteral') {
+      recordToolCalls = (toolsExpr as AST.BooleanLiteral).value;
+    } else {
+      malformed(
+        "ARAL 'audit.auditability.record_tool_calls' must be true or false",
+        toolsExpr.span,
+        'Write record_tool_calls: true — a string "true" is not a boolean'
+      );
+    }
+  }
+
+  const resolvedLevel = (levels.includes(level ?? '') ? level : 'none') as AuditPolicy['level'];
+  // Only a level written as "none" contradicts tool calls: an absent or
+  // invalid level is already refused above, once.
+  if (level === 'none' && recordToolCalls === true) {
+    problems.push({
+      kind: 'contradiction',
+      message:
+        'audit_level: "none" with record_tool_calls: true asks for tool calls in a log the persona asks nothing of',
+      span: toolsExpr!.span,
+      suggestion:
+        'Write audit_level: "standard" to journal the tool calls, or drop record_tool_calls',
+    });
+  }
+
+  return {
+    policy: {
+      level: resolvedLevel,
+      // Omitted, tool calls follow the level: journalled unless it is "none".
+      recordToolCalls: recordToolCalls ?? resolvedLevel !== 'none',
+    },
+    toolCallsDeclared: recordToolCalls !== null,
+    problems,
   };
 }
 

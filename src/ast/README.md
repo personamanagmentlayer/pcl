@@ -12,7 +12,7 @@ The shape the parser produces and every later phase (semantic, codegen, loader, 
 
 ## Consumed by
 
-Essentially every compiler and runtime module. `node C:/tmp/who.mjs ast` lists 38 external importers, including `src/parser/index.ts`, `src/semantic/index.ts`, `src/codegen/index.ts`, `src/compose/persona-inheritance.ts`, `src/loader/*`, `src/runtime/index.ts`, `src/runtime/capabilities.ts`, `src/runtime/providers/declared-{chain,ensemble,route}.ts`, `src/runtime/workflow/{executor,expression-evaluator,policies}.ts`, `src/lsp/{code-actions,rename,types}.ts`, `src/security/signature.ts`, and `src/commands/*`.
+Essentially every compiler and runtime module. `node C:/tmp/who.mjs ast` lists 38 external importers, including `src/parser/index.ts`, `src/semantic/index.ts`, `src/codegen/index.ts`, `src/compose/persona-inheritance.ts`, `src/loader/*`, `src/runtime/index.ts`, `src/runtime/capabilities.ts`, `src/runtime/providers/declared-{chain,ensemble,route}.ts`, `src/runtime/workflow/{executor,expression-evaluator,policies}.ts`, `src/lsp/{rename,types}.ts`, `src/security/signature.ts`, and `src/commands/*`.
 
 ## Depends on
 
@@ -26,7 +26,7 @@ Essentially every compiler and runtime module. `node C:/tmp/who.mjs ast` lists 3
 
 ## Declared but unconsumed
 
-None found at the interface level (checked 2026-10-11) — every node kind here has a corresponding parser production and at least one semantic/codegen/runtime consumer, since the five targets and the semantic analyzer are driven by exhaustive `kind` switches over this union. The one caveat is at the semantic/runtime boundary, not here: a persona's `skills { }` block parses three item kinds (plain string, declared block, inline capability), all represented in this AST, but `src/semantic/index.ts:1558` and `src/runtime/index.ts:5551` only read the `StringSkill` case — the AST nodes exist and are produced, but two of the three are not read downstream of parsing. See `src/semantic/README.md` and `src/runtime/README.md` for that gap; it is not a defect of this directory, which correctly represents what the grammar accepts.
+None found at the interface level (checked 2026-10-11) — every node kind here has a corresponding parser production and at least one semantic/codegen/runtime consumer, since the five targets and the semantic analyzer are driven by exhaustive `kind` switches over this union. A `skills { }` block has two item kinds, `StringSkill` and `IdentifierSkill`, and every consumer reads both through `skillItemName()`. A third, `RefSkill` (`@lib::review`), was produced and skipped by every consumer; it was removed with `PersonaLiteralExpression` (`#Name`) and the nested `PersonaDeclaration` member when ADR-039 refused those forms at parse (E_SEMANTIC_128, 127, 126). `src/compose/refused-forms.ts` still recognises all three by `kind`, so an AST built by hand that carries one is refused by the analyzer, `Runtime.load` and every target.
 
 ## Published surface
 

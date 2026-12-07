@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Google API configuration
@@ -100,7 +101,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
 export class GoogleProvider extends BaseProvider {
   readonly name = 'google';
   readonly displayName = 'Google';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://generativelanguage.googleapis.com/v1beta';

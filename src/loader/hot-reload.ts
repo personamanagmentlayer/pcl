@@ -22,14 +22,17 @@
 
 import { watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import type * as AST from '../ast';
-import { implementationsFrom } from '../capabilities/analysis-resolver';
-import { desugarCapabilities } from '../compose/capability-desugar';
-import type { PersonaSwap, Runtime } from '../runtime';
-import { analyze } from '../semantic';
+import type {
+  InterfaceReplacement,
+  PersonaSwap,
+  Runtime,
+} from '../runtime';
+import { lookupsFromProgram } from '../compose/capability-desugar';
+import { implementationKey } from '../compose/capability-identity';
 import type { PCLError } from '../types';
-import { parseFile } from './index';
+import { formatOf, parseFile } from './index';
+import { loadProgramFile } from './program-loader';
 
 /** Milliseconds of quiet before a change is acted on. */
 export const HOT_RELOAD_DEBOUNCE_MS = 50;
@@ -80,7 +83,8 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
   const debounceMs = options.debounceMs ?? HOT_RELOAD_DEBOUNCE_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
-  let watcher: FSWatcher | null = null;
+  let stopped = false;
+  const watchers = new Map<string, FSWatcher>();
 
   const reload = async (): Promise<HotReloadOutcome> => {
     let source: string;
@@ -94,38 +98,35 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
       );
     }
 
-    const parsed = parseFile(source, options.file);
-    if (!parsed.ok) {
-      return refuse('parse', first(parsed.error), parsed.error);
+    // `pcl check`'s loader, in the same order: a file that would be refused
+    // on disk must be refused here, or hot reload becomes the way to load
+    // something the compiler rejects. Its imports are resolved and checked,
+    // and every file it imports is watched too (ADR-037 D10); what the
+    // project implements is asked as `pcl check` asks it (ADR-026 D5).
+    if (formatOf(options.file) === null) {
+      const refused = parseFile(source, options.file);
+      const errors = refused.ok ? [] : refused.error;
+      return refuse('parse', first(errors), errors);
     }
-    if (parsed.value.errors.length > 0) {
-      return refuse('parse', first(parsed.value.errors), parsed.value.errors);
-    }
+    const loaded = loadProgramFile(options.file, source);
+    watchFiles(
+      loaded.files
+        .filter((loadedFile) => loadedFile !== loaded.entry)
+        .map((loadedFile) => loadedFile.file)
+    );
 
-    // The second phase of `pcl check`, in the same order. A file that would be
-    // refused on disk must be refused here, or hot reload becomes the way to
-    // load something the compiler rejects.
-    // Including what the project implements, as `pcl check` asks it: a `fn`
-    // whose file was deleted is refused here too (ADR-026 D5).
-    const implementations = implementationsFrom(dirname(options.file));
-    if (!implementations.ok) {
-      return refuse('check', implementations.error, []);
-    }
-    const analysis = analyze(parsed.value.program, {
-      source: options.file,
-      ...(implementations.resolver
-        ? { capabilityImplementations: implementations.resolver }
-        : {}),
-    });
-    const errors = analysis.ok ? analysis.value.errors : analysis.error;
-    if (errors.length > 0) {
-      return refuse('check', first(errors), errors);
-    }
+    const unread = loaded.files.flatMap((loadedFile) =>
+      loadedFile.analysed ? [] : loadedFile.errors
+    );
+    if (unread.length > 0) return refuse('parse', first(unread), unread);
+    const errors = loaded.files.flatMap((loadedFile) => loadedFile.errors);
+    if (errors.length > 0) return refuse('check', first(errors), errors);
 
     // The personas as the runtime knows them: a persona's `fn` is a capability
     // declaration plus a grant (ADR-026 D3), and swapping the raw parse would
-    // hand over a persona whose `fn` the runtime cannot see.
-    const { program } = desugarCapabilities(parsed.value.program);
+    // hand over a persona whose `fn` the runtime cannot see. Every file of the
+    // closure, so a parent edited in an imported file reaches its children.
+    const program = loaded.program;
 
     // Hot reload swaps personas, never declarations of capabilities. A signature
     // that changed would otherwise leave the persona validating arguments and
@@ -149,7 +150,10 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
     const planned = personas.filter((persona) =>
       options.runtime.getPersona(persona.id.name)
     );
-    const result = options.runtime.replacePersonas(planned);
+    // An interface the file changes reaches its implementers in the same
+    // batch (ADR-040, ADR-010 A1): installed with the personas, or not at all.
+    const interfaces = changedInterfaces(options.runtime, program);
+    const result = options.runtime.replacePersonas(planned, '', interfaces);
     if (!result.ok) {
       return refuse('swap', result.error.message, []);
     }
@@ -172,27 +176,58 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
     return { ok: false, refused: refusal };
   };
 
-  try {
-    watcher = watch(options.file, () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        // One reload at a time: a save during a reload would interleave two
-        // swaps of the same persona.
-        if (running) return;
-        running = true;
-        void reload()
-          .catch((error: unknown) => {
-            options.onRefused?.({
-              stage: 'read',
-              message: error instanceof Error ? error.message : String(error),
-              errors: [],
-            });
-          })
-          .finally(() => {
-            running = false;
+  const onChange = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      // One reload at a time: a save during a reload would interleave two
+      // swaps of the same persona.
+      if (running) return;
+      running = true;
+      void reload()
+        .catch((error: unknown) => {
+          options.onRefused?.({
+            stage: 'read',
+            message: error instanceof Error ? error.message : String(error),
+            errors: [],
           });
-      }, debounceMs);
-    });
+        })
+        .finally(() => {
+          running = false;
+        });
+    }, debounceMs);
+  };
+
+  /**
+   * Watches the entry and exactly `files` — what it imports, as the last
+   * load found them. An import added starts being watched on the save that adds
+   * it; one removed stops.
+   */
+  const watchFiles = (files: readonly string[]): void => {
+    if (stopped) return;
+    const wanted = new Set(files);
+    for (const [file, existing] of watchers) {
+      if (wanted.has(file) || file === options.file) continue;
+      existing.close();
+      watchers.delete(file);
+    }
+    for (const file of wanted) {
+      if (watchers.has(file)) continue;
+      try {
+        watchers.set(file, watch(file, onChange));
+      } catch (error) {
+        // A path that cannot be watched is reported, not thrown: the caller
+        // asked for a watcher, not for a crash.
+        options.onRefused?.({
+          stage: 'read',
+          message: error instanceof Error ? error.message : String(error),
+          errors: [],
+        });
+      }
+    }
+  };
+
+  try {
+    watchers.set(options.file, watch(options.file, onChange));
   } catch (error) {
     // A path that cannot be watched is reported, not thrown: the caller asked
     // for a watcher, not for a crash.
@@ -206,9 +241,10 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
   return {
     reload,
     stop() {
+      stopped = true;
       clearTimeout(timer);
-      watcher?.close();
-      watcher = null;
+      for (const existing of watchers.values()) existing.close();
+      watchers.clear();
     },
   };
 }
@@ -227,6 +263,49 @@ function isChange(swap: PersonaSwap): boolean {
 
 function first(errors: readonly PCLError[]): string {
   return errors[0]?.message ?? 'unknown error';
+}
+
+/** A declaration as a comparable value, spans dropped. */
+function comparable(value: unknown): string {
+  return JSON.stringify(value, (key, entry: unknown) =>
+    key === 'span' ? undefined : entry
+  );
+}
+
+/**
+ * The interfaces of the reloaded program that differ from the loaded ones —
+ * in their requirements, their `extends`, or the `fn`s they provide. An
+ * unchanged interface is not handed over: rebuilding its implementers would
+ * refuse a save because of a locked implementer the save never touched.
+ */
+function changedInterfaces(
+  runtime: Runtime,
+  program: AST.Program
+): readonly InterfaceReplacement[] {
+  const lookups = lookupsFromProgram(program);
+  const changed: InterfaceReplacement[] = [];
+  const walk = (statements: readonly AST.Statement[]): void => {
+    for (const statement of statements) {
+      if (statement.kind === 'ModuleDeclaration') {
+        walk((statement as AST.ModuleDeclaration).body);
+        continue;
+      }
+      if (statement.kind !== 'InterfaceDeclaration') continue;
+      const declaration = statement as AST.InterfaceDeclaration;
+      const capabilities = lookups.interfaceCapabilities(declaration);
+      const loaded = runtime.getInterface(declaration.id.name);
+      if (
+        loaded !== null &&
+        comparable([loaded.declaration, loaded.capabilities]) ===
+          comparable([declaration, capabilities])
+      ) {
+        continue;
+      }
+      changed.push({ declaration, capabilities });
+    }
+  };
+  walk(program.statements);
+  return changed;
 }
 
 /** A capability declaration as a comparable value: its shapes, spans dropped. */
@@ -260,8 +339,10 @@ function capabilityDrift(
     if (statement.kind !== 'CapabilityDeclaration') continue;
 
     const decl = statement as AST.CapabilityDeclaration;
-    const name =
-      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    // By implementation key: an interface's `search` and an override of it
+    // are two declarations, either of which may be new (ADR-040).
+    const key = implementationKey(decl);
+    const name = namespace === '' ? key : `${namespace}::${key}`;
     const loaded = runtime.getCapabilityDeclaration(name);
     const spelled = decl.spelling === 'fn' ? 'fn' : 'capability';
     if (loaded === null) {

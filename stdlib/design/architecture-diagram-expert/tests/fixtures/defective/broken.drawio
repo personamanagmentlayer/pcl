@@ -1,0 +1,26 @@
+<mxfile host="test">
+  <diagram id="p1" name="Page-1">
+    <mxGraphModel dx="800" dy="600" grid="1" gridSize="10">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="a" value="Billing" style="rounded=1;fillColor=#FFFFFF;fontColor=#C0C0C0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="40" width="120" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="a" value="Billing copy" style="rounded=1;" vertex="1" parent="0">
+          <mxGeometry x="40" y="140" width="120" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="b" value="Ledger" style="rounded=1;" vertex="1" parent="ghost">
+          <mxGeometry x="240" y="40" width="120" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="c" value="Orphan" style="rounded=1;" vertex="1" parent="0">
+          <mxGeometry x="440" y="40" width="120" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" value="" style="endArrow=block;" edge="1" parent="0" source="a" target="b">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" value="uses" style="endArrow=block;" edge="1" parent="0" source="a" target="nowhere" />
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="p2" name="Compressed">UzV2zq1wL0osyPDNT0nNUTV2VTV2LsrPL4GwciucU3NyVI0MMlNUjV1UjYwMgFjVyA2HrCFY1qAgsSg1rwSLBiADYTaQg2Y1AA==</diagram>
+</mxfile>

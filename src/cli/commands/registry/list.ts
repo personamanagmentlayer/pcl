@@ -11,12 +11,16 @@ import {
   formatError,
   type CliOutputFormat,
 } from '../../utils/output';
-import type { ArtifactType, Query } from '../../../registry/interfaces';
+import type {
+  ArtifactType,
+  Query,
+  QuerySort,
+} from '../../../registry/interfaces';
 
 export interface ListOptions {
   backend?: string;
   type?: ArtifactType;
-  sort?: string;
+  sort?: QuerySort['field'];
   order?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
@@ -47,8 +51,8 @@ export async function listCommand(options: ListOptions = {}): Promise<void> {
     const query: Query = {
       pagination: { limit, offset },
       sort: {
-        field: sort as any,
-        order: order as 'asc' | 'desc',
+        field: sort,
+        order,
       },
     };
 

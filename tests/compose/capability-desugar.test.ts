@@ -11,10 +11,36 @@
 
 import type * as AST from '../../src/ast';
 import {
-  desugarCapabilities,
-  desugarPersona,
+  desugarCapabilities as desugarWithLookups,
+  desugarPersona as desugarPersonaWithLookups,
+  lookupsFromProgram,
   type FnProblem,
 } from '../../src/compose/capability-desugar';
+
+/** The rewrite over one program, which is all its own lookups (ADR-040). */
+function desugarCapabilities(
+  program: AST.Program,
+  implementations?: CapabilityImplementationResolver
+) {
+  return desugarWithLookups(
+    program,
+    implementations,
+    lookupsFromProgram(program)
+  );
+}
+
+/** One persona with no program around it: nothing to inherit. */
+function desugarPersona(decl: AST.PersonaDeclaration) {
+  return desugarPersonaWithLookups(
+    decl,
+    lookupsFromProgram({
+      kind: 'Program',
+      statements: [],
+      comments: [],
+      span: decl.span,
+    })
+  );
+}
 import { parse } from '../../src/parser';
 import type { CapabilityImplementationResolver } from '../../src/types';
 
@@ -164,16 +190,20 @@ describe('D1 — the signature becomes the shapes', () => {
     ).toEqual(['default', 'untyped', 'rest']);
   });
 
-  it('refuses async, type parameters and decorators on a signature', () => {
+  it('refuses async on a signature, and leaves type parameters and decorators to ADR-039', () => {
+    // A type parameter and a decorator were refused here as signature
+    // problems (E_SEMANTIC_065). They are refused on every declaration alike
+    // now — E_SEMANTIC_125 and 124, by compose/refused-forms — so the rewrite
+    // no longer reports them a second time under another code.
     const { problems } = desugarCapabilities(
-      programOf('async fn f<T>(a: String) -> { ok: Bool }'),
+      programOf('@x async fn f<T>(a: String) -> { ok: Bool }'),
       implementing('f')
     );
     expect(
       problems
         .filter((problem) => problem.kind === 'modifier')
         .map((problem) => (problem as { modifier: string }).modifier)
-    ).toEqual(['async', 'type parameter T']);
+    ).toEqual(['async']);
   });
 
   it('names an alias that leaves the shape vocabulary, and one that loops', () => {
@@ -312,15 +342,38 @@ describe('D3 — in a persona, fn declares and grants', () => {
 });
 
 describe('a nested persona', () => {
-  it('loses its fn too, though the outer member count is unchanged', () => {
-    const { program } = desugarCapabilities(
-      programOf(
-        'persona A {\n  intent: "x"\n  persona B {\n    intent: "y"\n    fn f(x: String) -> { y: String }\n  }\n}'
-      ),
-      implementing('f')
+  it('is refused before the rewrite can see it (E_SEMANTIC_126)', () => {
+    // The rewrite once descended into a nested persona to hoist its `fn`.
+    // A nested persona no longer parses, so that branch is gone; the parser's
+    // refusal is what stands in its place.
+    const parsed = parse(
+      'persona A {\n  intent: "x"\n  persona B {\n    intent: "y"\n    fn f(x: String) -> { y: String }\n  }\n}'
     );
-    expect(JSON.stringify(program)).not.toContain('MethodDeclaration');
-    expect(capabilities(program).map((c) => c.id.name)).toEqual(['f']);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors.map((error) => error.code)).toEqual([
+      'E_SEMANTIC_126',
+    ]);
+    const [outer] = parsed.value.program.statements as AST.PersonaDeclaration[];
+    expect(outer!.body.members.map((member) => member.kind)).toEqual([
+      'PropertyDeclaration',
+    ]);
+  });
+
+  it('fails closed in desugarPersona when one is spliced in by hand', () => {
+    const outer = programOf('persona A { intent: "x" }')
+      .statements[0] as AST.PersonaDeclaration;
+    const inner = programOf('persona B { intent: "y" }').statements[0];
+    const nested = {
+      ...outer,
+      body: {
+        ...outer.body,
+        members: [
+          ...outer.body.members,
+          inner,
+        ] as unknown as AST.PersonaMember[],
+      },
+    };
+    expect(() => desugarPersona(nested)).toThrow(/E_SEMANTIC_126/);
   });
 });
 

@@ -3,7 +3,7 @@
  */
 
 import { APIException } from '../middleware/error-handler.js';
-import { getArtifactOwnerId } from './artifact.service.js';
+import { getVisibleArtifactAccess } from './artifact.service.js';
 import type {
   CreateVersionInput,
   UpdateVersionInput,
@@ -210,25 +210,43 @@ function toVersionResponse(version: Version): VersionResponse {
  *
  * Versions carry the PCL source a loader will later parse, so only the owner
  * of the parent artifact may add, change or remove one. Fails closed: an
- * unknown artifact is a 404, a foreign artifact a 403.
+ * unknown artifact - or one the caller may not see - is a 404, a visible
+ * foreign artifact a 403.
  */
 async function assertArtifactOwnership(
   artifactId: string,
   userId: string
 ): Promise<void> {
-  const ownerId = await getArtifactOwnerId(artifactId);
+  const { isOwner } = await getVisibleArtifactAccess(artifactId, userId);
 
-  if (ownerId === null) {
-    throw new APIException(404, 'ARTIFACT_NOT_FOUND', 'Artifact not found');
-  }
-
-  if (ownerId !== userId) {
+  if (!isOwner) {
     throw new APIException(
       403,
       'FORBIDDEN',
       'You do not have permission to modify versions of this artifact'
     );
   }
+}
+
+/**
+ * Whether the viewer may read unpublished versions of an artifact, after
+ * checking they may see the artifact at all.
+ *
+ * A version is visible when its artifact is and either the version is
+ * published or the viewer owns the artifact. An unpublished artifact hides
+ * every version, published or not: publishing a version does not publish the
+ * artifact it belongs to.
+ */
+async function readerMaySeeUnpublished(
+  artifactId: string,
+  viewerId: string | undefined
+): Promise<boolean> {
+  const { isOwner } = await getVisibleArtifactAccess(artifactId, viewerId);
+  return isOwner;
+}
+
+function versionNotFound(message = 'Version not found'): APIException {
+  return new APIException(404, 'VERSION_NOT_FOUND', message);
 }
 
 /**
@@ -289,62 +307,48 @@ export async function createVersion(
 }
 
 /**
- * Get version by ID
- */
-export async function getVersionById(
-  versionId: string
-): Promise<VersionResponse> {
-  const version = await versionStore.findById(versionId);
-  if (!version) {
-    throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
-  }
-
-  return toVersionResponse(version);
-}
-
-/**
  * Get specific version of an artifact
  */
 export async function getArtifactVersion(
   artifactId: string,
-  versionString: string
+  versionString: string,
+  viewerId?: string
 ): Promise<VersionResponse> {
+  const seesUnpublished = await readerMaySeeUnpublished(artifactId, viewerId);
+
   // Handle "latest" keyword
   if (versionString === 'latest') {
     const latest = await versionStore.getLatestVersion(artifactId, true);
     if (!latest) {
-      throw new APIException(
-        404,
-        'VERSION_NOT_FOUND',
-        'No published versions found'
-      );
+      throw versionNotFound('No published versions found');
     }
     return toVersionResponse(latest);
   }
 
-  // Get specific version
+  // Get specific version. An unpublished version is not found for anyone but
+  // the owner - not forbidden, which would confirm it exists.
   const version = await versionStore.findByArtifactAndVersion(
     artifactId,
     versionString
   );
-  if (!version) {
-    throw new APIException(
-      404,
-      'VERSION_NOT_FOUND',
-      `Version ${versionString} not found`
-    );
+  if (!version || (!version.published && !seesUnpublished)) {
+    throw versionNotFound();
   }
 
   return toVersionResponse(version);
 }
 
 /**
- * List all versions of an artifact
+ * List the versions of an artifact the viewer may see
  */
 export async function listArtifactVersions(
-  artifactId: string
+  artifactId: string,
+  viewerId?: string
 ): Promise<ListVersionsResponse> {
-  const versions = await versionStore.listByArtifact(artifactId);
+  const seesUnpublished = await readerMaySeeUnpublished(artifactId, viewerId);
+  const versions = (await versionStore.listByArtifact(artifactId)).filter(
+    (version) => version.published || seesUnpublished
+  );
 
   return {
     versions: versions.map(toVersionResponse),
@@ -361,14 +365,16 @@ export async function updateVersion(
   input: UpdateVersionInput,
   userId: string
 ): Promise<VersionResponse> {
+  // The parent first: a stranger addressing a version of an unpublished
+  // artifact gets the same 404 as one addressing a missing artifact.
+  await assertArtifactOwnership(artifactId, userId);
+
   const version = await versionStore.findById(versionId);
   // A version addressed under an artifact it does not belong to does not exist
   // at that URL: answer 404 rather than acting on another artifact's version.
   if (!version || version.artifactId !== artifactId) {
-    throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
+    throw versionNotFound();
   }
-
-  await assertArtifactOwnership(version.artifactId, userId);
 
   // Update version
   const updates: Partial<Version> = {};
@@ -398,23 +404,37 @@ export async function deleteVersion(
   versionId: string,
   userId: string
 ): Promise<void> {
+  await assertArtifactOwnership(artifactId, userId);
+
   const version = await versionStore.findById(versionId);
   if (!version || version.artifactId !== artifactId) {
-    throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
+    throw versionNotFound();
   }
-
-  await assertArtifactOwnership(version.artifactId, userId);
 
   await versionStore.delete(versionId);
 }
 
 /**
  * Track version download
+ *
+ * Addressed under its artifact, and checked against it: the route used to
+ * read `:versionId` alone, so any version of any artifact - unpublished ones
+ * included - could be counted, and probed for existence, through any URL.
  */
-export async function trackVersionDownload(versionId: string): Promise<void> {
+export async function trackVersionDownload(
+  artifactId: string,
+  versionId: string,
+  viewerId?: string
+): Promise<void> {
+  const seesUnpublished = await readerMaySeeUnpublished(artifactId, viewerId);
+
   const version = await versionStore.findById(versionId);
-  if (!version) {
-    throw new APIException(404, 'VERSION_NOT_FOUND', 'Version not found');
+  if (
+    !version ||
+    version.artifactId !== artifactId ||
+    (!version.published && !seesUnpublished)
+  ) {
+    throw versionNotFound();
   }
 
   await versionStore.incrementDownloads(versionId);
@@ -422,17 +442,29 @@ export async function trackVersionDownload(versionId: string): Promise<void> {
 
 /**
  * Get latest version of an artifact
+ *
+ * `publishedOnly: false` widens the answer to unpublished versions for the
+ * owner of the artifact only. Anyone else asking for it receives the latest
+ * published version, as if they had not asked: the flag is a preference, not
+ * a permission.
  */
 export async function getLatestVersion(
   artifactId: string,
-  publishedOnly: boolean = true
+  publishedOnly: boolean = true,
+  viewerId?: string
 ): Promise<VersionResponse> {
-  const latest = await versionStore.getLatestVersion(artifactId, publishedOnly);
+  const seesUnpublished = await readerMaySeeUnpublished(artifactId, viewerId);
+  const effectivePublishedOnly = publishedOnly || !seesUnpublished;
+
+  const latest = await versionStore.getLatestVersion(
+    artifactId,
+    effectivePublishedOnly
+  );
   if (!latest) {
-    throw new APIException(
-      404,
-      'VERSION_NOT_FOUND',
-      publishedOnly ? 'No published versions found' : 'No versions found'
+    throw versionNotFound(
+      effectivePublishedOnly
+        ? 'No published versions found'
+        : 'No versions found'
     );
   }
 

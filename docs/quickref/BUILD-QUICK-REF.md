@@ -4,7 +4,7 @@
 
 ```bash
 # Initialize project
-pcl init [name] [--force] [--verbose]
+pcl init [name] [--force] [--description <text>] [--author <name>] [--license <id>]
 
 # Build project
 pcl build [--target <target>] [--config <path>] [--watch] [--verbose]
@@ -93,7 +93,7 @@ pcl build
 
 ```bash
 pcl install --production
-pcl build --minify
+pcl build   # minified with "minify": true under "build" in pcl.json
 ```
 
 ## Directory Structure

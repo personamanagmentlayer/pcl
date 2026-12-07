@@ -54,7 +54,10 @@ team SecurityReview {
 }
 `;
 
-/** `merge: { ... }` is a configuration, which the targets spell `custom`. */
+/**
+ * `merge: { ... }` is a configuration block no runtime applies (ADR-028 D7):
+ * the analyzer refuses it with E_SEMANTIC_081 and so does every target.
+ */
 const CUSTOM_MERGE = `
 persona A { intent: "a" }
 persona B { intent: "b" }
@@ -180,29 +183,14 @@ describe('the rest of the team survives every target', () => {
     ['YAML', (p: AST.Program) => generateYAML(p)],
     ['TypeScript', (p: AST.Program) => generateTypeScript(p)],
     ['Markdown', (p: AST.Program) => generateMarkdown(p)],
-  ] as const)('%s spells a merge configuration "custom"', (_label, emit) => {
-    // `merge: { mode: debate, … }` is a MergeConfigNode. No target renders its
-    // fields, so each reports the mode it can honestly name rather than one it
-    // cannot.
-    expect(emit(programOf(CUSTOM_MERGE))).toContain('custom');
+  ] as const)('%s refuses a merge configuration block', (_label, emit) => {
+    // `merge: { mode: debate, … }` is a MergeConfigNode. Until 2026-10-10 two
+    // targets called it `primary`, then every target called it `custom` —
+    // which ADR-028 made a real mode, naming a project strategy. The runtime
+    // never applied the block (the team merged by primary), so no target may
+    // describe it as a team that works: each refuses, as the analyzer does.
+    expect(() => emit(programOf(CUSTOM_MERGE))).toThrow(/E_SEMANTIC_081/);
   });
-
-  it.each([
-    ['TypeScript', (p: AST.Program) => generateTypeScript(p)],
-    ['Markdown', (p: AST.Program) => generateMarkdown(p)],
-  ] as const)(
-    '%s does not claim a merge configuration merges by primary',
-    (_label, emit) => {
-      // Until 2026-10-10 both left `mergeMode` at its default when the mode was
-      // a configuration — so a team declaring a debate compiled to a config
-      // that said `primary`. Not a missing field: a wrong value, naming a real
-      // and different strategy, in the artefact a host runs from.
-      const emitted = emit(programOf(CUSTOM_MERGE));
-
-      expect(emitted).not.toContain("mergeMode: 'primary'");
-      expect(emitted).not.toContain('**Merge Mode:** primary');
-    }
-  );
 
   it('still reports a simple merge mode as itself', () => {
     // The guard above must not be satisfied by calling everything `custom`.

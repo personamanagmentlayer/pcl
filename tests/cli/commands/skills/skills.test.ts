@@ -15,6 +15,7 @@ import {
   infoCommand,
 } from '../../../../src/cli/commands/skills';
 import {
+  agentSkillsProblems,
   loadSkillFromFile,
   parseSkillMd,
   toSkillMd,
@@ -25,6 +26,12 @@ import {
 vi.mock('fs');
 vi.mock('fs/promises');
 vi.mock('../../../../src/skills/skill-loader');
+
+// The Agent Skills rules are what `validate` checks, not a dependency to
+// stub: the real ones run under the mocked loader.
+const { agentSkillsProblems: realAgentSkillsProblems } = await vi.importActual<
+  typeof import('../../../../src/skills/skill-loader')
+>('../../../../src/skills/skill-loader');
 
 describe('PCL Skills Management Commands', () => {
   let consoleLogSpy: any;
@@ -41,6 +48,7 @@ describe('PCL Skills Management Commands', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(agentSkillsProblems).mockImplementation(realAgentSkillsProblems);
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     processExitSpy = vi.spyOn(process, 'exit').mockImplementation(((
@@ -107,7 +115,8 @@ describe('PCL Skills Management Commands', () => {
         return (callCount === 1 ? ['skill1'] : ['SKILL.md']) as any;
       });
 
-      await importCommand('/source/', { recursive: true });
+      // A directory is searched at every depth, with no option to ask for it.
+      await importCommand('/source/', {});
 
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Scanning')
@@ -233,17 +242,25 @@ describe('PCL Skills Management Commands', () => {
       );
     });
 
-    it('should use specified format', async () => {
+    it('writes what toSkillMd renders by default, and says which format', async () => {
       vi.mocked(existsSync).mockReturnValue(true);
       vi.mocked(loadSkillFromFile).mockResolvedValue(mockSkill);
       vi.mocked(toSkillMd).mockReturnValue('# Skill content');
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
 
-      await exportCommand('/source/skill.md', { format: 'agentskills' });
+      await exportCommand('/source/skill.md', {});
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Format: agentskills')
+      expect(writeFile).toHaveBeenCalledWith(
+        expect.any(String),
+        '# Skill content',
+        'utf-8'
+      );
+      // The default is Claude Code's format, written by toSkillMd; the
+      // other two writers are held to golden files in
+      // tests/skills/skill-formats.test.ts.
+      expect(consoleLogSpy.mock.calls.flat().join('\n')).toContain(
+        'Format: claude-code'
       );
     });
 

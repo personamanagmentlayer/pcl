@@ -18,6 +18,7 @@ import {
   initConfigDir,
   hasConfig,
   getConfigPath,
+  REGISTRY_PASSWORD_ENV,
   type CLIConfig,
 } from '../../../src/cli/config/registry';
 
@@ -556,7 +557,6 @@ describe('Registry Configuration', () => {
               port: 5432,
               database: 'pcl_test',
               user: 'testuser',
-              password: 'testpass',
             },
           },
         },
@@ -569,6 +569,55 @@ describe('Registry Configuration', () => {
 
       expect(backend).toBeDefined();
       expect(backend.constructor.name).toBe('PostgreSQLBackend');
+    });
+
+    test('takes the postgres password from PCL_REGISTRY_PASSWORD', async () => {
+      const config: CLIConfig = {
+        registry: {
+          backends: {
+            postgres: { type: 'postgres', host: 'localhost', database: 'pcl' },
+          },
+        },
+      };
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify(config));
+      const previous = process.env[REGISTRY_PASSWORD_ENV];
+      process.env[REGISTRY_PASSWORD_ENV] = 'from-the-environment';
+      try {
+        const backend = await createBackend('postgres');
+
+        expect(
+          (backend as unknown as { config: { password: string } }).config
+            .password
+        ).toBe('from-the-environment');
+      } finally {
+        if (previous === undefined) delete process.env[REGISTRY_PASSWORD_ENV];
+        else process.env[REGISTRY_PASSWORD_ENV] = previous;
+      }
+    });
+
+    test('refuses a configuration that stores a password, without echoing it', async () => {
+      const config: CLIConfig = {
+        registry: {
+          backends: {
+            postgres: {
+              type: 'postgres',
+              host: 'localhost',
+              database: 'pcl',
+              password: 'stored-in-clear',
+            },
+          },
+        },
+      };
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify(config));
+
+      const attempt = createBackend('postgres');
+
+      await expect(attempt).rejects.toThrow(REGISTRY_PASSWORD_ENV);
+      await expect(createBackend('postgres')).rejects.not.toThrow(
+        'stored-in-clear'
+      );
     });
 
     test('uses default values for postgres options', async () => {

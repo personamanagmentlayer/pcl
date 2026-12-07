@@ -10,12 +10,13 @@
 > and has tests for them; it holds no certification and runs no conformance
 > suite from any of the standards bodies named here.
 >
-> **Most of this surface has no launcher.** RFC 7807 responses, the Prometheus
+> **The HTTP surface has a launcher.** RFC 7807 responses, the Prometheus
 > endpoint, the SLO routes and the health probes all live in `src/http`, and
-> the package ships two binaries — `pcl` and `pcl-lsp`. There is no
-> `pcl serve`. Everything below is therefore a **library mechanism**, exercised
-> by the test suite, and not a service a reader can start and query. The
-> validation section at the end used to tell you to `curl localhost:3000`.
+> `pcl serve http` starts that server (ADR-033; default bind `127.0.0.1:3000`,
+> `JWT_SECRET` required unless `NODE_ENV=development`). The SLO, cost and
+> profiler routes need the `operator` role; the health probes and `/metrics`
+> stay anonymous. The claims below are exercised by the test suite, which is
+> what the validation section at the end runs.
 
 ## Overview
 
@@ -522,11 +523,10 @@ Two honest qualifications, both of which the percentage hid:
 
 ## How to check these claims
 
-The commands that used to be here were `curl http://localhost:3000/...`. **The
-package has no command that starts that server**, so they could not be run by
-a reader — which is exactly how an unverifiable claim survives.
-
-What can be run is the suite that exercises the same code:
+The commands that used to be here were `curl http://localhost:3000/...`, written
+when no command started that server. `pcl serve http` does now; the suite below
+is still the check that is exact about each claim, because it asserts the shapes
+rather than eyeballing a response:
 
 ```bash
 npx vitest run tests/http/middleware/error-handler.test.ts  # RFC 7807 shape

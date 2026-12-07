@@ -19,6 +19,7 @@ import {
   SpanKind,
   Context,
 } from '@opentelemetry/api';
+import { packageVersion } from '../package-version.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -56,7 +57,7 @@ export class TracingInstrumentation {
   private readonly tracer;
 
   constructor(tracerName: string = 'pcl-runtime') {
-    this.tracer = trace.getTracer(tracerName, '1.0.0');
+    this.tracer = trace.getTracer(tracerName, packageVersion());
   }
 
   /**

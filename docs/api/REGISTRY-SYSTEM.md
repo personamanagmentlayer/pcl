@@ -1,6 +1,6 @@
 # PCL Registry System v2.0
 
-**Enterprise-Grade Multi-Backend Registry for AI Personas**
+**Multi-Backend Registry for AI Personas**
 
 ## Overview
 
@@ -14,7 +14,7 @@ The PCL Registry System is a production-ready, multi-backend storage solution fo
 - **Full CRUD Operations**: Create, Read, Update, Delete, Purge with soft-delete support
 - **Advanced Querying**: Filter by type, tags, skills, author, organization with sorting and pagination
 - **Version Management**: Semantic versioning with complete history tracking
-- **Transaction Support**: ACID-compliant transactions across all backends
+- **Transaction Support**: transactional operations (`src/transactions`)
 - **Type Safety**: Full TypeScript type system with branded types
 - **Error Handling**: Comprehensive error hierarchy with context
 - **Full-Text Search**: FTS5 (SQLite) and trigram matching (PostgreSQL)
@@ -62,12 +62,14 @@ The PCL Registry System is a production-ready, multi-backend storage solution fo
 **Use Case**: Testing, development, ephemeral storage
 
 **Features**:
+
 - In-memory HashMap storage
 - Zero configuration required
 - Transaction simulation with rollback
 - 100% feature parity with database backends
 
 **Usage**:
+
 ```typescript
 import { MemoryBackend } from '@pcl/registry';
 
@@ -93,6 +95,7 @@ const artifact = await backend.create({
 **Use Case**: Production deployments, enterprise applications, high-concurrency workloads
 
 **Features**:
+
 - ACID transactions with full isolation
 - Connection pooling (max 20 connections, configurable)
 - Optimized indexes (B-tree, GIN, trigram)
@@ -102,6 +105,7 @@ const artifact = await backend.create({
 - Multi-tenancy ready (organizations, users)
 
 **Schema Highlights**:
+
 - 9 tables: `artifacts`, `versions`, `tags`, `skills`, `keywords`, `dependencies`, `organizations`, `users`, `audit_log`
 - 20+ indexes for performance
 - Stored functions: `increment_downloads()`, `increment_stars()`, `increment_views()`
@@ -109,6 +113,7 @@ const artifact = await backend.create({
 - Version snapshot triggers
 
 **Usage**:
+
 ```typescript
 import { PostgreSQLBackend } from '@pcl/registry';
 
@@ -126,6 +131,7 @@ await backend.connect();
 ```
 
 **Performance**:
+
 - Read latency: <10ms (p95, cached)
 - Write latency: <50ms (p95)
 - Connection pool: 20 max connections
@@ -136,6 +142,7 @@ await backend.connect();
 **Use Case**: Local development, embedded applications, single-server deployments, desktop apps
 
 **Features**:
+
 - File-based storage (single `.db` file)
 - WAL mode for better concurrency
 - FTS5 full-text search with Porter stemming
@@ -144,12 +151,14 @@ await backend.connect();
 - Zero configuration
 
 **Schema Highlights**:
+
 - FTS5 virtual table: `artifacts_fts` with automatic sync triggers
 - Views: `artifacts_full`, `artifacts_published`
 - Optimized indexes for common queries
 - WAL mode enabled by default
 
 **Usage**:
+
 ```typescript
 import { SQLiteBackend } from '@pcl/registry';
 
@@ -163,6 +172,7 @@ await backend.connect();
 ```
 
 **Performance**:
+
 - Read latency: <5ms (p95, local file)
 - Write latency: <20ms (p95, WAL mode)
 - Database size: Compact (10-100MB for thousands of artifacts)
@@ -173,6 +183,7 @@ await backend.connect();
 **Use Case**: Document-oriented storage, flexible schemas, horizontal scaling
 
 **Features** (planned):
+
 - Aggregation pipelines for complex queries
 - Change streams for real-time updates
 - Multi-document ACID transactions
@@ -353,8 +364,12 @@ if (txResult.ok) {
 
   try {
     // Perform multiple operations
-    await backend.create({ /* ... */ });
-    await backend.update(id, { /* ... */ });
+    await backend.create({
+      /* ... */
+    });
+    await backend.update(id, {
+      /* ... */
+    });
 
     // Commit transaction
     await tx.commit();
@@ -380,7 +395,10 @@ const versionResult = await backend.createVersion({
 // List all versions
 const versionsResult = await backend.listVersions(artifact.id);
 if (versionsResult.ok) {
-  console.log('Versions:', versionsResult.value.map(v => v.version));
+  console.log(
+    'Versions:',
+    versionsResult.value.map((v) => v.version)
+  );
 }
 
 // Get specific version
@@ -430,7 +448,7 @@ sqlite3 pcl-registry.db < migrations/sqlite/001_initial_schema.sql
 ## Performance Benchmarks (Target)
 
 | Operation | Memory | PostgreSQL | SQLite | MongoDB |
-|-----------|--------|------------|--------|---------|
+| --------- | ------ | ---------- | ------ | ------- |
 | Create    | <1ms   | <50ms      | <20ms  | TBD     |
 | Read (ID) | <1ms   | <10ms      | <5ms   | TBD     |
 | Query     | <5ms   | <50ms      | <30ms  | TBD     |

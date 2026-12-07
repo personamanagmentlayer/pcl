@@ -10,6 +10,7 @@
  */
 
 import type * as AST from '../ast';
+import { ACCESS_PREDICATES } from '../access/vocabulary';
 import { parseCommandBody } from '../commands/parse';
 import {
   Lexer,
@@ -17,9 +18,11 @@ import {
   TokenType,
   getOperatorPrecedence,
   isAssignmentOperator,
+  isBinaryOperator,
   isIdentifier,
 } from '../lexer';
 import type {
+  ComparisonOp,
   DeclaredBackoffStrategy,
   PCLError,
   Position,
@@ -30,9 +33,29 @@ import {
   DURATION_UNITS,
   Err,
   ErrorCode,
+  HOOK_TYPES,
   Ok,
   PCLError as createError,
+  RISK_SPELLINGS,
 } from '../types';
+import {
+  decoratorRefusal,
+  nestedPersonaRefusal,
+  personaLiteralRefusal,
+  skillReferenceRefusal,
+  type RefusedForm,
+} from '../compose/refused-forms';
+
+/**
+ * What is left of a compound token once its leading `>` has closed a type
+ * argument list (see `expectClosingAngle`).
+ */
+const ANGLE_REMAINDER: ReadonlyMap<TokenType, TokenType> = new Map([
+  [TokenType.GT_GT, TokenType.GT],
+  [TokenType.GT_GT_GT, TokenType.GT_GT],
+  [TokenType.GT_EQ, TokenType.EQ],
+  [TokenType.GT_GT_EQ, TokenType.GT_EQ],
+]);
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PARSER OPTIONS
@@ -103,6 +126,29 @@ const CONTROL_STATEMENT_KEYWORDS: ReadonlySet<string> = new Set([
 const VARIABLE_KEYWORDS: ReadonlySet<string> = new Set(['let', 'const', 'var']);
 
 /**
+ * Keywords after which an `@x` at statement level is a decorator rather than
+ * a command (`parseStatement`). The decorator is still refused (ADR-039); this
+ * only decides which construct the author wrote.
+ */
+const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set([
+  'persona',
+  'team',
+  'workflow',
+  'skill',
+  'type',
+  'interface',
+  'enum',
+  'fn',
+  'async',
+  'let',
+  'const',
+  'var',
+  'import',
+  'export',
+  'module',
+]);
+
+/**
  * A usable identifier from a quoted declaration name.
  *
  * Only ever used to make the diagnostic concrete: `persona "Auth API Builder"`
@@ -130,6 +176,8 @@ export class Parser {
   private readonly errors: PCLError[] = [];
   private readonly warnings: PCLError[] = [];
   private comments: AST.Comment[] = [];
+  /** The persona whose body is being read, for E_SEMANTIC_126. */
+  private enclosingPersona: string | null = null;
 
   private readonly source: string;
   private readonly preserveComments: boolean;
@@ -181,8 +229,20 @@ export class Parser {
       );
     }
 
-    // Parse
-    const statements = this.parseStatements();
+    // Parse. Without recovery the first refusal ends the parse, and it is
+    // *returned*: the contract is a Result, and a thrown PCLError is a plain
+    // object no caller's `catch (e: Error)` expects. Every refusal is pushed
+    // onto `this.errors` before it is thrown, which is how it is told apart
+    // from a genuine defect — that one still propagates.
+    let statements: AST.Statement[];
+    try {
+      statements = this.parseStatements();
+    } catch (thrown) {
+      if (this.errors.includes(thrown as PCLError)) {
+        return Err([...this.errors]);
+      }
+      throw thrown;
+    }
 
     const program: AST.Program = {
       kind: 'Program',
@@ -234,11 +294,22 @@ export class Parser {
 
     if (this.isAtEnd()) return null;
 
-    // Decorators
+    // `@x` opens a command unless a declaration follows it. Decorators were
+    // read first, unconditionally, so `@review "x"` lost its `@review` to a
+    // decorator attempt and the command vanished without a diagnostic.
+    // A decorator that does not parse is reported as it always was.
+    const mark = this.current;
+    const errorMark = this.errors.length;
     const decorators = this.parseDecorators();
 
     // Modifiers
     const modifiers = this.parseModifiers();
+
+    if (decorators.length > 0 && !this.isDeclarationStart()) {
+      this.current = mark;
+      this.errors.splice(errorMark);
+      return this.parseCommandStatement();
+    }
 
     // `capability Search { … }` is contextual: the word is not reserved, so a
     // file that uses it as an identifier still parses (the rule `verify` and
@@ -298,24 +369,41 @@ export class Parser {
           if (this.checkKeyword('fn')) {
             return this.parseFunctionDeclaration(decorators, modifiers, true);
           }
+          this.refuseDanglingDecorators(decorators);
           this.error('Expected "fn" after "async"');
           return null;
         case 'let':
         case 'const':
         case 'var':
+          this.refuseDanglingModifiers(modifiers, keyword);
           return this.parseVariableDeclaration(decorators);
+        // These three carry no decorators and no modifiers: one written
+        // before them is refused here, where it is seen, rather than dropped
+        // with the parse.
         case 'import':
+          this.refuseDanglingDecorators(decorators);
+          this.refuseDanglingModifiers(modifiers, 'import');
           return this.parseImportDeclaration();
         case 'export':
+          this.refuseDanglingDecorators(decorators);
+          this.refuseDanglingModifiers(modifiers, 'export');
           return this.parseExportDeclaration();
         case 'module':
+          this.refuseDanglingDecorators(decorators);
+          this.refuseDanglingModifiers(modifiers, 'module');
           return this.parseModuleDeclaration();
       }
 
       if (CONTROL_STATEMENT_KEYWORDS.has(keyword)) {
+        this.refuseDanglingModifiers(modifiers, keyword);
         return this.parseControlStatement(keyword);
       }
     }
+
+    // Nothing below carries a modifier either: a command, a block, an
+    // expression. Each is refused at its own span by the analyzer or the
+    // command parser; the modifier is refused here, before it is lost.
+    this.refuseDanglingModifiers(modifiers, this.peek().value);
 
     // Command statements (/ or @)
     if (this.check(TokenType.COMMAND_PREFIX) || this.check(TokenType.AT)) {
@@ -329,6 +417,81 @@ export class Parser {
 
     // Expression statement
     return this.parseExpressionStatement();
+  }
+
+  /**
+   * Refuses modifiers nothing carries (E_SEMANTIC_132): before `import`,
+   * `export`, `module`, `let`, a statement or an expression the parse holds
+   * no modifier list for, so one written there used to vanish — and
+   * `priv export persona Q` exported Q, settling a contradiction toward the
+   * more permissive reading with no word said.
+   */
+  private refuseDanglingModifiers(
+    modifiers: readonly AST.Modifier[],
+    before: string
+  ): void {
+    for (const modifier of modifiers) {
+      const fix =
+        before === 'export'
+          ? modifier.type === 'priv'
+            ? `Choose one: remove 'export' to keep it private, or remove 'priv' to export it — a declaration is private unless it is exported (ADR-035)`
+            : `Remove '${modifier.type}': \`export\` is what makes a declaration visible (ADR-035)`
+          : `Remove '${modifier.type}': a modifier belongs to the declaration it precedes, and \`${before}\` carries none`;
+      this.errors.push(
+        createError(
+          ErrorCode.SEMANTIC_MODIFIER_WITHOUT_DECLARATION,
+          `'${modifier.type}' before \`${before}\` modifies nothing: it would be dropped\n\nSuggestion: ${fix}`,
+          { span: modifier.span }
+        )
+      );
+    }
+  }
+
+  /** True when the current token opens a top-level declaration. */
+  private isDeclarationStart(): boolean {
+    const token = this.peek();
+    if (token.type === TokenType.KEYWORD) {
+      return DECLARATION_KEYWORDS.has(token.value);
+    }
+    const next = this.peekNext();
+    return (
+      token.type === TokenType.IDENTIFIER &&
+      (token.value === 'capability' || token.value === 'router') &&
+      next !== undefined &&
+      isIdentifier(next)
+    );
+  }
+
+  /**
+   * Refuses decorators nothing carries (E_SEMANTIC_124, ADR-039): before
+   * `import`, `export` or `module`, or before the `}` that closes a body. The
+   * analyzer refuses every other decorator from the node that holds it; these
+   * would otherwise leave with the parse and never be seen.
+   */
+  private refuseDanglingDecorators(decorators: readonly AST.Decorator[]): void {
+    for (const decorator of decorators) {
+      this.refuse(
+        decoratorRefusal(
+          decorator.name.parts.map((part) => part.name).join('::'),
+          decorator.span
+        )
+      );
+    }
+  }
+
+  /**
+   * Records a refused form (ADR-039) without throwing: the parse goes on. The
+   * words are the analyzer's to the letter — one condition reads the same
+   * whichever phase saw it — so the position is the span's, not the text's.
+   */
+  private refuse(form: RefusedForm): void {
+    this.errors.push(
+      createError(
+        form.code,
+        `${form.message}\n\nSuggestion: ${form.suggestion}`,
+        { span: form.span }
+      )
+    );
   }
 
   /** One statement introduced by a keyword of {@link CONTROL_STATEMENT_KEYWORDS}. */
@@ -453,8 +616,15 @@ export class Parser {
       this.expect(TokenType.RPAREN, 'Expected ")" after the required skills');
     }
 
-    // Body
-    const body = this.parsePersonaBody();
+    // Body. The name is kept while it is read, for a nested persona's refusal.
+    const outer = this.enclosingPersona;
+    this.enclosingPersona = id.name;
+    let body: AST.PersonaBody;
+    try {
+      body = this.parsePersonaBody();
+    } finally {
+      this.enclosingPersona = outer;
+    }
 
     return {
       kind: 'PersonaDeclaration',
@@ -493,14 +663,69 @@ export class Parser {
   }
 
   private parsePersonaMember(): AST.PersonaMember | null {
+    // Hook declarations (@onActivate(notify), ADR-027). Tested before the
+    // decorators: `parseDecorators` stops at a hook, so the branch that
+    // looked for a hook among them could never be reached.
+    if (this.isHookAt()) return this.parseHookDeclaration();
+    if (this.isRiskAt()) return this.parseRiskDeclaration();
+
     const decorators = this.parseDecorators();
-    const modifiers = this.parseModifiers();
-
-    // Hook declarations (@onActivate, etc.)
-    if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
-      return this.parseHookDeclaration(decorators[0]);
+    if (this.check(TokenType.RBRACE)) {
+      this.refuseDanglingDecorators(decorators);
+      return null;
     }
+    const modifiers = this.parseModifiers();
+    const before = this.peek().value;
+    const member = this.parsePersonaMemberAfter(decorators, modifiers);
+    this.refuseUncarriedDecorators(decorators, member);
+    // A nested persona carries its modifiers into a declaration refused whole
+    // (E_SEMANTIC_126); reporting them again would be a cascade.
+    if (before !== 'persona') {
+      this.refuseUncarriedModifiers(modifiers, member, before);
+    }
+    return member;
+  }
 
+  /**
+   * Refuses modifiers the member parsed after them does not hold
+   * (`E_SEMANTIC_132`): `override verify { }` or `final skills { }` left the
+   * modifier with the parse, so a marker asserting something about the member
+   * vanished without a word.
+   */
+  private refuseUncarriedModifiers(
+    modifiers: readonly AST.Modifier[],
+    member: unknown,
+    before: string
+  ): void {
+    if (modifiers.length === 0) return;
+    const carried =
+      typeof member === 'object' &&
+      member !== null &&
+      (member as { modifiers?: unknown }).modifiers === modifiers;
+    if (!carried) this.refuseDanglingModifiers(modifiers, before);
+  }
+
+  /**
+   * Refuses decorators the member parsed after them does not hold: most block
+   * members (`skills { }`, `verify { }`, `members: […]`) take none, and the
+   * decorators before them used to leave with the parse, unseen.
+   */
+  private refuseUncarriedDecorators(
+    decorators: readonly AST.Decorator[],
+    member: unknown
+  ): void {
+    if (decorators.length === 0) return;
+    const carried =
+      typeof member === 'object' &&
+      member !== null &&
+      (member as { decorators?: unknown }).decorators === decorators;
+    if (!carried) this.refuseDanglingDecorators(decorators);
+  }
+
+  private parsePersonaMemberAfter(
+    decorators: AST.Decorator[],
+    modifiers: AST.Modifier[]
+  ): AST.PersonaMember | null {
     if (this.isImperativeMemberStart()) {
       return this.parseImperativeMember(decorators);
     }
@@ -561,19 +786,99 @@ export class Parser {
       return this.parsePersonaCapabilitiesDeclaration();
     }
 
+    // `access { … }` is contextual like `verify` and `providers`: the word is
+    // not reserved, so a persona property named `access` still parses — the
+    // brace decides, as it does for every block member (ADR-015 D2).
+    if (this.checkContextual('access', TokenType.LBRACE)) {
+      return this.parsePersonaAccessDeclaration();
+    }
+
+    // `approval { … }` (ADR-031): contextual too — the brace decides.
+    if (this.checkContextual('approval', TokenType.LBRACE)) {
+      return this.parsePersonaApprovalDeclaration();
+    }
+
+    // `memory { }`, `share { }` and `cache: …` (ADR-020): contextual like
+    // `access`, so a property of the same name still parses — the brace (or,
+    // for `cache`, a call after the colon) decides.
+    if (this.checkContextual('memory', TokenType.LBRACE)) {
+      return this.parseSettingsBlock('memory');
+    }
+    if (this.checkContextual('share', TokenType.LBRACE)) {
+      return this.parseSettingsBlock('share');
+    }
+    if (
+      this.checkContextual('cache', TokenType.COLON) &&
+      this.peekAhead(3)?.type === TokenType.LPAREN
+    ) {
+      const start = this.peek().span.start;
+      this.advance(); // `cache`
+      this.advance(); // `:`
+      const value = this.parseSettingValue();
+      this.consumeOptionalSemicolon();
+      return {
+        kind: 'PersonaCacheDeclaration',
+        value,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
     // Method (fn keyword)
     if (this.checkKeyword('fn') || this.checkKeyword('async')) {
       const isAsync = this.matchKeyword('async');
       return this.parseMethodDeclaration(decorators, modifiers, isAsync);
     }
 
-    // Nested persona
+    // A persona inside a persona was parsed, kept, and read by nothing: the
+    // analyzer, the runtime and every target walk top-level declarations, so
+    // `Inner` existed nowhere. It is parsed whole so the rest of the body still
+    // reads, then refused and dropped (E_SEMANTIC_126, ADR-039 D3).
     if (this.checkKeyword('persona')) {
-      return this.parsePersonaDeclaration(decorators, modifiers);
+      const nested = this.parsePersonaDeclaration(decorators, modifiers);
+      this.refuse(
+        nestedPersonaRefusal(
+          nested.id.name,
+          this.enclosingPersona,
+          this.makeSpan(nested.span.start, nested.id.span.end)
+        )
+      );
+      return null;
     }
 
     // Property
-    return this.parsePropertyDeclaration(decorators, modifiers);
+    return this.parseValuedProperty(decorators, modifiers);
+  }
+
+  /**
+   * A body property, which must carry a value or a type.
+   *
+   * `persona Test { intent }` used to be a property with neither, accepted by
+   * the parser and the analyzer alike: a declaration that said nothing, with
+   * no diagnostic. It is reported at the name, without throwing, so the rest
+   * of the body still parses. A workflow body refuses the same thing in its
+   * own words (`parseWorkflowMember`).
+   */
+  private parseValuedProperty(
+    decorators: AST.Decorator[],
+    modifiers: AST.Modifier[]
+  ): AST.PropertyDeclaration {
+    const property = this.parsePropertyDeclaration(decorators, modifiers);
+    if (
+      property.type === null &&
+      property.initializer === null &&
+      property.name.name !== '__error__'
+    ) {
+      const { name } = property;
+      this.errors.push(
+        createError(
+          ErrorCode.PARSE_INVALID_SYNTAX,
+          `Property "${name.name}" has no value at ${name.span.start.line}:${name.span.start.column}\n\n` +
+            `Suggestion: Write \`${name.name}: value\`, or \`${name.name}: Type\` to declare its type — a bare name declares nothing`,
+          { span: name.span }
+        )
+      );
+    }
+    return property;
   }
 
   private parsePropertyDeclaration(
@@ -618,8 +923,13 @@ export class Parser {
       // `{ a: String }` is an object type, `{ a: "x" }` an object value — so
       // they are disambiguated by looking at what is inside rather than
       // always reading them as a type, which made every nested value
-      // unwritable after a colon.
-      if (this.isTypeStart() && !this.looksLikeStructuredValue()) {
+      // unwritable after a colon. `(` is ambiguous the same way: an arrow
+      // function value or a function type, each refused under its own name.
+      if (
+        this.isTypeStart() &&
+        !this.looksLikeStructuredValue() &&
+        !(this.check(TokenType.LPAREN) && this.parenthesisOpensValue())
+      ) {
         type = this.parseType();
       } else {
         initializer = this.parseExpression();
@@ -659,6 +969,12 @@ export class Parser {
     let returnType: AST.TypeNode | null = null;
     if (this.match(TokenType.ARROW)) {
       returnType = this.parseType();
+    } else if (this.check(TokenType.COLON)) {
+      // `fn x(): T` is the TypeScript spelling, and a second spelling of one
+      // signature would be a trap in one of them (ADR-026 D1, ADR-040 D1).
+      this.error(
+        `"${name.name}" declares its result with ":" — a fn returns a shape with "->": fn ${name.name}(…) -> { field: Type }`
+      );
     }
 
     let body: AST.BlockStatement | null = null;
@@ -698,13 +1014,17 @@ export class Parser {
           span: token.span,
         });
       } else if (this.check(TokenType.AT)) {
-        this.advance();
+        // `@lib::review` named a library nothing resolves: it was kept as an
+        // item every consumer skipped. Refused, and dropped (E_SEMANTIC_128,
+        // ADR-039 D5); a skill comes from `requires(...)` or is prose.
+        const at = this.advance();
         const ref = this.parseQualifiedIdentifier();
-        items.push({
-          kind: 'RefSkill',
-          ref,
-          span: ref.span,
-        });
+        this.refuse(
+          skillReferenceRefusal(
+            ref.parts.map((part) => part.name),
+            this.makeSpan(at.span.start, ref.span.end)
+          )
+        );
       } else if (
         this.check(TokenType.IDENTIFIER) ||
         this.check(TokenType.PERSONA_ID) ||
@@ -960,6 +1280,7 @@ export class Parser {
       description,
       input,
       output,
+      origin: { kind: 'file' },
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -1021,6 +1342,673 @@ export class Parser {
     return {
       kind: 'PersonaCapabilitiesDeclaration',
       capabilities,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  // ── access { } (ADR-015) ───────────────────────────────────────────────────
+
+  /** The current token is the word `word`, reserved or not. */
+  private checkWord(word: string): boolean {
+    const token = this.peek();
+    return (
+      (token.type === TokenType.IDENTIFIER ||
+        token.type === TokenType.KEYWORD) &&
+      token.value === word
+    );
+  }
+
+  /**
+   * A word in an `access` or `approval` block, reserved or not (`topic`, `as`
+   * are keywords). An all-uppercase word lexes as PERSONA_ID — `capability
+   * WEB_SEARCH`, `agent(QA)` — and is a name here as in `parseIdentifier`.
+   */
+  private parseAccessWord(what: string): AST.Identifier {
+    const token = this.peek();
+    if (
+      token.type !== TokenType.IDENTIFIER &&
+      token.type !== TokenType.KEYWORD &&
+      token.type !== TokenType.PERSONA_ID
+    ) {
+      this.error(`Expected ${what}`);
+    }
+    this.advance();
+    return { kind: 'Identifier', name: token.value, span: token.span };
+  }
+
+  /**
+   * `access { path { … } url { … } subject: verified_by "id" on_request }`.
+   *
+   * Parsed generically and checked by the analyzer against the closed
+   * vocabulary of `src/access/vocabulary.ts`: a misspelt kind or predicate
+   * reaches the analyzer as the word written, with its span, rather than as an
+   * "Unexpected token" the author cannot map to the rule they meant.
+   */
+  /** `memory { key: value … }` / `share { … }` — raw settings (ADR-020). */
+  private parseSettingsBlock(
+    which: 'memory' | 'share'
+  ): AST.PersonaMemoryDeclaration | AST.PersonaShareDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // `memory` / `share`
+    this.expect(TokenType.LBRACE, `Expected "{" after "${which}"`);
+    const entries: AST.SettingEntry[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const entryStart = this.peek().span.start;
+      const key = this.parseIdentifier();
+      this.expect(TokenType.COLON, `Expected ":" after "${key.name}"`);
+      const value = this.parseSettingValue();
+      entries.push({
+        kind: 'SettingEntry',
+        key,
+        value,
+        span: this.makeSpan(entryStart, this.previous().span.end),
+      });
+      this.match(TokenType.COMMA);
+      this.consumeOptionalSemicolon();
+    }
+    this.expect(TokenType.RBRACE, `Expected "}" to end "${which}"`);
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind:
+        which === 'memory'
+          ? 'PersonaMemoryDeclaration'
+          : 'PersonaShareDeclaration',
+      entries,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * One value of a settings block: a word, a number, a string, a duration
+   * (`30d`), a list, or a call (`similar(0.9)`, `disk(retain: 30d)`).
+   */
+  private parseSettingValue(): AST.SettingValue {
+    const token = this.peek();
+    const start = token.span.start;
+
+    if (token.type === TokenType.STRING) {
+      const literal = this.parseStringLiteral();
+      return { kind: 'SettingString', value: literal.value, span: literal.span };
+    }
+
+    if (
+      token.type === TokenType.NUMBER_INT ||
+      token.type === TokenType.NUMBER_FLOAT
+    ) {
+      const unit = this.peekNext();
+      if (
+        unit !== undefined &&
+        (unit.type === TokenType.IDENTIFIER ||
+          unit.type === TokenType.PERSONA_ID) &&
+        (DURATION_UNITS as readonly string[]).includes(unit.value.toLowerCase())
+      ) {
+        const duration = this.parseDurationLiteral();
+        return { kind: 'SettingDuration', duration, span: duration.span };
+      }
+      const number = this.parseNumberLiteral();
+      return { kind: 'SettingNumber', value: number.value, span: number.span };
+    }
+
+    if (this.match(TokenType.LBRACKET)) {
+      const items: AST.SettingValue[] = [];
+      while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+        items.push(this.parseSettingValue());
+        if (!this.match(TokenType.COMMA)) break;
+      }
+      this.expect(TokenType.RBRACKET, 'Expected "]" to end the list');
+      return {
+        kind: 'SettingList',
+        items,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
+    const name = this.parseIdentifier();
+    if (!this.match(TokenType.LPAREN)) {
+      return { kind: 'SettingWord', name: name.name, span: name.span };
+    }
+    const args: AST.SettingArgument[] = [];
+    while (!this.check(TokenType.RPAREN) && !this.isAtEnd()) {
+      const argStart = this.peek().span.start;
+      let argName: string | null = null;
+      if (
+        (this.check(TokenType.IDENTIFIER) ||
+          this.check(TokenType.KEYWORD) ||
+          this.check(TokenType.PERSONA_ID)) &&
+        this.peekNext()?.type === TokenType.COLON
+      ) {
+        argName = this.advance().value;
+        this.advance(); // `:`
+      }
+      const value = this.parseSettingValue();
+      args.push({
+        kind: 'SettingArgument',
+        name: argName,
+        value,
+        span: this.makeSpan(argStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) break;
+    }
+    this.expect(TokenType.RPAREN, `Expected ")" after the arguments of "${name.name}"`);
+    return {
+      kind: 'SettingCall',
+      name: name.name,
+      arguments: args,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  // ── approval { } (ADR-031) ───────────────────────────────────────────────
+
+  /**
+   * `approval { default within 15m  role("x")  capability Deploy within 5m
+   * agent(Reviewer)  rule prod_write  handover gaining requester }`.
+   *
+   * Parsed generically, like `access { }`: the words reach the analyzer as
+   * written, with their spans, and the closed vocabulary is checked there
+   * (`E_SEMANTIC_094`), not reported as an unexpected token.
+   */
+  private parsePersonaApprovalDeclaration(): AST.PersonaApprovalDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `approval`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "approval"');
+
+    let defaultWithin: AST.DurationLiteral | null = null;
+    let decider: AST.ApprovalDecider | null = null;
+    const entries: AST.ApprovalEntry[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      if (this.match(TokenType.SEMICOLON) || this.match(TokenType.COMMA)) {
+        continue;
+      }
+
+      if (this.checkWord('default')) {
+        const at = this.peek();
+        this.advance();
+        if (!this.checkWord('within')) {
+          this.error('Expected "within <duration>" after "default", e.g. default within 15m');
+        }
+        this.advance();
+        if (defaultWithin !== null) {
+          this.errorAt('"default within" is declared twice in this approval block', at.span);
+        }
+        defaultWithin = this.parseDurationLiteral();
+        continue;
+      }
+
+      if (this.checkApprovalDecider()) {
+        const at = this.peek();
+        const parsed = this.parseApprovalDecider();
+        if (decider !== null) {
+          this.errorAt(
+            'The approval block declares its decider twice: write one of role("…"), agent(Persona) or requester',
+            at.span
+          );
+        }
+        decider = parsed;
+        continue;
+      }
+
+      entries.push(this.parseApprovalEntry());
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the approval block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaApprovalDeclaration',
+      defaultWithin,
+      decider,
+      entries,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `capability Deploy [within 15m] [role("x") | agent(P) | requester]`, in either order. */
+  private parseApprovalEntry(): AST.ApprovalEntry {
+    const start = this.peek().span.start;
+    const target = this.parseAccessWord('capability, rule or handover');
+    const nameToken = this.peek();
+    let name = this.parseAccessWord(`a name after "${target.name}"`);
+    // `capability ns::Deploy`: a qualified capability name.
+    while (this.check(TokenType.COLON_COLON)) {
+      this.advance();
+      const part = this.parseAccessWord('a name after "::"');
+      name = {
+        kind: 'Identifier',
+        name: `${name.name}::${part.name}`,
+        span: this.makeSpan(nameToken.span.start, part.span.end),
+      };
+    }
+
+    let within: AST.DurationLiteral | null = null;
+    let decider: AST.ApprovalDecider | null = null;
+    for (;;) {
+      if (this.checkWord('within')) {
+        const at = this.peek();
+        this.advance();
+        if (within !== null) this.errorAt('"within" is written twice for this entry', at.span);
+        within = this.parseDurationLiteral();
+        continue;
+      }
+      if (this.checkApprovalDecider()) {
+        const at = this.peek();
+        const parsed = this.parseApprovalDecider();
+        if (decider !== null) {
+          this.errorAt(
+            'An approval entry carries at most one decider: role("…"), agent(Persona) or requester (ADR-038)',
+            at.span
+          );
+        }
+        decider = parsed;
+        continue;
+      }
+      break;
+    }
+
+    return {
+      kind: 'ApprovalEntry',
+      target,
+      name,
+      within,
+      decider,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * Whether the next tokens open a decider. Contextual words, told apart by
+   * what follows: `role(` and `agent(`, or a bare `requester`.
+   */
+  private checkApprovalDecider(): boolean {
+    return (
+      this.checkContextual('role', TokenType.LPAREN) ||
+      this.checkContextual('agent', TokenType.LPAREN) ||
+      this.checkWord('requester')
+    );
+  }
+
+  /** `role("release-manager")`, `agent(Reviewer)` or `requester` (ADR-038). */
+  private parseApprovalDecider(): AST.ApprovalDecider {
+    const start = this.peek().span.start;
+    const word = this.advance().value;
+    if (word === 'requester') {
+      return {
+        kind: 'ApprovalRequester',
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+    if (word === 'agent') {
+      this.expect(TokenType.LPAREN, 'Expected "(" after "agent"');
+      const nameToken = this.peek();
+      let persona = this.parseAccessWord(
+        'the persona that decides, e.g. agent(SafetyReviewer)'
+      );
+      // `agent(ns::Reviewer)`: a persona declared in a module.
+      while (this.check(TokenType.COLON_COLON)) {
+        this.advance();
+        const part = this.parseAccessWord('a name after "::"');
+        persona = {
+          kind: 'Identifier',
+          name: `${persona.name}::${part.name}`,
+          span: this.makeSpan(nameToken.span.start, part.span.end),
+        };
+      }
+      this.expect(
+        TokenType.RPAREN,
+        'Expected ")" after the persona: agent(SafetyReviewer) names one persona'
+      );
+      return {
+        kind: 'ApprovalAgent',
+        persona,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+    this.expect(TokenType.LPAREN, 'Expected "(" after "role"');
+    if (!this.check(TokenType.STRING)) {
+      this.error('Expected the role as a string, e.g. role("release-manager")');
+    }
+    const value = this.parseStringLiteral();
+    this.expect(TokenType.RPAREN, 'Expected ")" after the role');
+    return {
+      kind: 'ApprovalRole',
+      value,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `approval("reason", 30m, role("x") | agent(P) | requester)`, `within` optional (ADR-031, ADR-038). */
+  private parseWorkflowApprovalStep(start: Position): AST.WorkflowApprovalExpr {
+    this.advance(); // `approval`
+    this.expect(TokenType.LPAREN, 'Expected "(" after "approval"');
+    if (!this.check(TokenType.STRING)) {
+      this.error(
+        'Expected the reason the decider reads first, e.g. approval("release to production", 30m, role("release-manager"))'
+      );
+    }
+    const reason = this.parseStringLiteral();
+    let within: AST.DurationLiteral | null = null;
+    let decider: AST.ApprovalDecider | null = null;
+    while (this.match(TokenType.COMMA)) {
+      if (this.checkApprovalDecider()) {
+        const at = this.peek();
+        const parsed = this.parseApprovalDecider();
+        if (decider !== null) {
+          this.errorAt(
+            'An approval step carries at most one decider: role("…"), agent(Persona) or requester (ADR-038)',
+            at.span
+          );
+        }
+        decider = parsed;
+        continue;
+      }
+      const at = this.peek();
+      const duration = this.parseDurationLiteral();
+      if (within !== null) this.errorAt('The step names two durations', at.span);
+      within = duration;
+    }
+    this.expect(TokenType.RPAREN, 'Expected ")" to end the approval step');
+    return {
+      kind: 'WorkflowApprovalExpr',
+      reason,
+      within,
+      decider,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  private parsePersonaAccessDeclaration(): AST.PersonaAccessDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `access`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "access"');
+
+    const blocks: AST.AccessKindBlock[] = [];
+    const subjects: AST.AccessSubjectDeclaration[] = [];
+    let auditValues: AST.BooleanLiteral | null = null;
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      if (this.match(TokenType.SEMICOLON) || this.match(TokenType.COMMA)) {
+        continue;
+      }
+
+      if (this.checkContextual('subject', TokenType.COLON)) {
+        subjects.push(this.parseAccessSubject());
+        continue;
+      }
+
+      if (this.checkContextual('audit_values', TokenType.COLON)) {
+        this.advance();
+        this.advance(); // :
+        const token = this.peek();
+        if (token.type !== TokenType.BOOLEAN) {
+          this.error('Expected true or false after "audit_values:"');
+        }
+        this.advance();
+        auditValues = {
+          kind: 'BooleanLiteral',
+          value: token.value === 'true',
+          span: token.span,
+        };
+        continue;
+      }
+
+      blocks.push(this.parseAccessKindBlock());
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the access block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'PersonaAccessDeclaration',
+      blocks,
+      subjects,
+      auditValues,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `subject: verified_by "scope.in-domain" on_request` (ADR-015 D7). */
+  private parseAccessSubject(): AST.AccessSubjectDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // subject
+    this.advance(); // :
+    if (!this.checkWord('verified_by')) {
+      this.error(
+        'Expected verified_by "<verifier.id>" after "subject:" — a subject is decided by a verifier, never by the file'
+      );
+    }
+    this.advance();
+    if (!this.check(TokenType.STRING)) {
+      this.error(
+        'Expected a verifier identifier string, e.g. verified_by "scope.in-domain"'
+      );
+    }
+    const verifier = this.parseStringLiteral();
+    const stage = this.parseAccessWord(
+      'the stage the subject is verified at: on_request'
+    );
+    this.consumeOptionalSemicolon();
+    return {
+      kind: 'AccessSubjectDeclaration',
+      verifier,
+      stage,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `path { platform: posix  allow read under "/srv" }`, `resource K { … }`. */
+  private parseAccessKindBlock(): AST.AccessKindBlock {
+    const start = this.peek().span.start;
+    const resource = this.parseAccessWord(
+      'a resource kind (path, url, host, port, protocol, endpoint, resource, topic), "subject:" or "audit_values:"'
+    );
+    const namespace = this.check(TokenType.LBRACE)
+      ? null
+      : this.parseAccessWord(`"{" or a namespace after "${resource.name}"`);
+    this.expect(
+      TokenType.LBRACE,
+      `Expected "{" to open the ${resource.name} block`
+    );
+
+    const settings: AST.AccessSetting[] = [];
+    const rules: AST.AccessRuleDeclaration[] = [];
+
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      if (this.match(TokenType.SEMICOLON) || this.match(TokenType.COMMA)) {
+        continue;
+      }
+      if (this.checkWord('allow') || this.checkWord('deny')) {
+        rules.push(this.parseAccessRule());
+        continue;
+      }
+
+      const settingStart = this.peek().span.start;
+      const name = this.parseAccessWord(
+        `allow, deny, or a setting of the ${resource.name} block`
+      );
+      let value: AST.Identifier | readonly AST.StringLiteral[];
+      if (this.match(TokenType.COLON)) {
+        value = this.parseAccessWord(`a value for "${name.name}"`);
+      } else if (this.check(TokenType.LBRACKET)) {
+        this.advance();
+        const items: AST.StringLiteral[] = [];
+        while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+          if (!this.check(TokenType.STRING)) {
+            this.error(`Expected a string in the "${name.name}" list`);
+          }
+          items.push(this.parseStringLiteral());
+          if (!this.match(TokenType.COMMA)) break;
+        }
+        this.expect(TokenType.RBRACKET, `Expected "]" to end "${name.name}"`);
+        value = items;
+      } else {
+        this.error(
+          `Expected allow, deny, or a setting (platform: posix, path_case: insensitive, vocabulary [ … ]) in the ${resource.name} block`
+        );
+      }
+      settings.push({
+        kind: 'AccessSetting',
+        name,
+        value,
+        span: this.makeSpan(settingStart, this.previous().span.end),
+      });
+    }
+
+    this.expect(
+      TokenType.RBRACE,
+      `Expected "}" to end the ${resource.name} block`
+    );
+
+    return {
+      kind: 'AccessKindBlock',
+      resource,
+      namespace,
+      settings,
+      rules,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `allow [read|write] clause+ [resolve_with "id"] [as name]`. */
+  private parseAccessRule(): AST.AccessRuleDeclaration {
+    const start = this.peek().span.start;
+    const effect = this.advance().value as 'allow' | 'deny';
+
+    const mode =
+      this.checkWord('read') || this.checkWord('write')
+        ? this.parseAccessWord('read or write')
+        : null;
+
+    const clauses: AST.AccessClauseDeclaration[] = [];
+    while (
+      !this.isAtEnd() &&
+      (this.peek().type === TokenType.IDENTIFIER ||
+        this.peek().type === TokenType.KEYWORD) &&
+      (ACCESS_PREDICATES as readonly string[]).includes(this.peek().value)
+    ) {
+      clauses.push(this.parseAccessClause());
+    }
+
+    let resolver: AST.StringLiteral | null = null;
+    if (this.checkWord('resolve_with')) {
+      this.advance();
+      if (!this.check(TokenType.STRING)) {
+        this.error(
+          'Expected a resolver identifier string, e.g. resolve_with "fs.realpath-inside-root"'
+        );
+      }
+      resolver = this.parseStringLiteral();
+    }
+
+    let name: AST.Identifier | null = null;
+    if (this.checkWord('as')) {
+      this.advance();
+      name = this.parseIdentifier();
+    }
+
+    if (
+      !this.check(TokenType.RBRACE) &&
+      !this.check(TokenType.SEMICOLON) &&
+      !this.check(TokenType.COMMA) &&
+      !this.checkWord('allow') &&
+      !this.checkWord('deny') &&
+      !(
+        this.peekNext()?.type === TokenType.COLON ||
+        this.peekNext()?.type === TokenType.LBRACKET
+      )
+    ) {
+      this.error(
+        `Expected a predicate (${ACCESS_PREDICATES.join(', ')}), resolve_with, as, or the end of the rule`
+      );
+    }
+    if (!this.match(TokenType.SEMICOLON)) this.match(TokenType.COMMA);
+
+    return {
+      kind: 'AccessRuleDeclaration',
+      effect,
+      mode,
+      clauses,
+      resolver,
+      name,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  private parseAccessClause(): AST.AccessClauseDeclaration {
+    const start = this.peek().span.start;
+    const predicate = this.parseAccessWord('a predicate');
+    let operand: AST.AccessOperand | null = null;
+
+    if (this.check(TokenType.STRING)) {
+      operand = this.parseStringLiteral();
+    } else if (this.isAccessNumber()) {
+      operand = this.parseAccessNumberOrRange();
+    } else if (this.check(TokenType.LBRACKET)) {
+      const listStart = this.peek().span.start;
+      this.advance();
+      const items: (
+        | AST.StringLiteral
+        | AST.NumberLiteral
+        | AST.AccessRangeOperand
+      )[] = [];
+      while (!this.check(TokenType.RBRACKET) && !this.isAtEnd()) {
+        if (this.check(TokenType.STRING)) {
+          items.push(this.parseStringLiteral());
+        } else if (this.isAccessNumber()) {
+          items.push(this.parseAccessNumberOrRange());
+        } else {
+          this.error(
+            `Expected a string or a number in the ${predicate.name} list`
+          );
+        }
+        if (!this.match(TokenType.COMMA)) break;
+      }
+      this.expect(
+        TokenType.RBRACKET,
+        `Expected "]" to end the ${predicate.name} list`
+      );
+      operand = {
+        kind: 'AccessListOperand',
+        items,
+        span: this.makeSpan(listStart, this.previous().span.end),
+      };
+    }
+
+    return {
+      kind: 'AccessClauseDeclaration',
+      predicate,
+      operand,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  private isAccessNumber(): boolean {
+    return [
+      TokenType.NUMBER_INT,
+      TokenType.NUMBER_FLOAT,
+      TokenType.NUMBER_HEX,
+      TokenType.NUMBER_BINARY,
+      TokenType.NUMBER_OCTAL,
+    ].some((type) => this.check(type));
+  }
+
+  /** `443`, or `1024..65535`. */
+  private parseAccessNumberOrRange():
+    | AST.NumberLiteral
+    | AST.AccessRangeOperand {
+    const start = this.peek().span.start;
+    const min = this.parseNumberLiteral();
+    if (!this.match(TokenType.DOT_DOT)) return min;
+    if (!this.isAccessNumber()) {
+      this.error('Expected the upper bound of the range, e.g. 1024..65535');
+    }
+    const max = this.parseNumberLiteral();
+    return {
+      kind: 'AccessRangeOperand',
+      min,
+      max,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -1285,25 +2273,80 @@ export class Parser {
     };
   }
 
-  private parseHookDeclaration(decorator: AST.Decorator): AST.HookDeclaration {
-    const start = decorator.span.start;
-    const hookType = decorator.name.parts[0]
-      .name as AST.HookDeclaration['hookType'];
+  /**
+   * `@onActivate(notify)` — a hook names the one capability it triggers
+   * (ADR-027 D1).
+   *
+   * `@onActivate { … }` and `@onError(e) { … }` — the bodies the old
+   * documentation taught — are read to the end of their block so the
+   * analyzer refuses them **on the block** (`E_SEMANTIC_075`), naming the
+   * declarative form, instead of the parser stopping at the first token it
+   * did not expect.
+   */
+  private parseHookDeclaration(): AST.HookDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // `@`
+    const hookType = this.advance().value as AST.HookDeclaration['hookType'];
 
-    const parameters: AST.Parameter[] = [];
-    if (this.check(TokenType.LPAREN)) {
-      parameters.push(...this.parseParameterList());
+    if (this.check(TokenType.LPAREN) && !this.hookHasBody()) {
+      this.advance(); // `(`
+      // `parseIdentifier`'s set: a capability may be called `audit` or
+      // `trace`, which the lexer classifies as keywords.
+      if (
+        !this.check(TokenType.IDENTIFIER) &&
+        !this.check(TokenType.PERSONA_ID) &&
+        !this.check(TokenType.KEYWORD)
+      ) {
+        this.error(
+          `@${hookType}() names the one capability it triggers, e.g. @${hookType}(notify)`
+        );
+      }
+      const capability = this.parseIdentifier();
+      if (this.check(TokenType.COMMA)) {
+        this.error(
+          `@${hookType} triggers exactly one capability; declare a second hook entity or one capability that does both`
+        );
+      }
+      this.expect(TokenType.RPAREN, `Expected ")" after the capability @${hookType} triggers`);
+      this.consumeOptionalSemicolon();
+      return {
+        kind: 'HookDeclaration',
+        hookType,
+        capability,
+        body: null,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
     }
 
+    // The refused body form: parameters, if any, then the block.
+    if (this.check(TokenType.LPAREN)) this.parseParameterList();
+    if (!this.check(TokenType.LBRACE)) {
+      this.error(
+        `@${hookType} names the capability it triggers, e.g. @${hookType}(notify)`
+      );
+    }
     const body = this.parseBlockStatement();
-
     return {
       kind: 'HookDeclaration',
       hookType,
-      parameters,
+      capability: null,
       body,
       span: this.makeSpan(start, this.previous().span.end),
     };
+  }
+
+  /** True when the `(` here is a parameter list followed by a `{` body. */
+  private hookHasBody(): boolean {
+    let depth = 0;
+    for (let i = this.current; i < this.tokens.length; i++) {
+      const type = this.tokens[i]!.type;
+      if (type === TokenType.EOF) return false;
+      if (type === TokenType.LPAREN) depth++;
+      if (type === TokenType.RPAREN && --depth === 0) {
+        return this.tokens[i + 1]?.type === TokenType.LBRACE;
+      }
+    }
+    return false;
   }
 
   private parseTeamDeclaration(
@@ -1351,13 +2394,23 @@ export class Parser {
   }
 
   private parseTeamMember(): AST.TeamMember | null {
+    // Hook declarations (ADR-027), before the decorators — see the persona.
+    if (this.isHookAt()) return this.parseHookDeclaration();
+    if (this.isRiskAt()) return this.parseRiskDeclaration();
+
     const decorators = this.parseDecorators();
-
-    // Hook declarations
-    if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
-      return this.parseHookDeclaration(decorators[0]);
+    if (this.check(TokenType.RBRACE)) {
+      this.refuseDanglingDecorators(decorators);
+      return null;
     }
+    const member = this.parseTeamMemberAfter(decorators);
+    this.refuseUncarriedDecorators(decorators, member);
+    return member;
+  }
 
+  private parseTeamMemberAfter(
+    decorators: AST.Decorator[]
+  ): AST.TeamMember | null {
     if (this.isImperativeMemberStart()) {
       return this.parseImperativeMember(decorators);
     }
@@ -1376,6 +2429,22 @@ export class Parser {
 
     if (this.checkKeyword('quorum')) {
       return this.parseTeamQuorumDeclaration();
+    }
+
+    // `topic` and `timeout` are lexer keywords; the `:` lookahead keeps any
+    // other use of the word a property, as `weights` does below.
+    if (
+      this.checkKeyword('topic') &&
+      this.peekNext()?.type === TokenType.COLON
+    ) {
+      return this.parseTeamTopicDeclaration();
+    }
+
+    if (
+      this.checkKeyword('timeout') &&
+      this.peekNext()?.type === TokenType.COLON
+    ) {
+      return this.parseTeamTimeoutDeclaration();
     }
 
     if (this.checkKeyword('conflict')) {
@@ -1398,7 +2467,7 @@ export class Parser {
     }
 
     // Property
-    return this.parsePropertyDeclaration(decorators, []);
+    return this.parseValuedProperty(decorators, this.parseModifiers());
   }
 
   private parseTeamMembersDeclaration(): AST.TeamMembersDeclaration {
@@ -1448,6 +2517,39 @@ export class Parser {
     return {
       kind: 'TeamMergeDeclaration',
       mode,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `topic: "…"` — what `merge: debate` presents its positions under. */
+  private parseTeamTopicDeclaration(): AST.TeamTopicDeclaration {
+    const start = this.peek().span.start;
+    this.expectKeyword('topic');
+    this.expect(TokenType.COLON, 'Expected ":" after "topic"');
+    if (!this.check(TokenType.STRING)) {
+      this.error('A team topic is a string, e.g. topic: "the release plan"');
+    }
+    const topic = this.parseStringLiteral();
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'TeamTopicDeclaration',
+      topic,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /** `timeout: 45s` — the per-attempt budget of a member and of a strategy. */
+  private parseTeamTimeoutDeclaration(): AST.TeamTimeoutDeclaration {
+    const start = this.peek().span.start;
+    this.expectKeyword('timeout');
+    this.expect(TokenType.COLON, 'Expected ":" after "timeout"');
+    const duration = this.parseDurationLiteral();
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'TeamTimeoutDeclaration',
+      duration,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -1763,13 +2865,23 @@ export class Parser {
   }
 
   private parseWorkflowMember(): AST.WorkflowMember | null {
+    // Hook declarations (ADR-027), before the decorators — see the persona.
+    if (this.isHookAt()) return this.parseHookDeclaration();
+    if (this.isRiskAt()) return this.parseRiskDeclaration();
+
     const decorators = this.parseDecorators();
-
-    // Hook declarations
-    if (decorators.length > 0 && this.isHookDecorator(decorators[0])) {
-      return this.parseHookDeclaration(decorators[0]);
+    if (this.check(TokenType.RBRACE)) {
+      this.refuseDanglingDecorators(decorators);
+      return null;
     }
+    const member = this.parseWorkflowMemberAfter(decorators);
+    this.refuseUncarriedDecorators(decorators, member);
+    return member;
+  }
 
+  private parseWorkflowMemberAfter(
+    decorators: AST.Decorator[]
+  ): AST.WorkflowMember | null {
     if (this.isImperativeMemberStart()) {
       return this.parseImperativeMember(decorators);
     }
@@ -1806,6 +2918,12 @@ export class Parser {
 
     if (this.checkContextual('gates', TokenType.LBRACE)) {
       return this.parseWorkflowGatesDeclaration();
+    }
+
+    // `request { … }` — contextual, like `gates`: `request` followed by `{`
+    // is the block, anywhere else the word stays an identifier (ADR-019 D1).
+    if (this.checkContextual('request', TokenType.LBRACE)) {
+      return this.parseWorkflowRequestDeclaration();
     }
 
     if (this.checkContextual('on_failure', TokenType.COLON)) {
@@ -2063,6 +3181,51 @@ export class Parser {
     return {
       kind: 'WorkflowGatesDeclaration',
       gates,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `request { topic: "billing", tags: ["refund"], priority: high }`.
+   *
+   * Like a router rule, the parser records what it saw and decides nothing:
+   * an unknown field, a priority outside the vocabulary or a list for a
+   * single-valued field are the analyzer's (`E_SEMANTIC_051`), reported with
+   * a span and the vocabulary rather than stopping the file at the first one.
+   */
+  private parseWorkflowRequestDeclaration(): AST.WorkflowRequestDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // contextual `request`
+    this.expect(TokenType.LBRACE, 'Expected "{" after "request"');
+
+    const fields: AST.WorkflowRequestField[] = [];
+    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+      const fieldStart = this.peek().span.start;
+      const field = this.parseIdentifier();
+      this.expect(
+        TokenType.COLON,
+        `Expected ":" after request field "${field.name}"`
+      );
+      const list = this.check(TokenType.LBRACKET);
+      const values = this.parseRouterPredicateValues();
+      fields.push({
+        kind: 'WorkflowRequestField',
+        field,
+        values,
+        list,
+        span: this.makeSpan(fieldStart, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) {
+        this.consumeOptionalSemicolon();
+      }
+    }
+
+    this.expect(TokenType.RBRACE, 'Expected "}" to end the request block');
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'WorkflowRequestDeclaration',
+      fields,
       span: this.makeSpan(start, this.previous().span.end),
     };
   }
@@ -2561,6 +3724,17 @@ export class Parser {
       };
     }
 
+    // Routed step: route(Support) — ADR-019 D3, the shape of gate(…).
+    if (this.checkContextual('route', TokenType.LPAREN)) {
+      return this.parseWorkflowRouteStep(start);
+    }
+
+    // Approval step: approval("reason", 30m, role("release-manager")) —
+    // ADR-031, the shape of gate(…).
+    if (this.checkContextual('approval', TokenType.LPAREN)) {
+      return this.parseWorkflowApprovalStep(start);
+    }
+
     // Function call
     if (
       this.check(TokenType.IDENTIFIER) &&
@@ -2589,6 +3763,38 @@ export class Parser {
       kind: 'WorkflowPersonaRef',
       ref,
       span: ref.span,
+    };
+  }
+
+  /**
+   * `route(R)`: exactly one router per step (ADR-019 D3).
+   *
+   * No argument and several arguments are parse errors naming the one-router
+   * rule: a step that routed through two tables would have two answers to
+   * "who runs here", and an empty one would have none. Whether `R` is a
+   * router is the analyzer's to decide (`E_SEMANTIC_053`), with the sentence
+   * that tells a persona from a team from an unknown name.
+   */
+  private parseWorkflowRouteStep(start: Position): AST.WorkflowRouteExpr {
+    this.advance(); // `route`
+    this.expect(TokenType.LPAREN, 'Expected "(" after "route"');
+    const oneRouter =
+      'route() takes exactly one router, e.g. route(Support): a step has one answer to "who runs here"';
+    if (this.check(TokenType.RPAREN)) {
+      this.errorAt(oneRouter, this.makeSpan(start, this.peek().span.end));
+    }
+    if (!isIdentifier(this.peek())) {
+      this.error(`${oneRouter}; expected a router name`);
+    }
+    const router = this.parseIdentifier();
+    if (this.check(TokenType.COMMA)) {
+      this.errorAt(oneRouter, this.makeSpan(start, this.peek().span.end));
+    }
+    this.expect(TokenType.RPAREN, 'Expected ")" after the router name');
+    return {
+      kind: 'WorkflowRouteExpr',
+      router,
+      span: this.makeSpan(start, this.previous().span.end),
     };
   }
 
@@ -2685,11 +3891,19 @@ export class Parser {
     let left = this.parseUnary();
 
     while (true) {
+      // Only a binary operator continues an expression. The precedence table
+      // also ranks prefix and postfix tokens, so `a ! b`, `a ~ b` and
+      // `a ?[ b` used to become a BinaryExpression whose operator is no
+      // BinaryOperator.
+      if (!isBinaryOperator(this.peek())) break;
       const precedence = getOperatorPrecedence(this.peek());
       if (precedence <= minPrecedence) break;
 
       const operator = this.advance();
-      const right = this.parseBinary(precedence);
+      // `**` is right-associative: `2 ** 3 ** 2` is `2 ** (3 ** 2)`.
+      const right = this.parseBinary(
+        operator.type === TokenType.STAR_STAR ? precedence - 1 : precedence
+      );
 
       left = {
         kind: 'BinaryExpression',
@@ -2822,6 +4036,12 @@ export class Parser {
       this.check(TokenType.NUMBER_BINARY) ||
       this.check(TokenType.NUMBER_OCTAL)
     ) {
+      // `b: 100ms` is a duration wherever a value is written, as it is in
+      // `timeout:` and `retry { delay: }`. Read as a number, it became `b: 100`
+      // and a property `ms` with no value: the unit vanished in silence.
+      if (this.isDurationUnitAhead()) {
+        return this.parseDurationLiteral();
+      }
       return this.parseNumberLiteral();
     }
 
@@ -2885,14 +4105,10 @@ export class Parser {
       return this.parseMatchExpression();
     }
 
-    // Persona literal (#PERSONA_ID)
-    if (this.match(TokenType.HASH)) {
-      const id = this.parseIdentifier();
-      return {
-        kind: 'PersonaLiteralExpression',
-        id,
-        span: this.makeSpan(start, id.span.end),
-      };
+    // `#A` is refused by `parseIdentifier` (E_SEMANTIC_127) and read as `A`,
+    // so a value position says what a reference position says.
+    if (this.check(TokenType.HASH)) {
+      return this.parseIdentifier();
     }
 
     // Command expression (@command)
@@ -2903,6 +4119,11 @@ export class Parser {
         command,
         span: command.span,
       };
+    }
+
+    // `x => …`, refused by the analyzer as an arrow function (ADR-025 D2)
+    if (this.isBareArrowStart()) {
+      return this.parseArrowFunction(start, false);
     }
 
     // Identifier
@@ -3083,7 +4304,9 @@ export class Parser {
     start: Position,
     isAsync: boolean
   ): AST.ArrowFunctionExpression {
-    const parameters = this.parseParameterList();
+    const parameters = this.isBareArrowStart()
+      ? [this.parseBareArrowParameter()]
+      : this.parseParameterList();
 
     let returnType: AST.TypeNode | null = null;
     if (this.match(TokenType.COLON)) {
@@ -3104,6 +4327,96 @@ export class Parser {
       body,
       span: this.makeSpan(start, body.span.end),
     };
+  }
+
+  /**
+   * `x => …`: an arrow function whose single parameter is unparenthesized.
+   *
+   * Parsed so the analyzer refuses it as the arrow function it is
+   * (E_SEMANTIC_063, ADR-025 D2). Without it, `f: x => x * 2` read `f: x` as a
+   * property and failed on `=>` with "Expected property name" — a parse error
+   * that named nothing the author wrote.
+   */
+  private isBareArrowStart(): boolean {
+    return (
+      isIdentifier(this.peek()) && this.peekNext()?.type === TokenType.FAT_ARROW
+    );
+  }
+
+  private parseBareArrowParameter(): AST.Parameter {
+    const name = this.parseIdentifier();
+    return {
+      kind: 'Parameter',
+      decorators: [],
+      rest: false,
+      name,
+      optional: false,
+      type: null,
+      initializer: null,
+      span: name.span,
+    };
+  }
+
+  /**
+   * At a `(` in a property position, whether it opens an arrow function value
+   * rather than a function type: `f: (x) => x * 2` is the arrow function the
+   * analyzer refuses (E_SEMANTIC_063), `f: (x: Int) => String` the function
+   * type the parser refuses (E_PARSE_003). Each refusal names what was
+   * written.
+   *
+   * A function type takes `->` or `=>` followed by a type, and types each of
+   * its parameters. So the group is a value when its arrow is `=>` and either
+   * what follows is not a type, or a parameter carries no type. Lookahead
+   * only, bounded by the group's length.
+   */
+  /**
+   * At a `(` in a property position, whether it opens a value: an arrow
+   * function (below), or a parenthesized expression — `v: (a ? b : c)`,
+   * `v: (1 + 2)` — whose first token cannot begin a type. Read as a type, the
+   * group failed with `Expected ")"` and the analyzer never saw the ternary it
+   * refuses (ADR-025 D2).
+   */
+  private parenthesisOpensValue(): boolean {
+    if (this.parenthesisOpensArrowFunction()) return true;
+    if (this.functionTypeArrow() !== null) return false;
+    const first = this.peekAhead(1);
+    return (
+      first !== undefined &&
+      first.type !== TokenType.RPAREN &&
+      !this.isTypeStartToken(first)
+    );
+  }
+
+  private parenthesisOpensArrowFunction(): boolean {
+    let depth = 0;
+    let untypedParameter = false;
+    for (let i = this.current; i < this.tokens.length; i++) {
+      const token = this.tokens[i]!;
+      if (token.type === TokenType.EOF) return false;
+      if (token.type === TokenType.LPAREN) {
+        depth++;
+        continue;
+      }
+      if (token.type === TokenType.RPAREN && --depth === 0) {
+        const arrow = this.tokens[i + 1];
+        const body = this.tokens[i + 2];
+        if (arrow?.type !== TokenType.FAT_ARROW || !body) return false;
+        if (!this.isTypeStartToken(body)) return true;
+        // `(x) => { … }` and `(x) => Foo` are arrow functions; `(x) => String`
+        // can only have meant a type — `String` is no expression.
+        return untypedParameter && body.type !== TokenType.KEYWORD;
+      }
+      if (depth === 1 && isIdentifier(token)) {
+        const before = this.tokens[i - 1]?.type;
+        const after = this.tokens[i + 1]?.type;
+        const startsParameter =
+          before === TokenType.LPAREN || before === TokenType.COMMA;
+        const endsParameter =
+          after === TokenType.COMMA || after === TokenType.RPAREN;
+        if (startsParameter && endsParameter) untypedParameter = true;
+      }
+    }
+    return false;
   }
 
   private parseFunctionExpression(): AST.FunctionExpression {
@@ -3341,42 +4654,65 @@ export class Parser {
     };
   }
 
+  /** `@` followed by one of the twelve hook names (ADR-027). */
+  /**
+   * `risk:` — a contextual word, recognised only before a colon in a persona,
+   * team or workflow body (ADR-030).
+   */
+  private isRiskAt(): boolean {
+    if (!this.check(TokenType.IDENTIFIER) || this.peek().value !== 'risk') {
+      return false;
+    }
+    return this.peekNext()?.type === TokenType.COLON;
+  }
+
+  /**
+   * `risk: high because "writes to production"` (ADR-030). The level is
+   * normalised here to its canonical name — `minimal` is `low` — so every
+   * consumer reads one vocabulary and keeps the spelling as written.
+   */
+  private parseRiskDeclaration(): AST.RiskDeclaration {
+    const start = this.peek().span.start;
+    this.advance(); // `risk`
+    this.advance(); // `:`
+    if (
+      !this.check(TokenType.IDENTIFIER) &&
+      !this.check(TokenType.PERSONA_ID) &&
+      !this.check(TokenType.KEYWORD)
+    ) {
+      this.error(
+        'risk: takes a level — low, medium, high or critical (or minimal, limited) — e.g. risk: high because "writes to production"'
+      );
+    }
+    const written = this.parseIdentifier();
+    const level = Object.hasOwn(RISK_SPELLINGS, written.name)
+      ? RISK_SPELLINGS[written.name]!
+      : null;
+    let because: AST.StringLiteral | null = null;
+    if (this.check(TokenType.IDENTIFIER) && this.peek().value === 'because') {
+      this.advance();
+      if (!this.check(TokenType.STRING)) {
+        this.error(
+          'because takes the reason as a string: risk: high because "writes to production"'
+        );
+      }
+      because = this.parseStringLiteral();
+    }
+    this.consumeOptionalSemicolon();
+    return {
+      kind: 'RiskDeclaration',
+      written,
+      level,
+      because,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
   private isHookAt(): boolean {
     if (!this.check(TokenType.AT)) return false;
     const nextToken = this.peekNext();
     if (!nextToken || nextToken.type !== TokenType.IDENTIFIER) return false;
-    return [
-      'onActivate',
-      'onDeactivate',
-      'onError',
-      'onMessage',
-      'onStep',
-      'onComplete',
-      'beforeMerge',
-      'afterMerge',
-      'onSpawn',
-      'onDespawn',
-      'onTimeout',
-      'onRetry',
-    ].includes(nextToken.value);
-  }
-
-  private isHookDecorator(decorator: AST.Decorator): boolean {
-    const name = decorator.name.parts[0]?.name;
-    return [
-      'onActivate',
-      'onDeactivate',
-      'onError',
-      'onMessage',
-      'onStep',
-      'onComplete',
-      'beforeMerge',
-      'afterMerge',
-      'onSpawn',
-      'onDespawn',
-      'onTimeout',
-      'onRetry',
-    ].includes(name);
+    return (HOOK_TYPES as readonly string[]).includes(nextToken.value);
   }
 
   private parseModifiers(): AST.Modifier[] {
@@ -3396,7 +4732,17 @@ export class Parser {
           'static',
           'abstract',
           'final',
+          'override',
         ].includes(mod)
+      ) {
+        break;
+      }
+      // `final: true` names a property, it does not modify one.
+      const next = this.peekNext()?.type;
+      if (
+        next === TokenType.COLON ||
+        next === TokenType.EQ ||
+        next === TokenType.QUESTION
       ) {
         break;
       }
@@ -3437,6 +4783,34 @@ export class Parser {
         )
       );
       return { kind: 'Identifier', name: suggested, span: token.span };
+    }
+
+    // `#A` — the persona literal. It parsed in a value and read nothing there,
+    // and was "Expected identifier" in a reference. One refusal for both, and
+    // recovered as `A` so nothing cascades from it (E_SEMANTIC_127, ADR-039 D4).
+    const afterHash = this.peekNext();
+    if (
+      this.check(TokenType.HASH) &&
+      afterHash !== undefined &&
+      isIdentifier(afterHash) &&
+      afterHash.span.start.offset === this.peek().span.end.offset
+    ) {
+      const hash = this.advance();
+      const name = this.advance();
+      this.refuse(
+        personaLiteralRefusal(
+          name.value,
+          this.makeSpan(hash.span.start, name.span.end)
+        )
+      );
+      return { kind: 'Identifier', name: name.value, span: name.span };
+    }
+    if (this.check(TokenType.HASH)) {
+      // `# Bad example` written as a shell comment: "Expected identifier"
+      // would point at the `#` and say nothing about it.
+      this.error(
+        '`#` does not open a comment in PCL. Write `// …` for a comment; a persona is referenced by its bare name'
+      );
     }
 
     const token = this.expect(
@@ -3549,11 +4923,127 @@ export class Parser {
       return this.parseMergeConfig();
     }
 
+    const next = this.peek();
+    if (
+      next.value === 'custom' &&
+      (next.type === TokenType.IDENTIFIER || next.type === TokenType.KEYWORD)
+    ) {
+      return this.parseCustomMergeMode();
+    }
+
     const token = this.advance();
+    if (this.check(TokenType.LPAREN)) {
+      return this.parseMergeModeArguments(token);
+    }
     return {
       kind: 'SimpleMergeMode',
       mode: token.value as any,
       span: token.span,
+    };
+  }
+
+  /**
+   * `debate(rounds: 3, consensus: 0.7)` — parsed so the analyzer can refuse
+   * each argument by name (ADR-028 D12); it used to be "Expected property
+   * name", about a spelling the documentation taught.
+   */
+  private parseMergeModeArguments(
+    token: Token
+  ): AST.MergeModeWithArgumentsNode {
+    this.expect(TokenType.LPAREN, 'Expected "("');
+    const args: AST.MergeArgument[] = [];
+
+    while (!this.check(TokenType.RPAREN) && !this.isAtEnd()) {
+      const start = this.peek().span.start;
+      let name: AST.Identifier | null = null;
+      if (
+        (this.check(TokenType.IDENTIFIER) ||
+          this.check(TokenType.KEYWORD) ||
+          this.check(TokenType.PERSONA_ID)) &&
+        this.peekNext()?.type === TokenType.COLON
+      ) {
+        name = this.parseIdentifier();
+        this.advance(); // `:`
+      }
+      const value = this.parseExpression();
+      args.push({
+        kind: 'MergeArgument',
+        name,
+        value,
+        span: this.makeSpan(start, this.previous().span.end),
+      });
+      if (!this.match(TokenType.COMMA)) break;
+    }
+    this.expect(TokenType.RPAREN, 'Expected ")" after the merge arguments');
+
+    return {
+      kind: 'MergeModeWithArguments',
+      mode: token.value as AST.MergeModeWithArgumentsNode['mode'],
+      arguments: args,
+      span: this.makeSpan(token.span.start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `custom(Name)` — ADR-028.
+   *
+   * Every argument is kept as a span, and only a single bare name becomes the
+   * strategy: `custom`, `custom()`, `custom("x")` and `custom(A, B)` all parse,
+   * so the analyzer refuses each in place (E_SEMANTIC_081) instead of the
+   * author reading "Unexpected token" about a construct that does exist.
+   */
+  private parseCustomMergeMode(): AST.CustomMergeModeNode {
+    const keyword = this.advance(); // `custom`
+    let argumentCount = 0;
+    let strategy: AST.Identifier | null = null;
+
+    if (this.match(TokenType.LPAREN)) {
+      while (!this.check(TokenType.RPAREN) && !this.isAtEnd()) {
+        const first = this.peek();
+        let count = 0;
+        while (
+          !this.check(TokenType.COMMA) &&
+          !this.check(TokenType.RPAREN) &&
+          !this.isAtEnd()
+        ) {
+          if (
+            this.check(TokenType.LPAREN) ||
+            this.check(TokenType.LBRACKET) ||
+            this.check(TokenType.LBRACE)
+          ) {
+            this.skipNested();
+          } else {
+            this.advance();
+          }
+          count++;
+        }
+        if (count === 0) break;
+
+        argumentCount++;
+        if (
+          argumentCount === 1 &&
+          count === 1 &&
+          (first.type === TokenType.IDENTIFIER ||
+            first.type === TokenType.PERSONA_ID ||
+            first.type === TokenType.KEYWORD)
+        ) {
+          strategy = {
+            kind: 'Identifier',
+            name: first.value,
+            span: first.span,
+          };
+        }
+        if (!this.match(TokenType.COMMA)) break;
+      }
+      this.expect(TokenType.RPAREN, 'Expected ")" after the merge strategy');
+    }
+
+    return {
+      kind: 'CustomMergeMode',
+      mode: 'custom',
+      strategy,
+      argumentCount,
+      span: this.makeSpan(keyword.span.start, this.previous().span.end),
     };
   }
 
@@ -3680,7 +5170,7 @@ export class Parser {
       params.push(this.parseTypeParameter());
     } while (this.match(TokenType.COMMA));
 
-    this.expect(TokenType.GT, 'Expected ">"');
+    this.expectClosingAngle();
     return params;
   }
 
@@ -3752,6 +5242,29 @@ export class Parser {
     };
   }
 
+  /**
+   * At a number, whether the token after it is its unit: a lowercase duration
+   * unit on the same line, and not itself a property name (`d: …` on the next
+   * member stays a property).
+   */
+  private isDurationUnitAhead(): boolean {
+    const number = this.peek();
+    const unit = this.peekAhead(1);
+    if (unit?.type !== TokenType.IDENTIFIER) return false;
+    if (
+      !DURATION_UNITS.includes(unit.value as (typeof DURATION_UNITS)[number])
+    ) {
+      return false;
+    }
+    if (unit.span.start.line !== number.span.end.line) return false;
+    const after = this.peekAhead(2)?.type;
+    return (
+      after !== TokenType.COLON &&
+      after !== TokenType.EQ &&
+      after !== TokenType.QUESTION
+    );
+  }
+
   private parseDurationLiteral(): AST.DurationLiteral {
     const start = this.peek().span.start;
     const numberSpan = this.peek().span;
@@ -3797,7 +5310,14 @@ export class Parser {
     };
   }
 
-  private parseComparisonOperator(): any {
+  /**
+   * The operator of an expression constraint: exactly `ComparisonOp`, the set
+   * the analyzer checks and the document loaders read back. `is` used to be
+   * accepted here and written to JSON/YAML, whose loaders refuse it — an
+   * export that could not be re-imported — and `contains`, `startsWith` and
+   * `endsWith` were listed as keywords they are not, so they never matched.
+   */
+  private parseComparisonOperator(): ComparisonOp {
     const token = this.peek();
 
     switch (token.type) {
@@ -3808,27 +5328,25 @@ export class Parser {
       case TokenType.LT_EQ:
       case TokenType.GT_EQ:
         this.advance();
-        return token.value;
-      default: {
-        const isWordOperator =
-          (token.type === TokenType.KEYWORD &&
-            [
-              'in',
-              'is',
-              'matches',
-              'contains',
-              'startsWith',
-              'endsWith',
-            ].includes(token.value)) ||
-          // `matches` is not a reserved word, so it lexes as an identifier
-          (token.type === TokenType.IDENTIFIER && token.value === 'matches');
-        if (isWordOperator) {
+        return token.value as ComparisonOp;
+      default:
+        // `in` is a lexer keyword; `matches` is not, so it lexes as an
+        // identifier.
+        if (
+          (token.type === TokenType.KEYWORD && token.value === 'in') ||
+          (token.type === TokenType.IDENTIFIER && token.value === 'matches')
+        ) {
           this.advance();
-          return token.value;
+          return token.value as ComparisonOp;
         }
-        this.error('Expected comparison operator');
-        return '==';
-      }
+        if (token.type === TokenType.KEYWORD && token.value === 'is') {
+          this.error(
+            'A constraint compares with ==, not "is": write `field == value`'
+          );
+        }
+        this.error(
+          'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches'
+        );
     }
   }
 
@@ -3837,7 +5355,46 @@ export class Parser {
   // ─────────────────────────────────────────────────────────────────────────────
 
   private parseType(): AST.TypeNode {
-    return this.parseUnionType();
+    const type = this.parseUnionType();
+    // `T extends U ? X : Y` — a conditional type. Never a node (nothing built
+    // one); it used to stop at `extends` with "Unexpected token: KEYWORD".
+    // Recognised by its `?` on the same line, so an `extends` clause that
+    // follows a type elsewhere is untouched.
+    if (this.checkKeyword('extends') && this.questionOnLine()) {
+      const line = this.peek().span.start.line;
+      // The construct runs to the end of its line: a conditional type has no
+      // closing delimiter. The span covers all of it, and recovery resumes
+      // from its last token — resuming inside it would report the `? X : Y`
+      // tail as a second, unrelated error.
+      let lastOnLine = this.current;
+      while (
+        this.tokens[lastOnLine + 1]?.span.start.line === line &&
+        this.tokens[lastOnLine + 1]?.type !== TokenType.EOF
+      ) {
+        lastOnLine++;
+      }
+      while (this.current <= lastOnLine) this.advance();
+      this.refuseTypeForm(
+        type.span.start,
+        lastOnLine,
+        'A conditional type',
+        'Declare each case as its own explicit `type` alias, or a union of them'
+      );
+    }
+    return type;
+  }
+
+  /** True when a `?` follows on the current token's line. */
+  private questionOnLine(): boolean {
+    const line = this.peek().span.start.line;
+    for (let i = this.current; i < this.tokens.length; i++) {
+      const token = this.tokens[i]!;
+      if (token.span.start.line !== line || token.type === TokenType.EOF) {
+        return false;
+      }
+      if (token.type === TokenType.QUESTION) return true;
+    }
+    return false;
   }
 
   private parseUnionType(): AST.TypeNode {
@@ -3888,25 +5445,40 @@ export class Parser {
     return left;
   }
 
+  /**
+   * A type atom followed by any number of `[]` suffixes.
+   *
+   * The suffix used to be read inside `parseTypeReference` only, so
+   * `(String | Int)[]` and `{ a: Int }[]` failed on their `[`, while
+   * `extends Base[]` — a clause that takes a name — came back as an
+   * `ArrayType` typed as a reference. It belongs to every type atom, and to
+   * no name.
+   */
   private parsePrimaryType(): AST.TypeNode {
+    const start = this.peek().span.start;
+    let type = this.parseTypeAtom();
+    while (this.match(TokenType.LBRACKET)) {
+      this.expect(TokenType.RBRACKET, 'Expected "]" to close the array type');
+      type = {
+        kind: 'ArrayType',
+        elementType: type,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+    return type;
+  }
+
+  private parseTypeAtom(): AST.TypeNode {
     const start = this.peek().span.start;
 
     // Parenthesized type
-    if (this.match(TokenType.LPAREN)) {
+    if (this.check(TokenType.LPAREN)) {
+      const arrow = this.functionTypeArrow();
+      if (arrow) this.refuseFunctionType(start, arrow);
+
+      this.advance();
       const type = this.parseType();
       this.expect(TokenType.RPAREN, 'Expected ")"');
-
-      // Check for function type
-      if (this.match(TokenType.ARROW)) {
-        const returnType = this.parseType();
-        return {
-          kind: 'FunctionType',
-          typeParameters: [],
-          parameters: [], // Would need to parse parameters
-          returnType,
-          span: this.makeSpan(start, returnType.span.end),
-        };
-      }
 
       return {
         kind: 'ParenthesizedType',
@@ -3942,9 +5514,85 @@ export class Parser {
       };
     }
 
+    // `{ [K in keyof T]: … }` — a mapped type. Never a node; it used to fail
+    // with `Expected ":"` at the `in`.
+    if (
+      this.check(TokenType.LBRACE) &&
+      this.peekNext()?.type === TokenType.LBRACKET
+    ) {
+      const brace = this.current;
+      this.advance();
+      this.advance();
+      this.refuseTypeForm(
+        start,
+        brace,
+        'A mapped type',
+        'Write the object type out, one field per key: { name: String, size: Int }'
+      );
+    }
+
+    // A literal type: `"success"`, `404`, `true` — alone, or in a union with
+    // any type (`"low" | "high"`, `"auto" | Int`). The value set is what the
+    // analyzer, the tool schema and the runtime check of a capability read.
+    if (this.check(TokenType.STRING)) {
+      const literal = this.parseStringLiteral();
+      return { kind: 'LiteralType', literal, span: literal.span };
+    }
+    if (this.check(TokenType.BOOLEAN)) {
+      const token = this.advance();
+      return {
+        kind: 'LiteralType',
+        literal: {
+          kind: 'BooleanLiteral',
+          value: token.value === 'true',
+          span: token.span,
+        },
+        span: token.span,
+      };
+    }
+    if (
+      this.check(TokenType.NUMBER_INT) ||
+      this.check(TokenType.NUMBER_HEX) ||
+      this.check(TokenType.NUMBER_BINARY) ||
+      this.check(TokenType.NUMBER_OCTAL)
+    ) {
+      const literal = this.parseNumberLiteral();
+      return { kind: 'LiteralType', literal, span: literal.span };
+    }
+    if (this.check(TokenType.NUMBER_FLOAT)) {
+      // A float literal type would be compared for exact equality, which a
+      // float does not survive a JSON round trip for. Refused, with the fix.
+      const token = this.peek();
+      const error = createError(
+        ErrorCode.PARSE_INVALID_SYNTAX,
+        `A float literal type is not a PCL type at ${token.span.start.line}:${token.span.start.column}\n\n` +
+          'Suggestion: A literal type is a string, an integer or a boolean. Use Float, or an integer literal',
+        { span: token.span }
+      );
+      this.errors.push(error);
+      throw error;
+    }
+
+    // A template literal type, `on${string}` between backticks. Never a node
+    // either.
+    if (
+      this.check(TokenType.TEMPLATE_HEAD) ||
+      this.check(TokenType.TEMPLATE_LITERAL) ||
+      this.check(TokenType.STRING_TEMPLATE)
+    ) {
+      const template = this.current;
+      this.advance();
+      this.refuseTypeForm(
+        start,
+        template,
+        'A template literal type',
+        'Use String, or an `enum` of the exact values'
+      );
+    }
+
     // Object type
     if (this.match(TokenType.LBRACE)) {
-      const members: AST.InterfaceMember[] = [];
+      const members: AST.ObjectTypeMember[] = [];
 
       while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
         members.push(this.parseTypeObjectMember());
@@ -3963,38 +5611,136 @@ export class Parser {
       };
     }
 
-    // Keyof type
+    // `keyof T`, `typeof x`, `infer U` — refused (E_PARSE_003). Each used to
+    // build a node the analyzer resolved to `Any`: a type that reads as
+    // precise and checks nothing. The operand is read first so the span
+    // covers the whole construct.
+    const operator = this.current;
     if (this.matchKeyword('keyof')) {
-      const type = this.parsePrimaryType();
-      return {
-        kind: 'KeyofType',
-        type,
-        span: this.makeSpan(start, type.span.end),
-      };
+      this.parsePrimaryType();
+      this.refuseTypeOperator(
+        start,
+        operator,
+        'keyof',
+        'Write the keys out: an `enum` listing them, or an explicit `type` alias'
+      );
     }
-
-    // Typeof type
     if (this.matchKeyword('typeof')) {
-      const expression = this.parseExpression();
-      return {
-        kind: 'TypeofType',
-        expression,
-        span: this.makeSpan(start, expression.span.end),
-      };
+      this.parseExpression();
+      this.refuseTypeOperator(
+        start,
+        operator,
+        'typeof',
+        'Name the type the value has: an explicit `type` alias or object type ({ field: String })'
+      );
     }
-
-    // Infer type
     if (this.matchKeyword('infer')) {
-      const typeParameter = this.parseIdentifier();
-      return {
-        kind: 'InferType',
-        typeParameter,
-        span: this.makeSpan(start, typeParameter.span.end),
-      };
+      this.parseIdentifier();
+      this.refuseTypeOperator(
+        start,
+        operator,
+        'infer',
+        'PCL has no conditional types to infer in: declare the type explicitly, as a `type` alias or an object type'
+      );
     }
 
     // Type reference
     return this.parseTypeReference();
+  }
+
+  /**
+   * The `->` or `=>` after the parenthesis group that starts here, if any —
+   * the shape of a function type, `(x: Int) -> String`.
+   *
+   * Scanned before the group is parsed, so `(x: Int)` is not first misread
+   * as a parenthesized type and refused for its colon. The scan stops at the
+   * matching `)`, so its cost is the group's length.
+   */
+  private functionTypeArrow(): Token | null {
+    let depth = 0;
+    for (let i = this.current; i < this.tokens.length; i++) {
+      const type = this.tokens[i]!.type;
+      if (type === TokenType.EOF) return null;
+      if (type === TokenType.LPAREN) depth++;
+      else if (type === TokenType.RPAREN && --depth === 0) {
+        const next = this.tokens[i + 1];
+        return next &&
+          (next.type === TokenType.ARROW || next.type === TokenType.FAT_ARROW)
+          ? next
+          : null;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A function type is not a PCL type (E_PARSE_003). The parser used to build
+   * a `FunctionType` node with its parameters thrown away — a node that lied
+   * about the source — and nothing could consume it: a function is not a
+   * value in PCL, and a tool schema cannot carry one.
+   */
+  private refuseFunctionType(start: Position, arrow: Token): never {
+    const span = this.makeSpan(start, arrow.span.end);
+    const error = createError(
+      ErrorCode.PARSE_INVALID_SYNTAX,
+      `A function type is not a PCL type at ${span.start.line}:${span.start.column}\n\n` +
+        'Suggestion: A function is not a value in PCL. Declare the computation as a `fn` (implemented in capabilities/) or a `capability`, and name it in `capabilities: [...]`',
+      { span }
+    );
+    this.errors.push(error);
+    throw error;
+  }
+
+  /**
+   * A type operator is not a PCL type (E_PARSE_003), as a function type is
+   * not. `keyof`, `typeof` and `infer` computed a type from another one, and
+   * the analyzer resolved every one of them to `Any` — so `input: keyof Cfg`
+   * read as precise and accepted anything. PCL types are written out.
+   */
+  private refuseTypeOperator(
+    start: Position,
+    operatorIndex: number,
+    operator: 'keyof' | 'typeof' | 'infer',
+    replacement: string
+  ): never {
+    const span = this.makeSpan(start, this.previous().span.end);
+    // Back to the operator: recovery resumes from there and skips to the next
+    // declaration. Left after the operand, it would consume that declaration's
+    // keyword and lose the declaration that follows.
+    this.current = operatorIndex;
+    const error = createError(
+      ErrorCode.PARSE_INVALID_SYNTAX,
+      `\`${operator}\` is not a PCL type operator at ${span.start.line}:${span.start.column}\n\n` +
+        `Suggestion: A PCL type is written out, never computed from another. ${replacement}`,
+      { span }
+    );
+    this.errors.push(error);
+    throw error;
+  }
+
+  /**
+   * A type form PCL never had (E_PARSE_003): conditional, mapped and template
+   * literal types. Nothing ever built a node for them, so each failed with a
+   * bare "Unexpected token"; the message now says what the construct is and
+   * what to write instead. Recovery resumes from `resumeAt`, skipping to the
+   * next declaration.
+   */
+  private refuseTypeForm(
+    start: Position,
+    resumeAt: number,
+    what: string,
+    replacement: string
+  ): never {
+    const span = this.makeSpan(start, this.previous().span.end);
+    this.current = resumeAt;
+    const error = createError(
+      ErrorCode.PARSE_INVALID_SYNTAX,
+      `${what} is not a PCL type at ${span.start.line}:${span.start.column}\n\n` +
+        `Suggestion: A PCL type is written out, never computed from another. ${replacement}`,
+      { span }
+    );
+    this.errors.push(error);
+    throw error;
   }
 
   private parseTypeReference(): AST.TypeReference {
@@ -4002,34 +5748,23 @@ export class Parser {
     const typeName = this.parseQualifiedIdentifier();
 
     const typeArguments: AST.TypeNode[] = [];
+    let end = this.previous().span.end;
     if (this.match(TokenType.LT)) {
       do {
         typeArguments.push(this.parseType());
       } while (this.match(TokenType.COMMA));
-      this.expect(TokenType.GT, 'Expected ">"');
+      end = this.expectClosingAngle();
     }
 
-    // Check for array suffix
-    let result: AST.TypeNode = {
+    return {
       kind: 'TypeReference',
       typeName,
       typeArguments,
-      span: this.makeSpan(start, this.previous().span.end),
+      span: this.makeSpan(start, end),
     };
-
-    while (this.match(TokenType.LBRACKET)) {
-      this.expect(TokenType.RBRACKET, 'Expected "]"');
-      result = {
-        kind: 'ArrayType',
-        elementType: result,
-        span: this.makeSpan(start, this.previous().span.end),
-      };
-    }
-
-    return result as AST.TypeReference;
   }
 
-  private parseTypeObjectMember(): AST.InterfaceMember {
+  private parseTypeObjectMember(): AST.ObjectTypeMember {
     const start = this.peek().span.start;
     const readonly = this.matchKeyword('readonly');
 
@@ -4828,6 +6563,21 @@ export class Parser {
         members.push(this.parseInterfaceContractDeclaration());
         continue;
       }
+      // `fn search(q: String) -> { … }`: a capability every implementer
+      // inherits (ADR-040 D1), parsed by the one `fn` rule a persona body uses
+      // so every `fn` check applies unchanged. `fn x(): T` is therefore a
+      // parse error here, as it is in a persona.
+      const decorators = this.parseDecorators();
+      const modifiers = this.parseModifiers();
+      if (this.checkKeyword('fn')) {
+        members.push(this.parseMethodDeclaration(decorators, modifiers, false));
+        continue;
+      }
+      if (decorators.length > 0 || modifiers.length > 0) {
+        this.error(
+          'Expected "fn" after a modifier in an interface body: an interface declares properties, `fn` capabilities and verify { } only'
+        );
+      }
       members.push(this.parseTypeObjectMember());
     }
     this.expect(TokenType.RBRACE, 'Expected "}"');
@@ -4934,6 +6684,12 @@ export class Parser {
     let returnType: AST.TypeNode | null = null;
     if (this.match(TokenType.ARROW)) {
       returnType = this.parseType();
+    } else if (this.check(TokenType.COLON)) {
+      // `fn x(): T` is the TypeScript spelling, and a second spelling of one
+      // signature would be a trap in one of them (ADR-026 D1, ADR-040 D1).
+      this.error(
+        `"${id.name}" declares its result with ":" — a fn returns a shape with "->": fn ${id.name}(…) -> { field: Type }`
+      );
     }
 
     let body: AST.BlockStatement | null = null;
@@ -5099,7 +6855,7 @@ export class Parser {
           span: this.makeSpan(depsStart, this.previous().span.end),
         });
       } else {
-        members.push(this.parsePropertyDeclaration([], []));
+        members.push(this.parseValuedProperty([], this.parseModifiers()));
       }
     }
 
@@ -5124,10 +6880,21 @@ export class Parser {
     const start = this.peek().span.start;
     this.expectKeyword('import');
 
+    // `import type { A }` is read so that the analyzer can refuse it on the
+    // specifier, with its own code (E_SEMANTIC_114): PCL has no type-only
+    // import, and a syntax error here would name the wrong defect.
+    const typeOnlyDeclaration =
+      this.checkKeyword('type') &&
+      this.peekNext()?.type === TokenType.LBRACE &&
+      this.matchKeyword('type');
+
     const specifiers: AST.ImportSpecifier[] = [];
 
-    // Default import
-    if (this.check(TokenType.IDENTIFIER)) {
+    // Default import. `isIdentifier`, as everywhere a name is read: an
+    // all-uppercase name lexes as PERSONA_ID, and `import REVIEWER from` must
+    // reach the analyzer's refusal (E_SEMANTIC_114) as `import reviewer from`
+    // does, not stop on a parse error about the `from` that follows.
+    if (isIdentifier(this.peek())) {
       const local = this.parseIdentifier();
       specifiers.push({
         kind: 'ImportDefaultSpecifier',
@@ -5151,20 +6918,22 @@ export class Parser {
     }
 
     // Namespace import
-    if (this.match(TokenType.STAR)) {
+    if (this.check(TokenType.STAR)) {
+      const star = this.advance().span.start;
       this.expectKeyword('as');
       const local = this.parseIdentifier();
       specifiers.push({
         kind: 'ImportNamespaceSpecifier',
         local,
-        span: this.makeSpan(start, local.span.end),
+        span: this.makeSpan(star, local.span.end),
       });
     }
 
     // Named imports
     if (this.match(TokenType.LBRACE)) {
       while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-        const typeOnly = this.matchKeyword('type');
+        const specifierStart = this.peek().span.start;
+        const typeOnly = this.matchKeyword('type') || typeOnlyDeclaration;
         const imported = this.parseIdentifier();
         let local = imported;
 
@@ -5177,7 +6946,7 @@ export class Parser {
           imported,
           local,
           typeOnly,
-          span: this.makeSpan(imported.span.start, local.span.end),
+          span: this.makeSpan(specifierStart, local.span.end),
         });
 
         if (!this.check(TokenType.RBRACE)) {
@@ -5400,6 +7169,41 @@ export class Parser {
     return this.peek(); // Unreachable
   }
 
+  /**
+   * Consumes the `>` closing a type-argument or type-parameter list and
+   * returns where it ends.
+   *
+   * The lexer cannot know it is inside a type, so it reads `>>`, `>>>`, `>=`
+   * and `>>=` as one operator: `Array<Array<Int>>` closed the inner list with
+   * the whole `>>` and left the outer one waiting for a `>` that never came.
+   * A compound token is split here instead — its first `>` closes this list,
+   * and the rest stays in the same slot as the next token. Replacing in place
+   * rather than splicing keeps the split O(1).
+   */
+  private expectClosingAngle(): Position {
+    const token = this.peek();
+    if (token.type === TokenType.GT) return this.advance().span.end;
+
+    const rest = ANGLE_REMAINDER.get(token.type);
+    if (rest === undefined) {
+      this.error('Expected ">" to close the type arguments');
+    }
+    const s = token.span.start;
+    const split: Position = {
+      line: s.line,
+      column: s.column + 1,
+      offset: s.offset + 1,
+    };
+    this.tokens[this.current] = {
+      ...token,
+      type: rest,
+      value: token.value.slice(1),
+      ...(token.raw !== undefined ? { raw: token.raw.slice(1) } : {}),
+      span: { ...token.span, start: split },
+    };
+    return split;
+  }
+
   private expectKeyword(keyword: string): Token {
     if (this.checkKeyword(keyword)) {
       return this.advance();
@@ -5555,7 +7359,13 @@ export function parse(
 }
 
 /**
- * Parse and return just the program AST
+ * Parse and return just the program AST — or every parse error.
+ *
+ * Unlike `parse`, this returns no diagnostics beside the program, so a program
+ * with errors is answered `Err`: returning it `Ok` dropped the errors, and
+ * `transpile()`, built on this, emitted a document silently missing the
+ * declaration that failed to parse. Fail closed: `Ok` means the parser
+ * reported nothing.
  */
 export function parseProgram(
   source: string,
@@ -5563,6 +7373,7 @@ export function parseProgram(
 ): Result<AST.Program, PCLError[]> {
   const result = parse(source, options);
   if (!result.ok) return result;
+  if (result.value.errors.length > 0) return Err([...result.value.errors]);
   return Ok(result.value.program);
 }
 
@@ -5578,6 +7389,9 @@ export function parseExpression(
   if (!result.ok) {
     return result as any;
   }
+  // An expression is answered whole or not at all: returning the part that
+  // parsed beside dropped errors is the defect `parseProgram` had.
+  if (result.value.errors.length > 0) return Err([...result.value.errors]);
 
   // Check if we have statements
   if (
@@ -5658,6 +7472,7 @@ export function parseType(
   const parser = new Parser(`type T = ${source}`, options);
   const result = parser.parse();
   if (!result.ok) return result;
+  if (result.value.errors.length > 0) return Err([...result.value.errors]);
 
   const stmt = result.value.program.statements[0];
   if (stmt?.kind === 'TypeDeclaration') {

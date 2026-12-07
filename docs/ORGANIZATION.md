@@ -303,8 +303,6 @@ Each category has its own folder:
 
 ### External Documentation
 
-- **SPEC/**: Language specification (formal grammar, type system)
-- **GOVERNANCE/**: Governance and compliance docs
 - **.roadmap/**: Project roadmap and planning
 - **examples/**: Code examples
 - **test/**: Test documentation

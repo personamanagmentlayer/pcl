@@ -31,6 +31,7 @@ import {
   type VerifierResult,
   VerifierRegistry,
 } from '../runtime/gates';
+import { ResolverRegistry, type ResolverVerdict } from '../runtime/access';
 import { WorkflowError } from '../runtime/workflow/errors';
 import {
   CostCalculator,
@@ -39,7 +40,10 @@ import {
 } from '../runtime/providers/cost-tracker';
 import type { TokenUsage } from '../runtime/providers';
 import type { CapabilityHandler } from '../runtime/capabilities';
-import { implementationsFrom } from '../capabilities/analysis-resolver';
+import {
+  implementationsFrom,
+  projectAnalysisOptions,
+} from '../capabilities/analysis-resolver';
 import { type Script, ScriptedProvider } from './scripted-provider';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -50,6 +54,16 @@ export type ScriptedVerifierOutcome = Pick<
   VerifierResult,
   'status' | 'summary'
 >;
+
+/**
+ * One scripted resolver answer (ADR-015 D6): the verdict, or a failure — which
+ * the runtime turns into a denial, exactly as it does against a live host.
+ */
+export interface ScriptedResolverOutcome {
+  readonly verdict?: ResolverVerdict['verdict'];
+  /** When set, the resolver throws — the fail-closed path of D6. */
+  readonly error?: string;
+}
 
 /** One scripted capability invocation: what it returned, or how it failed. */
 export interface ScriptedCapabilityOutcome {
@@ -110,6 +124,19 @@ export interface EvalCase {
    */
   readonly capabilities?: Readonly<
     Record<string, readonly ScriptedCapabilityOutcome[]>
+  >;
+  /**
+   * Scripted verdicts per resolver id, consumed in order (ADR-015 D6).
+   *
+   * A resolver is I/O on the host — a `realpath`, a DNS lookup — so a replay
+   * supplies its verdict rather than performing it, as for verifiers and
+   * capabilities — the shipped ones (`fs.realpath-inside-root`,
+   * `net.resolves-public`) included, which a replay never runs for real. A
+   * persona naming a resolver nothing scripts here fails at load; an exhausted
+   * script denies.
+   */
+  readonly resolvers?: Readonly<
+    Record<string, readonly ScriptedResolverOutcome[]>
   >;
   /** Model id assigned to each tier (served by the scripted provider). */
   readonly tierModels?: Readonly<Partial<Record<PersonaTier, string>>>;
@@ -249,8 +276,7 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
   }
   const analysis = analyze(parsed.value.program, {
     source: evalCase.sourceName,
-    capabilityImplementations:
-      'resolver' in implementations ? implementations.resolver : undefined,
+    ...projectAnalysisOptions(implementations),
   });
   if (!analysis.ok) {
     return invalid(analysis.error.map((error) => `semantic: ${error.message}`));
@@ -275,8 +301,18 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
   );
 
   const capabilities = buildScriptedCapabilities(evalCase.capabilities ?? {});
+  const resolvers = buildScriptedResolvers(evalCase.resolvers ?? {});
 
-  const runtime = createRuntime({ tierModels, verifiers, capabilities });
+  const runtime = createRuntime({
+    tierModels,
+    verifiers,
+    capabilities,
+    resolvers,
+    // A replay never touches the filesystem or DNS of the machine it runs on:
+    // the shipped resolvers are off, and a case scripts their verdicts under
+    // their own ids exactly as it scripts a project's (ADR-015 A13, A17).
+    builtinResolvers: false,
+  });
   runtime.setDefaultProvider(provider);
   try {
     runtime.load(parsed.value.program);
@@ -322,7 +358,9 @@ export async function runEvalCase(evalCase: EvalCase): Promise<EvalCaseResult> {
     evalCase.input,
     personas,
     teams,
-    { workflows }
+    // The session journal, so a replay journals parallel branches in branch
+    // order as a run does (ADR-020 D1).
+    { workflows, session: runtime.getSession() }
   );
   const state = executor.getState();
 
@@ -517,6 +555,34 @@ function buildScriptedVerifiers(
       },
     };
     registry.register(verifier);
+  }
+  return registry;
+}
+
+/**
+ * The resolvers a replay runs: scripted verdicts, consumed in order. An
+ * exhausted script or a scripted error **throws**, which the runtime turns
+ * into a denial — never into a permission (ADR-015 D6).
+ */
+function buildScriptedResolvers(
+  outcomes: Readonly<Record<string, readonly ScriptedResolverOutcome[]>>
+): ResolverRegistry {
+  const registry = new ResolverRegistry();
+  for (const [id, sequence] of Object.entries(outcomes)) {
+    let call = 0;
+    registry.register({
+      id,
+      async resolve() {
+        const outcome = sequence[call++];
+        if (!outcome || outcome.error !== undefined || !outcome.verdict) {
+          throw new Error(
+            outcome?.error ??
+              `Scripted resolver "${id}" has ${sequence.length} outcome(s); call ${call} is unscripted`
+          );
+        }
+        return { verdict: outcome.verdict, evidence: { resolver: id, call } };
+      },
+    });
   }
   return registry;
 }

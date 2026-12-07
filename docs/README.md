@@ -157,7 +157,7 @@ Standard Library documentation:
 
 - **[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - How to use skills
 - **[Persona Building Guide](./PERSONA_BUILDING_GUIDE.md)** - Build governed personas
-- **[Governance Model](./GOVERNANCE_MODEL.md)** - Compliance framework
+- **[Governance Model](./GOVERNANCE_MODEL.md)** - The controls PCL enforces, and the intent behind the rest
 
 ---
 

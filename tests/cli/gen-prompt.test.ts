@@ -259,3 +259,36 @@ persona Auditor extends Base requires(Careful) {
     TIMEOUT
   );
 });
+
+describe('pcl gen refuses what pcl check refuses', () => {
+  it(
+    'emits nothing for a team naming an undeclared member',
+    async () => {
+      // `pcl gen` used to generate without analysing: the artefact was written
+      // for a file `pcl check` refused.
+      const file = source(
+        'unknown-member.pcl',
+        'persona A { intent: "a" }\nteam T { members: [A, Ghost] }\n'
+      );
+      const run = await cli('gen', file, '--target', 'json');
+      expect(run.code).toBe(1);
+      expect(run.stdout).toBe('');
+      expect(run.stderr).toContain('E_TYPE_002');
+    },
+    TIMEOUT
+  );
+
+  it(
+    'emits an exported persona, which it used to drop',
+    async () => {
+      const file = source(
+        'exported.pcl',
+        'export persona Shown { intent: "visible" }\n'
+      );
+      const run = await cli('gen', file, '--target', 'prompt');
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain('visible');
+    },
+    TIMEOUT
+  );
+});

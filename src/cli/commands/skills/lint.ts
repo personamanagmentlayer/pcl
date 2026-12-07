@@ -11,7 +11,6 @@ import { formatError } from '../../utils/output';
 
 export interface LintOptions {
   strict?: boolean;
-  fix?: boolean;
 }
 
 interface LintIssue {

@@ -16,28 +16,66 @@
  */
 
 import type * as AST from '../ast';
-import { constraintText } from '../ast';
+import { literalSetSource, literalValuesOf } from '../ast';
+import { constraintText, skillItemName } from '../ast';
 import { stringify as stringifyYAML } from 'yaml';
 // The loader's writer is the single mapping a persona document uses, in
 // both directions. Sharing it is what keeps the round trip a fixed point.
 import {
   capabilityToNative,
   expressionToPlain,
+  hooksToPlain,
+  interfaceToNative,
+  riskToPlain,
   personaToNative,
   type PlainObject,
   type PlainValue,
+  workflowPropertiesToPlain,
 } from '../loader/writer';
 import {
+  describeCapabilityProblem,
+  isCapabilityInheritanceProblem,
   resolveEffectivePersona,
+  type EffectiveCapability,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
+import { ownAutonomy } from '../compose/risk';
 import {
-  desugarCapabilities,
   desugarPersona,
+  lookupsFromProgram,
 } from '../compose/capability-desugar';
+import {
+  implementationKey,
+  type CapabilityLookups,
+} from '../compose/capability-identity';
+import {
+  debateSpelling,
+  readMergeArguments,
+  type DeclaredDebate,
+} from '../compose/merge-arguments';
+import { debateWorstCaseCalls } from '../runtime/debate';
+import {
+  durationText,
+  readSessionSettings,
+  SHARE_KNOWLEDGE_TOOL,
+} from '../compose/session-settings';
+import { programAsLoaded } from '../compose/loaded-program';
+import { assertNoRefusedForms } from '../compose/refused-forms';
 import { buildToolPolicyPrompt } from '../verifiers/tool-allowlist';
 import { buildCapabilityPrompt, permits } from '../runtime/capabilities';
-import { CAPABILITY_ROUND_LIMITS } from '../types';
+import { buildAccessPrompt, describeAccessSurface } from '../access/prompt';
+import {
+  approvalPromptIsHuman,
+  buildApprovalDutyPrompt,
+  buildApprovalPrompt,
+  describeDecider,
+} from '../compose/approval';
+import { agentDesignationsIn } from '../compose/approval-decider';
+import {
+  CAPABILITY_IMPLEMENTATION_DIR,
+  CAPABILITY_ROUND_LIMITS,
+  durationToMs,
+} from '../types';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -96,6 +134,18 @@ const DEFAULT_OPTIONS: Required<GeneratorOptions> = {
 export interface GenerationContext {
   readonly personas: ReadonlyMap<string, AST.PersonaDeclaration>;
   readonly skills: ReadonlyMap<string, AST.SkillDeclaration>;
+  /**
+   * The program's parents, interfaces and capabilities as inheritance reads
+   * them (ADR-040): what a persona inherits through `implements` is emitted
+   * from here, so a target cannot offer fewer tools than the runtime does.
+   */
+  readonly lookups: CapabilityLookups;
+  /**
+   * The personas some `agent(P)` of the program names to decide an approval
+   * (ADR-038), as written: the prompt target frames each with the approval
+   * duty the runtime gives it. Absent in a context built by hand: none is.
+   */
+  readonly approvalDeciders?: ReadonlySet<string>;
 }
 
 /** Indexes a program's personas and skills, modules included. */
@@ -129,9 +179,42 @@ export function collectGenerationContext(
 
   // The personas as the runtime knows them: a persona's `fn` is a grant
   // (ADR-026 D3), and a parent resolved from here must carry it to a child.
-  walk(desugarCapabilities(program).program.statements, '');
-  return { personas, skills };
+  const loaded = programAsLoaded(program);
+  walk(loaded.statements, '');
+  const approvalDeciders = new Set(
+    agentDesignationsIn(loaded.statements).map((designation) => designation.agent)
+  );
+  return {
+    personas,
+    skills,
+    lookups: lookupsFromProgram(loaded),
+    approvalDeciders,
+  };
 }
+
+/** Refuses a generation context carrying a form ADR-039 refuses. */
+function assertContextHasNoRefusedForms(
+  context: GenerationContext | null
+): void {
+  // Once per context: `generate()` emits every persona of a program against
+  // one context, and walking it per persona would be quadratic.
+  if (context === null || CHECKED_CONTEXTS.has(context)) return;
+  assertNoRefusedForms(
+    [...context.personas.values(), ...context.skills.values()],
+    'Prompt generation'
+  );
+  CHECKED_CONTEXTS.add(context);
+}
+
+const CHECKED_CONTEXTS = new WeakSet<GenerationContext>();
+
+/** No program around the persona: nothing to inherit from or resolve. */
+const NO_LOOKUPS: CapabilityLookups = {
+  persona: () => null,
+  interface: () => null,
+  interfaceCapabilities: () => [],
+  capability: () => null,
+};
 
 /**
  * What a persona effectively is, for a target to emit (ADR-010 D7).
@@ -181,12 +264,32 @@ function effectiveFor(
     );
   }
 
+  // `implements` without a context is the same omission as `extends`: the
+  // interface's `fn`s would vanish from the artefact (ADR-040).
+  if ((decl.implements ?? []).length > 0 && context === null) {
+    const interfaces = decl.implements
+      .map((reference) =>
+        reference.typeName.parts.map((part) => part.name).join('::')
+      )
+      .join(', ');
+    throw new Error(
+      `Cannot generate persona ${decl.id.name}: it implements ${interfaces}, whose declaration is not available. ` +
+        advice
+    );
+  }
+
   const effective = resolveEffectivePersona(
     decl,
-    (name) => context?.personas.get(name) ?? null
+    context?.lookups ?? NO_LOOKUPS
   );
 
   const problem = effective.problems[0];
+  if (problem && isCapabilityInheritanceProblem(problem)) {
+    const described = describeCapabilityProblem(problem);
+    throw new Error(
+      `Cannot generate persona ${decl.id.name}: ${described.message} (${described.code}). Run pcl check for the diagnostic with its span.`
+    );
+  }
   if (problem) {
     const detail =
       problem.kind === 'unknown-parent'
@@ -195,7 +298,17 @@ function effectiveFor(
           ? `inheritance cycle ${problem.chain.join(' extends ')} (E_SEMANTIC_032)`
           : problem.kind === 'widened-tool-policy'
             ? `it allows tool "${problem.tool}", which its ancestor ${problem.parent} refuses (E_SEMANTIC_034)`
-            : `it relaxes ${problem.key}, which its ancestor ${problem.parent} forbids (E_SEMANTIC_034)`;
+            : problem.kind === 'widened-access-rule'
+              ? `its ${problem.widened.kind} access widens ${problem.widened.parent}'s: ${problem.widened.detail} (E_SEMANTIC_072)`
+              : problem.kind === 'relaxed-lock'
+                ? `it declares lock: false under ${problem.parent}, which is locked (E_SEMANTIC_074)`
+                : problem.kind === 'relaxed-audit'
+                  ? `it declares a weaker audit than its ancestor ${problem.parent}: ${problem.detail} (E_SEMANTIC_089)`
+                  : problem.kind === 'lowered-risk'
+                    ? `it declares risk ${problem.level} under ${problem.parent}, which is ${problem.parentLevel} (E_SEMANTIC_092)`
+                    : problem.kind === 'relaxed-approval'
+                      ? `its approval of ${problem.relaxed.kind} ${problem.relaxed.target} ${problem.relaxed.reason === 'longer' ? 'waits longer than' : problem.relaxed.reason === 'other-role' ? 'names another role than' : 'names a weaker decider than'} ${problem.relaxed.parent}'s (E_SEMANTIC_096)`
+                      : `it relaxes ${problem.key}, which its ancestor ${problem.parent} forbids (E_SEMANTIC_034)`;
     throw new Error(
       `Cannot generate persona ${decl.id.name}: ${detail}. Run pcl check for the diagnostic with its span.`
     );
@@ -361,9 +474,16 @@ export function generatePrompt(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
+  // The parents and fragments the prompt is built from are held to the rule
+  // the persona is (ADR-039 D6): a context built by hand never went through
+  // `programAsLoaded`.
+  assertContextHasNoRefusedForms(context);
   // A `fn` member is a capability grant (ADR-026 D2, D3), and the prompt names
   // it where it names every capability — in the section the runtime builds.
-  return generator.generate(desugarPersona(persona), context);
+  return generator.generate(
+    desugarPersona(persona, context?.lookups ?? NO_LOOKUPS),
+    context
+  );
 }
 
 /**
@@ -377,17 +497,31 @@ export function generateTeamPrompt(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'prompt' as const };
   const generator = new PromptGenerator(opts);
+  // The team itself and every declaration the prompt reads (ADR-039 D6): the
+  // members are checked by `desugarPersona` below.
+  assertNoRefusedForms(team, 'Prompt generation');
+  assertContextHasNoRefusedForms(context);
   // Members as the runtime knows them, `fn` granted (ADR-026 D3) — the same
   // rewrite `generatePrompt` applies to one persona.
   const members = new Map(
-    [...personas].map(([name, decl]) => [name, desugarPersona(decl)])
+    [...personas].map(([name, decl]) => [
+      name,
+      desugarPersona(decl, context?.lookups ?? NO_LOOKUPS),
+    ])
   );
   // A team's members are personas: the same context resolves their parents, and
   // without one a member that inherits would be emitted as if it did not.
   return generator.generateTeam(
     team,
     members,
-    context ?? { personas: members, skills: new Map() }
+    context ?? {
+      personas: members,
+      skills: new Map(),
+      lookups: {
+        ...NO_LOOKUPS,
+        persona: (name) => members.get(name) ?? null,
+      },
+    }
   );
 }
 
@@ -589,6 +723,28 @@ class PromptGenerator {
       this.blank();
     }
 
+    if (props.accessPrompt !== null) {
+      this.line('<resource_access>');
+      for (const line of props.accessPrompt.split('\n')) this.line(line);
+      this.line('</resource_access>');
+      this.blank();
+    }
+
+    if (props.approvalPrompt !== null) {
+      const tag = props.approvalHuman ? 'human_approval' : 'approval';
+      this.line(`<${tag}>`);
+      for (const line of props.approvalPrompt.split('\n')) this.line(line);
+      this.line(`</${tag}>`);
+      this.blank();
+    }
+
+    if (props.approvalDutyPrompt !== null) {
+      this.line('<approval_duty>');
+      for (const line of props.approvalDutyPrompt.split('\n')) this.line(line);
+      this.line('</approval_duty>');
+      this.blank();
+    }
+
     // Communication style
     //
     // Opened by any of the three, not by the tone alone: a persona declaring a
@@ -743,6 +899,24 @@ class PromptGenerator {
       this.blank();
     }
 
+    if (props.accessPrompt !== null) {
+      this.line('Resource Access:');
+      for (const line of props.accessPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
+    if (props.approvalPrompt !== null) {
+      this.line(props.approvalHuman ? 'Human Approval:' : 'Approval:');
+      for (const line of props.approvalPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
+    if (props.approvalDutyPrompt !== null) {
+      this.line('Approval Duty:');
+      for (const line of props.approvalDutyPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
     // Communication preferences
     if (props.tone || props.verbosity || props.depth) {
       this.line('Communication Preferences:');
@@ -805,6 +979,23 @@ class PromptGenerator {
     this.blank();
     this.section('COLLABORATION MODE');
     this.line(`Merge Strategy: ${config.mergeMode}`);
+    const declared = teamTopicAndTimeout(team);
+    if (declared.topic !== null) {
+      this.line(`Debate Topic: ${declared.topic}`);
+    }
+    const debate = teamDebate(team);
+    if (debate !== null) {
+      // What each member will be asked, and what it can cost (ADR-028 D15).
+      this.line(
+        `Debate Rounds: up to ${debate.rounds}. From round 2, each member reads the other members' previous answers and keeps or revises its own.` +
+          (debate.consensus !== null
+            ? ` The debate ends early once ${Math.round(debate.consensus * 100)}% of the team give the same answer, which then becomes the team's answer.`
+            : '')
+      );
+      this.line(
+        `Worst case: ${debateWorstCaseCalls(config.members.length, debate.rounds)} model calls (${config.members.length} members × ${debate.rounds} rounds)`
+      );
+    }
 
     if (config.primary) {
       this.line(`Primary Lead: ${config.primary}`);
@@ -873,6 +1064,27 @@ class PromptGenerator {
       for (const line of props.capabilityPrompt.split('\n')) this.line(line);
       this.blank();
     }
+
+    if (props.accessPrompt !== null) {
+      this.line('## Resource Access');
+      this.blank();
+      for (const line of props.accessPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
+    if (props.approvalPrompt !== null) {
+      this.line(props.approvalHuman ? '## Human Approval' : '## Approval');
+      this.blank();
+      for (const line of props.approvalPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
+
+    if (props.approvalDutyPrompt !== null) {
+      this.line('## Approval Duty');
+      this.blank();
+      for (const line of props.approvalDutyPrompt.split('\n')) this.line(line);
+      this.blank();
+    }
   }
 
   /** The tool policy section of the generic format. */
@@ -883,6 +1095,21 @@ class PromptGenerator {
       this.blank();
       this.section('CAPABILITIES');
       for (const line of props.capabilityPrompt.split('\n')) this.line(line);
+    }
+    if (props.accessPrompt !== null) {
+      this.blank();
+      this.section('RESOURCE ACCESS');
+      for (const line of props.accessPrompt.split('\n')) this.line(line);
+    }
+    if (props.approvalPrompt !== null) {
+      this.blank();
+      this.section(props.approvalHuman ? 'HUMAN APPROVAL' : 'APPROVAL');
+      for (const line of props.approvalPrompt.split('\n')) this.line(line);
+    }
+    if (props.approvalDutyPrompt !== null) {
+      this.blank();
+      this.section('APPROVAL DUTY');
+      for (const line of props.approvalDutyPrompt.split('\n')) this.line(line);
     }
     if (props.toolPolicy === null && !props.forbidCredentialExposure) return;
     this.blank();
@@ -951,6 +1178,28 @@ class PromptGenerator {
      * running.
      */
     capabilityPrompt: string | null;
+    /**
+     * What the offered capabilities may be called with, and the request
+     * scope — the section `buildAccessPrompt` writes for the runtime too
+     * (ADR-015 D7), or null when the persona declares no access.
+     */
+    accessPrompt: string | null;
+    /**
+     * What waits for a decision — the section `buildApprovalPrompt` writes for
+     * the runtime too (ADR-031 D5), or null when nothing the model can
+     * trigger is under approval.
+     */
+    approvalPrompt: string | null;
+    /**
+     * Whether every action that section lists waits for a human holding a
+     * role: titled "human approval" only then (ADR-038).
+     */
+    approvalHuman: boolean;
+    /**
+     * The approval duty of a persona some `agent(P)` names — the frame
+     * `buildApprovalDutyPrompt` writes for the runtime too (ADR-038) — or null.
+     */
+    approvalDutyPrompt: string | null;
   } {
     let intent: string | null = null;
     let tone: string | null = null;
@@ -1008,11 +1257,7 @@ class PromptGenerator {
         case 'SkillBlock': {
           const block = member;
           for (const item of block.items) {
-            if (item.kind === 'StringSkill') {
-              skills.push((item as { value: string }).value);
-            } else if (item.kind === 'IdentifierSkill') {
-              skills.push((item as { name: AST.Identifier }).name.name);
-            }
+            skills.push(skillItemName(item));
           }
           break;
         }
@@ -1118,6 +1363,32 @@ class PromptGenerator {
           ),
           capabilityRounds ?? CAPABILITY_ROUND_LIMITS.min
         ) || null,
+      // The same condition the runtime applies: the rules are stated only when
+      // a capability is offered, the request scope always (ADR-015 D7).
+      accessPrompt:
+        buildAccessPrompt(
+          effective.access,
+          declaredCapabilityNames(effective).some((name) =>
+            permits(toolPolicy, name)
+          )
+        ) || null,
+      approvalPrompt:
+        buildApprovalPrompt(
+          effective.approvals,
+          declaredCapabilityNames(effective).filter((name) =>
+            permits(toolPolicy, name)
+          )
+        ) || null,
+      approvalHuman: approvalPromptIsHuman(
+        effective.approvals,
+        declaredCapabilityNames(effective).filter((name) =>
+          permits(toolPolicy, name)
+        )
+      ),
+      approvalDutyPrompt:
+        this.context?.approvalDeciders?.has(persona.id.name) === true
+          ? buildApprovalDutyPrompt()
+          : null,
     };
   }
 
@@ -1151,13 +1422,10 @@ class PromptGenerator {
 
         case 'TeamMergeDeclaration': {
           const decl = member;
-          // `merge: { mode: debate, … }` is a MergeConfigNode. Leaving
-          // `mergeMode` at its default told the model to merge by **primary**
-          // — a real and different strategy — for a team that declared a
-          // debate. JSON and YAML already said `custom`; saying nothing true
-          // is better than saying something false.
-          mergeMode =
-            decl.mode.kind === 'SimpleMergeMode' ? decl.mode.mode : 'custom';
+          // Leaving `mergeMode` at its default told the model to merge by
+          // **primary** — a real and different strategy — for a team that
+          // declared another one. One spelling for every target (ADR-028).
+          mergeMode = teamMergeSpelling(team.id.name, decl.mode);
           break;
         }
 
@@ -1213,6 +1481,21 @@ class PromptGenerator {
         );
         break;
       default:
+        // `custom(Name)`: the merge is the project's code, run after every
+        // member has answered (ADR-028). Telling the model to "use custom
+        // collaboration" would describe nothing it can do.
+        if (mode.startsWith('debate(')) {
+          this.line(
+            "Members should present different perspectives, then weigh the others' positions in each round and keep or revise their own."
+          );
+          break;
+        }
+        if (mode.startsWith('custom(')) {
+          this.line(
+            `Answer independently and completely. The members' answers are merged afterwards by the project strategy ${mode.slice('custom('.length, -1)}, which credits the members it draws on.`
+          );
+          break;
+        }
         this.line(`Use ${mode} collaboration strategy.`);
     }
   }
@@ -1262,8 +1545,9 @@ export function generateJSON(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'json' as const };
   const generator = new JSONGenerator(opts);
-  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
-  return generator.generate(desugarCapabilities(program).program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
+  // declaration exactly as an unexported one (ADR-035).
+  return generator.generate(programAsLoaded(program));
 }
 
 /**
@@ -1272,19 +1556,6 @@ export function generateJSON(
  * Shared by every target: a subject spelled one way in JSON and another in YAML
  * would make the two outputs disagree about who answers what.
  */
-/**
- * A `skills { }` item as a name, whichever of the two spellings it uses.
- *
- * The grammar accepts `skills { review }` and `skills { "code review" }`
- * alike. The TypeScript and Markdown targets read only the quoted form, so a
- * persona written the other way emitted `skills: []` — the same single mapping
- * is used by both now, and by `personaToNative` for the document targets.
- */
-function skillItemName(item: AST.SkillItem): string | null {
-  if (item.kind === 'StringSkill') return item.value;
-  if (item.kind === 'IdentifierSkill') return item.name.name;
-  return null;
-}
 
 /** The same, for a `tags { }` item. */
 function tagItemName(item: AST.TagItem): string | null {
@@ -1434,6 +1705,142 @@ function routerToPlain(
 }
 
 /** `weights { A: 0.6 }` as a plain record, for every target that carries it. */
+/** A team's declared `topic:` and `timeout:` (ADR-028 D7), or null each. */
+function teamTopicAndTimeout(team: AST.TeamDeclaration): {
+  readonly topic: string | null;
+  readonly timeout: AST.DurationLiteral | null;
+} {
+  let topic: string | null = null;
+  let timeout: AST.DurationLiteral | null = null;
+  for (const member of team.body.members) {
+    if (member.kind === 'TeamTopicDeclaration') topic = member.topic.value;
+    if (member.kind === 'TeamTimeoutDeclaration') timeout = member.duration;
+  }
+  return { topic, timeout };
+}
+
+/** `45s` — a duration as written, so a document re-reads to the same node. */
+function durationSpelling(duration: AST.DurationLiteral): string {
+  return `${duration.value}${duration.unit}`;
+}
+
+/**
+ * The one spelling every target writes for a team's merge (ADR-028).
+ *
+ * `debate`, or `custom(Synthesize)` — the strategy is part of the name, so a
+ * reader of any target sees which implementation merges. A configuration
+ * block and a `custom` naming no single strategy are refused by the analyzer
+ * (E_SEMANTIC_081) and by `Runtime.loadTeam`; a target that wrote them would
+ * describe a team no runtime builds, so it refuses as they do. They used to
+ * be written `custom`, which now names a real mode.
+ */
+function teamMergeSpelling(team: string, mode: AST.MergeModeNode): string {
+  switch (mode.kind) {
+    case 'SimpleMergeMode':
+      return mode.mode;
+    case 'CustomMergeMode':
+      return `custom(${customMergeStrategy(team, mode)})`;
+    case 'MergeConfigNode':
+      throw new Error(
+        `Team "${team}" declares a merge configuration block, which no runtime applies (E_SEMANTIC_081). ` +
+          'Write each setting at the top of the team body: merge: debate, weights { }, topic: "…", timeout: 45s.'
+      );
+    case 'MergeModeWithArguments':
+      return debateSpelling(declaredDebate(team, mode));
+  }
+}
+
+/**
+ * The debate `merge: debate(rounds: N, consensus: x)` declares, or the
+ * refusal `pcl check` reports: the analyzer's own reading (ADR-028 D13), so a
+ * target can never write a debate the runtime would not run.
+ */
+function declaredDebate(
+  team: string,
+  mode: AST.MergeModeWithArgumentsNode
+): DeclaredDebate {
+  const read = readMergeArguments(mode);
+  const problem = read.problems[0];
+  if (problem !== undefined || read.debate === null) {
+    throw new Error(
+      `Team "${team}" writes merge: ${mode.mode}(…) that cannot run (E_SEMANTIC_081): ` +
+        (problem?.message ?? 'only merge: debate takes arguments')
+    );
+  }
+  return read.debate;
+}
+
+/** A team's declared debate, or null when it does not debate in rounds. */
+function teamDebate(team: AST.TeamDeclaration): DeclaredDebate | null {
+  for (const member of team.body.members) {
+    if (
+      member.kind === 'TeamMergeDeclaration' &&
+      member.mode.kind === 'MergeModeWithArguments'
+    ) {
+      return declaredDebate(team.id.name, member.mode);
+    }
+  }
+  return null;
+}
+
+/** The strategy a custom merge names, or the refusal `pcl check` reports. */
+function customMergeStrategy(
+  team: string,
+  mode: AST.CustomMergeModeNode
+): string {
+  if (mode.strategy === null || mode.argumentCount !== 1) {
+    throw new Error(
+      `Team "${team}" declares a custom merge naming no single strategy (E_SEMANTIC_081). Write merge: custom(Name).`
+    );
+  }
+  return mode.strategy.name;
+}
+
+/**
+ * The document spelling of a team's merge: a mode name, or `{ custom: Name }`.
+ *
+ * A mapping rather than the string `custom(Name)`, so the loader reads a
+ * strategy name as a value and never parses one out of a string (ADR-028 D10).
+ */
+function teamMergeDocument(
+  team: string,
+  mode: AST.MergeModeNode
+):
+  | string
+  | { readonly custom: string }
+  | { readonly debate: { rounds: number; consensus?: number } } {
+  if (mode.kind === 'CustomMergeMode') {
+    return { custom: customMergeStrategy(team, mode) };
+  }
+  if (mode.kind === 'MergeModeWithArguments') {
+    const debate = declaredDebate(team, mode);
+    return {
+      debate: {
+        rounds: debate.rounds,
+        ...(debate.consensus !== null ? { consensus: debate.consensus } : {}),
+      },
+    };
+  }
+  return teamMergeSpelling(team, mode);
+}
+
+/**
+ * A workflow `merge(…)` step, as written. The step is a pass-through at run
+ * time, so its spelling claims nothing about a merge happening; the analyzer
+ * refuses `custom` there (E_SEMANTIC_081).
+ */
+function stepMergeSpelling(mode: AST.MergeModeNode): string {
+  switch (mode.kind) {
+    case 'SimpleMergeMode':
+      return mode.mode;
+    case 'CustomMergeMode':
+      return `custom(${mode.strategy?.name ?? ''})`;
+    case 'MergeConfigNode':
+    case 'MergeModeWithArguments':
+      return mode.mode;
+  }
+}
+
 function weightEntries(
   declaration: AST.TeamWeightsDeclaration
 ): Record<string, number> {
@@ -1491,6 +1898,7 @@ class JSONGenerator {
       teams: {},
       workflows: {},
       skills: {},
+      interfaces: {},
       capabilities: {},
       routers: {},
     };
@@ -1520,8 +1928,18 @@ class JSONGenerator {
           // Shapes, and never an implementation: what the host runs is the
           // host's, so a document carries the declaration a persona's
           // `capabilities: [...]` resolves against (ADR-013 D1).
-          config.capabilities[(stmt as AST.CapabilityDeclaration).id.name] =
-            capabilityToNative(stmt as AST.CapabilityDeclaration);
+          // Keyed by implementation (ADR-040): an interface's `search` and an
+          // override of it are two entries, `Searchable::search` and
+          // `Archivist::search`, and a key is what a reader re-homes by.
+          config.capabilities[
+            implementationKey(stmt as AST.CapabilityDeclaration)
+          ] = capabilityToNative(stmt as AST.CapabilityDeclaration);
+          break;
+        case 'InterfaceDeclaration':
+          // A persona's `implements: [I]` is written with it, so a document
+          // without the interface re-imported as E_SEMANTIC_036 (ADR-040).
+          config.interfaces[(stmt as AST.InterfaceDeclaration).id.name] =
+            interfaceToNative(stmt as AST.InterfaceDeclaration);
           break;
       }
     }
@@ -1581,11 +1999,7 @@ class JSONGenerator {
 
         case 'TeamMergeDeclaration': {
           const mergeDecl = member as AST.TeamMergeDeclaration;
-          if (mergeDecl.mode.kind === 'SimpleMergeMode') {
-            team.merge = mergeDecl.mode.mode;
-          } else {
-            team.merge = { mode: 'custom' }; // Simplified
-          }
+          team.merge = teamMergeDocument(decl.id.name, mergeDecl.mode);
           break;
         }
 
@@ -1618,8 +2032,23 @@ class JSONGenerator {
           team.weights = weightEntries(member as AST.TeamWeightsDeclaration);
           break;
         }
+
+        case 'TeamTopicDeclaration':
+          team.topic = member.topic.value;
+          break;
+
+        case 'TeamTimeoutDeclaration':
+          team.timeout = durationSpelling(member.duration);
+          break;
       }
     }
+
+    // ADR-027 D8: the hooks, as the reader expects them back.
+    const hooks = hooksToPlain(decl.body.members);
+    if (hooks !== null) team.hooks = hooks;
+    // ADR-030: the level, canonical, with the spelling when it differs.
+    const risk = riskToPlain(decl.body.members);
+    if (risk !== null) team.risk = risk;
 
     target[decl.id.name] = team;
   }
@@ -1682,12 +2111,27 @@ class JSONGenerator {
           break;
         }
 
+        case 'WorkflowRequestDeclaration': {
+          workflow.request = requestBlockToObject(member);
+          break;
+        }
+
         case 'WorkflowOnFailureDeclaration': {
           workflow.onFailure = this.failurePolicyToObject(member);
           break;
         }
       }
     }
+
+    // `name`, `version`, `metadata`… — written, so the registry metadata a
+    // workflow declares survives an export (ADR-006 D6).
+    const properties = workflowPropertiesToPlain(decl);
+    if (Object.keys(properties).length > 0) workflow.properties = properties;
+    // ADR-027 D8: the hooks, as the reader expects them back.
+    const hooks = hooksToPlain(decl.body.members);
+    if (hooks !== null) workflow.hooks = hooks;
+    const risk = riskToPlain(decl.body.members);
+    if (risk !== null) workflow.risk = risk;
 
     target[decl.id.name] = workflow;
   }
@@ -1779,31 +2223,9 @@ class JSONGenerator {
     return '';
   }
 
+  /** A workflow `input:`/`output:` type as PCL source (`typeToSource`). */
   private typeNodeToString(type: AST.TypeNode): string {
-    switch (type.kind) {
-      case 'TypeReference': {
-        const ref = type as AST.TypeReference;
-        const name = ref.typeName.parts.map((p) => p.name).join('::');
-        if (ref.typeArguments.length > 0) {
-          return `${name}<${ref.typeArguments.map((a) => this.typeNodeToString(a)).join(', ')}>`;
-        }
-        return name;
-      }
-      case 'UnionType':
-        return (type as AST.UnionType).types
-          .map((t) => this.typeNodeToString(t))
-          .join(' | ');
-      case 'IntersectionType':
-        return (type as AST.IntersectionType).types
-          .map((t) => this.typeNodeToString(t))
-          .join(' & ');
-      case 'ArrayType':
-        return `${this.typeNodeToString((type as AST.ArrayType).elementType)}[]`;
-      case 'TupleType':
-        return `[${(type as AST.TupleType).elements.map((e) => this.typeNodeToString(e)).join(', ')}]`;
-      default:
-        return 'Unknown';
-    }
+    return typeToSource(type);
   }
 
   private workflowExprToObject(expr: AST.WorkflowExpression): any {
@@ -1837,10 +2259,7 @@ class JSONGenerator {
       case 'WorkflowMergeExpr':
         return {
           type: 'merge',
-          mode:
-            (expr as AST.WorkflowMergeExpr).mode.kind === 'SimpleMergeMode'
-              ? (expr as AST.WorkflowMergeExpr).mode.mode
-              : 'custom',
+          mode: stepMergeSpelling((expr as AST.WorkflowMergeExpr).mode),
         };
       case 'WorkflowConditionalExpr': {
         const cond = expr as AST.WorkflowConditionalExpr;
@@ -1869,6 +2288,11 @@ class JSONGenerator {
       }
       case 'WorkflowGateExpr':
         return { type: 'gate', gates: expr.gates.map((gate) => gate.name) };
+      // The router is named and **no** target is resolved (ADR-019 D8):
+      // resolution is a run-time fact of one request, and freezing one into
+      // a document would be a lie about every other request.
+      case 'WorkflowRouteExpr':
+        return { type: 'route', router: expr.router.name };
       case 'WorkflowBidirectionalExpr':
         return {
           type: 'feedback',
@@ -1912,6 +2336,121 @@ class JSONGenerator {
   private exprToString(expr: AST.Expression): string {
     return expressionToSource(expr);
   }
+}
+
+/**
+ * A workflow's `request { }` defaults as data (ADR-019 D8): `topic` and
+ * `priority` hold one value, `tags` a list. The same object for the JSON,
+ * YAML and TypeScript targets, so the three cannot disagree about it.
+ */
+function requestBlockToObject(
+  decl: AST.WorkflowRequestDeclaration
+): Record<string, string | readonly string[]> {
+  return Object.fromEntries(
+    decl.fields.map((entry) => {
+      const values = entry.values.map((value) => value.value);
+      return [
+        entry.field.name,
+        entry.list || entry.field.name === 'tags' ? values : values[0]!,
+      ];
+    })
+  );
+}
+
+/**
+ * A type as PCL source, read back by the document loader with the PCL parser.
+ *
+ * Exhaustive over `TypeNode`. It used to cover five kinds and write every
+ * other one as the word `Unknown`: a workflow declaring
+ * `input: { text: String }` exported `input: Unknown`, and the export read
+ * back as a different workflow. A member with no document form throws rather
+ * than writing a placeholder.
+ */
+function typeToSource(type: AST.TypeNode): string {
+  switch (type.kind) {
+    case 'TypeReference': {
+      const name = type.typeName.parts.map((p) => p.name).join('::');
+      return type.typeArguments.length > 0
+        ? `${name}<${type.typeArguments.map(typeToSource).join(', ')}>`
+        : name;
+    }
+    case 'UnionType':
+      return type.types.map(typeToSource).join(' | ');
+    case 'IntersectionType':
+      return type.types.map(typeToSource).join(' & ');
+    case 'ArrayType':
+      return `${typeToSource(type.elementType)}[]`;
+    case 'TupleType':
+      return `[${type.elements.map(typeToSource).join(', ')}]`;
+    case 'ParenthesizedType':
+      return `(${typeToSource(type.type)})`;
+    case 'ObjectType':
+      return `{ ${type.members.map(objectMemberToSource).join(', ')} }`;
+    case 'LiteralType':
+      return type.literal.kind === 'StringLiteral'
+        ? JSON.stringify(type.literal.value)
+        : String(type.literal.value);
+  }
+}
+
+function objectMemberToSource(member: AST.InterfaceMember): string {
+  if (member.kind !== 'PropertySignature') {
+    throw new Error(
+      `A ${member.kind} has no document form: only properties are written for an object type`
+    );
+  }
+  const name =
+    member.name.kind === 'Identifier'
+      ? member.name.name
+      : JSON.stringify(member.name.value);
+  return `${member.readonly ? 'readonly ' : ''}${name}${member.optional ? '?' : ''}: ${typeToSource(member.type)}`;
+}
+
+/** `hooks:` as YAML lines, the mapping the JSON target writes (ADR-027 D8). */
+function yamlHooks(members: readonly AST.ASTNode[], indent: string): string[] {
+  const hooks = hooksToPlain(members);
+  if (hooks === null) return [];
+  return [
+    `${indent}hooks:`,
+    ...Object.entries(hooks).map(
+      ([hook, capability]) => `${indent}  ${hook}: ${capability}`
+    ),
+  ];
+}
+
+/** `risk:` as YAML lines, the mapping the JSON target writes (ADR-030). */
+function yamlRisk(members: readonly AST.ASTNode[], indent: string): string[] {
+  const risk = riskToPlain(members);
+  if (risk === null) return [];
+  return [
+    `${indent}risk:`,
+    ...Object.entries(risk).map(
+      ([key, value]) => `${indent}  ${key}: ${JSON.stringify(value)}`
+    ),
+  ];
+}
+
+/**
+ * `high (as written: limited) — because "…"` — for a reader (ADR-030). A
+ * correspondence of words, never a legal qualification.
+ */
+function riskLine(members: readonly AST.ASTNode[]): string | null {
+  const risk = riskToPlain(members);
+  if (risk === null) return null;
+  return (
+    `\`${risk.level}\`` +
+    (risk.written !== undefined ? ` (written \`${risk.written}\`)` : '') +
+    (risk.because !== undefined ? ` — because ${JSON.stringify(risk.because)}` : '')
+  );
+}
+
+/** `onActivate → notify, onComplete → audit` — for a reader (ADR-027 D8). */
+function hooksLine(members: readonly AST.ASTNode[]): string | null {
+  const hooks = hooksToPlain(members);
+  if (hooks === null) return null;
+  return Object.entries(hooks)
+    .map(([hook, capability]) => `\`${hook}\` → \`${capability}\``)
+    .join(', ');
 }
 
 /** Renders the expression subset used by workflow conditions as PCL source. */
@@ -1969,8 +2508,9 @@ export function generateYAML(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'yaml' as const };
   const generator = new YAMLGenerator(opts);
-  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
-  return generator.generate(desugarCapabilities(program).program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
+  // declaration exactly as an unexported one (ADR-035).
+  return generator.generate(programAsLoaded(program));
 }
 
 class YAMLGenerator {
@@ -2014,6 +2554,9 @@ class YAMLGenerator {
     const capabilities = program.statements.filter(
       (s) => s.kind === 'CapabilityDeclaration'
     ) as AST.CapabilityDeclaration[];
+    const interfaces = program.statements.filter(
+      (s) => s.kind === 'InterfaceDeclaration'
+    ) as AST.InterfaceDeclaration[];
     const routers = program.statements.filter(
       (s) => s.kind === 'RouterDeclaration'
     ) as AST.RouterDeclaration[];
@@ -2046,14 +2589,23 @@ class YAMLGenerator {
         const plain = routerToPlain(router, (ref) =>
           this.personaRefToString(ref)
         );
+        // The JSON shape, field for field — `id`, then `when` under each
+        // rule — so one reader serves both documents. Values are written
+        // as JSON strings, which YAML reads: an unquoted value holding a
+        // comma or a colon would have split or broken the flow sequence.
         const indent = '  '.repeat(this.indentLevel);
         lines.push(`${indent}${plain.id}:`);
+        lines.push(`${indent}  id: ${plain.id}`);
         lines.push(`${indent}  rules:`);
         for (const rule of plain.rules) {
-          lines.push(`${indent}    - route: ${rule.route ?? 'null'}`);
-          for (const [field, values] of Object.entries(rule.when)) {
-            lines.push(`${indent}      ${field}: [${values.join(', ')}]`);
+          const fields = Object.entries(rule.when);
+          lines.push(`${indent}    - when:${fields.length === 0 ? ' {}' : ''}`);
+          for (const [field, values] of fields) {
+            lines.push(
+              `${indent}        ${field}: [${values.map((v) => JSON.stringify(v)).join(', ')}]`
+            );
           }
+          lines.push(`${indent}      route: ${rule.route ?? 'null'}`);
         }
         lines.push(`${indent}  fallback: ${plain.fallback ?? 'null'}`);
       }
@@ -2081,6 +2633,20 @@ class YAMLGenerator {
       lines.push('');
     }
 
+    if (interfaces.length > 0) {
+      lines.push('interfaces:');
+      this.indentLevel++;
+      for (const declaration of interfaces) {
+        lines.push(
+          ...this.indented({
+            [declaration.id.name]: interfaceToNative(declaration),
+          })
+        );
+      }
+      this.indentLevel--;
+      lines.push('');
+    }
+
     if (capabilities.length > 0) {
       lines.push('capabilities:');
       this.indentLevel++;
@@ -2094,6 +2660,18 @@ class YAMLGenerator {
     return lines.join('\n').trim() + '\n';
   }
 
+  /** A mapping as YAML lines at the current indentation. */
+  private indented(value: PlainObject): string[] {
+    const indent = this.getIndent();
+    return stringifyYAML(value, {
+      indent: this.options.indentSize || 2,
+      lineWidth: 0,
+    })
+      .trimEnd()
+      .split('\n')
+      .map((line) => (line === '' ? line : `${indent}${line}`));
+  }
+
   /**
    * One `capability` declaration as YAML: a shape, never an implementation
    * (ADR-013 D1). The same mapping the JSON emitter writes and the document
@@ -2102,7 +2680,7 @@ class YAMLGenerator {
   private generateCapability(decl: AST.CapabilityDeclaration): string[] {
     const indent = this.getIndent();
     return stringifyYAML(
-      { [decl.id.name]: capabilityToNative(decl) },
+      { [implementationKey(decl)]: capabilityToNative(decl) },
       { indent: this.options.indentSize || 2, lineWidth: 0 }
     )
       .trimEnd()
@@ -2159,11 +2737,21 @@ class YAMLGenerator {
 
         case 'TeamMergeDeclaration': {
           const mergeDecl = member as AST.TeamMergeDeclaration;
-          if (mergeDecl.mode.kind === 'SimpleMergeMode') {
-            lines.push(`${innerIndent}merge: ${mergeDecl.mode.mode}`);
+          const merge = teamMergeDocument(decl.id.name, mergeDecl.mode);
+          if (typeof merge === 'string') {
+            lines.push(`${innerIndent}merge: ${merge}`);
+          } else if ('custom' in merge) {
+            lines.push(`${innerIndent}merge:`);
+            lines.push(`${innerIndent}  custom: ${merge.custom}`);
           } else {
             lines.push(`${innerIndent}merge:`);
-            lines.push(`${innerIndent}  mode: custom`);
+            lines.push(`${innerIndent}  debate:`);
+            lines.push(`${innerIndent}    rounds: ${merge.debate.rounds}`);
+            if (merge.debate.consensus !== undefined) {
+              lines.push(
+                `${innerIndent}    consensus: ${merge.debate.consensus}`
+              );
+            }
           }
           break;
         }
@@ -2206,8 +2794,24 @@ class YAMLGenerator {
           }
           break;
         }
+
+        case 'TeamTopicDeclaration':
+          // Quoted as JSON, which YAML reads: a topic may hold a colon.
+          lines.push(
+            `${innerIndent}topic: ${JSON.stringify(member.topic.value)}`
+          );
+          break;
+
+        case 'TeamTimeoutDeclaration':
+          lines.push(
+            `${innerIndent}timeout: ${durationSpelling(member.duration)}`
+          );
+          break;
       }
     }
+
+    lines.push(...yamlHooks(decl.body.members, innerIndent));
+    lines.push(...yamlRisk(decl.body.members, innerIndent));
 
     this.indentLevel--;
     return lines;
@@ -2310,6 +2914,24 @@ class YAMLGenerator {
           break;
         }
 
+        case 'WorkflowRequestDeclaration': {
+          // Strings are JSON-quoted, which is valid YAML: a topic such as
+          // "yes" or "1.0" must stay a string when the document is read back.
+          lines.push(`${innerIndent}request:`);
+          for (const [field, value] of Object.entries(
+            requestBlockToObject(member)
+          )) {
+            lines.push(
+              `${innerIndent}  ${field}: ${
+                typeof value === 'string'
+                  ? JSON.stringify(value)
+                  : `[${value.map((v) => JSON.stringify(v)).join(', ')}]`
+              }`
+            );
+          }
+          break;
+        }
+
         case 'WorkflowOnFailureDeclaration': {
           const policy = member.policy;
           lines.push(`${innerIndent}onFailure:`);
@@ -2326,6 +2948,19 @@ class YAMLGenerator {
           }
           break;
         }
+      }
+    }
+
+    // Serialised, not hand-indented: a property value can be a nested
+    // mapping, and the JSON target writes the same object.
+    lines.push(...yamlHooks(decl.body.members, innerIndent));
+    lines.push(...yamlRisk(decl.body.members, innerIndent));
+
+    const properties = workflowPropertiesToPlain(decl);
+    if (Object.keys(properties).length > 0) {
+      lines.push(`${innerIndent}properties:`);
+      for (const line of stringifyYAML(properties).trimEnd().split('\n')) {
+        lines.push(`${innerIndent}  ${line}`);
       }
     }
 
@@ -2405,9 +3040,7 @@ class YAMLGenerator {
       case 'WorkflowMergeExpr': {
         const merge = expr as AST.WorkflowMergeExpr;
         lines.push(`${indent}type: merge`);
-        const mode =
-          merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom';
-        lines.push(`${indent}mode: ${mode}`);
+        lines.push(`${indent}mode: ${stepMergeSpelling(merge.mode)}`);
         break;
       }
 
@@ -2469,6 +3102,12 @@ class YAMLGenerator {
         lines.push(
           `${indent}gates: [${expr.gates.map((gate) => gate.name).join(', ')}]`
         );
+        break;
+
+      // The router, never a resolved target — the JSON shape (ADR-019 D8).
+      case 'WorkflowRouteExpr':
+        lines.push(`${indent}type: route`);
+        lines.push(`${indent}router: ${expr.router.name}`);
         break;
 
       // The four operators YAML degraded to `type: unknown`. JSON already
@@ -2618,31 +3257,16 @@ class YAMLGenerator {
     return '';
   }
 
+  /**
+   * A workflow `input:`/`output:` type as PCL source, quoted when YAML would
+   * otherwise read it as something else: `{ text: String }` is a flow mapping
+   * and `[String, Int]` a flow sequence to a YAML reader.
+   */
   private typeNodeToString(type: AST.TypeNode): string {
-    switch (type.kind) {
-      case 'TypeReference': {
-        const ref = type as AST.TypeReference;
-        const name = ref.typeName.parts.map((p) => p.name).join('::');
-        if (ref.typeArguments.length > 0) {
-          return `${name}<${ref.typeArguments.map((a) => this.typeNodeToString(a)).join(', ')}>`;
-        }
-        return name;
-      }
-      case 'UnionType':
-        return (type as AST.UnionType).types
-          .map((t) => this.typeNodeToString(t))
-          .join(' | ');
-      case 'IntersectionType':
-        return (type as AST.IntersectionType).types
-          .map((t) => this.typeNodeToString(t))
-          .join(' & ');
-      case 'ArrayType':
-        return `${this.typeNodeToString((type as AST.ArrayType).elementType)}[]`;
-      case 'TupleType':
-        return `[${(type as AST.TupleType).elements.map((e) => this.typeNodeToString(e)).join(', ')}]`;
-      default:
-        return 'Unknown';
-    }
+    const source = typeToSource(type);
+    return /^[A-Za-z_][A-Za-z0-9_:<>, ]*$/.test(source)
+      ? source
+      : JSON.stringify(source);
   }
 
   private getIndent(): string {
@@ -2659,6 +3283,10 @@ class YAMLGenerator {
  * generated types to stop matching what the runtime validates.
  */
 function capabilityFieldType(field: AST.CapabilityField): string {
+  // A literal set is the same union in TypeScript: the handler is typed
+  // against exactly the values the runtime admits.
+  const literals = literalValuesOf(field.type);
+  if (literals !== null) return literalSetSource(literals);
   const reference = field.type as AST.TypeReference;
   const name = reference.typeName.parts.map((part) => part.name).join('::');
   if (name !== 'Array') return scalarFieldType(name);
@@ -2673,9 +3301,12 @@ function capabilityFieldType(field: AST.CapabilityField): string {
 }
 
 function scalarFieldType(declared: string): string {
+  // A port is a JSON number on the wire (ADR-015 D1); every other resource
+  // type is a string, which the default covers.
   switch (declared) {
     case 'Int':
     case 'Float':
+    case 'Port':
       return 'number';
     case 'Bool':
       return 'boolean';
@@ -2684,18 +3315,101 @@ function scalarFieldType(declared: string): string {
   }
 }
 
-/** Names of the capabilities a persona declares, inherited ones included. */
+/** `Searchable::search` → `searchablesearch`, a Markdown heading anchor. */
+function anchorOf(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+}
+
+/** Where a persona's capability comes from, for a reader (ADR-040). */
+function capabilityOriginText(capability: EffectiveCapability): string {
+  const key = capability.key === capability.tool ? '' : ` (\`${capability.key}\`)`;
+  switch (capability.from.kind) {
+    case 'own':
+      return capability.redefines
+        ? ` — own, redefining ${capability.replaces.map((replaced) => `\`${replaced}\``).join(', ')}${key}`
+        : key;
+    case 'parent':
+      return ` — inherited from parent ${capability.from.name}${key}`;
+    case 'interface':
+      return ` — inherited from interface ${capability.from.name}${key}`;
+  }
+}
+
+/**
+ * Tool names of the capabilities a persona may invoke, inherited ones
+ * included — interfaces' and overrides' too (ADR-040) — in the order the
+ * runtime offers them.
+ */
 function declaredCapabilityNames(effective: EffectivePersona): string[] {
-  const names: string[] = [];
-  for (const entry of effective.members) {
-    if (entry.member.kind !== 'PersonaCapabilitiesDeclaration') continue;
-    for (const reference of (entry.member as AST.PersonaCapabilitiesDeclaration)
-      .capabilities) {
-      const name = reference.typeName.parts.map((part) => part.name).join('::');
-      if (!names.includes(name)) names.push(name);
-    }
+  const names = effective.capabilities.map((capability) => capability.tool);
+  // `share { publish }` offers the governed `share_knowledge` tool exactly as
+  // the runtime does (ADR-020 D7): a prompt that did not name it would
+  // describe a persona with one tool fewer than the one that runs.
+  const share = readSessionSettings(
+    effective.members.map((entry) => entry.member)
+  ).share;
+  if (
+    share !== null &&
+    share.publish.length > 0 &&
+    !names.includes(SHARE_KNOWLEDGE_TOOL)
+  ) {
+    names.push(SHARE_KNOWLEDGE_TOOL);
   }
   return names;
+}
+
+/**
+ * A persona's `memory { }`, `share { }` and `cache:` as a target describes
+ * them (ADR-020) — one line each, the layers that cost reproducibility or
+ * fabricate text said to, as `pcl explain` says it.
+ */
+function sessionDescription(effective: EffectivePersona): string[] {
+  const settings = readSessionSettings(
+    effective.members.map((entry) => entry.member)
+  );
+  const lines: string[] = [];
+  const memory = settings.memory;
+  if (memory !== null) {
+    lines.push(
+      memory.see === 'own'
+        ? 'Sees: its own exchanges'
+        : `Sees: the whole session${memory.exclude.length > 0 ? `, except ${memory.exclude.join(', ')}` : ''}; other personas' entries as data`
+    );
+    if (memory.threads !== null) lines.push('Threads: by message topic');
+    if (memory.dedupe !== null) {
+      lines.push(
+        memory.dedupe.kind === 'exact'
+          ? 'Dedupe: identical messages'
+          : `Dedupe: similar(${memory.dedupe.threshold}) — not reproducible`
+      );
+    }
+    if (memory.compress !== null) {
+      lines.push(
+        `Compress: at ${memory.compress.at} of the window, keeping ${memory.compress.keep} — a fabricated summary, marked as such`
+      );
+    }
+    if (memory.prioritize !== null) {
+      lines.push(
+        memory.prioritize.kind === 'keywords'
+          ? `Prioritize: keywords ${memory.prioritize.keywords.map((k) => JSON.stringify(k)).join(', ')}`
+          : 'Prioritize: recency on the wall clock — not reproducible'
+      );
+    }
+    if (memory.store !== null) {
+      lines.push(
+        `Kept: judgements on disk for ${durationText(memory.store.retain)}, ${memory.store.plaintext ? 'unencrypted' : 'AES-256-GCM'}`
+      );
+    }
+  }
+  if (settings.share !== null) {
+    lines.push(
+      `Shares: publishes ${settings.share.publish.join(', ') || 'nothing'}; receives ${settings.share.receive.join(', ') || 'nothing'}${settings.share.receive.length > 0 ? ` (at most ${settings.share.limit})` : ''}`
+    );
+  }
+  if (settings.cache !== null) {
+    lines.push(`Cache: exact requests, ${durationText(settings.cache.ttl)}`);
+  }
+  return lines;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2715,8 +3429,9 @@ export function generateTypeScript(
     target: 'typescript' as const,
   };
   const generator = new TypeScriptGenerator(opts);
-  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
-  return generator.generate(desugarCapabilities(program).program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
+  // declaration exactly as an unexported one (ADR-035).
+  return generator.generate(programAsLoaded(program));
 }
 
 class TypeScriptGenerator {
@@ -2747,8 +3462,20 @@ class TypeScriptGenerator {
     // made **every generated TypeScript artefact unbuildable** — the module
     // does not exist on npm. `tests/codegen/generated-imports.test.ts` holds
     // the emitted specifier to a subpath `package.json` actually declares.
+    const bindsSession = program.statements.some(
+      (stmt) =>
+        stmt.kind === 'PersonaDeclaration' &&
+        (stmt as AST.PersonaDeclaration).body.members.some(
+          (member) =>
+            member.kind === 'PersonaMemoryDeclaration' ||
+            member.kind === 'PersonaShareDeclaration' ||
+            member.kind === 'PersonaCacheDeclaration'
+        )
+    );
     this.line(
-      "import { createRuntime, createPersona, createTeam } from '@pcl/sdk/runtime';"
+      bindsSession
+        ? "import { createRuntime, createPersona, createTeam, createSessionBinding } from '@pcl/sdk/runtime';"
+        : "import { createRuntime, createPersona, createTeam } from '@pcl/sdk/runtime';"
     );
     this.blank();
 
@@ -2928,8 +3655,7 @@ class TypeScriptGenerator {
         // written that way compiled to `skills: []`, so the generated config
         // declared none of the skills its source declares.
         for (const item of (member as AST.SkillBlock).items) {
-          const name = skillItemName(item);
-          if (name !== null) skills.push(name);
+          skills.push(skillItemName(item));
         }
       }
       if (member.kind === 'ConstraintBlock') {
@@ -2995,8 +3721,67 @@ class TypeScriptGenerator {
     const capabilities = declaredCapabilityNames(effective);
     if (capabilities.length > 0) {
       this.line(`capabilities: ${JSON.stringify(capabilities)},`);
+      // Which implementation each tool runs, where it is not the tool's own
+      // name (ADR-040): the handler a host registers is keyed by this.
+      const owned = effective.capabilities.filter(
+        (capability) => capability.key !== capability.tool
+      );
+      if (owned.length > 0) {
+        this.line(
+          `capabilityImplementations: ${JSON.stringify(
+            Object.fromEntries(owned.map((c) => [c.tool, c.key]))
+          )},`
+        );
+      }
       if (capabilityRounds !== null) {
         this.line(`maxCapabilityRounds: ${capabilityRounds},`);
+      }
+    }
+    // The effective access policy, as the runtime's `PersonaConfig.access`
+    // reads it (ADR-015): a generated config without it would build a persona
+    // whose every resource argument is refused — or, read by a host as the
+    // whole configuration, one that looks ungoverned.
+    if (effective.access !== null) {
+      this.line(`access: ${JSON.stringify(effective.access)},`);
+    }
+    // The seal, as `PersonaConfig.lock` reads it (ADR-016): a generated config
+    // that dropped it would build the same persona unsealed.
+    if (effective.lock !== null) {
+      this.line(`lock: ${JSON.stringify(effective.lock)},`);
+    }
+    // What waits for a human (ADR-031), as `PersonaConfig.approvals` reads it:
+    // a generated config without it would build a persona that runs Deploy
+    // with nobody asked.
+    if (effective.approvals !== null) {
+      this.line(
+        `approvals: ${JSON.stringify({
+          entries: effective.approvals.entries.map(({ span: _span, ...entry }) => entry),
+        })},`
+      );
+    }
+    // ADR-027 D8: the capabilities the hooks trigger, as values.
+    {
+      const hooks = hooksToPlain(decl.body.members);
+      if (hooks !== null) this.line(`hooks: ${JSON.stringify(hooks)},`);
+    }
+    // ADR-030: the level the persona runs under, inherited included, and the
+    // file's key of the autonomous mode — which waives controls, so a reader
+    // of the generated config must see it.
+    if (effective.risk !== null) {
+      const { level, written, because, from } = effective.risk;
+      this.line(
+        `risk: ${JSON.stringify({
+          level,
+          ...(written !== level ? { written } : {}),
+          ...(because !== null ? { because } : {}),
+          ...(from !== null ? { from } : {}),
+        })},`
+      );
+    }
+    {
+      const autonomy = ownAutonomy(decl);
+      if (autonomy?.state === 'declared') {
+        this.line(`autonomous: ${JSON.stringify(autonomy.reason)},`);
       }
     }
     this.dedent();
@@ -3019,6 +3804,22 @@ class TypeScriptGenerator {
     this.line(
       `this.instance = createPersona('${name}', '${name}', ${name}Config);`
     );
+    {
+      // ADR-020: what the persona sees, shares and caches, bound as the
+      // runtime binds it. `share { }` and a disk store need a host's stores,
+      // so a standalone generated persona refuses them in createSessionBinding
+      // rather than running without them.
+      const own = readSessionSettings(decl.body.members);
+      if (own.memory !== null || own.share !== null || own.cache !== null) {
+        this.line(
+          `this.instance.bindSession(createSessionBinding('${name}', ${JSON.stringify(
+            { memory: own.memory, share: own.share, cache: own.cache },
+            // Positions in the source file mean nothing in generated code.
+            (key, value) => (key === 'span' ? undefined : value)
+          )}));`
+        );
+      }
+    }
     this.dedent();
     this.line('}');
     this.blank();
@@ -3145,12 +3946,18 @@ class TypeScriptGenerator {
     const members: string[] = [];
     let primary: string | null = null;
     let mergeMode = 'primary';
+    let mergeStrategy: string | null = null;
+    let debate: DeclaredDebate | null = null;
     let quorum: { required: number; total: number } | null = null;
     let conflictOrder: string[] = [];
     let weights: Record<string, number> = {};
     let delegates: Record<string, string> = {};
-    const topic: string | null = null;
-    const timeout = 30000;
+    // Declared or the runtime's default — written, and handed to createTeam
+    // below: a generated team ran on 30 s whatever the file said.
+    const declared = teamTopicAndTimeout(decl);
+    const topic = declared.topic;
+    const timeout =
+      declared.timeout !== null ? durationToMs(declared.timeout) : 30000;
 
     for (const member of decl.body.members) {
       if (member.kind === 'TeamMembersDeclaration') {
@@ -3169,8 +3976,18 @@ class TypeScriptGenerator {
       }
       if (member.kind === 'TeamMergeDeclaration') {
         const merge = member as AST.TeamMergeDeclaration;
-        mergeMode =
-          merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom';
+        // Validated through the shared spelling, so a block no runtime
+        // applies is refused here as everywhere else (ADR-028).
+        teamMergeSpelling(name, merge.mode);
+        if (merge.mode.kind === 'CustomMergeMode') {
+          mergeMode = 'custom';
+          mergeStrategy = customMergeStrategy(name, merge.mode);
+        } else if (merge.mode.kind === 'SimpleMergeMode') {
+          mergeMode = merge.mode.mode;
+        } else if (merge.mode.kind === 'MergeModeWithArguments') {
+          mergeMode = 'debate';
+          debate = declaredDebate(name, merge.mode);
+        }
       }
       if (member.kind === 'TeamConflictDeclaration') {
         conflictOrder = (member as AST.TeamConflictDeclaration).order.map(
@@ -3209,6 +4026,14 @@ class TypeScriptGenerator {
       this.line(`primary: '${primary}',`);
     }
     this.line(`mergeMode: '${mergeMode}' as const,`);
+    if (mergeStrategy !== null) {
+      this.line(`mergeStrategy: ${JSON.stringify(mergeStrategy)},`);
+    }
+    if (debate !== null) {
+      this.line(
+        `debate: { rounds: ${debate.rounds}, consensus: ${debate.consensus === null ? 'null' : debate.consensus} },`
+      );
+    }
     if (quorum) {
       this.line(
         `quorum: { required: ${quorum.required}, total: ${quorum.total} },`
@@ -3231,6 +4056,13 @@ class TypeScriptGenerator {
       this.line(`topic: null,`);
     }
     this.line(`timeout: ${timeout},`);
+    // ADR-027 D8: the capabilities the hooks trigger, as values.
+    {
+      const hooks = hooksToPlain(decl.body.members);
+      if (hooks !== null) this.line(`hooks: ${JSON.stringify(hooks)},`);
+      const risk = riskToPlain(decl.body.members);
+      if (risk !== null) this.line(`risk: ${JSON.stringify(risk)},`);
+    }
     this.dedent();
     this.line('} as const;');
     this.blank();
@@ -3243,15 +4075,31 @@ class TypeScriptGenerator {
     this.blank();
 
     // Constructor
-    this.line(`constructor(personas: Map<string, any>) {`);
+    // A custom merge's implementation is the host's to pass, as a capability
+    // handler is: the generated code names the strategy, never imports it.
+    this.line(
+      mergeStrategy !== null
+        ? `constructor(personas: Map<string, any>, strategies: NonNullable<Parameters<typeof createTeam>[5]> = new Map()) {`
+        : `constructor(personas: Map<string, any>) {`
+    );
     this.indent();
     this.line(`this.memberPersonas = personas;`);
+    // Resolved, never filtered: `.filter(Boolean)` dropped a spawned member
+    // (`2xScribe` is the persona `Scribe`, as `Runtime.loadTeam` reads it)
+    // and any member the host forgot, so the generated team was smaller
+    // than the declared one and said nothing.
     this.line(
-      `const members = ${name}Config.members.map(m => personas.get(m)).filter(Boolean);`
+      `const members = ${name}Config.members.map(m => ${name}Team.member(personas, m));`
     );
     this.line(`this.instance = createTeam('${name}', '${name}', members, {`);
     this.indent();
     this.line(`mergeMode: ${name}Config.mergeMode,`);
+    if (mergeStrategy !== null) {
+      this.line(`mergeStrategy: ${name}Config.mergeStrategy,`);
+    }
+    if (debate !== null) {
+      this.line(`debate: ${name}Config.debate,`);
+    }
     if (quorum) {
       this.line(`quorum: ${name}Config.quorum,`);
     }
@@ -3261,12 +4109,30 @@ class TypeScriptGenerator {
     if (Object.keys(delegates).length > 0) {
       this.line(`delegates: ${name}Config.delegates,`);
     }
+    // Emitted in the config and, until ADR-028's pass, never passed on: a
+    // generated `merge: weighted` team weighed every member 1 — `majority`
+    // under another name, the defect ADR-024 closed for loaded files.
+    if (Object.keys(weights).length > 0) {
+      this.line(
+        `weights: new Map(Object.entries(${name}Config.weights)),`
+      );
+    }
     if (topic) {
       this.line(`topic: ${name}Config.topic,`);
     }
     this.line(`timeout: ${name}Config.timeout,`);
     this.dedent();
-    this.line(`});`);
+    // The declared lead and the strategies, positionally: `primary` was
+    // written to the config and never handed to `createTeam`, so a generated
+    // team deferred to its first member whatever `primary:` said.
+    const primaryArgument = primary ? `${name}Config.primary` : 'undefined';
+    this.line(
+      mergeStrategy !== null
+        ? `}, ${primaryArgument}, strategies);`
+        : primary
+          ? `}, ${primaryArgument});`
+          : `});`
+    );
     this.dedent();
     this.line('}');
     this.blank();
@@ -3294,10 +4160,24 @@ class TypeScriptGenerator {
     this.dedent();
     this.line(`};`);
     this.line(
-      `const members = ${name}Config.members.map(m => this.memberPersonas.get(m)).filter(Boolean);`
+      `const members = ${name}Config.members.map(m => ${name}Team.member(this.memberPersonas, m));`
     );
     this.line(`const response = await this.instance.process(msg, members);`);
     this.line(`return response.content;`);
+    this.dedent();
+    this.line('}');
+    this.blank();
+
+    this.line(
+      `/** A declared member by persona name (\`2xP\` is \`P\`); a missing one is refused. */`
+    );
+    this.line(`private static member(personas: Map<string, any>, declared: string) {`);
+    this.indent();
+    this.line(`const persona = personas.get(declared.replace(/^[0-9]+x/, ''));`);
+    this.line(
+      `if (!persona) throw new Error(\`Team ${name}: member "\${declared}" was not supplied\`);`
+    );
+    this.line(`return persona;`);
     this.dedent();
     this.line('}');
     this.blank();
@@ -3371,6 +4251,22 @@ class TypeScriptGenerator {
       this.line(`steps: ${JSON.stringify(this.workflowExprToArray(steps))},`);
     } else {
       this.line(`steps: [] as string[],`);
+    }
+    // The declared request defaults, as values (ADR-019 D8). The object is
+    // `as const` already, so the literal types survive into the host.
+    const request = decl.body.members.find(
+      (member): member is AST.WorkflowRequestDeclaration =>
+        member.kind === 'WorkflowRequestDeclaration'
+    );
+    if (request) {
+      this.line(`request: ${JSON.stringify(requestBlockToObject(request))},`);
+    }
+    // ADR-027 D8: the capabilities the hooks trigger, as values.
+    {
+      const hooks = hooksToPlain(decl.body.members);
+      if (hooks !== null) this.line(`hooks: ${JSON.stringify(hooks)},`);
+      const risk = riskToPlain(decl.body.members);
+      if (risk !== null) this.line(`risk: ${JSON.stringify(risk)},`);
     }
     this.dedent();
     this.line('} as const;');
@@ -3499,6 +4395,22 @@ class TypeScriptGenerator {
 
     this.dedent();
     this.line('}');
+
+    // What the interface provides (ADR-040): each `fn` by tool name, with
+    // the implementation key a host registers its handler under.
+    const provided = this.context?.lookups.interfaceCapabilities(decl) ?? [];
+    if (provided.length > 0) {
+      this.line(
+        `export const ${name}Capabilities = ${JSON.stringify(
+          Object.fromEntries(
+            provided.map((capability) => [
+              capability.id.name,
+              implementationKey(capability),
+            ])
+          )
+        )} as const;`
+      );
+    }
   }
 
   private typeToString(type: AST.TypeNode): string {
@@ -3534,19 +4446,6 @@ class TypeScriptGenerator {
         return `${this.typeToString((type as AST.ArrayType).elementType)}[]`;
       case 'TupleType':
         return `[${(type as AST.TupleType).elements.map((e) => this.typeToString(e)).join(', ')}]`;
-      case 'FunctionType': {
-        const func = type as AST.FunctionType;
-        const params = func.parameters
-          .map((p) => {
-            const name =
-              p.name && p.name.kind === 'Identifier'
-                ? (p.name as AST.Identifier).name
-                : '_';
-            return `${name}: ${p.type ? this.typeToString(p.type) : 'any'}`;
-          })
-          .join(', ');
-        return `(${params}) => ${this.typeToString(func.returnType)}`;
-      }
       case 'LiteralType': {
         const lit = type as AST.LiteralType;
         if (lit.literal.kind === 'StringLiteral')
@@ -3641,11 +4540,15 @@ class TypeScriptGenerator {
       case 'WorkflowMergeExpr': {
         const merge = expr as AST.WorkflowMergeExpr;
         return [
-          `merge:${merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom'}`,
+          `merge:${stepMergeSpelling(merge.mode)}`,
         ];
       }
       case 'WorkflowGateExpr':
         return [`gate:${expr.gates.map((gate) => gate.name).join('+')}`];
+      // Named, never resolved, and never a dispatch function: `route()` has
+      // one implementation, in the runtime (ADR-018, ADR-019 D8).
+      case 'WorkflowRouteExpr':
+        return [`route:${expr.router.name}`];
       case 'WorkflowGroupExpr':
         return this.workflowExprToArray((expr as AST.WorkflowGroupExpr).expr);
       default:
@@ -3688,8 +4591,9 @@ export function generateMarkdown(
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'markdown' as const };
   const generator = new MarkdownGenerator(opts);
-  // `fn` is emitted exactly as `capability` is (ADR-026 D2).
-  return generator.generate(desugarCapabilities(program).program);
+  // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
+  // declaration exactly as an unexported one (ADR-035).
+  return generator.generate(programAsLoaded(program));
 }
 
 class MarkdownGenerator {
@@ -3719,11 +4623,15 @@ class MarkdownGenerator {
     const workflows: AST.WorkflowDeclaration[] = [];
     const routers: AST.RouterDeclaration[] = [];
     const capabilities: AST.CapabilityDeclaration[] = [];
+    const interfaces: AST.InterfaceDeclaration[] = [];
 
     for (const stmt of program.statements) {
       switch (stmt.kind) {
         case 'PersonaDeclaration':
           personas.push(stmt as AST.PersonaDeclaration);
+          break;
+        case 'InterfaceDeclaration':
+          interfaces.push(stmt as AST.InterfaceDeclaration);
           break;
         case 'TeamDeclaration':
           teams.push(stmt as AST.TeamDeclaration);
@@ -3761,10 +4669,18 @@ class MarkdownGenerator {
       }
     }
 
+    if (interfaces.length > 0) {
+      this.line('- [Interfaces](#interfaces)');
+      for (const i of interfaces) {
+        this.line(`  - [${i.id.name}](#${i.id.name.toLowerCase()})`);
+      }
+    }
+
     if (capabilities.length > 0) {
       this.line('- [Capabilities](#capabilities)');
       for (const c of capabilities) {
-        this.line(`  - [${c.id.name}](#${c.id.name.toLowerCase()})`);
+        const key = implementationKey(c);
+        this.line(`  - [${key}](#${anchorOf(key)})`);
       }
     }
 
@@ -3810,6 +4726,16 @@ class MarkdownGenerator {
       }
     }
 
+    // Interfaces section (ADR-040): what each requires and provides.
+    if (interfaces.length > 0) {
+      this.h2('Interfaces');
+      this.blank();
+
+      for (const declaration of interfaces) {
+        this.generateInterfaceDoc(declaration);
+      }
+    }
+
     // Capabilities section
     if (capabilities.length > 0) {
       this.h2('Capabilities');
@@ -3832,8 +4758,23 @@ class MarkdownGenerator {
    * expected to do the thing (ADR-013 D1).
    */
   private generateCapabilityDoc(decl: AST.CapabilityDeclaration): void {
-    this.h3(decl.id.name);
+    const key = implementationKey(decl);
+    this.h3(key);
     this.blank();
+
+    // Where the code lives, and why there (ADR-040): the key names the file.
+    if (decl.spelling === 'fn') {
+      const origin =
+        decl.origin.kind === 'interface'
+          ? ` — declared by interface ${decl.origin.name.name}, inherited by every implementer`
+          : decl.origin.kind === 'persona' && decl.origin.redefines
+            ? ` — ${decl.origin.name.name}'s own, redefining the \`${decl.id.name}\` it inherits`
+            : '';
+      this.line(
+        `**Implemented in:** \`${CAPABILITY_IMPLEMENTATION_DIR}/${key.split('::').join('/')}.ts\`${origin}`
+      );
+      this.blank();
+    }
 
     if (decl.description) {
       this.line(`**Purpose:** ${decl.description.value}`);
@@ -3848,6 +4789,41 @@ class MarkdownGenerator {
         'arguments before the call and the result before the persona reads it._'
     );
     this.blank();
+    this.line('---');
+    this.blank();
+  }
+
+  /** One interface: what it extends, requires and provides (ADR-040). */
+  private generateInterfaceDoc(decl: AST.InterfaceDeclaration): void {
+    this.h3(decl.id.name);
+    this.blank();
+    const plain = interfaceToNative(decl);
+    if (Array.isArray(plain.extends) && plain.extends.length > 0) {
+      this.line(`**Extends:** ${plain.extends.map((name) => `\`${String(name)}\``).join(', ')}`);
+      this.blank();
+    }
+    const properties = (plain.properties ?? {}) as Record<string, PlainValue>;
+    if (Object.keys(properties).length > 0) {
+      this.h4('Requires');
+      for (const [name, type] of Object.entries(properties)) {
+        this.line(`- \`${name}\`: \`${String(type)}\``);
+      }
+      this.blank();
+    }
+    if (Array.isArray(plain.verify) && plain.verify.length > 0) {
+      this.line(`**Contracts required:** ${plain.verify.map((name) => `\`${String(name)}\``).join(', ')}`);
+      this.blank();
+    }
+    const provided = this.context?.lookups.interfaceCapabilities(decl) ?? [];
+    if (provided.length > 0) {
+      this.h4('Provides');
+      for (const capability of provided) {
+        this.line(
+          `- \`${capability.id.name}\` — \`${implementationKey(capability)}\`, implemented in \`${CAPABILITY_IMPLEMENTATION_DIR}/${decl.id.name}/${capability.id.name}.ts\`; an implementer may redefine it with the same signature`
+        );
+      }
+      this.blank();
+    }
     this.line('---');
     this.blank();
   }
@@ -3875,6 +4851,19 @@ class MarkdownGenerator {
   private generatePersonaDoc(decl: AST.PersonaDeclaration): void {
     this.h3(decl.id.name);
     this.blank();
+    // ADR-027 D8: what each hook triggers, for a reader.
+    {
+      const hooks = hooksLine(decl.body.members);
+      if (hooks !== null) {
+        this.line(`**Hooks:** ${hooks}`);
+        this.blank();
+      }
+      const risk = riskLine(decl.body.members);
+      if (risk !== null) {
+        this.line(`**Risk:** ${risk}`);
+        this.blank();
+      }
+    }
 
     // Extract properties
     let intent = '';
@@ -3912,8 +4901,7 @@ class MarkdownGenerator {
           // The identifier spelling was handled for tags just below and not
           // for skills, so `skills { review }` documented no skill at all.
           for (const item of (member as AST.SkillBlock).items) {
-            const name = skillItemName(item);
-            if (name !== null) skills.push(name);
+            skills.push(skillItemName(item));
           }
           break;
         case 'ConstraintBlock':
@@ -3996,15 +4984,147 @@ class MarkdownGenerator {
       this.blank();
     }
 
+    // What waits for a human (ADR-031): a reader of the document learns which
+    // actions do not run without a decision, from which role, within how long.
+    if (effective.approvals !== null && effective.approvals.entries.length > 0) {
+      const within = (entry: { readonly withinMs: number | null }) =>
+        entry.withinMs !== null
+          ? `${entry.withinMs / 1000}s`
+          : 'the project default (pcl.json)';
+      const roles = effective.approvals.entries.every(
+        (entry) => entry.decider?.kind === 'role'
+      );
+      if (roles) {
+        this.h4('Human Approval');
+        this.line('| Action | Role | Within | Origin |');
+        this.line('| --- | --- | --- | --- |');
+        for (const entry of effective.approvals.entries) {
+          this.line(
+            `| ${entry.kind} ${entry.target} | ${entry.decider?.kind === 'role' ? entry.decider.role : '—'} | ${within(entry)} | ${entry.from ?? 'own'} |`
+          );
+        }
+        this.blank();
+        this.line(
+          'Each waits for a human holding the role; no answer within the time refuses it, and nothing the model writes approves anything.'
+        );
+      } else {
+        // ADR-038: an agent is never presented as human oversight.
+        this.h4('Approval');
+        this.line('| Action | Decider | Within | Origin |');
+        this.line('| --- | --- | --- | --- |');
+        for (const entry of effective.approvals.entries) {
+          this.line(
+            `| ${entry.kind} ${entry.target} | ${describeDecider(entry.decider)} | ${within(entry)} | ${entry.from ?? 'own'} |`
+          );
+        }
+        this.blank();
+        this.line(
+          'Each waits for its decider: role("…") is a human holding the role, requester is the person driving the session, agent(…) is another persona — an automated filter, not human oversight. No answer within the time refuses it, and nothing the model writes approves anything.'
+        );
+      }
+      this.blank();
+    }
+
+    // A persona some agent(…) names (ADR-038): a reader learns it decides
+    // approvals, and under which closed answer.
+    if (this.context?.approvalDeciders?.has(decl.id.name) === true) {
+      this.h4('Approval Duty');
+      this.line(
+        'Named by agent(…) to decide approvals: each decision is one call with no history, answered as {"verdict": "approved" | "refused", "rationale": "…"} and nothing else — anything else refuses. Its decision is a filter, never human oversight.'
+      );
+      this.blank();
+    }
+
+    // The seal (ADR-016): a reader of the document learns that this persona
+    // cannot be reconfigured, re-declared or left at run time, and why.
+    if (effective.lock !== null) {
+      this.h4('Lock');
+      this.line(
+        `Locked${effective.lock.reason !== null ? `: ${effective.lock.reason}` : ''}` +
+          (effective.lock.from !== null ? ` _(inherited from ${effective.lock.from})_` : '') +
+          '. Every change at run time — configuration, provider, snapshot restore, re-declaration, spawning, handover away — is refused; a runtime built from a different file lifts it.'
+      );
+      this.blank();
+    }
+
+    // The risk level and the autonomous mode (ADR-030). The words echo the
+    // EU AI Act's; the document says they are not a legal qualification.
+    if (effective.risk !== null) {
+      const { level, written, because, from } = effective.risk;
+      const autonomy = ownAutonomy(decl);
+      this.h4('Risk');
+      this.line(
+        `\`${level}\`` +
+          (written !== level ? ` (written \`${written}\`)` : '') +
+          (because !== null ? ` — ${because}` : '') +
+          (from !== null ? ` _(inherited from ${from})_` : '') +
+          '. A PCL level states which controls this persona must declare; it is not a category of the EU AI Act, which depends on how a system is used.'
+      );
+      if (autonomy?.state === 'declared') {
+        this.blank();
+        this.line(
+          `**Autonomous:** ${autonomy.reason}. Where the host allows it, this persona runs without the controls its level requires, and no decider — human or agent — is asked for any approval it declares — never without the audit log, which records each one it waives.`
+        );
+      }
+      this.blank();
+    }
+
     // What this persona may **invoke**, which a reader cannot infer from the
     // capability pages: the policy decides, and the list is per persona.
+    // With where each comes from and which implementation runs (ADR-040):
+    // an inherited `search` and an override of it are one tool, two codes.
     const capabilities = declaredCapabilityNames(effective);
     if (capabilities.length > 0) {
       this.h4('Capabilities');
       for (const capability of capabilities) {
-        this.line(`- \`${capability}\``);
+        const resolved = effective.capabilities.find(
+          (entry) => entry.tool === capability
+        );
+        this.line(
+          `- \`${capability}\`` +
+            (resolved === undefined ? '' : capabilityOriginText(resolved))
+        );
       }
       this.blank();
+    }
+
+    // The effective access surface as a table — denies first, as decided —
+    // with where each rule comes from (ADR-015 D8). A reader of the generated
+    // document sees what the persona may touch without reading the grammar.
+    // ADR-020: what the persona sees, shares and keeps — the one place a
+    // reader of the documentation learns that a layer fabricates a summary or
+    // that judgements are kept on disk.
+    const session = sessionDescription(effective);
+    if (session.length > 0) {
+      this.h4('Memory & Sharing');
+      for (const line of session) this.line(`- ${line}`);
+      this.blank();
+    }
+
+    const surface = describeAccessSurface(effective.access);
+    if (surface.length > 0 || (effective.access?.subjects.length ?? 0) > 0) {
+      this.h4('Resource Access');
+      if (surface.length > 0) {
+        this.line('| Kind | Rule | Effect | Mode | Predicate | Resolver | Origin |');
+        this.line('| --- | --- | --- | --- | --- | --- | --- |');
+        for (const row of surface) {
+          const cell = (text: string) => text.replace(/\|/g, '\\|');
+          this.line(
+            `| ${cell(row.kind)} | ${cell(row.rule)} | ${row.effect} | ${cell(row.mode)} | \`${cell(row.predicate)}\` | ${cell(row.resolver)} | ${cell(row.origin)} |`
+          );
+        }
+        this.blank();
+        this.line(
+          'Default deny: a resource no allow rule covers, and every kind not listed, is refused before the capability runs.'
+        );
+        this.blank();
+      }
+      for (const subject of effective.access?.subjects ?? []) {
+        this.line(
+          `- Requests are verified by \`${subject.verifier}\` before any provider call; one outside the scope is refused.`
+        );
+      }
+      if ((effective.access?.subjects.length ?? 0) > 0) this.blank();
     }
 
     if (constraints.length > 0 || contributed.constraints.length > 0) {
@@ -4035,10 +5155,24 @@ class MarkdownGenerator {
   private generateTeamDoc(decl: AST.TeamDeclaration): void {
     this.h3(decl.id.name);
     this.blank();
+    // ADR-027 D8: what each hook triggers, for a reader.
+    {
+      const hooks = hooksLine(decl.body.members);
+      if (hooks !== null) {
+        this.line(`**Hooks:** ${hooks}`);
+        this.blank();
+      }
+      const risk = riskLine(decl.body.members);
+      if (risk !== null) {
+        this.line(`**Risk:** ${risk}`);
+        this.blank();
+      }
+    }
 
     const members: string[] = [];
     let primary: string | null = null;
     let mergeMode = 'primary';
+    let mergeStrategy: string | null = null;
     let quorum: { required: number; total: number } | null = null;
     let delegates: Record<string, string> = {};
     let weights: Record<string, number> = {};
@@ -4060,10 +5194,13 @@ class MarkdownGenerator {
           );
           break;
         case 'TeamMergeDeclaration': {
-          // A merge configuration documented as `primary` named a strategy the
-          // team does not use.
+          // A merge documented as `primary` named a strategy the team does
+          // not use. One spelling for every target (ADR-028).
           const mode = (member as AST.TeamMergeDeclaration).mode;
-          mergeMode = mode.kind === 'SimpleMergeMode' ? mode.mode : 'custom';
+          mergeMode = teamMergeSpelling(decl.id.name, mode);
+          if (mode.kind === 'CustomMergeMode') {
+            mergeStrategy = customMergeStrategy(decl.id.name, mode);
+          }
           break;
         }
         case 'TeamQuorumDeclaration':
@@ -4102,6 +5239,40 @@ class MarkdownGenerator {
 
     this.line(`**Merge Mode:** ${mergeMode}`);
     this.blank();
+
+    const declared = teamTopicAndTimeout(decl);
+    if (declared.topic !== null) {
+      this.line(`**Debate topic:** ${declared.topic}`);
+      this.blank();
+    }
+    const debate = teamDebate(decl);
+    if (debate !== null) {
+      this.line(
+        `**Debate:** up to ${debate.rounds} rounds` +
+          (debate.consensus !== null
+            ? `, ending early when ${debate.consensus} of the team answer identically`
+            : '') +
+          ` — worst case ${debateWorstCaseCalls(members.length, debate.rounds)} model calls (${members.length} members × ${debate.rounds} rounds)`
+      );
+      this.blank();
+    }
+    if (declared.timeout !== null) {
+      this.line(
+        `**Member timeout:** ${durationSpelling(declared.timeout)} per attempt`
+      );
+      this.blank();
+    }
+
+    if (mergeStrategy !== null) {
+      // Where the strategy lives, because the file only names it (ADR-028):
+      // a reader of the documentation should not have to know the convention.
+      this.line(
+        `The answers are merged by \`${mergeStrategy}\`, implemented in the project as ` +
+          `\`${CAPABILITY_IMPLEMENTATION_DIR}/${mergeStrategy}.ts\` (or \`.js\`, \`.mjs\`, \`.cap.json\`) or registered by the host. ` +
+          'It receives the answers in declaration order and returns the merged content with the members it credits.'
+      );
+      this.blank();
+    }
 
     if (quorum) {
       this.line(`**Quorum:** ${quorum.required}/${quorum.total}`);
@@ -4181,6 +5352,19 @@ class MarkdownGenerator {
   private generateWorkflowDoc(decl: AST.WorkflowDeclaration): void {
     this.h3(decl.id.name);
     this.blank();
+    // ADR-027 D8: what each hook triggers, for a reader.
+    {
+      const hooks = hooksLine(decl.body.members);
+      if (hooks !== null) {
+        this.line(`**Hooks:** ${hooks}`);
+        this.blank();
+      }
+      const risk = riskLine(decl.body.members);
+      if (risk !== null) {
+        this.line(`**Risk:** ${risk}`);
+        this.blank();
+      }
+    }
 
     for (const member of decl.body.members) {
       switch (member.kind) {
@@ -4208,6 +5392,22 @@ class MarkdownGenerator {
               `**Retries:** ${(retry.config as AST.NumberLiteral).value}`
             );
           }
+          break;
+        }
+        case 'WorkflowRequestDeclaration': {
+          // The declared defaults a `route()` step reads; the caller's values
+          // win field by field at run time (ADR-019 D1).
+          const fields = Object.entries(requestBlockToObject(member)).map(
+            ([field, value]) =>
+              `${field} ${
+                typeof value === 'string'
+                  ? `\`${value}\``
+                  : value.map((v) => `\`${v}\``).join(', ')
+              }`
+          );
+          this.line(
+            `**Request:** ${fields.join(' · ')} _(defaults; the caller's values win)_`
+          );
           break;
         }
       }
@@ -4431,8 +5631,7 @@ class MarkdownGenerator {
       case 'WorkflowMergeExpr': {
         const merge = expr as AST.WorkflowMergeExpr;
         const mergeId = `${id}_merge`;
-        const mode =
-          merge.mode.kind === 'SimpleMergeMode' ? merge.mode.mode : 'custom';
+        const mode = stepMergeSpelling(merge.mode);
 
         nodes.push(`    ${mergeId}[Merge: ${mode}]`);
 
@@ -4491,6 +5690,19 @@ class MarkdownGenerator {
         nodes.push(
           `    ${id}{{"gate: ${expr.gates.map((gate) => gate.name).join(', ')}"}}`
         );
+        if (prevId) {
+          edges.push(`    ${prevId} --> ${id}`);
+        }
+        if (nextId) {
+          edges.push(`    ${id} --> ${nextId}`);
+        }
+        return id;
+      }
+
+      case 'WorkflowRouteExpr': {
+        // Rhombus: a decision. The router is named, the target is not — it is
+        // a fact of one request, and the router's table is under ## Routers.
+        nodes.push(`    ${id}{"route via ${expr.router.name}"}`);
         if (prevId) {
           edges.push(`    ${prevId} --> ${id}`);
         }
@@ -4695,7 +5907,7 @@ export function generate(
       // A persona's `fn` hoists a declaration before it: the statement list
       // is read after the rewrite, or the hoisted capability would be counted
       // as if it were absent and the persona's grant missed (ADR-026 D3).
-      const personas = desugarCapabilities(program).program.statements.filter(
+      const personas = programAsLoaded(program).statements.filter(
         (s) => s.kind === 'PersonaDeclaration'
       ) as AST.PersonaDeclaration[];
 

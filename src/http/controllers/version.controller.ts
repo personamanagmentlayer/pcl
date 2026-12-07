@@ -18,6 +18,7 @@ import {
   updateVersion,
 } from '../services/version.service.js';
 import { sendSuccess, sendValidationError } from '../utils/response.js';
+import { getStringParam } from '../utils/params.js';
 
 /**
  * Create a new version
@@ -37,7 +38,7 @@ export async function create(
     }
 
     const { artifactId } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
+    const aid = getStringParam(artifactId);
 
     // Validate request body
     const input = CreateVersionSchema.parse(req.body);
@@ -73,11 +74,11 @@ export async function getByVersion(
 ): Promise<void> {
   try {
     const { artifactId, version } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
-    const ver = Array.isArray(version) ? version[0] : version;
+    const aid = getStringParam(artifactId);
+    const ver = getStringParam(version);
 
-    // Get version
-    const versionData = await getArtifactVersion(aid, ver);
+    // Get version: published, or any version of the caller's own artifact
+    const versionData = await getArtifactVersion(aid, ver, req.user?.sub);
 
     // Send success response
     sendSuccess(res, versionData, 200);
@@ -97,10 +98,10 @@ export async function list(
 ): Promise<void> {
   try {
     const { artifactId } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
+    const aid = getStringParam(artifactId);
 
-    // List versions
-    const result = await listArtifactVersions(aid);
+    // List the versions the caller may see
+    const result = await listArtifactVersions(aid, req.user?.sub);
 
     // Send success response
     sendSuccess(res, result, 200);
@@ -127,8 +128,8 @@ export async function update(
     }
 
     const { artifactId, versionId } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
-    const vid = Array.isArray(versionId) ? versionId[0] : versionId;
+    const aid = getStringParam(artifactId);
+    const vid = getStringParam(versionId);
 
     // Validate request body
     const input = UpdateVersionSchema.parse(req.body);
@@ -171,8 +172,8 @@ export async function deleteById(
     }
 
     const { artifactId, versionId } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
-    const vid = Array.isArray(versionId) ? versionId[0] : versionId;
+    const aid = getStringParam(artifactId);
+    const vid = getStringParam(versionId);
 
     // Delete version
     await deleteVersion(aid, vid, req.user.sub);
@@ -194,11 +195,12 @@ export async function download(
   next: NextFunction
 ): Promise<void> {
   try {
-    const { versionId } = req.params;
-    const vid = Array.isArray(versionId) ? versionId[0] : versionId;
+    const { artifactId, versionId } = req.params;
+    const aid = getStringParam(artifactId);
+    const vid = getStringParam(versionId);
 
-    // Track download
-    await trackVersionDownload(vid);
+    // Track download of that version, under that artifact
+    await trackVersionDownload(aid, vid, req.user?.sub);
 
     // Send success response
     sendSuccess(res, { message: 'Download tracked' }, 200);
@@ -218,11 +220,11 @@ export async function latest(
 ): Promise<void> {
   try {
     const { artifactId } = req.params;
-    const aid = Array.isArray(artifactId) ? artifactId[0] : artifactId;
+    const aid = getStringParam(artifactId);
     const publishedOnly = req.query.published !== 'false';
 
-    // Get latest version
-    const version = await getLatestVersion(aid, publishedOnly);
+    // Get latest version; unpublished ones only for the owner
+    const version = await getLatestVersion(aid, publishedOnly, req.user?.sub);
 
     // Send success response
     sendSuccess(res, version, 200);

@@ -1,0 +1,2 @@
+persona Base { intent: "base" tone: formal }
+persona Auditor extends Base { intent: "review a diff" }

@@ -1,0 +1,3553 @@
+{
+ "version": "2026-10-18",
+ "sources": {
+  "drawio": "draw.io 32.5.5 sidebar sources (jgraph/drawio dev, executed to index styles)",
+  "aws": "awslabs/aws-icons-for-plantuml v23.1 dist/aws-icons-mermaid.json (AWS Architecture Icons, CC-BY-ND 2.0 — do not modify)",
+  "azure": "Azure Public Service Icons via draw.io img/lib/azure2 (Microsoft terms: diagrams/docs only; do not crop, flip, rotate, distort)",
+  "gcp": "Google Cloud icons via draw.io GCPIcons library (inline SVG data)",
+  "kubernetes": "kubernetes/community icons (Apache-2.0 or CC-BY-4.0)",
+  "network": "Cisco 2019 draw.io library (Cisco: use freely, do not alter); Iconify carbon (Apache-2.0) / mdi (Apache-2.0)",
+  "tech": "Iconify logos (svglogos, CC0-1.0; logos are trademarks of their owners)",
+  "likec4": "@likec4/icons (aws:, azure:, gcp:, tech:)",
+  "structurizr": "structurizr/themes tag names (amazon-web-services-2023.01.31, microsoft-azure-2023.01.24, google-cloud-platform-v1.5)"
+ },
+ "packs": {
+  "aws": "https://raw.githubusercontent.com/awslabs/aws-icons-for-plantuml/v23.1/dist/aws-icons-mermaid.json",
+  "logos": "https://cdn.jsdelivr.net/npm/@iconify-json/logos@1.2.16/icons.json",
+  "carbon": "https://cdn.jsdelivr.net/npm/@iconify-json/carbon@1.2.28/icons.json",
+  "mdi": "https://cdn.jsdelivr.net/npm/@iconify-json/mdi@1.2.3/icons.json",
+  "simple-icons": "https://cdn.jsdelivr.net/npm/@iconify-json/simple-icons@1.2.100/icons.json",
+  "devicon": "https://cdn.jsdelivr.net/npm/@iconify-json/devicon@1.2.71/icons.json"
+ },
+ "structurizr_themes": [
+  "https://static.structurizr.com/themes/amazon-web-services-2023.01.31/theme.json",
+  "https://static.structurizr.com/themes/microsoft-azure-2023.01.24/theme.json",
+  "https://static.structurizr.com/themes/google-cloud-platform-v1.5/theme.json",
+  "https://static.structurizr.com/themes/kubernetes-v0.3/theme.json"
+ ],
+ "icons": [
+  {
+   "id": "aws/lambda",
+   "label": "AWS Lambda",
+   "provider": "aws",
+   "category": "compute",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;",
+   "iconify": "aws:lambda",
+   "likec4": "aws:lambda",
+   "structurizr": "Amazon Web Services - Lambda",
+   "svg": {
+    "iconify": "aws:lambda"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/ec2",
+   "label": "Amazon EC2",
+   "provider": "aws",
+   "category": "compute",
+   "kind": "vm",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ec2;",
+   "iconify": "aws:ec2",
+   "likec4": "aws:ec2",
+   "structurizr": "Amazon Web Services - EC2",
+   "svg": {
+    "iconify": "aws:ec2"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/ecs",
+   "label": "Amazon ECS",
+   "provider": "aws",
+   "category": "containers",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.ecs;",
+   "iconify": "aws:elastic-container-service",
+   "likec4": "aws:elastic-container-service",
+   "structurizr": "Amazon Web Services - Elastic Container Service",
+   "svg": {
+    "iconify": "aws:elastic-container-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/eks",
+   "label": "Amazon EKS",
+   "provider": "aws",
+   "category": "containers",
+   "kind": "cluster",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.eks;",
+   "iconify": "aws:elastic-kubernetes-service",
+   "likec4": "aws:elastic-kubernetes-service",
+   "structurizr": "Amazon Web Services - Elastic Kubernetes Service",
+   "svg": {
+    "iconify": "aws:elastic-kubernetes-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/fargate",
+   "label": "AWS Fargate",
+   "provider": "aws",
+   "category": "containers",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#ED7100;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.fargate;",
+   "iconify": "aws:fargate",
+   "likec4": "aws:fargate",
+   "svg": {
+    "iconify": "aws:fargate"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/s3",
+   "label": "Amazon S3",
+   "provider": "aws",
+   "category": "storage",
+   "kind": "storage",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#7AA116;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.s3;",
+   "iconify": "aws:simple-storage-service",
+   "likec4": "aws:simple-storage-service",
+   "structurizr": "Amazon Web Services - Simple Storage Service",
+   "svg": {
+    "iconify": "aws:simple-storage-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/rds",
+   "label": "Amazon RDS",
+   "provider": "aws",
+   "category": "database",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#C925D1;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.rds;",
+   "iconify": "aws:rds",
+   "likec4": "aws:rds",
+   "structurizr": "Amazon Web Services - RDS",
+   "svg": {
+    "iconify": "aws:rds"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/aurora",
+   "label": "Amazon Aurora",
+   "provider": "aws",
+   "category": "database",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#C925D1;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.aurora;",
+   "iconify": "aws:aurora",
+   "likec4": "aws:aurora",
+   "svg": {
+    "iconify": "aws:aurora"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/dynamodb",
+   "label": "Amazon DynamoDB",
+   "provider": "aws",
+   "category": "database",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#C925D1;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.dynamodb;",
+   "iconify": "aws:dynamodb",
+   "svg": {
+    "iconify": "aws:dynamodb"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/elasticache",
+   "label": "Amazon ElastiCache",
+   "provider": "aws",
+   "category": "database",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#C925D1;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.elasticache;",
+   "iconify": "aws:elasticache",
+   "svg": {
+    "iconify": "aws:elasticache"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/api-gateway",
+   "label": "Amazon API Gateway",
+   "provider": "aws",
+   "category": "integration",
+   "kind": "gateway",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.api_gateway;",
+   "iconify": "aws:api-gateway",
+   "likec4": "aws:api-gateway",
+   "structurizr": "Amazon Web Services - API Gateway",
+   "svg": {
+    "iconify": "aws:api-gateway"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/sqs",
+   "label": "Amazon SQS",
+   "provider": "aws",
+   "category": "integration",
+   "kind": "queue",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sqs;",
+   "iconify": "aws:simple-queue-service",
+   "likec4": "aws:simple-queue-service",
+   "structurizr": "Amazon Web Services - Simple Queue Service",
+   "svg": {
+    "iconify": "aws:simple-queue-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/sns",
+   "label": "Amazon SNS",
+   "provider": "aws",
+   "category": "integration",
+   "kind": "queue",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sns;",
+   "iconify": "aws:simple-notification-service",
+   "likec4": "aws:simple-notification-service",
+   "svg": {
+    "iconify": "aws:simple-notification-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/eventbridge",
+   "label": "Amazon EventBridge",
+   "provider": "aws",
+   "category": "integration",
+   "kind": "queue",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.eventbridge;",
+   "iconify": "aws:eventbridge",
+   "svg": {
+    "iconify": "aws:eventbridge"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/step-functions",
+   "label": "AWS Step Functions",
+   "provider": "aws",
+   "category": "integration",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.step_functions;",
+   "iconify": "aws:step-functions",
+   "likec4": "aws:step-functions",
+   "svg": {
+    "iconify": "aws:step-functions"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/cloudwatch",
+   "label": "Amazon CloudWatch",
+   "provider": "aws",
+   "category": "management",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#E7157B;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudwatch_2;",
+   "iconify": "aws:cloudwatch",
+   "svg": {
+    "iconify": "aws:cloudwatch"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/cloudfront",
+   "label": "Amazon CloudFront",
+   "provider": "aws",
+   "category": "network",
+   "kind": "cdn",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cloudfront;",
+   "iconify": "aws:cloudfront",
+   "structurizr": "Amazon Web Services - CloudFront",
+   "svg": {
+    "iconify": "aws:cloudfront"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/route53",
+   "label": "Amazon Route 53",
+   "provider": "aws",
+   "category": "network",
+   "kind": "dns",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.route_53;",
+   "iconify": "aws:route-53",
+   "likec4": "aws:route-53",
+   "svg": {
+    "iconify": "aws:route-53"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/vpc",
+   "label": "Amazon VPC",
+   "provider": "aws",
+   "category": "network",
+   "kind": "network",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.vpc;",
+   "iconify": "aws:virtual-private-cloud",
+   "likec4": "aws:virtual-private-cloud",
+   "structurizr": "Amazon Web Services - Virtual Private Cloud",
+   "svg": {
+    "iconify": "aws:virtual-private-cloud"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/transit-gateway",
+   "label": "AWS Transit Gateway",
+   "provider": "aws",
+   "category": "network",
+   "kind": "router",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.transit_gateway;",
+   "iconify": "aws:transit-gateway",
+   "likec4": "aws:transit-gateway",
+   "svg": {
+    "iconify": "aws:transit-gateway"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/direct-connect",
+   "label": "AWS Direct Connect",
+   "provider": "aws",
+   "category": "network",
+   "kind": "gateway",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.direct_connect;",
+   "iconify": "aws:direct-connect",
+   "likec4": "aws:direct-connect",
+   "svg": {
+    "iconify": "aws:direct-connect"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/site-to-site-vpn",
+   "label": "AWS Site-to-Site VPN",
+   "provider": "aws",
+   "category": "network",
+   "kind": "vpn",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.site_to_site_vpn;",
+   "iconify": "aws:site-to-site-vpn",
+   "likec4": "aws:site-to-site-vpn",
+   "svg": {
+    "iconify": "aws:site-to-site-vpn"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/elb",
+   "label": "Elastic Load Balancing",
+   "provider": "aws",
+   "category": "network",
+   "kind": "loadbalancer",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.elastic_load_balancing;",
+   "iconify": "aws:elastic-load-balancing",
+   "svg": {
+    "iconify": "aws:elastic-load-balancing"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/kinesis",
+   "label": "Amazon Kinesis",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "queue",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.kinesis;",
+   "iconify": "aws:kinesis",
+   "likec4": "aws:kinesis",
+   "svg": {
+    "iconify": "aws:kinesis"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/msk",
+   "label": "Amazon MSK",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "queue",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.managed_streaming_for_kafka;",
+   "iconify": "aws:managed-streaming-for-apache-kafka",
+   "likec4": "aws:managed-streaming-for-apache-kafka",
+   "svg": {
+    "iconify": "aws:managed-streaming-for-apache-kafka"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/cognito",
+   "label": "Amazon Cognito",
+   "provider": "aws",
+   "category": "security",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.cognito;",
+   "iconify": "aws:cognito",
+   "likec4": "aws:cognito",
+   "structurizr": "Amazon Web Services - Cognito",
+   "svg": {
+    "iconify": "aws:cognito"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/iam",
+   "label": "AWS IAM",
+   "provider": "aws",
+   "category": "security",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.identity_and_access_management;",
+   "iconify": "aws:identity-and-access-management",
+   "likec4": "aws:identity-and-access-management",
+   "svg": {
+    "iconify": "aws:identity-and-access-management"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/kms",
+   "label": "AWS KMS",
+   "provider": "aws",
+   "category": "security",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.key_management_service;",
+   "iconify": "aws:key-management-service",
+   "likec4": "aws:key-management-service",
+   "svg": {
+    "iconify": "aws:key-management-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/secrets-manager",
+   "label": "AWS Secrets Manager",
+   "provider": "aws",
+   "category": "security",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.secrets_manager;",
+   "iconify": "aws:secrets-manager",
+   "likec4": "aws:secrets-manager",
+   "svg": {
+    "iconify": "aws:secrets-manager"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/waf",
+   "label": "AWS WAF",
+   "provider": "aws",
+   "category": "security",
+   "kind": "waf",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.waf;",
+   "iconify": "aws:waf",
+   "likec4": "aws:waf",
+   "svg": {
+    "iconify": "aws:waf"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/shield",
+   "label": "AWS Shield",
+   "provider": "aws",
+   "category": "security",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.shield;",
+   "iconify": "aws:shield",
+   "likec4": "aws:shield",
+   "svg": {
+    "iconify": "aws:shield"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/bedrock",
+   "label": "Amazon Bedrock",
+   "provider": "aws",
+   "category": "ai",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#01A88D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.bedrock;",
+   "iconify": "aws:bedrock",
+   "svg": {
+    "iconify": "aws:bedrock"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/sagemaker",
+   "label": "Amazon SageMaker AI",
+   "provider": "aws",
+   "category": "ai",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#01A88D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.sagemaker;",
+   "iconify": "aws:sagemaker-ai",
+   "svg": {
+    "iconify": "aws:sagemaker-ai"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/kendra",
+   "label": "Amazon Kendra",
+   "provider": "aws",
+   "category": "ai",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#01A88D;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.kendra;",
+   "iconify": "aws:kendra",
+   "likec4": "aws:kendra",
+   "svg": {
+    "iconify": "aws:kendra"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/amplify",
+   "label": "AWS Amplify",
+   "provider": "aws",
+   "category": "frontend",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#DD344C;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.amplify;",
+   "iconify": "aws:amplify",
+   "likec4": "aws:amplify",
+   "svg": {
+    "iconify": "aws:amplify"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/opensearch",
+   "label": "Amazon OpenSearch Service",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.elasticsearch_service;",
+   "iconify": "aws:opensearch-service",
+   "svg": {
+    "iconify": "aws:opensearch-service"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/glue",
+   "label": "AWS Glue",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.glue;",
+   "iconify": "aws:glue",
+   "likec4": "aws:glue",
+   "svg": {
+    "iconify": "aws:glue"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/athena",
+   "label": "Amazon Athena",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "service",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.athena;",
+   "iconify": "aws:athena",
+   "likec4": "aws:athena",
+   "svg": {
+    "iconify": "aws:athena"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/redshift",
+   "label": "Amazon Redshift",
+   "provider": "aws",
+   "category": "analytics",
+   "kind": "database",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;fillColor=#8C4FFF;strokeColor=#ffffff;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.redshift;",
+   "iconify": "aws:redshift",
+   "likec4": "aws:redshift",
+   "svg": {
+    "iconify": "aws:redshift"
+   },
+   "size": [
+    64,
+    64
+   ]
+  },
+  {
+   "id": "aws/alb",
+   "label": "Application Load Balancer",
+   "provider": "aws",
+   "category": "network",
+   "kind": "loadbalancer",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#8C4FFF;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.application_load_balancer;",
+   "iconify": "aws:elastic-load-balancing-application-load-balancer",
+   "svg": {
+    "iconify": "aws:elastic-load-balancing-application-load-balancer"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/nlb",
+   "label": "Network Load Balancer",
+   "provider": "aws",
+   "category": "network",
+   "kind": "loadbalancer",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#8C4FFF;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.network_load_balancer;",
+   "iconify": "aws:elastic-load-balancing-network-load-balancer",
+   "svg": {
+    "iconify": "aws:elastic-load-balancing-network-load-balancer"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/internet-gateway",
+   "label": "Internet gateway",
+   "provider": "aws",
+   "category": "network",
+   "kind": "gateway",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#8C4FFF;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.internet_gateway;",
+   "iconify": "aws:vpc-internet-gateway",
+   "svg": {
+    "iconify": "aws:vpc-internet-gateway"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/nat-gateway",
+   "label": "NAT gateway",
+   "provider": "aws",
+   "category": "network",
+   "kind": "gateway",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#8C4FFF;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.nat_gateway;",
+   "iconify": "aws:vpc-nat-gateway",
+   "svg": {
+    "iconify": "aws:vpc-nat-gateway"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/vpc-endpoints",
+   "label": "VPC endpoints",
+   "provider": "aws",
+   "category": "network",
+   "kind": "gateway",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#8C4FFF;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.endpoints;",
+   "iconify": "aws:vpc-endpoints",
+   "svg": {
+    "iconify": "aws:vpc-endpoints"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/users",
+   "label": "Users",
+   "provider": "aws",
+   "category": "general",
+   "kind": "person",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.users;",
+   "iconify": "aws:users",
+   "svg": {
+    "iconify": "aws:users"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/user",
+   "label": "User",
+   "provider": "aws",
+   "category": "general",
+   "kind": "person",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.user;",
+   "iconify": "aws:user",
+   "svg": {
+    "iconify": "aws:user"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/client",
+   "label": "Client",
+   "provider": "aws",
+   "category": "general",
+   "kind": "client",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.client;",
+   "iconify": "aws:client",
+   "svg": {
+    "iconify": "aws:client"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/internet",
+   "label": "Internet",
+   "provider": "aws",
+   "category": "general",
+   "kind": "internet",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.internet;",
+   "iconify": "aws:internet",
+   "svg": {
+    "iconify": "aws:internet"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/server",
+   "label": "Traditional server",
+   "provider": "aws",
+   "category": "general",
+   "kind": "server",
+   "drawio": "sketch=0;outlineConnect=0;fontColor=#232F3E;gradientColor=none;fillColor=#232F3D;strokeColor=none;dashed=0;verticalLabelPosition=bottom;verticalAlign=top;align=center;html=1;fontSize=12;fontStyle=0;aspect=fixed;pointerEvents=1;shape=mxgraph.aws4.traditional_server;",
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "aws/cloud",
+   "label": "AWS Cloud",
+   "provider": "aws",
+   "category": "group",
+   "kind": "region",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#232F3E;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#232F3E;dashed=0;",
+   "iconify": "aws:aws-cloud-alt",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/region",
+   "label": "Region",
+   "provider": "aws",
+   "category": "group",
+   "kind": "region",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#147EBA;dashed=1;",
+   "iconify": "aws:region",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/vpc-group",
+   "label": "VPC",
+   "provider": "aws",
+   "category": "group",
+   "kind": "network",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_vpc2;strokeColor=#8C4FFF;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#AAB7B8;dashed=0;",
+   "iconify": "aws:virtual-private-cloud",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/private-subnet",
+   "label": "Private subnet",
+   "provider": "aws",
+   "category": "group",
+   "kind": "network",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_security_group;grStroke=0;strokeColor=#00A4A6;fillColor=#E6F6F7;verticalAlign=top;align=left;spacingLeft=30;fontColor=#147EBA;dashed=0;",
+   "iconify": "aws:private-subnet",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/public-subnet",
+   "label": "Public subnet",
+   "provider": "aws",
+   "category": "group",
+   "kind": "network",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_security_group;grStroke=0;strokeColor=#7AA116;fillColor=#F2F6E8;verticalAlign=top;align=left;spacingLeft=30;fontColor=#248814;dashed=0;",
+   "iconify": "aws:public-subnet",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/auto-scaling-group",
+   "label": "Auto Scaling group",
+   "provider": "aws",
+   "category": "group",
+   "kind": "group",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.groupCenter;grIcon=mxgraph.aws4.group_auto_scaling_group;grStroke=1;strokeColor=#D86613;fillColor=none;verticalAlign=top;align=center;fontColor=#D86613;dashed=1;spacingTop=25;",
+   "iconify": "aws:auto-scaling-group",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/account",
+   "label": "AWS account",
+   "provider": "aws",
+   "category": "group",
+   "kind": "region",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_account;strokeColor=#CD2264;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#CD2264;dashed=0;",
+   "iconify": "aws:aws-account",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/corporate-dc",
+   "label": "Corporate data center",
+   "provider": "aws",
+   "category": "group",
+   "kind": "region",
+   "drawio": "outlineConnect=0;gradientColor=none;html=1;whiteSpace=wrap;fontSize=12;fontStyle=0;container=1;pointerEvents=0;collapsible=0;recursiveResize=0;shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_corporate_data_center;strokeColor=#7D8998;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#5A6C86;dashed=0;",
+   "iconify": "aws:corporate-data-center",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/availability-zone",
+   "label": "Availability Zone",
+   "provider": "aws",
+   "category": "group",
+   "kind": "region",
+   "drawio": "fillColor=none;strokeColor=#147EBA;dashed=1;verticalAlign=top;fontStyle=0;fontColor=#147EBA;whiteSpace=wrap;html=1;container=1;collapsible=0;",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "aws/security-group",
+   "label": "Security group",
+   "provider": "aws",
+   "category": "group",
+   "kind": "zone",
+   "drawio": "fillColor=none;strokeColor=#DD3522;verticalAlign=top;fontStyle=0;fontColor=#DD3522;whiteSpace=wrap;html=1;container=1;collapsible=0;",
+   "size": [
+    64,
+    64
+   ],
+   "group": true
+  },
+  {
+   "id": "azure/functions",
+   "label": "Azure Functions",
+   "provider": "azure",
+   "category": "compute",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/compute/Function_Apps.svg;",
+   "likec4": "azure:function-apps",
+   "structurizr": "Microsoft Azure - Function Apps",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/compute/Function_Apps.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/app-service",
+   "label": "Azure App Service",
+   "provider": "azure",
+   "category": "app_services",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/app_services/App_Services.svg;",
+   "structurizr": "Microsoft Azure - App Services",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/app_services/App_Services.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/aks",
+   "label": "Azure Kubernetes Service",
+   "provider": "azure",
+   "category": "compute",
+   "kind": "cluster",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/compute/Kubernetes_Services.svg;",
+   "likec4": "azure:kubernetes-services",
+   "structurizr": "Microsoft Azure - Kubernetes Services",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/compute/Kubernetes_Services.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/vm",
+   "label": "Azure Virtual Machine",
+   "provider": "azure",
+   "category": "compute",
+   "kind": "vm",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/compute/Virtual_Machine.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/compute/Virtual_Machine.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/sql-database",
+   "label": "Azure SQL Database",
+   "provider": "azure",
+   "category": "databases",
+   "kind": "database",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/databases/SQL_Database.svg;",
+   "structurizr": "Microsoft Azure - SQL Database",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/databases/SQL_Database.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/cosmos-db",
+   "label": "Azure Cosmos DB",
+   "provider": "azure",
+   "category": "databases",
+   "kind": "database",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/databases/Azure_Cosmos_DB.svg;",
+   "structurizr": "Microsoft Azure - Azure Cosmos DB",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/databases/Azure_Cosmos_DB.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/postgresql",
+   "label": "Azure Database for PostgreSQL",
+   "provider": "azure",
+   "category": "databases",
+   "kind": "database",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/databases/Azure_Database_PostgreSQL_Server.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/databases/Azure_Database_PostgreSQL_Server.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/redis",
+   "label": "Azure Cache for Redis",
+   "provider": "azure",
+   "category": "databases",
+   "kind": "database",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/databases/Cache_Redis.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/databases/Cache_Redis.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/storage-account",
+   "label": "Storage account",
+   "provider": "azure",
+   "category": "storage",
+   "kind": "storage",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/storage/Storage_Accounts.svg;",
+   "structurizr": "Microsoft Azure - Storage Accounts",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/storage/Storage_Accounts.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/service-bus",
+   "label": "Azure Service Bus",
+   "provider": "azure",
+   "category": "integration",
+   "kind": "queue",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/integration/Service_Bus.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/integration/Service_Bus.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/event-hubs",
+   "label": "Azure Event Hubs",
+   "provider": "azure",
+   "category": "analytics",
+   "kind": "queue",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/analytics/Event_Hubs.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/analytics/Event_Hubs.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/api-management",
+   "label": "API Management",
+   "provider": "azure",
+   "category": "app_services",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/app_services/API_Management_Services.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/app_services/API_Management_Services.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/front-door",
+   "label": "Azure Front Door",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "cdn",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Front_Doors.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Front_Doors.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/key-vault",
+   "label": "Azure Key Vault",
+   "provider": "azure",
+   "category": "security",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/security/Key_Vaults.svg;",
+   "structurizr": "Microsoft Azure - Key Vaults",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/security/Key_Vaults.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/vnet",
+   "label": "Virtual network",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "network",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Virtual_Networks.svg;",
+   "structurizr": "Microsoft Azure - Virtual Networks",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Virtual_Networks.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/subnet",
+   "label": "Subnet",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "network",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Subnet.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Subnet.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/nsg",
+   "label": "Network security group",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "firewall",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Network_Security_Groups.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Network_Security_Groups.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/firewall",
+   "label": "Azure Firewall",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "firewall",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Firewalls.svg;",
+   "structurizr": "Microsoft Azure - Firewalls",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Firewalls.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/vpn-gateway",
+   "label": "Virtual network gateway",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "vpn",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Virtual_Network_Gateways.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Virtual_Network_Gateways.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/expressroute",
+   "label": "ExpressRoute circuit",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/ExpressRoute_Circuits.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/ExpressRoute_Circuits.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/private-endpoint",
+   "label": "Private endpoint",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Private_Endpoint.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Private_Endpoint.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/application-gateway",
+   "label": "Application Gateway",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "loadbalancer",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Application_Gateways.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Application_Gateways.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/load-balancer",
+   "label": "Azure Load Balancer",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "loadbalancer",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Load_Balancers.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Load_Balancers.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/bastion",
+   "label": "Azure Bastion",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Bastions.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Bastions.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/nat",
+   "label": "NAT gateway",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/NAT.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/NAT.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/route-table",
+   "label": "Route table",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "router",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Route_Tables.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Route_Tables.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/public-ip",
+   "label": "Public IP address",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "gateway",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Public_IP_Addresses.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Public_IP_Addresses.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/dns-zone",
+   "label": "DNS zone",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "dns",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/DNS_Zones.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/DNS_Zones.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/virtual-wan",
+   "label": "Virtual WAN",
+   "provider": "azure",
+   "category": "networking",
+   "kind": "router",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/networking/Virtual_WANs.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/networking/Virtual_WANs.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/container-apps-env",
+   "label": "Container Apps environment",
+   "provider": "azure",
+   "category": "other",
+   "kind": "cluster",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/other/Container_App_Environments.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/other/Container_App_Environments.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/entra-id",
+   "label": "Microsoft Entra ID",
+   "provider": "azure",
+   "category": "identity",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/identity/Azure_Active_Directory.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/identity/Azure_Active_Directory.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/managed-identity",
+   "label": "Managed identity",
+   "provider": "azure",
+   "category": "identity",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/identity/Managed_Identities.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/identity/Managed_Identities.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/monitor",
+   "label": "Azure Monitor",
+   "provider": "azure",
+   "category": "management_governance",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/management_governance/Monitor.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/management_governance/Monitor.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/log-analytics",
+   "label": "Log Analytics workspace",
+   "provider": "azure",
+   "category": "analytics",
+   "kind": "storage",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/analytics/Log_Analytics_Workspaces.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/analytics/Log_Analytics_Workspaces.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/app-insights",
+   "label": "Application Insights",
+   "provider": "azure",
+   "category": "devops",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/devops/Application_Insights.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/devops/Application_Insights.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/openai",
+   "label": "Azure OpenAI",
+   "provider": "azure",
+   "category": "ai_machine_learning",
+   "kind": "service",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/ai_machine_learning/Azure_OpenAI.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/ai_machine_learning/Azure_OpenAI.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/resource-group",
+   "label": "Resource group",
+   "provider": "azure",
+   "category": "general",
+   "kind": "group",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/general/Resource_Groups.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/general/Resource_Groups.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "azure/subscription",
+   "label": "Subscription",
+   "provider": "azure",
+   "category": "general",
+   "kind": "region",
+   "drawio": "image;aspect=fixed;html=1;align=center;fontSize=12;verticalLabelPosition=bottom;verticalAlign=top;image=img/lib/azure2/general/Subscriptions.svg;",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/jgraph/drawio/dev/src/main/webapp/img/lib/azure2/general/Subscriptions.svg"
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-run",
+   "label": "Cloud Run",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Run"
+   },
+   "likec4": "gcp:cloud-run",
+   "structurizr": "Google Cloud Platform - Cloud Run",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Run"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/gke",
+   "label": "Google Kubernetes Engine",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "cluster",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Kubernetes Engine"
+   },
+   "likec4": "gcp:google-kubernetes-engine",
+   "structurizr": "Google Cloud Platform - Kubernetes Engine",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Kubernetes Engine"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-sql",
+   "label": "Cloud SQL",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "database",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud SQL"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud SQL"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/bigquery",
+   "label": "BigQuery",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "database",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "BigQuery"
+   },
+   "structurizr": "Google Cloud Platform - BigQuery",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "BigQuery"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/pubsub",
+   "label": "Pub/Sub",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "queue",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Pub Sub"
+   },
+   "structurizr": "Google Cloud Platform - Cloud PubSub",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Pub Sub"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-storage",
+   "label": "Cloud Storage",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "storage",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Storage"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Storage"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-functions",
+   "label": "Cloud Functions",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Functions"
+   },
+   "structurizr": "Google Cloud Platform - Cloud Functions",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Functions"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/compute-engine",
+   "label": "Compute Engine",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "vm",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Compute Engine"
+   },
+   "structurizr": "Google Cloud Platform - Compute Engine",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Compute Engine"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/load-balancing",
+   "label": "Cloud Load Balancing",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "loadbalancer",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Load Balancing"
+   },
+   "structurizr": "Google Cloud Platform - Cloud Load Balancing",
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Load Balancing"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/vertex-ai",
+   "label": "Vertex AI (AI Platform)",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "AI Platform"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "AI Platform"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-logging",
+   "label": "Cloud Logging",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Logging"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Logging"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-monitoring",
+   "label": "Cloud Monitoring",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Monitoring"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Monitoring"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/firestore",
+   "label": "Firestore",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "database",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Firestore"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Firestore"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/spanner",
+   "label": "Cloud Spanner",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "database",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Spanner"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Spanner"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/memorystore",
+   "label": "Memorystore",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "database",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "MemoryStore"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "MemoryStore"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-armor",
+   "label": "Cloud Armor",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "waf",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "CloudArmor"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "CloudArmor"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-cdn",
+   "label": "Cloud CDN",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "cdn",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud CDN"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud CDN"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/vpc",
+   "label": "Virtual Private Cloud",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "network",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Virtual Private Cloud"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Virtual Private Cloud"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-nat",
+   "label": "Cloud NAT",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "gateway",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud NAT"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud NAT"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-vpn",
+   "label": "Cloud VPN",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "vpn",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud VPN"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud VPN"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/interconnect",
+   "label": "Cloud Interconnect",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "gateway",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Interconnect"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Interconnect"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-dns",
+   "label": "Cloud DNS",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "dns",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud DNS"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud DNS"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/apigee",
+   "label": "Apigee API Platform",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "gateway",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Apigee API Platform"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Apigee API Platform"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/artifact-registry",
+   "label": "Artifact Registry",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "storage",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Artifact Registry"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Artifact Registry"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/cloud-build",
+   "label": "Cloud Build",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud Build"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud Build"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "gcp/iam",
+   "label": "Cloud IAM",
+   "provider": "gcp",
+   "category": "product",
+   "kind": "service",
+   "drawio_lookup": {
+    "lib": "GCPIcons",
+    "title": "Cloud IAM"
+   },
+   "svg": {
+    "drawio_data": {
+     "lib": "GCPIcons",
+     "title": "Cloud IAM"
+    }
+   },
+   "size": [
+    56,
+    56
+   ]
+  },
+  {
+   "id": "k8s/pod",
+   "label": "Pod",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=pod",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/pod.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/deploy",
+   "label": "Deployment",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=deploy",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/deploy.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/svc",
+   "label": "Service",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "loadbalancer",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=svc",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/svc.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/ing",
+   "label": "Ingress",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "gateway",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=ing",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/ing.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/ns",
+   "label": "Namespace",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "cluster",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=ns",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/ns.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/node",
+   "label": "Node",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "server",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=node",
+   "iconify": "logos:kubernetes",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/infrastructure_components/unlabeled/node.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/sts",
+   "label": "StatefulSet",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=sts",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/sts.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/ds",
+   "label": "DaemonSet",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=ds",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/ds.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/job",
+   "label": "Job",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=job",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/job.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/cronjob",
+   "label": "CronJob",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=cronjob",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/cronjob.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/hpa",
+   "label": "HorizontalPodAutoscaler",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=hpa",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/hpa.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/cm",
+   "label": "ConfigMap",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "storage",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=cm",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/cm.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/secret",
+   "label": "Secret",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "storage",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=secret",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/secret.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/pv",
+   "label": "PersistentVolume",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "storage",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=pv",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/pv.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/pvc",
+   "label": "PersistentVolumeClaim",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "storage",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=pvc",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/pvc.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/netpol",
+   "label": "NetworkPolicy",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "firewall",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=netpol",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/netpol.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/sa",
+   "label": "ServiceAccount",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=sa",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/sa.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/crd",
+   "label": "CustomResourceDefinition",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=crd",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/resources/unlabeled/crd.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/control-plane",
+   "label": "Control plane",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "server",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=control_plane",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/infrastructure_components/unlabeled/control-plane.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/etcd",
+   "label": "etcd",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "database",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=etcd",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/infrastructure_components/unlabeled/etcd.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "k8s/api",
+   "label": "API server",
+   "provider": "kubernetes",
+   "category": "resource",
+   "kind": "service",
+   "drawio": "aspect=fixed;sketch=0;html=1;dashed=0;whitespace=wrap;verticalLabelPosition=bottom;verticalAlign=top;fillColor=#2875E2;strokeColor=#ffffff;shape=mxgraph.kubernetes.icon2;prIcon=api",
+   "svg": {
+    "url": "https://raw.githubusercontent.com/kubernetes/community/master/icons/svg/control_plane_components/labeled/api.svg"
+   },
+   "size": [
+    50,
+    48
+   ]
+  },
+  {
+   "id": "net/router",
+   "label": "Router",
+   "provider": "network",
+   "category": "network",
+   "kind": "router",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=router;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:router",
+   "svg": {
+    "iconify": "carbon:router"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/l2-switch",
+   "label": "Layer 2 switch",
+   "provider": "network",
+   "category": "network",
+   "kind": "switch",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=l2_switch;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:switch-layer-2",
+   "svg": {
+    "iconify": "carbon:switch-layer-2"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/l3-switch",
+   "label": "Layer 3 switch",
+   "provider": "network",
+   "category": "network",
+   "kind": "switch",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=l3_switch;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:switch-layer-3",
+   "svg": {
+    "iconify": "carbon:switch-layer-3"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/firewall",
+   "label": "Firewall",
+   "provider": "network",
+   "category": "network",
+   "kind": "firewall",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=firewall;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:firewall",
+   "svg": {
+    "iconify": "carbon:firewall"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/load-balancer",
+   "label": "Load balancer",
+   "provider": "network",
+   "category": "network",
+   "kind": "loadbalancer",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=load_balancer;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:load-balancer-network",
+   "svg": {
+    "iconify": "carbon:load-balancer-network"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/vpn",
+   "label": "VPN concentrator",
+   "provider": "network",
+   "category": "network",
+   "kind": "vpn",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=vpn_concentrator;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:vpn",
+   "svg": {
+    "iconify": "carbon:vpn"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/waf",
+   "label": "Web application firewall",
+   "provider": "network",
+   "category": "network",
+   "kind": "waf",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=web_application_firewall;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:firewall",
+   "svg": {
+    "iconify": "carbon:firewall"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/wlc",
+   "label": "Wireless LAN controller",
+   "provider": "network",
+   "category": "network",
+   "kind": "switch",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=wireless_lan_controller;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "mdi:access-point-network",
+   "svg": {
+    "iconify": "mdi:access-point-network"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/storage",
+   "label": "Storage",
+   "provider": "network",
+   "category": "network",
+   "kind": "storage",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=storage;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "carbon:data-base",
+   "svg": {
+    "iconify": "carbon:data-base"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/database",
+   "label": "Database",
+   "provider": "network",
+   "category": "network",
+   "kind": "database",
+   "drawio": "sketch=0;verticalLabelPosition=bottom;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.rect;prIcon=database_relational;fillColor=#FAFAFA;strokeColor=#005073;",
+   "iconify": "mdi:database",
+   "svg": {
+    "iconify": "mdi:database"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/server",
+   "label": "Server",
+   "provider": "network",
+   "category": "network",
+   "kind": "server",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.server2;fillColor=#fafafa;strokeColor=#005073;",
+   "iconify": "mdi:server",
+   "svg": {
+    "iconify": "mdi:server"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/workstation",
+   "label": "Workstation",
+   "provider": "network",
+   "category": "network",
+   "kind": "client",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.workstation2;fillColor=#fafafa;strokeColor=#005073;",
+   "iconify": "mdi:monitor",
+   "svg": {
+    "iconify": "mdi:monitor"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/laptop",
+   "label": "Laptop",
+   "provider": "network",
+   "category": "network",
+   "kind": "client",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.laptop2;fillColor=#fafafa;strokeColor=#005073;",
+   "iconify": "mdi:laptop",
+   "svg": {
+    "iconify": "mdi:laptop"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/user",
+   "label": "User",
+   "provider": "network",
+   "category": "network",
+   "kind": "person",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.user2;fillColor=#fafafa;strokeColor=#005073;",
+   "iconify": "carbon:user",
+   "svg": {
+    "iconify": "carbon:user"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/wireless-ap",
+   "label": "Wireless access point",
+   "provider": "network",
+   "category": "network",
+   "kind": "switch",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.wireless_access_point2;fillColor=#fafafa;strokeColor=#005073;",
+   "iconify": "mdi:access-point",
+   "svg": {
+    "iconify": "mdi:access-point"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/cloud",
+   "label": "Cloud / Internet",
+   "provider": "network",
+   "category": "network",
+   "kind": "internet",
+   "drawio": "verticalLabelPosition=bottom;sketch=0;html=1;verticalAlign=top;aspect=fixed;align=center;pointerEvents=1;shape=mxgraph.cisco19.cloud;fillColor=#6B6B6B;strokeColor=none;",
+   "iconify": "mdi:cloud",
+   "svg": {
+    "iconify": "mdi:cloud"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/dns",
+   "label": "DNS server",
+   "provider": "network",
+   "category": "network",
+   "kind": "dns",
+   "iconify": "mdi:dns",
+   "svg": {
+    "iconify": "mdi:dns"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/gateway",
+   "label": "Gateway",
+   "provider": "network",
+   "category": "network",
+   "kind": "gateway",
+   "iconify": "carbon:gateway",
+   "svg": {
+    "iconify": "carbon:gateway"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/vlan",
+   "label": "VLAN",
+   "provider": "network",
+   "category": "network",
+   "kind": "network",
+   "iconify": "carbon:vlan",
+   "svg": {
+    "iconify": "carbon:vlan"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "net/proxy",
+   "label": "Proxy server",
+   "provider": "network",
+   "category": "network",
+   "kind": "gateway",
+   "drawio": "html=1;outlineConnect=0;fillColor=#CCCCCC;strokeColor=#6881B3;gradientColor=none;gradientDirection=north;strokeWidth=2;shape=mxgraph.networks.proxy_server;fontColor=#0066CC;verticalAlign=top;verticalLabelPosition=bottom;labelPosition=center;align=center;",
+   "iconify": "carbon:server-proxy",
+   "svg": {
+    "iconify": "carbon:server-proxy"
+   },
+   "size": [
+    50,
+    50
+   ]
+  },
+  {
+   "id": "tech/postgresql",
+   "label": "PostgreSQL",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:postgresql",
+   "svg": {
+    "iconify": "logos:postgresql"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/mysql",
+   "label": "MySQL",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:mysql",
+   "svg": {
+    "iconify": "logos:mysql"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/mongodb",
+   "label": "MongoDB",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:mongodb-icon",
+   "svg": {
+    "iconify": "logos:mongodb-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/redis",
+   "label": "Redis",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:redis",
+   "svg": {
+    "iconify": "logos:redis"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/elasticsearch",
+   "label": "Elasticsearch",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:elasticsearch",
+   "svg": {
+    "iconify": "logos:elasticsearch"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/kafka",
+   "label": "Apache Kafka",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "queue",
+   "iconify": "logos:kafka-icon",
+   "svg": {
+    "iconify": "logos:kafka-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/rabbitmq",
+   "label": "RabbitMQ",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "queue",
+   "iconify": "logos:rabbitmq-icon",
+   "svg": {
+    "iconify": "logos:rabbitmq-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/nats",
+   "label": "NATS",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "queue",
+   "iconify": "logos:nats-icon",
+   "svg": {
+    "iconify": "logos:nats-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/kubernetes",
+   "label": "Kubernetes",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "cluster",
+   "iconify": "logos:kubernetes",
+   "svg": {
+    "iconify": "logos:kubernetes"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/docker",
+   "label": "Docker",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:docker-icon",
+   "svg": {
+    "iconify": "logos:docker-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/nginx",
+   "label": "NGINX",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "gateway",
+   "iconify": "logos:nginx",
+   "svg": {
+    "iconify": "logos:nginx"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/traefik-proxy",
+   "label": "Traefik",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "gateway",
+   "iconify": "logos:traefik-proxy",
+   "svg": {
+    "iconify": "logos:traefik-proxy"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/envoy",
+   "label": "Envoy",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "gateway",
+   "iconify": "logos:envoy",
+   "svg": {
+    "iconify": "logos:envoy"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/kong",
+   "label": "Kong",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "gateway",
+   "iconify": "logos:kong-icon",
+   "svg": {
+    "iconify": "logos:kong-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/terraform",
+   "label": "Terraform",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:terraform-icon",
+   "svg": {
+    "iconify": "logos:terraform-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/helm",
+   "label": "Helm",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:helm",
+   "svg": {
+    "iconify": "logos:helm"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/argo",
+   "label": "Argo",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:argo-icon",
+   "svg": {
+    "iconify": "logos:argo-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/github",
+   "label": "GitHub",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:github-icon",
+   "svg": {
+    "iconify": "logos:github-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/github-actions",
+   "label": "GitHub Actions",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:github-actions",
+   "svg": {
+    "iconify": "logos:github-actions"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/gitlab",
+   "label": "GitLab",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:gitlab",
+   "svg": {
+    "iconify": "logos:gitlab"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/grafana",
+   "label": "Grafana",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:grafana",
+   "svg": {
+    "iconify": "logos:grafana"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/prometheus",
+   "label": "Prometheus",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:prometheus",
+   "svg": {
+    "iconify": "logos:prometheus"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/datadog",
+   "label": "Datadog",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:datadog",
+   "svg": {
+    "iconify": "logos:datadog"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/vault",
+   "label": "HashiCorp Vault",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:vault-icon",
+   "svg": {
+    "iconify": "logos:vault-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/consul",
+   "label": "Consul",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:consul",
+   "svg": {
+    "iconify": "logos:consul"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/linkerd",
+   "label": "Linkerd",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:linkerd",
+   "svg": {
+    "iconify": "logos:linkerd"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/cloudflare",
+   "label": "Cloudflare",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "cdn",
+   "iconify": "logos:cloudflare-icon",
+   "svg": {
+    "iconify": "logos:cloudflare-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/auth0",
+   "label": "Auth0",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:auth0-icon",
+   "svg": {
+    "iconify": "logos:auth0-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/stripe",
+   "label": "Stripe",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "system",
+   "iconify": "logos:stripe",
+   "svg": {
+    "iconify": "logos:stripe"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/openai",
+   "label": "OpenAI",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:openai-icon",
+   "svg": {
+    "iconify": "logos:openai-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/anthropic",
+   "label": "Anthropic",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:anthropic-icon",
+   "svg": {
+    "iconify": "logos:anthropic-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/claude",
+   "label": "Claude",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:claude-icon",
+   "svg": {
+    "iconify": "logos:claude-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/langchain",
+   "label": "LangChain",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:langchain-icon",
+   "svg": {
+    "iconify": "logos:langchain-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/airflow",
+   "label": "Apache Airflow",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:airflow-icon",
+   "svg": {
+    "iconify": "logos:airflow-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/apache-spark",
+   "label": "Apache Spark",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:apache-spark",
+   "svg": {
+    "iconify": "logos:apache-spark"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/databricks",
+   "label": "Databricks",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:databricks",
+   "svg": {
+    "iconify": "logos:databricks"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/snowflake",
+   "label": "Snowflake",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:snowflake-icon",
+   "svg": {
+    "iconify": "logos:snowflake-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/supabase",
+   "label": "Supabase",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:supabase-icon",
+   "svg": {
+    "iconify": "logos:supabase-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/vercel",
+   "label": "Vercel",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "service",
+   "iconify": "logos:vercel-icon",
+   "svg": {
+    "iconify": "logos:vercel-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/react",
+   "label": "React",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:react",
+   "svg": {
+    "iconify": "logos:react"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/nodejs",
+   "label": "Node.js",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:nodejs-icon",
+   "svg": {
+    "iconify": "logos:nodejs-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/python",
+   "label": "Python",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:python",
+   "svg": {
+    "iconify": "logos:python"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/java",
+   "label": "Java",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:java",
+   "svg": {
+    "iconify": "logos:java"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/go",
+   "label": "Go",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:go",
+   "svg": {
+    "iconify": "logos:go"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/dotnet",
+   "label": ".NET",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:dotnet",
+   "svg": {
+    "iconify": "logos:dotnet"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/rust",
+   "label": "Rust",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:rust",
+   "svg": {
+    "iconify": "logos:rust"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/typescript",
+   "label": "TypeScript",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:typescript-icon",
+   "svg": {
+    "iconify": "logos:typescript-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/spring",
+   "label": "Spring",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "container",
+   "iconify": "logos:spring-icon",
+   "svg": {
+    "iconify": "logos:spring-icon"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/oracle",
+   "label": "Oracle",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "database",
+   "iconify": "logos:oracle",
+   "svg": {
+    "iconify": "logos:oracle"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/ibm",
+   "label": "IBM",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "system",
+   "iconify": "logos:ibm",
+   "svg": {
+    "iconify": "logos:ibm"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/aws",
+   "label": "AWS",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "region",
+   "iconify": "logos:aws",
+   "svg": {
+    "iconify": "logos:aws"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/microsoft-azure",
+   "label": "Microsoft Azure",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "region",
+   "iconify": "logos:microsoft-azure",
+   "svg": {
+    "iconify": "logos:microsoft-azure"
+   },
+   "size": [
+    48,
+    48
+   ]
+  },
+  {
+   "id": "tech/google-cloud",
+   "label": "Google Cloud",
+   "provider": "tech",
+   "category": "logo",
+   "kind": "region",
+   "iconify": "logos:google-cloud",
+   "svg": {
+    "iconify": "logos:google-cloud"
+   },
+   "size": [
+    48,
+    48
+   ]
+  }
+ ]
+}

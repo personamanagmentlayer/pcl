@@ -525,3 +525,97 @@ persona A { intent: "x" capabilities: [Search] max_capability_rounds: 99 }`;
     );
   });
 });
+
+describe('a model that asks for a tool nothing can serve', () => {
+  // Before the fix, each of these resolved: the turn that asked for a tool —
+  // empty text, finish `tool_use` — came back as the persona's answer.
+  const UNSERVED =
+    'Persona "A" declares no capability, and the model asked for "Delete". Nothing was offered and nothing can serve it, so the send is refused rather than answered with work that did not happen.';
+
+  it('refuses the send of a persona that declares no capability, and records the ask', async () => {
+    const harness = build({
+      source: 'persona A { intent: "x" }',
+      script: {
+        A: [{ toolCalls: [{ name: 'Delete', arguments: { id: 'secret-id' } }] }],
+      },
+    });
+    harness.load();
+
+    const sent = harness.runtime.getPersona('A')!.process(message('go'));
+    await expect(sent).rejects.toMatchObject({
+      name: 'WorkflowConfigurationError',
+      code: 'WORKFLOW_CONFIGURATION',
+    });
+    await expect(sent).rejects.toThrow(UNSERVED);
+
+    expect(harness.provider.requests[0]!.tools).toEqual([]);
+    // One call, no round: a bound of zero is reached on the first turn.
+    expect(harness.provider.requests).toHaveLength(1);
+    const audited = capabilityEvents(harness.events);
+    expect(audited).toHaveLength(1);
+    expect(audited[0]).toMatchObject({
+      persona: 'A',
+      capability: 'Delete',
+      outcome: 'undeclared',
+      resultDigest: null,
+    });
+    expect(audited[0]!.argumentsDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(audited[0])).not.toContain('secret-id');
+    expect(
+      harness.events.some((event) => event.type === 'persona:response')
+    ).toBe(false);
+  });
+
+  it('refuses a stream of a persona that declares no capability ending in tool_use', async () => {
+    const harness = build({
+      source: 'persona A { intent: "x" }',
+      script: { A: [{ toolCalls: [{ name: 'Delete', arguments: { id: '1' } }] }] },
+    });
+    harness.load();
+
+    const drain = async () => {
+      const stream = harness.runtime.getPersona('A')!.processStream(message('go'));
+      for (let next = await stream.next(); !next.done; next = await stream.next()) {
+        // drained
+      }
+    };
+    await expect(drain()).rejects.toThrow(
+      'Persona "A" declares no capability, and the model asked for a tool (the stream named none).'
+    );
+    expect(
+      harness.events.some((event) => event.type === 'persona:response')
+    ).toBe(false);
+  });
+
+  it('streams a persona that declares a capability buffered, so the capability is served', async () => {
+    const harness = build({
+      source: `${SEARCH}\npersona A { intent: "x" capabilities: [Search] }`,
+      script: {
+        A: [
+          { toolCalls: [{ name: 'Search', arguments: { query: 'pcl' } }] },
+          { content: 'PCL is a language.' },
+        ],
+      },
+      handlers: { Search: async () => ({ results: ['a'], total: 1 }) },
+    });
+    harness.load();
+
+    const chunks: { chunk: string; done: boolean }[] = [];
+    const stream = harness.runtime
+      .getPersona('A')!
+      .processStream(message('what is pcl'));
+    for (let next = await stream.next(); !next.done; next = await stream.next()) {
+      chunks.push({ chunk: next.value.chunk, done: next.value.done });
+    }
+
+    expect(chunks).toEqual([{ chunk: 'PCL is a language.', done: true }]);
+    expect(harness.provider.requests).toHaveLength(2);
+    expect(capabilityEvents(harness.events).map((event) => event.outcome)).toEqual([
+      'served',
+    ]);
+    const mode = harness.events.find(
+      (event) => event.type === 'persona:stream-mode'
+    );
+    expect(mode).toMatchObject({ mode: 'buffered', reason: 'capabilities' });
+  });
+});

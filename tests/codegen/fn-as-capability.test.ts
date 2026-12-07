@@ -7,6 +7,12 @@
  * `capability`". Asserted as equality of whole artefacts rather than as a list
  * of substrings, so a target that grows a `fn` branch of its own — the thing
  * that once emitted `throw new Error("Not implemented")` — fails here.
+ *
+ * One difference is required, and only one (ADR-040): a document — JSON,
+ * YAML, the Markdown page — says that a capability is a `fn`, which file
+ * implements it and who declared it, because JSON and YAML are inputs too and
+ * a re-imported `fn` must keep its promise of a file in the project. Those
+ * markers are stripped before the comparison, and asserted present.
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
@@ -70,15 +76,38 @@ const TARGETS: ReadonlyArray<
   ['prompt', (program) => generate(program, { target: 'prompt' })],
 ];
 
-describe.each(TARGETS)('the %s target', (_target, emit) => {
+/** The ADR-040 markers of a `fn` in a document: its spelling, owner and file. */
+const FN_MARKERS = [
+  /^\s*"spelling": "fn",?$/,
+  /^\s*"owner": "\w+",?$/,
+  /^\s*spelling: fn$/,
+  /^\s*owner: \w+$/,
+];
+
+function withoutFnMarkers(text: string): string {
+  return text
+    .replace(/\*\*Implemented in:\*\*[^\n]*\n\n/g, '')
+    .split('\n')
+    .filter((line) => !FN_MARKERS.some((marker) => marker.test(line)))
+    .join('\n');
+}
+
+describe.each(TARGETS)('the %s target', (target, emit) => {
   it('emits a persona fn as the capability it declares and grants', () => {
-    expect(emit(programOf(WITH_FN))).toBe(emit(programOf(WITH_CAPABILITY)));
+    const fn = emit(programOf(WITH_FN));
+    expect(withoutFnMarkers(fn)).toBe(emit(programOf(WITH_CAPABILITY)));
+    if (target === 'json' || target === 'yaml') {
+      expect(fn).toMatch(/spelling"?: "?fn/);
+      expect(fn).toMatch(/owner"?: "?SEC/);
+    }
   });
 
   it('emits a top-level fn as a top-level capability', () => {
-    expect(emit(programOf(TOP_LEVEL_FN))).toBe(
-      emit(programOf(TOP_LEVEL_CAPABILITY))
-    );
+    const fn = emit(programOf(TOP_LEVEL_FN));
+    expect(withoutFnMarkers(fn)).toBe(emit(programOf(TOP_LEVEL_CAPABILITY)));
+    if (target === 'markdown') {
+      expect(fn).toContain('**Implemented in:** `capabilities/analyze.ts`');
+    }
   });
 });
 

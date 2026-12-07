@@ -183,6 +183,14 @@ const REFUSED_KINDS: Readonly<Partial<Record<string, Reason>>> = {
     reason: MUTATION,
     replacement: MUTATION_FIX,
   },
+  // `steps: A -> Name(x)`. Analysed clean, then thrown by the executor as "not
+  // supported by the runtime": the refusal belongs here, before any run.
+  WorkflowCallExpr: {
+    construct: 'call step Name(…)',
+    reason:
+      'a workflow step names a persona, a team, a router or a declared workflow, and nothing runs a call',
+    replacement: `Name the persona or team itself as the step (\`A -> B\`), chain a declared workflow with \`::\`, or declare the computation as a capability (\`fn name(arg: Type) -> { field: Type }\`, implemented in ${CAPABILITY_IMPLEMENTATION_DIR}/<name>.ts) and grant it to the persona that needs it with \`capabilities: [name]\``,
+  },
 };
 
 /** Unary operators that are not computations but statements in disguise. */

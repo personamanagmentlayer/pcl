@@ -1,810 +1,225 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * PCL LSP - Code Actions
- * Phase 3: Quick fixes, refactorings, and source actions
+ * PCL LSP - Code Actions (quick fixes)
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * A quick fix exists here only when three things are true: the diagnostic the
+ * analyzer really emits can be recognised, the edit is mechanical, and the
+ * document compiles after the edit. `tests/lsp/code-actions.test.ts` checks the
+ * third by running the real parser and analyzer on the edited document.
+ *
+ * What this module used to be, and why it is not any more (measured
+ * 2026-10-17):
+ *
+ *   - Its quick fixes matched the **text** of a diagnostic — "Undefined
+ *     persona", "Missing required field", "Type mismatch", "unused", "Cannot
+ *     find module" — and no component emits any of those: the analyzer says
+ *     "Unknown persona" under `E_TYPE_002`. The fixes never fired for a real
+ *     diagnostic; the tests passed because they fed the provider a
+ *     hand-written message.
+ *   - It parsed `source = ''` (a TODO) and so every refactoring worked on an
+ *     empty document.
+ *   - Its refactorings (extract, inline, convert persona to team, simplify,
+ *     sort, organize and add imports) produced empty edits, text that does not
+ *     compile, or imports of paths that exist nowhere; "convert" tested a node
+ *     kind (`PersonaDecl`) the AST does not have. "Install module" invoked a
+ *     command (`pcl.installModule`) no client registers. Nothing consumed
+ *     them, so they were deleted rather than wired (ADR-025 D4).
+ *
+ * The fixes kept:
+ *
+ *   - `E_TYPE_002` whose `data.kind` is `unknown-persona`: create it. The code
+ *     is shared with an unknown type, identifier and export, so the analyzer
+ *     tags each with a `kind` and the `name` it could not resolve
+ *     (`details` of the `PCLError`, `data` of the LSP diagnostic). No message
+ *     text is read anywhere.
+ *   - `E_SEMANTIC_011`, an unbounded iteration: the **source text of the
+ *     range** says which of the three forms it is (`A <-> B`, `loop X`,
+ *     `escalate(P)`), and each takes the bound the diagnostic's own advice
+ *     names.
  */
 
 import type {
   CodeAction,
   CodeActionKind,
   CodeActionParams,
-  Command,
   Diagnostic,
-  Range,
+  Position,
   TextEdit,
-  WorkspaceEdit,
 } from 'vscode-languageserver';
-import { parse } from '../parser/index.js';
-import type * as AST from '../ast/index.js';
 
-export interface CodeActionContext {
-  /** Diagnostics at the cursor position */
-  diagnostics: Diagnostic[];
-  /** Source code */
-  source: string;
-  /** Document URI */
-  uri: string;
-  /** Cursor range */
-  range: Range;
+import { ErrorCode } from '../types';
+
+/** The text of an open document, or `undefined` when it is not open. */
+export type SourceLookup = (uri: string) => string | undefined;
+
+/** The bound `<->` had implicitly at runtime, and the one its diagnostic names. */
+const DEFAULT_FEEDBACK_BOUND = 3;
+/** `loop X times 3`, the example in the diagnostic. */
+const DEFAULT_LOOP_COUNT = 3;
+/** `escalate(P, 2)`, the example in the diagnostic. */
+const DEFAULT_ESCALATION_ROUNDS = 2;
+
+/** A name a persona declaration can carry. */
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const QUICKFIX: CodeActionKind = 'quickfix';
+
+/** Offset of an LSP position in `source`, clamped to the document. */
+function offsetAt(source: string, position: Position): number {
+  let offset = 0;
+  for (let line = 0; line < position.line; line += 1) {
+    const next = source.indexOf('\n', offset);
+    if (next < 0) return source.length;
+    offset = next + 1;
+  }
+  return Math.min(offset + position.character, source.length);
+}
+
+/** LSP position of an offset in `source`. */
+function positionAt(source: string, offset: number): Position {
+  const before = source.slice(0, offset);
+  const line = before.split('\n').length - 1;
+  return { line, character: offset - (before.lastIndexOf('\n') + 1) };
+}
+
+function insertion(source: string, offset: number, newText: string): TextEdit {
+  const at = positionAt(source, offset);
+  return { range: { start: at, end: at }, newText };
 }
 
 /**
- * Code action provider for PCL
- * Provides quick fixes, refactorings, and source actions
+ * Quick fixes for the diagnostics of an open document.
+ *
+ * The document text comes from the caller, and a document the caller does not
+ * have yields no action: guessing at an empty source would offer edits to a
+ * file nobody opened.
  */
 export class CodeActionProvider {
-  constructor() {
-    // No state needed - all methods are functional
-  }
+  constructor(private readonly sourceOf: SourceLookup) {}
 
-  /**
-   * Provide code actions for a given context
-   */
   async provideCodeActions(params: CodeActionParams): Promise<CodeAction[]> {
+    const { only } = params.context;
+    if (only && !only.some((kind) => QUICKFIX.startsWith(kind))) return [];
+
+    const source = this.sourceOf(params.textDocument.uri);
+    if (source === undefined) return [];
+
     const actions: CodeAction[] = [];
-    const { textDocument, range, context } = params;
-
-    // Get document source (would come from document manager in real implementation)
-    const source = ''; // TODO: Get from document manager
-
-    const actionContext: CodeActionContext = {
-      diagnostics: context.diagnostics,
-      source,
-      uri: textDocument.uri,
-      range,
-    };
-
-    // Quick fixes for diagnostics
-    if (context.diagnostics.length > 0) {
-      actions.push(...this.getQuickFixes(actionContext));
+    for (const diagnostic of params.context.diagnostics) {
+      const fix = this.fixFor(diagnostic, source, params.textDocument.uri);
+      if (fix) actions.push(fix);
     }
-
-    // Refactoring actions
-    actions.push(...this.getRefactorings(actionContext));
-
-    // Source actions
-    actions.push(...this.getSourceActions(actionContext));
-
     return actions;
   }
 
-  /**
-   * Get quick fixes for diagnostics
-   */
-  private getQuickFixes(context: CodeActionContext): CodeAction[] {
-    const fixes: CodeAction[] = [];
-
-    for (const diagnostic of context.diagnostics) {
-      // Fix: Undefined persona reference
-      if (diagnostic.message.includes('Undefined persona')) {
-        fixes.push(this.createPersonaFix(diagnostic, context));
-      }
-
-      // Fix: Missing required field
-      if (diagnostic.message.includes('Missing required field')) {
-        fixes.push(this.createMissingFieldFix(diagnostic, context));
-      }
-
-      // Fix: Invalid type
-      if (diagnostic.message.includes('Type mismatch')) {
-        fixes.push(this.createTypeFix(diagnostic, context));
-      }
-
-      // Fix: Unused declaration
-      if (diagnostic.message.includes('unused')) {
-        fixes.push(this.createRemoveUnusedFix(diagnostic, context));
-      }
-
-      // Fix: Import not found
-      if (diagnostic.message.includes('Cannot find module')) {
-        fixes.push(this.createImportFix(diagnostic, context));
-      }
-    }
-
-    return fixes;
-  }
-
-  /**
-   * Get refactoring actions
-   */
-  private getRefactorings(context: CodeActionContext): CodeAction[] {
-    const refactorings: CodeAction[] = [];
-
-    // Parse the source to get AST
-    const parseResult = parse(context.source);
-    if (!parseResult.ok) {
-      return refactorings;
-    }
-
-    const ast = parseResult.value.program;
-
-    // Extract to persona/skill/workflow
-    const extract = this.createExtractRefactoring(context, ast);
-    if (extract) refactorings.push(extract);
-
-    // Inline persona/skill
-    const inline = this.createInlineRefactoring(context, ast);
-    if (inline) refactorings.push(inline);
-
-    // Convert between persona types
-    const convert = this.createConvertTypeRefactoring(context, ast);
-    if (convert) refactorings.push(convert);
-
-    // Simplify workflow
-    const simplify = this.createSimplifyWorkflowRefactoring(context, ast);
-    if (simplify) refactorings.push(simplify);
-
-    return refactorings;
-  }
-
-  /**
-   * Get source actions
-   */
-  private getSourceActions(context: CodeActionContext): CodeAction[] {
-    const actions: CodeAction[] = [];
-
-    // Organize imports
-    actions.push(this.createOrganizeImportsAction(context));
-
-    // Sort declarations
-    actions.push(this.createSortDeclarationsAction(context));
-
-    // Format document
-    actions.push(this.createFormatAction(context));
-
-    // Add missing imports
-    actions.push(this.createAddMissingImportsAction(context));
-
-    return actions.filter((a) => a !== null) as CodeAction[];
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //                              QUICK FIXES
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  /**
-   * Fix undefined persona reference
-   */
-  private createPersonaFix(
+  private fixFor(
     diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): CodeAction {
-    const personaName = this.extractName(diagnostic.message);
-
-    return {
-      title: `Create persona '${personaName}'`,
-      kind: 'quickfix' as CodeActionKind,
-      diagnostics: [diagnostic],
-      edit: {
-        changes: {
-          [context.uri]: [
-            {
-              range: {
-                start: { line: 0, character: 0 },
-                end: { line: 0, character: 0 },
-              },
-              newText: `persona ${personaName} {\n  instructions: "TODO: Add instructions"\n}\n\n`,
-            },
-          ],
-        },
-      },
-    };
-  }
-
-  /**
-   * Fix missing required field
-   */
-  private createMissingFieldFix(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): CodeAction {
-    const fieldName = this.extractFieldName(diagnostic.message);
-    const line = diagnostic.range.end.line;
-
-    return {
-      title: `Add missing field '${fieldName}'`,
-      kind: 'quickfix' as CodeActionKind,
-      diagnostics: [diagnostic],
-      edit: {
-        changes: {
-          [context.uri]: [
-            {
-              range: {
-                start: { line, character: 0 },
-                end: { line, character: 0 },
-              },
-              newText: `  ${fieldName}: TODO\n`,
-            },
-          ],
-        },
-      },
-    };
-  }
-
-  /**
-   * Fix type mismatch
-   */
-  private createTypeFix(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): CodeAction {
-    return {
-      title: 'Convert to correct type',
-      kind: 'quickfix' as CodeActionKind,
-      diagnostics: [diagnostic],
-      edit: {
-        changes: {
-          [context.uri]: [
-            {
-              range: diagnostic.range,
-              newText: this.inferCorrectType(diagnostic, context),
-            },
-          ],
-        },
-      },
-    };
-  }
-
-  /**
-   * Remove unused declaration
-   */
-  private createRemoveUnusedFix(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): CodeAction {
-    return {
-      title: 'Remove unused declaration',
-      kind: 'quickfix' as CodeActionKind,
-      diagnostics: [diagnostic],
-      edit: {
-        changes: {
-          [context.uri]: [
-            {
-              range: this.getDeclarationRange(diagnostic, context),
-              newText: '',
-            },
-          ],
-        },
-      },
-    };
-  }
-
-  /**
-   * Fix import not found
-   */
-  private createImportFix(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): CodeAction {
-    const moduleName = this.extractModuleName(diagnostic.message);
-
-    return {
-      title: `Install module '${moduleName}'`,
-      kind: 'quickfix' as CodeActionKind,
-      diagnostics: [diagnostic],
-      command: {
-        title: 'Install module',
-        command: 'pcl.installModule',
-        arguments: [moduleName],
-      },
-    };
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //                              REFACTORINGS
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  /**
-   * Extract selected code to new persona/skill/workflow
-   */
-  private createExtractRefactoring(
-    context: CodeActionContext,
-    ast: AST.Program
+    source: string,
+    uri: string
   ): CodeAction | null {
-    // Check if selection is extractable
-    const selectedNode = this.getNodeAtRange(ast, context.range);
-    if (!selectedNode) {
-      return null;
+    const code = String(diagnostic.code ?? '');
+
+    if (code === ErrorCode.TYPE_UNKNOWN) {
+      return this.createUnknownPersona(diagnostic, source, uri);
     }
-
-    return {
-      title: 'Extract to new declaration',
-      kind: 'refactor.extract' as CodeActionKind,
-      edit: this.buildExtractEdit(selectedNode, context),
-    };
-  }
-
-  /**
-   * Inline persona/skill reference
-   */
-  private createInlineRefactoring(
-    context: CodeActionContext,
-    ast: AST.Program
-  ): CodeAction | null {
-    const selectedNode = this.getNodeAtRange(ast, context.range);
-    if (!selectedNode || selectedNode.kind !== 'Identifier') {
-      return null;
-    }
-
-    return {
-      title: 'Inline declaration',
-      kind: 'refactor.inline' as CodeActionKind,
-      edit: this.buildInlineEdit(selectedNode, ast, context),
-    };
-  }
-
-  /**
-   * Convert between persona types (persona ↔ team)
-   */
-  private createConvertTypeRefactoring(
-    context: CodeActionContext,
-    ast: AST.Program
-  ): CodeAction | null {
-    const selectedNode = this.getNodeAtRange(ast, context.range);
-    if (
-      !selectedNode ||
-      (selectedNode.kind !== 'PersonaDecl' && selectedNode.kind !== 'TeamDecl')
-    ) {
-      return null;
-    }
-
-    const targetType = selectedNode.kind === 'PersonaDecl' ? 'team' : 'persona';
-
-    return {
-      title: `Convert to ${targetType}`,
-      kind: 'refactor.rewrite' as CodeActionKind,
-      edit: this.buildConvertTypeEdit(selectedNode, targetType, context),
-    };
-  }
-
-  /**
-   * Simplify workflow (remove redundant steps, merge sequences)
-   */
-  private createSimplifyWorkflowRefactoring(
-    context: CodeActionContext,
-    ast: AST.Program
-  ): CodeAction | null {
-    const selectedNode = this.getNodeAtRange(ast, context.range);
-    if (!selectedNode || selectedNode.kind !== 'WorkflowDeclaration') {
-      return null;
-    }
-
-    return {
-      title: 'Simplify workflow',
-      kind: 'refactor.rewrite' as CodeActionKind,
-      edit: this.buildSimplifyWorkflowEdit(
-        selectedNode as AST.WorkflowDeclaration,
-        context
-      ),
-    };
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //                              SOURCE ACTIONS
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  /**
-   * Organize imports (sort, remove unused, group)
-   */
-  private createOrganizeImportsAction(context: CodeActionContext): CodeAction {
-    return {
-      title: 'Organize imports',
-      kind: 'source.organizeImports' as CodeActionKind,
-      edit: this.buildOrganizeImportsEdit(context),
-    };
-  }
-
-  /**
-   * Sort declarations alphabetically
-   */
-  private createSortDeclarationsAction(context: CodeActionContext): CodeAction {
-    return {
-      title: 'Sort declarations',
-      kind: 'source' as CodeActionKind,
-      edit: this.buildSortDeclarationsEdit(context),
-    };
-  }
-
-  /**
-   * Format document
-   */
-  private createFormatAction(context: CodeActionContext): CodeAction {
-    return {
-      title: 'Format document',
-      kind: 'source' as CodeActionKind,
-      command: {
-        title: 'Format document',
-        command: 'editor.action.formatDocument',
-      },
-    };
-  }
-
-  /**
-   * Add missing imports automatically
-   */
-  private createAddMissingImportsAction(
-    context: CodeActionContext
-  ): CodeAction {
-    return {
-      title: 'Add missing imports',
-      kind: 'source' as CodeActionKind,
-      edit: this.buildAddMissingImportsEdit(context),
-    };
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  //                              HELPER METHODS
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  /**
-   * Extract name from diagnostic message
-   */
-  private extractName(message: string): string {
-    const match = message.match(/['"]([^'"]+)['"]/);
-    return match ? match[1] : 'Unknown';
-  }
-
-  /**
-   * Extract field name from diagnostic message
-   */
-  private extractFieldName(message: string): string {
-    const match = message.match(/field ['"]([^'"]+)['"]/);
-    return match ? match[1] : 'field';
-  }
-
-  /**
-   * Extract module name from diagnostic message
-   */
-  private extractModuleName(message: string): string {
-    const match = message.match(/module ['"]([^'"]+)['"]/);
-    return match ? match[1] : '';
-  }
-
-  /**
-   * Infer correct type from context
-   */
-  private inferCorrectType(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): string {
-    // Simple inference - in real implementation would analyze expected vs actual types
-    return '/* TODO: Fix type */';
-  }
-
-  /**
-   * Get full declaration range for removal
-   */
-  private getDeclarationRange(
-    diagnostic: Diagnostic,
-    context: CodeActionContext
-  ): Range {
-    // Extend range to include entire declaration line(s)
-    return {
-      start: { line: diagnostic.range.start.line, character: 0 },
-      end: { line: diagnostic.range.end.line + 1, character: 0 },
-    };
-  }
-
-  /**
-   * Get AST node at given range
-   */
-  private getNodeAtRange(ast: AST.Program, range: Range): AST.ASTNode | null {
-    // Walk AST to find node at position
-    // Simplified implementation - would use visitor pattern in real code
-    for (const stmt of ast.statements) {
-      if (this.nodeContainsRange(stmt, range)) {
-        return stmt;
-      }
+    if (code === ErrorCode.SEMANTIC_UNBOUNDED_ITERATION) {
+      return this.boundIteration(diagnostic, source, uri);
     }
     return null;
   }
 
-  /**
-   * Check if node contains range
-   */
-  private nodeContainsRange(node: AST.ASTNode, range: Range): boolean {
-    const nodeStart = node.span.start;
-    const nodeEnd = node.span.end;
-    const rangeStart = range.start.line * 1000 + range.start.character;
-    const rangeEnd = range.end.line * 1000 + range.end.character;
+  /** `E_TYPE_002` "Unknown persona: X": declare it at the end of the file. */
+  private createUnknownPersona(
+    diagnostic: Diagnostic,
+    source: string,
+    uri: string
+  ): CodeAction | null {
+    // What the diagnostic is about travels as data, not as prose: `E_TYPE_002`
+    // also reports an unknown type, identifier and export.
+    const data = diagnostic.data as
+      | { kind?: unknown; name?: unknown }
+      | undefined;
+    if (data?.kind !== 'unknown-persona') return null;
+    const name = data.name;
+    if (typeof name !== 'string' || !IDENTIFIER.test(name)) return null;
 
-    return nodeStart.offset <= rangeStart && nodeEnd.offset >= rangeEnd;
-  }
-
-  /**
-   * Build edit for extract refactoring
-   */
-  private buildExtractEdit(
-    node: AST.ASTNode,
-    context: CodeActionContext
-  ): WorkspaceEdit {
-    // Extract code to new declaration
-    const extracted = this.extractNodeText(node, context.source);
-    const name = this.generateUniqueName('Extracted', context);
+    // The new declaration follows the document's own line endings and is
+    // separated from what precedes it by one blank line.
+    const eol = source.includes('\r\n') ? '\r\n' : '\n';
+    const separator =
+      source.length === 0 || source.endsWith(eol + eol)
+        ? ''
+        : source.endsWith(eol)
+          ? eol
+          : eol + eol;
+    const declaration = [
+      `persona ${name} {`,
+      `  intent: "Describe ${name}"`,
+      '}',
+      '',
+    ].join(eol);
 
     return {
-      changes: {
-        [context.uri]: [
-          // Add new declaration at top
-          {
-            range: {
-              start: { line: 0, character: 0 },
-              end: { line: 0, character: 0 },
-            },
-            newText: `persona ${name} {\n  ${extracted}\n}\n\n`,
-          },
-          // Replace original with reference
-          {
-            range: this.nodeToRange(node),
-            newText: name,
-          },
-        ],
+      title: `Create persona '${name}'`,
+      kind: QUICKFIX,
+      diagnostics: [diagnostic],
+      edit: {
+        changes: {
+          [uri]: [
+            insertion(
+              source,
+              source.length,
+              `${separator}${declaration}`
+            ),
+          ],
+        },
       },
     };
   }
 
   /**
-   * Build edit for inline refactoring
+   * `E_SEMANTIC_011`: the three unbounded forms, told apart by the text the
+   * diagnostic's range covers.
    */
-  private buildInlineEdit(
-    node: AST.ASTNode,
-    ast: AST.Program,
-    context: CodeActionContext
-  ): WorkspaceEdit {
-    // Find declaration and inline its content
-    // Simplified - would need full symbol resolution
-    return {
-      changes: {
-        [context.uri]: [],
-      },
-    };
-  }
+  private boundIteration(
+    diagnostic: Diagnostic,
+    source: string,
+    uri: string
+  ): CodeAction | null {
+    const start = offsetAt(source, diagnostic.range.start);
+    const end = offsetAt(source, diagnostic.range.end);
+    const covered = source.slice(start, end);
 
-  /**
-   * Build edit for type conversion
-   */
-  private buildConvertTypeEdit(
-    node: AST.ASTNode,
-    targetType: string,
-    context: CodeActionContext
-  ): WorkspaceEdit {
-    return {
-      changes: {
-        [context.uri]: [
-          {
-            range: this.nodeToRange(node),
-            newText: this.convertNodeType(node, targetType, context.source),
-          },
-        ],
-      },
-    };
-  }
+    let edit: TextEdit | null = null;
+    let title = '';
 
-  /**
-   * Build edit for workflow simplification
-   */
-  private buildSimplifyWorkflowEdit(
-    node: AST.WorkflowDeclaration,
-    context: CodeActionContext
-  ): WorkspaceEdit {
-    return {
-      changes: {
-        [context.uri]: [
-          {
-            range: this.nodeToRange(node),
-            newText: this.simplifyWorkflow(node, context.source),
-          },
-        ],
-      },
-    };
-  }
-
-  /**
-   * Build edit for organizing imports
-   */
-  private buildOrganizeImportsEdit(context: CodeActionContext): WorkspaceEdit {
-    const imports = this.extractImports(context.source);
-    const organized = this.organizeImports(imports);
-
-    return {
-      changes: {
-        [context.uri]: [
-          {
-            range: this.getImportsRange(context.source),
-            newText: organized,
-          },
-        ],
-      },
-    };
-  }
-
-  /**
-   * Build edit for sorting declarations
-   */
-  private buildSortDeclarationsEdit(context: CodeActionContext): WorkspaceEdit {
-    // Parse and sort declarations alphabetically
-    return {
-      changes: {
-        [context.uri]: [],
-      },
-    };
-  }
-
-  /**
-   * Build edit for adding missing imports
-   */
-  private buildAddMissingImportsEdit(
-    context: CodeActionContext
-  ): WorkspaceEdit {
-    const missingImports = this.findMissingImports(context);
-
-    return {
-      changes: {
-        [context.uri]: [
-          {
-            range: {
-              start: { line: 0, character: 0 },
-              end: { line: 0, character: 0 },
-            },
-            newText: missingImports.map((imp) => `import "${imp}";\n`).join(''),
-          },
-        ],
-      },
-    };
-  }
-
-  /**
-   * Extract node text from source
-   */
-  private extractNodeText(node: AST.ASTNode, source: string): string {
-    return source.substring(node.span.start.offset, node.span.end.offset);
-  }
-
-  /**
-   * Convert node to LSP range
-   */
-  private nodeToRange(node: AST.ASTNode): Range {
-    return {
-      start: {
-        line: node.span.start.line - 1,
-        character: node.span.start.column - 1,
-      },
-      end: {
-        line: node.span.end.line - 1,
-        character: node.span.end.column - 1,
-      },
-    };
-  }
-
-  /**
-   * Generate unique name
-   */
-  private generateUniqueName(base: string, context: CodeActionContext): string {
-    let i = 1;
-    let name = base;
-    while (context.source.includes(name)) {
-      name = `${base}${i}`;
-      i++;
-    }
-    return name;
-  }
-
-  /**
-   * Convert node type
-   */
-  private convertNodeType(
-    node: AST.ASTNode,
-    targetType: string,
-    source: string
-  ): string {
-    const content = this.extractNodeText(node, source);
-    // Simple conversion - real implementation would transform AST
-    return content.replace(/^(persona|team)/, targetType);
-  }
-
-  /**
-   * Simplify workflow
-   */
-  private simplifyWorkflow(
-    node: AST.WorkflowDeclaration,
-    source: string
-  ): string {
-    // Analyze and simplify workflow steps
-    return this.extractNodeText(node, source);
-  }
-
-  /**
-   * Extract imports from source
-   */
-  private extractImports(source: string): string[] {
-    const imports: string[] = [];
-    const importRegex = /import\s+"([^"]+)";/g;
-    let match;
-
-    while ((match = importRegex.exec(source)) !== null) {
-      imports.push(match[1]);
+    const feedback = /<->(?!\s*\()/.exec(covered);
+    if (feedback) {
+      title = `Bound the feedback loop to ${DEFAULT_FEEDBACK_BOUND} rounds`;
+      edit = insertion(
+        source,
+        start + feedback.index + 3,
+        `(${DEFAULT_FEEDBACK_BOUND})`
+      );
+    } else if (/^loop\b/.test(covered)) {
+      title = `Run the loop ${DEFAULT_LOOP_COUNT} times`;
+      edit = insertion(source, end, ` times ${DEFAULT_LOOP_COUNT}`);
+    } else if (/^escalate\s*\([^,()]*\)\s*$/.test(covered)) {
+      title = `Limit escalation to ${DEFAULT_ESCALATION_ROUNDS} rounds`;
+      edit = insertion(
+        source,
+        start + covered.lastIndexOf(')'),
+        `, ${DEFAULT_ESCALATION_ROUNDS}`
+      );
     }
 
-    return imports;
-  }
-
-  /**
-   * Organize imports (sort, deduplicate, group)
-   */
-  private organizeImports(imports: string[]): string {
-    // Remove duplicates
-    const unique = Array.from(new Set(imports));
-
-    // Sort alphabetically
-    unique.sort();
-
-    // Group by prefix (stdlib/, custom)
-    const stdlib = unique.filter((imp) => imp.startsWith('stdlib/'));
-    const custom = unique.filter((imp) => !imp.startsWith('stdlib/'));
-
-    const organized = [...stdlib, ...custom]
-      .map((imp) => `import "${imp}";\n`)
-      .join('');
-
-    return organized + (organized ? '\n' : '');
-  }
-
-  /**
-   * Get range of import statements
-   */
-  private getImportsRange(source: string): Range {
-    const lines = source.split('\n');
-    let start = 0;
-    let end = 0;
-
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].trim().startsWith('import ')) {
-        if (start === 0) start = i;
-        end = i + 1;
-      } else if (start > 0) {
-        break;
-      }
-    }
+    if (!edit) return null;
 
     return {
-      start: { line: start, character: 0 },
-      end: { line: end, character: 0 },
+      title,
+      kind: QUICKFIX,
+      diagnostics: [diagnostic],
+      edit: { changes: { [uri]: [edit] } },
     };
-  }
-
-  /**
-   * Find missing imports based on undefined references
-   */
-  private findMissingImports(context: CodeActionContext): string[] {
-    // Analyze diagnostics and suggest imports
-    const missing: string[] = [];
-
-    for (const diagnostic of context.diagnostics) {
-      if (diagnostic.message.includes('Undefined')) {
-        const name = this.extractName(diagnostic.message);
-        // Look up in standard library
-        const suggestedImport = this.suggestImport(name);
-        if (suggestedImport) {
-          missing.push(suggestedImport);
-        }
-      }
-    }
-
-    return Array.from(new Set(missing));
-  }
-
-  /**
-   * Suggest import path for a name
-   */
-  private suggestImport(name: string): string | null {
-    // Simple mapping - would use index/catalog in real implementation
-    const commonImports: Record<string, string> = {
-      Developer: 'stdlib/personas/coding/developer',
-      Analyst: 'stdlib/personas/analysis/analyst',
-      Reviewer: 'stdlib/personas/coding/reviewer',
-    };
-
-    return commonImports[name] || null;
   }
 }

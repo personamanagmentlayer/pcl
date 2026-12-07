@@ -1,0 +1,4 @@
+{
+  "run": ["python3", "scan.py"],
+  "timeoutMs": 10000
+}

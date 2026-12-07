@@ -1,889 +1,423 @@
 /**
- * ═══════════════════════════════════════════════════════════════════════════════
- * PCL LSP Code Actions - Comprehensive Test Suite
- * Testing quick fixes, refactorings, and source actions
- * ═══════════════════════════════════════════════════════════════════════════════
+ * ═══════════════════════════════════════════════════════════════════════════
+ * Quick fixes: a real diagnostic in, an edit out, a document that compiles
+ * ═══════════════════════════════════════════════════════════════════════════
+ *
+ * This file used to hold 889 lines about a provider whose quick fixes matched
+ * the text "Undefined persona" — a sentence no component emits (the analyzer
+ * says "Unknown persona", `E_TYPE_002`) — and whose refactorings parsed an
+ * empty string. Every case fed it a hand-written diagnostic, so every case
+ * passed while no real diagnostic ever produced an action.
+ *
+ * The rule here is the opposite one. A case starts from PCL source, takes the
+ * diagnostics the **real analyzer** produces for it, asks the provider for
+ * actions, applies the edits it returns, and then checks the edited document
+ * with the real parser and analyzer: the fix must make the diagnostic go away
+ * and introduce no other error.
  */
 
-import type { CodeActionParams, Diagnostic } from 'vscode-languageserver';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import {
+  DiagnosticSeverity,
+  type CodeAction,
+  type Diagnostic,
+  type Range,
+  type TextEdit,
+} from 'vscode-languageserver/node.js';
+
+import { getServerCapabilities } from '../../src/lsp/capabilities';
 import { CodeActionProvider } from '../../src/lsp/code-actions';
+import { convertErrorsToDiagnostics } from '../../src/lsp/error-converter';
+import { parse } from '../../src/parser';
+import { analyze } from '../../src/semantic';
 
-describe('CodeActionProvider', () => {
-  let provider: CodeActionProvider;
+import { startLspSession } from './harness';
 
-  beforeEach(() => {
-    provider = new CodeActionProvider();
+const URI = 'file:///fixture.pcl';
+
+/** The diagnostics a document really has: parse errors, then analysis. */
+function diagnosticsOf(source: string): Diagnostic[] {
+  const parsed = parse(source);
+  if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+  if (parsed.value.errors.length > 0) {
+    return convertErrorsToDiagnostics(parsed.value.errors);
+  }
+  const analysis = analyze(parsed.value.program);
+  if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+  return [
+    ...convertErrorsToDiagnostics(analysis.value.errors),
+    ...convertErrorsToDiagnostics(
+      analysis.value.warnings,
+      DiagnosticSeverity.Warning
+    ),
+  ];
+}
+
+/** Error codes of a document, parse and analysis together. */
+function errorCodes(source: string): string[] {
+  return diagnosticsOf(source)
+    .filter((diagnostic) => diagnostic.severity === DiagnosticSeverity.Error)
+    .map((diagnostic) => String(diagnostic.code));
+}
+
+/** Apply LSP edits with the library's own implementation. */
+function apply(source: string, edits: TextEdit[]): string {
+  return TextDocument.applyEdits(
+    TextDocument.create(URI, 'pcl', 1, source),
+    edits
+  );
+}
+
+function editsOf(action: CodeAction): TextEdit[] {
+  return action.edit?.changes?.[URI] ?? [];
+}
+
+async function quickFixes(
+  source: string,
+  only?: string[]
+): Promise<{ diagnostics: Diagnostic[]; actions: CodeAction[] }> {
+  const diagnostics = diagnosticsOf(source);
+  const range: Range = diagnostics[0]?.range ?? {
+    start: { line: 0, character: 0 },
+    end: { line: 0, character: 0 },
+  };
+  const actions = await new CodeActionProvider((uri) =>
+    uri === URI ? source : undefined
+  ).provideCodeActions({
+    textDocument: { uri: URI },
+    range,
+    context: { diagnostics, only },
+  });
+  return { diagnostics, actions };
+}
+
+describe('E_TYPE_002: an unknown persona', () => {
+  const WITH_NEWLINE = `persona Alice { description: "A" }
+team T {
+  members: [Alice, Ghost]
+  quorum: 1/2
+}
+`;
+
+  it('starts from a diagnostic the analyzer really emits', () => {
+    expect(
+      diagnosticsOf(WITH_NEWLINE).map((d) => [d.code, d.message.split('\n')[0]])
+    ).toEqual([['E_TYPE_002', 'Unknown persona: Ghost']]);
   });
 
-  describe('Quick Fixes', () => {
-    it('should provide fix for undefined persona', async () => {
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 5, character: 10 },
-          end: { line: 5, character: 20 },
-        },
-        message: "Undefined persona 'Developer'",
-        severity: 1,
-      };
+  it('offers to create it, and the document compiles after the edit', async () => {
+    const { actions } = await quickFixes(WITH_NEWLINE);
 
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: {
-          diagnostics: [diagnostic],
-        },
-      };
+    expect(actions.map((action) => [action.kind, action.title])).toEqual([
+      ['quickfix', "Create persona 'Ghost'"],
+    ]);
 
-      const actions = await provider.provideCodeActions(params);
-
-      expect(actions).toBeDefined();
-      expect(actions.length).toBeGreaterThan(0);
-
-      const createAction = actions.find((a) =>
-        a.title.includes('Create persona')
-      );
-      expect(createAction).toBeDefined();
-      expect(createAction?.kind).toBe('quickfix');
-      expect(createAction?.diagnostics).toContain(diagnostic);
-    });
-
-    it('should provide fix for missing required field', async () => {
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 3, character: 0 },
-          end: { line: 3, character: 10 },
-        },
-        message: "Missing required field 'instructions'",
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: {
-          diagnostics: [diagnostic],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const addFieldAction = actions.find((a) =>
-        a.title.includes('Add missing field')
-      );
-      expect(addFieldAction).toBeDefined();
-      expect(addFieldAction?.kind).toBe('quickfix');
-    });
-
-    it('should provide fix for type mismatch', async () => {
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 7, character: 15 },
-          end: { line: 7, character: 20 },
-        },
-        message: 'Type mismatch: expected string, got number',
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: {
-          diagnostics: [diagnostic],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const typeFixAction = actions.find((a) =>
-        a.title.includes('Convert to correct type')
-      );
-      expect(typeFixAction).toBeDefined();
-      expect(typeFixAction?.kind).toBe('quickfix');
-    });
-
-    it('should provide fix to remove unused declaration', async () => {
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 10, character: 0 },
-          end: { line: 12, character: 1 },
-        },
-        message: "Persona 'Unused' is declared but never used",
-        severity: 2,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: {
-          diagnostics: [diagnostic],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      // Remove unused action may not be implemented yet
-      const removeAction = actions.find((a) =>
-        a.title.includes('Remove unused')
-      );
-      if (removeAction) {
-        expect(removeAction.kind).toBe('quickfix');
-      } else {
-        // Feature not yet implemented
-        expect(actions.length).toBeGreaterThanOrEqual(0);
-      }
-    });
-
-    it.skip('should provide fix for missing import', async () => {
-      // TODO: Implement missing import code action
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 20 },
-        },
-        message: "Cannot find module 'stdlib/personas/developer'",
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: {
-          diagnostics: [diagnostic],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const installAction = actions.find((a) =>
-        a.title.includes('Install module')
-      );
-      expect(installAction).toBeDefined();
-      expect(installAction?.command).toBeDefined();
-      expect(installAction?.command?.command).toBe('pcl.installModule');
-    });
+    const fixed = apply(WITH_NEWLINE, editsOf(actions[0]!));
+    expect(fixed).toContain('persona Ghost {');
+    expect(errorCodes(fixed)).toEqual([]);
   });
 
-  describe('Refactoring Actions', () => {
-    it('should provide extract refactoring', async () => {
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 5, character: 2 },
-          end: { line: 10, character: 3 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      // Extract refactoring may not be implemented yet
-      const extractAction = actions.find((a) => a.title.includes('Extract'));
-      if (extractAction) {
-        expect(extractAction.kind).toBe('refactor.extract');
-      } else {
-        // Feature not yet implemented
-        expect(actions.length).toBeGreaterThanOrEqual(0);
-      }
-    });
-
-    it.skip('should provide inline refactoring', async () => {
-      // TODO: Implement inline refactoring code action
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 15, character: 10 },
-          end: { line: 15, character: 20 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const inlineAction = actions.find((a) => a.title.includes('Inline'));
-      // May or may not be available depending on cursor position
-      if (inlineAction) {
-        expect(inlineAction.kind).toBe('refactor.inline');
-      }
-    });
-
-    it.skip('should provide convert type refactoring', async () => {
-      // TODO: Implement convert type refactoring
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 5, character: 1 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const convertAction = actions.find((a) => a.title.includes('Convert to'));
-      // May or may not be available
-      if (convertAction) {
-        expect(convertAction.kind).toBe('refactor.rewrite');
-      }
-    });
+  it('attaches the fix to the diagnostic it answers', async () => {
+    const { actions, diagnostics } = await quickFixes(WITH_NEWLINE);
+    expect(actions[0]!.diagnostics).toEqual(diagnostics);
   });
 
-  describe('Source Actions', () => {
-    it.skip('should provide organize imports action', async () => {
-      // TODO: Implement organize imports action
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
+  // The declaration is appended after one blank line, in the document's own
+  // line endings, whatever the document ends with.
+  it.each([
+    ['no trailing newline', WITH_NEWLINE.trimEnd(), '\n'],
+    ['a trailing newline', WITH_NEWLINE, '\n'],
+    ['a trailing blank line', `${WITH_NEWLINE}\n`, '\n'],
+    ['CRLF line endings', WITH_NEWLINE.replace(/\n/g, '\r\n'), '\r\n'],
+    [
+      'CRLF without a trailing newline',
+      WITH_NEWLINE.trimEnd().replace(/\n/g, '\r\n'),
+      '\r\n',
+    ],
+  ])('appends cleanly to a document with %s', async (_name, source, eol) => {
+    const { actions } = await quickFixes(source);
+    expect(actions).toHaveLength(1);
 
-      const actions = await provider.provideCodeActions(params);
-
-      const organizeAction = actions.find((a) =>
-        a.title.includes('Organize imports')
-      );
-      expect(organizeAction).toBeDefined();
-      expect(organizeAction?.kind).toBe('source.organizeImports');
-      expect(organizeAction?.edit).toBeDefined();
-    });
-
-    it.skip('should provide sort declarations action', async () => {
-      // TODO: Implement sort declarations action
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const sortAction = actions.find((a) =>
-        a.title.includes('Sort declarations')
-      );
-      expect(sortAction).toBeDefined();
-      expect(sortAction?.kind).toBe('source');
-    });
-
-    it('should provide format document action', async () => {
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const formatAction = actions.find((a) =>
-        a.title.includes('Format document')
-      );
-      expect(formatAction).toBeDefined();
-      expect(formatAction?.command).toBeDefined();
-    });
-
-    it('should provide add missing imports action', async () => {
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: {
-          diagnostics: [],
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      const addImportsAction = actions.find((a) =>
-        a.title.includes('Add missing imports')
-      );
-      expect(addImportsAction).toBeDefined();
-      expect(addImportsAction?.kind).toBe('source');
-    });
+    const fixed = apply(source, editsOf(actions[0]!));
+    expect(errorCodes(fixed)).toEqual([]);
+    expect(fixed).toBe(
+      `${source.trimEnd()}${eol}${eol}persona Ghost {${eol}  intent: "Describe Ghost"${eol}}${eol}`
+    );
   });
 
-  describe('Code Action Filtering', () => {
-    it('should filter quick fixes by diagnostic', async () => {
-      const diagnostic1: Diagnostic = {
-        range: {
-          start: { line: 5, character: 0 },
-          end: { line: 5, character: 10 },
-        },
-        message: "Undefined persona 'A'",
-        severity: 1,
-      };
+  it('offers nothing for an unknown type, which shares the code', async () => {
+    const source = ['type X = Missing', 'persona P {', '  intent: "x"', '}', ''].join('\n');
+    const diagnostics = diagnosticsOf(source);
+    expect(diagnostics.map((d) => d.code)).toEqual(['E_TYPE_002']);
+    expect(diagnostics[0]!.message).toMatch(/^Unknown type: Missing/);
 
-      const diagnostic2: Diagnostic = {
-        range: {
-          start: { line: 10, character: 0 },
-          end: { line: 10, character: 10 },
-        },
-        message: "Undefined persona 'B'",
-        severity: 1,
-      };
+    const { actions } = await quickFixes(source);
+    expect(actions).toEqual([]);
+  });
+});
 
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic1.range,
-        context: {
-          diagnostics: [diagnostic1, diagnostic2],
-        },
-      };
+describe('E_SEMANTIC_011: an unbounded iteration', () => {
+  const PERSONAS = `persona A { description: "A" }
+persona B { description: "B" }
+`;
 
-      const actions = await provider.provideCodeActions(params);
+  it('bounds a feedback loop on the operator', async () => {
+    const source = `${PERSONAS}workflow W {
+  steps: A <-> B
+}
+`;
+    const { diagnostics, actions } = await quickFixes(source);
+    expect(diagnostics.map((d) => d.code)).toEqual(['E_SEMANTIC_011']);
+    expect(actions.map((a) => a.title)).toEqual([
+      'Bound the feedback loop to 3 rounds',
+    ]);
 
-      // Should include fixes for all diagnostics in context
-      expect(actions.length).toBeGreaterThan(0);
-    });
-
-    it('should provide all action types when requested', async () => {
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 100, character: 0 },
-        },
-        context: {
-          diagnostics: [],
-          only: undefined, // Request all action kinds
-        },
-      };
-
-      const actions = await provider.provideCodeActions(params);
-
-      // Code action generation may not be fully implemented yet
-      if (actions.length > 0) {
-        const sourceActions = actions.filter((a) =>
-          a.kind?.startsWith('source')
-        );
-        const refactorActions = actions.filter((a) =>
-          a.kind?.startsWith('refactor')
-        );
-
-        // If actions exist, check that we have both types
-        if (sourceActions.length > 0 || refactorActions.length > 0) {
-          expect(actions.length).toBeGreaterThan(0);
-        }
-      } else {
-        // Feature not yet implemented - allow empty
-        expect(actions.length).toBe(0);
-      }
-    });
+    const fixed = apply(source, editsOf(actions[0]!));
+    expect(fixed).toContain('A <->(3) B');
+    expect(errorCodes(fixed)).toEqual([]);
   });
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  //                              EXTENDED TESTS
-  // ═══════════════════════════════════════════════════════════════════════════
+  it('gives a loop its count', async () => {
+    const source = `${PERSONAS}workflow W {
+  steps: loop A
+}
+`;
+    const { diagnostics, actions } = await quickFixes(source);
+    expect(diagnostics.map((d) => d.code)).toEqual(['E_SEMANTIC_011']);
+    expect(actions.map((a) => a.title)).toEqual(['Run the loop 3 times']);
 
-  describe('Helper Methods - Name Extraction', () => {
-    it('should extract names with single quotes', () => {
-      // Arrange
-      const provider = new CodeActionProvider();
-      const message = "Undefined persona 'Developer'";
-
-      // Act - use private method through any cast
-      const name = (provider as any).extractName(message);
-
-      // Assert
-      expect(name).toBe('Developer');
-    });
-
-    it('should extract names with double quotes', () => {
-      // Arrange
-      const message = 'Undefined persona "Analyst"';
-
-      // Act
-      const name = (provider as any).extractName(message);
-
-      // Assert
-      expect(name).toBe('Analyst');
-    });
-
-    it('should return Unknown for names not in quotes', () => {
-      // Arrange
-      const message = 'Undefined persona without quotes';
-
-      // Act
-      const name = (provider as any).extractName(message);
-
-      // Assert
-      expect(name).toBe('Unknown');
-    });
-
-    it('should extract field names correctly', () => {
-      // Arrange
-      const message = "Missing required field 'instructions'";
-
-      // Act
-      const fieldName = (provider as any).extractFieldName(message);
-
-      // Assert
-      expect(fieldName).toBe('instructions');
-    });
-
-    it('should extract module names correctly', () => {
-      // Arrange
-      const message = "Cannot find module 'stdlib/personas/developer'";
-
-      // Act
-      const moduleName = (provider as any).extractModuleName(message);
-
-      // Assert
-      expect(moduleName).toBe('stdlib/personas/developer');
-    });
-
-    it('should return empty string for module not found', () => {
-      // Arrange
-      const message = 'Cannot find module';
-
-      // Act
-      const moduleName = (provider as any).extractModuleName(message);
-
-      // Assert
-      expect(moduleName).toBe('');
-    });
+    const fixed = apply(source, editsOf(actions[0]!));
+    expect(fixed).toContain('loop A times 3');
+    expect(errorCodes(fixed)).toEqual([]);
   });
 
-  describe('Helper Methods - Import Organization', () => {
-    it('should extract imports from source', () => {
-      // Arrange
-      const source = `
-import "stdlib/personas/developer";
-import "stdlib/skills/coding";
-import "custom/my-persona";
-      `.trim();
+  it('gives an escalation its rounds', async () => {
+    const source = `${PERSONAS}persona Debugger { description: "D" }
+workflow W {
+  on_failure: escalate(Debugger)
+  steps: A -> B
+}
+`;
+    const { diagnostics, actions } = await quickFixes(source);
+    expect(diagnostics.map((d) => d.code)).toEqual(['E_SEMANTIC_011']);
+    expect(actions.map((a) => a.title)).toEqual([
+      'Limit escalation to 2 rounds',
+    ]);
 
-      // Act
-      const imports = (provider as any).extractImports(source);
-
-      // Assert
-      expect(imports).toHaveLength(3);
-      expect(imports).toContain('stdlib/personas/developer');
-      expect(imports).toContain('stdlib/skills/coding');
-      expect(imports).toContain('custom/my-persona');
-    });
-
-    it('should organize imports by removing duplicates', () => {
-      // Arrange
-      const imports = [
-        'stdlib/personas/developer',
-        'custom/my-persona',
-        'stdlib/personas/developer', // duplicate
-      ];
-
-      // Act
-      const organized = (provider as any).organizeImports(imports);
-
-      // Assert
-      expect(organized).toContain('stdlib/personas/developer');
-      expect(organized).not.toMatch(/developer.*developer/s);
-    });
-
-    it('should sort imports alphabetically', () => {
-      // Arrange
-      const imports = ['zebra', 'alpha', 'middle'];
-
-      // Act
-      const organized = (provider as any).organizeImports(imports);
-
-      // Assert
-      const lines = organized.split('\n').filter((l: string) => l.trim());
-      expect(lines[0]).toContain('alpha');
-      expect(lines[1]).toContain('middle');
-      expect(lines[2]).toContain('zebra');
-    });
-
-    it('should group stdlib imports before custom', () => {
-      // Arrange
-      const imports = ['custom/my-persona', 'stdlib/personas/developer'];
-
-      // Act
-      const organized = (provider as any).organizeImports(imports);
-
-      // Assert
-      const stdlibIndex = organized.indexOf('stdlib');
-      const customIndex = organized.indexOf('custom');
-      expect(stdlibIndex).toBeLessThan(customIndex);
-    });
-
-    it('should add newline after imports', () => {
-      // Arrange
-      const imports = ['stdlib/test'];
-
-      // Act
-      const organized = (provider as any).organizeImports(imports);
-
-      // Assert
-      expect(organized).toMatch(/\n$/);
-    });
+    const fixed = apply(source, editsOf(actions[0]!));
+    expect(fixed).toContain('escalate(Debugger, 2)');
+    expect(errorCodes(fixed)).toEqual([]);
   });
 
-  describe('Helper Methods - Import Suggestions', () => {
-    it('should suggest import for Developer persona', () => {
-      // Arrange
-      const name = 'Developer';
-
-      // Act
-      const suggestion = (provider as any).suggestImport(name);
-
-      // Assert
-      expect(suggestion).toBe('stdlib/personas/coding/developer');
-    });
-
-    it('should suggest import for Analyst persona', () => {
-      // Arrange
-      const name = 'Analyst';
-
-      // Act
-      const suggestion = (provider as any).suggestImport(name);
-
-      // Assert
-      expect(suggestion).toBe('stdlib/personas/analysis/analyst');
-    });
-
-    it('should suggest import for Reviewer persona', () => {
-      // Arrange
-      const name = 'Reviewer';
-
-      // Act
-      const suggestion = (provider as any).suggestImport(name);
-
-      // Assert
-      expect(suggestion).toBe('stdlib/personas/coding/reviewer');
-    });
-
-    it('should return null for unknown names', () => {
-      // Arrange
-      const name = 'UnknownPersona';
-
-      // Act
-      const suggestion = (provider as any).suggestImport(name);
-
-      // Assert
-      expect(suggestion).toBeNull();
-    });
+  it('works on CRLF documents', async () => {
+    const source = `${PERSONAS}workflow W {
+  steps: A <-> B
+}
+`.replace(/\n/g, '\r\n');
+    const { actions } = await quickFixes(source);
+    expect(errorCodes(apply(source, editsOf(actions[0]!)))).toEqual([]);
   });
 
-  describe('Helper Methods - Unique Name Generation', () => {
-    it('should return base name if not in source', () => {
-      // Arrange
-      const source = 'persona Other { }';
-      const context = {
-        source,
-        uri: 'test.pcl',
-        range: {} as any,
-        diagnostics: [],
-      };
-
-      // Act
-      const name = (provider as any).generateUniqueName('NewPersona', context);
-
-      // Assert
-      expect(name).toBe('NewPersona');
-    });
-
-    it('should append number if base name exists', () => {
-      // Arrange
-      const source = 'persona Extracted { }';
-      const context = {
-        source,
-        uri: 'test.pcl',
-        range: {} as any,
-        diagnostics: [],
-      };
-
-      // Act
-      const name = (provider as any).generateUniqueName('Extracted', context);
-
-      // Assert
-      expect(name).toBe('Extracted1');
-    });
-
-    it('should increment number until unique', () => {
-      // Arrange
-      const source = 'persona Test { } persona Test1 { } persona Test2 { }';
-      const context = {
-        source,
-        uri: 'test.pcl',
-        range: {} as any,
-        diagnostics: [],
-      };
-
-      // Act
-      const name = (provider as any).generateUniqueName('Test', context);
-
-      // Assert
-      expect(name).toBe('Test3');
-    });
-  });
-
-  describe('Edge Cases - Empty and Malformed Input', () => {
-    it('should handle empty source gracefully', async () => {
-      // Arrange
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: { diagnostics: [] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-      expect(Array.isArray(actions)).toBe(true);
-    });
-
-    it('should handle diagnostic with malformed message', async () => {
-      // Arrange
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        message: '', // empty message
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: { diagnostics: [diagnostic] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-    });
-
-    it('should handle very long diagnostic message', async () => {
-      // Arrange
-      const longMessage = 'Error: ' + 'x'.repeat(1000);
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        message: longMessage,
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: { diagnostics: [diagnostic] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-    });
-
-    it('should handle negative line numbers gracefully', async () => {
-      // Arrange
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: -1, character: 0 },
-          end: { line: -1, character: 0 },
-        },
-        context: { diagnostics: [] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-    });
-
-    it('should handle reversed range (end before start)', async () => {
-      // Arrange
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 10, character: 5 },
-          end: { line: 5, character: 0 },
-        },
-        context: { diagnostics: [] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-    });
-  });
-
-  describe('Code Action Properties', () => {
-    it('should include diagnostics in quick fix actions', async () => {
-      // Arrange
-      const diagnostic: Diagnostic = {
-        range: {
-          start: { line: 1, character: 0 },
-          end: { line: 1, character: 10 },
-        },
-        message: "Undefined persona 'Test'",
-        severity: 1,
-      };
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostic.range,
-        context: { diagnostics: [diagnostic] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      const quickFix = actions.find((a) => a.kind === 'quickfix');
-      if (quickFix) {
-        expect(quickFix.diagnostics).toBeDefined();
-        expect(quickFix.diagnostics?.length).toBeGreaterThan(0);
-      }
-    });
-
-    it('should have workspace edit or command in all actions', async () => {
-      // Arrange
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: { diagnostics: [] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      actions.forEach((action) => {
-        const hasEdit = action.edit !== undefined;
-        const hasCommand = action.command !== undefined;
-        expect(hasEdit || hasCommand).toBe(true);
-      });
-    });
-
-    it('should have non-empty titles for all actions', async () => {
-      // Arrange
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: {
-          start: { line: 0, character: 0 },
-          end: { line: 0, character: 0 },
-        },
-        context: { diagnostics: [] },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      actions.forEach((action) => {
-        expect(action.title).toBeDefined();
-        expect(action.title.length).toBeGreaterThan(0);
-      });
-    });
-  });
-
-  describe('Multiple Diagnostics Handling', () => {
-    it('should provide fixes for each diagnostic type', async () => {
-      // Arrange
-      const diagnostics: Diagnostic[] = [
-        {
-          range: {
-            start: { line: 1, character: 0 },
-            end: { line: 1, character: 10 },
+  it('offers nothing when the range is not a form it knows', async () => {
+    const source = `${PERSONAS}workflow W {\n  steps: A -> B\n}\n`;
+    const provider = new CodeActionProvider(() => source);
+    const actions = await provider.provideCodeActions({
+      textDocument: { uri: URI },
+      range: { start: { line: 3, character: 2 }, end: { line: 3, character: 8 } },
+      context: {
+        diagnostics: [
+          {
+            code: 'E_SEMANTIC_011',
+            message: 'Unbounded something',
+            range: {
+              start: { line: 3, character: 9 },
+              end: { line: 3, character: 15 },
+            },
           },
-          message: "Undefined persona 'A'",
-          severity: 1,
-        },
-        {
-          range: {
-            start: { line: 2, character: 0 },
-            end: { line: 2, character: 10 },
-          },
-          message: "Missing required field 'description'",
-          severity: 1,
-        },
-      ];
-
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostics[0].range,
-        context: { diagnostics },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions.length).toBeGreaterThan(0);
+        ],
+      },
     });
+    expect(actions).toEqual([]);
+  });
+});
 
-    it('should handle mixed severity diagnostics', async () => {
-      // Arrange
-      const diagnostics: Diagnostic[] = [
-        {
-          range: {
-            start: { line: 1, character: 0 },
-            end: { line: 1, character: 10 },
-          },
-          message: "Error: Undefined 'X'",
-          severity: 1, // Error
-        },
-        {
-          range: {
-            start: { line: 2, character: 0 },
-            end: { line: 2, character: 10 },
-          },
-          message: 'Warning: Unused variable',
-          severity: 2, // Warning
-        },
-      ];
+describe('what a quick fix refuses to do', () => {
+  const SOURCE = `persona A { description: "A" }
+team T {
+  members: [A, Ghost]
+  quorum: 1/2
+}
+`;
 
-      const params: CodeActionParams = {
-        textDocument: { uri: 'file:///test.pcl' },
-        range: diagnostics[0].range,
-        context: { diagnostics },
-      };
-
-      // Act
-      const actions = await provider.provideCodeActions(params);
-
-      // Assert
-      expect(actions).toBeDefined();
-      expect(Array.isArray(actions)).toBe(true);
+  it('offers nothing for a document the server does not have', async () => {
+    // The old provider parsed `source = ''` and edited a file nobody opened.
+    const provider = new CodeActionProvider(() => undefined);
+    const actions = await provider.provideCodeActions({
+      textDocument: { uri: URI },
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      context: { diagnostics: diagnosticsOf(SOURCE) },
     });
+    expect(actions).toEqual([]);
+  });
+
+  it('offers nothing when the client asked for another kind', async () => {
+    const { actions } = await quickFixes(SOURCE, ['refactor', 'source']);
+    expect(actions).toEqual([]);
+  });
+
+  it('offers a quick fix when the client asked for quickfix', async () => {
+    const { actions } = await quickFixes(SOURCE, ['quickfix']);
+    expect(actions).toHaveLength(1);
+  });
+
+  /** A hand-made diagnostic: only for what the analyzer cannot be made to say. */
+  async function actionsFor(diagnostic: Partial<Diagnostic>) {
+    const provider = new CodeActionProvider(() => SOURCE);
+    return provider.provideCodeActions({
+      textDocument: { uri: URI },
+      range: { start: { line: 2, character: 0 }, end: { line: 2, character: 5 } },
+      context: {
+        diagnostics: [
+          {
+            message: 'whatever the analyzer chooses to say',
+            range: {
+              start: { line: 2, character: 20 },
+              end: { line: 2, character: 25 },
+            },
+            ...diagnostic,
+          },
+        ],
+      },
+    });
+  }
+
+  it('matches on the diagnostic code: the same data under another code does nothing', async () => {
+    const actions = await actionsFor({
+      code: 'E_SEMANTIC_001',
+      data: { kind: 'unknown-persona', name: 'Ghost' },
+    });
+    expect(actions).toEqual([]);
+  });
+
+  it('reads no message text: any wording with the right code and kind gets the fix', async () => {
+    const actions = await actionsFor({
+      code: 'E_TYPE_002',
+      message: 'Ghost n’existe pas',
+      data: { kind: 'unknown-persona', name: 'Ghost' },
+    });
+    expect(actions.map((action) => action.title)).toEqual([
+      "Create persona 'Ghost'",
+    ]);
+  });
+
+  it('reads no message text: "Unknown persona" without the kind gets nothing', async () => {
+    const actions = await actionsFor({
+      code: 'E_TYPE_002',
+      message: 'Unknown persona: Ghost',
+    });
+    expect(actions).toEqual([]);
+  });
+
+  it('does not invent a persona from a name that is not an identifier', async () => {
+    const actions = await actionsFor({
+      code: 'E_TYPE_002',
+      data: { kind: 'unknown-persona', name: 'bad name { }' },
+    });
+    expect(actions).toEqual([]);
+  });
+});
+
+describe('E_TYPE_002 carries what it is about, as data', () => {
+  // The analyzer tags every site that reports E_TYPE_002 with a `kind` and the
+  // `name` it could not resolve; the LSP diagnostic carries them as `data`.
+  const SITES: [string, string, string, string, boolean][] = [
+    [
+      'a team member',
+      'persona A { intent: "a" }\nteam T {\n  members: [A, Ghost]\n  quorum: 1/2\n}\n',
+      'unknown-persona',
+      'Ghost',
+      true,
+    ],
+    [
+      'a team primary',
+      'persona A { intent: "a" }\nteam T {\n  members: [A]\n  primary: Ghost\n}\n',
+      'unknown-persona',
+      'Ghost',
+      true,
+    ],
+    [
+      'a workflow step',
+      'persona A { intent: "a" }\nworkflow W {\n  steps: A -> Ghost\n}\n',
+      'unknown-persona',
+      'Ghost',
+      true,
+    ],
+    ['a type', 'type X = Missing\n', 'unknown-type', 'Missing', false],
+    [
+      'an identifier in an expression',
+      'persona P {\n  when_x: ghost + 1\n}\n',
+      'unknown-identifier',
+      'ghost',
+      false,
+    ],
+    ['an export', 'export { Nope }\n', 'unknown-export', 'Nope', false],
+  ];
+
+  it.each(SITES)(
+    '%s',
+    async (_name, source, kind, name, hasFix) => {
+      const unknown = diagnosticsOf(source).filter((d) => d.code === 'E_TYPE_002');
+      expect(unknown).toHaveLength(1);
+      expect(unknown[0]!.data).toMatchObject({ kind, name });
+
+      const { actions } = await quickFixes(source);
+      expect(actions.map((action) => action.title)).toEqual(
+        hasFix ? [`Create persona '${name}'`] : []
+      );
+    }
+  );
+});
+
+describe('the server', () => {
+  it('advertises quick fixes and nothing it does not do', () => {
+    expect(getServerCapabilities().codeActionProvider).toEqual({
+      codeActionKinds: ['quickfix'],
+    });
+  });
+
+  it('answers a code-action request for an open document with the fix', async () => {
+    const session = await startLspSession();
+    try {
+      const source = `persona Alice { description: "A" }
+team T {
+  members: [Alice, Ghost]
+  quorum: 1/2
+}
+`;
+      const uri = 'file:///fixtures/quickfix.pcl';
+      const diagnostics = await session.open(uri, source);
+      expect(diagnostics.map((d) => d.code)).toEqual(['E_TYPE_002']);
+
+      const actions = await session.codeActions(
+        uri,
+        diagnostics[0]!.range,
+        diagnostics
+      );
+
+      // Wired to the DocumentManager: the fix exists because the server knows
+      // the document, not because the test handed it a string.
+      expect(actions).toHaveLength(1);
+      const action = actions![0] as CodeAction;
+      expect(action.title).toBe("Create persona 'Ghost'");
+      const edits = action.edit!.changes![uri]!;
+      expect(errorCodes(apply(source, edits))).toEqual([]);
+
+      await session.close(uri);
+      await expect(
+        session.codeActions(uri, diagnostics[0]!.range, diagnostics)
+      ).resolves.toEqual([]);
+    } finally {
+      await session.dispose();
+    }
   });
 });

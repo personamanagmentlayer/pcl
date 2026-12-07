@@ -1,0 +1,55 @@
+---
+title: Shop — container view
+config:
+  look: classic
+  theme: default
+  layout: dagre
+---
+flowchart LR
+    accTitle: Shop — container view
+    accDescr: Which deployable units make up the Shop, and how does an order flow between them?
+    customer(["<b>Customer</b><br/>[Person]<br/><small>Buys products online</small>"])
+    subgraph shop["Shop [Software System]"]
+        web["<b>Web App</b><br/>[Container: Next.js]<br/><small>Catalogue, cart and checkout UI</small>"]
+        api["<b>Orders API</b><br/>[Container: Go]<br/><small>Validates and places orders</small>"]
+        db[("<b>Orders DB</b><br/>[Database: PostgreSQL 17]<br/><small>Orders and order lines</small>")]
+        bus[["<b>Order events</b><br/>[Queue: Kafka]<br/><small>OrderPlaced, OrderPaid</small>"]]
+        worker["<b>Fulfilment Worker</b><br/>[Container: Go]<br/><small>Reserves stock, books shipping</small>"]
+    end
+    pay["<b>Payment Provider</b><br/>[External Software System]<br/><small>Card payments</small>"]
+    customer -->|"Browses and orders using<br/>[HTTPS]"| web
+    web -->|"Places orders<br/>[HTTPS/JSON]"| api
+    api -->|"Reads and writes orders<br/>[SQL/TLS]"| db
+    api -->|"Authorises payment<br/>[HTTPS/REST]"| pay
+    api -.->|"Publishes OrderPlaced<br/>[Kafka/TLS]"| bus
+    bus -.->|"Delivers OrderPlaced<br/>[Kafka/TLS]"| worker
+    classDef person fill:#08427B,stroke:#052E56,color:#FFFFFF
+    class customer person
+    classDef boundary fill:transparent,stroke:#4B5563,color:#1F2937,stroke-dasharray:6 4
+    class shop boundary
+    classDef container fill:#2D6DB5,stroke:#1F4E85,color:#FFFFFF
+    class web,api,worker container
+    classDef database fill:#2D6DB5,stroke:#1F4E85,color:#FFFFFF
+    class db database
+    classDef queue fill:#2D6DB5,stroke:#1F4E85,color:#FFFFFF
+    class bus queue
+    classDef external fill:#6B6B6B,stroke:#4A4A4A,color:#FFFFFF
+    class pay external
+    subgraph arch-legend["Legend"]
+        direction TB
+        lg-0(["Person"])
+        lg-1["Boundary / grouping (dashed)"]
+        lg-2["Container"]
+        lg-3[("Database")]
+        lg-4[["Queue"]]
+        lg-5["External Software System"]
+        lg-lines["Solid arrow: synchronous request (points from caller)<br/>Dashed arrow: asynchronous message / event"]
+    end
+    classDef legendText fill:#FFFFFF,stroke:#4B5563,color:#1F2937
+    class lg-0 person
+    class lg-1 boundary
+    class lg-2 container
+    class lg-3 database
+    class lg-4 queue
+    class lg-5 external
+    class lg-lines legendText

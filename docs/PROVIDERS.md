@@ -31,7 +31,7 @@ The PCL Provider System enables seamless integration with multiple AI model prov
 - **Vision**: Multimodal inputs (text + images) for supported models
 - **Local Models**: Run models locally with Ollama (completely free)
 - **Ultra-Fast Inference**: Groq provides 10x faster responses
-- **European GDPR**: Mistral AI for privacy-conscious applications
+- **European provider**: Mistral AI is based in Europe; its data-protection terms are the vendor's, and PCL verifies none of them
 - **Type-Safe**: Full TypeScript support with comprehensive type definitions
 - **Retry Logic**: Automatic retries with exponential backoff
 - **Error Handling**: Comprehensive error handling and recovery
@@ -476,7 +476,7 @@ Ollama provider automatically detects context window size based on model name:
 - ✅ System messages
 - ✅ Up to 128K context window
 - ✅ Up to 8K output tokens
-- ✅ European (GDPR-compliant)
+- ✅ Provider based in Europe (data-protection terms are the vendor's)
 
 **Configuration**:
 
@@ -512,7 +512,7 @@ const response = await provider.complete({
 });
 ```
 
-**Note**: Mistral AI is based in Europe and offers GDPR-compliant AI services, making it ideal for European customers and privacy-conscious applications.
+**Note**: Mistral AI is based in Europe. Where a model's data is processed and retained is set by the vendor's terms, which PCL neither enforces nor verifies; check them against your own obligations.
 
 ### Groq
 

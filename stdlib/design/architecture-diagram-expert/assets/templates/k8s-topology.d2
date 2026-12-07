@@ -1,0 +1,36 @@
+# Kubernetes topology — orders namespace
+direction: right
+title: |md
+  ## Orders on Kubernetes — runtime topology
+  How does a request reach a pod, and what may talk to what?
+| {near: top-center}
+
+internet: Internet {shape: cloud}
+cluster: "Cluster [Kubernetes, RKE2]" {
+  style.stroke-dash: 4
+  ingress_ns: "ns: ingress" {
+    style.stroke-dash: 4
+    ic: "Ingress controller\n[Deployment, NGINX]"
+  }
+  orders_ns: "ns: orders (NetworkPolicy: default-deny)" {
+    style.stroke-dash: 4
+    ing: "Ingress orders.example.com\n[Ingress, TLS]" {shape: parallelogram}
+    svc: "orders-api\n[Service, ClusterIP :8080]" {shape: hexagon}
+    deploy: "orders-api\n[Deployment, 3 replicas]" {
+      p1: pod-1
+      p2: pod-2
+      p3: pod-3
+    }
+    hpa: "HPA 3–10 pods\n(CPU 70%)" {shape: step}
+    secret: "orders-db-creds\n[Secret via ESO]" {shape: page}
+  }
+}
+db: "Orders DB\n[PostgreSQL, managed]" {shape: cylinder}
+
+internet -> cluster.ingress_ns.ic: "HTTPS :443"
+cluster.ingress_ns.ic -> cluster.orders_ns.ing: "routes host orders.example.com"
+cluster.orders_ns.ing -> cluster.orders_ns.svc: "HTTP :8080"
+cluster.orders_ns.svc -> cluster.orders_ns.deploy: "load-balances"
+cluster.orders_ns.hpa -> cluster.orders_ns.deploy: "scales" {style.stroke-dash: 3}
+cluster.orders_ns.deploy -> cluster.orders_ns.secret: "mounts" {style.stroke-dash: 3}
+cluster.orders_ns.deploy -> db: "SQL/TLS :5432 (egress allowed by NetworkPolicy)"

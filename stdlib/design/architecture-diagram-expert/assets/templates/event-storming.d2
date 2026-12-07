@@ -1,0 +1,41 @@
+# Event storming — checkout (big-picture → process level)
+direction: right
+title: |md
+  ## Checkout — event storming (process level)
+  Which command produces which event, under which policy?
+| {near: top-center}
+
+classes: {
+  actor: {style.fill: "#FFF59D"; style.stroke: "#8D6E00"; style.font-color: "#1F2937"}
+  command: {style.fill: "#90CAF9"; style.stroke: "#1F4E85"; style.font-color: "#0B2545"}
+  aggregate: {style.fill: "#FFE082"; style.stroke: "#8D6E00"; style.font-color: "#1F2937"}
+  event: {style.fill: "#FFB74D"; style.stroke: "#9A3412"; style.font-color: "#1F2937"}
+  policy: {style.fill: "#CE93D8"; style.stroke: "#6D28D9"; style.font-color: "#1F2937"}
+  external: {style.fill: "#F48FB1"; style.stroke: "#BE185D"; style.font-color: "#1F2937"}
+  readmodel: {style.fill: "#A5D6A7"; style.stroke: "#15803D"; style.font-color: "#1F2937"}
+}
+
+customer: "Customer\n(actor)" {class: actor}
+place: "Place order\n(command)" {class: command}
+order: "Order\n(aggregate)" {class: aggregate}
+placed: "Order placed\n(event)" {class: event}
+pay_policy: "Whenever an order is placed,\nauthorise payment\n(policy)" {class: policy}
+authorise: "Authorise payment\n(command)" {class: command}
+psp: "Payment provider\n(external system)" {class: external}
+paid: "Payment authorised\n(event)" {class: event}
+summary: "Order summary\n(read model)" {class: readmodel}
+
+customer -> place -> order -> placed -> pay_policy -> authorise -> psp -> paid
+paid -> summary: updates
+
+legend: {
+  near: bottom-center
+  grid-columns: 7
+  a: actor {class: actor}
+  c: command {class: command}
+  g: aggregate {class: aggregate}
+  e: domain event {class: event}
+  p: policy {class: policy}
+  x: external system {class: external}
+  r: read model {class: readmodel}
+}

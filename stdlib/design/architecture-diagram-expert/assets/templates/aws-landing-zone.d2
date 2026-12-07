@@ -1,0 +1,39 @@
+# AWS landing zone — multi-account, hub-and-spoke network
+direction: down
+title: |md
+  ## AWS landing zone — accounts and network
+  Which account owns what, and how does traffic leave and enter?
+| {near: top-center}
+
+org: "AWS Organization [Control Tower]" {
+  style.stroke: "#4B5563"
+  security: "Security OU" {
+    style.stroke-dash: 4
+    log: "Log archive account\n[CloudTrail, Config]"
+    audit: "Audit account\n[GuardDuty, Security Hub]"
+  }
+  infra: "Infrastructure OU" {
+    style.stroke-dash: 4
+    net: "Network account" {
+      tgw: "Transit Gateway" {shape: hexagon}
+      egress: "Egress VPC 10.0.0.0/22\n[NAT GW, Network Firewall]"
+      ingress: "Ingress VPC 10.0.4.0/22\n[ALB, WAF]"
+    }
+  }
+  workloads: "Workloads OU" {
+    style.stroke-dash: 4
+    prod: "Prod account\nVPC 10.1.0.0/16"
+    nonprod: "Non-prod account\nVPC 10.2.0.0/16"
+  }
+}
+onprem: "On-premises DC\n172.16.0.0/12" {shape: cloud}
+internet: Internet {shape: cloud}
+
+internet -> org.infra.net.ingress: "HTTPS :443"
+org.infra.net.ingress -> org.infra.net.tgw: "routes to workloads"
+org.workloads.prod -> org.infra.net.tgw: "attachment"
+org.workloads.nonprod -> org.infra.net.tgw: "attachment"
+org.infra.net.tgw -> org.infra.net.egress: "0.0.0.0/0 egress"
+org.infra.net.egress -> internet: "inspected egress"
+onprem -> org.infra.net.tgw: "Direct Connect / Site-to-Site VPN (BGP)"
+org.workloads.prod -> org.security.log: "logs [S3, CloudTrail]" {style.stroke-dash: 3}

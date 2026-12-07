@@ -79,7 +79,7 @@ describe('start and stop', () => {
     await second.stop();
   });
 
-  it('defaults to port 3000 on 0.0.0.0 without binding anything in the constructor', () => {
+  it('defaults to port 3000 on 127.0.0.1 without binding anything in the constructor', () => {
     // Constructing must not listen: the integration suites rely on building an
     // app without taking a port.
     const server = new HTTPRegistryServer();
@@ -162,7 +162,9 @@ describe('stop', () => {
 
     const answered = await Promise.all(
       Array.from({ length: 8 }, () =>
-        fetch(`http://127.0.0.1:${port}/api/v1/health/status`).then((r) => {
+        // The readiness probe: anonymous, and it runs the aggregate check the
+        // way the detailed status does, which is now an operator surface.
+        fetch(`http://127.0.0.1:${port}/api/v1/health/readiness`).then((r) => {
           void r.text();
           return r.status;
         })

@@ -9,13 +9,20 @@
 
 import type { Express } from 'express';
 import request from 'supertest';
+import { HTTPRegistryServer } from '../../../src/http/server.js';
+import type { CostTrackerRegistry } from '../../../src/runtime/providers/cost-tracker.js';
+import { operatorToken } from '../helpers/accounts.js';
 
-const throwing = (message: string) => () => {
-  throw new Error(message);
-};
-
-const SECRET_IN_MESSAGE =
-  'ENOENT open C:\\Projets\\pcl\\secrets\\token.key password=hunter2';
+// Hoisted with the mocks below, which use them: the server is imported
+// statically, so its module graph — and these factories — load at collection,
+// not inside `beforeAll` under the hook's time budget.
+const { throwing, SECRET_IN_MESSAGE } = vi.hoisted(() => ({
+  throwing: (message: string) => () => {
+    throw new Error(message);
+  },
+  SECRET_IN_MESSAGE:
+    'ENOENT open C:\\Projets\\pcl\\secrets\\token.key password=hunter2',
+}));
 
 vi.mock('../../../src/observability/telemetry.js', async (importOriginal) => {
   const actual =
@@ -79,7 +86,7 @@ vi.mock('../../../src/observability/slo.js', async (importOriginal) => {
 });
 
 let app: Express;
-let server: import('../../../src/http/server.js').HTTPRegistryServer;
+let server: HTTPRegistryServer | undefined;
 let token: string;
 let costRegistry: {
   getStats: () => never;
@@ -90,11 +97,11 @@ let costRegistry: {
   getModelCost: () => never;
 };
 
+// The server is imported statically (`vi.mock` is hoisted above it, so the
+// mocks still apply): imported inside this hook, the module graph loaded under
+// the hook's time budget, which is what made the sibling OpenAPI suite time out
+// under full-suite load.
 beforeAll(async () => {
-  const { HTTPRegistryServer } = await import('../../../src/http/server.js');
-  const { CostTrackerRegistry } =
-    await import('../../../src/runtime/providers/cost-tracker.js');
-
   costRegistry = {
     getStats: throwing(SECRET_IN_MESSAGE),
     exportCSV: throwing(SECRET_IN_MESSAGE),
@@ -108,23 +115,16 @@ beforeAll(async () => {
   // shape, and what is under test is what it does when the collaborator fails.
   server = new HTTPRegistryServer({
     port: 0,
-    costRegistry: costRegistry as unknown as InstanceType<
-      typeof CostTrackerRegistry
-    >,
+    costRegistry: costRegistry as unknown as CostTrackerRegistry,
   });
   app = server.getApp();
 
-  const registered = await request(app).post('/api/v1/auth/register').send({
-    username: 'obsfailuser',
-    email: 'obsfailuser@example.com',
-    password: 'SecurePass123',
-  });
-  expect(registered.status).toBe(201);
-  token = registered.body.data.token;
-}, 30000);
+  token = await operatorToken(app, 'obsfailuser');
+});
 
 afterAll(async () => {
-  await server.stop();
+  // Safe when the hook above failed before assigning.
+  await server?.stop();
 });
 
 function authed(method: 'get' | 'post' | 'delete', path: string) {
@@ -160,7 +160,9 @@ describe('health routes when the aggregator throws', () => {
     ['get', '/api/v1/health/components'],
     ['get', '/api/v1/health/components/db'],
   ] as const)('%s %s answers 500 HEALTH_CHECK_ERROR', async (method, path) => {
-    const response = await request(app)[method](path);
+    // The probes are anonymous; the detailed views take the operator token.
+    // Sending it to all five changes nothing for the probes.
+    const response = await authed(method, path);
 
     expect(response.status).toBe(500);
     expect(response.body.success).toBe(false);

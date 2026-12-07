@@ -139,29 +139,23 @@ npm run fmt examples/personas/simple-assistant.pcl -- -o formatted.pcl
 
 ## Option 7: HTTP Server (Production Ready)
 
-Start a REST API server for PCL personas:
+Start the PCL registry HTTP server (stores are in memory: users, artifacts and versions vanish when it stops):
 
 ```bash
-# Build the project first
-npm run build
-
-# Start server
-node dist/http/server.js
+# Start the server (binds 127.0.0.1:3000; set JWT_SECRET, or NODE_ENV=development to relax that)
+pcl serve http
 
 # Custom port
-PORT=8080 node dist/http/server.js
+pcl serve http --port 8080
 ```
 
 Then use the API:
 
 ```bash
-# List personas
-curl http://localhost:3000/api/personas
+# List published artifacts (anonymous read)
+curl http://localhost:3000/api/v1/artifacts
 
-# Process a message
-curl -X POST http://localhost:3000/api/personas/Helper/process \
-  -H "Content-Type: application/json" \
-  -d '{"message": "Hello!"}'
+# API documentation: http://localhost:3000/docs
 ```
 
 ---
@@ -277,7 +271,7 @@ node examples/compiled/examples/memory-demo.js
 | Generate code     | `npm run gen <file> -- --target <type>`          |
 | Run persona       | `npm run run <file>`                             |
 | Format code       | `npm run fmt <file>`                             |
-| Start HTTP server | `node dist/http/server.js`                       |
+| Start HTTP server | `pcl serve http`                                  |
 | Memory demo       | `node examples/compiled/examples/memory-demo.js` |
 | Build project     | `npm run build`                                  |
 | Run tests         | `npm test`                                       |

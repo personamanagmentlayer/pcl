@@ -232,7 +232,7 @@ personas:
 - Proper string escaping (`:`, `#`, quotes)
 - Schema metadata
 - Clean indentation (2 spaces)
-- YAML 1.2 compliant
+- Read back by the YAML loader: the document round trip is a tested invariant (see [Persona formats](../reference/PERSONA-FORMATS.md))
 
 **Options:**
 

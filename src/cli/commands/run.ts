@@ -24,7 +24,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { z } from 'zod';
 import type { WorkflowDeclaration } from '../../ast';
-import { parseSource } from '../../loader';
+import { programAsLoaded } from '../../compose/loaded-program';
+import { loadProgramFile } from '../../loader/program-loader';
 import {
   createRuntime,
   type RuntimeEvent,
@@ -41,7 +42,6 @@ import {
   WorkflowConfigurationError,
   WorkflowError,
 } from '../../runtime/workflow/errors';
-import { analyze } from '../../semantic';
 import { PERSONA_TIERS, type PersonaTier } from '../../types';
 import {
   createContainerVerifier,
@@ -49,9 +49,17 @@ import {
 } from '../../verifiers';
 import type { CapabilityHandler } from '../../runtime/capabilities';
 import { color } from '../utils/colors';
-import { reportDiagnostics } from '../utils/diagnostics';
+import { reportLoadedDiagnostics } from '../utils/diagnostics';
 import { openProjectCapabilities } from '../utils/project-capabilities';
+import { openSessionStores } from '../utils/session-stores';
+import { openCliAudit, recordApproverDeclaration } from '../utils/cli-audit';
+import {
+  APPROVAL_SALT_ENV,
+  terminalApprover,
+} from '../utils/terminal-approver';
 import { implementationsFrom } from '../../capabilities/analysis-resolver';
+import type { Approver } from '../../runtime/approval';
+import { userInfo } from 'node:os';
 
 export const RUN_EXIT = {
   OK: 0,
@@ -81,6 +89,12 @@ export interface RunOptions {
   readonly model?: string;
   /** Tier mappings, e.g. `fast=claude-haiku-4-5`. */
   readonly tiers?: readonly string[];
+  /**
+   * Request metadata, `key=value` each (ADR-019 D1): `topic=billing`,
+   * `priority=high`, `tags=refund` (repeat it for several tags). Overlaid on
+   * the workflow's `request { }` defaults by the runtime, which validates it.
+   */
+  readonly request?: readonly string[];
   /** Verifier configuration file (JSON). */
   readonly verifiers?: string;
   /** Working directory handed to verifiers; defaults to the current directory. */
@@ -91,6 +105,28 @@ export interface RunOptions {
   readonly quiet?: boolean;
   /** Fail on compiler warnings. */
   readonly strict?: boolean;
+  /**
+   * The host's key of the autonomous mode (ADR-030 D24), and nothing else
+   * turns it: a persona declaring `autonomous` is refused at load without it,
+   * and it is refused when no persona declares `autonomous`.
+   */
+  readonly allowAutonomous?: boolean;
+  /**
+   * The host's opt-in to `agent(P)` deciders (ADR-038 G10): a file naming one
+   * is refused at load without it.
+   */
+  readonly allowAgentApproval?: boolean;
+  /**
+   * The roles the operator holds for this run (`--approver-role`, ADR-031
+   * D30): self-attested, declared before anything runs, never at the prompt.
+   * An approval naming `requester` needs none (ADR-038 Q2).
+   */
+  readonly approverRoles?: readonly string[];
+  /**
+   * Directory of the sealed audit log this run writes (`--audit`, ADR-029),
+   * created or continued. Absent, the run keeps no log.
+   */
+  readonly audit?: string;
 }
 
 export interface RunDependencies {
@@ -112,6 +148,15 @@ export interface RunDependencies {
   readonly capabilities?: ReadonlyMap<string, CapabilityHandler>;
   readonly stdout?: (line: string) => void;
   readonly stderr?: (line: string) => void;
+  /**
+   * Who decides an approval (ADR-031), when a host embeds `pcl run`. Absent,
+   * the CLI's terminal approver is used where there is a terminal.
+   */
+  readonly approver?: Approver;
+  /** Whether a human sits at this terminal; by default stdin and stdout are TTYs. */
+  readonly interactive?: boolean;
+  /** Asks one question on the terminal (injectable for tests). */
+  readonly ask?: (question: string, signal: AbortSignal) => Promise<string>;
 }
 
 class UsageError extends Error {}
@@ -134,46 +179,28 @@ export async function runCommand(
     }
     const source = readFileSync(path, 'utf-8');
 
-    const parsed = parseSource(source, { file });
-    if (!parsed.ok) {
-      reportDiagnostics({ errors: parsed.error, warnings: [] }, source, file);
-      return RUN_EXIT.FAILED;
+    // `pcl check`'s loader: the format by extension (ADR-006), each import
+    // resolved and checked, every file reported against itself (ADR-037).
+    const loaded = loadProgramFile(path, source, { display: file });
+    const errors = loaded.files.flatMap((loadedFile) => loadedFile.errors);
+    const warnings = loaded.files.flatMap((loadedFile) => loadedFile.warnings);
+    if (errors.length > 0 || warnings.length > 0) {
+      reportLoadedDiagnostics(loaded.files);
     }
-    if (parsed.value.errors.length > 0) {
-      reportDiagnostics(parsed.value, source, file);
-      return RUN_EXIT.FAILED;
-    }
-    const implementations = implementationsFrom(dirname(path));
-    if (!implementations.ok) {
-      err(color('red', `Error: ${implementations.error}`));
-      return RUN_EXIT.USAGE;
-    }
-    const analysis = analyze(parsed.value.program, {
-      source: file,
-      capabilityImplementations: implementations.resolver,
-    });
-    if (!analysis.ok) {
-      reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);
-      return RUN_EXIT.FAILED;
-    }
-    const warnings = [...parsed.value.warnings, ...analysis.value.warnings];
-    if (analysis.value.errors.length > 0 || warnings.length > 0) {
-      reportDiagnostics(
-        { errors: analysis.value.errors, warnings },
-        source,
-        file
-      );
-    }
-    if (
-      analysis.value.errors.length > 0 ||
-      (options.strict && warnings.length > 0)
-    ) {
+    if (!loaded.ok || (options.strict && warnings.length > 0)) {
       return RUN_EXIT.FAILED;
     }
 
     // Configuration ───────────────────────────────────────────────────────────
-    const workflow = selectWorkflow(parsed.value.program.statements, options);
+    const workflow = selectWorkflow(
+      loaded.entry.program
+        ? programAsLoaded(loaded.entry.program).statements
+        : [],
+      loaded.program.statements,
+      options
+    );
     const input = readInput(options, cwd);
+    const request = parseRequestPairs(options.request ?? []);
     const tierModels = parseTierModels(options.tiers ?? []);
     const workspace = resolveWorkspace(options.workspace, cwd);
     const verifiers = options.verifiers
@@ -192,7 +219,7 @@ export async function runCommand(
     // refusal the model reads in the middle of a send.
     const opened = await openProjectCapabilities({
       from: dirname(path),
-      program: parsed.value.program,
+      program: loaded.program,
       ...(deps.capabilities ? { host: deps.capabilities } : {}),
       log: err,
     });
@@ -202,16 +229,88 @@ export async function runCommand(
       return RUN_EXIT.USAGE;
     }
 
+    // Where a declared `memory { store }` and `share { }` live (ADR-020 D7,
+    // D8): opened only for what the program declares.
+    const stores = await openSessionStores({
+      from: dirname(path),
+      declares: loaded.program,
+      env,
+    });
+    if ('error' in stores) {
+      err(color('red', `Error: ${stores.error}`));
+      return RUN_EXIT.USAGE;
+    }
+
+    // Human approval (ADR-031): the project's timeout, and a human at this
+    // terminal — or none, and a program that needs one is refused at load.
+    const project = implementationsFrom(dirname(path));
+    if (!project.ok) {
+      err(color('red', `Error: ${project.error}`));
+      return RUN_EXIT.USAGE;
+    }
+    const auditOpened =
+      options.audit !== undefined ? openCliAudit(options.audit, cwd) : null;
+    if (auditOpened !== null && 'error' in auditOpened) {
+      err(color('red', `Error: ${auditOpened.error}`));
+      return RUN_EXIT.USAGE;
+    }
+    const audit = auditOpened?.audit;
+    const approval =
+      deps.approver !== undefined
+        ? { approver: deps.approver }
+        : terminalApprover({
+            interactive:
+              deps.interactive ??
+              (process.stdin.isTTY === true && process.stdout.isTTY === true),
+            roles: options.approverRoles ?? [],
+            salt: env[APPROVAL_SALT_ENV],
+            user: userInfo().username,
+            ask: deps.ask ?? askOnTerminal,
+            print: err,
+          });
+
     // Run ─────────────────────────────────────────────────────────────────────
     const runtime = createRuntime({
       verifiers,
       tierModels,
+      ...('approver' in approval ? { approvals: approval.approver } : {}),
+      ...(project.approvalWithinMs != null
+        ? { approvalWithinMs: project.approvalWithinMs }
+        : {}),
+      ...(options.allowAutonomous === true ? { allowAutonomous: true } : {}),
+      ...(options.allowAgentApproval === true ? { allowAgentApproval: true } : {}),
+      ...(audit !== undefined ? { audit } : {}),
+      ...stores,
       ...(opened.capabilities.size > 0
         ? { capabilities: opened.capabilities }
         : {}),
+      // The project's resolvers (ADR-015 A17); the shipped ones the runtime
+      // registers itself, and a collision is refused at createRuntime.
+      ...(opened.resolvers.ids().length > 0
+        ? { projectResolvers: opened.resolvers }
+        : {}),
     });
     runtime.setDefaultProvider(provider);
-    runtime.load(parsed.value.program);
+    try {
+      runtime.load(loaded.program);
+    } catch (error) {
+      // Say why there is no approver, beside the refusal that names it.
+      if ('unavailable' in approval && String(error).includes('no approver')) {
+        err(color('yellow', `note: no approver in this run — ${approval.unavailable}`));
+      }
+      throw error;
+    }
+    // Before the first decision, and only once the program is accepted
+    // (ADR-031 D30): who answers, under which self-attested roles.
+    if (audit !== undefined && 'pseudonym' in approval) {
+      try {
+        recordApproverDeclaration(audit, approval);
+      } catch (error) {
+        throw new UsageError(
+          `the audit log could not record who answers this run's approvals, so nothing runs: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
 
     const outcome = createRunOutcome();
     runtime.on((event: RuntimeEvent) => {
@@ -233,10 +332,17 @@ export async function runCommand(
       result = await runtime.runWorkflow(workflow, input, {
         signal: controller.signal,
         workspace,
+        // Validated by the runtime, before the first step, with the code
+        // that validates a host's call — never by a second validator here.
+        ...(request !== undefined && { request: request as never }),
       });
     } finally {
       if (deps.signal) deps.signal.removeEventListener('abort', onSignal);
       else process.removeListener('SIGINT', onSignal);
+      // The `post` hooks the run triggered finish before `pcl run` reports
+      // and exits (ADR-027 D5): a process that exited under them would cut
+      // a declared effect short, silently.
+      await runtime.settleHooks();
     }
 
     const state = outcome.workflow;
@@ -307,19 +413,27 @@ export async function runCommand(
 //                              CONFIGURATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * The workflow to run: the one the file declares, or the one `--workflow`
+ * names — which may be one the file imports (ADR-037 D8).
+ */
 function selectWorkflow(
   statements: readonly { kind: string }[],
+  loaded: readonly { kind: string }[],
   options: RunOptions
 ): string {
-  const names = statements
-    .filter((s): s is WorkflowDeclaration => s.kind === 'WorkflowDeclaration')
-    .map((declaration) => declaration.id.name);
+  const workflowNames = (list: readonly { kind: string }[]) =>
+    list
+      .filter((s): s is WorkflowDeclaration => s.kind === 'WorkflowDeclaration')
+      .map((declaration) => declaration.id.name);
+  const names = workflowNames(statements);
 
   if (options.workflow !== undefined) {
-    if (!names.includes(options.workflow)) {
+    const available = workflowNames(loaded);
+    if (!available.includes(options.workflow)) {
       throw new UsageError(
         `Workflow "${options.workflow}" is not declared${
-          names.length > 0 ? `; available: ${names.join(', ')}` : ''
+          available.length > 0 ? `; available: ${available.join(', ')}` : ''
         }`
       );
     }
@@ -348,6 +462,49 @@ function readInput(options: RunOptions, cwd: string): string {
     return readFileSync(path, 'utf-8');
   }
   return options.input ?? '';
+}
+
+/**
+ * `--request key=value`, repeatable, into the object a host would pass to
+ * `runWorkflow(…, { request })`.
+ *
+ * This only **shapes** the pairs; it decides nothing about them. The keys and
+ * values go to the runtime as written, and the runtime's request validation —
+ * the one a host's call goes through — refuses an unknown key, a priority
+ * outside the vocabulary or anything else, before the first step. The only
+ * refusals here are about the command line itself: a pair with no `=`, and a
+ * single-valued key given twice (the second would silently win). `tags`
+ * accumulates, one tag per pair, so a tag may contain any character.
+ */
+export function parseRequestPairs(
+  pairs: readonly string[]
+): Record<string, string | string[]> | undefined {
+  if (pairs.length === 0) return undefined;
+  // No prototype: `--request __proto__=x` must become a key the runtime
+  // refuses by name, not a write to Object.prototype.
+  const request = Object.create(null) as Record<string, string | string[]>;
+  for (const pair of pairs) {
+    const separator = pair.indexOf('=');
+    const key = pair.slice(0, separator).trim();
+    if (separator < 0 || key === '') {
+      throw new UsageError(
+        `Invalid --request "${pair}": expected key=value, e.g. --request topic=billing`
+      );
+    }
+    const value = pair.slice(separator + 1);
+    if (key === 'tags') {
+      const tags = request.tags;
+      request.tags = [...(Array.isArray(tags) ? tags : []), value];
+      continue;
+    }
+    if (Object.hasOwn(request, key)) {
+      throw new UsageError(
+        `--request ${key} is given twice; a request has one ${key}`
+      );
+    }
+    request[key] = value;
+  }
+  return request;
 }
 
 export function parseTierModels(mappings: readonly string[]): TierModels {
@@ -600,4 +757,29 @@ function printProgress(event: RuntimeEvent, err: (line: string) => void): void {
 function toText(value: unknown): string {
   if (typeof value === 'string') return value;
   return JSON.stringify(value, null, 2) ?? '';
+}
+
+/** One question on the operator's terminal; abandoned when `signal` aborts. */
+export async function askOnTerminal(
+  question: string,
+  signal: AbortSignal
+): Promise<string> {
+  const readline = await import('node:readline');
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  try {
+    return await new Promise<string>((resolveAnswer, reject) => {
+      const onAbort = () => reject(new Error('the wait for a decision ended'));
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      rl.question(question, (answer) => {
+        signal.removeEventListener('abort', onAbort);
+        resolveAnswer(answer);
+      });
+    });
+  } finally {
+    rl.close();
+  }
 }

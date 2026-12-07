@@ -18,6 +18,7 @@ import {
   version,
 } from '../src';
 import type { PersonaDeclaration } from '../src/ast';
+import { diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              INTEGRATION TESTS
@@ -55,7 +56,7 @@ describe('PCL Integration', () => {
 
     it('should generate system prompt', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const persona = parseResult.value.program.statements.find(
@@ -75,7 +76,7 @@ describe('PCL Integration', () => {
 
     it('should generate JSON configuration', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const json = generateJSON(parseResult.value.program);
@@ -90,7 +91,7 @@ describe('PCL Integration', () => {
 
     it('should generate TypeScript code', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const ts = generateTypeScript(parseResult.value.program);
@@ -102,7 +103,7 @@ describe('PCL Integration', () => {
 
     it('should generate Markdown documentation', () => {
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const md = generateMarkdown(parseResult.value.program);
@@ -230,6 +231,16 @@ describe('PCL Integration', () => {
       expect(features.workflows).toBe(true);
       expect(features.generics).toBe(true);
     });
+
+    it('does not claim the forms the language refuses (ADR-039)', () => {
+      // A decorator is E_SEMANTIC_124 wherever it is written, and `async` is
+      // refused on a fn (065), on any other declaration (106) and as an
+      // expression (063): a flag saying `true` told a host otherwise.
+      expect(features.decorators).toBe(false);
+      expect(features.async).toBe(false);
+      const decorated = compile('@deprecated persona A { intent: "a" }');
+      expect(decorated.ok).toBe(false);
+    });
   });
 });
 
@@ -308,7 +319,7 @@ describe('End-to-End Scenarios', () => {
 
     it('should generate comprehensive prompt', () => {
       const parseResult = parse(securityReviewSource);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const securityPersona = parseResult.value.program.statements.find(

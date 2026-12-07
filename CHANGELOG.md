@@ -19,6 +19,1069 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added — an interface's `fn` is inherited, and an implementer may override it (ADR-040)
+
+- **An interface may declare `fn`s.** Every persona that `implements` it may
+  invoke them without writing them; each is implemented once, in
+  `capabilities/<Interface>/<name>.ts` (or `.js`, `.mjs`, `.cap.json`).
+- **A persona's own `fn` with the name of one it inherits overrides it** —
+  from an interface or from its `extends` parent — with no marker required. Its
+  own implementation (`capabilities/<Persona>/<name>.*`) runs instead, and must
+  keep the inherited signature exactly (`E_SEMANTIC_130`).
+- **`override fn` is accepted as an optional marker.** A marked override
+  compiles to exactly the program the unmarked one does. Written where nothing
+  is inherited to redefine — a misspelt name, a missing `implements`, a
+  top-level or an interface `fn` — it is refused, `E_SEMANTIC_133`, listing
+  what the persona does inherit. `override` on a property or a declaration is
+  `E_SEMANTIC_106`.
+- **`pcl sign --migrate`** re-signs an AST version 1 signature under version
+  2 with the original signer's keys, over the file as it is now. It refuses,
+  writing nothing, unless the old signature verifies under those keys and
+  everything it covered is unchanged; the capabilities version 2 covers for
+  the first time are listed as `newlyCovered`. See the
+  [signature migration guide](docs/guides/SIGNATURE-MIGRATION.md).
+- **Two inherited implementations of one tool are refused** —
+  `E_SEMANTIC_129` — unless the persona's own `fn` settles them.
+- **Interface member forms with no consumer are refused** — an index
+  signature, a bare method and `readonly`: `E_SEMANTIC_131`. `fn x(): T` is a
+  parse error that says to write `-> { … }`.
+- `implements` now also holds an implementer to what the interfaces it
+  extends require (`E_SEMANTIC_035`); an unknown or cyclic interface `extends`
+  is `E_SEMANTIC_036` / `032`.
+- The audit log and the `persona:capability` event carry `implementation`
+  (which code ran); `/persona explain` shows each tool's implementation, origin
+  and file; the editor shows what a `fn` overrides and completes inherited
+  signatures.
+- JSON and YAML exports carry the program's `interfaces:` and key
+  `capabilities:` by implementation (`Searchable::search`), with
+  `spelling: fn`: a re-imported implementer is no longer refused, and a
+  re-imported `fn` is checked against the project again.
+
+### Fixed — an override ran the code it replaced (ADR-040)
+
+- A child persona that redefined its parent's `fn` had its own entry skipped
+  by a first-wins union, and **ran the parent's handler** under its name. The
+  runtime now resolves each tool once, an override replacing what it
+  redefines.
+
+### Fixed — refused forms past the analyzer, and a dropped modifier (ADR-039 review)
+
+- `Runtime.replacePersona(s)`, `canReplacePersona(s)`, `saveWorkflow`,
+  `runWorkflow` given a declaration, `generateTeamPrompt` and a hand-built
+  prompt context now refuse a decorator, a type parameter or a nested persona,
+  as `load` and the targets do — they used to accept and drop it.
+- **Breaking: a modifier with nothing to carry it — `E_SEMANTIC_132`.** A
+  modifier before `import`, `export`, `module`, `let`, a statement or an
+  expression used to vanish; `priv export persona Q` exported `Q` with no
+  diagnostic. _Migration:_ keep `export` or the modifier, not both.
+- The same refusal inside a persona: a modifier before a member that carries
+  none — `final access { }`, `override skills { }` — was dropped with no word.
+
+### Changed (breaking) — interface inheritance (ADR-040)
+
+- **Signatures must be re-signed.** A signed persona's manifest now covers
+  every capability it may invoke (an edited interface could otherwise change a
+  signed persona), and `AST_DIGEST_VERSION` is `2`. A version 1 signature
+  fails as "signed against AST version 1 … not tampering", with the command
+  that re-signs it — `pcl sign <file> --migrate` — and no longer also lists
+  every component as "changed since it was signed".
+- `pcl sign` and `pcl verify` now refuse a key file that does not load, or
+  that holds another algorithm than its flag names, with a message instead of
+  an uncaught exception; `pcl verify` refuses a malformed signature entry.
+- **An existing persona `fn` that becomes an override moves** to
+  `capabilities/<Persona>/<name>.*`; `E_SEMANTIC_061` names the new path and the
+  old file left behind.
+- A capability whose name is a Windows device name (`con`, `nul`, …) is refused
+  by the project resolver on every platform.
+- Library API: `desugarCapabilities`, `desugarPersona`,
+  `resolveEffectivePersona`, `PersonaInstance.setCapabilities` and
+  `buildManifest` take a new required argument; `capabilities: [...]` is read
+  from `EffectivePersona.capabilities`, no longer from `members`.
+
+### Changed (breaking) — five forms that compiled and meant nothing are refused (ADR-039)
+
+Each of these parsed, compiled with no error, and was read by nothing: no
+target emitted it and the runtime applied none of it. Each is now refused
+wherever the grammar could reach it, and `Runtime.load`, every target
+(`pcl gen`, `generate()`, `generatePrompt()`) and the document writer refuse
+an AST that carries one without having gone through `analyze()`, instead of
+running or emitting it with the form silently dropped. See
+[Refused forms](docs/reference/LANGUAGE.md#refused-forms).
+
+- **Breaking: decorators — `E_SEMANTIC_124`.** `@name` / `@name(…)` on a
+  declaration, a member, a parameter or a `fn`. A name a typo away from a hook
+  is pointed at the hook: `@onActivte(notify)` before a member used to compile
+  clean and vanish; it is now refused with "did you mean @onActivate(...)?".
+  A decorator on a `fn` was `E_SEMANTIC_065`; it is this code now. _Migration:_
+  remove the decorator; metadata a consumer reads is a property.
+- **Breaking: type parameters outside a `type` alias — `E_SEMANTIC_125`.** On
+  a `persona`, `team`, `workflow`, `skill`, `interface` or `fn` (a `fn`'s were
+  `E_SEMANTIC_065`), and type arguments on a name that is not generic:
+  `extends A<String>`, `implements I<X>`, `requires(S<N>)`,
+  `capabilities: [C<X>]`, `fuse: judge(P<X>)`. The generic `type` alias is
+  untouched. _Migration:_ remove `<…>`.
+- **Breaking: a persona declared inside another — `E_SEMANTIC_126`** (parse).
+  It existed nowhere: not in the runtime, not in any target, not even in the
+  analyzer, which never looked inside it. `pcl gen -t yaml|json` used to export
+  the outer persona with a "nested persona" warning. _Migration:_ declare it at
+  top level; `extends` to specialise, a `team` to work together.
+- **Breaking: `#Name` — `E_SEMANTIC_127`** (parse), with one message in every
+  position. As a value it was an unread property (`E_SEMANTIC_021`); in
+  `members:`, `steps:` and `escalate(…)` it was a bare "Expected identifier".
+  _Migration:_ write the name alone. A detached `#` (`# a note`) is now told
+  that `#` does not open a comment.
+- **Breaking: `skills { @lib::review }` — `E_SEMANTIC_128`** (parse). Every
+  consumer skipped the item. _Migration:_ `import { review } from
+"./review.pcl"` then `requires(review)`, or prose: `skills { "review" }`.
+- **Fixed: a top-level `@command` is no longer eaten as a decorator.**
+  `@review "x"` lost its command to a decorator attempt and left only a bare
+  string behind; an `@x` that no declaration follows is read as a command
+  (`E_SEMANTIC_026`, or the command parser's own error).
+- **Fixed: decorators before a member that cannot carry one** (`skills { }`,
+  `members: […]`, `steps:`, `verify { }`, …), before `import`, `export` or
+  `module`, or before the `}` of a body were parsed and dropped without a
+  word. They are refused at parse with the same words (`E_SEMANTIC_124`).
+- **Breaking (API): `features.decorators` and `features.async` are `false`.**
+  Both said `true` for forms the language refuses.
+- **Breaking (API): AST.** `PersonaLiteralExpression`, the `RefSkill` skill
+  item and the nested `PersonaDeclaration` persona member are gone from the
+  AST's types; `skillItemName()` returns `string`. `unwritableMembers()` no
+  longer reports nested personas.
+- **Editors.** The VS Code and Emacs grammars colour the twelve hooks and no
+  longer any `@word`; the tree-sitter grammar has no decorator, persona
+  literal, nested persona, or type parameters outside a `type` alias.
+
+### Fixed — the `pcl` command line has a formal grammar, and refuses what it does not read
+
+- **`src/grammar/commands.ebnf`** is the grammar of what a shell may pass to
+  `pcl`: every command, sub-command, positional argument and option, with its
+  value kind and closed value set. `src/cli/surface.ts` holds the same table
+  and `parseArgv`, the parser `pcl` now runs before anything else, and
+  `tests/grammar/commands-ebnf-conformance.test.ts` holds the grammar, the
+  parser, `pcl --help` and every `pcl` line of the documentation to one
+  another.
+- **Breaking: an option a command does not read is refused (exit 2).** The
+  old parser was one loop over every option of every command, so an option
+  given to the wrong command, or one that does not exist, was dropped without
+  a word — `pcl run --persona X`, which `pcl run --help` advertised, did
+  nothing. A misplaced option (`pcl --json run f.pcl`), a missing or extra
+  argument, a value outside a closed set, an option given twice and an
+  unknown command or sub-command are refused the same way, with the options
+  the command does take. Every such refusal now exits 2, where `parse`,
+  `check`, `gen`, `fmt`, `registry` and `skill` used to exit 1.
+- **`pcl check a.pcl b.pcl` checks every file** (exit 1 if any has an error);
+  the second and later files were ignored, including in the `pcl check
+src/**/*.pcl` example of `pcl --help`.
+- **`pcl cmd -Auditor` and `pcl -Auditor` keep their `-Auditor`.** Every
+  argument starting with `-` was dropped, so the deactivation lost its target.
+  In a session line, an argument with one `-` that is not `-q` is a word.
+- **`pcl registry export` and `pcl registry import` work.** Both passed an
+  unset registry path to `resolve()` and failed on every invocation; the file
+  is now `--db`, or the configured JSON-file backend. `--compress`,
+  `--pretty`, `--include-versions`, `--include-deleted`, `--merge`,
+  `--skip-duplicates` and `--compressed` — shown in `pcl --help`'s examples —
+  are read for the first time.
+- **Registry options the handlers implemented but the command line never
+  passed:** `registry search|list --type`, `--published`, `--limit`,
+  `--offset`; `registry search --tags`, `--author`; `registry info
+--show-source`; `registry init --scope`. `pcl init` reads `--description`,
+  `--author` and `--license`.
+- **Every registry handler option has a spelling:** `registry list --sort
+name|createdAt|updatedAt|downloads|stars|views` and `--order asc|desc`;
+  `registry search --field name|description|tags|skills|source` (repeatable);
+  `registry info --artifact-version <v>` — not `--version`, which is `pcl`'s
+  own and is refused after a command with a pointer to the new name;
+  `registry init --pool-size <n>` for PostgreSQL. `registry init` refuses an
+  option the chosen backend does not read (`--host` for a JSON file, `--db`
+  for PostgreSQL), where it ignored it.
+- **`registry search --field` is honoured, and pages are cut after matching.**
+  The registry's fallback search ignored `fields`, and paginated the
+  unfiltered artifacts before matching them, so a page could come back short
+  or empty while matches sat on the next one.
+- **`pcl registry init` tests the backend it saves.** Its connection test
+  opened `createBackend('local')` — the configuration already on disk, or the
+  default JSON file — so a PostgreSQL setup was "tested" against a JSON file
+  and saved untried.
+- **`pcl build --watch` rebuilds** after every change under the source
+  directory, until Ctrl+C. It was accepted and documented, and the command
+  exited after its first build.
+- **Removed, because they changed nothing:** `skill import|validate
+--recursive` (a directory is always searched at every depth; the refusal
+  says so), `skill export -v`, `pcl init --config` and `--verbose`, `pcl check --quiet` and
+  `-f`, the unreachable `interactive` and `version` init options and
+  `skill lint`'s `fix`.
+- **`pcl skill export --format claude-code|agentskills|pcl` writes three
+  formats.** It used to write the same Claude Code SKILL.md whatever was
+  asked and print the format's name over it. `agentskills` writes a SKILL.md
+  held to the Agent Skills specification (closed top-level keys, PCL's fields
+  in `metadata`, space-delimited `allowed-tools`); `pcl` writes a `skill`
+  declaration `pcl check` accepts. What a format has no spelling for is named
+  on stderr; a skill it cannot hold is refused (exit 1). `export` also reads a
+  `.pcl` file declaring one skill. Golden files and read → write → read fixed
+  points, over all 203 shipped skills, in `tests/skills/skill-formats.test.ts`.
+- **The SKILL.md reader and writer agree.** The writer serialises the
+  frontmatter as YAML (a description holding `: ` was written as invalid
+  YAML), writes `complexity` and `compatibility` (dropped before), and no
+  longer appends examples the instructions already hold (every
+  import-then-export added one copy); the reader splits a space-delimited
+  `allowed-tools` (read as one tool), reads the Agent Skills `metadata` map,
+  and keeps the `<!-- PCL Metadata -->` block out of the instructions.
+  `pcl skill validate --spec agentskills` applies the specification's name
+  rule (single hyphens, 64 characters) and length limits, the same rules
+  `export --format agentskills` holds a skill to.
+- **`docs/skills/SKILL-MARKETPLACE-GUIDELINES.md` is replaced by
+  `docs/skills/SKILL-PUBLISHING.md`.** It described a marketplace that does
+  not exist — a hosted catalogue, ratings, quality tiers, curation and a
+  takedown process. The new page says what `pcl skill publish` checks and
+  stores, which registries answer queries, and which checks to run first.
+- **`pcl gen --persona` or `--prompt-style` with a target other than `prompt`
+  is refused**; they were ignored. `pcl fmt --help` says the file is rewritten
+  in place, which it is (it said stdout).
+- **Shell completion is generated from the same table**: every sub-command
+  (`pcl skill` completed five of fourteen), the options of each command and
+  sub-command, and their closed values. The PowerShell script split the
+  command line on the letter `s` instead of whitespace.
+- **The documentation's command lines run.** `pcl` lines of `docs/` that the
+  CLI they describe refuses: `skill stats`, `skill report` and `skill
+convert`, which do not exist; `registry init --db-path`,
+  `--connection-string` and `--backend postgresql`; `build --minify --bundle`;
+  `skill validate --strict`; `skill publish --version`; `skill export
+x.pcl`, which reads only `.md`. Each now shows the command that exists, or
+  says that none does.
+
+### Fixed — the formal grammar describes the language PCL is; six parser and consumer divergences it surfaced
+
+- **`src/grammar/pcl.ebnf` is rewritten from the lexer and the parser.** It
+  described an imperative language — `while`, `do … while`, `try`/`catch`,
+  arrow functions, `match`, `let` — that PCL refuses, and a command grammar
+  that is not part of a file. It now specifies the declarative language
+  (`pcl_file`) and, apart, what the parser reads only so the analyzer can
+  refuse it (`parsed_file`, each form with its diagnostic). The new
+  `tests/grammar/ebnf-conformance.test.ts` runs it as a recognizer over the
+  real token stream against every example and every `pcl` block of `docs/`,
+  and checks its keyword, hook, duration, access, merge and risk lists against
+  the source, so it can no longer drift unnoticed.
+- **A call written as a workflow step is refused at compile time**
+  (`E_SEMANTIC_063`). `steps: A -> Summarize(input)` analysed clean — even with
+  `Summarize` declared nowhere — and failed at run time with "not supported by
+  the runtime".
+- **`skills { review }` is applied by the runtime.** The compiled prompt named
+  an unquoted skill and the prompt the runtime applied did not; every consumer
+  now reads skill items through one mapping (`skillItemName`).
+- **A JSON or YAML export keeps every `skills` and `tags` block.** A persona
+  with two blocks exported the last one only, while the runtime applies their
+  union.
+- **A constraint operator is exactly `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`,
+  `matches`.** `field is value` parsed and was written to JSON, whose loader
+  refused it on re-import; it is now a parse error naming `==`.
+- **`a ! b`, `a ~ b` and `a ?[ b` are parse errors**, no longer binary
+  expressions with an operator outside the AST's type; **`**` is
+  right-associative\*\*, as the lexer documented.
+- **`import REVIEWER from "…"` gets the import-form refusal**
+  (`E_SEMANTIC_114`) like `import reviewer from`, instead of a parse error on
+  `from`.
+
+### Fixed — a tool request nothing can serve fails closed; who decided an approval reaches the audit log from the CLI
+
+- **A persona that declares no capability no longer answers with an empty
+  turn when its model asks for a tool.** The send used to resolve with the
+  asking turn — empty text, finish `tool_use` — as if it were the answer. It
+  now fails closed with `WorkflowConfigurationError`
+  (`WORKFLOW_CONFIGURATION`), after one `persona:capability` record per tool
+  asked (`outcome: "undeclared"`, digests only). The same holds for a stream
+  that ends in `tool_use`.
+- **A persona that declares a capability now streams buffered.**
+  `processStream` used to stream it incrementally: the tools were offered, the
+  capability was never served, and the turn that asked for it was delivered
+  as the answer. It now runs the capability rounds and yields the answer in
+  one chunk, announced by `persona:stream-mode` with the new reason
+  `capabilities`; under `on_stream: refuse` such a persona refuses to stream.
+- **`approval:decided` is journalled at the `standard` audit level.** Only an
+  approved decision used to leave an entry (its `approval` intent); a
+  refusal, a timeout or a failed decider left none, so a "no" was not
+  attributable in the log. Every decision now carries its decider, role,
+  approver pseudonym and attestation. Hosts with an audit log will see one
+  more entry per decision.
+- **`pcl run`, `pcl repl` and `pcl cmd` take `--audit <dir>`.** The CLI could
+  not keep an audit log at all, so its approvals were never journalled, and a
+  persona asking for one — `audit_level`, risk `high` or above, `autonomous`
+  (which `--allow-autonomous` requires) — was always refused at load. With
+  the terminal approver, the session's self-attested declaration (pseudonym,
+  `--approver-role` roles, `attestation: "self"`) is written once, before
+  anything runs, as `approval:approver-declared`; a declaration that cannot be
+  written stops the session (exit code 2). The terminal approver's source
+  comment claimed this declaration was already written; it was not.
+- **`pcl repl` and `pcl cmd` ship the terminal approver** (ADR-031 D28) and
+  take `--approver-role`. A program declaring an approval used to be refused
+  at load in every session; at an interactive terminal with `PCL_AUDIT_SALT`
+  it now loads, and the REPL asks at its own prompt.
+- **`pcl repl` and `pcl cmd` take `--allow-agent-approval`**, the same opt-in
+  `pcl run` already had. A program naming `agent(P)` was refused at load in
+  every session regardless of the flag; it is now decided by `P`, exactly as
+  it is for `pcl run`. In the REPL, a pending `role(...)` or `requester`
+  approval takes exclusive control of the prompt: the next line typed decides
+  it — never the next command — and the REPL resumes reading commands only
+  once the decision is made.
+
+### Changed (BREAKING) — a host approver must say `decider: "human"`; an approval names its decider (ADR-038)
+
+An approval can now be decided by one of three deciders, written where
+`role("…")` was:
+
+```pcl
+approval {
+  default within 15m
+  role("release-manager")                  // a human holding the role (unchanged)
+  capability Deploy within 5m
+  capability Notify agent(SafetyReviewer)  // another declared persona decides
+  capability Search requester              // the human driving the session confirms
+}
+```
+
+`agent(P)` is a **filter, never human oversight**: `P` only decides (no
+capabilities, access, memory…), sees no history, answers a closed
+`{"verdict", "rationale"}` or refuses, is pinned against swap and handover,
+and the host must opt in with `createRuntime({ allowAgentApproval: true })` /
+`pcl run --allow-agent-approval`. New diagnostics `E_SEMANTIC_120`…`123`;
+`E_SEMANTIC_119` now reads "no decider" and `E_SEMANTIC_096` refuses a child
+that weakens its ancestor's decider. See
+[LANGUAGE.md](docs/reference/LANGUAGE.md#approval) and
+[Governed execution](docs/guides/GOVERNED-EXECUTION.md#an-agent-is-not-human-oversight).
+
+**Breaking for hosts — migrate your `Approver`:**
+
+1. Every `ApprovalDecision` your `decide()` returns must carry
+   `decider: 'human'`. A decision without it is now refused as `malformed`
+   — every approval your host decides is refused until you add it, and the
+   refusal reason names the field. Nothing is silently approved.
+2. `ApprovalRequest.role` is now `string | null`: `null` for a `requester`
+   request, which `request.decider === 'requester'` identifies. Answer such a
+   request with `role: null` — a role on it is a `role-mismatch`.
+3. `ApprovalRequest` gains `decider` (`'human' | 'requester' | 'agent'`) and
+   `agent`; your approver never receives an `'agent'` request.
+
+```ts
+// before
+return { verdict, role: request.role, approver, attestation: 'host' };
+// after
+return {
+  verdict,
+  decider: 'human',
+  role: request.role,
+  approver,
+  attestation: 'host',
+};
+```
+
+Also changed with it: the `approval:requested` / `approval:decided` events
+gain `decider`, `agent` (and `rationaleDigest` on `decided`), with `role`
+nullable; `HandoverPlan.approval` (on `persona:handover`) carries
+`decider` instead of `role`; the AST field `role` of
+`PersonaApprovalDeclaration`, `ApprovalEntry` and `WorkflowApprovalExpr` is
+now `decider: ApprovalDecider | null`; `ApprovalRequirement.role` is now
+`decider`. `pcl run --approver-role <role>` is now actually parsed (it was
+documented by the approver and read by nobody), and is not needed for a
+`requester` approval. A prompt or document compiled from a file that names
+only roles is byte-for-byte unchanged.
+
+### Changed (BREAKING) — a handover moves judgements, never the conversation (ADR-020 D4/D12)
+
+`runtime.handover`/`handoverTeam` no longer copy a persona's short-term
+memory to the receiver. Only `context` and `facts` move. Decided 2026-12-07,
+closing two real defects of the copy model: an erasure of the source
+(`forget`, GDPR art. 17) used to leave a copy of its words in the receiver,
+and under `store: disk(…)` a process restart gave the moved judgements back
+to the source and lost them for the receiver — both are now structurally
+impossible rather than patched case by case.
+
+Consequences:
+
+- `HandoverPlan.memoryMessages` and `.droppedMessages` are always `0`;
+  `transferredMessage`, `transferredHistoryNotice`, `MessageProvenance` and
+  `Message.metadata.provenance` are removed — nothing produces them anymore.
+- The refusal `target-holds-memory` is renamed `target-holds-judgements` and
+  narrowed: a receiver that only holds its own conversation is no longer
+  refused, only one that already holds `context`/`facts`.
+- `Runtime.getHandoverHistory()` is new: the session journal's own record of
+  who handed over to whom (ADR-020 D1), independent of what moved.
+- A receiver no longer inherits the source's prior conversation by default.
+  Use `memory { see: session }` or `share { }` if it must see what was said
+  before the handover — the own view is **not yet** computed from the
+  session journal's lineage (ADR-020 D2), which would let a receiver see the
+  source's prior turns without either declaration; that remains open work,
+  deferred because a correct implementation needs provably correct
+  epoch/lineage boundaries (it decides a GDPR erasure guarantee) that a
+  single pass could not verify.
+
+### Added (BREAKING) — lifecycle hooks name a capability (ADR-027)
+
+The twelve hooks (`@onActivate`, `@onMessage`, `@beforeMerge`, `@onStep`, …)
+were documented for a long time and existed nowhere. The parser branch could
+not be reached, so every hook failed with `Expected property name`, and
+nothing in the runtime ran one. A hook now names the **capability** it
+triggers, and the runtime triggers it from its own events. See
+[LANGUAGE.md](docs/reference/LANGUAGE.md#lifecycle-hooks).
+
+```pcl
+capability announced { input { persona: String } output { sent: Bool } }
+
+persona Reviewer {
+  intent: "Review the diff"
+  capabilities: [announced]
+  @onActivate(announced)
+}
+```
+
+- **Where each hook fires, and what it passes.** Each hook fires on persona,
+  team or workflow, as listed in the matrix. It passes a closed payload, for
+  example `persona: String, content: String` for `@onMessage`. The
+  capability's input must declare exactly that payload. `code` carries the
+  classified error code, never the message.
+- **Before hooks are preconditions.** `@onMessage` and `@beforeMerge` are
+  awaited. When one fails, times out, or returns something outside its
+  declared output, the message is not sent or the merge does not happen
+  (`HOOK_FAILED`).
+- **After hooks observe.** They never change the flow, and a failure is never
+  swallowed: every invocation is reported as `hook:invoked` with its outcome,
+  code, duration and argument/result digests. `runtime.settleHooks()` waits
+  for them, and `pcl run` does before it exits.
+- **A hook gains no right.** A persona hook names a capability the persona has.
+  A team hook names one every member has. A workflow hook names one every
+  persona the workflow can invoke has. This is checked by the analyzer, and
+  again by the runtime at `load()`.
+- **From the declaration only.** The runtime binds hooks once; a host cannot
+  add, replace or remove one. On a locked persona, `@onActivate`,
+  `@onDeactivate`, `@onSpawn` and `@onDespawn` are refused (`E_SEMANTIC_076`):
+  it is never activated, deactivated, spawned or despawned.
+- **Bounded.** A hook never fires inside a hook (depth one), and each
+  invocation is bounded to 10 s.
+- **Documents.** JSON and YAML write `hooks: { onActivate: announced }` on the
+  persona, the team and the workflow, and read it back. The export no longer
+  reports hooks as lost. TypeScript and Markdown carry them; the prompt does
+  not.
+- **Editor.** Hover after `@` shows a hook's payload and timing. Completion
+  proposes only the hooks that fire on the enclosing entity.
+- **Breaking.** A hook with a body, `@onActivate { … }`, is refused
+  (`E_SEMANTIC_075`), because a body is code in a `.pcl` file. Move the code
+  to `capabilities/<name>.ts` behind a `fn` or a `capability`, and name it.
+- **New diagnostics.**
+  - `E_SEMANTIC_075`: a hook with a body.
+  - `E_SEMANTIC_076`: a hook on an entity where it never fires.
+  - `E_SEMANTIC_077`: a target that is not a capability, or whose input is
+    not the payload.
+  - `E_SEMANTIC_078`: a capability the entity does not have.
+  - `E_SEMANTIC_079`: the same hook twice on one entity.
+
+### Added (BREAKING) — `import` resolves a file of the project (ADR-037)
+
+`import { A } from "./lib.pcl"` used to bind `A` to a placeholder typed `Any`,
+and nothing opened the file: an imported persona could not be a team member,
+and at run time it did not exist. The import is now resolved. See
+[LANGUAGE.md](docs/reference/LANGUAGE.md#imports).
+
+- **What it does.** An imported name is the declaration of the other file,
+  with its type: a team member, a workflow step, an `extends` parent or a
+  `fuse` judge, like a local one. What that declaration names itself (its
+  parent, its `requires`) is resolved in its own file.
+- **The path.** It is relative to the importing file, must be a `.pcl` file,
+  and must stay inside the project. The check is the same as for capability
+  implementations: links are followed, and the path must match the file's
+  case exactly.
+- **Visibility.** Only `export`ed (or `pub`) top-level declarations are
+  importable.
+- **Errors.** Each file is checked for itself and reported against itself.
+  A cycle is refused at the import that closes it.
+- **Where it works.** `pcl check`, `pcl gen`, `pcl build`, `pcl run`,
+  `pcl serve`, the session, hot reload and the language server use the same
+  loader. The language server reads open buffers, publishes errors against the
+  imported file, and re-analyses importers when an imported file changes.
+  Hot reload watches the imported files too.
+- **Loaded program.** It is every declaration of the closure, dependencies
+  first, in one namespace. Structured targets carry the imported declarations,
+  so the document reads back on its own. The prompt target emits the entry's
+  own personas.
+- **BREAKING:**
+  - default and namespace imports, `import { A as B }`, `export { A as B }`,
+    `import type`, re-exports and `export default` are refused
+    (`E_SEMANTIC_114`);
+  - a name declared in two files loaded together is refused
+    (`E_SEMANTIC_115`);
+  - an `import` analysed without a file around it (HTTP body, registry
+    artefact) is refused (`E_SEMANTIC_110`);
+  - `Runtime.load` refuses a program that still carries an `import`.
+- New codes `E_SEMANTIC_110` … `116`.
+
+### Changed (BREAKING) — the type system resolves what it parses
+
+- **Generic aliases.** `type Box<T> = { value: T }` resolves `T` inside the
+  alias and only there.
+  - A reference is checked for its argument count (`E_SEMANTIC_103`) and each
+    argument against a `T extends X` constraint (`E_TYPE_003`).
+  - It is then instantiated by substitution. Defaults are supported.
+  - A `fn` signature naming a generic alias is refused with a message that
+    says generic is the reason.
+- **Alias order and cycles.** Aliases may refer to each other in any order. An
+  alias defined in terms of itself is refused (`E_SEMANTIC_107`): directly,
+  through other aliases, through a field (optional or not), through `Array`,
+  or through its own instantiation.
+- **Nested type arguments.** `Array<Array<Int>>` and `>>>` parse: a compound
+  `>` token is split where a type list closes. `[]` follows any type, so
+  `(String | Int)[]` and `{ a: Int }[]` parse.
+- **Function types.** `(x: Int) -> T` is refused by the parser
+  (`E_PARSE_003`). It used to build a function type with its parameters thrown
+  away.
+- **Diagnostic codes.** `E_TYPE_001` is no longer the analyzer's default code;
+  every diagnostic names its own:
+  - `E_TYPE_002` for any undeclared name;
+  - `E_SEMANTIC_103` for an argument count;
+  - `E_SEMANTIC_104` for a duplicate declaration.
+- **Workflow conditions are typed.** A `when` reading a field the declared
+  `input` type lacks is `E_TYPE_004`; it used to read `undefined` and skip the
+  workflow every run. `length(42)` is `E_TYPE_003`. A wrong argument count to
+  a condition function is `E_SEMANTIC_103`.
+- **Modifiers.** `priv` is refused (`E_SEMANTIC_106`): visibility is `export`.
+  So are `mut`, `static`, `abstract`, `final` and `async` on anything but a
+  `fn`, which nothing read.
+- **Language server.** The export pass that ran only in the language server
+  is removed. It reported valid `export { A as B }` and module exports as
+  undefined, and warned on every `export`. The `modulePath` analyzer option
+  and the module-tracking types behind it are removed.
+- **`pcl gen file.yaml`.** It now reads the file by its format, as `pcl check`
+  does.
+
+### Added — the lock, and governed handover of a persona or a team (ADR-016)
+
+A persona can be sealed in its file, and a session can move from one persona —
+or team — to another without losing its memory. See
+[LANGUAGE.md](docs/reference/LANGUAGE.md#the-lock) and the
+[governed execution guide](docs/guides/GOVERNED-EXECUTION.md#sealing-a-persona-and-handing-over).
+
+- **`lock: "reason"` / `lock: true`.** Declared in the file and nowhere else:
+  no command, option or API acquires or lifts it. From its installation a
+  locked persona is active and refuses every mutation path — `configure` and
+  the setters, `restore`, `activate` / `deactivate`, `spawn` / `despawn`,
+  re-declaration (`replacePersona(s)`, `load`, hot reload), `reset`, a handover
+  away from it — with a `LockedPersonaError` carrying the reason, audited as
+  `persona:lock-refused`. Every `/persona` command that would touch it is
+  refused whole before it runs. A child of a locked persona is locked.
+- **A locked member seals its team.** `setMembers`, `configure`, unloading,
+  re-registering, re-declaring and handing the team over are refused.
+- **`runtime.handover(from, to)`** moves short-term memory, context and facts;
+  the receiver keeps its own declaration and statistics stay on each persona.
+  The history arrives sanitised, escaped, delimited and attributed, and the
+  receiver's prompt states it is a record, not an instruction. The rights
+  delta (`gained`, `lost`, `unchanged`, `undecided`) over tools and access
+  rules is in the result and in `persona:handover`; an escalation is
+  permitted and reported as a warning.
+- **`runtime.handoverTeam(from, to, { map })`** keeps shared members, moves
+  mapped ones, drops — and discards the memory of — members only in `from`,
+  and starts members only in `to` empty (`team:handover`). Both handovers are
+  atomic, with `canHandover` / `canHandoverTeam` dry runs, and refuse with a
+  `HandoverRefusedError` naming the step.
+- **Commands:** `/persona handover A -> B`, `/persona team handover T -> U A=C`.
+  `/persona explain` shows the lock and any transferred history.
+- **Targets:** the TypeScript config and the Markdown page carry the
+  effective lock; JSON, YAML and Markdown frontmatter read `lock:` back.
+- **Removed:** `PersonaInstance.registerHook`, which stored handlers nothing
+  ever called.
+- **Behaviour change:** `Runtime.setDefaultProvider` after `load` is refused
+  when a locked persona would receive the provider — set it before loading.
+- New codes `E_SEMANTIC_073` (a lock that means nothing) and `E_SEMANTIC_074`
+  (`lock: false` under a locked ancestor).
+
+### Added — resource authorization: `access { }` (ADR-015)
+
+A right is now over a resource, not only over a tool name. `tools.allowlist`
+still decides which capability is offered; `access { }` decides what each may
+be **called with**, at the one place a model-produced resource crosses PCL's
+boundary — a capability argument, before the handler runs. See the
+[access control guide](docs/guides/ACCESS-CONTROL.md) and
+[LANGUAGE.md](docs/reference/LANGUAGE.md#resource-authorization).
+
+- **Resource types** in capability shapes: `Path`, `Path<read>`,
+  `Path<write>`, `Url`, `Host`, `Port`, `Protocol`, `Endpoint`,
+  `Resource<K>`, `Topic`. An argument typed `String` is outside authorization,
+  and `pcl check` says so when a rule governs nothing (`E_SEMANTIC_066`).
+- **`access { path { … } url { … } … }`** with a closed, linear predicate
+  vocabulary (`exact`, `one_of`, `under` — segment-aware — `prefix`,
+  `suffix`, `glob`, `matches`, `host`, `scheme`, `port`, `range`, `cidr`,
+  `private_networks`). Canonicalise → deny → allow → refuse; a kind with no
+  block refuses. The handler receives the canonical value.
+- **Canonicalisation** specified per type: lexical `..`, NFC, Windows device
+  names, trailing dots, 8.3 names, UNC; WHATWG URLs with IDNA hosts, IP
+  literals in one notation, userinfo and encoded separators refused.
+- **`matches`** is fenced twice: backreferences, lookarounds and nested
+  quantifiers are refused at analysis (`E_SEMANTIC_069`); accepted patterns run
+  as an automaton under a step budget that refuses when exhausted.
+- **Resolvers** (`resolve_with "id"`) decide what syntax cannot — symlinks,
+  DNS — and fail closed. Required for write containment and
+  `deny private_networks` (`E_SEMANTIC_070`). Three sources, one id each:
+  - **built in**: `fs.realpath-inside-root` (realpath of root and target, a
+    not-yet-written file through its nearest existing parent, dangling links
+    refused, case-exact comparison) and `net.resolves-public` (every resolved
+    address must be public unicast, IPv4 and IPv6, embedded IPv4 included) —
+    nothing to register;
+  - **project**: `capabilities/<id>.resolver.ts|.js|.mjs|.cap.json`, found by id
+    and confined like a `fn` implementation, loaded by `pcl run`, `serve` and
+    the REPL;
+  - **host**: `createRuntime({ resolvers: new ResolverRegistry([...]) })`.
+    An id from two sources is refused, never overridden (`E_SEMANTIC_109`); an
+    id no source provides is `E_SEMANTIC_108`. `pcl eval` scripts every verdict
+    and never runs a resolver for real.
+- **`subject: verified_by "id" on_request`** verifies the request before any
+  provider call; a refusal throws `PersonaRequestRefusedError`.
+- **Inheritance narrows** access (`E_SEMANTIC_072`); every decision is audited
+  as `persona:access` with a digest, never the value, unless the file declares
+  `audit_values: true`.
+- Every target carries it: prompt (same words as the runtime), TypeScript and
+  JavaScript configs, JSON, YAML and Markdown frontmatter (lossless round
+  trip), a Markdown table; `explain` prints the effective surface; the LSP
+  completes and documents the vocabulary; `pcl eval` scripts resolver verdicts.
+- New diagnostics: `E_SEMANTIC_066`–`072`, `E_SEMANTIC_100`, `E_SEMANTIC_108`,
+  `E_SEMANTIC_109`.
+- **Fixed**: `pcl fmt` rewrote text inside string literals
+  (`"https://a.com"` → `"https: //a.com"`, `"C:\\Data"` → `"C: \\Data"`) and
+  split `Module::Name`; it now formats code only.
+
+**Migration**: a persona naming a resolver that is neither built in, in the
+project, nor registered by the host is refused at load — by design. A host that
+registered its own resolver under `fs.realpath-inside-root` or
+`net.resolves-public` must rename it: `createRuntime` refuses the collision. Nothing changes for a
+persona without `access { }` whose capabilities take no resource-typed
+argument.
+
+### Added (BREAKING — `pcl serve`: the MCP and HTTP servers have a launcher, and the HTTP registry authorizes per object and per function)
+
+`src/mcp` and `src/http` were written and tested, and nothing started them
+(ADR-033).
+
+- **`pcl serve mcp <file>`** compiles a PCL file as `pcl run` does and serves
+  its personas, teams and workflows to an MCP client over stdio (protocol
+  2025-06-18 or 2024-11-05). stdout carries JSON-RPC frames only. Tools:
+  `persona_list`, `persona_get`, `team_list`, `team_get`, `workflow_list`, and
+  — only when `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set —
+  `persona_execute`, `team_execute`, `workflow_run`. Resources
+  `pcl://persona/{name}` and `pcl://team/{name}`. Client configuration:
+  `"command": "pcl", "args": ["serve", "mcp", "/path/to/file.pcl"]`.
+- **`pcl serve http [--host] [--port]`** starts the registry on
+  **127.0.0.1:3000** (it bound every interface by default), with the ADR-014
+  preflight, and stops gracefully. Exit codes 0 / 1 (cannot listen) / 2
+  (configuration refused).
+- **`@pcl/sdk/mcp`** is an exports subpath, as the MCP documentation promised.
+
+**Breaking — HTTP authorization.** An unpublished artifact, its versions and
+its PCL source were served to anyone on four read routes (the `userId` passed
+to the read was never read), and the operator surfaces were open to any
+registered account (registration is open).
+
+- An unpublished artifact, and every version of it, answers **404** to anyone
+  but its author on every route — read, list (and its `total`), download,
+  star, update, delete, version create/update/delete. An unpublished version
+  of a published artifact is visible to the author only; `latest?published=false`
+  widens the answer for the author only.
+- A version download is checked against the artifact in its path.
+- `/health/status`, `/health/components*`, `/profiler/*`, `/costs/*` and
+  `/slo/*` require the **`operator`** role, held only by the account
+  `PCL_HTTP_OPERATOR_USERNAME`, `_EMAIL` and `_PASSWORD` name (all three or
+  none; the account is created before the server listens). Without one, they
+  answer 403 to everyone. Liveness, readiness and `/metrics` stay anonymous.
+- Roles are read from the user store, not from the token; a token for a
+  subject the store does not know is refused; access and refresh tokens carry
+  their kind and are no longer interchangeable (a 30-day refresh token used to
+  authenticate every route, and still did after logout); HS256 is pinned.
+- A token presented on a read route and not verifying is refused (401)
+  instead of being read as anonymous.
+- `expiresIn` reports the configured access-token lifetime (it said 3600
+  while tokens lived 24 h); `JWT_EXPIRES_IN` / `JWT_REFRESH_EXPIRES_IN` that
+  are not `<number><s|m|h|d>` refuse the start.
+- A login for an unknown user costs the same bcrypt work as a wrong password.
+- `/version` no longer reports the Node.js version. Every version the server
+  and the observability layer report — `/version`, `/health`,
+  `/health/status`, the telemetry resource, the meter and tracer scopes — is
+  the package version, from one source (`src/package-version.ts`); they said
+  `1.0.0` unless the process was started through npm.
+- The Prometheus exporter binds **127.0.0.1** by default, fixed in
+  `initTelemetry` itself (it bound `0.0.0.0` for every caller);
+  `METRICS_HOST` opens it. `METRICS_PORT` is honoured (it was read into an
+  option the exporter ignores).
+- `pcl registry init --password` is refused (exit 2): a secret on the command
+  line is in the shell history and the process list, and `init` then wrote it
+  to the configuration file and printed it. The PostgreSQL password is read
+  from `PCL_REGISTRY_PASSWORD`; a configuration file that still stores one is
+  refused with that instruction.
+- Shell completion offers every command `pcl` dispatches (`eval`, `cmd`,
+  `keygen`, `sign`, `verify` and the aliases were missing), generated from one
+  table that a test checks against the dispatcher.
+- `dist/http/server.js` is no longer built: run `pcl serve http`. `HOST` and
+  `PORT` were never read; `.env.example` no longer lists them.
+- The OpenAPI document covers every route with the access it requires, and
+  is tested against the live router in both directions.
+- `examples/rest-api-wrapper.ts` and `examples/openapi-spec.yaml` are removed.
+  The wrapper did not type-check, and what it showed was an unauthenticated
+  public endpoint that executes personas on the host's API key and passed a
+  client-supplied `context` into message metadata — a cost-abuse and
+  injection surface, not a pattern to copy. Local AI clients use
+  `pcl serve mcp`; a remote execution endpoint needs the authorization
+  deferred to the Enterprise edition.
+
+**Breaking — MCP conformance.**
+
+- `capabilities` is an object (it was an array no client reads, so clients
+  saw no tools); `initialize` negotiates the revision instead of refusing it;
+  notifications are no longer answered; `ping` is answered;
+  `resources/templates/list` exists; `resources/read` returns `{ contents }`.
+- Tool names are `persona_execute` etc. — `persona/execute` is rejected by
+  clients that forward tools to a model. Arguments are validated before a
+  handler runs, without coercion; an undeclared argument (such as the
+  `context` the execute tools took and ignored) is refused with -32602, as is
+  an unknown tool.
+- No error sent to a client carries a message, a path or a stack from inside
+  the server (`error.data.stack` did). A failing tool reports `isError`.
+- `notifications/cancelled` cancels a running call; a frame that is not JSON
+  is answered with -32700; batches are refused; a stdio line is bounded
+  (4 MiB).
+- `McpMethod` lists only what is served or sent: `Shutdown`, `Initialized`,
+  subscription, logging and progress members are gone; `Ping`,
+  `ResourcesTemplatesList`, `NotificationInitialized` are added. The client
+  sends `notifications/initialized`, no longer sends `shutdown` (its
+  `shutdownTimeoutMs` option is gone), answers `ping`, and cancels a request
+  that times out.
+- `HttpSseTransport` is removed: it posted to `/mcp/request` and read
+  `/mcp/events`, which no MCP server serves. `StreamableHttpTransport` is the
+  client transport for remote servers (https, or http to loopback).
+- Types: `McpServerInfo`, `McpClientInfo`, `McpCapability` and the `McpServer`
+  interface are replaced by `McpImplementation`, `McpServerCapabilities`,
+  `McpClientCapabilities`; `PclMcpServer.handleRequest` is `handleMessage`;
+  a tool handler receives `(args, { signal })`.
+
+### Added — editor support beyond VS Code, all driven by `pcl-lsp`
+
+A tree-sitter grammar (`extensions/tree-sitter-pcl`: highlights, folds, indents,
+locals and a corpus), a Neovim module, an Emacs `pcl-mode` and a JetBrains
+LSP4IJ template now sit beside the VS Code extension. Each one launches
+`pcl-lsp --stdio`; none embeds an analysis of PCL. Setup for every editor:
+[editor support](docs/guides/EDITORS.md).
+
+- `pcl-lsp` with no transport flag used to crash with "Connection input stream
+  is not set" and a stack trace; it now speaks stdio, which is what every
+  editor uses. An explicit `--stdio`, `--node-ipc`, `--socket` or `--pipe`
+  still wins.
+- The VS Code extension looked for the server at `extensions/dist/lsp/server.js`,
+  a path that stopped existing when the extension moved under `extensions/`. It
+  now resolves the `pcl.server.path` setting, then the repository build, then
+  `pcl-lsp` on the PATH.
+- The VS Code TextMate grammar knew 25 of the lexer's 123 keywords and coloured
+  words that are not PCL (`case`, `include`, `extend`, `mixin`, `self`). It
+  now covers all of them, and `tests/editors/editor-keyword-coverage.test.ts`
+  fails, naming the word, when the lexer gains a keyword the editors lack.
+- Not verified on the host this was written on (no npm registry route, no C
+  compiler, no Neovim, Emacs or JetBrains IDE): `tree-sitter generate` and
+  `tree-sitter test`, the Lua and Emacs Lisp files in their editors, the LSP4IJ
+  template and the `.vsix` build. The guide lists each command.
+
+### Added — a workflow step can be routed: `route(R)` and `request { }`
+
+A `router` could only be reached from host TypeScript (`sendVia`): a workflow
+step named its persona statically, and a run carried no request classification
+at all. A workflow now declares the request it serves and lets a router pick
+who runs a step (ADR-019):
+
+```pcl
+workflow BillingTriage {
+  request { topic: "billing" }
+  steps: route(Support) -> Writer
+}
+```
+
+- `request { topic, tags, priority }` declares defaults; a host passes its own
+  with `runWorkflow(name, input, { request })`. The caller's values win field
+  by field (`tags` replaces, never merges), the result is validated before the
+  first step and **frozen for the whole run** — no step can change who a later
+  step reaches.
+- `route(R)` resolves once per step occurrence, before the first attempt:
+  retry and escalation replay the chosen target. One `router:selected` event
+  per routed step, now carrying `runId` and `stepId`; the step record has
+  `type: 'route'` and names router and target.
+- New diagnostics: `E_SEMANTIC_053` (`route()` names something that is not a
+  router), `E_SEMANTIC_054` (a `request { }` or a field nothing reads),
+  `E_SEMANTIC_055` (a router whose every branch names one target). Bad fields
+  inside `request { }` reuse `E_SEMANTIC_051`.
+- All four document targets carry it — JSON/YAML `{ type: route, router }`
+  and `request`, TypeScript `route:R` and `request`, Markdown a decision node
+  and a _Request_ line — and **no** resolved target. The prompt target emits
+  nothing, as for `gate(…)`.
+
+**Behaviour change.** The message a workflow sends to each persona or team step
+used to carry an empty `metadata: {}`. It now carries the run's `topic`, `tags`
+and `priority`. Anything that reads `message.metadata` inside a step sees them —
+in particular a team's `delegate { }` block now delegates inside a workflow
+whose run carries a matching topic, as it always did on a direct send.
+
+### Added — literal types
+
+`"success" | "failure"`, `404`, `true` are types. The language reference said
+they did not parse, while the API reference showed one; they now parse in any
+type position, alone or in a union with any type. A literal is assignable to its
+base type and to a union that admits it, a literal written twice in one union is
+refused (`E_SEMANTIC_104`), and a workflow condition comparing a value to a
+literal outside its declared set is refused (`E_TYPE_003`). In a capability or
+`fn` signature a literal set is offered to the model as a JSON Schema `enum` /
+`const`, and the runtime refuses any value outside it in the arguments and in
+the result, strictly (`"1"` is not `1`). TypeScript, Markdown, JSON and YAML
+write the set, and JSON/YAML read it back. A float literal type is refused
+(`E_PARSE_003`).
+
+### Changed (BREAKING) — a type is written out, never computed
+
+`keyof T`, `typeof value` and `infer U` parsed into nodes the analyzer resolved
+to `Any`, and conditional, mapped and template literal types failed with a bare
+"Unexpected token". All six are now refused by the parser (`E_PARSE_003`) on the
+construct, with a message naming what to write instead — an explicit `type`
+alias, an object type, or an `enum` — and parsing resumes at the next
+declaration. The six AST node types are removed from the public `TypeNode`
+union.
+
+### Fixed — a workflow `merge(mode)` step merges, and workflows survive an export
+
+- **`merge(mode)` as a workflow step was a pass-through** whatever the mode:
+  `(A || B) -> merge(consensus)`, documented in the language reference,
+  returned the parallel block's array unchanged. It now merges the outputs of
+  the parallel (`||`) or accumulate (`>>>`) block right before it with the
+  same rule a team applies (`consensus`, `append`, `compare`, `vote`,
+  `random`). **BREAKING for files that used another mode:** `primary`,
+  `majority`, `weighted`, `dissent`, `roundrobin`, `chain` and `debate` need a
+  primary, a confidence, weights, a conflict order, a request count or a
+  sequence that a step output does not have, and are now refused
+  (`E_SEMANTIC_102`), as is a merge step with no block before it
+  (`E_SEMANTIC_101`).
+- **Workflows were dropped on re-import.** `workflows` was a program key
+  nothing read: `pcl gen --target json|yaml` wrote every workflow and reading
+  the document back produced a program with none. JSON and YAML program
+  documents (and a Markdown frontmatter program) now read workflows back, and
+  write → read → write is a fixed point.
+- **Workflow properties were dropped from every export** — `version` and
+  `description`, which the registry reads, included. Literal-valued
+  properties are now written under `properties` and read back; one with no
+  document spelling (a type annotation, an expression) is named on stderr by
+  `pcl gen`.
+- **BREAKING — a workflow property must be one something reads.** Any name
+  used to compile and do nothing; now only the registry metadata (`version`,
+  `description`, `author`, `authorEmail`, `organization`, `license`, `slug`)
+  and the free-form `metadata { }` are accepted, and anything else — `name`
+  included — is refused (`E_SEMANTIC_105`) with a did-you-mean.
+- **`pcl run --request key=value`** (repeatable) hands a run its request
+  metadata from the command line — `topic`, `priority`, one `tags=` per tag —
+  validated by the runtime before any step runs. `route(R)` could only see
+  caller metadata through the API before.
+- **A structured workflow type was exported as `Unknown`.** `input: { text:
+String }` was written as `input: Unknown`; every type is now written as its
+  PCL source (quoted in YAML when a YAML reader would misread it).
+
+### Changed (BREAKING — `fn` declares a capability implemented in your project, and the imperative surface is refused)
+
+A `fn` with a body used to parse, lose its body in silence, and pass
+`pcl check`. The TypeScript target then emitted an **exported function whose
+body was `throw new Error("Not implemented")`**: it compiled, it exported, and
+it threw when called. The same was true of every imperative construct the
+grammar accepted — `try`/`catch`, `match`, `for`, `while`, `let`, arrow
+functions — each parsed, was discarded, and was followed by `✓ Check passed`.
+A file that "passed" with half of it thrown away is worse than an error,
+because it believes it was verified.
+
+PCL accepts a construct only when its worst-case cost and its observable effect
+can be decided at compile time (ADR-025). It no longer parses-and-ignores:
+
+- **`fn` is a signature, and its code lives in your project (ADR-026).** It is
+  the function-shaped spelling of a `capability`: `fn scan(url: String, depth:
+Int?) -> { findings: Array<String> }`. Inside a persona it declares the
+  capability and grants it to that persona. The code is **one file per name** in
+  the project's `capabilities/` folder (or the folder `pcl.json` names in
+  `capabilities.dir`): `<Name>.ts`, `.js` or `.mjs` with a default-exported
+  handler, or `<Name>.cap.json` — `{ "run": ["python3", "scan.py"] }` — for a
+  process in any language, speaking one JSON request on stdin and one JSON
+  response on stdout, with no shell, a minimal environment, and a time and
+  output bound. Arguments are validated before the call and the result after it,
+  like every capability. See
+  [Declared capabilities](docs/reference/LANGUAGE.md#declared-capabilities).
+- **A `fn` with no file behind it fails `pcl check`.** `E_SEMANTIC_061` names
+  every path it looked for. The same question is asked by `pcl build`, `pcl run`,
+  `pcl sign`, the REPL, the editor, hot reload and `pcl eval` — which checks the
+  file exists and never runs it. A `.pcl` checked outside any project (from a
+  registry, an HTTP body, an unsaved buffer) therefore has its `fn` declarations
+  refused: there is nothing to invoke.
+- **New diagnostics.** `E_SEMANTIC_060` (a `fn` with a body), `062` (a `fn` and a
+  `capability` of one name, or two implementation files for one name), `065` (a
+  signature that cannot be a shape: `-> Int`, `Map<…>`, a default value, `async`,
+  a type parameter), `063` (an imperative construct) and `064` (`let`, `const`,
+  `var`). Each names the declarative form that replaces the construct.
+- **Refused instead of ignored** (`E_SEMANTIC_063`): `try`/`catch`, `throw`,
+  `return`, `match`; `if`, `for`, `while` and `loop { }` as statements; `break`,
+  `continue`; anonymous and arrow functions; assignment, `++`, `--`, `await`,
+  `yield`; `a ? b : c` and index access; an expression written as a statement;
+  `export Name` without braces. `E_SEMANTIC_064`: `let`, `const`, `var`, in a
+  file, a block, a module, an `export`, and in a persona, team, skill or workflow
+  body — where `let y = 1` used to be read as two properties named `let` and `y`.
+- **The TypeScript target no longer emits a function for a `fn`, nor a variable.**
+  A `fn` is emitted exactly as the equivalent
+  `capability`: `<Name>Input`, `<Name>Output` and a `<Name>Handler` type.
+  JSON, YAML, Markdown and the prompt carry the shapes. Eleven AST node types the
+  parser never produced (`AwaitExpression`, `YieldExpression`, `TryExpression`,
+  `SequenceExpression`, `DoWhileStatement`, `EmptyStatement`, `WithStatement`,
+  `WorkflowLiteralExpression`, `OrPattern`, `TuplePattern`, `TypePattern`) are
+  removed from the exported AST types.
+
+Also fixed in the same pass: `pcl run` never loaded the implementation of a
+`fn`; `depth: Int?` as a parameter and `{ a: T, b: U }` in a type did not parse,
+and `type R = { a: Array<String> }` reported `Unknown type: Array`; hot reload
+would have kept validating a changed `fn` against its old signature, and now
+refuses a signature change; a `capabilities` folder that is a symbolic link
+leading out of the project was accepted; a subprocess that ignored `SIGTERM`
+outlived its bound; the editor lost every diagnostic on a `file:///` URI with no
+drive letter.
+
+**Breaking.** A file that declared a `fn` with a body, used `let`, `const` or
+`var`, or relied on any construct listed above fails `pcl check`. Migrating, per
+construct:
+
+| Before                        | After                                                                                    |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `fn analyze(x: String) { … }` | `fn analyze(x: String) -> { result: String }`, and the body in `capabilities/analyze.ts` |
+| `let tone = "formal"`         | write the value where it is used: `tone: formal`                                         |
+| `try { … } catch (e) { … }`   | `retry: { … }`, `fallback: Persona`, `on_failure: fail` or `escalate(Persona, N)`        |
+| `if … { … }`, `match`         | a workflow `when:` or `if <condition> then A else B` step; a `router` to pick a persona  |
+| `for` / `while`               | `loop A times N` or `A <->(N) B` (`N` between 1 and 100)                                 |
+| `export Name`                 | `export { Name }`, or `export persona Name { … }`                                        |
+
+A `fn` now needs a project: put a `pcl.json` (or a `.pcl/` folder) at the root.
+The TypeScript target emitted a function for your old `fn`; replace the call
+sites with the generated `<Name>Handler` type and register an implementation
+(`createRuntime({ capabilities })`) or let `pcl run` load `capabilities/`.
+
+### Fixed (BREAKING — an exported declaration was neither loaded nor checked)
+
+`export` is a visibility; it was behaving like a deletion (ADR-035). Measured:
+`export persona P { … }` and `export capability C { … }` passed `pcl check`, the
+runtime loaded neither, and the JSON target emitted an **empty document**. An
+`export team T { members: [Ghost] }` and a `team` written inside a `module`
+passed the analyzer with an undeclared member. And `pcl gen` generated without
+analyzing — the defect `pcl build` had until it was fixed.
+
+An exported declaration is now checked, loaded and emitted exactly as if it were
+not exported, in a module as well as at the top level, by the runtime, hot
+reload, `pcl sign`, `pcl registry create`, the command families and all the
+generation targets. A team that is exported, or written inside a `module`, is
+checked for unknown members. `pcl gen` now analyzes before it emits, with the
+project resolver, and refuses what `pcl check` refuses (exit code 1).
+
+**Breaking.** A file that passed because its exported or in-module team named an
+unknown persona now fails with `E_TYPE_002` — name the member or declare it. A
+file that `pcl gen` used to emit despite diagnostics is now refused. A host that
+relied on an exported persona being absent from the runtime will find it loaded.
+See [Modules and `export`](docs/reference/LANGUAGE.md#modules-and-export).
+
+### Added — the sealed audit log (ADR-029)
+
+PCL had no audit log: the session's `audit on` kept 500 entries in memory, the
+run recorder covered workflows only, and the file logger wrote in batches that
+could be lost and rotated old files away. Nothing was persistent, nothing was
+tamper-evident, and nothing could verify a log.
+
+`createRuntime({ audit: createAuditLog({ sink: new DirectoryAuditSink(dir) }) })`
+now journals every governed effect — capability calls, access decisions, lock
+refusals, handovers, contract failures, gates, hooks, custom merges, commands,
+and under `full` model calls — **before** it happens, in a SHA-256 chain whose
+entries carry digests, never content. When an entry cannot be written the
+effect does not happen (`AuditUnavailableError`, code `AUDIT_UNAVAILABLE`).
+
+- `pcl audit seal` signs the chain head with the ADR-012 hybrid signature
+  (the runtime holds no private key); `pcl audit verify` finds a modified,
+  removed, reordered or inserted entry, a cut head, a tail cut after a seal, a
+  forged anchor; `pcl audit purge` applies a retention declared on the log,
+  behind a signed purge record. By default PCL never deletes anything.
+- A user is recorded as HMAC-SHA-256 of their id under a host key
+  (`audit.runAs(userId, …)`), never in clear.
+- The ARAL section `audit: { auditability: { audit_level, record_tool_calls } }`
+  is now **applied**: it decides what is journalled for a persona, can only
+  raise the host's floor, and only tightens down an inheritance chain. New
+  diagnostics E_SEMANTIC_087 (malformed), 088 (contradiction), 089 (a child
+  relaxing its ancestor). **Breaking**: a persona declaring `"standard"` or
+  `"full"` no longer loads in a runtime without an audit log.
+
+See the [audit log guide](docs/guides/AUDIT-LOG.md).
+
+### Fixed (BREAKING — lexer diagnostics, `$` in identifiers, and `errorRecovery: false`)
+
+- "Unexpected character" named the character **after** the offending one
+  (`persona T€st` reported `'s'`), and split a character outside the BMP into
+  two halves. It now names the character itself, whole, at its own column.
+- A bad escape in a **closed** string (`"a\qb"`) was followed by a spurious
+  E_PARSE_005 "Unterminated string literal": the scan stopped at the escape,
+  read the rest of the string as code and its closing quote as a new string.
+  The literal is now read to its end: one E_PARSE_004 per bad escape, and
+  lexing resumes after the string. The same holds in template strings.
+- **Breaking.** `$` was accepted in identifiers, against the documented grammar
+  `Identifier ::= [a-zA-Z_][a-zA-Z0-9_]*`. No shipped file used it. It is now
+  refused (E_PARSE_003) with that grammar and the place `$` belongs: `${…}` in a
+  template string.
+- `parse(source, { errorRecovery: false })` **threw** its first refusal — a
+  plain PCLError object, not an `Error` — out of an API whose contract is a
+  `Result`. It now returns `Err` with that refusal; so do `parseProgram`,
+  `parseExpression`, `parseType`, `parseWorkflowSteps` and `Parser#parse`,
+  which all go through the same entry point.
+- **Breaking.** `parseProgram()` returned `Ok(program)` whatever the parser
+  reported, dropping the errors, and `transpile()`, built on it, emitted a
+  document silently missing the declaration that failed to parse. Both now
+  answer `Err` with the parse errors: `Ok` means the parser reported nothing.
+  `parseExpression()` and `parseType()` likewise no longer answer the part that
+  parsed when what follows it does not. `parse()` is unchanged: it returns `Ok`
+  **with** its diagnostics, which the caller reads.
+- **Breaking.** `transpile()` parsed and emitted without analysis, so a file
+  `pcl check` refuses — an unknown team member, a `fn` with no implementation —
+  produced an artefact anyway. It now compiles first (parse and analysis),
+  answers `Err` with every diagnostic and emits nothing, as `pcl gen` does
+  (ADR-035 D4); it emits the program as loaded. `compile()`, `transpile()` (a
+  new third argument) and `execute()` take the analyzer's options, so a host
+  can pass `capabilityImplementations`, `imports` or `hostResolverIds`;
+  `AnalyzerOptions` is exported. `transpile()` no longer passes the target name
+  as the source file name.
+
+### Added (BREAKING — PQL: JOIN, WITH, GROUP BY, window functions, and a bound decided before evaluation)
+
+PQL, the `query` command family, read one table with a chain of comparisons.
+Everything else a query language is for was refused with a wrong message
+(`SELECT COUNT(*)` answered "A query needs FROM"), and part of what it accepted
+answered wrongly: `a AND b OR c` was read `a AND (b OR c)`, so
+`tone == formal AND name == Critic OR name == Writer` returned nothing instead
+of `Writer`.
+
+PQL now has `JOIN` (inner and left, along the relations the schema declares),
+non-recursive `WITH`, `GROUP BY` / `HAVING` with `COUNT`, `SUM`, `AVG`, `MIN`,
+`MAX`, window functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, running
+aggregates over `PARTITION BY` / `ORDER BY`), `NOT`, parentheses, `IS NULL`, and
+thirteen tables — the runtime's, the relation tables `team_members`,
+`persona_skills`, `persona_tags`, the workflow `runs` in progress, the
+registry's `artifacts`, and the session's `trace`, `audit` and `history`.
+
+Every query is resolved against a closed, typed schema before a row is read,
+then its worst-case row count is computed from the table sizes; above 10 000
+rows at any step it is refused before evaluation. `WITH RECURSIVE` is refused:
+its cost is only known by running it. Every SQL construct PQL does not carry
+is refused by name with the spelling that does the job. See
+[COMMANDS.md](docs/reference/COMMANDS.md#query-pql).
+
+A condition may compare two columns of one row (`activations > tokens`,
+`m.position == t.members` across a join, two aggregates in `HAVING`); both must
+have the same type, or the query is refused with `E_TYPE_001` naming them.
+
+**Breaking.** On the right of a comparison a bare word is now a **column**, and
+text is quoted: `tone == "formal"`, not `tone == formal` — which is refused with
+`E_TYPE_002` and that correction. Equality is strict (`name == "auditor"` no
+longer matches `Auditor`); a literal must have the column's type (`tokens == "3"` is refused);
+`in` takes a list; `LIMIT` above 500 is refused instead of clamped, and a result
+above 500 rows without `LIMIT` is refused instead of cut; a comparison with a
+missing value no longer matches `!=`; `query run` and `query list` followed by
+a query are refused instead of ignoring it.
+
 ### Fixed (BREAKING — a persona's memory recorded only the questions it was asked)
 
 `memory.shortTerm` held the **incoming** side of a conversation and nothing

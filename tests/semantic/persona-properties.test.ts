@@ -128,14 +128,28 @@ describe('Persona properties', () => {
       );
     });
 
-    it('says nothing about a typed field with no value', () => {
-      // `model: String` declares a field a host supplies, not a setting.
-      const { warnings } = persona('  budget: Number');
+    // A typed field with no value was "a field a host supplies", and nothing
+    // supplies or reads one. It follows the rule a property with a value
+    // follows: an unknown key is not read; a key the runtime reads gets
+    // nothing from a type, and is refused.
+    it('reports a typed field with no value as not read', () => {
+      const { errors, warnings } = persona('  budget: Int');
 
-      expect(codes(warnings)).not.toContain(
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
-      );
+      expect(errors).toEqual([]);
+      expect(codes(warnings)).toEqual([
+        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      ]);
     });
+
+    it.each(['temperature: Float', 'maxTokens: Int', 'version: String'])(
+      'refuses `%s`: a key the runtime or the registry reads needs a value',
+      (member) => {
+        const { errors } = persona(`  ${member}`);
+
+        expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_TYPE_MISMATCH]);
+        expect(errors[0]!.message).toContain('has a type and no value');
+      }
+    );
   });
 
   describe('enum-valued properties', () => {

@@ -14,7 +14,7 @@ import {
   type CLIConfig,
   type BackendConfig,
 } from '../../config/registry';
-import { createBackend } from '../../config/registry';
+import { createBackendFromConfig } from '../../config/registry';
 import {
   formatSuccess,
   formatError,
@@ -33,8 +33,10 @@ export interface InitOptions {
   port?: number;
   database?: string;
   user?: string;
-  password?: string;
-  max?: number;
+  // No password: it is read from PCL_REGISTRY_PASSWORD when the backend
+  // connects, never taken as an argument nor written to the configuration.
+  /** PostgreSQL: the connection pool's size (`--pool-size`). */
+  poolSize?: number;
   // General options
   force?: boolean;
 }
@@ -80,9 +82,11 @@ export async function initCommand(options: InitOptions): Promise<void> {
       },
     };
 
-    // Test backend connection
+    // Test the backend this command is about to save. `createBackend('local')`
+    // read the configuration already on disk — or the default JSON file — so
+    // a PostgreSQL setup was "tested" against a JSON file and saved untried.
     console.log(`Testing ${backend} backend connection...`);
-    const testBackend = await createBackend('local');
+    const testBackend = await createBackendFromConfig(backendConfig);
     const connectResult = await testBackend.connect();
 
     if (!connectResult.ok) {
@@ -169,8 +173,7 @@ function buildBackendConfig(
         port: options.port || 5432,
         database: options.database,
         user: options.user || 'pcl_user',
-        password: options.password || '',
-        max: options.max || 20,
+        max: options.poolSize ?? 20,
       };
     }
 

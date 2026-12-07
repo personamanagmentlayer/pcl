@@ -41,6 +41,7 @@
 
 import {
   createHash,
+  createPublicKey,
   generateKeyPairSync,
   sign as cryptoSign,
   verify as cryptoVerify,
@@ -55,8 +56,52 @@ import type * as AST from '../ast';
  * Bumped when a parser change alters the tree a declaration produces. It is in
  * the signed payload so a mismatch is reported as "re-sign", never as
  * tampering and never silently accepted (ADR-012 D2).
+ *
+ * `2` (ADR-040): a capability declaration carries its origin, an override is
+ * granted by its implementation key, and the manifest gained `capability`
+ * components.
  */
-export const AST_DIGEST_VERSION = '1';
+export const AST_DIGEST_VERSION = '2';
+
+/**
+ * The earlier AST versions a signature may be **migrated** from, each with
+ * what changed since — the reason a verifier gives and the migration guide
+ * explains. A version absent from here (a newer one, or an unknown one) is
+ * never migrated: there is no rule to say what its digests meant.
+ */
+const SUPERSEDED_AST_DIGEST_VERSIONS: Readonly<
+  Record<string, SupersededAstVersion>
+> = {
+  '1': {
+    change:
+      'version 2 also signs every capability the persona may invoke, interface fns included (ADR-040): under version 1 an edited interface changed a signed persona while its signature still verified',
+    signedKinds: ['own', 'ancestor', 'fragment'],
+  },
+};
+
+/**
+ * The superseded version `version` names, if any. Read with `Object.hasOwn`:
+ * the version comes from a signature file, and `"constructor"` must not find
+ * `Object.prototype.constructor` and pass for a version this runtime knows.
+ */
+function supersededVersion(
+  version: string
+): SupersededAstVersion | undefined {
+  return Object.hasOwn(SUPERSEDED_AST_DIGEST_VERSIONS, version)
+    ? SUPERSEDED_AST_DIGEST_VERSIONS[version]
+    : undefined;
+}
+
+interface SupersededAstVersion {
+  /** What the current version signs that this one did not, and why. */
+  readonly change: string;
+  /**
+   * The component kinds this version signed. A component of one of these
+   * kinds that the old signature lacks was added since; one of another kind
+   * is newly covered, which only the format change explains.
+   */
+  readonly signedKinds: readonly ManifestComponent['kind'][];
+}
 
 export const SIGNATURE_SCHEMA = 'pcl.signature.v1';
 
@@ -72,7 +117,14 @@ const NODE_ALGORITHM: Readonly<Record<SignatureAlgorithm, string>> = {
 
 /** One component of what a persona is. */
 export interface ManifestComponent {
-  readonly kind: 'own' | 'ancestor' | 'fragment';
+  /**
+   * `capability`: the declaration of one capability the persona may invoke,
+   * by implementation key (ADR-040). An implementer's tools come from
+   * interfaces no other component covers, so without it an edited interface
+   * — a `fn` added, a shape widened — changed what a signed persona does
+   * while its signature still verified.
+   */
+  readonly kind: 'own' | 'ancestor' | 'fragment' | 'capability';
   readonly name: string;
   readonly digest: string;
 }
@@ -172,6 +224,16 @@ export function canonicalBytes(manifest: SignatureManifest): Buffer {
   return Buffer.from(canonicalJson(manifest), 'utf8');
 }
 
+/**
+ * Canonical bytes of any JSON value — sorted keys, no insignificant
+ * whitespace, `undefined` fields dropped. What every PCL signature is taken
+ * over: the persona manifest here, the audit log's anchors and purge records
+ * (ADR-029), so there is one canonicalisation to trust, not two.
+ */
+export function canonicalJsonBytes(value: unknown): Buffer {
+  return Buffer.from(canonicalJson(value), 'utf8');
+}
+
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) {
@@ -204,6 +266,14 @@ export function buildManifest(input: {
     readonly name: string;
     readonly declaration: object;
   }[];
+  /**
+   * Every capability the persona may invoke, by implementation key, in the
+   * order `resolveEffectivePersona` reports them (ADR-040).
+   */
+  readonly capabilities: readonly {
+    readonly name: string;
+    readonly declaration: object;
+  }[];
 }): SignatureManifest {
   return {
     schema: SIGNATURE_SCHEMA,
@@ -224,6 +294,11 @@ export function buildManifest(input: {
         kind: 'fragment' as const,
         name: fragment.name,
         digest: digestDeclaration(fragment.declaration),
+      })),
+      ...input.capabilities.map((capability) => ({
+        kind: 'capability' as const,
+        name: capability.name,
+        digest: digestDeclaration(capability.declaration),
       })),
     ],
   };
@@ -269,7 +344,20 @@ export function signManifest(
   signer: string,
   keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
 ): DetachedSignature {
-  const bytes = canonicalBytes(manifest);
+  return { manifest, signer, signatures: signBytes(canonicalBytes(manifest), keys) };
+}
+
+/**
+ * Signs `bytes` with every key supplied — the one signing primitive of PCL.
+ *
+ * `signManifest` signs a persona with it; the audit log's anchors and purge
+ * records are signed with it too (ADR-029 D1), so the audit log adds no second
+ * mechanism, no second key format and no second algorithm list.
+ */
+export function signBytes(
+  bytes: Buffer,
+  keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
+): Partial<Record<SignatureAlgorithm, string>> {
   const signatures: Partial<Record<SignatureAlgorithm, string>> = {};
 
   for (const algorithm of SIGNATURE_ALGORITHMS) {
@@ -283,75 +371,46 @@ export function signManifest(
       `No signing key supplied: expected at least one of ${SIGNATURE_ALGORITHMS.join(', ')}`
     );
   }
+  return signatures;
+}
 
-  return { manifest, signer, signatures };
+/** The cryptographic half of a verification: who signed, and did it verify. */
+export interface BytesVerification {
+  readonly ok: boolean;
+  /** Algorithms that verified. Empty when `ok` is false. */
+  readonly verified: readonly SignatureAlgorithm[];
+  readonly failures: readonly VerificationFailure[];
+  /** Both halves verified. */
+  readonly hybrid: boolean;
 }
 
 /**
- * Verifies a detached signature against the program as it is **now**.
- *
- * `actual` is the manifest rebuilt from the loaded program. Comparing manifests
- * rather than only checking the cryptography is what catches an edited parent:
- * the signature over the old manifest is perfectly valid, and the old manifest
- * is no longer what the program says.
- *
- * Fail closed throughout: an unavailable algorithm, an untrusted signer, a
- * missing key and an AST version mismatch are **failures**, never skips.
+ * Verifies `signatures` over `bytes` for `signer` against the trusted keys,
+ * with ADR-012's rules: an untrusted signer, a missing key, an algorithm this
+ * runtime cannot check and a signature claiming nothing are failures, never
+ * skips (D3, D4).
  */
-export function verifySignature(
-  signature: DetachedSignature,
-  actual: SignatureManifest,
+export function verifyBytes(
+  bytes: Buffer,
+  signer: string,
+  signatures: Readonly<Partial<Record<SignatureAlgorithm, string>>>,
   trusted: readonly TrustedSigner[]
-): VerificationResult {
+): BytesVerification {
   const failures: VerificationFailure[] = [];
   const verified: SignatureAlgorithm[] = [];
 
-  if (signature.manifest.astVersion !== actual.astVersion) {
-    failures.push({
-      kind: 'ast-version',
-      signed: signature.manifest.astVersion,
-      runtime: actual.astVersion,
-    });
-  }
-
-  // The manifest is compared component by component, so a failure can name what
-  // changed instead of saying "invalid" and sending a reader hunting.
-  const signed = signature.manifest.components;
-  if (signed.length !== actual.components.length) {
-    failures.push({
-      kind: 'component-count',
-      signed: signed.length,
-      actual: actual.components.length,
-    });
-  }
-  for (const component of signed) {
-    const match = actual.components.find(
-      (entry) => entry.kind === component.kind && entry.name === component.name
-    );
-    if (!match || match.digest !== component.digest) {
-      failures.push({
-        kind: 'component-changed',
-        component,
-        actual: match?.digest ?? null,
-      });
-    }
-  }
-
-  const signerEntry = trusted.find(
-    (entry) => entry.signer === signature.signer
-  );
+  const signerEntry = trusted.find((entry) => entry.signer === signer);
   if (!signerEntry) {
     // An untrusted signer is a failure, not a reason to stop checking: the
     // caller gets every reason at once rather than one per run.
-    failures.push({ kind: 'untrusted-signer', signer: signature.signer });
+    failures.push({ kind: 'untrusted-signer', signer });
   }
 
   const claimed = SIGNATURE_ALGORITHMS.filter(
-    (algorithm) => signature.signatures[algorithm] !== undefined
+    (algorithm) => signatures[algorithm] !== undefined
   );
   if (claimed.length === 0) failures.push({ kind: 'no-algorithm' });
 
-  const bytes = canonicalBytes(signature.manifest);
   for (const algorithm of claimed) {
     if (!algorithmAvailable(algorithm)) {
       // Never "verify the other half and report success": that downgrade is
@@ -364,7 +423,7 @@ export function verifySignature(
       if (signerEntry) failures.push({ kind: 'missing-key', algorithm });
       continue;
     }
-    const raw = Buffer.from(signature.signatures[algorithm]!, 'base64');
+    const raw = Buffer.from(signatures[algorithm]!, 'base64');
     if (cryptoVerify(null, bytes, key, raw)) {
       verified.push(algorithm);
     } else {
@@ -373,13 +432,310 @@ export function verifySignature(
   }
 
   const ok = failures.length === 0 && verified.length === claimed.length;
-
   return {
     ok,
     verified: ok ? verified : [],
     failures,
     hybrid: ok && SIGNATURE_ALGORITHMS.every((a) => verified.includes(a)),
   };
+}
+
+/**
+ * Verifies a detached signature against the program as it is **now**.
+ *
+ * `actual` is the manifest rebuilt from the loaded program. Comparing manifests
+ * rather than only checking the cryptography is what catches an edited parent:
+ * the signature over the old manifest is perfectly valid, and the old manifest
+ * is no longer what the program says.
+ *
+ * Fail closed throughout: an unavailable algorithm, an untrusted signer, a
+ * missing key and an AST version mismatch are **failures**, never skips.
+ *
+ * Across AST versions the components are not compared: their digests are
+ * taken over different shapes, so every one would read "changed since it was
+ * signed" — tampering, to a reader — when the one true statement is "signed
+ * under another version: re-sign" (ADR-012 D2). The cryptography is still
+ * checked, so a forged old signature is not reported as merely old.
+ */
+export function verifySignature(
+  signature: DetachedSignature,
+  actual: SignatureManifest,
+  trusted: readonly TrustedSigner[]
+): VerificationResult {
+  const failures: VerificationFailure[] = [];
+
+  if (signature.manifest.astVersion !== actual.astVersion) {
+    failures.push({
+      kind: 'ast-version',
+      signed: signature.manifest.astVersion,
+      runtime: actual.astVersion,
+    });
+  } else {
+    failures.push(...componentFailures(signature.manifest, actual));
+  }
+
+  const crypto = verifyBytes(
+    canonicalBytes(signature.manifest),
+    signature.signer,
+    signature.signatures,
+    trusted
+  );
+  failures.push(...crypto.failures);
+
+  const ok = failures.length === 0 && crypto.ok;
+
+  return {
+    ok,
+    verified: ok ? crypto.verified : [],
+    failures,
+    hybrid: ok && crypto.hybrid,
+  };
+}
+
+/**
+ * The manifest compared component by component, so a failure can name what
+ * changed instead of saying "invalid" and sending a reader hunting.
+ */
+function componentFailures(
+  signedManifest: SignatureManifest,
+  actual: SignatureManifest
+): VerificationFailure[] {
+  const failures: VerificationFailure[] = [];
+  const signed = signedManifest.components;
+  if (signed.length !== actual.components.length) {
+    failures.push({
+      kind: 'component-count',
+      signed: signed.length,
+      actual: actual.components.length,
+    });
+  }
+  const current = new Map(
+    actual.components.map((entry) => [`${entry.kind}\u0000${entry.name}`, entry])
+  );
+  for (const component of signed) {
+    const match = current.get(`${component.kind}\u0000${component.name}`);
+    if (!match || match.digest !== component.digest) {
+      failures.push({
+        kind: 'component-changed',
+        component,
+        actual: match?.digest ?? null,
+      });
+    }
+  }
+  return failures;
+}
+
+/** What a migration was asked to do, and why it did or did not. */
+export type SignatureMigration =
+  /** Already signed under this runtime's AST version: nothing to migrate. */
+  | { readonly status: 'current' }
+  | {
+      readonly status: 'migrated';
+      readonly from: string;
+      readonly signature: DetachedSignature;
+      /**
+       * Components the old version did not sign and the migrated signature
+       * does — for version 1, every `capability`. The signer attests them by
+       * migrating, so they are reported, never added in silence.
+       */
+      readonly newlyCovered: readonly ManifestComponent[];
+    }
+  | { readonly status: 'refused'; readonly reasons: readonly string[] };
+
+/**
+ * Re-signs a signature taken under a superseded AST version, as the **same
+ * signer with the same keys**, over the manifest the program has now.
+ *
+ * A migration extends an approval across a format change; it never makes one.
+ * So it refuses, naming why, unless all of this holds:
+ *
+ *   - the old version is one {@link SUPERSEDED_AST_DIGEST_VERSIONS} names;
+ *   - the label is the one recorded, and a private key is supplied for every
+ *     algorithm the old signature carries — and for no other, since a new
+ *     half would carry no proof of continuity;
+ *   - the old signature verifies under the public half of those very keys:
+ *     whoever migrates holds the original signer's keys, so this is a
+ *     re-sign, not a re-attribution;
+ *   - every component the old version signed is in the program now with the
+ *     same digest, and the program has no component of those kinds that was
+ *     not signed: what was approved is what is there.
+ *
+ * The components the new version adds (`newlyCovered`) were, by definition,
+ * never covered by the old signature; the caller reports them.
+ */
+export function migrateSignature(
+  old: DetachedSignature,
+  actual: SignatureManifest,
+  signer: string,
+  keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
+): SignatureMigration {
+  if (old.manifest.astVersion === actual.astVersion) return { status: 'current' };
+
+  const reasons = [
+    ...migrationFormatRefusals(old, actual, signer),
+    ...migrationKeyRefusals(old, keys),
+  ];
+  if (reasons.length > 0) return { status: 'refused', reasons };
+
+  const signedKinds = new Set(
+    supersededVersion(old.manifest.astVersion)!.signedKinds
+  );
+  const continuity = continuityRefusals(old.manifest, actual, signedKinds);
+  if (continuity.length > 0) return { status: 'refused', reasons: continuity };
+
+  return {
+    status: 'migrated',
+    from: old.manifest.astVersion,
+    signature: signManifest(actual, old.signer, keys),
+    newlyCovered: actual.components.filter(
+      (component) => !signedKinds.has(component.kind)
+    ),
+  };
+}
+
+function migrationFormatRefusals(
+  old: DetachedSignature,
+  actual: SignatureManifest,
+  signer: string
+): string[] {
+  const reasons: string[] = [];
+  const from = old.manifest.astVersion;
+  if (supersededVersion(from) === undefined) {
+    reasons.push(
+      `signed under AST version ${from}, which this runtime (version ${actual.astVersion}) cannot migrate from — it migrates ${Object.keys(SUPERSEDED_AST_DIGEST_VERSIONS).join(', ')}. Verify it with the PCL that produced it, or approve the persona again with \`pcl sign\``
+    );
+  }
+  if (old.manifest.schema !== SIGNATURE_SCHEMA) {
+    reasons.push(`the signature's schema is "${String(old.manifest.schema)}", not ${SIGNATURE_SCHEMA}`);
+  }
+  if (old.manifest.persona !== actual.persona) {
+    reasons.push(`the signature is for persona "${old.manifest.persona}", not "${actual.persona}"`);
+  }
+  if (old.signer !== signer) {
+    reasons.push(
+      `the signature was made by "${old.signer}", and --signer is "${signer}": a migration keeps the original signer`
+    );
+  }
+  return reasons;
+}
+
+function migrationKeyRefusals(
+  old: DetachedSignature,
+  keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
+): string[] {
+  const reasons: string[] = [];
+  const claimed = SIGNATURE_ALGORITHMS.filter((a) => old.signatures[a] !== undefined);
+  if (claimed.length === 0) return ['the signature carries no algorithm at all'];
+
+  for (const algorithm of SIGNATURE_ALGORITHMS) {
+    const signedWith = claimed.includes(algorithm);
+    const key = keys[algorithm];
+    if (signedWith && !key) {
+      reasons.push(
+        `the original signature carries ${algorithm}, and no ${algorithm} private key was supplied: the migrated one must keep every half (--key-${algorithm})`
+      );
+    } else if (!signedWith && key) {
+      reasons.push(
+        `the original signature carries no ${algorithm} half, so a ${algorithm} key proves nothing about who signed it: migrate without it, then add it with \`pcl sign\``
+      );
+    } else if (key && key.type !== 'private') {
+      reasons.push(`the ${algorithm} key supplied is a ${key.type} key; re-signing needs the private key`);
+    }
+  }
+  if (reasons.length > 0) return reasons;
+
+  // The old signature must verify under the public half of the keys supplied:
+  // holding *a* key is not holding the signer's key.
+  const publicKeys = Object.fromEntries(
+    claimed.map((algorithm) => [algorithm, createPublicKey(keys[algorithm]!)])
+  );
+  const original = verifyBytes(
+    canonicalBytes(old.manifest),
+    old.signer,
+    old.signatures,
+    [{ signer: old.signer, keys: publicKeys }]
+  );
+  if (!original.ok) {
+    return original.failures.map((failure) =>
+      failure.kind === 'bad-signature'
+        ? `the ${failure.algorithm} key supplied did not produce the original signature: a migration re-signs with the original signer's key, it never re-attributes a signature`
+        : describeFailure(failure)
+    );
+  }
+  return [];
+}
+
+function continuityRefusals(
+  signedManifest: SignatureManifest,
+  actual: SignatureManifest,
+  signedKinds: ReadonlySet<ManifestComponent['kind']>
+): string[] {
+  const reasons: string[] = [];
+  const current = new Map(
+    actual.components.map((entry) => [`${entry.kind}\u0000${entry.name}`, entry])
+  );
+  const approved = new Set<string>();
+  for (const component of signedManifest.components) {
+    const id = `${component.kind}\u0000${component.name}`;
+    approved.add(id);
+    const match = current.get(id);
+    if (!match) {
+      reasons.push(`the ${component.kind} "${component.name}" was signed and is no longer part of this persona`);
+    } else if (match.digest !== component.digest) {
+      reasons.push(
+        `the ${component.kind} "${component.name}" is not what was signed — it was edited, or its compiled form changed with the AST version (a fn that overrides an inherited one is keyed by its persona since version 2)`
+      );
+    }
+  }
+  for (const component of actual.components) {
+    const id = `${component.kind}\u0000${component.name}`;
+    if (signedKinds.has(component.kind) && !approved.has(id)) {
+      reasons.push(`the ${component.kind} "${component.name}" is part of this persona and was not signed`);
+    }
+  }
+  if (reasons.length > 0) {
+    reasons.push(
+      'a migration only carries an approval to a new format; review the persona and approve it again with `pcl sign`'
+    );
+  }
+  return reasons;
+}
+
+/**
+ * The command that migrates a signature, with the algorithms it carries —
+ * `<file>`, `<label>` and the key paths are the reader's to fill.
+ */
+export function migrationCommand(
+  algorithms: readonly SignatureAlgorithm[],
+  file = '<file>',
+  signer = '<label>'
+): string {
+  const keys = (algorithms.length > 0 ? algorithms : ['ed25519' as const])
+    .map((algorithm) => `--key-${algorithm} <${algorithm} private key>`)
+    .join(' ');
+  return `pcl sign ${file} --migrate --signer ${signer} ${keys}`;
+}
+
+/**
+ * An AST version mismatch, said as what it is — not tampering — with the
+ * command that re-signs. A caller that knows the file, the signer and the
+ * algorithms (the CLI) passes the exact command; `describeFailure` passes the
+ * template.
+ */
+export function describeAstVersion(
+  failure: Extract<VerificationFailure, { kind: 'ast-version' }>,
+  command: string,
+  note?: string
+): string {
+  const change = supersededVersion(failure.signed)?.change;
+  if (change === undefined) {
+    return `signed against AST version ${failure.signed}, which this runtime (version ${failure.runtime}) does not know: verify it with the PCL that produced it, or re-sign with \`pcl sign\` — a version mismatch is never read as tampering, nor accepted`;
+  }
+  return (
+    `signed against AST version ${failure.signed}, this runtime reads ${failure.runtime} — not tampering: ${change}. ` +
+    `Re-sign with the original signer's keys: \`${command}\`` +
+    ` (${note === undefined ? '' : `${note}; `}docs/guides/SIGNATURE-MIGRATION.md)`
+  );
 }
 
 /** A one-line reason per failure, for a message a reader can act on. */
@@ -392,7 +748,11 @@ export function describeFailure(failure: VerificationFailure): string {
     case 'missing-key':
       return `the trusted signer has no ${failure.algorithm} public key, so that half cannot be checked`;
     case 'ast-version':
-      return `signed against AST version ${failure.signed}, this runtime reads ${failure.runtime}: re-sign rather than treat a parser upgrade as tampering`;
+      return describeAstVersion(
+        failure,
+        migrationCommand([]),
+        'add --key-ml-dsa-65 if the signature is hybrid'
+      );
     case 'component-changed':
       return failure.actual === null
         ? `the ${failure.component.kind} "${failure.component.name}" is no longer part of this persona`

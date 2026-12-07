@@ -37,6 +37,12 @@ pcl registry list --format yaml
 
 # Filter by type
 pcl registry list --type persona
+
+# Most downloaded first
+pcl registry list --sort downloads --order desc
+
+# Match a query against names only (--field repeats)
+pcl registry search reviewer --field name
 ```
 
 ### View Details
@@ -50,6 +56,9 @@ pcl registry info abc123-def456-...
 
 # Show source code
 pcl registry info my-persona --show-source
+
+# One version of it (not --version, which is pcl's own)
+pcl registry info my-persona --artifact-version 1.0.0
 ```
 
 ### Publish Artifacts

@@ -1,6 +1,6 @@
 # PCL Registry System Architecture
 
-## Enterprise-Grade Persona & Artifact Management
+## Persona & Artifact Management
 
 **Version**: 2.0.0
 **Date**: 2026-01-17
@@ -12,7 +12,7 @@
 
 ## 📋 Executive Summary
 
-The PCL Registry System is a **multi-backend, distributed, enterprise-grade** storage and retrieval system for personas, teams, workflows, skills, and other PCL artifacts. This document outlines a comprehensive architecture supporting multiple database backends, advanced search capabilities, versioning, security, and scalability.
+The PCL Registry System is a **multi-backend, distributed** storage and retrieval system for personas, teams, workflows, skills, and other PCL artifacts. This document outlines a comprehensive architecture supporting multiple database backends, advanced search capabilities, versioning, security, and scalability.
 
 ### Vision
 
@@ -352,7 +352,7 @@ CREATE TABLE collection_artifacts (
 );
 
 -- ───────────────────────────────────────────────────────────────
--- Audit Log (Security & Compliance)
+-- Audit Log
 -- ───────────────────────────────────────────────────────────────
 CREATE TABLE audit_log (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

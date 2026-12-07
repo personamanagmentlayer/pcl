@@ -488,24 +488,30 @@ description: Initial skill
         await provider.getSkillIncludeCompletions(documentPath);
       expect(completions1.length).toBe(1);
 
-      // Wait for cache to expire (TTL is 5000ms)
-      await new Promise((resolve) => setTimeout(resolve, 5100));
+      // Let the cache expire (TTL is 5000 ms, measured with Date.now). Only
+      // the clock is faked: the file system calls stay real.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.advanceTimersByTime(5100);
 
-      // Add new skill
-      await writeFile(
-        join(skillsDir, 'updated.md'),
-        `---
+        // Add new skill
+        await writeFile(
+          join(skillsDir, 'updated.md'),
+          `---
 name: updated-skill
 description: Updated skill
 ---
 `,
-        'utf-8'
-      );
+          'utf-8'
+        );
 
-      // Second call after TTL - should refresh cache
-      const completions2 =
-        await provider.getSkillIncludeCompletions(documentPath);
-      expect(completions2.length).toBe(2);
+        // Second call after TTL - should refresh cache
+        const completions2 =
+          await provider.getSkillIncludeCompletions(documentPath);
+        expect(completions2.length).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('should clear cache for specific directory', async () => {

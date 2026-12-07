@@ -1,0 +1,23 @@
+{
+  "name": "tree-sitter-pcl",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tree-sitter grammar for PCL (Persona Control Language)",
+  "license": "Apache-2.0",
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test",
+    "highlight": "tree-sitter highlight"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.25.0"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.pcl",
+      "file-types": ["pcl"],
+      "highlights": "queries/highlights.scm",
+      "locals": "queries/locals.scm"
+    }
+  ]
+}

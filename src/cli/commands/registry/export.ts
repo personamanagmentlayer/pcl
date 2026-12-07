@@ -11,7 +11,8 @@ import { resolve } from 'node:path';
 
 export interface ExportOptions {
   output: string;
-  registry?: string;
+  /** The JSON-file registry to read. */
+  registry: string;
   includeVersions?: boolean;
   includeDeleted?: boolean;
   compress?: boolean;
@@ -24,7 +25,7 @@ export interface ExportOptions {
 export const exportCommand = {
   handler: async (args: ExportOptions): Promise<void> => {
     try {
-      const registryPath = resolve(args.registry!);
+      const registryPath = resolve(args.registry);
       const outputPath = resolve(args.output);
 
       // Check if registry exists

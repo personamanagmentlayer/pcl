@@ -284,7 +284,12 @@ describe('the manifest of applied keys matches what is enforced', () => {
     // A key added to `aral-persona.ts` as `applied` without a test here fails
     // this assertion. That is the whole point of ADR-005 D8: `applied` is a
     // claim about the runtime, so it moves one key at a time, with a test.
+    // `audit.auditability.*` are exercised by tests/audit (ADR-029):
+    // runtime-audit.test.ts journals and refuses by them, and
+    // audit-declaration.test.ts extracts, refuses and round-trips them.
     expect(appliedKeys()).toEqual([
+      'audit.auditability.audit_level',
+      'audit.auditability.record_tool_calls',
       'constraints.hard_constraints',
       'constraints.prohibited_behaviors',
       'constraints.soft_constraints',
@@ -304,13 +309,15 @@ describe('the manifest of applied keys matches what is enforced', () => {
     hard_constraints: [{ id: "h", description: "hard" }]
     soft_constraints: [{ id: "s", description: "soft" }]
     prohibited_behaviors: ["never that"]
-  }`);
+  }
+  audit: { auditability: { audit_level: "full", record_tool_calls: true } }`);
 
     const parsed = parse(source);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     const decl = parsed.value.program.statements[0] as AST.PersonaDeclaration;
 
     const enforcement = extractAralEnforcement(decl);
+    expect(enforcement.audit).toEqual({ level: 'full', recordToolCalls: true });
     expect([...enforcement.appliedKeys].sort()).toEqual(appliedKeys());
     expect(enforcement.toolPolicy).toEqual({
       allowlist: ['web.search'],
@@ -482,6 +489,7 @@ describe('the reader stays narrow', () => {
       // a child that *declares* a relaxation is refused (ADR-010 D5).
       relaxesCredentialExposure: false,
       constraints: [],
+      audit: null,
       appliedKeys: [],
     });
   });

@@ -43,9 +43,11 @@ import type { PCLPackage } from '../build/package-format';
 import { findProjectRoot } from '../cli/config/project-root';
 import {
   CAPABILITY_IMPLEMENTATION_DIR,
+  VERIFIER_ID_PATTERN,
   type CapabilityImplementationResolver,
 } from '../types';
 import { CapabilityImplementationError } from './errors';
+import { parseApprovalDuration } from '../compose/approval';
 
 /**
  * A declared name this module will build a path from.
@@ -76,6 +78,23 @@ const ALL_SUFFIXES: readonly string[] = [
   SUBPROCESS_DESCRIPTOR_SUFFIX,
 ];
 
+/**
+ * The infix that puts a resource resolver in its own namespace (ADR-015 A17):
+ * `capabilities/<id>.resolver.ts`, `.js`, `.mjs` or `<id>.resolver.cap.json`.
+ *
+ * A capability name is an identifier, with no dot, so `<name>.ts` and
+ * `<id>.resolver.ts` can never be the same file, and the capability scan
+ * (`implementedNames`) skips every resolver file by construction. The id maps
+ * to the file name verbatim: a resolver id is lowercase segments separated by
+ * `.` or `-` (`VERIFIER_ID_PATTERN`), with no separator, no leading dot and no
+ * `..`, so it is never a path.
+ */
+export const RESOLVER_FILE_INFIX = '.resolver';
+
+/** Win32 device names: `con.resolver.ts` would name the console, not a file. */
+const WINDOWS_DEVICE_NAMES =
+  /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)$/;
+
 /** How a resolved file is to be loaded. */
 export type ImplementationKind = 'esm' | 'subprocess';
 
@@ -89,8 +108,12 @@ export function implementationKindOf(path: string): ImplementationKind {
  *
  * The escape is the `..` **segment**, not the prefix: `..caps` is a child
  * whose name starts with two dots, and `pcl build` accepts it as one.
+ *
+ * Exported because it is **the** confinement of a project path: the import
+ * resolver (ADR-037 D2) uses it through `confineToProject`, rather than a
+ * second copy of the rule.
  */
-function isInside(dir: string, path: string): boolean {
+export function isInside(dir: string, path: string): boolean {
   const rel = relative(dir, path);
   return (
     rel !== '' &&
@@ -98,6 +121,107 @@ function isInside(dir: string, path: string): boolean {
     !rel.startsWith(`..${sep}`) &&
     !isAbsolute(rel)
   );
+}
+
+/** Why a path was not confined to the project, for the caller's message. */
+export type ConfinementFailure =
+  | { readonly reason: 'outside' }
+  | { readonly reason: 'missing' }
+  | { readonly reason: 'case'; readonly actual: string }
+  | { readonly reason: 'link'; readonly real: string };
+
+export type ConfinedPath =
+  | { readonly ok: true; readonly real: string }
+  | ({ readonly ok: false } & ConfinementFailure);
+
+/**
+ * The real path of `path`, if it is a file or folder **inside** the project
+ * `root` — the confinement of ADR-026 D7, for a path a `.pcl` wrote
+ * (ADR-037 D2):
+ *
+ * - lexically inside the root, then every segment an **exact** directory
+ *   entry: Windows and macOS would otherwise accept `Lib/Shared.pcl` for
+ *   `lib/shared.pcl`, and the same project would load on one machine and not
+ *   on another — the reason `resolve` above matches entries, not `existsSync`;
+ * - then the **real** path (links followed) still inside the real root: a
+ *   link inside the project that points out of it is the door D7 closes.
+ */
+export function confineToProject(root: string, path: string): ConfinedPath {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  const lexical = resolvePath(path);
+  const base = isInside(root, lexical)
+    ? root
+    : isInside(realRoot, lexical)
+      ? realRoot
+      : null;
+  if (base === null) return { ok: false, reason: 'outside' };
+
+  let dir = base;
+  for (const segment of relative(base, lexical).split(sep)) {
+    let entries: readonly string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return { ok: false, reason: 'missing' };
+    }
+    if (!entries.includes(segment)) {
+      const lower = segment.toLowerCase();
+      const actual = entries.find((entry) => entry.toLowerCase() === lower);
+      return actual === undefined
+        ? { ok: false, reason: 'missing' }
+        : { ok: false, reason: 'case', actual };
+    }
+    dir = join(dir, segment);
+  }
+
+  let real: string;
+  try {
+    real = realpathSync(lexical);
+  } catch {
+    // Listed, and nothing behind it: a dangling link.
+    return { ok: false, reason: 'missing' };
+  }
+  if (!isInside(realRoot, real)) return { ok: false, reason: 'link', real };
+  return { ok: true, real };
+}
+
+/**
+ * The project's approval timeout (`pcl.json` → `approval.within`, ADR-031
+ * D29), in milliseconds, or null when the manifest declares none. A value that
+ * is not a duration within 1s…24h throws: a malformed default is not a reason
+ * to fall back to none, nor to a number PCL would have to invent.
+ */
+export function resolveApprovalWithin(root: string): number | null {
+  const manifest = join(root, 'pcl.json');
+  if (!existsSync(manifest)) return null;
+  let parsed: PCLPackage;
+  try {
+    parsed = JSON.parse(readFileSync(manifest, 'utf8')) as PCLPackage;
+  } catch (error) {
+    throw new CapabilityImplementationError(
+      'invalid-descriptor',
+      '(manifest)',
+      `${manifest} is not valid JSON, so the approval timeout cannot be read`,
+      { file: manifest, cause: error }
+    );
+  }
+  const declared = parsed.approval?.within;
+  if (declared === undefined) return null;
+  const ms = parseApprovalDuration(declared);
+  if (ms === null) {
+    throw new CapabilityImplementationError(
+      'invalid-descriptor',
+      '(manifest)',
+      `"approval.within" in ${manifest} must be a duration between 1s and 24h such as "15m", got ${JSON.stringify(declared)}`,
+      { file: manifest }
+    );
+  }
+  return ms;
 }
 
 /**
@@ -175,10 +299,17 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
     readonly dir: string
   ) {}
 
-  /** The paths that would have matched, whether or not they exist. */
+  /**
+   * The paths that would have matched, whether or not they exist.
+   *
+   * A key `Owner::name` (an interface's `fn`, an override — ADR-040) is
+   * `<dir>/<Owner>/<name>.<ext>`: its segments are folders, each checked
+   * before it becomes one.
+   */
   candidates(name: string): readonly string[] {
-    this.requireIdentifier(name);
-    return ALL_SUFFIXES.map((suffix) => join(this.dir, `${name}${suffix}`));
+    const { owner, base } = this.requireKey(name);
+    const folder = owner === null ? this.dir : join(this.dir, owner);
+    return ALL_SUFFIXES.map((suffix) => join(folder, `${base}${suffix}`));
   }
 
   /**
@@ -201,8 +332,65 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
    * the declaration's rather than the file's.
    */
   resolve(name: string): readonly string[] {
-    this.requireIdentifier(name);
+    const { owner, base } = this.requireKey(name);
+    return this.resolveEntries(
+      name,
+      ALL_SUFFIXES.map((suffix) => `${base}${suffix}`),
+      owner
+    );
+  }
 
+  /**
+   * Every file implementing the resource resolver `id` (ADR-015 A17):
+   * `<id>.resolver.ts|.js|.mjs|.cap.json`, under exactly the confinement a
+   * capability gets — the same lookup, not a copy of it.
+   */
+  resolveResolver(id: string): readonly string[] {
+    this.requireResolverId(id);
+    return this.resolveEntries(
+      id,
+      ALL_SUFFIXES.map((suffix) => `${id}${RESOLVER_FILE_INFIX}${suffix}`)
+    );
+  }
+
+  /** The resolver files that would have matched, whether or not they exist. */
+  resolverCandidates(id: string): readonly string[] {
+    this.requireResolverId(id);
+    return ALL_SUFFIXES.map((suffix) =>
+      join(this.dir, `${id}${RESOLVER_FILE_INFIX}${suffix}`)
+    );
+  }
+
+  /**
+   * Every resolver id the folder implements, from its top-level files — the
+   * LSP's completion list and the CLI's load list. Sorted.
+   */
+  resolverIds(): readonly string[] {
+    const ids = new Set<string>();
+    for (const entry of this.topLevelFiles()) {
+      const suffix = ALL_SUFFIXES.find((candidate) =>
+        entry.endsWith(`${RESOLVER_FILE_INFIX}${candidate}`)
+      );
+      if (suffix === undefined) continue;
+      const id = entry.slice(
+        0,
+        entry.length - RESOLVER_FILE_INFIX.length - suffix.length
+      );
+      if (isResolverId(id)) ids.add(id);
+    }
+    return [...ids].sort();
+  }
+
+  /**
+   * The confined lookup both namespaces share: exact directory entries, real
+   * paths, the folder held inside the project and every hit inside the folder.
+   */
+  private resolveEntries(
+    name: string,
+    wanted: readonly string[],
+    /** The owner subfolder of a key `Owner::name` (ADR-040), or null. */
+    owner: string | null = null
+  ): readonly string[] {
     let realDir: string;
     let entries: ReadonlySet<string>;
     try {
@@ -225,11 +413,36 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
       );
     }
 
+    // An owner's subfolder is held to the folder's own rule (D7): an exact
+    // entry — `Searchable` is not `searchable` on any platform — whose real
+    // path stays inside the implementation folder. A subfolder that is a link
+    // out of it would be the door D7 closes, one level down.
+    let folder = this.dir;
+    let realFolder = realDir;
+    if (owner !== null) {
+      if (!entries.has(owner)) return [];
+      folder = join(this.dir, owner);
+      try {
+        realFolder = realpathSync(folder);
+        entries = new Set(readdirSync(realFolder));
+      } catch {
+        return [];
+      }
+      if (!isInside(realDir, realFolder)) {
+        throw new CapabilityImplementationError(
+          'outside-folder',
+          name,
+          `"${name}" cannot be resolved: ${folder} resolves to ${realFolder}, which is outside the implementation folder ${realDir} — ` +
+            `an owner's folder is held inside it like every implementation`,
+          { file: folder }
+        );
+      }
+    }
+
     const found: string[] = [];
-    for (const suffix of ALL_SUFFIXES) {
-      const entry = `${name}${suffix}`;
+    for (const entry of wanted) {
       if (!entries.has(entry)) continue;
-      const candidate = join(this.dir, entry);
+      const candidate = join(folder, entry);
       let real: string;
       try {
         real = realpathSync(candidate);
@@ -238,11 +451,11 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
         // there is no implementation to load — as before this check existed.
         continue;
       }
-      if (!isInside(realDir, real)) {
+      if (!isInside(realFolder, real) || !isInside(realDir, real)) {
         throw new CapabilityImplementationError(
           'outside-folder',
           name,
-          `"${name}" resolves to ${real}, which is outside the implementation folder ${realDir} — ` +
+          `"${name}" resolves to ${real}, which is outside the implementation folder ${realFolder} — ` +
             `a link out of the folder is refused, because the folder would otherwise be a door to any path on this machine`,
           { file: candidate }
         );
@@ -265,17 +478,8 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
    * two runs of the same project agree whatever order the filesystem lists in.
    */
   implementedNames(): readonly string[] {
-    let entries: readonly string[];
-    try {
-      entries = readdirSync(this.dir, { withFileTypes: true })
-        .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-        .map((entry) => entry.name);
-    } catch {
-      return [];
-    }
-
     const names = new Set<string>();
-    for (const entry of entries) {
+    for (const entry of this.topLevelFiles()) {
       const suffix = ALL_SUFFIXES.find((candidate) =>
         entry.endsWith(candidate)
       );
@@ -286,15 +490,69 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
     return [...names].sort();
   }
 
-  private requireIdentifier(name: string): void {
-    if (CAPABILITY_NAME.test(name)) return;
+  /** The folder's top-level files and links; none when it does not exist. */
+  private topLevelFiles(): readonly string[] {
+    try {
+      return readdirSync(this.dir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+        .map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+  }
+
+  private requireResolverId(id: string): void {
+    if (isResolverId(id)) return;
     throw new CapabilityImplementationError(
       'invalid-name',
-      name,
-      `"${name}" is not a simple identifier, so it is not resolved to a file at all — ` +
-        `a capability is found by its declared name, never by a path`
+      id,
+      `"${id}" is not a resolver id this folder can hold — lowercase segments separated by "." or "-", ` +
+        `whose first segment is not a Windows device name — so it is not resolved to a file at all`
     );
   }
+
+  /**
+   * A key's segments, each refused **before** it touches the disk: one or two
+   * identifiers (`name`, `Owner::name`, ADR-040), none a Windows device name
+   * — `nul.ts` or `con/search.ts` would open a device, not a file.
+   */
+  private requireKey(key: string): {
+    readonly owner: string | null;
+    readonly base: string;
+  } {
+    const segments = key.split('::');
+    const valid =
+      segments.length >= 1 &&
+      segments.length <= 2 &&
+      segments.every(
+        (segment) =>
+          CAPABILITY_NAME.test(segment) &&
+          !WINDOWS_DEVICE_NAMES.test(segment.toLowerCase())
+      );
+    if (!valid) {
+      throw new CapabilityImplementationError(
+        'invalid-name',
+        key,
+        `"${key}" is not a capability key — an identifier, or Owner::name, none of them a Windows device name — ` +
+          `so it is not resolved to a file at all: a capability is found by its declared name, never by a path`
+      );
+    }
+    return segments.length === 2
+      ? { owner: segments[0]!, base: segments[1]! }
+      : { owner: null, base: segments[0]! };
+  }
+}
+
+/**
+ * Whether `id` is a resolver id that can name a file on every platform: the
+ * resolver id pattern, bounded, and not a Win32 device name before its first
+ * dot (`con.x.resolver.ts` would open the console on Windows).
+ */
+function isResolverId(id: string): boolean {
+  if (id.length === 0 || id.length > 128 || !VERIFIER_ID_PATTERN.test(id)) {
+    return false;
+  }
+  return !WINDOWS_DEVICE_NAMES.test(id.split('.')[0]!);
 }
 
 /**

@@ -12,6 +12,11 @@ import { pathToFileURL } from 'node:url';
 import {
   InitializeParams,
   InitializeResult,
+  SemanticTokens,
+  SemanticTokensDelta,
+  SemanticTokensDeltaParams,
+  SemanticTokensParams,
+  SemanticTokensRangeParams,
 } from 'vscode-languageserver/node.js';
 
 import { getServerCapabilities } from './capabilities';
@@ -26,7 +31,9 @@ import { FormattingProvider } from './formatting';
 import { HoverProvider } from './hover';
 import { ReferencesProvider } from './references';
 import { RenameProvider } from './rename';
+import { SemanticTokensProvider } from './semantic-tokens';
 import { ServerConfig } from './types';
+import { packageVersion } from '../package-version.js';
 
 /**
  * PCL Language Server
@@ -48,6 +55,7 @@ export class PCLLanguageServer {
   private readonly formattingProvider: FormattingProvider;
   private readonly codeActionProvider: CodeActionProvider;
   private readonly renameProvider: RenameProvider;
+  private readonly semanticTokensProvider: SemanticTokensProvider;
 
   constructor(private readonly connection = createLSPConnection()) {
     this.documentManager = new DocumentManager(
@@ -91,13 +99,22 @@ export class PCLLanguageServer {
       this.documentManager
     );
 
-    this.codeActionProvider = new CodeActionProvider();
+    this.codeActionProvider = new CodeActionProvider((uri) =>
+      this.documentManager.getDocument(uri)?.getText()
+    );
 
     this.renameProvider = new RenameProvider();
+    this.semanticTokensProvider = new SemanticTokensProvider();
 
     // Set up diagnostics callback
     this.documentManager.onDiagnosticsNeeded((uri) => {
       this.diagnosticsProvider.publishDiagnostics(uri);
+    });
+
+    // The semantic tokens builder is per-document state (needed for
+    // deltas); release it once the editor closes the document.
+    this.documentManager.onDocumentClosed((uri) => {
+      this.semanticTokensProvider.dispose(uri);
     });
 
     this.setupHandlers();
@@ -178,6 +195,17 @@ export class PCLLanguageServer {
       );
     });
 
+    // Semantic tokens
+    this.connection.languages.semanticTokens.on((params) =>
+      this.onSemanticTokensFull(params)
+    );
+    this.connection.languages.semanticTokens.onDelta((params) =>
+      this.onSemanticTokensDelta(params)
+    );
+    this.connection.languages.semanticTokens.onRange((params) =>
+      this.onSemanticTokensRange(params)
+    );
+
     // Shutdown
     this.connection.onShutdown(this.onShutdown.bind(this));
 
@@ -212,7 +240,7 @@ export class PCLLanguageServer {
       capabilities,
       serverInfo: {
         name: 'PCL Language Server',
-        version: '1.0.0',
+        version: packageVersion(),
       },
     };
   }
@@ -229,6 +257,44 @@ export class PCLLanguageServer {
     const stats = this.documentManager.getCacheStats();
     this.connection.console.info(
       `Document cache: ${stats.size}/${stats.maxSize} documents`
+    );
+  }
+
+  /**
+   * Handle `textDocument/semanticTokens/full`
+   */
+  private onSemanticTokensFull(params: SemanticTokensParams): SemanticTokens {
+    const uri = params.textDocument.uri;
+    return this.semanticTokensProvider.provideFull(
+      uri,
+      this.documentManager.getDocumentInfo(uri)?.ast
+    );
+  }
+
+  /**
+   * Handle `textDocument/semanticTokens/full/delta`
+   */
+  private onSemanticTokensDelta(
+    params: SemanticTokensDeltaParams
+  ): SemanticTokens | SemanticTokensDelta {
+    const uri = params.textDocument.uri;
+    return this.semanticTokensProvider.provideDelta(
+      uri,
+      params.previousResultId,
+      this.documentManager.getDocumentInfo(uri)?.ast
+    );
+  }
+
+  /**
+   * Handle `textDocument/semanticTokens/range`
+   */
+  private onSemanticTokensRange(
+    params: SemanticTokensRangeParams
+  ): SemanticTokens {
+    const uri = params.textDocument.uri;
+    return this.semanticTokensProvider.provideRange(
+      params.range,
+      this.documentManager.getDocumentInfo(uri)?.ast
     );
   }
 

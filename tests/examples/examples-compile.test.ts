@@ -17,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { globSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { implementationsFrom } from '../../src/capabilities/analysis-resolver';
 import { parseSource } from '../../src/loader';
 import { analyze } from '../../src/semantic';
 
@@ -54,7 +55,17 @@ function compiles(file: string): { ok: boolean; firstError: string } {
     return { ok: false, firstError: parsed.value.errors[0].message };
   }
 
-  const analysis = analyze(parsed.value.program);
+  // A `fn` is checked against the project its file sits in (ADR-026 D5), as
+  // `pcl check` does: an example that declares one ships with its pcl.json and
+  // its capabilities/ folder, and is held to the same bar from its own directory.
+  const implementations = implementationsFrom(dirname(resolve(ROOT, file)));
+  if (!implementations.ok)
+    return { ok: false, firstError: implementations.error };
+
+  const analysis = analyze(parsed.value.program, {
+    source: file,
+    capabilityImplementations: implementations.resolver,
+  });
   if (!analysis.ok) return { ok: false, firstError: 'analyze() returned Err' };
   if (analysis.value.errors.length > 0) {
     return { ok: false, firstError: analysis.value.errors[0].message };

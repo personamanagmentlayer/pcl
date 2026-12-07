@@ -54,6 +54,8 @@ One key per persona member. Every key is optional except `name`, and `intent`
 | `verify`        | map of name → verifier id     | `verify { }`       |
 | `on_violation`  | `fail` or `{ regenerate: N }` | `on_violation:`    |
 | `on_stream`     | `auto`/`buffer`/`refuse`      | `on_stream:`       |
+| `access`        | map — see below               | `access { }`       |
+| `approval`      | map — see below               | `approval { }`     |
 
 ```yaml
 name: Auditor
@@ -97,6 +99,77 @@ resolves to nothing is an error
 > **A bare string is never scanned for an arrow.** `"escalate -> the board"` is
 > the sentence `escalate -> the board`, not a binding. Reading structure out of
 > punctuation inside prose would manufacture a guarantee nobody wrote.
+
+### Access
+
+`access { }` (ADR-015) is written key for key as the grammar writes it: one
+mapping per kind — `resource` keyed by its namespace — with its settings as
+written and its rules as a **list**. A rule carries `effect`, an optional
+`mode`, one key per predicate in the order written, then `resolve_with` and
+`as`. A range is the string `"low..high"`; `private_networks: true` is the
+predicate with no operand; `subject` is always a list.
+
+```yaml
+access:
+  path:
+    platform: posix
+    rules:
+      - effect: allow
+        mode: read
+        under: /srv/project
+        as: project_read
+      - effect: deny
+        under: /srv/project/.git
+  url:
+    rules:
+      - effect: allow
+        host: .acme.com
+        scheme: [https]
+        port: [443, '8000..8080']
+      - effect: deny
+        private_networks: true
+        resolve_with: net.resolves-public
+  resource:
+    ticket:
+      rules:
+        - effect: allow
+          prefix: PROJ-
+  topic:
+    vocabulary: [billing, invoices]
+    rules: []
+  subject:
+    - verified_by: scope.in-domain
+      stage: on_request
+```
+
+A document is held to the analyzer exactly as a file is: a write rule without a
+resolver is `E_SEMANTIC_070` from YAML as from `.pcl`.
+
+### Approval
+
+`approval { }` (ADR-031, ADR-038) is written as the grammar writes it: an
+optional `default_within`, an optional decider for the block, and the
+entries as a **list**, one mapping per entry keyed by what it gates
+(`capability`, `rule`, `handover`), with an optional `within` and decider. A
+decider is one of `role: <name>`, `agent: <Persona>` or `requester: true` —
+at most one per mapping, the entry's replacing the block's.
+
+```yaml
+approval:
+  default_within: 15m
+  role: release-manager
+  entries:
+    - { capability: Deploy, within: 5m }
+    - { capability: Notify, agent: SafetyReviewer }
+    - { capability: Search, requester: true }
+    - { handover: gaining }
+```
+
+Written then read back, the block is unchanged. Two deciders in one mapping,
+`requester: false` or a decider that is not a string is refused with its
+position; what the entries name — a granted capability, a declared persona,
+a persona that only decides — is the analyzer's, as for a `.pcl` file
+([language reference](LANGUAGE.md#approval)).
 
 ---
 
@@ -183,6 +256,49 @@ personas:
 
 The key is the name; it is not repeated inside.
 
+A program document also carries the program's **workflows**, under
+`workflows:`, exactly as `pcl gen --target json|yaml` writes them, and they are
+read back: every member (`input`, `output`, `steps`, `timeout`, `retry`,
+`fallback`, `when`, `gates`, `onFailure`, `request`, and `properties` — the
+workflow's `version: "1.0.0"`, `metadata: { … }` and other literal-valued
+properties) and every step type
+(`sequence`, `parallel`, `choice`, `persona`, `merge`, `conditional`, `loop`,
+`gate`, `route`, `feedback`, `async-pipe`, `accumulate`, `compose`), each a
+mapping with a `type` and that type's own keys:
+
+```yaml
+personas:
+  A: { intent: 'draft' }
+  B: { intent: 'review' }
+workflows:
+  Review:
+    timeout: '30s'
+    request: { topic: 'billing' }
+    steps:
+      type: sequence
+      steps:
+        - {
+            type: parallel,
+            branches: [{ type: persona, ref: A }, { type: persona, ref: B }],
+          }
+        - { type: merge, mode: compare }
+```
+
+Conditions (`when`, an `if`, a `loop until`) and types are written as PCL text
+and read by the PCL parser, one construct at a time: text that tries to be
+anything more than one condition or one type is refused. An unknown key, a
+step type no writer emits, a number written as a string, or `custom(Name)` as a
+step merge mode is refused with its position — never carried or repaired. A
+missing bound (`maxIterations: null`) stays missing, so the analyzer refuses it
+as it refuses `A <-> B` in a `.pcl`. Writing a program, reading it back and
+writing it again gives the same document.
+
+A workflow property with no document spelling — a type annotation
+(`limit: Int = 3`) or a value that is an expression (`size: 1 + 2`) — is not
+written, and `pcl gen` names it on stderr for the JSON and YAML targets
+(`warning: workflow W declares property limit, which YAML has no spelling
+for`), as it does for a persona.
+
 ---
 
 ## Export is lossless
@@ -197,12 +313,17 @@ persona. Round-trip is a compiler invariant with a test behind it.
 > **silent data loss** now that YAML is an input — export, re-import, and a
 > governed persona would come back ungoverned.
 
-Members with **no document spelling** — methods (`fn`), hooks, nested personas
-— are reported rather than dropped quietly:
+A `fn` is not lost: it is a capability, so the export carries it as one — its
+name in the persona's `capabilities` list and its shape under the top-level
+`capabilities` — and it re-imports as the `capability` it declares (the
+implementation, a file in the project, is not part of any document).
+
+Members with **no document spelling** — a property the document schema has no
+key for — are reported rather than dropped quietly:
 
 ```
 $ pcl gen persona.pcl -t yaml
-warning: persona Assistant declares fn assist, which YAML has no spelling for
+warning: persona Assistant declares property favourite_colour, which YAML has no spelling for
          The export omits it; re-importing gives a different persona. Keep this one in .pcl.
 ```
 
@@ -212,7 +333,9 @@ _inputs_ as well as outputs, so a loss there is a persona that comes back
 different. The prompt, Markdown and TypeScript targets are one-way renderings
 and lose a great deal by design.
 
-A persona using these members should stay in `.pcl`.
+A persona declared inside another used to be the example here. It is no longer
+PCL: it is refused at parse (`E_SEMANTIC_126`, ADR-039), and the writers refuse
+an AST carrying one rather than export the outer persona without it.
 
 ---
 

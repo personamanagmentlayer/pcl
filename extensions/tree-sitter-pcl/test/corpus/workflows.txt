@@ -1,0 +1,328 @@
+================================================================================
+A workflow with a sequence
+================================================================================
+
+workflow Review {
+  input: Request
+  output: Report
+  timeout: 10m
+  steps: Reviewer -> Writer -> Publisher
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (identifier))
+      (property_declaration
+        name: (property_name)
+        value: (identifier))
+      (property_declaration
+        name: (property_name)
+        value: (duration))
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_binary
+            left: (workflow_reference
+              (identifier))
+            right: (workflow_reference
+              (identifier)))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Parallel and choice
+================================================================================
+
+workflow Fanout {
+  steps: Intake -> (Left || Right) -> Merge
+}
+
+workflow Race {
+  steps: Fast | Slow
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_binary
+            left: (workflow_reference
+              (identifier))
+            right: (workflow_parenthesized
+              (workflow_binary
+                left: (workflow_reference
+                  (identifier))
+                right: (workflow_reference
+                  (identifier)))))
+          right: (workflow_reference
+            (identifier))))))
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Bounded feedback
+================================================================================
+
+workflow Refine {
+  steps: Draft <->(3) Critic
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_feedback
+          left: (workflow_reference
+            (identifier))
+          bound: (number)
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+A routed step and a request block
+================================================================================
+
+workflow Triage {
+  request {
+    topic: "billing"
+    tags: ["bug", "crash"]
+  }
+  steps: route(Support) -> Reviewer
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name)
+            value: (string))
+          (tags_block
+            (array_expression
+              (string)
+              (string)))))
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_call
+            (identifier)
+            (arguments
+              (identifier)))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Loop steps
+================================================================================
+
+workflow Looped {
+  steps: loop Polish times 3
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_loop
+          body: (workflow_reference
+            (identifier))
+          (number))))))
+
+================================================================================
+Conditional steps
+================================================================================
+
+workflow Flow {
+  steps: if urgent then Fast else Slow
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_conditional
+          condition: (identifier)
+          then: (workflow_reference
+            (identifier))
+          else: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Retry, gates and failure policy
+================================================================================
+
+workflow Guarded {
+  retry: { count: 3, delay: 500ms, backoff: exponential, jitter: false }
+  gates {
+    tests: "typescript.test"
+  }
+  on_failure: escalate(Debugger, 2)
+  when: isEmpty(input)
+  steps: Build -> gate(tests)
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (object_expression
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (number))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (duration))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (identifier))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (boolean))))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (string))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (identifier)
+            (number))))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (call_expression
+          function: (identifier)
+          (arguments
+            (input_output))))
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_call
+            (identifier)
+            (arguments
+              (identifier))))))))
+
+================================================================================
+Async pipe
+================================================================================
+
+workflow Background {
+  steps: Fetch ~> Notify
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Accumulate and compose
+================================================================================
+
+workflow Gathered {
+  steps: Fetch >>> Combine
+}
+
+workflow Chained {
+  steps: Outer :: Inner
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_reference
+            (identifier))))))
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+Spawned instances
+================================================================================
+
+workflow Crowd {
+  steps: 3 x Worker
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_reference
+          (spawn_expression
+            (number)
+            (identifier)))))))

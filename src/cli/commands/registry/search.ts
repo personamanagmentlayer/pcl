@@ -26,7 +26,8 @@ export interface SearchOptions {
   limit?: number;
   offset?: number;
   format?: CliOutputFormat;
-  fields?: string;
+  /** The fields the query is matched against (`--field`, repeatable); every one by default. */
+  fields?: SearchCriteria['fields'];
 }
 
 /**
@@ -80,7 +81,7 @@ export async function searchCommand(
 
     // Add fields filter if specified
     if (fields) {
-      searchCriteria.fields = fields.split(',').map((f) => f.trim()) as any;
+      searchCriteria.fields = fields;
     }
 
     // Execute search

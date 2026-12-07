@@ -1,0 +1,6 @@
+@startuml
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+Person(u, "User")
+Container(api, "API", "Go")
+Rel(u, api, "Uses", "HTTPS")
+@enduml

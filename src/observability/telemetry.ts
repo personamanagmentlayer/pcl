@@ -20,6 +20,10 @@ import {
   ATTR_SERVICE_NAME,
   ATTR_SERVICE_VERSION,
 } from '@opentelemetry/semantic-conventions';
+import { packageVersion } from '../package-version.js';
+
+/** Where the Prometheus exporter listens unless a host is named. */
+const LOOPBACK = '127.0.0.1';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -73,7 +77,6 @@ export interface TelemetryConfig {
 
 const DEFAULT_CONFIG: TelemetryConfig = {
   serviceName: 'pcl-runtime',
-  serviceVersion: '1.0.0',
   environment: 'development',
   enableTracing: false,
   enableMetrics: false,
@@ -81,7 +84,10 @@ const DEFAULT_CONFIG: TelemetryConfig = {
     prometheus: {
       port: 9464,
       endpoint: '/metrics',
-      host: '0.0.0.0',
+      // Loopback. It was `0.0.0.0`, so enabling metrics published them,
+      // unauthenticated, on every interface of the machine. Serving them
+      // further is chosen by naming the host.
+      host: LOOPBACK,
     },
     console: {
       enabled: false,
@@ -95,7 +101,31 @@ const DEFAULT_CONFIG: TelemetryConfig = {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let sdk: NodeSDK | null = null;
+/** The exporter while it is serving; null when off or when it could not bind. */
 let prometheusExporter: PrometheusExporter | null = null;
+
+/** What became of the metrics listener. */
+export type MetricsExporterStatus =
+  | { readonly state: 'off' }
+  | {
+      readonly state: 'listening';
+      readonly host: string;
+      readonly port: number;
+      readonly endpoint: string;
+    }
+  | {
+      readonly state: 'unavailable';
+      readonly host: string;
+      readonly port: number;
+      /** The system error code, e.g. `EADDRINUSE`, `EACCES`. */
+      readonly code: string;
+      /** What to change, as an operator would. */
+      readonly fix: string;
+    };
+
+let metricsStatus: Promise<MetricsExporterStatus> = Promise.resolve({
+  state: 'off',
+});
 /**
  * Whether a diagnostic logger has already been registered. The OpenTelemetry
  * global diag API reports re-registration through the global error handler, so
@@ -166,27 +196,65 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   // Create resource identifying this service
   const resource = resourceFromAttributes({
     [ATTR_SERVICE_NAME]: fullConfig.serviceName,
-    [ATTR_SERVICE_VERSION]: fullConfig.serviceVersion || '1.0.0',
+    [ATTR_SERVICE_VERSION]: fullConfig.serviceVersion || packageVersion(),
     'deployment.environment': fullConfig.environment,
   });
 
   // Setup metric reader (Prometheus)
+  //
+  // Metrics are optional: a process whose metrics port is taken keeps running,
+  // without metrics, and says so. It used to ignore the bind error the
+  // exporter passed to its callback and print "Prometheus metrics available
+  // at …" anyway — pointing scrapers at whichever process did own the port,
+  // typically a second `pcl serve http` on the same machine. Started here
+  // explicitly, with both outcomes handled, rather than from the exporter's
+  // constructor.
+  let exporter: PrometheusExporter | null = null;
   if (fullConfig.enableMetrics && fullConfig.exporters.prometheus) {
-    prometheusExporter = new PrometheusExporter(
-      {
-        port: fullConfig.exporters.prometheus.port || 9464,
-        endpoint: fullConfig.exporters.prometheus.endpoint || '/metrics',
-        host: fullConfig.exporters.prometheus.host || '0.0.0.0',
-      },
-      () => {
+    const host = fullConfig.exporters.prometheus.host || LOOPBACK;
+    const port = fullConfig.exporters.prometheus.port || 9464;
+    const endpoint = fullConfig.exporters.prometheus.endpoint || '/metrics';
+    exporter = new PrometheusExporter({
+      port,
+      endpoint,
+      host,
+      preventServerStart: true,
+    });
+    prometheusExporter = exporter;
+    const started = exporter;
+    metricsStatus = started.startServer().then(
+      (): MetricsExporterStatus => {
         console.log(
-          `Prometheus metrics available at http://${fullConfig.exporters.prometheus?.host || '0.0.0.0'}:${fullConfig.exporters.prometheus?.port || 9464}${fullConfig.exporters.prometheus?.endpoint || '/metrics'}`
+          `Prometheus metrics available at http://${host.includes(':') ? `[${host}]` : host}:${port}${endpoint}`
         );
+        return { state: 'listening', host, port, endpoint };
+      },
+      (error: unknown): MetricsExporterStatus => {
+        const code =
+          (error as NodeJS.ErrnoException | undefined)?.code ?? 'UNKNOWN';
+        const fix =
+          code === 'EADDRINUSE'
+            ? `Port ${port} is taken, often by another PCL server on this machine: set METRICS_PORT to a free port, or METRICS_ENABLED=false.`
+            : `Set METRICS_HOST and METRICS_PORT to an address this process may bind, or METRICS_ENABLED=false.`;
+        // One structured line: a log pipeline can alert on the event name,
+        // and a person reading the console sees the port and the fix.
+        console.warn(
+          JSON.stringify({
+            level: 'warn',
+            event: 'telemetry.metrics.unavailable',
+            host,
+            port,
+            code,
+            fix,
+            continuing: 'the process runs on without metrics',
+          })
+        );
+        if (prometheusExporter === started) prometheusExporter = null;
+        return { state: 'unavailable', host, port, code, fix };
       }
     );
-
-    // Start the Prometheus exporter server
-    prometheusExporter.startServer();
+  } else {
+    metricsStatus = Promise.resolve({ state: 'off' });
   }
 
   // Initialize NodeSDK. Without explicit span processors the SDK configures
@@ -195,7 +263,7 @@ export function initTelemetry(config: Partial<TelemetryConfig> = {}): void {
   sdk = new NodeSDK({
     resource,
     ...(fullConfig.enableTracing ? {} : { spanProcessors: [] }),
-    metricReader: prometheusExporter || undefined,
+    metricReader: exporter || undefined,
     instrumentations: fullConfig.enableTracing
       ? [
           getNodeAutoInstrumentations({
@@ -226,10 +294,20 @@ export function isInitialized_(): boolean {
 
 /**
  * Get the Prometheus exporter instance
- * @returns PrometheusExporter instance or null if not initialized
+ * @returns PrometheusExporter instance, or null when metrics are off or the
+ *   exporter could not bind its port
  */
 export function getPrometheusExporter(): PrometheusExporter | null {
   return prometheusExporter;
+}
+
+/**
+ * What became of the metrics listener, once it is known: `off`, `listening`,
+ * or `unavailable` with the port, the error code and the fix. Resolves, never
+ * rejects.
+ */
+export function metricsExporterStatus(): Promise<MetricsExporterStatus> {
+  return metricsStatus;
 }
 
 /**
@@ -248,6 +326,7 @@ export async function shutdown(): Promise<void> {
       await prometheusExporter.shutdown();
       prometheusExporter = null;
     }
+    metricsStatus = Promise.resolve({ state: 'off' });
 
     // Release the global diagnostic logger too, so a later init() can
     // register its own without tripping the re-registration warning.

@@ -1,0 +1,22 @@
+---
+title: Order lifecycle (state machine)
+config:
+  look: classic
+  theme: default
+---
+stateDiagram-v2
+    accTitle: Order lifecycle
+    accDescr: Orders move from Draft to Placed, Paid, Shipped and Delivered; they can be Cancelled before shipping.
+    [*] --> Draft
+    Draft --> Placed: submit / validate cart
+    Placed --> Paid: payment authorised
+    Placed --> Cancelled: payment declined [3rd attempt]
+    Paid --> Shipped: carrier booked
+    Paid --> Cancelled: customer cancels / refund
+    Shipped --> Delivered: proof of delivery
+    Delivered --> [*]
+    Cancelled --> [*]
+    note right of Paid
+        Refund is mandatory on any
+        exit from Paid except Shipped
+    end note

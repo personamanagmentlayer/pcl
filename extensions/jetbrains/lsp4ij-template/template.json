@@ -1,0 +1,17 @@
+{
+  "id": "pcl-lsp",
+  "name": "PCL Language Server",
+  "programArgs": {
+    "default": "pcl-lsp --stdio",
+    "windows": "pcl-lsp.cmd --stdio"
+  },
+  "fileTypeMappings": [
+    {
+      "fileType": {
+        "name": "PCL",
+        "patterns": ["*.pcl"]
+      },
+      "languageId": "pcl"
+    }
+  ]
+}

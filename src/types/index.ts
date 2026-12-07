@@ -234,6 +234,51 @@ export const MERGE_MODES: readonly MergeMode[] = [
 ] as const;
 
 /**
+ * The merge modes a **workflow step** `merge(mode)` applies to the outputs of
+ * the parallel block before it — the modes whose rule reads only the answers.
+ *
+ * The others need what a step output does not carry: a primary member
+ * (`primary`), a confidence (`majority`, `weighted`), a declared conflict
+ * order to pick a lead (`dissent`), a request counter (`roundrobin`), a
+ * sequence (`chain` — write `->`) or rounds of exchange (`debate` — write
+ * `<->(N)`). They are refused at compile time and at run time, never applied
+ * as "pick the first branch". Read by the analyzer and the executor alike.
+ */
+export const WORKFLOW_STEP_MERGE_MODES: readonly MergeMode[] = [
+  'consensus',
+  'append',
+  'compare',
+  'vote',
+  'random',
+] as const;
+
+/**
+ * The string properties `pcl registry create` reads from the first
+ * declaration of a file as artifact metadata. Declared here so the registry
+ * and the analyzer's workflow vocabulary are one list.
+ */
+export const REGISTRY_METADATA_KEYS = [
+  'version',
+  'description',
+  'author',
+  'authorEmail',
+  'organization',
+  'license',
+  'slug',
+] as const;
+
+/**
+ * The properties a `workflow` may declare (`E_SEMANTIC_105`): the registry
+ * metadata, and `metadata { }`, the free-form bag the JSON and YAML round trip
+ * carries. A workflow's structural members (`steps`, `gates`, `request`, …)
+ * are not properties — the parser builds each as its own node.
+ */
+export const WORKFLOW_PROPERTY_NAMES: readonly string[] = [
+  ...REGISTRY_METADATA_KEYS,
+  'metadata',
+];
+
+/**
  * `MessageMetadata.priority` — declared **here** and nowhere else.
  *
  * It lived inline in `MessageMetadata`, which was fine while nothing else
@@ -293,21 +338,180 @@ export const VERBOSITY_LEVELS: readonly Verbosity[] = [
 ] as const;
 
 /**
- * Hook types
+ * The twelve lifecycle hooks (ADR-027). A hook names a capability of the
+ * project; it never carries a body.
  */
-export type HookType =
-  | 'onActivate'
-  | 'onDeactivate'
-  | 'onError'
-  | 'onMessage'
-  | 'onStep'
-  | 'onComplete'
-  | 'beforeMerge'
-  | 'afterMerge'
-  | 'onSpawn'
-  | 'onDespawn'
-  | 'onTimeout'
-  | 'onRetry';
+export const HOOK_TYPES = [
+  'onActivate',
+  'onDeactivate',
+  'onError',
+  'onMessage',
+  'onStep',
+  'onComplete',
+  'beforeMerge',
+  'afterMerge',
+  'onSpawn',
+  'onDespawn',
+  'onTimeout',
+  'onRetry',
+] as const;
+export type HookType = (typeof HOOK_TYPES)[number];
+
+/** What a hook can be declared on (ADR-027 D2). */
+export type HookEntityKind = 'persona' | 'team' | 'workflow';
+
+/**
+ * The closed matrix of ADR-027 D2: the entities on which each hook can fire.
+ * A hook declared anywhere else never fires, and is refused (E_SEMANTIC_076).
+ */
+export const HOOK_ENTITIES: Readonly<
+  Record<HookType, readonly HookEntityKind[]>
+> = {
+  onActivate: ['persona'],
+  onDeactivate: ['persona'],
+  onSpawn: ['persona'],
+  onDespawn: ['persona'],
+  onMessage: ['persona'],
+  onComplete: ['persona', 'team', 'workflow'],
+  onError: ['persona', 'team', 'workflow'],
+  beforeMerge: ['team'],
+  afterMerge: ['team'],
+  // Workflow only: a team declared in a file has no retry policy (only a host
+  // building a team by hand sets one), so a team `@onRetry` could never fire.
+  onRetry: ['workflow'],
+  onTimeout: ['team', 'workflow'],
+  onStep: ['workflow'],
+};
+
+/**
+ * `pre` hooks run inside the flow and close it when they fail; `post` hooks
+ * observe what already happened (ADR-027 D5).
+ */
+export const HOOK_TIMING: Readonly<Record<HookType, 'pre' | 'post'>> = {
+  onActivate: 'post',
+  onDeactivate: 'post',
+  onSpawn: 'post',
+  onDespawn: 'post',
+  onMessage: 'pre',
+  onComplete: 'post',
+  onError: 'post',
+  beforeMerge: 'pre',
+  afterMerge: 'post',
+  onRetry: 'post',
+  onTimeout: 'post',
+  onStep: 'post',
+};
+
+/** A payload field's type: what a capability input must declare for it. */
+type HookPayloadType = 'String' | 'Int';
+
+/**
+ * The payload each (hook, entity) passes to its capability (ADR-027 D3). The
+ * capability's input declares exactly these fields (E_SEMANTIC_077). Content
+ * travels only where it is what the hook is about.
+ */
+export const HOOK_PAYLOADS: Readonly<
+  Record<
+    HookType,
+    Partial<
+      Record<HookEntityKind, Readonly<Record<string, HookPayloadType>>>
+    >
+  >
+> = {
+  onActivate: { persona: { persona: 'String' } },
+  onDeactivate: { persona: { persona: 'String' } },
+  onSpawn: { persona: { persona: 'String' } },
+  onDespawn: { persona: { persona: 'String' } },
+  onMessage: { persona: { persona: 'String', content: 'String' } },
+  onComplete: {
+    persona: { persona: 'String', content: 'String' },
+    team: { team: 'String', content: 'String' },
+    workflow: { workflow: 'String', status: 'String' },
+  },
+  onError: {
+    persona: { persona: 'String', code: 'String' },
+    team: { team: 'String', code: 'String' },
+    workflow: { workflow: 'String', code: 'String' },
+  },
+  beforeMerge: { team: { team: 'String', responses: 'Int' } },
+  afterMerge: { team: { team: 'String', responses: 'Int' } },
+  onRetry: {
+    workflow: { workflow: 'String', step: 'String', attempt: 'Int' },
+  },
+  onTimeout: {
+    team: { team: 'String', member: 'String' },
+    workflow: { workflow: 'String' },
+  },
+  onStep: { workflow: { workflow: 'String', step: 'String', status: 'String' } },
+};
+
+/** The bound on one hook invocation (ADR-027 D4, D5). */
+export const HOOK_TIMEOUT_MS = 10_000;
+
+/**
+ * The hooks a locked persona never fires (ADR-027 D2): it is active from its
+ * installation, and activate, deactivate, spawn and despawn are refused on it.
+ */
+export const HOOKS_SILENT_WHEN_LOCKED: readonly HookType[] = [
+  'onActivate',
+  'onDeactivate',
+  'onSpawn',
+  'onDespawn',
+];
+
+/**
+ * The canonical risk levels, ascending (ADR-030 D21). The order is the
+ * comparison: a team is at least its riskiest member.
+ */
+export const RISK_LEVELS = ['low', 'medium', 'high', 'critical'] as const;
+export type RiskLevel = (typeof RISK_LEVELS)[number];
+
+/**
+ * Every spelling `risk:` accepts, and the level it means. `minimal`,
+ * `limited` and `high` echo the words of the EU AI Act; the mapping is
+ * **lexical**, never a legal qualification — a system's category under the
+ * Act depends on its use, which a file does not state.
+ */
+export const RISK_SPELLINGS: Readonly<Record<string, RiskLevel>> = {
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  critical: 'critical',
+  minimal: 'low',
+  limited: 'medium',
+};
+
+/** Spellings refused outright: a prohibited practice is not a level. */
+export const PROHIBITED_RISK_SPELLINGS: readonly string[] = ['unacceptable'];
+
+/** True when `level` is at least `floor`. */
+export function riskAtLeast(level: RiskLevel, floor: RiskLevel): boolean {
+  return RISK_LEVELS.indexOf(level) >= RISK_LEVELS.indexOf(floor);
+}
+
+/**
+ * What a persona's declared level requires (ADR-030 D23), closed. `audit` is
+ * checked at load (the host configures the log) and is the one requirement
+ * `autonomous` never waives. Closed by type: `REQUIREMENT_FIX` in
+ * `compose/risk.ts` is a `Record` over it, so a new requirement without its fix
+ * does not compile.
+ */
+export type RiskRequirement =
+  | 'because'
+  | 'audit'
+  | 'approval'
+  | 'lock'
+  | 'verify'
+  | 'signature';
+
+export const RISK_REQUIREMENTS_BY_LEVEL: Readonly<
+  Record<RiskLevel, readonly RiskRequirement[]>
+> = {
+  low: [],
+  medium: [],
+  high: ['because', 'audit', 'approval'],
+  critical: ['because', 'audit', 'approval', 'lock', 'verify', 'signature'],
+};
 
 /**
  * Backoff strategies a `retry { backoff: … }` clause may name.
@@ -513,8 +717,9 @@ export const ErrorCode = {
   /**
    * A capability key nothing consumes, or outside its bound (ADR-013 D4).
    *
-   * `max_capability_rounds` on a persona that declares no capability, a bound
-   * outside its range, or the same capability listed twice.
+   * `max_capability_rounds` on a persona that declares no capability and
+   * publishes nothing through `share { }`, a bound outside its range, or the
+   * same capability listed twice.
    */
   SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER: 'E_SEMANTIC_044',
   /**
@@ -583,6 +788,76 @@ export const ErrorCode = {
 
   /** A router's name collides with another router, a persona or a team. */
   SEMANTIC_ROUTER_DUPLICATE_NAME: 'E_SEMANTIC_052',
+
+  // ── workflow request channel (ADR-019) ────────────────────────────────
+
+  /**
+   * `route(R)` names something that is not a declared router (ADR-019 D3).
+   *
+   * A persona or a team gets its own sentence: it is written directly as a
+   * step, and `route()` would only add a dispatch that has one answer.
+   */
+  SEMANTIC_ROUTE_UNKNOWN_ROUTER: 'E_SEMANTIC_053',
+
+  /**
+   * A workflow's `request { }` block, or one field of it, is read by nothing
+   * (ADR-019 driver 3): no step routes, or no router a step routes through
+   * constrains that field. A declared default nobody reads is declared-inert
+   * surface, and it reads as if it steered the run.
+   */
+  SEMANTIC_REQUEST_WITHOUT_CONSUMER: 'E_SEMANTIC_054',
+
+  /**
+   * Every rule of a router and its fallback name the same target, so the
+   * router selects a constant and decides nothing (ADR-019 D6, an amendment
+   * to ADR-018's set).
+   */
+  SEMANTIC_ROUTER_SINGLE_TARGET: 'E_SEMANTIC_055',
+
+  // ── workflow merge step ───────────────────────────────────────────────
+
+  /**
+   * A workflow `merge(mode)` step with no parallel (`||`) or accumulate
+   * (`>>>`) block right before it in a sequence: there is nothing to merge.
+   * It used to be a silent pass-through.
+   */
+  SEMANTIC_MERGE_STEP_WITHOUT_BLOCK: 'E_SEMANTIC_101',
+
+  /**
+   * A workflow `merge(mode)` step whose mode needs what a step output does
+   * not carry — a primary, a confidence, weights, a conflict order, a
+   * request count, a sequence or rounds — or that carries team options.
+   * A step applies `WORKFLOW_STEP_MERGE_MODES` only.
+   */
+  SEMANTIC_MERGE_STEP_MODE_NOT_APPLICABLE: 'E_SEMANTIC_102',
+
+  /**
+   * A workflow property no consumer reads. The vocabulary is closed to what
+   * something reads: the registry metadata (`REGISTRY_METADATA_KEYS`) and the
+   * free-form `metadata { }` bag the document round trip carries
+   * (`WORKFLOW_PROPERTY_NAMES`). Anything else used to compile clean and do
+   * nothing.
+   */
+  SEMANTIC_UNKNOWN_WORKFLOW_PROPERTY: 'E_SEMANTIC_105',
+
+  // ── lifecycle hooks (ADR-027) ─────────────────────────────────────────
+
+  /** A hook with a body: code in a `.pcl` (ADR-025). It names a capability. */
+  SEMANTIC_HOOK_WITH_BODY: 'E_SEMANTIC_075',
+  /** A hook declared on an entity where it can never fire (ADR-027 D2). */
+  SEMANTIC_HOOK_NOT_APPLICABLE: 'E_SEMANTIC_076',
+  /**
+   * A hook's target is not a capability, or its input does not declare
+   * exactly the payload the hook passes (ADR-027 D3).
+   */
+  SEMANTIC_HOOK_TARGET_INVALID: 'E_SEMANTIC_077',
+  /**
+   * A hook names a capability the entity does not have: a hook gains no right
+   * (ADR-027 D6).
+   */
+  SEMANTIC_HOOK_OUTSIDE_RIGHTS: 'E_SEMANTIC_078',
+  /** The same hook declared twice on one entity (ADR-027 D4). */
+  SEMANTIC_DUPLICATE_HOOK: 'E_SEMANTIC_079',
 
   /**
    * A persona declares both `provider:` and `providers { }`.
@@ -666,10 +941,300 @@ export const ErrorCode = {
    *
    * A parameter or return type outside the shape vocabulary, a return type
    * that is not a shape and does not name a `type` resolving to one, a cycle
-   * between `type` aliases, or a modifier a signature cannot carry (`async`,
-   * type parameters, a decorator).
+   * between `type` aliases, or a modifier a signature cannot carry (`async`).
+   * Type parameters and decorators are E_SEMANTIC_125 and 124, as on every
+   * declaration (ADR-039).
    */
   SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE: 'E_SEMANTIC_065',
+  /**
+   * A resource nobody governs, or a rule that governs nothing (ADR-015 D5).
+   *
+   * A capability granted to the persona takes a resource-typed argument
+   * (`Path`, `Url`, …) and the persona's access declares no block of that
+   * kind — every call would be refused, while the file reads as governed. Or
+   * the reverse: an access block of a kind no granted capability takes, so the
+   * rule an author wrote applies to nothing — typically `path: String` where
+   * `path: Path` was meant.
+   */
+  SEMANTIC_ACCESS_UNGOVERNED: 'E_SEMANTIC_066',
+  /** An `allow` rule a `deny` rule wholly covers: it can never fire (D5). */
+  SEMANTIC_ACCESS_UNREACHABLE_ALLOW: 'E_SEMANTIC_067',
+  /** Two access rules share an `as` name (D5). */
+  SEMANTIC_ACCESS_DUPLICATE_RULE_NAME: 'E_SEMANTIC_068',
+  /**
+   * A `matches` pattern outside the linear subset (D4): a backreference, a
+   * lookaround, a nested quantifier, or an unanchored pattern.
+   */
+  SEMANTIC_ACCESS_PATTERN_NOT_LINEAR: 'E_SEMANTIC_069',
+  /**
+   * A containment claim the file cannot decide alone (D6): a path rule that
+   * permits writing, or `deny private_networks`, with no `resolve_with`.
+   */
+  SEMANTIC_ACCESS_MISSING_RESOLVER: 'E_SEMANTIC_070',
+  /** A `topic` block, or a `subject:` contract, with no vocabulary (D5, D7). */
+  SEMANTIC_ACCESS_MISSING_VOCABULARY: 'E_SEMANTIC_071',
+  /** A child persona widening an inherited access rule (D8). */
+  SEMANTIC_ACCESS_WIDENED_RULE: 'E_SEMANTIC_072',
+  /**
+   * An `access { }` construct that means nothing (ADR-015 D2–D4): a kind or
+   * setting outside the vocabulary, a predicate that does not apply to its
+   * kind, an operand that does not canonicalise, a path block without its
+   * platform, a resolver or verifier id that is not one.
+   */
+  SEMANTIC_ACCESS_MALFORMED: 'E_SEMANTIC_100',
+  /**
+   * A `lock` that means nothing (ADR-016 D1): a value other than a non-empty
+   * reason string or `true`, a `lock` declared twice, or `lock: false` where
+   * nothing above is locked — the default, written as if it were a setting.
+   */
+  SEMANTIC_LOCK_MALFORMED: 'E_SEMANTIC_073',
+  /**
+   * A child declaring `lock: false` under a locked ancestor (ADR-016 D3). The
+   * seal is part of the frame, and a boundary only narrows.
+   */
+  SEMANTIC_LOCK_RELAXED: 'E_SEMANTIC_074',
+  /**
+   * A `resolve_with "id"` no source provides (ADR-015 A17): not a built-in
+   * resolver, no `capabilities/<id>.resolver.*` file in the project, and not
+   * declared as host-registered to the analyzer. Emitted when the analyzer
+   * knows the project (every CLI surface, the LSP, `pcl eval`); a library host
+   * that registers resolvers at run time is checked at load instead.
+   */
+  SEMANTIC_ACCESS_RESOLVER_NOT_FOUND: 'E_SEMANTIC_108',
+  /**
+   * One resolver id from two sources (ADR-015 A17): a project file or a host
+   * registration reusing a built-in id, two project files for one id, or a
+   * project and a host defining the same id. Refused, never overridden — a
+   * project cannot replace a security resolver PCL ships.
+   */
+  SEMANTIC_ACCESS_RESOLVER_COLLISION: 'E_SEMANTIC_109',
+  /**
+   * `merge: custom(Name)` names a strategy this project does not implement
+   * exactly once (ADR-028 D3).
+   *
+   * Like a `fn` (ADR-026 D5), a custom merge promises a file **in this
+   * project** — `capabilities/<Name>.ts` and its siblings — which the analyzer
+   * can see. No file, two files, or a file whose real path leaves the folder
+   * are each refused here: a team whose merge resolves to nothing would be a
+   * team with no merge at all.
+   */
+  SEMANTIC_CUSTOM_MERGE_WITHOUT_IMPLEMENTATION: 'E_SEMANTIC_080',
+  /**
+   * A merge declaration nothing can apply as written (ADR-028 D2, D7).
+   *
+   * `custom` naming no strategy, or more than one, or something that is not a
+   * bare name; a strategy name that is also a declared `capability`/`fn` (one
+   * name carries one role); `custom(…)` as a workflow `merge(…)` step, which
+   * applies no merge; and the `merge: { … }` configuration block, which the
+   * runtime never read — a team declaring `{ mode: debate }` merged by
+   * `primary`.
+   */
+  SEMANTIC_MERGE_NOT_APPLICABLE: 'E_SEMANTIC_081',
+  /**
+   * A `memory { }` declaration that cannot be applied (ADR-020): an unknown
+   * key or value, a bound out of range, `exclude` without `see: session`, a
+   * disk store with no retention, two blocks — or a child that **widens** its
+   * parent's view (ADR-010 D5).
+   */
+  SEMANTIC_MEMORY_NOT_APPLICABLE: 'E_SEMANTIC_082',
+  /**
+   * A `share { }` declaration that cannot be applied (ADR-020 D7): no topic,
+   * an invalid or repeated topic, `limit` without `receive`, a retention out
+   * of range, a child adding a topic its parent does not share, or a declared
+   * capability named `share_knowledge` — the governed tool's reserved name.
+   */
+  SEMANTIC_SHARE_NOT_APPLICABLE: 'E_SEMANTIC_083',
+  /** `cache:` other than `exact(ttl: d)` with 1s ≤ d ≤ 24h (ADR-020 D9). */
+  SEMANTIC_CACHE_NOT_APPLICABLE: 'E_SEMANTIC_084',
+  /**
+   * Warning: a declared memory layer makes two runs of the same file differ,
+   * or writes text nobody wrote — `dedupe: similar(…)`, `prioritize: recency`,
+   * `compress: summary(…)` (ADR-020 D6, decision D14 of 2026-10-18).
+   */
+  SEMANTIC_NONDETERMINISTIC_MEMORY_LAYER: 'E_SEMANTIC_085',
+  /** Warning: `store: disk(…, plaintext)` keeps judgements unencrypted. */
+  SEMANTIC_PLAINTEXT_MEMORY_STORE: 'E_SEMANTIC_086',
+  /**
+   * ARAL `audit.auditability` in a shape PCL cannot apply (ADR-029 D6): not
+   * an object, no `audit_level`, a level outside `none`/`standard`/`full`, or a
+   * `record_tool_calls` that is not a boolean.
+   */
+  SEMANTIC_AUDIT_MALFORMED: 'E_SEMANTIC_087',
+  /** `audit_level: "none"` with `record_tool_calls: true` (ADR-029 D6). */
+  SEMANTIC_AUDIT_CONTRADICTION: 'E_SEMANTIC_088',
+  /**
+   * A child declares a weaker audit than an ancestor: a lower level, or tool
+   * calls off where the ancestor journals them (ADR-029 D6, ADR-010 D5).
+   */
+  SEMANTIC_AUDIT_RELAXED: 'E_SEMANTIC_089',
+  /**
+   * A `risk` or `autonomous` declaration that means nothing: a level outside
+   * both vocabularies, two of them, an empty `because`, `autonomous` with an
+   * empty reason or on an entity whose level requires nothing (ADR-030).
+   */
+  SEMANTIC_RISK_MALFORMED: 'E_SEMANTIC_090',
+  /**
+   * A requirement of the declared risk level is not met (ADR-030 D23). A
+   * warning, naming each one, when an `autonomous` persona waives it.
+   */
+  SEMANTIC_RISK_REQUIREMENT_UNMET: 'E_SEMANTIC_091',
+  /**
+   * A declared level below one it composes: a team below a member, a
+   * workflow below a persona it invokes, a child below its parent (ADR-030).
+   */
+  SEMANTIC_RISK_BELOW_COMPOSED: 'E_SEMANTIC_092',
+  /** `risk: unacceptable` — a prohibited practice, never a level (AI Act art. 5). */
+  SEMANTIC_RISK_PROHIBITED: 'E_SEMANTIC_093',
+  /**
+   * A list given the wrong number of arguments: the type arguments of a
+   * generic `type` alias or of `Array`, or the arguments of a built-in
+   * function in a runtime condition (`length(a, b)`).
+   */
+  SEMANTIC_WRONG_ARGUMENT_COUNT: 'E_SEMANTIC_103',
+  /**
+   * Two top-level declarations — persona, team, workflow, type, interface,
+   * enum or skill — share one name in one scope. The second is not collected:
+   * every reference to the name would otherwise be ambiguous.
+   */
+  SEMANTIC_DUPLICATE_DECLARATION: 'E_SEMANTIC_104',
+  /**
+   * A declaration modifier nothing applies: `priv` (visibility is `export`,
+   * ADR-035), or `mut`, `static`, `abstract`, `final`, `async` on anything
+   * but a `fn`, which refuses its own (`E_SEMANTIC_065`).
+   */
+  SEMANTIC_MODIFIER_REFUSED: 'E_SEMANTIC_106',
+  /**
+   * A `type` alias defined in terms of itself — directly, through another
+   * alias, or through a field (`type Node = { next: Node }`). Resolution
+   * expands structurally, and a shape is a JSON schema of fixed depth: a
+   * recursive type has no finite expansion, so it is refused.
+   */
+  SEMANTIC_TYPE_ALIAS_CYCLE: 'E_SEMANTIC_107',
+  /**
+   * An `import` that names no file PCL will read (ADR-037 D2): absent, not a
+   * file, not `.pcl`, a path that is not `./…` or `../…`, or an analysis with
+   * no file to resolve it from (a body sent over HTTP, a registry artefact).
+   */
+  SEMANTIC_IMPORT_UNRESOLVED: 'E_SEMANTIC_110',
+  /**
+   * An `import` that leaves the project (ADR-037 D2, the confinement of
+   * ADR-026 D7): no project around the file, a path outside its root, a link
+   * whose real path leaves it, or a path whose case differs from the files'.
+   */
+  SEMANTIC_IMPORT_OUTSIDE_PROJECT: 'E_SEMANTIC_111',
+  /** A file that imports itself, directly or through a chain (D3). */
+  SEMANTIC_IMPORT_CYCLE: 'E_SEMANTIC_112',
+  /** A name the imported file does not export — unknown, or private (D5). */
+  SEMANTIC_IMPORT_NOT_EXPORTED: 'E_SEMANTIC_113',
+  /**
+   * An import or export form PCL does not resolve (D1): a default or
+   * namespace import, a renaming `as`, `import type`, a re-export, or
+   * `export default`.
+   */
+  SEMANTIC_IMPORT_FORM_REFUSED: 'E_SEMANTIC_114',
+  /**
+   * One name declared in two files of a loaded program (D7): the runtime and
+   * the targets have one namespace, so the name would mean either.
+   */
+  SEMANTIC_IMPORT_NAME_COLLISION: 'E_SEMANTIC_115',
+  /** The imported file has errors of its own, reported against it (D4). */
+  SEMANTIC_IMPORT_FAILED: 'E_SEMANTIC_116',
+  /**
+   * An `approval { }` construct that means nothing (ADR-031): a kind other
+   * than capability, rule or `handover gaining`; an entry twice; a `within`
+   * outside 1s…24h; a role that is not a role name; two blocks.
+   */
+  SEMANTIC_APPROVAL_MALFORMED: 'E_SEMANTIC_094',
+  /** An approval entry naming what the persona does not have (ADR-031). */
+  SEMANTIC_APPROVAL_UNKNOWN_TARGET: 'E_SEMANTIC_095',
+  /** A child relaxing an inherited approval: a longer wait, another role. */
+  SEMANTIC_APPROVAL_RELAXED: 'E_SEMANTIC_096',
+  /** A workflow `approval(...)` step that means nothing (ADR-031). */
+  SEMANTIC_APPROVAL_STEP_MALFORMED: 'E_SEMANTIC_097',
+  /**
+   * An approval with no timeout anywhere — not on the entry, not as the
+   * block's `default within`, not in the project's `pcl.json` (ADR-031 D29).
+   * PCL never supplies one.
+   */
+  SEMANTIC_APPROVAL_NO_TIMEOUT: 'E_SEMANTIC_117',
+  /** An approval role that names a person (an e-mail address), not a function. */
+  SEMANTIC_APPROVAL_PERSONAL_ROLE: 'E_SEMANTIC_118',
+  /**
+   * An approval with no decider anywhere — no `role("…")`, `agent(P)` or
+   * `requester` on the entry, the block or the step (ADR-031 D30, ADR-038).
+   */
+  SEMANTIC_APPROVAL_NO_ROLE: 'E_SEMANTIC_119',
+  /** `agent(X)` where `X` is not a declared persona (ADR-038). */
+  SEMANTIC_APPROVAL_UNKNOWN_AGENT: 'E_SEMANTIC_120',
+  /**
+   * `agent(P)` designating the requester itself, one of its ancestors or
+   * descendants, or a persona step of the same workflow (ADR-038 G1).
+   */
+  SEMANTIC_APPROVAL_SELF_DESIGNATED: 'E_SEMANTIC_121',
+  /**
+   * `agent(P)` where `P` does more than decide: capabilities, access,
+   * approval, autonomous, hooks, a governed tool, memory, cache or a verify
+   * contract (ADR-038 G2).
+   */
+  SEMANTIC_APPROVAL_AGENT_NOT_DECIDER_ONLY: 'E_SEMANTIC_122',
+  /**
+   * Warning: the approving persona and the persona it approves for declare
+   * the same provider and model, so one model judges its own request
+   * (ADR-038 Q8). Never a refusal.
+   */
+  SEMANTIC_APPROVAL_AGENT_SAME_MODEL: 'E_SEMANTIC_123',
+  /**
+   * `@name` on a declaration, a member, a parameter or a `fn`: nothing reads
+   * an annotation (ADR-039 D1). A hook is not a decorator — `@onActivate(c)`
+   * is its own member — and a misspelt one is pointed at.
+   */
+  SEMANTIC_DECORATOR_REFUSED: 'E_SEMANTIC_124',
+  /**
+   * `persona A<T>`, `team T<X>`, `fn f<T>(…)` — or `extends A<String>`,
+   * `requires(S<N>)`: nothing instantiates a persona, so it has no type
+   * parameters. A `type` alias is the only generic form (ADR-039 D2).
+   */
+  SEMANTIC_TYPE_PARAMETERS_REFUSED: 'E_SEMANTIC_125',
+  /** `persona Outer { persona Inner { } }` (ADR-039 D3). */
+  SEMANTIC_NESTED_PERSONA_REFUSED: 'E_SEMANTIC_126',
+  /** `#A` anywhere: a persona is referenced by its bare name (ADR-039 D4). */
+  SEMANTIC_PERSONA_LITERAL_REFUSED: 'E_SEMANTIC_127',
+  /** `skills { @lib::review }`: nothing resolves the reference (ADR-039 D5). */
+  SEMANTIC_SKILL_REFERENCE_REFUSED: 'E_SEMANTIC_128',
+  /**
+   * Two implementations reach one tool name — two interfaces, a parent and an
+   * interface, an inherited `fn` and a written grant — and the inheritor
+   * declares no `fn` of that name to settle it. Refused, never chosen between
+   * (ADR-040 D4).
+   */
+  SEMANTIC_INHERITED_CAPABILITY_CONFLICT: 'E_SEMANTIC_129',
+  /**
+   * A `fn` redefining an inherited one with another shape: a redefinition
+   * replaces the implementation, never the signature (ADR-040 D3). With or
+   * without the optional `override` marker, this is what tells an override
+   * from a name clash.
+   */
+  SEMANTIC_REDEFINITION_CHANGES_SHAPE: 'E_SEMANTIC_130',
+  /**
+   * An index signature, a bare method (`search(q): T`) or `readonly` in an
+   * interface body: none has a consumer, and a capability is spelt `fn`
+   * (ADR-040 D5).
+   */
+  SEMANTIC_INTERFACE_MEMBER_REFUSED: 'E_SEMANTIC_131',
+  /**
+   * A modifier written before something that carries none — `import`,
+   * `export`, `module`, `let`, a statement, an expression. It used to vanish
+   * with the parse: `priv export persona Q` exported Q with no diagnostic,
+   * resolving a contradiction toward the more permissive reading.
+   */
+  SEMANTIC_MODIFIER_WITHOUT_DECLARATION: 'E_SEMANTIC_132',
+  /**
+   * `override fn x` where nothing is inherited to redefine: no `x` from the
+   * persona's parent or interfaces, or a top-level or interface `fn`, which
+   * never redefines. The marker is optional (ADR-040 addendum); written, it
+   * is a claim, and a false one is refused rather than kept as decoration.
+   */
+  SEMANTIC_OVERRIDE_WITHOUT_INHERITED: 'E_SEMANTIC_133',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -753,6 +1318,21 @@ export const WORKFLOW_ESCALATION_LIMITS = { min: 1, max: 10 } as const;
 
 /** Allowed range of a workflow `timeout`, in milliseconds (1 ms to 24 h). */
 export const WORKFLOW_TIMEOUT_LIMITS_MS = { min: 1, max: 86_400_000 } as const;
+
+/**
+ * The rails an approval timeout must lie on (ADR-031 D29): 1 second to 24
+ * hours. **Validation bounds, not a default** — PCL never picks a timeout for
+ * an approval; the file or the project declares one, or it is refused
+ * (`E_SEMANTIC_117`).
+ */
+export const APPROVAL_WITHIN_LIMITS_MS = { min: 1_000, max: 86_400_000 } as const;
+
+/**
+ * What an approval role may be (ADR-031 D30): a function name — lowercase,
+ * digits, `.`, `_`, `-`, starting with a letter, at most 64 characters. A
+ * person's identifier never is; an `@` is refused with its own code.
+ */
+export const APPROVAL_ROLE_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
 
 /** Backoff strategies the runtime implements for `retry`. */
 export const SUPPORTED_BACKOFF_STRATEGIES = [
@@ -861,6 +1441,18 @@ export interface CapabilityImplementationResolver {
    * author which file to create rather than only that one is missing.
    */
   candidates(name: string): readonly string[];
+  /**
+   * Every file implementing the resource resolver `id`
+   * (`capabilities/<id>.resolver.*`, ADR-015 A17), confined like a
+   * capability's. Optional: a resolver that only knows capabilities answers
+   * nothing about resolvers, and the analyzer then leaves resolver ids to the
+   * runtime's load check.
+   */
+  resolveResolver?(id: string): readonly string[];
+  /** The resolver files that would have matched, for the diagnostic. */
+  resolverCandidates?(id: string): readonly string[];
+  /** Every resolver id the project implements, for completion. */
+  resolverIds?(): readonly string[];
 }
 
 /** Types a capability shape may use, because a tool schema can carry them. */

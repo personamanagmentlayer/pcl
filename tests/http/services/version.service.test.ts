@@ -5,7 +5,6 @@
 
 import {
   createVersion,
-  getVersionById,
   getArtifactVersion,
   listArtifactVersions,
   updateVersion,
@@ -339,30 +338,6 @@ describe('Version Creation', () => {
 // ============================================================================
 
 describe('Version Retrieval', () => {
-  describe('getVersionById', () => {
-    it('should retrieve version by ID', async () => {
-      const artifactId = await ownedArtifact('retrieve');
-      const created = await createVersion(
-        artifactId,
-        createTestVersionInput({ version: '1.0.0' }),
-        TEST_USER_ID
-      );
-
-      const retrieved = await getVersionById(created.id);
-
-      expect(retrieved).toEqual(created);
-    });
-
-    it('should throw error for non-existent version ID', async () => {
-      await expect(getVersionById('version_nonexistent')).rejects.toMatchObject(
-        {
-          statusCode: 404,
-          code: 'VERSION_NOT_FOUND',
-        }
-      );
-    });
-  });
-
   describe('getArtifactVersion', () => {
     it('should retrieve specific version by version string', async () => {
       const artifactId = await ownedArtifact('specific');
@@ -422,10 +397,19 @@ describe('Version Retrieval', () => {
 
     it('should throw error for non-existent version string', async () => {
       await expect(
-        getArtifactVersion('artifact_missing', '9.9.9')
+        getArtifactVersion(await ownedArtifact('specific'), '9.9.9')
       ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
+      });
+    });
+
+    it('should answer ARTIFACT_NOT_FOUND when the artifact itself is missing', async () => {
+      await expect(
+        getArtifactVersion('artifact_missing', '9.9.9')
+      ).rejects.toMatchObject({
+        statusCode: 404,
+        code: 'ARTIFACT_NOT_FOUND',
       });
     });
 
@@ -478,13 +462,25 @@ describe('Version Retrieval', () => {
         TEST_USER_ID
       );
 
-      const result = await getLatestVersion(artifactId, false);
+      const result = await getLatestVersion(artifactId, false, TEST_USER_ID);
 
       expect(result.version).toBe('2.0.0');
     });
 
+    it('should ignore publishedOnly=false from anyone but the owner', async () => {
+      const artifactId = await ownedArtifact('latest_unpub');
+
+      const anonymous = await getLatestVersion(artifactId, false);
+      const stranger = await getLatestVersion(artifactId, false, 'user_other');
+
+      expect(anonymous.version).toBe('1.0.0');
+      expect(stranger.version).toBe('1.0.0');
+    });
+
     it('should throw error when no versions exist', async () => {
-      await expect(getLatestVersion('artifact_empty')).rejects.toMatchObject({
+      await expect(
+        getLatestVersion(await ownedArtifact('latest_empty'))
+      ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
       });
@@ -542,7 +538,9 @@ describe('Version Retrieval', () => {
     });
 
     it('should return empty list for artifact with no versions', async () => {
-      const result = await listArtifactVersions('artifact_no_versions');
+      const result = await listArtifactVersions(
+        await ownedArtifact('no_versions')
+      );
 
       expect(result.total).toBe(0);
       expect(result.versions).toHaveLength(0);
@@ -561,9 +559,13 @@ describe('Version Retrieval', () => {
         TEST_USER_ID
       );
 
-      const result = await listArtifactVersions(artifactId);
+      const owner = await listArtifactVersions(artifactId, TEST_USER_ID);
+      const anonymous = await listArtifactVersions(artifactId);
 
-      expect(result.total).toBe(2);
+      expect(owner.total).toBe(2);
+      // The unpublished 2.0.0 is listed to its owner only.
+      expect(anonymous.total).toBe(1);
+      expect(anonymous.versions[0].version).toBe('1.0.0');
     });
   });
 });
@@ -720,7 +722,9 @@ describe('Version Deletion', () => {
 
       await deleteVersion(artifactId, created.id, TEST_USER_ID);
 
-      await expect(getVersionById(created.id)).rejects.toMatchObject({
+      await expect(
+        getArtifactVersion(artifactId, '1.0.0', TEST_USER_ID)
+      ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
       });
@@ -777,12 +781,12 @@ describe('Download Tracking', () => {
 
       expect(created.downloads).toBe(0);
 
-      await trackVersionDownload(created.id);
-      const after1 = await getVersionById(created.id);
+      await trackVersionDownload(artifactId, created.id);
+      const after1 = await getArtifactVersion(artifactId, '1.0.0');
       expect(after1.downloads).toBe(1);
 
-      await trackVersionDownload(created.id);
-      const after2 = await getVersionById(created.id);
+      await trackVersionDownload(artifactId, created.id);
+      const after2 = await getArtifactVersion(artifactId, '1.0.0');
       expect(after2.downloads).toBe(2);
     });
 
@@ -795,20 +799,54 @@ describe('Download Tracking', () => {
       );
 
       for (let i = 0; i < 5; i++) {
-        await trackVersionDownload(created.id);
+        await trackVersionDownload(artifactId, created.id);
       }
 
-      const result = await getVersionById(created.id);
+      const result = await getArtifactVersion(artifactId, '1.0.0');
       expect(result.downloads).toBe(5);
     });
 
     it('should throw error for non-existent version', async () => {
       await expect(
-        trackVersionDownload('version_nonexistent')
+        trackVersionDownload(
+          await ownedArtifact('download'),
+          'version_nonexistent'
+        )
       ).rejects.toMatchObject({
         statusCode: 404,
         code: 'VERSION_NOT_FOUND',
       });
+    });
+
+    it('should refuse a version addressed under another artifact', async () => {
+      const home = await ownedArtifact('download_home');
+      const elsewhere = await ownedArtifact('download_elsewhere');
+      const created = await createVersion(
+        home,
+        createTestVersionInput({ version: '1.0.0' }),
+        TEST_USER_ID
+      );
+
+      await expect(
+        trackVersionDownload(elsewhere, created.id)
+      ).rejects.toMatchObject({ statusCode: 404, code: 'VERSION_NOT_FOUND' });
+      expect((await getArtifactVersion(home, '1.0.0')).downloads).toBe(0);
+    });
+
+    it('should not count an unpublished version for anyone but the owner', async () => {
+      const artifactId = await ownedArtifact('download_draft');
+      const draft = await createVersion(
+        artifactId,
+        createTestVersionInput({ version: '1.0.0', published: false }),
+        TEST_USER_ID
+      );
+
+      await expect(
+        trackVersionDownload(artifactId, draft.id)
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await expect(
+        trackVersionDownload(artifactId, draft.id, TEST_USER_ID)
+      ).resolves.toBeUndefined();
     });
   });
 });
@@ -982,7 +1020,7 @@ describe('Edge Cases', () => {
     ]);
 
     // Last write wins
-    const final = await getVersionById(created.id);
+    const final = await getArtifactVersion(artifactId, '1.0.0', TEST_USER_ID);
     expect(final.published).toBeDefined();
   });
 });

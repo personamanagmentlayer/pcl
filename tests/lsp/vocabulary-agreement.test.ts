@@ -28,6 +28,7 @@
  * passes while both are wrong.
  */
 
+import { InsertTextFormat } from 'vscode-languageserver/node.js';
 import { KEYWORDS } from '../../src/lexer';
 import {
   getPropertyValueCompletions,
@@ -211,6 +212,57 @@ describe('← the editor offers nothing the compiler refuses', () => {
     }
   });
 
+  it('inserts memory, share and cache in the spelling the parser routes', () => {
+    // `memory: ` was the inserted text: the parser routes `memory` on its
+    // brace, so that spelling is an ordinary property nothing reads. Each of
+    // the three must reach its own AST node, not PropertyDeclaration.
+    const expected: Record<string, string> = {
+      memory: 'PersonaMemoryDeclaration',
+      share: 'PersonaShareDeclaration',
+      cache: 'PersonaCacheDeclaration',
+    };
+    for (const [property, kind] of Object.entries(expected)) {
+      expect(
+        PERSONA_SNIPPETS.has(property),
+        `${property} is not a snippet`
+      ).toBe(true);
+      const parsed = parse(personaWith(property), { source: 'agreement.pcl' });
+      if (!parsed.ok) throw new Error(`${property} does not parse`);
+      expect(parsed.value.errors).toEqual([]);
+      const persona = parsed.value.program.statements[0] as unknown as {
+        body: { members: readonly { kind: string }[] };
+      };
+      expect(persona.body.members.map((member) => member.kind)).toContain(kind);
+    }
+  });
+
+  it.each([
+    ['memory', 'block'],
+    ['share', 'block'],
+    ['cache', 'call'],
+  ])(
+    'refuses %s written as a plain value with E_SEMANTIC_021 on its span',
+    (property, form) => {
+      const source = `persona P {\n  intent: "i"\n  ${property}: "x"\n}\n`;
+      const parsed = parse(source, { source: 'agreement.pcl' });
+      if (!parsed.ok) throw new Error('fixture does not parse');
+      const analysed = analyze(parsed.value.program, {
+        source: 'agreement.pcl',
+      });
+      if (!analysed.ok) throw new Error('analyzer threw');
+      const found = analysed.value.warnings.filter(
+        (w) => w.code === ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
+      );
+      expect(found).toHaveLength(1);
+      const warning = found[0]!;
+      expect(warning.message).toContain(`applied only in its ${form} form`);
+      expect(warning.span?.start).toMatchObject({ line: 3, column: 3 });
+      expect(warning.message).toContain(
+        property === 'cache' ? 'cache: exact(ttl: 10m)' : `${property} {`
+      );
+    }
+  );
+
   it('says so in the hover text of every property that is only carried', () => {
     // The ARAL sections are deliberately carried rather than applied, and the
     // analyzer answers E_SEMANTIC_021 for each — measured 2026-10-10:
@@ -362,9 +414,36 @@ const ARAL_SECTIONS = new Set([
   'training',
 ]);
 
+/**
+ * A snippet as the editor leaves it when the author accepts every default:
+ * `${1|own,session|}` becomes `own`, `${2:topic}` becomes `topic`, `$0` goes.
+ */
+function expandSnippet(snippet: string): string {
+  return snippet
+    .replace(/\$\{\d+\|([^,|}]*)[^}]*\|\}/g, '$1')
+    .replace(/\$\{\d+:([^}]*)\}/g, '$1')
+    .replace(/\$\d+/g, '')
+    .replace(/\t/g, '    ');
+}
+
+/** What the editor inserts for each persona property written as a snippet. */
+const PERSONA_SNIPPETS = new Map(
+  generatePropertyCompletions({
+    lineText: '  ',
+    insideBlock: true,
+    declarationType: 'persona',
+  })
+    .filter((item) => item.insertTextFormat === InsertTextFormat.Snippet)
+    .map((item) => [item.label, expandSnippet(String(item.insertText))])
+);
+
 /** A persona declaring exactly one offered property, in its accepted form. */
 function personaWith(property: string): string {
   const body = (() => {
+    // The editor's own text wins: the property is tested in the spelling the
+    // author receives, not in one this fixture knows to be the right one.
+    const inserted = PERSONA_SNIPPETS.get(property);
+    if (inserted !== undefined) return inserted.replace(/\n/g, '\n  ');
     switch (property) {
       case 'skills':
       case 'constraints':

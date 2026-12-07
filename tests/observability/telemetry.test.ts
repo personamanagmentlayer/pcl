@@ -5,10 +5,12 @@
  * resource detection, exporter setup, and shutdown procedures.
  */
 
+import { packageVersion } from '../../src/package-version';
 import {
   initTelemetry,
   isInitialized_,
   getPrometheusExporter,
+  metricsExporterStatus,
   shutdown,
   type TelemetryConfig,
 } from '../../src/observability/telemetry';
@@ -60,7 +62,7 @@ describe('Telemetry Initialization', () => {
 
     // Mock PrometheusExporter
     mockPrometheusExporter = {
-      startServer: vi.fn(),
+      startServer: vi.fn().mockResolvedValue(undefined),
       shutdown: vi.fn().mockResolvedValue(undefined),
     };
     vi.mocked(PrometheusExporter).mockImplementation(function () {
@@ -122,7 +124,7 @@ describe('Telemetry Initialization', () => {
 
       expect(resourceFromAttributes).toHaveBeenCalledWith({
         'service.name': 'pcl-runtime',
-        'service.version': '1.0.0',
+        'service.version': packageVersion(),
         'deployment.environment': 'development',
       });
     });
@@ -275,13 +277,14 @@ describe('Telemetry Initialization', () => {
 
       initTelemetry(config);
 
+      // Loopback by default: metrics are unauthenticated, and enabling them
+      // used to publish them on every interface (0.0.0.0).
       expect(PrometheusExporter).toHaveBeenCalledWith(
         expect.objectContaining({
           port: 9464,
           endpoint: '/metrics',
-          host: '0.0.0.0',
-        }),
-        expect.any(Function)
+          host: '127.0.0.1',
+        })
       );
       expect(mockPrometheusExporter.startServer).toHaveBeenCalled();
     });
@@ -305,27 +308,98 @@ describe('Telemetry Initialization', () => {
           port: 8080,
           endpoint: '/custom-metrics',
           host: 'localhost',
-        }),
-        expect.any(Function)
+        })
       );
     });
 
-    it('should log Prometheus server URL', () => {
+    it('should log Prometheus server URL once the exporter listens', async () => {
       const config: Partial<TelemetryConfig> = {
         enableMetrics: true,
       };
 
-      // Get the callback and execute it
       initTelemetry(config);
-      const [, callback] = vi.mocked(PrometheusExporter).mock.calls[0];
-      present(callback, 'the exporter callback')();
+      expect(await metricsExporterStatus()).toEqual({
+        state: 'listening',
+        host: '127.0.0.1',
+        port: 9464,
+        endpoint: '/metrics',
+      });
 
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining('Prometheus metrics available at')
       );
       expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining('0.0.0.0:9464/metrics')
+        expect.stringContaining('127.0.0.1:9464/metrics')
       );
+    });
+
+    it('starts the exporter explicitly, not from its constructor', () => {
+      initTelemetry({ enableMetrics: true });
+
+      expect(PrometheusExporter).toHaveBeenCalledWith(
+        expect.objectContaining({ preventServerStart: true })
+      );
+      expect(mockPrometheusExporter.startServer).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays up without metrics when the port is taken, and says so in one structured line', async () => {
+      const taken = Object.assign(new Error('listen EADDRINUSE'), {
+        code: 'EADDRINUSE',
+      });
+      mockPrometheusExporter.startServer.mockRejectedValueOnce(taken);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      initTelemetry({ enableMetrics: true });
+      const status = await metricsExporterStatus();
+
+      expect(status).toMatchObject({
+        state: 'unavailable',
+        host: '127.0.0.1',
+        port: 9464,
+        code: 'EADDRINUSE',
+      });
+      expect(isInitialized_()).toBe(true);
+      // Not "available": nothing here points a scraper at a port this process
+      // does not own.
+      expect(getPrometheusExporter()).toBeNull();
+      expect(console.log).not.toHaveBeenCalledWith(
+        expect.stringContaining('Prometheus metrics available at')
+      );
+      const line = JSON.parse(String(warn.mock.calls[0][0])) as Record<
+        string,
+        unknown
+      >;
+      expect(line).toMatchObject({
+        level: 'warn',
+        event: 'telemetry.metrics.unavailable',
+        host: '127.0.0.1',
+        port: 9464,
+        code: 'EADDRINUSE',
+      });
+      expect(String(line.fix)).toContain('METRICS_PORT');
+      warn.mockRestore();
+    });
+
+    it('names a different fix for an address it may not bind', async () => {
+      mockPrometheusExporter.startServer.mockRejectedValueOnce(
+        Object.assign(new Error('listen EACCES'), { code: 'EACCES' })
+      );
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      initTelemetry({ enableMetrics: true });
+      const status = await metricsExporterStatus();
+
+      expect(status).toMatchObject({ state: 'unavailable', code: 'EACCES' });
+      expect(status.state === 'unavailable' && status.fix).toContain(
+        'METRICS_HOST'
+      );
+      warn.mockRestore();
+    });
+
+    it('reports off when metrics are not enabled', async () => {
+      initTelemetry({ enableMetrics: false });
+
+      expect(await metricsExporterStatus()).toEqual({ state: 'off' });
     });
 
     it('should return Prometheus exporter instance', () => {
@@ -395,7 +469,8 @@ describe('Telemetry Initialization', () => {
       expect(resourceFromAttributes).toHaveBeenCalledWith(
         expect.objectContaining({
           'service.name': 'custom-service',
-          'service.version': '1.0.0', // Default
+          // The package's own version, not a literal.
+          'service.version': packageVersion(),
           'deployment.environment': 'development', // Default
         })
       );
@@ -418,9 +493,8 @@ describe('Telemetry Initialization', () => {
         expect.objectContaining({
           port: 8080,
           endpoint: '/metrics', // Default
-          host: '0.0.0.0', // Default
-        }),
-        expect.any(Function)
+          host: '127.0.0.1', // Default
+        })
       );
     });
 
@@ -651,9 +725,8 @@ describe('Telemetry Initialization', () => {
         expect.objectContaining({
           port: 9464, // Falls back to default
           endpoint: '/metrics',
-          host: '0.0.0.0',
-        }),
-        expect.any(Function)
+          host: '127.0.0.1',
+        })
       );
     });
 
@@ -667,7 +740,8 @@ describe('Telemetry Initialization', () => {
 
       expect(resourceFromAttributes).toHaveBeenCalledWith(
         expect.objectContaining({
-          'service.version': '1.0.0', // Default
+          // The package's own version, not a literal.
+          'service.version': packageVersion(),
         })
       );
     });

@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Mistral API configuration
@@ -122,7 +123,7 @@ const MISTRAL_MODELS: ModelInfo[] = [
 export class MistralProvider extends BaseProvider {
   readonly name = 'mistral';
   readonly displayName = 'Mistral AI';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.mistral.ai/v1';

@@ -159,30 +159,32 @@ category: programming
 
 ## CLI Commands for Conversion
 
-### Export PCL Skill to SKILL.md
+### Export a skill to a SKILL.md
+
+`pcl skill export` reads one SKILL.md — or one `.pcl` file declaring one
+skill — and writes it in the frontmatter Claude Code reads (the default
+`--format claude-code`). It takes a file, not a directory.
 
 ```bash
-# Export single skill
-pcl skill export python-expert.skill.pcl --format claude-code -o ~/.claude/skills/python-expert/
+# Export one skill
+pcl skill export ./skills/python-expert/SKILL.md -o ~/.claude/skills/python-expert/
 
-# Export all skills in directory
-pcl skill export skills/ --format claude-code -o ~/.claude/skills/
-
-# Verify compatibility
-pcl skill export python-expert.skill.pcl --format claude-code --validate
+# Check it against the Claude Code specification
+pcl skill validate ~/.claude/skills/python-expert/SKILL.md --spec claude-code
 ````
 
-### Import SKILL.md to PCL
+### Import SKILL.md files
+
+`pcl skill import` copies SKILL.md files under an output directory
+(`<output>/<name>/SKILL.md`); a directory is searched at every depth. It
+writes nothing else, and there is no dry run.
 
 ```bash
-# Import single skill
-pcl skill import ~/.claude/skills/python-expert/SKILL.md -o skills/python-expert.skill.pcl
+# Import one skill
+pcl skill import ~/.claude/skills/python-expert/SKILL.md -o skills/
 
-# Import all Claude Code skills
+# Import every Claude Code skill
 pcl skill import ~/.claude/skills/ -o skills/
-
-# Preview import without writing
-pcl skill import ~/.claude/skills/python-expert/SKILL.md --dry-run
 ```
 
 ---
@@ -267,17 +269,27 @@ complex-skill/
 
 ### Forked Context (Sub-Agents)
 
-**PCL Workflow:**
+PCL has no forked context. A `context: fork` line in a SKILL.md
+frontmatter is **carried**: `pcl skills` reads it, shows it, and writes it
+back when the skill is exported — and nothing in PCL applies it. There is no
+`fork(…)` workflow step either: a step names a persona, a team, a router
+(`route(R)`) or a gate, and a call written as a step is refused at compile
+time (E_SEMANTIC_063).
+
+The closest PCL construct is a workflow step that runs a persona on the
+step's input alone:
 
 ```pcl
-skill CodeAnalysis {
-  name: "code-analysis"
-  description: "Analyze code quality and generate reports"
+persona CODE_ANALYST {
+  intent: "Analyze code quality"
+}
+
+persona REPORT_WRITER {
+  intent: "Write the quality report"
 }
 
 workflow CodeAnalysisFlow {
-  // Run skill in isolated context
-  steps: fork(CodeAnalysis) -> REPORT_WRITER
+  steps: CODE_ANALYST -> REPORT_WRITER
 }
 ```
 
@@ -296,19 +308,19 @@ agent: Explore
 
 ## Compatibility Matrix
 
-| Feature                  | PCL           | Claude Code | Interop        |
-| ------------------------ | ------------- | ----------- | -------------- |
-| Name/Description         | ✅            | ✅          | ✅ 100%        |
-| Instructions (Markdown)  | ✅            | ✅          | ✅ 100%        |
-| Examples                 | ✅ Structured | ✅ Freeform | ✅ Convertible |
-| Tool Restrictions        | ✅            | ✅          | ✅ 100%        |
-| Model Selection          | ✅            | ✅          | ✅ 100%        |
-| Dependencies             | ✅            | ⚠️ Comments | ⚠️ Lossy       |
-| Type System              | ✅            | ❌          | ⚠️ PCL-only    |
-| Versioning               | ✅            | ⚠️ Comments | ⚠️ Lossy       |
-| Programmatic Composition | ✅            | ❌          | ⚠️ PCL-only    |
-| Forked Context           | ✅ Workflows  | ✅ Native   | ✅ Compatible  |
-| User Invocable           | ✅            | ✅          | ✅ 100%        |
+| Feature                  | PCL           | Claude Code | Interop                 |
+| ------------------------ | ------------- | ----------- | ----------------------- |
+| Name/Description         | ✅            | ✅          | ✅ 100%                 |
+| Instructions (Markdown)  | ✅            | ✅          | ✅ 100%                 |
+| Examples                 | ✅ Structured | ✅ Freeform | ✅ Convertible          |
+| Tool Restrictions        | ✅            | ✅          | ✅ 100%                 |
+| Model Selection          | ✅            | ✅          | ✅ 100%                 |
+| Dependencies             | ✅            | ⚠️ Comments | ⚠️ Lossy                |
+| Type System              | ✅            | ❌          | ⚠️ PCL-only             |
+| Versioning               | ✅            | ⚠️ Comments | ⚠️ Lossy                |
+| Programmatic Composition | ✅            | ❌          | ⚠️ PCL-only             |
+| Forked Context           | ❌            | ✅ Native   | ⚠️ Carried, not applied |
+| User Invocable           | ✅            | ✅          | ✅ 100%                 |
 
 **Legend:**
 

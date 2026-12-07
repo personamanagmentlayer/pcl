@@ -23,6 +23,12 @@
 
 import type { CapabilityHandler } from '../runtime/capabilities';
 import {
+  ResolverRegistry,
+  type ResolverVerdict,
+  type ResourceResolver,
+} from '../access/resolver-registry';
+import { builtinResolverKinds, DEFAULT_RESOLVER_TIMEOUT_MS } from '../access/vocabulary';
+import {
   CapabilityImplementationError,
   type CapabilityImplementationFailure,
 } from './errors';
@@ -122,6 +128,117 @@ export async function loadProjectCapabilities(options: {
   }
 
   return { handlers, failures };
+}
+
+/** The project's resource resolvers, and what it got wrong (ADR-015 A17). */
+export interface ProjectResolverLoad {
+  readonly resolvers: ResolverRegistry;
+  readonly failures: readonly CapabilityLoadFailure[];
+}
+
+/**
+ * Loads the project's resource resolvers — `capabilities/<id>.resolver.*` —
+ * through the **same** loaders a capability uses (ESM module, `.cap.json`
+ * subprocess protocol) and the same confinement (ADR-026 D6, D7).
+ *
+ * A resolver module's default export is called as a capability's is, with the
+ * request's data and `{ persona, signal }`, and must answer
+ * `{ verdict: 'allow' | 'deny', evidence? }`; the runtime validates the answer
+ * and denies on anything else. Over the subprocess protocol the request is the
+ * `arguments` object and the `capability` field carries the resolver id.
+ *
+ * An id a shipped resolver already owns is a failure, not an override: a
+ * project cannot replace `fs.realpath-inside-root` (A17).
+ */
+export async function loadProjectResolvers(options: {
+  readonly resolver: ProjectCapabilityResolver;
+  /** Restrict to the ids a program names; absent, the folder's own ids. */
+  readonly ids?: Iterable<string>;
+  readonly onStderr: (event: {
+    readonly capability: string;
+    readonly persona: string;
+    readonly text: string;
+  }) => void;
+}): Promise<ProjectResolverLoad> {
+  const { resolver } = options;
+  const wanted =
+    options.ids === undefined
+      ? resolver.resolverIds()
+      : [...new Set(options.ids)].sort();
+
+  const loaded: ResourceResolver[] = [];
+  const failures: CapabilityLoadFailure[] = [];
+
+  for (const id of wanted) {
+    let found: readonly string[];
+    try {
+      found = resolver.resolveResolver(id);
+    } catch (error) {
+      failures.push(describe(id, error));
+      continue;
+    }
+    if (found.length === 0) continue;
+    if (found.length > 1) {
+      failures.push({
+        capability: id,
+        reason: 'ambiguous',
+        message:
+          `resolver "${id}" has ${found.length} implementations — ${found.join(', ')}. ` +
+          'Exactly one file implements one id (E_SEMANTIC_109)',
+      });
+      continue;
+    }
+    if (builtinResolverKinds(id) !== null) {
+      failures.push({
+        capability: id,
+        reason: 'ambiguous',
+        message:
+          `resolver "${id}" is shipped by PCL and also implemented in the project (${found[0]}). ` +
+          'A shipped security resolver is never replaced: give yours another id (E_SEMANTIC_109)',
+      });
+      continue;
+    }
+
+    const file = found[0]!;
+    try {
+      const subprocess = implementationKindOf(file) === 'subprocess';
+      const descriptor = subprocess ? readSubprocessDescriptor(id, file) : null;
+      const handler = descriptor
+        ? createSubprocessCapability(id, descriptor, {
+            cwd: resolver.dir,
+            onStderr: options.onStderr,
+          })
+        : await loadEsmCapability(id, file);
+      loaded.push(asResolver(id, handler, descriptor?.timeoutMs));
+    } catch (error) {
+      failures.push(describe(id, error));
+    }
+  }
+
+  return { resolvers: new ResolverRegistry(loaded), failures };
+}
+
+/**
+ * A capability-shaped implementation, seen as a resolver. The request's data
+ * goes in as the arguments; the signal and the persona as the context. Nothing
+ * is trusted about the answer: the runtime denies on any verdict but the two.
+ */
+function asResolver(
+  id: string,
+  handler: CapabilityHandler,
+  timeoutMs: number | undefined
+): ResourceResolver {
+  return {
+    id,
+    timeoutMs: timeoutMs ?? DEFAULT_RESOLVER_TIMEOUT_MS,
+    async resolve(request) {
+      const { signal, persona, ...data } = request;
+      return (await handler(data as Readonly<Record<string, unknown>>, {
+        persona,
+        signal,
+      })) as ResolverVerdict;
+    },
+  };
 }
 
 /**

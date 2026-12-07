@@ -286,7 +286,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getArtifactVersion).toHaveBeenCalledWith(
         'artifact_123',
-        '1.5.0'
+        '1.5.0',
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -315,7 +316,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getArtifactVersion).toHaveBeenCalledWith(
         'artifact_123',
-        '1.5.0'
+        '1.5.0',
+        undefined
       );
     });
 
@@ -339,7 +341,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getArtifactVersion).toHaveBeenCalledWith(
         'artifact_123',
-        '1.5.0'
+        '1.5.0',
+        undefined
       );
     });
 
@@ -435,7 +438,8 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.listArtifactVersions).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -460,7 +464,8 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.listArtifactVersions).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
     });
 
@@ -776,7 +781,9 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'version_123'
+        'artifact_123',
+        'version_123',
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -802,7 +809,9 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'version_123'
+        'artifact_123',
+        'version_123',
+        undefined
       );
     });
 
@@ -825,7 +834,9 @@ describe('Version Controller', () => {
       );
 
       expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'version_123'
+        'artifact_123',
+        'version_123',
+        undefined
       );
     });
 
@@ -882,7 +893,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getLatestVersion).toHaveBeenCalledWith(
         'artifact_123',
-        true
+        true,
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -909,7 +921,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getLatestVersion).toHaveBeenCalledWith(
         'artifact_123',
-        false
+        false,
+        undefined
       );
     });
 
@@ -931,7 +944,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getLatestVersion).toHaveBeenCalledWith(
         'artifact_123',
-        true
+        true,
+        undefined
       );
     });
 
@@ -953,7 +967,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getLatestVersion).toHaveBeenCalledWith(
         'artifact_123',
-        true
+        true,
+        undefined
       );
     });
 
@@ -975,7 +990,8 @@ describe('Version Controller', () => {
 
       expect(versionService.getLatestVersion).toHaveBeenCalledWith(
         'artifact_123',
-        true
+        true,
+        undefined
       );
     });
 

@@ -165,8 +165,8 @@ process.stdin.on('end', () => { process.stderr.write('hello stderr'); process.st
         capability: '../escape',
         reason: 'invalid-name',
         message:
-          '"../escape" is not a simple identifier, so it is not resolved to a file at all — ' +
-          'a capability is found by its declared name, never by a path',
+          '"../escape" is not a capability key — an identifier, or Owner::name, none of them a Windows device name — ' +
+          'so it is not resolved to a file at all: a capability is found by its declared name, never by a path',
       },
     ]);
   });

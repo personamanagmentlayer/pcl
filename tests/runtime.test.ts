@@ -14,6 +14,7 @@ import {
   Runtime,
 } from '../src/runtime';
 import { parse } from '../src/parser';
+import { diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PERSONA INSTANCE TESTS
@@ -346,7 +347,7 @@ describe('Runtime', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       runtime.load(parseResult.value.program);
@@ -367,7 +368,7 @@ describe('Runtime', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       runtime.load(parseResult.value.program);

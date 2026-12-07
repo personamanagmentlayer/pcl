@@ -31,13 +31,25 @@ export type VerifierStatus = 'pass' | 'fail' | 'error';
  */
 export type VerifierOrigin =
   | { readonly kind: 'workflow-gate' }
-  | { readonly kind: 'persona-contract'; readonly persona: string };
+  | { readonly kind: 'persona-contract'; readonly persona: string }
+  /**
+   * A `subject:` verifier of a persona's `access { }` block, run on the
+   * **incoming request** before any provider call (ADR-015 D7). `subject` is
+   * then the request, and `vocabulary` the scope the file declares — the
+   * labels the verifier decides membership against.
+   */
+  | {
+      readonly kind: 'persona-request';
+      readonly persona: string;
+      readonly vocabulary: readonly string[];
+    };
 
 export interface VerifierContext {
   /**
    * Name of the workflow being executed — or, when `origin.kind` is
-   * `persona-contract`, the name of the persona whose output is under
-   * verification (ADR-005 D2). Correlation label, never a path or a command.
+   * `persona-contract` or `persona-request`, the name of the persona whose
+   * output or request is under verification (ADR-005 D2, ADR-015 D7).
+   * Correlation label, never a path or a command.
    */
   readonly workflow: string;
   /** Identifier of the workflow run. */

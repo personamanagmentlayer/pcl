@@ -14,6 +14,7 @@ import {
   TypeChecker,
   Types,
 } from '../src/semantic';
+import { diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              SYMBOL TABLE TESTS
@@ -304,11 +305,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
 
     it('should detect duplicate persona declarations', () => {
@@ -351,11 +352,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
   });
 
@@ -366,22 +367,24 @@ describe('SemanticAnalyzer', () => {
         persona B { intent: "B" }
 
         team AB {
-          members { A, B }
+          members: [A, B]
           primary: A
         }
       `;
 
+      // The fixture wrote `members { A, B }`, which the parser refuses
+      // ('Expected ":" after "members"'); `result.ok` hid it.
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
   });
 
   describe('variable analysis', () => {
-    it('should analyze typed variable declarations', () => {
+    it('refuses typed variable declarations with E_SEMANTIC_064', () => {
       const source = `
         let x: Int = 42
         let y: String = "hello"
@@ -389,11 +392,19 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
-      const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      const refusal = (keyword: string, at: string) => ({
+        code: 'E_SEMANTIC_064',
+        at,
+        message: `'${keyword}' declares a variable, and no declaration in PCL reads a variable, so its value would go nowhere`,
+      });
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        refusal('let', '2:9'),
+        refusal('let', '3:9'),
+        refusal('const', '4:9'),
+      ]);
     });
 
     /**
@@ -429,7 +440,10 @@ describe('SemanticAnalyzer', () => {
   });
 
   describe('function analysis', () => {
-    it('should analyze function declarations', () => {
+    // A `fn` declares a capability signature (ADR-026): its body lives in
+    // the project, and its result is a shape. Both cases asserted `ok`, which
+    // `analyze` returns with its errors.
+    it('refuses a fn body and a scalar return type', () => {
       const source = `
         fn add(a: Int, b: Int) -> Int {
           return a + b
@@ -437,20 +451,24 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
-      const analysisResult = analyze(parseResult.value.program);
-      if (!analysisResult.ok) {
-        console.log(
-          'Semantic errors:',
-          JSON.stringify(analysisResult.error, null, 2)
-        );
-      }
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        {
+          code: 'E_SEMANTIC_060',
+          at: '2:39',
+          message: '"add" declares a body, and a PCL file carries no code',
+        },
+        {
+          code: 'E_SEMANTIC_065',
+          at: '2:35',
+          message: '"add" returns Int, which is not a shape',
+        },
+      ]);
     });
 
-    it('should analyze async functions', () => {
+    it('refuses async on a fn, besides its body and scalar return type', () => {
       const source = `
         async fn fetch(url: String) -> String {
           return "data"
@@ -458,11 +476,26 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
-      const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        {
+          code: 'E_SEMANTIC_060',
+          at: '2:47',
+          message: '"fetch" declares a body, and a PCL file carries no code',
+        },
+        {
+          code: 'E_SEMANTIC_065',
+          at: '2:15',
+          message: '"fetch" carries async, which a signature cannot',
+        },
+        {
+          code: 'E_SEMANTIC_065',
+          at: '2:40',
+          message: '"fetch" returns String, which is not a shape',
+        },
+      ]);
     });
   });
 
@@ -474,11 +507,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
 
     it('should analyze interface declarations', () => {
@@ -490,11 +523,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
 
     it('should analyze enum declarations', () => {
@@ -507,11 +540,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
   });
 
@@ -524,32 +557,44 @@ describe('SemanticAnalyzer', () => {
         workflow Process {
           input: String
           output: String
-          steps { A -> B }
+          steps: A -> B
         }
       `;
 
+      // The fixture wrote `steps { A -> B }`, which the parser refuses
+      // ('Expected ":" after "steps"'); `result.ok` hid it.
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
-      const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([]);
     });
   });
 
   describe('import/export analysis', () => {
-    it('should analyze import declarations', () => {
+    it('refuses an import in a program that has no file to resolve it from', () => {
       const source = `
         import { Foo, Bar } from "module"
         import * as Utils from "utils"
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
-      const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        {
+          code: 'E_SEMANTIC_110',
+          at: '2:34',
+          message: `'import' needs a file to resolve "module" from, and this program has none`,
+        },
+        // The form is refused first, whatever the file (ADR-037 D1).
+        {
+          code: 'E_SEMANTIC_114',
+          at: '3:16',
+          message: `'import * as Utils' is not resolved: a loaded program has one namespace`,
+        },
+      ]);
     });
 
     it('should analyze export declarations', () => {
@@ -560,11 +605,11 @@ describe('SemanticAnalyzer', () => {
       `;
 
       const parseResult = parse(source);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
       if (!parseResult.ok) return;
 
       const analysisResult = analyze(parseResult.value.program);
-      expect(analysisResult.ok).toBe(true);
+      expect(diagnosticsOf(analysisResult)).toEqual([]);
     });
   });
 });

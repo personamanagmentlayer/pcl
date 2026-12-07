@@ -21,6 +21,7 @@
  */
 
 import type {
+  Handover,
   PersonaConfig,
   PersonaState,
   RuntimeEvent,
@@ -72,6 +73,8 @@ export type WorkflowStateIsARun = Assert<
     | 'startTime'
     | 'endTime'
     | 'fallbackUsed'
+    // The run's frozen request metadata (ADR-019 D1, D2).
+    | 'request'
   >
 >;
 
@@ -104,3 +107,23 @@ export type TeamCarriesDelegates = Assert<
 
 const marker: RuntimeEvent = { type: 'session:marker', name: 'checkpoint' };
 export type MarkerEvent = typeof marker;
+
+// ── The seal and the handover are reachable from the root (ADR-016) ─────────
+
+export type ConfigCarriesTheLock = Assert<
+  Exact<keyof NonNullable<PersonaConfig['lock']>, 'reason' | 'from'>
+>;
+
+export type HandoverReportsTheRightsDelta = Assert<
+  Exact<
+    keyof Handover['rights'],
+    'gained' | 'lost' | 'unchanged' | 'undecided'
+  >
+>;
+
+export type HandoverIsWhatRuntimeReturns = Assert<
+  Exact<
+    Extract<Awaited<ReturnType<Runtime['handover']>>, { ok: true }>['value'],
+    Handover
+  >
+>;

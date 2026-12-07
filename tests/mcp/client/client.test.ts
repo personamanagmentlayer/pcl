@@ -13,6 +13,7 @@ import type {
   McpTool,
   McpResource,
 } from '../../../src/mcp/types/mcp';
+import type { JsonRpcMessage } from '../../../src/mcp/types/jsonrpc';
 import { MCP_VERSION, McpMethod } from '../../../src/mcp/types/mcp';
 import {
   createJsonRpcSuccessResponse,
@@ -25,12 +26,16 @@ import {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 class MockTransport implements McpTransport {
-  private messageHandler: ((message: McpResponse) => void) | null = null;
+  private messageHandler: ((message: unknown) => void) | null = null;
+  private closeHandler: (() => void) | null = null;
   private connected = true;
   public sentMessages: McpRequest[] = [];
   public autoRespond = true;
+  /** The revision the mock server answers initialize with. */
+  public protocolVersion: string = MCP_VERSION;
 
-  async send(message: McpRequest): Promise<void> {
+  async send(sent: JsonRpcMessage): Promise<void> {
+    const message = sent as McpRequest;
     this.sentMessages.push(message);
 
     // Auto-respond to requests if enabled
@@ -50,8 +55,22 @@ class MockTransport implements McpTransport {
     }
   }
 
-  onMessage(handler: (message: McpResponse) => void): void {
+  onMessage(handler: (message: unknown) => void): void {
     this.messageHandler = handler;
+  }
+
+  onClose(handler: () => void): void {
+    this.closeHandler = handler;
+  }
+
+  // Test helper: the server closes the channel
+  serverCloses(): void {
+    this.closeHandler?.();
+  }
+
+  // Test helper: a message the server initiates
+  simulateServerMessage(message: unknown): void {
+    this.messageHandler?.(message);
   }
 
   async close(): Promise<void> {
@@ -79,17 +98,9 @@ class MockTransport implements McpTransport {
       case McpMethod.Initialize:
         return createJsonRpcSuccessResponse(
           {
-            protocolVersion: MCP_VERSION,
-            capabilities: [
-              { type: 'tools', description: 'Tool support' },
-              { type: 'resources', description: 'Resource support' },
-            ],
-            serverInfo: {
-              name: 'mock-server',
-              version: '1.0.0',
-              protocolVersion: MCP_VERSION,
-              capabilities: [],
-            },
+            protocolVersion: this.protocolVersion,
+            capabilities: { tools: {}, resources: {} },
+            serverInfo: { name: 'mock-server', version: '1.0.0' },
           },
           request.id
         );
@@ -133,9 +144,13 @@ class MockTransport implements McpTransport {
       case McpMethod.ResourcesRead:
         return createJsonRpcSuccessResponse(
           {
-            uri: 'test://resource/1',
-            mimeType: 'text/plain',
-            text: 'Resource content',
+            contents: [
+              {
+                uri: 'test://resource/1',
+                mimeType: 'text/plain',
+                text: 'Resource content',
+              },
+            ],
           },
           request.id
         );
@@ -166,9 +181,6 @@ class MockTransport implements McpTransport {
           request.id
         );
 
-      case McpMethod.Shutdown:
-        return createJsonRpcSuccessResponse(null, request.id);
-
       default:
         return createJsonRpcErrorResponse(
           JsonRpcErrorCode.MethodNotFound,
@@ -190,9 +202,9 @@ describe('PclMcpClient - Initialization', () => {
       version: '1.0.0',
     });
 
-    expect(client.info.name).toBe('test-client');
-    expect(client.info.version).toBe('1.0.0');
-    expect(client.info.protocolVersion).toBe(MCP_VERSION);
+    // clientInfo is an Implementation — name and version. The revision
+    // travels in initialize's own protocolVersion, not inside clientInfo.
+    expect(client.info).toEqual({ name: 'test-client', version: '1.0.0' });
   });
 
   it('should not be connected initially', () => {
@@ -249,13 +261,33 @@ describe('PclMcpClient - Connection', () => {
     expect(initRequest).toBeDefined();
     expect(initRequest?.params).toHaveProperty('protocolVersion', MCP_VERSION);
     expect(initRequest?.params).toHaveProperty('clientInfo');
+    // An object, as the specification gives it — never an array.
+    expect(initRequest?.params).toHaveProperty('capabilities', {});
+  });
+
+  it('refuses a server that answers with a revision this client does not speak', async () => {
+    transport.protocolVersion = '2099-01-01';
+
+    await expect(client.connect(transport)).rejects.toThrow(
+      'which this client does not'
+    );
+    expect(client.isConnected()).toBe(false);
+    expect(transport.isConnected()).toBe(false);
+  });
+
+  it('accepts an older revision it speaks', async () => {
+    transport.protocolVersion = '2024-11-05';
+
+    const result = await client.connect(transport);
+
+    expect(result.protocolVersion).toBe('2024-11-05');
   });
 
   it('should send initialized notification after connect', async () => {
     await client.connect(transport);
 
     const initializedNotification = transport.sentMessages.find(
-      (msg) => msg.method === McpMethod.Initialized
+      (msg) => msg.method === 'notifications/initialized'
     );
 
     expect(initializedNotification).toBeDefined();
@@ -322,15 +354,13 @@ describe('PclMcpClient - Disconnection', () => {
     expect(client.getServerInfo()).toBeNull();
   });
 
-  it('should send shutdown request on disconnect', async () => {
+  it('sends nothing on disconnect: MCP ends a session by closing the transport', async () => {
     const messageCount = transport.sentMessages.length;
     await client.disconnect();
 
-    const shutdownRequest = transport.sentMessages
-      .slice(messageCount)
-      .find((msg) => msg.method === McpMethod.Shutdown);
-
-    expect(shutdownRequest).toBeDefined();
+    // It used to send `shutdown` — an LSP method — and wait for the timeout.
+    expect(transport.sentMessages.slice(messageCount)).toEqual([]);
+    expect(transport.isConnected()).toBe(false);
   });
 
   it('should close transport on disconnect', async () => {
@@ -347,7 +377,7 @@ describe('PclMcpClient - Disconnection', () => {
       'Client disconnected'
     );
 
-    await expect(client.disconnect()).rejects.toThrow();
+    await expect(client.disconnect()).resolves.toBeUndefined();
 
     // In-flight callers must be failed, not left awaiting forever
     await settled;
@@ -363,23 +393,68 @@ describe('PclMcpClient - Disconnection', () => {
     await expect(disconnectedClient.disconnect()).resolves.not.toThrow();
   });
 
-  it('should handle disconnect errors gracefully', async () => {
-    // Make shutdown throw an error
-    transport.autoRespond = false;
+  it('cancels a request at the server when it times out', async () => {
+    const impatient = new PclMcpClient({
+      name: 'impatient',
+      version: '1.0.0',
+      requestTimeoutMs: 20,
+    });
+    const slow = new MockTransport();
+    await impatient.connect(slow);
+    slow.autoRespond = false;
 
-    const disconnectPromise = client.disconnect();
+    await expect(impatient.callTool('slow', {})).rejects.toThrow('timed out');
 
-    transport.simulateResponse(
-      createJsonRpcErrorResponse(
-        JsonRpcErrorCode.InternalError,
-        'Shutdown failed',
-        transport.sentMessages.length
-      )
+    const call = slow.sentMessages.find(
+      (m) => m.method === McpMethod.ToolsCall
     );
+    const cancel = slow.sentMessages.find(
+      (m) => m.method === 'notifications/cancelled'
+    );
+    expect(cancel?.params).toEqual({ requestId: call?.id, reason: 'timeout' });
+    expect('id' in cancel!).toBe(false);
+  });
 
-    // Should still close transport despite error
-    await expect(disconnectPromise).rejects.toThrow();
-    expect(transport.isConnected()).toBe(false);
+  it('fails what it is waiting for when the server closes the channel', async () => {
+    transport.autoRespond = false;
+    const pending = client.listTools();
+
+    transport.serverCloses();
+
+    await expect(pending).rejects.toThrow('Server closed the connection');
+    expect(client.isConnected()).toBe(false);
+  });
+
+  it('answers a ping from the server', async () => {
+    transport.simulateServerMessage({
+      jsonrpc: '2.0',
+      id: 'p1',
+      method: 'ping',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const reply = transport.sentMessages.at(-1) as unknown as {
+      id: unknown;
+      result?: unknown;
+    };
+    expect(reply.id).toBe('p1');
+    expect(reply.result).toEqual({});
+  });
+
+  it('answers any other server request with method not found', async () => {
+    transport.simulateServerMessage({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'sampling/createMessage',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const reply = transport.sentMessages.at(-1) as unknown as {
+      id: unknown;
+      error?: { code: number };
+    };
+    expect(reply.id).toBe(7);
+    expect(reply.error?.code).toBe(JsonRpcErrorCode.MethodNotFound);
   });
 });
 
@@ -411,9 +486,7 @@ describe('PclMcpClient - Tool Invocation', () => {
   it('should call a tool successfully', async () => {
     const result = await client.callTool('test-tool', { arg: 'value' });
 
-    expect(result.content).toHaveLength(1);
-    expect(result.content[0].type).toBe('text');
-    expect(result.content[0].text).toBe('Tool result');
+    expect(result.content).toEqual([{ type: 'text', text: 'Tool result' }]);
   });
 
   it('should pass arguments to tool call', async () => {
@@ -525,11 +598,12 @@ describe('PclMcpClient - Resource Retrieval', () => {
   });
 
   it('should read a resource successfully', async () => {
-    const content = await client.readResource('test://resource/1');
+    const { contents } = await client.readResource('test://resource/1');
 
-    expect(content.uri).toBe('test://resource/1');
-    expect(content.mimeType).toBe('text/plain');
-    expect(content.text).toBe('Resource content');
+    expect(contents).toHaveLength(1);
+    expect(contents[0].uri).toBe('test://resource/1');
+    expect(contents[0].mimeType).toBe('text/plain');
+    expect(contents[0].text).toBe('Resource content');
   });
 
   it('should pass URI to resource read', async () => {
@@ -546,7 +620,7 @@ describe('PclMcpClient - Resource Retrieval', () => {
 
     transport.simulateResponse(
       createJsonRpcSuccessResponse(
-        { uri, mimeType: 'text/plain', text: 'content' },
+        { contents: [{ uri, mimeType: 'text/plain', text: 'content' }] },
         request?.id as number
       )
     );
@@ -600,9 +674,13 @@ describe('PclMcpClient - Resource Retrieval', () => {
       transport.simulateResponse(
         createJsonRpcSuccessResponse(
           {
-            uri: `test://resource/${i + 1}`,
-            mimeType: 'text/plain',
-            text: `Content ${i + 1}`,
+            contents: [
+              {
+                uri: `test://resource/${i + 1}`,
+                mimeType: 'text/plain',
+                text: `Content ${i + 1}`,
+              },
+            ],
           },
           req.id!
         )
@@ -611,7 +689,12 @@ describe('PclMcpClient - Resource Retrieval', () => {
 
     const results = await Promise.all([read1, read2, read3]);
     expect(results).toHaveLength(3);
-    expect(results.every((r) => r.text?.includes('Content'))).toBe(true);
+    // Each answer reached its own caller, matched by request id.
+    expect(results.map((r) => r.contents[0].text)).toEqual([
+      'Content 1',
+      'Content 2',
+      'Content 3',
+    ]);
   });
 });
 
@@ -758,8 +841,8 @@ describe('PclMcpClient - Request/Response Handling', () => {
 
     const [result1, result2] = await Promise.all([call1Promise, call2Promise]);
 
-    expect(result1.content[0].text).toBe('Result 1');
-    expect(result2.content[0].text).toBe('Result 2');
+    expect(result1.content).toEqual([{ type: 'text', text: 'Result 1' }]);
+    expect(result2.content).toEqual([{ type: 'text', text: 'Result 2' }]);
   });
 
   it('should ignore responses with null ID', async () => {
@@ -850,8 +933,9 @@ describe('PclMcpClient - Capability Negotiation', () => {
     await client.connect(transport);
 
     const serverInfo = client.getServerInfo();
-    expect(serverInfo?.capabilities).toBeDefined();
-    expect(Array.isArray(serverInfo?.capabilities)).toBe(true);
+    // An object keyed by feature: this test used to require an array, the
+    // shape no MCP server sends.
+    expect(serverInfo?.capabilities).toEqual({ tools: {}, resources: {} });
   });
 
   it('should receive server info in initialize response', async () => {
@@ -876,13 +960,8 @@ describe('PclMcpClient - Capability Negotiation', () => {
       createJsonRpcSuccessResponse(
         {
           protocolVersion: MCP_VERSION,
-          capabilities: [],
-          serverInfo: {
-            name: 'minimal-server',
-            version: '1.0.0',
-            protocolVersion: MCP_VERSION,
-            capabilities: [],
-          },
+          capabilities: {},
+          serverInfo: { name: 'minimal-server', version: '1.0.0' },
         },
         initRequest?.id!
       )
@@ -891,7 +970,7 @@ describe('PclMcpClient - Capability Negotiation', () => {
     await connectPromise;
 
     const serverInfo = client.getServerInfo();
-    expect(serverInfo?.capabilities).toEqual([]);
+    expect(serverInfo?.capabilities).toEqual({});
   });
 
   it('should handle servers with custom capabilities', async () => {
@@ -907,16 +986,10 @@ describe('PclMcpClient - Capability Negotiation', () => {
       createJsonRpcSuccessResponse(
         {
           protocolVersion: MCP_VERSION,
-          capabilities: [
-            { type: 'custom', description: 'Custom capability' },
-            { type: 'experimental', description: 'Experimental feature' },
-          ],
-          serverInfo: {
-            name: 'custom-server',
-            version: '1.0.0',
-            protocolVersion: MCP_VERSION,
-            capabilities: [],
+          capabilities: {
+            experimental: { custom: { enabled: true } },
           },
+          serverInfo: { name: 'custom-server', version: '1.0.0' },
         },
         initRequest?.id!
       )
@@ -925,8 +998,9 @@ describe('PclMcpClient - Capability Negotiation', () => {
     await connectPromise;
 
     const serverInfo = client.getServerInfo();
-    expect(serverInfo?.capabilities).toHaveLength(2);
-    expect(serverInfo?.capabilities[0].type).toBe('custom');
+    expect(serverInfo?.capabilities.experimental).toEqual({
+      custom: { enabled: true },
+    });
   });
 });
 
@@ -1011,8 +1085,6 @@ describe('PclMcpClient - Error Scenarios', () => {
   });
 
   it('should throw on operations when not connected', async () => {
-    // Let the shutdown handshake complete so disconnect stays quick
-    transport.autoRespond = true;
     await client.disconnect();
 
     await expect(client.listTools()).rejects.toThrow('Not connected');
@@ -1089,7 +1161,7 @@ describe('PclMcpClient - Error Scenarios', () => {
       .pop();
 
     // Disconnect before response
-    await expect(client.disconnect()).rejects.toThrow();
+    await expect(client.disconnect()).resolves.toBeUndefined();
     await settled;
 
     // Late response should be ignored
@@ -1140,7 +1212,8 @@ describe('PclMcpClient - Edge Cases', () => {
     );
 
     const result = await toolCallPromise;
-    expect(result.content[0].text?.length).toBe(1000000);
+    const [block] = result.content;
+    expect(block.type === 'text' && block.text.length).toBe(1000000);
   });
 
   it('should handle rapid connect/disconnect', async () => {

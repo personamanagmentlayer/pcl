@@ -15,6 +15,7 @@ import {
   VALUE_VOCABULARIES,
   WORKFLOW_PROPERTIES,
 } from '../../src/lsp/keywords';
+import { REGISTRY_METADATA_KEYS } from '../../src/types';
 
 describe('PCL Keywords Database', () => {
   describe('PCL_KEYWORDS Array', () => {
@@ -127,10 +128,8 @@ describe('PCL Keywords Database', () => {
       expect(pub?.category).toBe(PCLKeywordCategory.Visibility);
     });
 
-    it('should include priv keyword', () => {
-      const priv = PCL_KEYWORDS.find((k) => k.keyword === 'priv');
-      expect(priv).toBeDefined();
-      expect(priv?.category).toBe(PCLKeywordCategory.Visibility);
+    it('does not offer priv, which the analyzer refuses (E_SEMANTIC_106)', () => {
+      expect(PCL_KEYWORDS.find((k) => k.keyword === 'priv')).toBeUndefined();
     });
 
     it('should have documentation about visibility', () => {
@@ -588,7 +587,13 @@ describe('PCL Keywords Database', () => {
     it('should have consistent casing in property names', () => {
       const checkCasing = (properties: string[]) => {
         properties.forEach((prop) => {
-          // Should be lowercase with underscores
+          // Should be lowercase with underscores — except a registry metadata
+          // key, which is spelled as `pcl registry create` reads it
+          // (`authorEmail`); offering `author_email` would offer a name
+          // nothing reads (E_SEMANTIC_105).
+          if ((REGISTRY_METADATA_KEYS as readonly string[]).includes(prop)) {
+            return;
+          }
           expect(prop).toMatch(/^[a-z_]+$/);
         });
       };

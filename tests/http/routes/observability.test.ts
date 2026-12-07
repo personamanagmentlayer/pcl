@@ -6,14 +6,16 @@
  * life of the process. The cost cases below inject a real `CostTrackerRegistry`
  * through the server config, which is the only path that makes them do work.
  *
- * Everything here runs behind a token (see authorization.test.ts for the gate
- * itself); these cases are about what the routes answer once admitted.
+ * Everything here runs behind the operator gate (see authorization.test.ts
+ * for the gate itself); these cases are about what the routes answer once
+ * admitted, so they sign in as the seeded operator.
  */
 
 import type { Express } from 'express';
 import request from 'supertest';
 import { CostTrackerRegistry } from '../../../src/runtime/providers/cost-tracker.js';
 import { HTTPRegistryServer } from '../../../src/http/server.js';
+import { operatorToken } from '../helpers/accounts.js';
 
 let app: Express;
 let server: HTTPRegistryServer;
@@ -21,18 +23,6 @@ let token: string;
 let costRegistry: CostTrackerRegistry;
 
 const KNOWN_MODEL = 'claude-3-5-sonnet-20241022';
-
-async function registerUser(username: string): Promise<string> {
-  const response = await request(app)
-    .post('/api/v1/auth/register')
-    .send({
-      username,
-      email: `${username}@example.com`,
-      password: 'SecurePass123',
-    });
-  expect(response.status).toBe(201);
-  return response.body.data.token as string;
-}
 
 function authed(method: 'get' | 'post' | 'delete', path: string) {
   return request(app)[method](path).set('Authorization', `Bearer ${token}`);
@@ -42,7 +32,7 @@ beforeAll(async () => {
   costRegistry = new CostTrackerRegistry();
   server = new HTTPRegistryServer({ port: 0, costRegistry });
   app = server.getApp();
-  token = await registerUser('obsoperator');
+  token = await operatorToken(app, 'obsoperator');
 });
 
 afterAll(async () => {
@@ -50,23 +40,17 @@ afterAll(async () => {
 });
 
 describe('GET /api/v1/metrics', () => {
-  it('reports where the Prometheus exporter serves metrics', async () => {
+  it('answers 503 METRICS_NOT_ENABLED when telemetry is off', async () => {
+    // Telemetry is off in tests by default (tests/setup/telemetry-off.ts), so
+    // this is determined, not "whichever the environment happened to be".
+    // The served path is tests/http/server.metrics-listening.test.ts, the
+    // taken-port path tests/http/server.metrics-port.test.ts.
     const response = await authed('get', '/api/v1/metrics');
 
-    // 503 when telemetry is off in this environment, 200 when it is on. Both
-    // are contractual; the untested path was the error code itself.
-    if (response.status === 503) {
-      expect(response.body.success).toBe(false);
-      expect(response.body.error.code).toBe('METRICS_NOT_ENABLED');
-      expect(response.body.error.message).toContain('Enable telemetry');
-      return;
-    }
-
-    expect(response.status).toBe(200);
-    expect(response.body.success).toBe(true);
-    expect(response.body.data.exporterUrl).toMatch(
-      /^http:\/\/localhost:\d+\/metrics$/
-    );
+    expect(response.status).toBe(503);
+    expect(response.body.success).toBe(false);
+    expect(response.body.error.code).toBe('METRICS_NOT_ENABLED');
+    expect(response.body.error.message).toContain('Enable telemetry');
   });
 });
 
@@ -97,7 +81,7 @@ describe('health probes', () => {
   });
 
   it('ties the status code to the aggregate status, degraded included', async () => {
-    const response = await request(app).get('/api/v1/health/status');
+    const response = await authed('get', '/api/v1/health/status');
 
     const status = response.body.data?.status as string | undefined;
     expect(['healthy', 'degraded', 'unhealthy']).toContain(status);
@@ -112,7 +96,7 @@ describe('health probes', () => {
   });
 
   it('lists registered components with a count that matches the list', async () => {
-    const response = await request(app).get('/api/v1/health/components');
+    const response = await authed('get', '/api/v1/health/components');
 
     expect(response.status).toBe(200);
     expect(Array.isArray(response.body.data.components)).toBe(true);
@@ -120,7 +104,8 @@ describe('health probes', () => {
   });
 
   it('answers 404 COMPONENT_NOT_FOUND for a component nobody registered', async () => {
-    const response = await request(app).get(
+    const response = await authed(
+      'get',
       '/api/v1/health/components/not-a-registered-component'
     );
 
@@ -131,7 +116,8 @@ describe('health probes', () => {
   });
 
   it('does not treat a traversal attempt in the component name as a path', async () => {
-    const response = await request(app).get(
+    const response = await authed(
+      'get',
       '/api/v1/health/components/..%2F..%2Fetc%2Fpasswd'
     );
 

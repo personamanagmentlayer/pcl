@@ -19,18 +19,26 @@
  */
 
 import type * as AST from '../ast';
+import { literalValuesOf } from '../ast';
+import { parse } from '../parser';
 import type { ErrorCodeType, PCLError, Span } from '../types';
 import { CAPABILITY_SCALAR_TYPES, ErrorCode } from '../types';
 import { field, type DocMap, type DocValue } from './document';
 import { toIdentifier } from './persona-builder';
+import { isResourceTypeName } from '../access/shape';
 
 /** Keys a capability document carries. */
 export const CAPABILITY_KEYS: readonly string[] = [
   'name',
+  'spelling',
+  'owner',
   'description',
   'input',
   'output',
 ];
+
+/** What declares each name of the document: an owner of a capability key. */
+export type CapabilityOwners = ReadonlyMap<string, 'persona' | 'interface'>;
 
 export interface BuiltCapability {
   readonly capability: AST.CapabilityDeclaration | null;
@@ -46,7 +54,12 @@ export interface BuiltCapability {
 export function buildCapability(
   name: string,
   root: DocMap,
-  nameSpan: Span
+  nameSpan: Span,
+  /**
+   * The document's personas and interfaces (ADR-040): a key `Owner::name`
+   * is re-homed to its owner, which must be one of them.
+   */
+  owners: CapabilityOwners
 ): BuiltCapability {
   const errors: PCLError[] = [];
   const error = (
@@ -62,13 +75,19 @@ export function buildCapability(
     });
   };
 
-  const identifier = toIdentifier(name);
-  if (identifier === null) {
+  // `name`, or `Owner::name` for an interface's `fn` and an override
+  // (ADR-040): one owner at most, each segment an identifier.
+  const segments = name.split('::');
+  const identifier =
+    segments.length <= 2 ? toIdentifier(segments[segments.length - 1]!) : null;
+  const ownerName =
+    segments.length === 2 ? toIdentifier(segments[0]!) : null;
+  if (identifier === null || (segments.length === 2 && ownerName === null)) {
     error(
       ErrorCode.PARSE_INVALID_FIELD_TYPE,
       `"${name}" cannot name a capability`,
       nameSpan,
-      'A name starts with a letter or "_" and continues with letters, digits or "_"'
+      'A key is a name, or Owner::name for the fn of an interface or an override: each starts with a letter or "_" and continues with letters, digits or "_"'
     );
     return { capability: null, errors };
   }
@@ -138,7 +157,7 @@ export function buildCapability(
           ErrorCode.PARSE_INVALID_FIELD_TYPE,
           `"${key}.${entry.key}" is not a type a capability shape can carry`,
           entry.value.span,
-          `A shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')} and Array<T> of them, with "?" for optional`
+          `A shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')} and Array<T> of them, or a resource type (Path, Url, Host, Port, Protocol, Endpoint, Resource<K>, Topic), with "?" for optional`
         );
         continue;
       }
@@ -155,22 +174,116 @@ export function buildCapability(
     return { kind: 'CapabilityShape', fields, span: value.span };
   };
 
+  const spelling = spellingOf(root, error);
+  const origin = originOf(root, ownerName, identifier, nameSpan, owners, error);
+  if (spelling === null || origin === null) return { capability: null, errors };
+
   const capability: AST.CapabilityDeclaration = {
     kind: 'CapabilityDeclaration',
-    // A document declares a capability the **host** registers, never a file in
-    // a project: a `.yaml` or `.md` persona has no `fn` spelling, and no
-    // project implementation is looked for (ADR-026 D5 applies to `fn` only).
-    spelling: 'capability',
+    // `spelling: fn` is what the writer emits for a `fn`: it promises a file
+    // in the project, and the analyzer looks for it (ADR-026 D5). Absent, the
+    // host registers what runs.
+    spelling,
     decorators: [],
     modifiers: [],
     id: { kind: 'Identifier', name: identifier, span: nameSpan },
     description,
     input: shapeOf('input'),
     output: shapeOf('output'),
+    origin,
     span: root.span,
   };
 
   return { capability, errors };
+}
+
+type ReportError = (
+  code: ErrorCodeType,
+  message: string,
+  span: Span,
+  suggestion?: string
+) => void;
+
+/** `spelling: fn` or `spelling: capability` (the default), nothing else. */
+function spellingOf(
+  root: DocMap,
+  error: ReportError
+): 'fn' | 'capability' | null {
+  const value = field(root, 'spelling');
+  if (value === undefined) return 'capability';
+  if (
+    value.kind === 'scalar' &&
+    (value.value === 'fn' || value.value === 'capability')
+  ) {
+    return value.value;
+  }
+  error(
+    ErrorCode.PARSE_INVALID_FIELD_TYPE,
+    '"spelling" must be fn or capability',
+    value.span,
+    'spelling: fn marks a capability implemented in the project (capabilities/<key>.ts)'
+  );
+  return null;
+}
+
+/**
+ * Who declares the capability (ADR-040): the owner a key `Owner::name`
+ * names — an interface, or the persona that overrides — or `owner: P` for a
+ * persona's own `fn` that replaces nothing. An owner the document does not
+ * declare is refused: a key re-homed to nobody would be an implementation
+ * nothing inherits.
+ */
+function originOf(
+  root: DocMap,
+  ownerName: string | null,
+  name: string,
+  nameSpan: Span,
+  owners: CapabilityOwners,
+  error: ReportError
+): AST.CapabilityOrigin | null {
+  const written = field(root, 'owner');
+  if (written !== undefined && ownerName !== null) {
+    error(
+      ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      `"${ownerName}::${name}" names its owner in its key, and "owner" again`,
+      written.span,
+      'Keep the key: Owner::name already says who declares it'
+    );
+    return null;
+  }
+  let owner = ownerName;
+  let span = nameSpan;
+  if (written !== undefined) {
+    if (written.kind !== 'scalar' || typeof written.value !== 'string') {
+      error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        '"owner" must be the name of a persona',
+        written.span
+      );
+      return null;
+    }
+    owner = written.value;
+    span = written.span;
+  }
+  if (owner === null) return { kind: 'file' };
+
+  const kind = owners.get(owner);
+  if (kind === undefined || (written !== undefined && kind !== 'persona')) {
+    error(
+      ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      `capability "${name}" names ${owner} as its owner, which this document does not declare${written !== undefined ? ' as a persona' : ''}`,
+      span,
+      `Declare ${owner} under personas or interfaces, or key the capability by its name alone`
+    );
+    return null;
+  }
+  return {
+    kind,
+    name: { kind: 'Identifier', name: owner, span },
+    // An owned key on a persona is an override; `owner:` is a persona's own
+    // `fn` that replaces nothing. An interface's `fn` never redefines here.
+    redefines: kind === 'persona' && ownerName !== null,
+  };
 }
 
 /** `String`, `Int?`, `Array<String>` -- the closed spelling of D2. */
@@ -206,5 +319,50 @@ function typeOf(
     return { type: reference('Array', reference(array[1]!)), optional };
   }
 
+  // The resource types (ADR-015 D1): `Url`, `Path<read>`, `Resource<ticket>`.
+  // Built as the grammar builds them; whether the argument is well formed —
+  // `Path<execute>`, a bare `Resource` — is the analyzer's to refuse, with the
+  // message it gives a `.pcl` file.
+  const resource = /^([A-Za-z]+)(?:<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>)?$/.exec(bare);
+  if (resource && isResourceTypeName(resource[1]!)) {
+    return {
+      type: reference(
+        resource[1]!,
+        resource[2] !== undefined ? reference(resource[2]) : undefined
+      ),
+      optional,
+    };
+  }
+
+  // A literal set, `"draft" | "final"` — read by the PCL parser inside a fixed
+  // wrapper and accepted only when that wrapper parsed to exactly one type
+  // alias whose type is literals only. Text that tries to be anything more is
+  // refused, never evaluated.
+  const literals = literalSetType(bare, span);
+  if (literals !== null) return { type: literals, optional };
+
   return null;
+}
+
+function literalSetType(text: string, span: Span): AST.TypeNode | null {
+  if (!/^["0-9tf]/.test(text)) return null;
+  const parsed = parse(`type __Document = ${text}`);
+  if (!parsed.ok || parsed.value.errors.length > 0) return null;
+  const [only, ...rest] = parsed.value.program.statements;
+  if (rest.length > 0 || only?.kind !== 'TypeDeclaration') return null;
+  const values = literalValuesOf(only.type);
+  if (values === null) return null;
+  const literal = (value: AST.LiteralTypeValue): AST.LiteralType => ({
+    kind: 'LiteralType',
+    literal:
+      typeof value === 'string'
+        ? { kind: 'StringLiteral', value, raw: JSON.stringify(value), span }
+        : typeof value === 'number'
+          ? { kind: 'NumberLiteral', value, raw: String(value), span }
+          : { kind: 'BooleanLiteral', value, span },
+    span,
+  });
+  return values.length === 1
+    ? literal(values[0]!)
+    : { kind: 'UnionType', types: values.map(literal), span };
 }

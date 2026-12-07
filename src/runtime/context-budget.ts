@@ -26,14 +26,15 @@
  *      caller is told how many went and why. A context silently rewritten is
  *      the defect this module exists to prevent, not to introduce.
  *
- * What it deliberately does **not** do: summarise. An earlier design had a
- * `ContextWindow` with "intelligent compression" whose own comment read *"In a
- * real implementation, this would call an LLM to generate the summary. For now,
- * we use a simple heuristic"* — it replaced turns with a count of roles and
- * characters. A fake summary is worse than a dropped turn: the model is told it
- * has context it does not have. Real summarisation means a model call per
- * invocation, which is unbounded consumption and non-deterministic, and would
- * need an ADR of its own.
+ * What it deliberately does **not** do: summarise without a declaration. The
+ * only summary PCL ever puts in a prompt is `ContextWindow`'s, and only for a
+ * persona that declares `memory { compress: summary(at: x, keep: n) }`
+ * (ADR-020 D14): it replaces turns with a count of roles and characters, so it
+ * is a **fabricated** summary, prefixed as such in the prompt, announced by
+ * `persona:memory-view`, and flagged by `pcl check` (E_SEMANTIC_085). An
+ * undeclared summary is worse than a dropped turn — the model is told it has
+ * context it does not have — so this module never makes one. No summary is
+ * ever produced by a model call: that would be unbounded consumption.
  *
  * @module @pcl/runtime/context-budget
  */

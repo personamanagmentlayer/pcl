@@ -2,20 +2,25 @@
  * Tests for JWT token utilities
  */
 
+import jwt from 'jsonwebtoken';
 import {
   signToken,
   signRefreshToken,
   verifyToken,
-  decodeToken,
   getTokenExpirationSeconds,
   getJWTConfig,
   type JWTPayload,
   type JWTConfig,
 } from '../../../src/http/utils/jwt';
 
+/** Read a token's claims without verifying it: what a client could see. */
+function decodeToken(token: string): JWTPayload | null {
+  return jwt.decode(token) as JWTPayload | null;
+}
+
 describe('JWT Utils', () => {
   // Sample payload for testing
-  const samplePayload: Omit<JWTPayload, 'iat' | 'exp' | 'jti'> = {
+  const samplePayload: Omit<JWTPayload, 'iat' | 'exp' | 'jti' | 'typ'> = {
     sub: 'user-123',
     username: 'testuser',
     email: 'test@example.com',
@@ -208,7 +213,7 @@ describe('JWT Utils', () => {
   describe('verifyToken', () => {
     it('should verify valid token', () => {
       const token = signToken(samplePayload, testConfig);
-      const verified = verifyToken(token, testConfig);
+      const verified = verifyToken(token, 'access', testConfig);
 
       expect(verified).toBeTruthy();
       expect(verified.sub).toBe(samplePayload.sub);
@@ -219,7 +224,7 @@ describe('JWT Utils', () => {
 
     it('should include jti in verified payload', () => {
       const token = signToken(samplePayload, testConfig);
-      const verified = verifyToken(token, testConfig);
+      const verified = verifyToken(token, 'access', testConfig);
 
       expect(verified.jti).toBeTruthy();
     });
@@ -231,7 +236,9 @@ describe('JWT Utils', () => {
       // Wait a tiny bit to ensure expiration
       return new Promise<void>((resolve) => {
         setTimeout(() => {
-          expect(() => verifyToken(token, testConfig)).toThrow('Token expired');
+          expect(() => verifyToken(token, 'access', testConfig)).toThrow(
+            'Token expired'
+          );
           resolve();
         }, 10);
       });
@@ -241,13 +248,15 @@ describe('JWT Utils', () => {
       const token = signToken(samplePayload, testConfig);
       const wrongConfig = { ...testConfig, secret: 'wrong-secret' };
 
-      expect(() => verifyToken(token, wrongConfig)).toThrow('Invalid token');
+      expect(() => verifyToken(token, 'access', wrongConfig)).toThrow(
+        'Invalid token'
+      );
     });
 
     it('should throw error for malformed token', () => {
-      expect(() => verifyToken('not.a.valid.token', testConfig)).toThrow(
-        'Invalid token'
-      );
+      expect(() =>
+        verifyToken('not.a.valid.token', 'access', testConfig)
+      ).toThrow('Invalid token');
     });
 
     it('should throw error for tampered token', () => {
@@ -257,54 +266,81 @@ describe('JWT Utils', () => {
       const tamperedToken = parts.join('.');
 
       // Tampering can cause either JSON parsing errors or invalid token errors
-      expect(() => verifyToken(tamperedToken, testConfig)).toThrow();
+      expect(() => verifyToken(tamperedToken, 'access', testConfig)).toThrow();
     });
 
     it('should throw error for empty token', () => {
-      expect(() => verifyToken('', testConfig)).toThrow('Invalid token');
-    });
-  });
-
-  describe('decodeToken', () => {
-    it('should decode token without verification', () => {
-      const token = signToken(samplePayload, testConfig);
-      const decoded = decodeToken(token);
-
-      expect(decoded).toBeTruthy();
-      expect(decoded?.sub).toBe(samplePayload.sub);
-      expect(decoded?.username).toBe(samplePayload.username);
+      expect(() => verifyToken('', 'access', testConfig)).toThrow(
+        'Invalid token'
+      );
     });
 
-    it('should decode expired token', () => {
-      const expiredConfig = { ...testConfig, expiresIn: '0s' };
-      const token = signToken(samplePayload, expiredConfig);
-
-      // Decode should work even if expired
-      const decoded = decodeToken(token);
-      expect(decoded).toBeTruthy();
-      expect(decoded?.sub).toBe(samplePayload.sub);
+    it('marks each token with its kind', () => {
+      expect(decodeToken(signToken(samplePayload, testConfig))?.typ).toBe(
+        'access'
+      );
+      expect(
+        decodeToken(signRefreshToken(samplePayload, testConfig))?.typ
+      ).toBe('refresh');
     });
 
-    it('should decode tampered token (no signature check)', () => {
-      const token = signToken(samplePayload, testConfig);
-      const parts = token.split('.');
-      // Tamper with signature only
-      parts[2] = parts[2].slice(0, -5) + 'XXXXX';
-      const tamperedToken = parts.join('.');
+    it('refuses a refresh token where an access token is expected', () => {
+      const refresh = signRefreshToken(samplePayload, testConfig);
 
-      const decoded = decodeToken(tamperedToken);
-      expect(decoded).toBeTruthy();
-      expect(decoded?.sub).toBe(samplePayload.sub);
+      expect(() => verifyToken(refresh, 'access', testConfig)).toThrow(
+        'Invalid token'
+      );
     });
 
-    it('should return null for malformed token', () => {
-      const decoded = decodeToken('not-a-valid-token');
-      expect(decoded).toBeNull();
+    it('refuses an access token where a refresh token is expected', () => {
+      const access = signToken(samplePayload, testConfig);
+
+      expect(() => verifyToken(access, 'refresh', testConfig)).toThrow(
+        'Invalid token'
+      );
     });
 
-    it('should return null for empty token', () => {
-      const decoded = decodeToken('');
-      expect(decoded).toBeNull();
+    it('refuses a token that carries no kind at all', () => {
+      // What a token signed before kinds existed - or by anything else holding
+      // the secret - looks like.
+      const untyped = jwt.sign({ ...samplePayload }, testConfig.secret, {
+        expiresIn: '1h',
+      });
+
+      expect(() => verifyToken(untyped, 'access', testConfig)).toThrow(
+        'Invalid token'
+      );
+    });
+
+    it('refuses a token signed with another HMAC algorithm', () => {
+      // The secret is right; the algorithm is not the one this server signs
+      // with, and verification is pinned to it.
+      const hs512 = jwt.sign(
+        { ...samplePayload, typ: 'access' },
+        testConfig.secret,
+        { algorithm: 'HS512', expiresIn: '1h' }
+      );
+
+      expect(() => verifyToken(hs512, 'access', testConfig)).toThrow(
+        'Invalid token'
+      );
+    });
+
+    it('refuses an unsigned token', () => {
+      const header = Buffer.from(
+        JSON.stringify({ alg: 'none', typ: 'JWT' })
+      ).toString('base64url');
+      const body = Buffer.from(
+        JSON.stringify({
+          ...samplePayload,
+          typ: 'access',
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        })
+      ).toString('base64url');
+
+      expect(() =>
+        verifyToken(`${header}.${body}.`, 'access', testConfig)
+      ).toThrow('Invalid token');
     });
   });
 

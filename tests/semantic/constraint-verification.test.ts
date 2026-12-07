@@ -107,7 +107,9 @@ describe('Expression constraint verification', () => {
   describe('constraints that cannot be verified', () => {
     it('warns when the field has no literal value', () => {
       const { errors, warnings } = analyzePersona(
-        '  maxTokens: Int\n  constraints { maxTokens <= 8000 }'
+        // A key nothing reads: `maxTokens: Int` alone is refused now, since
+        // the runtime reads `maxTokens` only from a value.
+        '  budget: Int\n  constraints { budget <= 8000 }'
       );
 
       expect(errors).toEqual([]);
@@ -115,7 +117,7 @@ describe('Expression constraint verification', () => {
         ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
       ]);
       expect(headlines(warnings)).toEqual([
-        "Constraint 'maxTokens <= 8000' cannot be verified at compile time and is not enforced at runtime",
+        "Constraint 'budget <= 8000' cannot be verified at compile time and is not enforced at runtime",
       ]);
     });
 

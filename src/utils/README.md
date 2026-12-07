@@ -1,6 +1,6 @@
 # src/utils
 
-> A single file: `ConcurrencyQueue`, a bounded-concurrency async task queue with per-task timeout, meant to prevent API rate-limit errors from too many parallel provider calls.
+> Two files: `nearest-name.ts`, the edit-distance "did you mean" every diagnostic shares, and `queue.ts`, `ConcurrencyQueue`, a bounded-concurrency async task queue with per-task timeout, meant to prevent API rate-limit errors from too many parallel provider calls.
 
 ## Role in the pipeline
 
@@ -8,11 +8,15 @@ Not part of the compiler or runtime proper — a general-purpose concurrency pri
 
 ## Entry points
 
+`src/utils/nearest-name.ts`: `nearestName(word, candidates)` — the closest candidate within a typo (at most a third of the word, never more than 3 edits), or null.
+
 `src/utils/queue.ts`: `ConcurrencyQueue` (the class — `add`/enqueue with a per-task `id`, `concurrency` and `timeout` options), `QueueOptions`, `QueueTask<T>`. The file's own test (`tests/utils/queue.test.ts`) also exercises `limit` and `batchProcess` helpers imported alongside `ConcurrencyQueue`.
 
 ## Consumed by
 
-Nothing in `src/` (checked 2026-10-11 via `node C:/tmp/who.mjs utils` and a direct grep for `ConcurrencyQueue`/`utils/queue` across `src/`). The only usage anywhere in the repository is its own test file.
+`nearestName`: `src/semantic/index.ts` (a misspelt merge mode) and `src/compose/refused-forms.ts` (a decorator a typo away from a hook, ADR-039). Moved here from the analyzer so the two share one implementation.
+
+`ConcurrencyQueue`: nothing in `src/` (checked 2026-10-11 via `node C:/tmp/who.mjs utils` and a direct grep for `ConcurrencyQueue`/`utils/queue` across `src/`). The only usage anywhere in the repository is its own test file.
 
 ## Depends on
 
@@ -22,11 +26,12 @@ Nothing — no imports from any other `src/` module.
 
 | file       | lines | what it does                                                                                                                                                                   |
 | ---------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nearest-name.ts` | 48 | `nearestName` and its two-row Levenshtein distance. |
 | `queue.ts` | 159   | `ConcurrencyQueue`: bounded-concurrency task scheduling with per-task timeout and promise-based resolution; `QueueTask<T>` tracks `addedAt` for diagnosing queue backpressure. |
 
 ## Declared but unconsumed
 
-The entire module (checked 2026-10-11). `ConcurrencyQueue` is fully implemented and tested in isolation but has no call site anywhere — in particular, nothing in `src/runtime/providers` (where a bounded-concurrency limiter over concurrent provider calls would be the natural fit, alongside `src/runtime/providers/rate-limiter.ts`) constructs one. It reads as infrastructure built ahead of the feature that would use it, and that feature has not yet arrived.
+`queue.ts` (checked 2026-10-11). `ConcurrencyQueue` is fully implemented and tested in isolation but has no call site anywhere — in particular, nothing in `src/runtime/providers` (where a bounded-concurrency limiter over concurrent provider calls would be the natural fit, alongside `src/runtime/providers/rate-limiter.ts`) constructs one. It reads as infrastructure built ahead of the feature that would use it, and that feature has not yet arrived.
 
 ## Published surface
 

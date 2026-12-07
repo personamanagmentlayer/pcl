@@ -1,0 +1,21 @@
+---
+title: Online shop — Wardley map
+config:
+  look: classic
+  theme: default
+---
+wardley-beta
+title Online shop
+anchor Customer [0.95, 0.62]
+component Checkout [0.80, 0.48]
+component Recommendation engine [0.62, 0.30]
+component Orders API [0.55, 0.55]
+component Payment processing [0.45, 0.82]
+component Kubernetes [0.25, 0.72]
+component Compute [0.10, 0.92]
+Customer -> Checkout
+Checkout -> Recommendation engine
+Checkout -> Orders API
+Orders API -> Payment processing
+Orders API -> Kubernetes
+Kubernetes -> Compute

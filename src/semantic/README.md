@@ -28,7 +28,7 @@ Third compiler phase: semantic analysis. Walks the AST, resolves names and scope
 
 ## Declared but unconsumed
 
-None at the export level (checked 2026-10-11) — every exported type and function here has a consumer. The gap in this directory is **behavioral, not a dead export**: a persona's `skills { }` block accepts three item kinds at parse time (`StringSkill`, a declared skill block, and an inline capability form — all valid `AST.SkillBlock` items per `src/ast/index.ts`), but `src/semantic/index.ts:1558` only reads the `StringSkill` case when collecting a persona's skill list; the other two item kinds are parsed, type-checked structurally, but never contribute to the analyzer's notion of "what skills does this persona have." `src/runtime/index.ts:5551` has the identical narrowing. Codegen (`src/codegen/index.ts`), by contrast, emits all three kinds into generated documents — so the executing prompt and the generated document can diverge on declared skills. This is the single most consequential wiring gap discovered while documenting the pipeline; see `src/runtime/README.md` for the execution-side half of it.
+None at the export level (checked 2026-10-11) — every exported type and function here has a consumer. The `skills { }` gap once described here is closed: the analyzer, the runtime and every target read a skill item through `AST.skillItemName()`, and the third item kind, `@lib::review`, is refused at parse (E_SEMANTIC_128, ADR-039) instead of being skipped by everyone. The five forms ADR-039 refuses are found by `src/compose/refused-forms.ts`, which the analyzer turns into E_SEMANTIC_124…128 and `Runtime.load` and the targets turn into a thrown refusal.
 
 ## Published surface
 

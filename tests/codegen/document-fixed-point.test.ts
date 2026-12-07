@@ -549,47 +549,73 @@ persona P requires(Multi) { intent: "p" }
 //                      WHAT A PROGRAM DOCUMENT DOES NOT READ BACK
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('the write-only sections of a program document', () => {
+describe('the sections of a program document are all read back', () => {
   /**
-   * `src/loader/index.ts` recognises `skills`, `teams` and `workflows` as keys
-   * of a program document — enough not to refuse the document. `parseSource`
-   * now builds `skills` back as well as `personas` and `capabilities`
-   * (`src/loader/skill-builder.ts`, 2026-10-10), which is what closed the
-   * `requires(...)` loss. `teams` and `workflows` are still **write-only**: an
-   * export and re-import of a program returns fewer declarations than it was
-   * given, with no diagnostic.
+   * `src/loader/index.ts` listed `skills`, `teams` and `workflows` as keys of
+   * a program document — enough not to refuse the document — and read none of
+   * them, and did not even list `routers`, which both targets write: an export
+   * and re-import returned fewer declarations than it was given, with no
+   * diagnostic, and a program with a router was not recognised as a program at
+   * all. `skills` gained a reader on 2026-10-10 (the `requires(...)` loss);
+   * `teams` and `routers` on 2026-10-17 (ADR-028 D10 — `team-builder.ts`,
+   * `router-builder.ts`), and `workflows` the same day (`workflow-builder.ts`).
    *
-   * Pinned, not accepted. Reading a team or a workflow back is a new input
-   * surface that needs its own decision — ADR-006 D6 is written about personas
-   * — but it is recorded here so the next person to export a program meets a
-   * named test instead of a surprise, and so this test fails the day a reader
-   * starts building them.
+   * This test used to pin the loss; it now pins the reading, section by
+   * section and in both document targets, so the next section written and not
+   * read fails here instead of reaching a user.
    */
-  it('reads the skills back, and still drops the teams and workflows', () => {
-    const source = `
+  const SOURCE = `
 skill Careful { instructions: "verify" }
 persona A { intent: "a" }
 persona B { intent: "b" }
 team T { members: [A, B] merge: consensus }
+router R {
+  rules: [ { topic: billing, route: A } ]
+  fallback: T
+}
 workflow W { steps: A -> B }
 `;
-    const document = generateJSON(programOf(source));
+  const SECTIONS = [
+    'SkillDeclaration',
+    'TeamDeclaration',
+    'RouterDeclaration',
+    'WorkflowDeclaration',
+  ] as const;
 
-    // All four sections are in the document that was written.
-    const written = JSON.parse(document) as Record<string, unknown>;
-    expect(Object.keys(written).sort()).toEqual(
-      ['$schema', 'personas', 'skills', 'teams', 'version', 'workflows'].sort()
+  /** Spans are positions in two texts; span lists keep their length. */
+  const shape = (node: unknown): string =>
+    JSON.stringify(node, (key, value) =>
+      key === 'span' || key === 'raw'
+        ? undefined
+        : key === 'rulesSpans' || key === 'fallbackSpans'
+          ? (value as unknown[]).length
+          : value
     );
 
-    const reread = parseSource(document, { file: 'program.json' });
+  it.each([
+    ['JSON', generateJSON, 'program.json'],
+    ['YAML', generateYAML, 'program.yaml'],
+  ] as const)('%s reads every section back', (_label, emit, file) => {
+    const program = programOf(SOURCE);
+    const document = emit(program);
+    const reread = parseSource(document, { file });
     if (!reread.ok) throw new Error('parseSource is expected to return Ok');
-
     expect(reread.value.errors).toEqual([]);
-    expect(reread.value.program.statements.map((s) => s.kind).sort()).toEqual([
-      'PersonaDeclaration',
-      'PersonaDeclaration',
-      'SkillDeclaration',
-    ]);
+
+    expect(reread.value.program.statements.map((s) => s.kind).sort()).toEqual(
+      [
+        'PersonaDeclaration',
+        'PersonaDeclaration',
+        ...SECTIONS,
+      ].sort()
+    );
+    for (const kind of SECTIONS) {
+      const written = program.statements.find((s) => s.kind === kind);
+      const read = reread.value.program.statements.find((s) => s.kind === kind);
+      expect(shape(read), kind).toBe(shape(written));
+    }
+    // And a second write is the first, byte for byte.
+    expect(emit(reread.value.program)).toBe(document);
   });
 
   it('re-imports a composed persona together with the fragment it requires', () => {

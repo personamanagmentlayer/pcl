@@ -14,6 +14,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Groq API configuration
@@ -146,7 +147,7 @@ const GROQ_MODELS: ModelInfo[] = [
 export class GroqProvider extends BaseProvider {
   readonly name = 'groq';
   readonly displayName = 'Groq';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.groq.com/openai/v1';

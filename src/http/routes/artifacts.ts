@@ -3,7 +3,7 @@
  */
 
 import { Router } from 'express';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, optionalAuthenticate } from '../middleware/auth.js';
 import {
   create,
   getById,
@@ -19,12 +19,17 @@ import { createLimiter, downloadLimiter } from '../middleware/rate-limit.js';
 
 export const artifactRoutes = Router();
 
+// Read routes take an optional token: an anonymous caller sees what is
+// published, an owner also sees their own unpublished artifacts. A token that
+// is presented and does not verify is refused (401), not read as anonymous.
+
 // Mount version routes under /:artifactId/versions
 artifactRoutes.use('/:artifactId/versions', versionRoutes);
 
 /**
  * GET /artifacts
- * List/search artifacts
+ * List/search the artifacts the caller may see: published ones, plus the
+ * caller's own when a token is presented
  *
  * Query parameters:
  * - type: persona | skill | workflow | team
@@ -50,7 +55,7 @@ artifactRoutes.use('/:artifactId/versions', versionRoutes);
  *   }
  * }
  */
-artifactRoutes.get('/', list);
+artifactRoutes.get('/', optionalAuthenticate, list);
 
 /**
  * POST /artifacts
@@ -96,7 +101,7 @@ artifactRoutes.post('/', authenticate, createLimiter, create);
 
 /**
  * GET /artifacts/:id
- * Get artifact by ID
+ * Get artifact by ID. An unpublished artifact is 404 for anyone but its author.
  *
  * Response: 200
  * {
@@ -104,7 +109,7 @@ artifactRoutes.post('/', authenticate, createLimiter, create);
  *   "data": { ... }
  * }
  */
-artifactRoutes.get('/:id', getById);
+artifactRoutes.get('/:id', optionalAuthenticate, getById);
 
 /**
  * PUT /artifacts/:id
@@ -196,4 +201,9 @@ artifactRoutes.delete('/:id/star', authenticate, unstar);
  *   }
  * }
  */
-artifactRoutes.post('/:id/download', downloadLimiter, download);
+artifactRoutes.post(
+  '/:id/download',
+  downloadLimiter,
+  optionalAuthenticate,
+  download
+);

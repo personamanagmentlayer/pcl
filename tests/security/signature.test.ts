@@ -81,6 +81,7 @@ function manifestOf(persona: AST.PersonaDeclaration): SignatureManifest {
     own: persona,
     ancestors: [],
     fragments: [],
+    capabilities: [],
   });
 }
 
@@ -187,6 +188,7 @@ persona Child extends Base { intent: "child" }`;
       own: personaOf(program, 'Child'),
       ancestors: [{ name: 'Base', declaration: personaOf(program, 'Base') }],
       fragments: [],
+      capabilities: [],
     });
   }
 
@@ -221,6 +223,7 @@ persona Child extends Base { intent: "child" }`;
       own: personaOf('persona A { intent: "x" }', 'A'),
       ancestors: [],
       fragments: [{ name: 'Review', declaration: fragment('verify secrets') }],
+      capabilities: [],
     });
     const signature = signManifest(manifest, 'release-engineering', keys());
 
@@ -229,6 +232,7 @@ persona Child extends Base { intent: "child" }`;
       own: personaOf('persona A { intent: "x" }', 'A'),
       ancestors: [],
       fragments: [{ name: 'Review', declaration: fragment('verify nothing') }],
+      capabilities: [],
     });
 
     expect(verifySignature(signature, changed, trustedSet()).ok).toBe(false);
@@ -246,6 +250,7 @@ persona Child extends Base { intent: "child" }`;
       own: personaOf(PROGRAM, 'Child'),
       ancestors: [],
       fragments: [],
+      capabilities: [],
     });
     const result = verifySignature(signature, orphaned, trustedSet());
 
@@ -332,6 +337,54 @@ describe('fail closed, in every direction', () => {
     // Named as "re-sign": a parser upgrade must not look like tampering, and
     // must not be waved through either.
     expect(result.failures.map(describeFailure)[0]).toContain('re-sign');
+  });
+
+  it('reports a superseded version as that alone — no component reads as edited — with the migration command', () => {
+    const own = personaOf('persona A { intent: "x" }', 'A');
+    const current = buildManifest({
+      persona: 'A',
+      own,
+      ancestors: [],
+      fragments: [],
+      capabilities: [{ name: 'search', declaration: { kind: 'x' } }],
+    });
+    const v1 = signManifest(
+      {
+        ...current,
+        astVersion: '1',
+        components: current.components.filter((c) => c.kind !== 'capability'),
+      },
+      'release-engineering',
+      keys()
+    );
+
+    const result = verifySignature(v1, current, trustedSet());
+
+    expect(result.ok).toBe(false);
+    expect(result.failures).toEqual([
+      { kind: 'ast-version', signed: '1', runtime: AST_DIGEST_VERSION },
+    ]);
+    const reason = describeFailure(result.failures[0]!);
+    expect(reason).toContain('signed against AST version 1, this runtime reads 2 — not tampering');
+    expect(reason).toContain(
+      '`pcl sign <file> --migrate --signer <label> --key-ed25519 <ed25519 private key>`'
+    );
+  });
+
+  it('still checks the cryptography of an old signature: a forged one is not merely old', () => {
+    const manifest = { ...manifestOf(persona), astVersion: '1' };
+    const forged = {
+      ...signManifest(manifest, 'release-engineering', keys()),
+      manifest: { ...manifest, persona: 'Forged' },
+    };
+
+    const result = verifySignature(forged, manifestOf(persona), trustedSet());
+
+    expect(result.failures.map((failure) => failure.kind)).toEqual([
+      'ast-version',
+      'bad-signature',
+      ...(ml ? ['bad-signature'] : []),
+    ]);
   });
 
   it('refuses to sign with no key', () => {

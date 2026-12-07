@@ -12,6 +12,7 @@
  */
 
 import { metrics, ValueType } from '@opentelemetry/api';
+import { packageVersion } from '../package-version.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPES
@@ -70,7 +71,7 @@ export class MetricsCollector {
 
   constructor(options: MetricsCollectorOptions = {}) {
     this.prefix = options.prefix || 'pcl';
-    this.meter = metrics.getMeter('pcl-runtime', '1.0.0');
+    this.meter = metrics.getMeter('pcl-runtime', packageVersion());
 
     // Initialize persona metrics
     this.personaActivations = this.meter.createCounter(

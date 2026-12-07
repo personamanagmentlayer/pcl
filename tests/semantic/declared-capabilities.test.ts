@@ -306,6 +306,51 @@ describe('max_capability_rounds bounds a loop that exists', () => {
       ],
     });
   });
+
+  // `share { publish }` offers the governed `share_knowledge` tool, invoked in
+  // the same bounded loop (ADR-020 D7). The analyzer once counted only
+  // `capabilities:`, and refused this bound as bounding nothing.
+  it('accepts a bound on a persona whose only tool is share { publish }', () => {
+    expect(
+      errorsOf(
+        'persona Agent { intent: "x" max_capability_rounds: 3 share { publish: [incidents] } }'
+      )
+    ).toEqual([]);
+  });
+
+  it('accepts a bound when share { publish } is inherited', () => {
+    expect(
+      errorsOf(
+        'persona Base { intent: "b" share { publish: [incidents] } }\n' +
+          'persona Agent extends Base { intent: "x" max_capability_rounds: 3 }'
+      )
+    ).toEqual([]);
+  });
+
+  it('still holds the range on a share-only persona', () => {
+    expectOnly(
+      'persona Agent { intent: "x" max_capability_rounds: 11 share { publish: [incidents] } }',
+      {
+        code: ErrorCode.SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER,
+        at: 'max_capability_rounds',
+        says: ['Invalid max_capability_rounds on "Agent"'],
+      }
+    );
+  });
+
+  it('refuses a bound when share only receives — receiving offers no tool', () => {
+    expectOnly(
+      'persona Agent { intent: "x" max_capability_rounds: 3 share { receive: [incidents] } }',
+      {
+        code: ErrorCode.SEMANTIC_CAPABILITY_KEY_WITHOUT_CONSUMER,
+        at: 'max_capability_rounds',
+        says: [
+          'bounds capability rounds and declares no capability',
+          'share { publish: [...] }',
+        ],
+      }
+    );
+  });
 });
 
 describe('a declared capability stays inside the persona tool policy', () => {

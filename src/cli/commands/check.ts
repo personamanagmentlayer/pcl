@@ -9,12 +9,9 @@
  */
 
 import { existsSync, readFileSync } from 'fs';
-import { dirname, resolve } from 'path';
-import { implementationsFrom } from '../../capabilities/analysis-resolver';
-import { parseSource } from '../../loader';
-import { analyze } from '../../semantic';
+import { loadProgramFile } from '../../loader/program-loader';
 import { color } from '../utils/colors';
-import { reportDiagnostics } from '../utils/diagnostics';
+import { reportLoadedDiagnostics } from '../utils/diagnostics';
 
 export interface CheckOptions {
   /** Treat warnings as errors. */
@@ -39,49 +36,29 @@ export function checkCommand(file: string, options: CheckOptions = {}): number {
 
   const source = readFileSync(file, 'utf-8');
   // The format follows the extension: `.pcl`, `.yaml`, `.yml`, `.json`,
-  // `.md` (ADR-006). Everything past this line is format-blind.
-  const parsed = parseSource(source, { file });
-  if (!parsed.ok) {
-    reportDiagnostics({ errors: parsed.error, warnings: [] }, source, file);
-    return 1;
-  }
+  // `.md` (ADR-006). An `import` is resolved, and the files it names are
+  // checked too, each reported against itself (ADR-037). A `fn` is checked
+  // against the project the file sits in, wherever the command was typed
+  // from (ADR-026 D5).
+  const loaded = loadProgramFile(file, source);
+  reportLoadedDiagnostics(loaded.files);
 
-  const {
-    program,
-    errors: parseErrors,
-    warnings: parseWarnings,
-  } = parsed.value;
-  if (parseErrors.length > 0) {
-    reportDiagnostics(parsed.value, source, file);
+  const { entry } = loaded;
+  if (!entry.analysed) {
+    const parseOnly = entry.errors.every((error) =>
+      String(error.code).startsWith('E_PARSE_')
+    );
     console.error(
       color(
         'red',
-        `✗ ${file}: ${plural(parseErrors.length, 'parse error')} (semantic analysis skipped)`
+        `✗ ${file}: ${plural(entry.errors.length, parseOnly ? 'parse error' : 'error')} (semantic analysis skipped)`
       )
     );
     return 1;
   }
 
-  // A `fn` is checked against the project the file sits in, wherever the
-  // command was typed from (ADR-026 D5).
-  const implementations = implementationsFrom(dirname(resolve(file)));
-  if (!implementations.ok) {
-    console.error(color('red', `✗ ${file}: ${implementations.error}`));
-    return 1;
-  }
-
-  const analysis = analyze(program, {
-    source: file,
-    capabilityImplementations: implementations.resolver,
-  });
-  if (!analysis.ok) {
-    reportDiagnostics({ errors: analysis.error, warnings: [] }, source, file);
-    return 1;
-  }
-
-  const errors = analysis.value.errors;
-  const warnings = [...parseWarnings, ...analysis.value.warnings];
-  reportDiagnostics({ errors, warnings }, source, file);
+  const errors = loaded.files.flatMap((loadedFile) => loadedFile.errors);
+  const warnings = loaded.files.flatMap((loadedFile) => loadedFile.warnings);
 
   if (errors.length > 0) {
     console.error(

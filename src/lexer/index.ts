@@ -740,7 +740,31 @@ export class Lexer {
 
       // Unknown character - fall through to error
     }
-    return this.errorToken(`Unexpected character: '${this.peek()}'`);
+    return this.unexpectedCharacter(c);
+  }
+
+  /**
+   * Refuses `c`, the character `scanToken` just consumed — not `peek()`,
+   * which is the one after it and is what this used to name (`T€st` reported
+   * 's'). A character outside the BMP is two UTF-16 units: both are consumed,
+   * so the diagnostic names the whole code point and its low half is not
+   * refused a second time as a character of its own.
+   */
+  private unexpectedCharacter(c: string): Token {
+    let character = c;
+    if (
+      isHighSurrogate(c.charCodeAt(0)) &&
+      isLowSurrogate(this.input.charCodeAt(this.pos))
+    ) {
+      character += this.advance();
+    }
+    if (character === '$') {
+      return this.errorToken(
+        "Unexpected character: '$'\n\nSuggestion: An identifier is letters, digits and _ (" +
+          '[a-zA-Z_][a-zA-Z0-9_]*); `$` only opens a substitution inside a template string: `…${name}…`'
+      );
+    }
+    return this.errorToken(`Unexpected character: '${character}'`);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -845,10 +869,20 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        // A backslash before a line break still breaks the line: positions
+        // after it must not drift once the scan carries on.
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
 
+        // A bad escape is reported and the scan goes on to the closing quote:
+        // stopping here left the rest of a closed string to be read as code,
+        // and its closing quote as the opening of an unterminated string.
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          continue;
         }
         escaped.push(result.value!);
       } else {
@@ -949,9 +983,15 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
+        // Reported, and the template scan goes on (see scanString).
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          continue;
         }
         parts.push(result.value!);
         continue;
@@ -1004,9 +1044,15 @@ export class Lexer {
         const escape = this.peek();
         raw.push(escape);
         this.advance();
+        if (escape === '\n') {
+          this.line++;
+          this.column = 1;
+        }
+        // Reported, and the template scan goes on (see scanString).
         const result = this.processEscape(escape);
         if (result.error) {
-          return this.errorToken(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          this.reportError(result.error, ErrorCode.PARSE_INVALID_ESCAPE);
+          continue;
         }
         parts.push(result.value!);
       } else {
@@ -1304,10 +1350,13 @@ export class Lexer {
     return c >= '0' && c <= '7';
   }
 
+  /**
+   * An identifier character, as LANGUAGE.md declares it:
+   * `[a-zA-Z_][a-zA-Z0-9_]*`. `$` used to be accepted here, undocumented and
+   * used by no shipped file; it is refused with its own diagnostic.
+   */
   private isAlpha(c: string): boolean {
-    return (
-      (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_' || c === '$'
-    );
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_';
   }
 
   private isAlphaNumeric(c: string): boolean {
@@ -1332,6 +1381,15 @@ export class Lexer {
     return createToken(type, value, span);
   }
 
+  /**
+   * Records a diagnostic spanning the token scanned so far, without ending the
+   * token: the scanner keeps its place, so one fault is one diagnostic.
+   */
+  private reportError(message: string, code: ErrorCodeType): void {
+    const span = this.makeToken(TokenType.ERROR, '').span;
+    this.errors.push(createError(code, message, { span }));
+  }
+
   private errorToken(
     message: string,
     code: ErrorCodeType = ErrorCode.PARSE_INVALID_SYNTAX
@@ -1351,6 +1409,16 @@ export class Lexer {
       error: message,
     };
   }
+}
+
+/** The first UTF-16 unit of a character outside the BMP. */
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+/** The second UTF-16 unit of a character outside the BMP. */
+function isLowSurrogate(unit: number): boolean {
+  return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

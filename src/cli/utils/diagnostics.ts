@@ -70,6 +70,23 @@ export function formatDiagnostic(
   return output;
 }
 
+/** A file of a loaded program, as `reportLoadedDiagnostics` reads it. */
+export interface DiagnosedFile extends DiagnosticSet {
+  readonly source: string;
+  readonly display: string;
+}
+
+/**
+ * Prints the diagnostics of every file of a loaded program (ADR-037 D4), each
+ * against its own source: an error in an imported file is shown in that file,
+ * with that file's lines.
+ */
+export function reportLoadedDiagnostics(files: readonly DiagnosedFile[]): void {
+  for (const file of files) {
+    reportDiagnostics(file, file.source, file.display);
+  }
+}
+
 /** Prints every error, then every warning, to stderr. */
 export function reportDiagnostics(
   diagnostics: DiagnosticSet,

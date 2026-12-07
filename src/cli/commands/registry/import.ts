@@ -11,7 +11,8 @@ import { resolve } from 'node:path';
 
 export interface ImportOptions {
   input: string;
-  registry?: string;
+  /** The JSON-file registry to write. */
+  registry: string;
   merge?: boolean;
   skipDuplicates?: boolean;
   compressed?: boolean;
@@ -24,7 +25,7 @@ export const importCommand = {
   handler: async (args: ImportOptions): Promise<void> => {
     try {
       const inputPath = resolve(args.input);
-      const registryPath = resolve(args.registry!);
+      const registryPath = resolve(args.registry);
 
       // Check if input file exists
       if (!existsSync(inputPath)) {

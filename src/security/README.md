@@ -8,7 +8,7 @@ Off to the side of compilation and execution: this is an integrity/provenance la
 
 ## Entry points
 
-`src/security/signature.ts`: `buildManifest` (assembles the digest manifest from caller-supplied ancestry and fragments), `digestDeclaration` (SHA-256 of the AST with spans excluded, so reformatting does not break a signature), `signManifest`/`verifySignature`, `generateSigningKey`, `algorithmAvailable`, `describeFailure` (turns a `VerificationFailure` into a message), `canonicalBytes` (canonical serialization a signature is computed over).
+`src/security/signature.ts`: `buildManifest` (assembles the digest manifest from caller-supplied ancestry and fragments), `digestDeclaration` (SHA-256 of the AST with spans excluded, so reformatting does not break a signature), `signManifest`/`verifySignature`, `generateSigningKey`, `algorithmAvailable`, `describeFailure` (turns a `VerificationFailure` into a message) and `describeAstVersion` (an AST version mismatch, with the command that re-signs), `canonicalBytes` (canonical serialization a signature is computed over), `migrateSignature` (re-signs a superseded AST version's signature with the original signer's keys, refusing unless the old signature verifies under them and every component it covered is unchanged) and `migrationCommand` (the `pcl sign --migrate` command line).
 
 ## Consumed by
 

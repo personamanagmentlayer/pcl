@@ -5,6 +5,7 @@
 
 import { AnthropicProvider } from '../../src/providers/anthropic-provider';
 import type { CompletionRequest } from '../../src/providers/provider-interface';
+import { packageVersion } from '../../src/package-version';
 
 describe('AnthropicProvider', () => {
   let provider: AnthropicProvider;
@@ -29,7 +30,8 @@ describe('AnthropicProvider', () => {
       await provider.initialize({ apiKey: 'test-key' });
       expect(provider.name).toBe('anthropic');
       expect(provider.displayName).toBe('Anthropic');
-      expect(provider.version).toBe('1.0.0');
+      // The adapter ships with the package: its version is the package's.
+      expect(provider.version).toBe(packageVersion());
     });
 
     it('should throw error without API key', async () => {

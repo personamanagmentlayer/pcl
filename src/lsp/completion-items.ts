@@ -83,6 +83,20 @@ export function generateSnippetCompletions(
 }
 
 /**
+ * Persona members whose only applied spelling is not `name: value`.
+ *
+ * `memory` and `share` are contextual blocks and `cache` takes a call: the
+ * parser routes them on the brace or the parenthesis, so a plain `memory: `
+ * becomes an ordinary property that nothing reads (E_SEMANTIC_021). The editor
+ * inserts the spelling the runtime applies.
+ */
+const PERSONA_MEMBER_SNIPPETS: Readonly<Record<string, string>> = {
+  memory: 'memory {\n\tsee: ${1|own,session|}\n}',
+  share: 'share {\n\t${1|publish,receive|}: [${2:topic}]\n}',
+  cache: 'cache: exact(ttl: ${1:10m})',
+};
+
+/**
  * Generate completion items for properties
  */
 export function generatePropertyCompletions(
@@ -95,8 +109,15 @@ export function generatePropertyCompletions(
   }
 
   const properties = getPropertiesForType(context.declarationType);
+  const snippets: Readonly<Record<string, string | undefined>> =
+    context.declarationType.toLowerCase() === 'persona'
+      ? PERSONA_MEMBER_SNIPPETS
+      : {};
 
   for (const property of properties) {
+    const snippet = Object.hasOwn(snippets, property)
+      ? snippets[property]
+      : undefined;
     const item: CompletionItem = {
       label: property,
       kind: CompletionItemKind.Property,
@@ -105,7 +126,10 @@ export function generatePropertyCompletions(
         context.declarationType,
         property
       ),
-      insertText: `${property}: `,
+      insertText: snippet ?? `${property}: `,
+      insertTextFormat: snippet
+        ? InsertTextFormat.Snippet
+        : InsertTextFormat.PlainText,
       sortText: `2_${property}`, // Lower priority than keywords/snippets
     };
 
@@ -269,6 +293,12 @@ function getPropertyDocumentation(
       constraints:
         'constraints { "..." } block added to the system prompt; "..." -> name binds one to a verify contract, which enforces it',
       tags: 'tags { ... } block used for routing and search',
+      memory:
+        'memory { see, exclude, dedupe, prioritize, compress, threads, store } block: what the persona sees of the session (ADR-020)',
+      share:
+        'share { publish, receive, limit, retain } block: a declared two-sided channel between sessions (ADR-020)',
+      cache:
+        'cache: exact(ttl: 10m) — replays a response for the exact same request only; every hit is announced (ADR-020)',
       name: 'Display name published to the registry',
       version: 'Semantic version (e.g., "1.0.0")',
       description: 'Short description published to the registry',
@@ -294,7 +324,7 @@ function getPropertyDocumentation(
       runtime: 'ARAL: runtime profile and loading contract — carried',
       interoperability: 'ARAL: protocols and formats — documentary',
       audit:
-        'ARAL: auditability settings — carried; PCL records runs on its own',
+        'ARAL: auditability — applied: audit_level ("none", "standard", "full") and record_tool_calls decide what the sealed audit log journals (ADR-029); the rest of the section is carried',
       compliance: 'ARAL: profile and claims — documentary',
       training: 'ARAL: fine-tuning readiness — documentary',
     },
@@ -310,9 +340,17 @@ function getPropertyDocumentation(
       conflict: 'Priority order for conflict resolution',
     },
     workflow: {
-      name: 'Display name of the workflow',
-      version: 'Semantic version (e.g., "1.0.0")',
-      metadata: 'Metadata block with category, description, tags, etc.',
+      version: 'Semantic version (e.g., "1.0.0"), published to the registry',
+      description: 'Short description published to the registry',
+      author: 'Author published to the registry',
+      authorEmail: 'Author e-mail published to the registry',
+      organization: 'Organization published to the registry',
+      license: 'License published to the registry',
+      slug: 'Registry slug',
+      metadata:
+        'Free-form data, carried by the JSON and YAML export and read back',
+      input: 'Type of the workflow input',
+      output: 'Type of the workflow output',
       steps: 'Workflow expression with personas and operators',
       timeout: 'Maximum duration of a run (1ms to 24h)',
       retry: 'Retries of failed model calls (0-10), never of gates',
@@ -321,6 +359,8 @@ function getPropertyDocumentation(
       when: 'Precondition over input; a false condition skips the run',
       gates: 'Gate names bound to verifier identifiers registered by the host',
       on_failure: 'fail, or escalate(Persona, N) to diagnose failed steps',
+      request:
+        'request { topic, tags, priority } — defaults a route(R) step reads; the caller wins, frozen for the run',
     },
     skill: {
       name: 'Display name of the skill',

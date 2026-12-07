@@ -42,8 +42,9 @@ export class ThreadManager {
   /**
    * Stop the cleanup timer and release every thread.
    *
-   * `autoSummarize` is on by **default**, so every `new ThreadManager()` used to
-   * open a five-minute interval whose handle was discarded: nothing could stop
+   * `autoSummarize` used to be on by default (off since ADR-020), so every
+   * `new ThreadManager()` opened a five-minute interval whose handle was
+   * discarded: nothing could stop
    * it, it kept the manager — and every thread and message in it — reachable
    * for the life of the process, and it held the Node event loop open so a CLI
    * run would not exit. The timer is now `unref`ed as well, so an undisposed

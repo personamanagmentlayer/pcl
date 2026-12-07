@@ -23,7 +23,10 @@
  */
 
 import type { CapabilityImplementationResolver } from '../types';
-import { createProjectCapabilityResolver } from './project-resolver';
+import {
+  createProjectCapabilityResolver,
+  resolveApprovalWithin,
+} from './project-resolver';
 
 /** What the analyzer may be told about a file's project. */
 export type AnalysisImplementations =
@@ -31,6 +34,12 @@ export type AnalysisImplementations =
       readonly ok: true;
       /** Absent outside a project: nothing is implemented (ADR-026 D5). */
       readonly resolver?: CapabilityImplementationResolver;
+      /**
+       * The project's approval timeout (ADR-031 D29): a number, or null when
+       * `pcl.json` declares none. Absent outside a project, where the analyzer
+       * cannot know it and the runtime decides at load.
+       */
+      readonly approvalWithinMs?: number | null;
     }
   | { readonly ok: false; readonly error: string };
 
@@ -44,11 +53,37 @@ export function implementationsFrom(
 ): AnalysisImplementations {
   try {
     const resolver = createProjectCapabilityResolver(directory);
-    return resolver === null ? { ok: true } : { ok: true, resolver };
+    return resolver === null
+      ? { ok: true }
+      : {
+          ok: true,
+          resolver,
+          approvalWithinMs: resolveApprovalWithin(resolver.root),
+        };
   } catch (error) {
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/**
+ * The analyzer options a project contributes — what it implements and its
+ * approval timeout — so every surface passes both, never one of them.
+ */
+export function projectAnalysisOptions(
+  implementations: Extract<AnalysisImplementations, { ok: true }>
+): {
+  readonly capabilityImplementations?: CapabilityImplementationResolver;
+  readonly approvalDefaultWithinMs?: number | null;
+} {
+  return {
+    ...(implementations.resolver
+      ? { capabilityImplementations: implementations.resolver }
+      : {}),
+    ...(implementations.approvalWithinMs !== undefined
+      ? { approvalDefaultWithinMs: implementations.approvalWithinMs }
+      : {}),
+  };
 }

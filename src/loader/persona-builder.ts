@@ -47,6 +47,14 @@ import {
   isAralSection,
 } from '../semantic/aral-persona';
 import type { DocMap, DocSeq, DocValue } from './document';
+import { buildAccessDeclaration } from './access-builder';
+import { buildApprovalDeclaration } from './approval-builder';
+import {
+  settingEntriesFromDocument,
+  settingValueFromDocument,
+} from './session-settings-document';
+import { buildHooks } from './hook-builder';
+import { buildRisk } from './risk-builder';
 import {
   CAPABILITY_LIST_KEY,
   CONSTRAINT_BLOCK_KEY,
@@ -88,6 +96,16 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'capabilities',
   'max_capability_rounds',
   'providers',
+  'access',
+  'approval',
+  'memory',
+  'share',
+  'cache',
+  'lock',
+  'hooks',
+  // ADR-030: the level, and the file's key of the autonomous mode.
+  'risk',
+  'autonomous',
   // The document-only spellings a `constraints` / `capabilities` collision
   // moves the PCL construct to, so the reader accepts what the writer emits.
   CONSTRAINT_BLOCK_KEY,
@@ -427,6 +445,93 @@ class PersonaBuilder {
       case 'providers':
         this.readProviders(value);
         return;
+      case 'hooks':
+        // ADR-027 D8: `hooks: { onActivate: notify }`, read into the node the
+        // grammar produces so the analyzer holds it to a `.pcl`'s rules.
+        this.members.push(...buildHooks(value, this.errors));
+        return;
+      case 'risk': {
+        // ADR-030: read into the node the grammar produces, so the analyzer
+        // holds a document's level to the rules a `.pcl` level is held to.
+        const risk = buildRisk(value, this.errors);
+        if (risk) this.members.push(risk);
+        return;
+      }
+      case 'autonomous': {
+        // ADR-030 D24: a reason string, as in `.pcl` — never a boolean, so
+        // the key cannot be turned without saying why.
+        if (value.kind === 'scalar' && typeof value.value === 'string') {
+          const expression = this.scalarProperty(key, value, 'string');
+          if (expression) this.members.push(this.property(key, expression, keySpan));
+          return;
+        }
+        this.errorType(key, 'a reason string', value);
+        return;
+      }
+      case 'approval': {
+        // ADR-031: read into the node the grammar produces, held by the
+        // analyzer to the rules a `.pcl` file is held to.
+        const approval = buildApprovalDeclaration(value, (code, message, span, suggestion) =>
+          this.error(code, message, span, suggestion)
+        );
+        if (approval) this.members.push(approval);
+        return;
+      }
+      case 'lock': {
+        // ADR-016 D1: a reason string or a boolean, as in `.pcl`. The analyzer
+        // then holds it to exactly the rules a file's `lock` is held to.
+        if (
+          value.kind === 'scalar' &&
+          (typeof value.value === 'string' || typeof value.value === 'boolean')
+        ) {
+          const expression = this.scalarProperty(
+            key,
+            value,
+            typeof value.value === 'string' ? 'string' : 'boolean'
+          );
+          if (expression) this.members.push(this.property(key, expression, keySpan));
+          return;
+        }
+        this.errorType(key, 'a reason string, or true', value);
+        return;
+      }
+      case 'memory':
+      case 'share': {
+        // ADR-020: read into the node the grammar produces; the analyzer then
+        // holds the document to the rules a `.pcl` is held to.
+        const entries = settingEntriesFromDocument(value, (message, span) =>
+          this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, `"${key}" ${message}`, span)
+        );
+        if (entries) {
+          this.members.push({
+            kind: key === 'memory' ? 'PersonaMemoryDeclaration' : 'PersonaShareDeclaration',
+            entries,
+            span: value.span,
+          });
+        }
+        return;
+      }
+      case 'cache': {
+        const read = settingValueFromDocument(
+          value,
+          (message, span) =>
+            this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, `"cache" ${message}`, span),
+          false
+        );
+        if (read) {
+          this.members.push({ kind: 'PersonaCacheDeclaration', value: read, span: value.span });
+        }
+        return;
+      }
+      case 'access': {
+        // ADR-015: read into the node the grammar produces, so the analyzer
+        // holds a document to exactly the rules a `.pcl` file is held to.
+        const access = buildAccessDeclaration(value, (code, message, span, suggestion) =>
+          this.error(code, message, span, suggestion)
+        );
+        if (access) this.members.push(access);
+        return;
+      }
     }
 
     this.error(
@@ -1107,50 +1212,7 @@ class PersonaBuilder {
 
   /** Any document value as a generic expression — used for ARAL sections. */
   private expression(value: DocValue): AST.Expression {
-    if (value.kind === 'scalar') {
-      const scalar = value.value;
-      if (scalar === null) return { kind: 'NullLiteral', span: value.span };
-      if (typeof scalar === 'boolean') {
-        return { kind: 'BooleanLiteral', value: scalar, span: value.span };
-      }
-      if (typeof scalar === 'number') {
-        return {
-          kind: 'NumberLiteral',
-          value: scalar,
-          raw: String(scalar),
-          span: value.span,
-        };
-      }
-      return {
-        kind: 'StringLiteral',
-        value: scalar,
-        raw: JSON.stringify(scalar),
-        span: value.span,
-      };
-    }
-
-    if (value.kind === 'seq') {
-      return {
-        kind: 'ArrayExpression',
-        elements: (value as DocSeq).items.map((item) => this.expression(item)),
-        span: value.span,
-      };
-    }
-
-    return {
-      kind: 'ObjectExpression',
-      properties: value.entries.map((item) => ({
-        kind: 'ObjectKeyValueProperty' as const,
-        key: {
-          kind: 'Identifier' as const,
-          name: item.key,
-          span: item.keySpan,
-        },
-        value: this.expression(item.value),
-        span: item.keySpan,
-      })),
-      span: value.span,
-    };
+    return documentValueToExpression(value);
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
@@ -1334,3 +1396,56 @@ export function toIdentifier(text: string): string | null {
 
 /** Exported for the round-trip writers of ADR-006 D6. */
 export { entry as documentEntry };
+
+/**
+ * Any document value as a generic expression: a scalar as its literal, a
+ * sequence as an array, a mapping as an object. The one conversion — the
+ * ARAL sections of a persona and the properties of a workflow (ADR-006 D6)
+ * both read through it.
+ */
+export function documentValueToExpression(value: DocValue): AST.Expression {
+  if (value.kind === 'scalar') {
+    const scalar = value.value;
+    if (scalar === null) return { kind: 'NullLiteral', span: value.span };
+    if (typeof scalar === 'boolean') {
+      return { kind: 'BooleanLiteral', value: scalar, span: value.span };
+    }
+    if (typeof scalar === 'number') {
+      return {
+        kind: 'NumberLiteral',
+        value: scalar,
+        raw: String(scalar),
+        span: value.span,
+      };
+    }
+    return {
+      kind: 'StringLiteral',
+      value: scalar,
+      raw: JSON.stringify(scalar),
+      span: value.span,
+    };
+  }
+
+  if (value.kind === 'seq') {
+    return {
+      kind: 'ArrayExpression',
+      elements: (value as DocSeq).items.map((item) => documentValueToExpression(item)),
+      span: value.span,
+    };
+  }
+
+  return {
+    kind: 'ObjectExpression',
+    properties: value.entries.map((item) => ({
+      kind: 'ObjectKeyValueProperty' as const,
+      key: {
+        kind: 'Identifier' as const,
+        name: item.key,
+        span: item.keySpan,
+      },
+      value: documentValueToExpression(item.value),
+      span: item.keySpan,
+    })),
+    span: value.span,
+  };
+}

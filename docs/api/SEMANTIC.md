@@ -1,8 +1,6 @@
 # PCL Semantic Analyzer API Documentation
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-Ready (100% Complete)
+**Last Updated:** 2026-10-17
 
 ---
 
@@ -14,10 +12,8 @@ The PCL semantic analyzer performs type checking, symbol resolution, and constra
 
 - ✅ Complete type checking and inference
 - ✅ Symbol table with scoping
-- ✅ Type narrowing and flow analysis
 - ✅ Constraint validation
 - ✅ Comprehensive error diagnostics
-- ✅ Zero false positives/negatives
 
 ---
 
@@ -27,10 +23,9 @@ The PCL semantic analyzer performs type checking, symbol resolution, and constra
 2. [Core API](#core-api)
 3. [Type System](#type-system)
 4. [Symbol Tables](#symbol-tables)
-5. [Type Narrowing](#type-narrowing)
-6. [Constraint Validation](#constraint-validation)
-7. [Error Diagnostics](#error-diagnostics)
-8. [Examples](#examples)
+5. [Constraint Validation](#constraint-validation)
+6. [Error Diagnostics](#error-diagnostics)
+7. [Examples](#examples)
 
 ---
 
@@ -69,24 +64,39 @@ if (analysisResult.errors.length > 0) {
 ### Integrated Workflow
 
 ```typescript
-import { compile } from '@pcl/sdk';
+import { compile, transpile } from '@pcl/sdk';
 
-// Parse + analyze in one step
+// Parse + analyze in one step. `Ok` means neither phase reported an error;
+// `Err` carries every diagnostic of the phase that refused.
 const result = compile(source);
 
-if (result.parseErrors.length > 0) {
-  console.error('Parse errors:', result.parseErrors);
+if (!result.ok) {
+  for (const error of result.error) {
+    console.error(`${error.code} ${error.message}`);
+  }
+} else {
+  console.log('AST:', result.value.program);
+  console.log('Warnings:', result.value.analysis.warnings);
 }
 
-if (result.semanticErrors.length > 0) {
-  console.error('Semantic errors:', result.semanticErrors);
-}
+// Emit a target only from what `pcl check` accepts: `transpile` compiles
+// first, and a program with any error answers `Err` — nothing is emitted.
+const json = transpile(source, { target: 'json' });
+```
 
-if (result.success) {
-  console.log('✅ Compilation successful');
-  console.log('AST:', result.ast);
-  console.log('Types:', result.types);
-}
+`compile`, `transpile` and `execute` take the analyzer's options. A library
+has no project around the source: a `fn` has no implementation and an `import`
+has no file unless the host passes them, and absent they are refused, never
+assumed:
+
+```typescript
+const out = transpile(
+  source,
+  { target: 'json' },
+  {
+    capabilityImplementations: resolver, // what the project implements (ADR-026)
+  }
+);
 ```
 
 ---
@@ -143,7 +153,6 @@ type Type =
   | ArrayType // Array<T>
   | MapType // Map<K, V>
   | UnionType // T | U
-  | FunctionType // (args) => return
   | AnyType // Top type
   | NeverType; // Bottom type
 ```
@@ -184,7 +193,6 @@ class PersonaType {
   readonly skills: string[]; // Skill list
   readonly constraints: string[]; // String constraints
   readonly exprConstraints: ConstraintExpression[]; // Expression constraints
-  readonly methods: Map<string, FunctionType>; // Methods
   readonly parent?: PersonaType; // Parent persona (inheritance)
 }
 ```
@@ -265,39 +273,20 @@ class UnionType {
 **Example:**
 
 ```pcl
-result: String | Int
-status: "success" | "failure" | "pending"
-```
+type Result = String | Int
+type Status = "success" | "failure" | "pending"
 
-### FunctionType
-
-Type for functions and methods.
-
-```typescript
-class FunctionType {
-  readonly kind = 'Function';
-  readonly params: { name: string; type: Type }[];
-  readonly returnType: Type;
+capability Report {
+  input { status: "success" | "failure" | "pending" }
+  output { accepted: Bool }
 }
 ```
 
-**Example:**
-
-```pcl
-function analyze(input: String): String {
-  // ...
-}
-```
-
-Creates:
-
-```typescript
-{
-  kind: 'Function',
-  params: [{ name: 'input', type: StringType }],
-  returnType: StringType
-}
-```
+A literal type (`"success"`, `404`, `true`) is a `LiteralType` whose base is
+`String`, `Int` or `Bool`. A literal is assignable to its base type, to itself
+and to a union that admits it; a `String` is never assignable to
+`"success" | "failure"`. Literals compare strictly: `"1"` and `1` are two
+literals.
 
 ---
 
@@ -343,20 +332,27 @@ type SymbolKind =
   | 'persona'
   | 'team'
   | 'workflow'
-  | 'function'
+  | 'skill'
+  | 'capability' // a `capability`, or a `fn` once rewritten into one
+  | 'type'
+  | 'interface'
+  | 'enum'
+  | 'module'
   | 'variable'
-  | 'parameter'
-  | 'type';
+  | 'function'
+  | 'parameter';
 ```
+
+`variable` is the kind the analyzer gives to enum members, imported names and
+routers. No definition in `src/semantic/index.ts` binds a `function` or a
+`parameter` symbol (checked 2026-10-17): a PCL file has no function bodies, and a
+`fn` signature is rewritten into a `capability` before it is bound.
 
 ### Scope Hierarchy
 
 ```
 Global Scope
   ├── Persona Scope (SecurityExpert)
-  │   ├── Method Scope (analyze)
-  │   │   └── Parameter Scope (input)
-  │   └── Method Scope (review)
   ├── Team Scope (ReviewTeam)
   └── Workflow Scope (CodeReview)
 ```
@@ -386,91 +382,7 @@ Symbol table contents:
   global: {
     'Expert': { kind: 'persona', type: ExpertPersonaType },
     'SecurityExpert': { kind: 'persona', type: SecurityExpertPersonaType }
-  },
-  SecurityExpert: {
-    'analyze': { kind: 'function', type: FunctionType }
-  },
-  analyze: {
-    'input': { kind: 'parameter', type: StringType },
-    'result': { kind: 'variable', type: StringType }
   }
-}
-```
-
----
-
-## Type Narrowing
-
-### Flow-Sensitive Type Analysis
-
-The analyzer performs type narrowing based on control flow:
-
-```pcl
-function process(value: String | Int): String {
-  if (typeof value == "string") {
-    // value is narrowed to String here
-    return value.toUpperCase()
-  } else {
-    // value is narrowed to Int here
-    return value.toString()
-  }
-}
-```
-
-### Supported Narrowing Patterns
-
-#### 1. Type Guards (typeof)
-
-```pcl
-if (typeof x == "string") {
-  // x is String
-}
-```
-
-#### 2. Truthiness Checks
-
-```pcl
-if (x) {
-  // x is truthy (not null, not false, not 0, not "")
-}
-```
-
-#### 3. Equality Checks
-
-```pcl
-if (x == null) {
-  // x is null
-} else {
-  // x is non-null
-}
-```
-
-#### 4. Discriminated Unions
-
-```pcl
-type Result = { status: "success", value: String }
-            | { status: "error", error: String }
-
-function handle(result: Result): String {
-  if (result.status == "success") {
-    // result.value is accessible
-    return result.value
-  } else {
-    // result.error is accessible
-    return result.error
-  }
-}
-```
-
-### Type Narrowing API
-
-```typescript
-class TypeNarrower {
-  // Narrow type based on condition
-  narrow(type: Type, condition: AST.Expression, truthiness: boolean): Type;
-
-  // Check if type can be narrowed
-  canNarrow(type: Type, condition: AST.Expression): boolean;
 }
 ```
 
@@ -579,11 +491,11 @@ and the runtime inject them into the system prompt as guidance for the model.
 // ⛔ this block demonstrates the diagnostics; it is not meant to compile
 persona Assistant {
   temperature: 1.5
-  maxTokens: Int
+  budget: Int
 
   constraints {
     temperature <= 1.0   // ❌ E_SEMANTIC_013: declared as 1.5
-    maxTokens <= 8000    // ⚠️ E_SEMANTIC_014: no literal value to verify
+    budget <= 8000       // ⚠️ E_SEMANTIC_014: no literal value to verify
   }
 }
 ```
@@ -768,34 +680,7 @@ console.log('Warnings:', analysis.warnings.length);
 // Output: 1 (contradiction)
 ```
 
-### Example 4: Type Narrowing
-
-```typescript
-const source = `
-  function process(value: String | Int): String {
-    if (typeof value == "string") {
-      return value            // value is String here
-    } else {
-      return value.toString()  // value is Int here
-    }
-  }
-`;
-
-const parseResult = parse(source);
-const analysis = analyze(parseResult.value.program);
-
-// Get narrowed types from analysis.types map
-const ifBranch = /* AST node for if branch */;
-const elseBranch = /* AST node for else branch */;
-
-console.log('If branch type:', analysis.types.get(ifBranch));
-// Output: StringType
-
-console.log('Else branch type:', analysis.types.get(elseBranch));
-// Output: IntType
-```
-
-### Example 5: Custom Type Extraction
+### Example 4: Custom Type Extraction
 
 ```typescript
 import { parse, analyze } from '@pcl/sdk';
@@ -899,21 +784,19 @@ const result = analyzer.analyze(program);
 
 ### Unit Tests
 
-The semantic analyzer has 100% test coverage:
+The semantic analyzer's tests live in `tests/semantic/`:
 
 ```bash
-npm run test:semantic
+npx vitest run tests/semantic
 ```
 
 **Test Categories:**
 
 - ✅ Type checking
 - ✅ Symbol resolution
-- ✅ Type narrowing
 - ✅ Constraint validation
 - ✅ Error reporting
 - ✅ Inheritance
-- ✅ Flow analysis
 
 ### Example Test
 
@@ -961,27 +844,12 @@ describe('Semantic Analyzer', () => {
 
 ### Planned Features
 
-1. **Generic Type Parameters**
-
-   ```pcl
-   type Container<T> = {
-     value: T
-     get(): T
-   }
-   ```
-
-2. **Conditional Types**
-
-   ```pcl
-   type ResultType<T> = T extends String ? StringResult : IntResult
-   ```
-
-3. **Advanced Constraint Solving**
+1. **Advanced Constraint Solving**
    - Full SAT solver integration
    - Cross-persona constraint validation
    - Constraint inheritance
 
-4. **Incremental Analysis**
+2. **Incremental Analysis**
    - File-level caching
    - Dependency tracking
    - Smart invalidation
@@ -997,6 +865,4 @@ describe('Semantic Analyzer', () => {
 
 ---
 
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-ready (100% complete)
-**Quality:** A+ with comprehensive test coverage
+**Last Updated:** 2026-10-17

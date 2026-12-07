@@ -21,13 +21,14 @@
 
 import { sanitizeUntrustedText } from '../gates';
 import { GateFailedError, WorkflowError } from './errors';
+import type { StepKind } from './executor';
 
 export const MAX_REPORT_SECTION_CHARS = 8_000;
 
 export interface FailureReportInput {
   readonly workflow: string;
   readonly step: {
-    readonly kind: 'persona' | 'team' | 'gate';
+    readonly kind: StepKind;
     readonly name: string;
   };
   readonly error: unknown;

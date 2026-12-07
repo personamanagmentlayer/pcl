@@ -142,7 +142,7 @@ PCL has achieved **Phase 1 milestone** with **5,720 tests** (5,507 passing - 96.
    - ✅ Server initialization (Session 9)
    - ✅ Tool execution (Session 9)
    - ✅ Resource management (Session 9)
-   - ✅ Transport layer - HTTP/SSE (Session 9)
+   - ✅ Transport layer - HTTP/SSE (Session 9) — _historical: `HttpSseTransport` was removed on 2026-10-17 (it targeted endpoints no MCP server serves) and its tests with it; the client transport is now `StreamableHttpTransport` (ADR-033)_
    - ⚠️ Transport layer - stdio (Session 9, 10 failing tests - mocking issue)
    - ✅ Error handling (Session 9)
    - **Status:** 417/427 tests passing (97.6%)

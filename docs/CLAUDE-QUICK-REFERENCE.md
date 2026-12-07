@@ -197,7 +197,7 @@ Files: Read in parallel:
 - src/codegen/index.ts
 
 Standards: .github/copilot-instructions.md
-Grammar: grammar/pcl.ebnf
+Grammar: src/grammar/pcl.ebnf
 Goal: [specific goal]
 
 Now [action].

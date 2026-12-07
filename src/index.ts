@@ -49,7 +49,12 @@ export {
 
 export { analyze, SemanticAnalyzer } from './semantic';
 
-export type { ConstraintExpression, PersonaType, Type } from './semantic';
+export type {
+  AnalyzerOptions,
+  ConstraintExpression,
+  PersonaType,
+  Type,
+} from './semantic';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RUNTIME
@@ -92,6 +97,9 @@ export {
  */
 export type {
   FragmentInstruction,
+  Handover,
+  HandoverPlan,
+  HandoverStats,
   InvocationOptions,
   Message,
   MessageMetadata,
@@ -104,6 +112,7 @@ export type {
   PersonaState,
   PersonaStats,
   PersonaSwap,
+  RequestMetadata,
   Response,
   ResponseMetadata,
   RuntimeConfig,
@@ -112,6 +121,9 @@ export type {
   SkillFragment,
   StreamPolicy,
   TeamConfig,
+  TeamHandover,
+  TeamHandoverOptions,
+  TeamHandoverPlan,
   TeamState,
   TeamStats,
   TierModelBinding,
@@ -132,6 +144,33 @@ export type {
 } from './runtime';
 
 export { VerifierRegistry } from './runtime';
+
+/**
+ * The sealed audit log (ADR-029): `createRuntime({ audit: createAuditLog({
+ * sink: new DirectoryAuditSink(dir) }) })`. Sealing and purging sign with the
+ * ADR-012 keys and belong to `pcl audit`; verifying needs public keys only.
+ */
+export {
+  AUDIT_LEVELS,
+  AuditLog,
+  AuditUnavailableError,
+  contentsOf,
+  createAuditLog,
+  describeAuditFault,
+  DirectoryAuditSink,
+  purgeLog,
+  sealLog,
+  verifyAuditLog,
+} from './audit';
+export type {
+  AuditEntry,
+  AuditFault,
+  AuditLevel,
+  AuditLogOptions,
+  AuditPolicy,
+  AuditSink,
+  AuditVerification,
+} from './audit';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PROVIDERS
@@ -197,22 +236,24 @@ export * from './mcp';
 import type { Program } from './ast';
 import type { GeneratorOptions } from './codegen';
 import { generate as generateCode } from './codegen';
-import { parseProgram } from './parser';
 import { createRuntime, Runtime, type RuntimeEventHandler } from './runtime';
-import type { AnalysisResult } from './semantic';
+import type { AnalysisResult, AnalyzerOptions } from './semantic';
 import { analyze as analyzeProgram } from './semantic';
 import type { PCLError, Result } from './types';
 import { Err, ErrorCode, Ok, PCLError as PCLErrorOf } from './types';
 
 /**
- * Compile PCL source code
+ * Compile PCL source code: parse, then analyse. `Ok` means neither reported an
+ * error; otherwise `Err` carries every diagnostic of the phase that refused.
+ *
+ * `options` is the analyzer's: in a library there is no project around the
+ * source, so a `fn` has no implementation and an `import` has no file unless
+ * the host passes `capabilityImplementations` / `imports` (ADR-026 D5,
+ * ADR-037) — absent, they are refused, never assumed.
  */
 export function compile(
   source: string,
-  options?: {
-    source?: string;
-    strict?: boolean;
-  }
+  options?: AnalyzerOptions
 ): Result<{ program: Program; analysis: AnalysisResult }, PCLError[]> {
   const parseResult = ParserModule.parse(source, { source: options?.source });
   if (!parseResult.ok) {
@@ -224,10 +265,7 @@ export function compile(
     return Err(parseResult.value.errors);
   }
 
-  const analysisResult = analyzeProgram(parseResult.value.program, {
-    source: options?.source,
-    strict: options?.strict,
-  });
+  const analysisResult = analyzeProgram(parseResult.value.program, options);
   if (!analysisResult.ok) {
     return analysisResult;
   }
@@ -248,11 +286,9 @@ export function compile(
  */
 export async function execute(
   source: string,
-  options?: {
-    source?: string;
-    onEvent?: RuntimeEventHandler;
-  }
+  options?: AnalyzerOptions & { onEvent?: RuntimeEventHandler }
 ): Promise<Result<Runtime, PCLError[]>> {
+  // The analyzer reads its own options and nothing else; `onEvent` is ours.
   const compiled = compile(source, options);
   if (!compiled.ok) {
     return compiled;
@@ -278,19 +314,28 @@ export async function execute(
 }
 
 /**
- * Transpile PCL to another format
+ * Transpile PCL to another format — only what `pcl check` accepts.
+ *
+ * The source is compiled first (parse **and** analysis): a program with any
+ * error answers `Err` with every diagnostic and nothing is emitted, the
+ * invariant `pcl gen` holds (ADR-035 D4). `transpile` used to parse only, and
+ * emitted a document for a file `pcl check` refused — or, before the parse
+ * errors were kept, a document silently missing the declaration that failed.
  */
 export function transpile(
   source: string,
-  options: GeneratorOptions
+  options: GeneratorOptions,
+  analysis: AnalyzerOptions = {}
 ): Result<string, PCLError[]> {
-  const parseResult = parseProgram(source, { source: options.target });
-  if (!parseResult.ok) {
-    return parseResult;
+  const compiled = compile(source, analysis);
+  if (!compiled.ok) {
+    return compiled;
   }
 
   try {
-    const output = generateCode(parseResult.value, options);
+    // generate() normalises the program itself (`programAsLoaded`: `fn`
+    // rewritten, `export` unwrapped), in one place for every caller.
+    const output = generateCode(compiled.value.program, options);
     return Ok(output);
   } catch (error) {
     return Err([
@@ -314,6 +359,12 @@ export const version = {
   full: '1.0.0-alpha',
 } as const;
 
+/**
+ * What the language accepts. `generics` is the generic `type` alias, the only
+ * generic form; `async` and `decorators` are refused wherever they are written
+ * (`E_SEMANTIC_065`/`106`, and `E_SEMANTIC_124`, ADR-039), so a host reading
+ * these flags is not told the language has them.
+ */
 export const features = {
   personas: true,
   teams: true,
@@ -321,6 +372,6 @@ export const features = {
   commands: true,
   pql: true,
   generics: true,
-  async: true,
-  decorators: true,
+  async: false,
+  decorators: false,
 } as const;

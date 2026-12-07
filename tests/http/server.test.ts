@@ -41,7 +41,9 @@ describe('HTTPRegistryServer', () => {
       expect(response.body.success).toBe(true);
       expect(response.body.data.apiVersion).toBe('v1');
       expect(response.body.data).toHaveProperty('serverVersion');
-      expect(response.body.data).toHaveProperty('node');
+      // The runtime version is not reported: an anonymous route naming the
+      // exact Node.js release hands a scanner its exploit list.
+      expect(response.body.data).not.toHaveProperty('node');
     });
   });
 

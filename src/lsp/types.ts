@@ -31,6 +31,13 @@ export interface DocumentInfo {
   parseErrors?: readonly PCLError[];
   /** Diagnostics the parser raised as warnings. */
   parseWarnings?: readonly PCLError[];
+  /**
+   * The program the runtime would load for a document that is a file: it and
+   * everything it imports, `fn` rewritten (ADR-037 D7). What an inherited
+   * capability resolves against (ADR-040); absent for a buffer with no path,
+   * which is read alone.
+   */
+  program?: Program;
   /** Last parse/analysis timestamp */
   timestamp: number;
 }

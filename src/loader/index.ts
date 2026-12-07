@@ -24,8 +24,15 @@ import {
   type DocumentFormat,
 } from './document';
 import { buildPersona } from './persona-builder';
-import { buildCapability } from './capability-builder';
+import {
+  buildCapability,
+  type CapabilityOwners,
+} from './capability-builder';
+import { buildInterface } from './interface-builder';
 import { buildSkill } from './skill-builder';
+import { buildTeam } from './team-builder';
+import { buildRouter } from './router-builder';
+import { buildWorkflow } from './workflow-builder';
 
 export type SourceFormat = 'pcl' | DocumentFormat;
 
@@ -68,8 +75,10 @@ export function formatOf(file: string): SourceFormat | null {
  */
 const PROGRAM_KEYS = new Set([
   'personas',
+  'interfaces',
   'capabilities',
   'teams',
+  'routers',
   'workflows',
   'skills',
   'version',
@@ -97,7 +106,11 @@ export function parseSource(
   const format =
     options.format ?? (options.file ? formatOf(options.file) : null) ?? 'pcl';
 
-  if (format === 'pcl') return parse(source);
+  // The file name travels on every span, as it did when `pcl gen` called
+  // `parse` itself.
+  if (format === 'pcl') {
+    return parse(source, options.file ? { source: options.file } : undefined);
+  }
 
   const document = readDocument(source, format, options.file);
   if (document.root === null) {
@@ -108,8 +121,12 @@ export function parseSource(
   const errors: PCLError[] = [...document.errors];
   const statements: (
     | AST.PersonaDeclaration
+    | AST.InterfaceDeclaration
     | AST.CapabilityDeclaration
     | AST.SkillDeclaration
+    | AST.TeamDeclaration
+    | AST.RouterDeclaration
+    | AST.WorkflowDeclaration
   )[] = [];
 
   // Capability shapes come first, as `capability { }` declarations do in a
@@ -118,6 +135,9 @@ export function parseSource(
   // program whose personas cannot be loaded at all (ADR-013 D1).
   const capabilities = programCapabilities(document.root);
   if (capabilities !== null) {
+    // Who may own a key `Owner::name` (ADR-040): the document's personas
+    // and interfaces, by the names they are written under.
+    const owners = programOwners(document.root);
     for (const item of capabilities.entries) {
       if (item.value.kind !== 'map') {
         errors.push({
@@ -127,9 +147,34 @@ export function parseSource(
         });
         continue;
       }
-      const built = buildCapability(item.key, item.value, item.keySpan);
+      const built = buildCapability(
+        item.key,
+        item.value,
+        item.keySpan,
+        owners
+      );
       errors.push(...built.errors);
       if (built.capability) statements.push(built.capability);
+    }
+  }
+
+  // Interfaces before the personas that implement them (ADR-040). The JSON
+  // and YAML targets wrote `implements: [I]` and no interface, so a re-import
+  // refused every implementer with E_SEMANTIC_036.
+  const interfaces = programSection(document.root, 'interfaces');
+  if (interfaces !== null) {
+    for (const item of interfaces.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"interfaces.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildInterface(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.declaration) statements.push(built.declaration);
     }
   }
 
@@ -200,6 +245,65 @@ export function parseSource(
     }
   }
 
+  // Teams last: they arrange the personas above. `teams` was a program key
+  // nothing read, so an export re-imported without a single team (ADR-028).
+  const teams = programTeams(document.root);
+  if (teams !== null) {
+    for (const item of teams.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"teams.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildTeam(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.team) statements.push(built.team);
+    }
+  }
+
+  // Routers after the personas and teams they dispatch to. `routers` was
+  // written by both document targets and was not even a program key, so a
+  // document carrying one was read as a standalone persona and refused.
+  const routers = programRouters(document.root);
+  if (routers !== null) {
+    for (const item of routers.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"routers.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildRouter(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.router) statements.push(built.router);
+    }
+  }
+
+  // Workflows after the personas and teams their steps name. `workflows` was
+  // in PROGRAM_KEYS and read by nothing: an export re-imported without a
+  // single workflow, and said nothing.
+  const workflows = programWorkflows(document.root);
+  if (workflows !== null) {
+    for (const item of workflows.entries) {
+      if (item.value.kind !== 'map') {
+        errors.push({
+          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          message: `"workflows.${item.key}" must be a mapping`,
+          span: item.value.span,
+        });
+        continue;
+      }
+      const built = buildWorkflow(item.key, item.value, item.keySpan);
+      errors.push(...built.errors);
+      if (built.workflow) statements.push(built.workflow);
+    }
+  }
+
   if (statements.length === 0) return Ok(emptyResult(errors));
 
   const program: AST.Program = {
@@ -246,6 +350,26 @@ function programCapabilities(root: DocMap): DocMap | null {
   return capabilities;
 }
 
+/** A program section that is a mapping, or null. */
+function programSection(root: DocMap, key: string): DocMap | null {
+  if (!isProgramDocument(root)) return null;
+  const section = field(root, key);
+  if (section === undefined || section.kind !== 'map') return null;
+  return section;
+}
+
+/** Every persona and interface name of a program document, and which it is. */
+function programOwners(root: DocMap): CapabilityOwners {
+  const owners = new Map<string, 'persona' | 'interface'>();
+  for (const entry of programSection(root, 'personas')?.entries ?? []) {
+    owners.set(entry.key, 'persona');
+  }
+  for (const entry of programSection(root, 'interfaces')?.entries ?? []) {
+    owners.set(entry.key, 'interface');
+  }
+  return owners;
+}
+
 /**
  * True when the document is a program and not a standalone persona.
  *
@@ -281,6 +405,35 @@ function programSkills(root: DocMap): DocMap | null {
   const skills = field(root, 'skills');
   if (skills === undefined || skills.kind !== 'map') return null;
   return skills;
+}
+
+/**
+ * The `teams` mapping of a program document, or null.
+ *
+ * A standalone persona has no `teams` key in its vocabulary, so there is no
+ * second meaning to disambiguate, unlike `capabilities` and `skills`.
+ */
+/** The `routers` mapping of a program document, or null (ADR-018). */
+function programRouters(root: DocMap): DocMap | null {
+  if (!isProgramDocument(root)) return null;
+  const routers = field(root, 'routers');
+  if (routers === undefined || routers.kind !== 'map') return null;
+  return routers;
+}
+
+function programTeams(root: DocMap): DocMap | null {
+  if (!isProgramDocument(root)) return null;
+  const teams = field(root, 'teams');
+  if (teams === undefined || teams.kind !== 'map') return null;
+  return teams;
+}
+
+/** The `workflows` mapping of a program document, or null. */
+function programWorkflows(root: DocMap): DocMap | null {
+  if (!isProgramDocument(root)) return null;
+  const workflows = field(root, 'workflows');
+  if (workflows === undefined || workflows.kind !== 'map') return null;
+  return workflows;
 }
 
 function programPersonas(root: DocMap): DocMap | null {
@@ -325,6 +478,8 @@ export {
   capabilityTypeName,
   canRoundTrip,
   unwritableMembers,
+  unwritableWorkflowMembers,
+  workflowPropertiesToPlain,
   CONSTRAINT_BLOCK_KEY,
   CAPABILITY_LIST_KEY,
   type PlainObject,

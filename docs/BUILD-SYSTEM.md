@@ -38,8 +38,8 @@ pcl init
 # Or specify a name
 pcl init my-persona-library
 
-# With options
-pcl init --force --verbose
+# Overwrite an existing pcl.json
+pcl init --force
 ```
 
 This creates:
@@ -138,7 +138,6 @@ The `pcl.json` file is the project manifest for PCL projects.
     "targets": ["prompt", "json", "typescript"],
     "include": ["**/*.pcl"],
     "exclude": ["node_modules/**", "dist/**", "**/*.test.pcl"],
-    "bundle": true,
     "minify": false,
     "strict": true
   }
@@ -232,6 +231,16 @@ The `pcl.json` file is the project manifest for PCL projects.
 - `yaml` - Generate YAML representation (.yaml)
 - `typescript` - Generate TypeScript types (.ts)
 - `markdown` - Generate documentation (.md)
+
+#### Capability Implementations
+
+| Field              | Type   | Default        | Description                                                                                                 |
+| ------------------ | ------ | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `capabilities.dir` | string | "capabilities" | Folder holding one implementation file per `fn`, relative to the project root. Must stay inside the project |
+
+An absolute path or one containing `..` is refused when the manifest is
+validated (`validatePackage`). What goes in the folder, and how a `fn` finds its file, is described
+under [Declared capabilities](reference/LANGUAGE.md#declared-capabilities).
 
 #### Scripts
 
@@ -519,8 +528,8 @@ pcl build --verbose
 # Install only production dependencies
 pcl install --production
 
-# Build with optimizations
-pcl build --minify --bundle
+# Minified output: set "minify": true under "build" in pcl.json
+pcl build
 ```
 
 ---
@@ -602,7 +611,7 @@ Add PCL commands to `package.json`:
   "scripts": {
     "build": "pcl build",
     "build:watch": "pcl build --watch",
-    "build:prod": "pcl build --minify --bundle",
+    "build:prompt": "pcl build --target prompt",
     "install:prod": "pcl install --production",
     "test": "vitest run"
   }

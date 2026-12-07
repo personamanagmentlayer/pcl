@@ -124,7 +124,7 @@ A well-designed persona is:
 │    Configure Governance & Constraints       │
 │  - Risk classification                      │
 │  - Tool permissions                         │
-│  - Compliance requirements                  │
+│  - Policy and evidence needs                │
 └──────────────────┬──────────────────────────┘
                    │
                    ▼
@@ -215,14 +215,13 @@ persona "HealthcareDataProcessor" {
     "stdlib/data/snowflake-expert",
     "stdlib/data/airflow-expert",
 
-    // Security & Compliance
+    // Security and privacy domains
     "stdlib/security/gdpr-expert",
     "stdlib/security/soc2-expert"
   ]
 
   governance {
     risk_classification = "critical"
-    compliance_required = ["HIPAA", "GDPR", "SOC 2"]
   }
 }
 ```
@@ -362,11 +361,7 @@ persona "DataPlatformEngineer" {
     track_pii_access = true
   }
 
-  compliance {
-    frameworks = ["GDPR", "SOC 2", "ISO 27001"]
-    data_classification = ["pii", "confidential", "internal"]
-    encryption_at_rest = true
-  }
+  data_classification = ["pii", "confidential", "internal"]
 }
 ```
 
@@ -611,38 +606,50 @@ persona "EnterpriseArchitect" {
 }
 ```
 
-### Pattern 2: Conditional Skill Loading
+### Pattern 2: Context-Dependent Skills
 
-Load skills based on project context:
+A `.pcl` file is decided at compile time, so a persona cannot pick its skills
+from a variable or a conditional: `let`, `if` and `a ? b : c` are refused
+(`E_SEMANTIC_064`, `E_SEMANTIC_063`). Write one persona per context and let a
+`router` choose between them from the request's metadata:
 
-```text
-persona "AdaptiveDeveloper" {
-  project_type = var.project_type  // "web", "mobile", "backend"
+```pcl
+persona WebDeveloper {
+  intent: "build web front ends"
+  skills {
+    "TypeScript"
+    "React"
+  }
+}
 
-  skills = concat(
-    // Core skills always loaded
-    [
-      "stdlib/languages/typescript-expert",
-      "stdlib/devops/git-expert"
-    ],
+persona MobileDeveloper {
+  intent: "build mobile apps"
+  skills {
+    "TypeScript"
+    "React Native"
+  }
+}
 
-    // Conditional skills
-    project_type == "web" ? [
-      "stdlib/frameworks/react-expert",
-      "stdlib/frameworks/nextjs-expert"
-    ] : [],
+persona BackendDeveloper {
+  intent: "build services and data stores"
+  skills {
+    "TypeScript"
+    "Express"
+    "PostgreSQL"
+  }
+}
 
-    project_type == "mobile" ? [
-      "stdlib/frameworks/react-native-expert"
-    ] : [],
-
-    project_type == "backend" ? [
-      "stdlib/frameworks/express-expert",
-      "stdlib/data/postgresql-expert"
-    ] : []
-  )
+router Developers {
+  rules: [
+    { tags: ["web"],    route: WebDeveloper },
+    { tags: ["mobile"], route: MobileDeveloper }
+  ]
+  fallback: BackendDeveloper
 }
 ```
+
+What the personas share (here, `"TypeScript"`) belongs in a `skill` composed
+with `requires(...)`; see [Routers](reference/LANGUAGE.md#routers).
 
 ### Pattern 3: Skill Inheritance
 
@@ -982,7 +989,7 @@ persona, exactly which sections are carried.
 ## Next Steps
 
 - Review [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) for loading and usage
-- Read [Governance Model](GOVERNANCE_MODEL.md) for compliance details
+- Read [Governance Model](GOVERNANCE_MODEL.md) for the governance model and what PCL enforces
 - Explore [Skill Catalog](../stdlib/catalog/README.md) to discover available skills
 - Study [Example Personas](../examples/personas/) for patterns
 

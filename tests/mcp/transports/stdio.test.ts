@@ -306,8 +306,10 @@ describe('StdioTransport', () => {
         transport = new StdioTransport(streams());
         const received: McpResponse[] = [];
 
+        // The transport parses; it does not validate. What arrives is
+        // `unknown` until the receiver has checked it.
         transport.onMessage((message) => {
-          received.push(message);
+          received.push(message as McpResponse);
 
           if (received.length === 2) {
             expect(received[0].id).toBe(1);
@@ -428,8 +430,9 @@ describe('StdioTransport', () => {
           id: 1,
         };
 
-        transport.onMessage((message) => {
-          expect(message).toEqual(errorResponse);
+        transport.onMessage((received) => {
+          expect(received).toEqual(errorResponse);
+          const message = received as McpResponse;
           if ('error' in message) {
             expect(message.error.code).toBe(-32600);
             expect(message.error.data).toEqual({ details: 'Missing method' });
@@ -477,7 +480,7 @@ describe('StdioTransport', () => {
       };
 
       const messagePromise = new Promise<McpResponse>((resolve) => {
-        transport.onMessage(resolve);
+        transport.onMessage((message) => resolve(message as McpResponse));
       });
 
       // Send request
@@ -499,7 +502,7 @@ describe('StdioTransport', () => {
       const received: McpResponse[] = [];
 
       transport.onMessage((message) => {
-        received.push(message);
+        received.push(message as McpResponse);
       });
 
       // Send multiple requests
@@ -567,46 +570,38 @@ describe('StdioTransport', () => {
       consoleErrorSpy.mockRestore();
     });
 
-    it('should log parse errors in debug mode', async () => {
-      await new Promise<void>((done) => {
-        const consoleErrorSpy = vi
-          .spyOn(console, 'error')
-          .mockImplementation(() => {});
+    it('reports a frame that is not JSON to the parse-error handler, rather than dropping it', async () => {
+      // JSON-RPC answers an unparseable message with -32700; a transport that
+      // swallowed it left the peer waiting for an answer that never came.
+      transport = new StdioTransport(streams());
+      const parseError = vi.fn();
+      const received = vi.fn();
+      transport.onMessage(received, parseError);
 
-        transport = new StdioTransport({ debug: true, ...streams() });
-        transport.onMessage(() => {});
+      mockStdin.simulateInput('invalid json\n');
 
-        mockStdin.simulateInput('invalid json\n');
-
-        setTimeout(() => {
-          expect(consoleErrorSpy).toHaveBeenCalledWith(
-            expect.stringContaining('Parse error')
-          );
-          consoleErrorSpy.mockRestore();
-          done();
-        }, 10);
-      });
+      await vi.waitFor(() => expect(parseError).toHaveBeenCalledTimes(1));
+      expect(received).not.toHaveBeenCalled();
     });
 
-    it('should log stdin close in debug mode', async () => {
-      await new Promise<void>((done) => {
-        const consoleErrorSpy = vi
-          .spyOn(console, 'error')
-          .mockImplementation(() => {});
-
+    it('logs the input closing in debug mode', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      try {
         transport = new StdioTransport({ debug: true, ...streams() });
         transport.onMessage(() => {});
 
         mockStdin.simulateEnd();
 
-        setTimeout(() => {
+        await vi.waitFor(() =>
           expect(consoleErrorSpy).toHaveBeenCalledWith(
-            expect.stringContaining('Stdin closed')
-          );
-          consoleErrorSpy.mockRestore();
-          done();
-        }, 10);
-      });
+            expect.stringContaining('Input closed')
+          )
+        );
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
     });
   });
 
@@ -667,7 +662,7 @@ describe('StdioTransport', () => {
         transport = new StdioTransport(streams());
 
         transport.onMessage((message) => {
-          expect('id' in message).toBe(true);
+          expect('id' in (message as McpResponse)).toBe(true);
           done();
         });
 
@@ -713,5 +708,99 @@ describe('StdioTransport', () => {
       const written = mockStdout.getLastWritten();
       expect(written?.length).toBeGreaterThan(10000);
     });
+  });
+});
+
+describe('StdioTransport framing bounds', () => {
+  class Input extends Readable {
+    _read(): void {}
+  }
+  class Output extends Writable {
+    public written = '';
+    _write(chunk: Buffer, _e: string, done: (error?: Error | null) => void) {
+      this.written += chunk.toString();
+      done();
+    }
+  }
+
+  it('drops a line longer than the bound as a parse error, and reads the next one', async () => {
+    const input = new Input();
+    const transport = new StdioTransport({
+      input,
+      output: new Output(),
+      maxMessageBytes: 64,
+    });
+    const received: unknown[] = [];
+    const parseError = vi.fn();
+    transport.onMessage((m) => received.push(m), parseError);
+
+    // Sent in pieces, none with a newline until the end: the buffer must
+    // stop growing at the bound, not at the newline.
+    input.push('{"jsonrpc":"2.0","method":"' + 'x'.repeat(50));
+    input.push('y'.repeat(500));
+    input.push('"}\n{"jsonrpc":"2.0","method":"ping","id":1}\n');
+
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(parseError).toHaveBeenCalledTimes(1);
+    expect(received[0]).toEqual({ jsonrpc: '2.0', method: 'ping', id: 1 });
+    await transport.close();
+  });
+
+  it('reassembles a multi-byte character split across two chunks', async () => {
+    const input = new Input();
+    const transport = new StdioTransport({ input, output: new Output() });
+    const received: unknown[] = [];
+    transport.onMessage((m) => received.push(m));
+
+    const bytes = Buffer.from('{"text":"é"}\n', 'utf8');
+    const split = bytes.indexOf(0xc3) + 1;
+    input.push(bytes.subarray(0, split));
+    input.push(bytes.subarray(split));
+
+    await vi.waitFor(() => expect(received).toEqual([{ text: 'é' }]));
+    await transport.close();
+  });
+
+  it('accepts CRLF line endings', async () => {
+    const input = new Input();
+    const transport = new StdioTransport({ input, output: new Output() });
+    const received: unknown[] = [];
+    transport.onMessage((m) => received.push(m));
+
+    input.push('{"a":1}\r\n{"b":2}\r\n');
+
+    await vi.waitFor(() => expect(received).toEqual([{ a: 1 }, { b: 2 }]));
+    await transport.close();
+  });
+
+  it('tells its close handler once when the input ends', async () => {
+    const input = new Input();
+    const transport = new StdioTransport({ input, output: new Output() });
+    const closed = vi.fn();
+    transport.onMessage(() => {});
+    transport.onClose(closed);
+
+    input.push(null);
+
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(transport.isConnected()).toBe(false);
+    await expect(
+      transport.send({ jsonrpc: '2.0', method: 'ping' })
+    ).rejects.toThrow('Transport not connected');
+  });
+
+  it('writes one message per line, and resolves once written', async () => {
+    const output = new Output();
+    const transport = new StdioTransport({ input: new Input(), output });
+    transport.onMessage(() => {});
+
+    await transport.send({ jsonrpc: '2.0', id: 1, result: { text: 'a\nb' } });
+
+    expect(output.written).toBe(
+      JSON.stringify({ jsonrpc: '2.0', id: 1, result: { text: 'a\nb' } }) + '\n'
+    );
+    // The newline inside the value is escaped: it cannot end the frame.
+    expect(output.written.split('\n')).toHaveLength(2);
+    await transport.close();
   });
 });

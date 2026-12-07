@@ -9,7 +9,14 @@
  * `tests/lsp/vocabulary-agreement.test.ts`.
  */
 
-import { MERGE_MODES } from '../types';
+import {
+  HOOK_ENTITIES,
+  HOOK_PAYLOADS,
+  HOOK_TIMING,
+  HOOK_TYPES,
+  MERGE_MODES,
+  type HookType,
+} from '../types';
 
 /**
  * Property documentation database
@@ -43,6 +50,16 @@ const PROPERTY_DOCS: Record<string, string> = {
   // rest: written as flat properties the analyzer answers E_SEMANTIC_021,
   // 'not read by the runtime or published to the registry'. Hover text for a
   // property the language does not have teaches a language that does not exist.
+  memory:
+    'What this persona sees of the session, and what reshapes it (ADR-020). Everything is off unless declared.\n\n' +
+    '`see: own | session`, `exclude: [P]`, `dedupe: exact | similar(t)`, `prioritize: keywords("…") | recency`, ' +
+    '`compress: summary(at: x, keep: n)` (a fabricated summary, marked as such), `threads: topic`, ' +
+    '`store: disk(retain: 30d)` (encrypted with PCL_MEMORY_KEY).\n\nExample: `memory { see: session  dedupe: exact }`',
+  share:
+    'A declared, two-sided channel between sessions (ADR-020): `publish` offers the governed `share_knowledge` tool, `receive` brings entries in as data.\n\n' +
+    'Example: `share { publish: [incidents]  receive: [incidents]  limit: 5  retain: 60d }`',
+  cache:
+    'Replays a response only for the exact same request (SHA-256 of the whole request); every hit is announced (ADR-020).\n\nExample: `cache: exact(ttl: 10m)`',
   model:
     'Not applied by the runtime: the host application selects providers and models, and `pcl check` answers E_SEMANTIC_021 for this property.\n\nDeclare the model class instead - `tier: fast`, `balanced` or `deep` - and map tiers with `createRuntime({ tierModels })`.',
   temperature:
@@ -63,7 +80,8 @@ const PROPERTY_DOCS: Record<string, string> = {
   merge:
     "How a team's member responses become one answer.\n\nOne of: " +
     MERGE_MODES.map((mode) => '`' + mode + '`').join(', ') +
-    '.\n\nExample: `merge: consensus`',
+    ' — or `custom(Name)`, a strategy implemented in the project as `capabilities/Name.ts` (ADR-028).' +
+    '\n\nExample: `merge: consensus`',
   quorum:
     'Required number of members for consensus.\n\nFormat: `required/total`\nExample: `2/3` (2 out of 3 must agree)',
   conflict:
@@ -83,6 +101,8 @@ const PROPERTY_DOCS: Record<string, string> = {
     'Binds gate names to verifier identifiers registered by the host application. Never a command.\n\nExample:\n```pcl\ngates {\n  tests: "typescript.test"\n}\nsteps: Developer -> gate(tests) -> Reviewer\n```',
   on_failure:
     'What happens when a step fails after retries.\n\n- `fail` (default)\n- `escalate(Debugger, 2)`: the persona diagnoses the failure and the step runs again, at most 2 times',
+  request:
+    'The request metadata the workflow serves, as defaults: `topic`, `tags`, `priority`. The caller\'s values win field by field; the result is frozen for the whole run, and no step can change it. A `route(R)` step dispatches on it.\n\nExample:\n```pcl\nrequest { topic: "billing" }\nsteps: route(Support) -> Writer\n```',
   tier: 'Model class the persona needs: `fast`, `balanced` or `deep`. The host maps tiers to models.\n\nExample: `tier: fast`',
   prompt_cache:
     'Cache the system prompt across calls of this persona. Useful for personas invoked repeatedly (loops, retries).\n\nExample: `prompt_cache: true`',
@@ -125,6 +145,17 @@ export const TYPE_DOCS: Record<string, string> = {
     'Workflow type - Sequence of steps and transformations.\n\nDefined with `workflow` keyword.',
   Skill:
     'Skill type - Reusable capability or knowledge.\n\nDefined with `skill` keyword.',
+  // The resource types of a capability shape (ADR-015 D1). An argument typed
+  // with one is decided by the persona's `access { }` block before the handler
+  // runs; an argument typed `String` is outside resource authorization.
+  Path: 'An absolute filesystem path, canonicalised before any rule is applied (`..` resolved, NFC, Windows names checked).\n\n`Path<read>` and `Path<write>` say how it is used; a bare `Path` must be permitted for both.\n\nGoverned by `access { path { … } }`.',
+  Url: 'An absolute URL, WHATWG-parsed and canonicalised (host IDNA, IP literals in one notation, userinfo refused, path decoded once).\n\nGoverned by `access { url { … } }`, its scheme also by `protocol { … }`.',
+  Host: 'A host name or IP literal: lowercase, IDNA, trailing dot stripped; `2130706433` is `127.0.0.1`.\n\nGoverned by `access { host { … } }`.',
+  Port: 'An integer 1..65535, a JSON number on the wire — `"443"` is refused, never coerced.\n\nGoverned by `access { port { … } }`.',
+  Protocol: 'A scheme or wire-protocol token, lowercased.\n\nGoverned by `access { protocol { … } }`.',
+  Endpoint: '`host[:port]`, optionally `scheme://`-qualified, with no path.\n\nGoverned by `access { endpoint { … } }`.',
+  Resource: '`Resource<K>` — an opaque identifier in a host namespace `K`: NFC and a length bound only.\n\nGoverned by `access { resource K { … } }`.',
+  Topic: 'A label from the vocabulary declared in `access { topic { vocabulary [ … ] } }`; an unknown label is refused.',
 };
 
 /**
@@ -132,4 +163,28 @@ export const TYPE_DOCS: Record<string, string> = {
  */
 export function getTypeDocumentation(typeName: string): string | null {
   return TYPE_DOCS[typeName] || null;
+}
+
+/**
+ * Documentation for `@hook(capability)`, built from the hook matrix of
+ * `src/types` (ADR-027) so the popup cannot drift from what is checked.
+ */
+export function getHookDocumentation(name: string): string | null {
+  if (!(HOOK_TYPES as readonly string[]).includes(name)) return null;
+  const hook = name as HookType;
+  const timing =
+    HOOK_TIMING[hook] === 'pre'
+      ? 'Runs **before** what it names; when its capability fails, that does not happen (`HOOK_FAILED`).'
+      : 'Observes after the fact; a failure is reported as `hook:invoked`, never swallowed.';
+  const payloads = HOOK_ENTITIES[hook].map((entity) => {
+    const fields = Object.entries(HOOK_PAYLOADS[hook][entity] ?? {})
+      .map(([field, type]) => `${field}: ${type}`)
+      .join(', ');
+    return `- on a ${entity}: the capability's input is \`{ ${fields} }\``;
+  });
+  return (
+    `**@${hook}(capability)** \`(lifecycle hook)\`\n\n${timing}\n\n` +
+    `${payloads.join('\n')}\n\n` +
+    'A hook gains no right: the capability must be one the entity has.'
+  );
 }

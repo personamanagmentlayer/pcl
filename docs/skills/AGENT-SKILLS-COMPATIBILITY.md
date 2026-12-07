@@ -418,21 +418,19 @@ pcl skill import ~/.agentskills/pdf-processing/ -o ./skills/pdf-processing/
 # Validate Agent Skills compliance
 pcl skill validate ./skills/pdf-processing/ --spec agentskills
 
-# Convert to PCL native format (optional)
-pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/skill.pcl
 ```
 
 ### Export to Agent Skills
 
 ```bash
-# Export PCL skill to Agent Skills format
-pcl skill export ./my-skill.pcl --format agentskills -o ~/.agentskills/my-skill/
+# Export a skill in the Agent Skills format
+pcl skill export ./skills/my-skill/SKILL.md --format agentskills -o ~/.agentskills/
 
 # Validate exported skill
 pcl skill validate ~/.agentskills/my-skill/ --spec agentskills
 
-# Publish to registry (both formats)
-pcl skill publish my-skill.pcl   # one artifact; there is no --formats
+# Publish to the registry: one artifact
+pcl skill publish ./skills/my-skill/SKILL.md
 ```
 
 ---
@@ -605,18 +603,22 @@ persona MyPersona {
 }
 ```
 
-**Step 3:** Optionally convert to PCL native format for enhanced features
+PCL loads a SKILL.md as it is. To keep it as a PCL declaration instead:
 
 ```bash
-pcl skill convert ./skills/pdf-processing/SKILL.md -o ./skills/pdf-processing/skill.pcl
+pcl skill export ./skills/pdf-processing/SKILL.md --format pcl -o pdf-processing.pcl
 ```
+
+A `.pcl` skill has no spelling for a version, a license or the `metadata`
+map; the export names what it leaves out.
 
 ### From PCL to Agent Skills
 
-**Step 1:** Export with validation
+**Step 1:** Validate, then export
 
 ```bash
-pcl skill export ./my-skill.pcl --format agentskills -o ~/.agentskills/my-skill/ --validate
+pcl skill validate ./skills/my-skill/SKILL.md --spec agentskills
+pcl skill export ./skills/my-skill/SKILL.md -o ~/.agentskills/my-skill/
 ```
 
 **Step 2:** Verify with skills-ref
@@ -629,7 +631,7 @@ skills-ref validate ~/.agentskills/my-skill/
 
 ```bash
 # Publish to registry
-pcl skill publish my-skill.pcl   # there is no --format on publish
+pcl skill publish ./skills/my-skill/SKILL.md
 ```
 
 ---

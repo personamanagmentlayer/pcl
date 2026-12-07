@@ -12,7 +12,7 @@ vi.mock('../../../src/cli/config/registry', () => ({
   saveConfig: vi.fn(),
   initConfigDir: vi.fn(),
   hasConfig: vi.fn(),
-  createBackend: vi.fn(),
+  createBackendFromConfig: vi.fn(),
 }));
 
 describe('PCL Registry Init Command', () => {
@@ -41,7 +41,7 @@ describe('PCL Registry Init Command', () => {
     vi.mocked(config.hasConfig).mockReturnValue(false);
     vi.mocked(config.initConfigDir).mockReturnValue('/config/dir');
     vi.mocked(config.saveConfig).mockImplementation(() => {});
-    vi.mocked(config.createBackend).mockResolvedValue(mockBackend);
+    vi.mocked(config.createBackendFromConfig).mockResolvedValue(mockBackend);
 
     mockBackend.connect.mockResolvedValue({ ok: true });
     mockBackend.disconnect.mockResolvedValue(undefined);
@@ -133,6 +133,27 @@ describe('PCL Registry Init Command', () => {
         }),
         'global'
       );
+    });
+
+    it('tests the backend it is about to save, not the one on disk', async () => {
+      const config = await import('../../../src/cli/config/registry');
+      await initCommand({
+        backend: 'postgres',
+        host: 'db.internal',
+        database: 'pcl',
+        poolSize: 5,
+      });
+
+      // It used to test `createBackend('local')`: whatever was configured
+      // before, or the default JSON file.
+      expect(config.createBackendFromConfig).toHaveBeenCalledWith({
+        type: 'postgres',
+        host: 'db.internal',
+        port: 5432,
+        database: 'pcl',
+        user: 'pcl_user',
+        max: 5,
+      });
     });
 
     it('should test backend connection', async () => {
@@ -257,7 +278,6 @@ describe('PCL Registry Init Command', () => {
         host: 'localhost',
         database: 'pcl_registry',
         user: 'pcl_user',
-        password: 'secret',
       });
 
       expect(config.saveConfig).toHaveBeenCalledWith(
@@ -269,13 +289,27 @@ describe('PCL Registry Init Command', () => {
                 host: 'localhost',
                 database: 'pcl_registry',
                 user: 'pcl_user',
-                password: 'secret',
               }),
             }),
           }),
         }),
         'global'
       );
+    });
+
+    it('writes no password to the configuration it saves and prints', async () => {
+      // The password comes from PCL_REGISTRY_PASSWORD when the backend
+      // connects; the file — plain JSON — and the printed summary never hold it.
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({
+        backend: 'postgres',
+        host: 'localhost',
+        database: 'pcl_registry',
+      });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls.at(-1)![0];
+      expect(JSON.stringify(saved)).not.toMatch(/password/i);
     });
 
     it('should use default port if not specified', async () => {
@@ -381,7 +415,7 @@ describe('PCL Registry Init Command', () => {
         backend: 'postgres',
         host: 'localhost',
         database: 'pcl_registry',
-        max: 50,
+        poolSize: 50,
       });
 
       expect(config.saveConfig).toHaveBeenCalledWith(
@@ -536,7 +570,7 @@ describe('PCL Registry Init Command', () => {
 
     it('should handle backend creation errors', async () => {
       const config = await import('../../../src/cli/config/registry');
-      vi.mocked(config.createBackend).mockRejectedValue(
+      vi.mocked(config.createBackendFromConfig).mockRejectedValue(
         new Error('Backend creation failed')
       );
 

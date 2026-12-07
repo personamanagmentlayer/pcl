@@ -1,0 +1,27 @@
+# Multi-region DR — warm standby
+direction: right
+title: |md
+  ## Orders — disaster recovery (warm standby, RPO 5 min, RTO 30 min)
+  What fails over, how is data replicated, and who flips traffic?
+| {near: top-center}
+
+dns: "Global DNS\n[health-checked failover]" {shape: hexagon}
+users: Customers {shape: person}
+primary: "Region A — primary (active)" {
+  app: "Orders API\n[3 instances]"
+  db: "Orders DB\n[PostgreSQL primary]" {shape: cylinder}
+  obj: "Object storage" {shape: cylinder}
+  app -> db: "SQL/TLS :5432"
+}
+secondary: "Region B — DR (warm standby)" {
+  style.stroke-dash: 4
+  app: "Orders API\n[1 instance, scale on failover]"
+  db: "Orders DB\n[streaming replica, read-only]" {shape: cylinder}
+  obj: "Object storage (replica)" {shape: cylinder}
+  app -> db: "SQL/TLS :5432 (after promotion)"
+}
+users -> dns: "HTTPS"
+dns -> primary.app: "active"
+dns -> secondary.app: "on failover only" {style.stroke-dash: 5}
+primary.db -> secondary.db: "async WAL streaming (RPO ≤ 5 min)" {style.stroke-dash: 5}
+primary.obj -> secondary.obj: "cross-region replication" {style.stroke-dash: 5}

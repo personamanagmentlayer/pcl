@@ -1,0 +1,29 @@
+# Observability topology — signals pipeline
+direction: right
+title: |md
+  ## Observability — where telemetry goes
+  Which signal is collected where, stored where, and who gets paged?
+| {near: top-center}
+
+services: "Services [instrumented with OpenTelemetry SDK]" {
+  api: Orders API
+  worker: Fulfilment worker
+}
+collector: "OTel Collector\n[DaemonSet]" {shape: hexagon}
+metrics: "Metrics store\n[Prometheus]" {shape: cylinder}
+logs: "Log store\n[Loki]" {shape: cylinder}
+traces: "Trace store\n[Tempo]" {shape: cylinder}
+grafana: "Dashboards\n[Grafana]"
+alert: "Alertmanager"
+oncall: "On-call engineer" {shape: person}
+
+services.api -> collector: "OTLP/gRPC :4317"
+services.worker -> collector: "OTLP/gRPC :4317"
+collector -> metrics: "remote_write"
+collector -> logs: "push"
+collector -> traces: "OTLP"
+metrics -> alert: "alert rules (SLO burn)"
+alert -> oncall: "page [pager app]"
+grafana -> metrics: "queries" {style.stroke-dash: 3}
+grafana -> logs: "queries" {style.stroke-dash: 3}
+grafana -> traces: "queries" {style.stroke-dash: 3}

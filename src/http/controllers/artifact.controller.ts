@@ -20,6 +20,7 @@ import {
   updateArtifact,
 } from '../services/artifact.service.js';
 import { sendSuccess, sendValidationError } from '../utils/response.js';
+import { getStringParam } from '../utils/params.js';
 
 /**
  * Create a new artifact
@@ -76,9 +77,9 @@ export async function getById(
 ): Promise<void> {
   try {
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
-    // Get artifact
+    // Get artifact: published, or the caller's own
     const artifact = await getArtifactById(artifactId, req.user?.sub);
 
     // Send success response
@@ -106,7 +107,7 @@ export async function update(
     }
 
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
     // Validate request body
     const validatedData = UpdateArtifactSchema.parse(req.body);
@@ -153,7 +154,7 @@ export async function deleteById(
     }
 
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
     // Delete artifact
     await deleteArtifact(artifactId, req.user.sub);
@@ -178,8 +179,8 @@ export async function list(
     // Validate query parameters
     const query = ListArtifactsQuerySchema.parse(req.query);
 
-    // List artifacts
-    const result = await listArtifacts(query);
+    // List what the caller may see: the published set, plus their own work
+    const result = await listArtifacts(query, req.user?.sub);
 
     // Send success response
     sendSuccess(res, result, 200);
@@ -216,7 +217,7 @@ export async function star(
     }
 
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
     // Star artifact
     const result = await starArtifact(artifactId, req.user.sub);
@@ -246,7 +247,7 @@ export async function unstar(
     }
 
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
     // Unstar artifact
     const result = await unstarArtifact(artifactId, req.user.sub);
@@ -269,10 +270,10 @@ export async function download(
 ): Promise<void> {
   try {
     const { id } = req.params;
-    const artifactId = Array.isArray(id) ? id[0] : id;
+    const artifactId = getStringParam(id);
 
     // Track download
-    await trackDownload(artifactId);
+    await trackDownload(artifactId, req.user?.sub);
 
     // Send success response
     sendSuccess(res, { message: 'Download tracked' }, 200);

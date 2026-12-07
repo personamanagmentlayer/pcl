@@ -18,6 +18,7 @@ import {
   type SLOConfig,
 } from '../../observability/slo.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
+import { getStringParam } from '../utils/params.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -64,7 +65,7 @@ export function createSLORoute(): Router {
   router.get('/:name', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
+      const sloName = getStringParam(name);
       const tracker = registry.get(sloName);
 
       if (!tracker) {
@@ -157,7 +158,7 @@ export function createSLORoute(): Router {
   router.delete('/:name', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
+      const sloName = getStringParam(name);
       const deleted = registry.unregister(sloName);
 
       if (!deleted) {
@@ -195,7 +196,7 @@ export function createSLORoute(): Router {
   router.post('/:name/record', (req: Request, res: Response): void => {
     try {
       const { name } = req.params;
-      const sloName = Array.isArray(name) ? name[0] : name;
+      const sloName = getStringParam(name);
       const { success } = (req.body ?? {}) as { success?: unknown };
 
       if (typeof success !== 'boolean') {

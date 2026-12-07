@@ -45,6 +45,11 @@ import {
   Range,
   ReferencesRequest,
   RenameRequest,
+  SemanticTokens,
+  SemanticTokensDelta,
+  SemanticTokensDeltaRequest,
+  SemanticTokensRangeRequest,
+  SemanticTokensRequest,
   ShutdownRequest,
   StreamMessageReader,
   StreamMessageWriter,
@@ -99,6 +104,15 @@ export interface LspSession {
     character: number,
     newName: string
   ): Promise<WorkspaceEdit | null>;
+  semanticTokens(uri: string): Promise<SemanticTokens | null>;
+  semanticTokensDelta(
+    uri: string,
+    previousResultId: string
+  ): Promise<SemanticTokens | SemanticTokensDelta | null>;
+  semanticTokensRange(
+    uri: string,
+    range: Range
+  ): Promise<SemanticTokens | null>;
   dispose(): Promise<void>;
 }
 
@@ -235,6 +249,23 @@ export async function startLspSession(): Promise<LspSession> {
         textDocument: { uri },
         position: { line, character },
         newName,
+      }),
+
+    semanticTokens: (uri) =>
+      client.sendRequest(SemanticTokensRequest.type, {
+        textDocument: { uri },
+      }),
+
+    semanticTokensDelta: (uri, previousResultId) =>
+      client.sendRequest(SemanticTokensDeltaRequest.type, {
+        textDocument: { uri },
+        previousResultId,
+      }),
+
+    semanticTokensRange: (uri, range) =>
+      client.sendRequest(SemanticTokensRangeRequest.type, {
+        textDocument: { uri },
+        range,
       }),
 
     async dispose() {

@@ -7,7 +7,9 @@ import { existsSync } from 'fs';
 import { readFile, writeFile, mkdir, stat } from 'fs/promises';
 import { resolve, join, basename, dirname } from 'path';
 import { findSkillFiles } from '../../skills/skill-discovery';
+import type { SkillFormat } from '../../skills/skill-formats';
 import {
+  agentSkillsProblems,
   loadSkillFromFile,
   saveSkillToFile,
   toSkillMd,
@@ -37,22 +39,9 @@ function validateAgentSkillsSpec(skill: PCLSkill): ValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  // Required fields
-  if (!skill.name) {
-    errors.push('Missing required field: name');
-  } else {
-    // Name validation: lowercase letters, numbers, hyphens only
-    const namePattern = /^[a-z][a-z0-9-]*$/;
-    if (!namePattern.test(skill.name)) {
-      errors.push(
-        `Invalid skill name: "${skill.name}". Must match pattern: ^[a-z][a-z0-9-]*$ (lowercase letters, numbers, hyphens only)`
-      );
-    }
-  }
-
-  if (!skill.description) {
-    errors.push('Missing required field: description');
-  }
+  // The rules `pcl skill export --format agentskills` holds a skill to: a
+  // skill this command passes is one that export writes.
+  errors.push(...agentSkillsProblems(skill));
 
   if (!skill.instructions || skill.instructions.trim() === '') {
     errors.push('Missing or empty instructions');
@@ -289,19 +278,19 @@ async function discoverSkills(): Promise<DiscoveredSkill[]> {
 
 interface SkillCommandOptions {
   output?: string;
-  format?: 'agentskills' | 'claude-code' | 'pcl';
+  /** `export`: the document format written. */
+  format?: SkillFormat;
   spec?: 'agentskills' | 'claude-code';
-  recursive?: boolean;
   verbose?: boolean;
-  force?: boolean;
 }
 
 /**
- * Import skill(s) from SKILL.md format
+ * Import skill(s) from SKILL.md format. A directory is searched at every
+ * depth: there is no `--recursive`, because there is no other way to read one.
  *
  * Examples:
  *   pcl skill import ~/.claude/skills/python-expert/SKILL.md -o ./skills/
- *   pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+ *   pcl skill import ~/.claude/skills/ -o ./skills/
  */
 export async function importCommand(
   source: string,
@@ -458,36 +447,50 @@ export async function exportCommand(
   try {
     console.log(color('cyan', `Exporting ${sourcePath}...`));
 
-    const skill = await loadSkillFromFile(sourcePath);
-    const format = options.format || 'claude-code';
+    // Loaded here, not at the top: the `.pcl` reader brings the compiler, and
+    // `pcl skill list` has no use for it.
+    const { loadSkillDocument, writeSkill } = await import(
+      '../../skills/skill-formats.js'
+    );
+    const read = await loadSkillDocument(sourcePath);
+    const skill = read.skill;
+    const format = options.format ?? 'claude-code';
+    const written = writeSkill(skill, format);
 
-    // Convert to SKILL.md format
-    const output = toSkillMd(skill);
-
-    // Determine output path
+    // A SKILL.md goes in a directory named after the skill, as both
+    // specifications require; a `.pcl` is one file.
     let outputPath: string;
+    const fileName =
+      written.extension === '.md' ? join(skill.name, 'SKILL.md') : `${skill.name}.pcl`;
     if (options.output) {
       const stats = existsSync(options.output)
         ? await stat(options.output)
         : null;
-      if (stats?.isDirectory()) {
-        outputPath = join(options.output, skill.name, 'SKILL.md');
-      } else {
-        outputPath = options.output;
-      }
+      outputPath = stats?.isDirectory()
+        ? join(options.output, fileName)
+        : options.output;
     } else {
-      outputPath = join(process.cwd(), `${skill.name}.md`);
+      outputPath = join(process.cwd(), `${skill.name}${written.extension}`);
     }
 
-    // Create directory
     await mkdir(dirname(outputPath), { recursive: true });
-
-    // Write output
-    await writeFile(outputPath, output, 'utf-8');
+    await writeFile(outputPath, written.text, 'utf-8');
 
     console.log(color('green', `✓ Exported skill: ${skill.name}`));
     console.log(color('dim', `  Format: ${format}`));
     console.log(color('dim', `  Output: ${outputPath}`));
+
+    // Named, on stderr: the file is complete for its format, and what the
+    // format could not carry is not in it.
+    const lost = [...read.omitted, ...written.omitted];
+    if (lost.length > 0) {
+      console.error(
+        color(
+          'yellow',
+          `warning: ${format} has no spelling for ${lost.join(', ')}; the export omits ${lost.length > 1 ? 'them' : 'it'}`
+        )
+      );
+    }
   } catch (error) {
     console.error(
       color(
@@ -504,7 +507,7 @@ export async function exportCommand(
  *
  * Examples:
  *   pcl skill validate ./skills/python-expert/SKILL.md --spec agentskills
- *   pcl skill validate ./skills/ --spec claude-code --recursive
+ *   pcl skill validate ./skills/ --spec claude-code
  */
 export async function validateCommand(
   source: string,

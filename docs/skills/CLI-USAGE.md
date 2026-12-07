@@ -52,7 +52,6 @@ pcl skill import <source> [options]
 **Options**:
 
 - `-o, --output <dir>` - Output directory (default: `./skills`)
-- `--recursive` - Recursively scan directories for SKILL.md files
 - `-v, --verbose` - Show detailed output
 
 **Examples**:
@@ -66,7 +65,7 @@ pcl skill import ~/.claude/skills/python-expert/SKILL.md -o ./skills/
 Import all Claude Code skills:
 
 ```bash
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
 ```
 
 Import with verbose output:
@@ -99,7 +98,8 @@ Importing c:\Users\...\python-expert\SKILL.md...
 
 ### `pcl skill export`
 
-Export a skill to SKILL.md format compatible with Claude Code and Agent Skills.
+Write a skill in one of three formats: a Claude Code SKILL.md, an Agent
+Skills SKILL.md, or a `.pcl` skill declaration.
 
 **Syntax**:
 
@@ -109,13 +109,26 @@ pcl skill export <source> [options]
 
 **Arguments**:
 
-- `<source>` - Path to SKILL.md file to export
+- `<source>` - A SKILL.md, or a `.pcl` file that declares exactly one skill
+  (it must pass `pcl check`)
 
 **Options**:
 
-- `-o, --output <path>` - Output file or directory
-- `--format <format>` - Output format: `claude-code`, `agentskills`, or `pcl` (default: `claude-code`)
-- `-v, --verbose` - Show detailed output
+- `-o, --output <path>` - Output file, or a directory: a SKILL.md is written to
+  `<dir>/<name>/SKILL.md`, a `.pcl` to `<dir>/<name>.pcl`
+- `-f, --format <format>` - `claude-code` (default), `agentskills` or `pcl`
+
+| Format        | Writes                                                                                                                                                                                                                                        | Cannot carry (named on stderr when present)                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-code` | SKILL.md with Claude Code's frontmatter (`allowed-tools` as a list, `model`, `context`, `agent`, `user-invocable`); PCL's own fields in a trailing `<!-- PCL Metadata -->` comment                                                            | nothing                                                                                                                             |
+| `agentskills` | SKILL.md held to the Agent Skills specification: only `name`, `description`, `license`, `compatibility`, `metadata` and `allowed-tools` (space-delimited); version, category, complexity, author, dependencies and conflicts go in `metadata` | `model`, `context`, `agent`, `user-invocable: false`                                                                                |
+| `pcl`         | `skill <name> { … }` with `description`, `instructions`, `category`, `tools`, `dependencies`, `examples`; hyphens in the name become underscores, and come back on reading                                                                    | version, complexity, conflicts, compatibility, author, license, `user-invocable: false`, Claude Code's settings, free-form metadata |
+
+A skill the format cannot hold is refused, never bent: a name outside the
+Agent Skills rule (lowercase words joined by single hyphens, 64 characters at
+most), a description over 1024 characters, a tool with a space outside its
+parentheses for `agentskills`; a name with an underscore, a leading digit or
+that is a PCL keyword for `pcl`. Exit 1.
 
 **Examples**:
 
@@ -131,10 +144,11 @@ Export to specific directory:
 pcl skill export ./skills/python-expert/SKILL.md -o ~/.claude/skills/python-expert/
 ```
 
-Export with Agent Skills format:
+Export for Agent Skills, or as a PCL declaration:
 
 ```bash
-pcl skill export ./skills/python-expert/SKILL.md --format agentskills -o ./export/
+pcl skill export ./skills/python-expert/SKILL.md --format agentskills -o ~/.agentskills/
+pcl skill export ./skills/python-expert/SKILL.md --format pcl -o python-expert.pcl
 ```
 
 **Output**:
@@ -165,7 +179,6 @@ pcl skill validate <source> [options]
 **Options**:
 
 - `--spec <spec>` - Specification: `agentskills` or `claude-code` (default: `agentskills`)
-- `--recursive` - Recursively validate directory
 - `-v, --verbose` - Show warnings
 
 **Examples**:
@@ -185,7 +198,7 @@ pcl skill validate ./skills/python-expert/SKILL.md --spec claude-code
 Validate all skills in directory:
 
 ```bash
-pcl skill validate ./skills/ --spec agentskills --recursive
+pcl skill validate ./skills/ --spec agentskills
 ```
 
 **Output (Valid)**:
@@ -426,13 +439,13 @@ context: isolated  # Must be "fork" or omitted
 
 ```bash
 # 1. Import all Claude Code skills
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
 
 # 2. List imported skills
 pcl skill list
 
 # 3. Validate compatibility
-pcl skill validate ./skills/ --spec claude-code --recursive
+pcl skill validate ./skills/ --spec claude-code
 
 # 4. Check details of a specific skill
 pcl skill info python-expert --verbose
@@ -461,7 +474,7 @@ pcl skill validate ./my-skill/SKILL.md --spec claude-code
 
 ```bash
 # Validate all skills against Agent Skills spec
-pcl skill validate ./skills/ --spec agentskills --recursive --verbose
+pcl skill validate ./skills/ --spec agentskills --verbose
 
 # Output shows each skill's status
 ✓ python-expert
@@ -575,17 +588,17 @@ pcl skill export ./skills/code-reviewer/SKILL.md -o ~/shared/skills/review/
 
 ```bash
 # Only show Agent Skills compatible skills
-pcl skill validate ./skills/ --spec agentskills --recursive | grep "✓"
+pcl skill validate ./skills/ --spec agentskills | grep "✓"
 
 # Only show Claude Code compatible skills
-pcl skill validate ./skills/ --spec claude-code --recursive | grep "✓"
+pcl skill validate ./skills/ --spec claude-code | grep "✓"
 ```
 
 ### Scripting
 
 ```bash
 # Find all skills with errors
-pcl skill validate ./skills/ --spec agentskills --recursive 2>&1 | grep "✗"
+pcl skill validate ./skills/ --spec agentskills 2>&1 | grep "✗"
 
 # Export all valid skills
 for skill in $(pcl skill list | grep "●" | awk '{print $2}'); do
@@ -620,10 +633,10 @@ pcl skill export ./skills/python-expert/SKILL.md -o ~/shared/python-expert.md
 
 ```bash
 # Import all Claude Code skills
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive --verbose
+pcl skill import ~/.claude/skills/ -o ./skills/ --verbose
 
 # Validate all imported skills
-pcl skill validate ./skills/ --spec agentskills --recursive
+pcl skill validate ./skills/ --spec agentskills
 
 # List all skills with details
 pcl skill list --verbose
@@ -647,7 +660,7 @@ pcl skill validate my-skill/SKILL.md --spec claude-code
 When troubleshooting:
 
 ```bash
-pcl skill import source/ -o dest/ --recursive --verbose
+pcl skill import source/ -o dest/ --verbose
 ```
 
 ### 3. Organize Skills by Category
@@ -682,7 +695,7 @@ Add to CI/CD:
 ```bash
 # In .github/workflows/validate.yml
 - name: Validate Skills
-  run: pcl skill validate ./skills/ --spec agentskills --recursive
+  run: pcl skill validate ./skills/ --spec agentskills
 ```
 
 ---

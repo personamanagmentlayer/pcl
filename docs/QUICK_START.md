@@ -16,7 +16,8 @@ and the runtime executes it against a provider.
 
 It is not a general-purpose language: there are no variables to assign, no
 imperative control flow, and nothing is evaluated at runtime that was not in the
-file at compile time.
+file at compile time. Computation is not forbidden, it just lives outside the
+file: see [The language boundary](reference/LANGUAGE.md#the-language-boundary).
 
 ---
 

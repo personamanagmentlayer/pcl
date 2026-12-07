@@ -20,6 +20,7 @@ import type {
   TokenUsage,
   ToolDefinition,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Anthropic API configuration
@@ -163,7 +164,7 @@ const ANTHROPIC_MODELS: ModelInfo[] = ANTHROPIC_MODEL_CATALOG.map((model) => {
 export class AnthropicProvider extends BaseProvider {
   readonly name = 'anthropic';
   readonly displayName = 'Anthropic';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.anthropic.com/v1';

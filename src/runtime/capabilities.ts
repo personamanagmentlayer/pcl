@@ -35,7 +35,10 @@
  */
 
 import type * as AST from '../ast';
+import { literalSetSource, literalValuesOf } from '../ast';
 import { CAPABILITY_SCALAR_TYPES } from '../types';
+import { isResourceTypeName, resourceJsonSchema } from '../access/shape';
+import { RESOURCE_KINDS, RESOURCE_TYPE_OF_KIND } from '../access/vocabulary';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { sanitizeUntrustedText } from './gates';
 import { escapeMarkup } from './workflow/failure-report';
@@ -73,6 +76,16 @@ export type ShapeViolation =
       readonly expected: string;
       readonly actual: string;
     }
+  /**
+   * A value outside a literal set — `"draft"` where `"final" | "sent"` is
+   * declared. The value itself is not repeated: it came from a model or a
+   * host, and the refusal names what is accepted instead.
+   */
+  | {
+      readonly kind: 'not-in-set';
+      readonly field: string;
+      readonly expected: string;
+    }
   /** Refused, not dropped: see rule 2 above. */
   | { readonly kind: 'unknown'; readonly field: string }
   | { readonly kind: 'not-an-object'; readonly actual: string };
@@ -84,6 +97,8 @@ export function describeViolation(violation: ShapeViolation): string {
       return `"${violation.field}" is missing (expected ${violation.expected})`;
     case 'wrong-type':
       return `"${violation.field}" is ${violation.actual}, expected ${violation.expected}`;
+    case 'not-in-set':
+      return `"${violation.field}" is not one of ${violation.expected}`;
     case 'unknown':
       return `"${violation.field}" is not declared — an undeclared argument is refused rather than dropped, because dropping it would call the capability with something other than what was asked`;
     case 'not-an-object':
@@ -93,9 +108,16 @@ export function describeViolation(violation: ShapeViolation): string {
 
 /** The declared type of one field, as a readable name. */
 function typeNameOf(field: AST.CapabilityField): string {
+  const literals = literalValuesOf(field.type);
+  if (literals !== null) return literalSetSource(literals);
   const reference = field.type as AST.TypeReference;
   const name = reference.typeName.parts.map((part) => part.name).join('::');
-  if (name !== 'Array') return name;
+  if (name !== 'Array') {
+    const [argument] = reference.typeArguments ?? [];
+    return argument && argument.kind === 'TypeReference'
+      ? `${name}<${(argument as AST.TypeReference).typeName.parts.map((part) => part.name).join('::')}>`
+      : name;
+  }
   const [item] = reference.typeArguments ?? [];
   const itemName =
     item && item.kind === 'TypeReference'
@@ -164,6 +186,17 @@ export function validateShape(
     }
 
     const entry = record[name];
+
+    // A literal set admits exactly its values, compared strictly: `"1"` is not
+    // `1`, `"true"` is not `true`. Nothing is coerced into the set.
+    const literals = literalValuesOf(field.type);
+    if (literals !== null) {
+      if (!literals.some((literal) => literal === entry)) {
+        violations.push({ kind: 'not-in-set', field: name, expected });
+      }
+      continue;
+    }
+
     const reference = field.type as AST.TypeReference;
     const typeName = reference.typeName.parts
       .map((part) => part.name)
@@ -171,6 +204,23 @@ export function validateShape(
 
     if ((CAPABILITY_SCALAR_TYPES as readonly string[]).includes(typeName)) {
       if (!matchesScalar(entry, typeName)) {
+        violations.push({
+          kind: 'wrong-type',
+          field: name,
+          expected,
+          actual: actualTypeOf(entry),
+        });
+      }
+      continue;
+    }
+
+    // A resource type is checked here for its JSON type only — a string, or
+    // an integer for `Port` — exactly like a scalar, with nothing coerced.
+    // Whether the value is a resource this persona may touch is decided next,
+    // by the access policy (ADR-015 D1, `src/runtime/access.ts`).
+    if (isResourceTypeName(typeName)) {
+      const wire = typeName === 'Port' ? 'Int' : 'String';
+      if (!matchesScalar(entry, wire)) {
         violations.push({
           kind: 'wrong-type',
           field: name,
@@ -233,6 +283,16 @@ export function toolFor(decl: AST.CapabilityDeclaration): Tool {
   const required: string[] = [];
 
   for (const field of decl.input?.fields ?? []) {
+    // A literal set is offered as the set: `const` for one value, `enum` for
+    // several, with the JSON type when every value shares one — so a model is
+    // told the exact values the runtime will accept, not a looser `string`.
+    const literals = literalValuesOf(field.type);
+    if (literals !== null) {
+      properties[field.name.name] = literalSchema(literals);
+      if (!field.optional) required.push(field.name.name);
+      continue;
+    }
+
     const reference = field.type as AST.TypeReference;
     const typeName = reference.typeName.parts
       .map((part) => part.name)
@@ -250,6 +310,16 @@ export function toolFor(decl: AST.CapabilityDeclaration): Tool {
         type: 'array',
         items: { type: jsonTypeOf(itemName) },
       };
+    } else if (isResourceTypeName(typeName)) {
+      // Offered with the description of what the value must be — an absolute
+      // path, an absolute URL — so a model does not spend a round on a
+      // relative one the access check would refuse.
+      const kind = RESOURCE_KINDS.find(
+        (candidate) => RESOURCE_TYPE_OF_KIND[candidate] === typeName
+      );
+      properties[field.name.name] = kind
+        ? resourceJsonSchema(kind)
+        : { type: 'string' };
     } else {
       properties[field.name.name] = { type: jsonTypeOf(typeName) };
     }
@@ -262,6 +332,25 @@ export function toolFor(decl: AST.CapabilityDeclaration): Tool {
     description: decl.description?.value ?? `The ${decl.id.name} capability`,
     parameters: { type: 'object', properties, required },
   };
+}
+
+/** The JSON Schema of a literal set. */
+export function literalSchema(
+  values: readonly AST.LiteralTypeValue[]
+): Record<string, unknown> {
+  const types = new Set(
+    values.map((value) =>
+      typeof value === 'number'
+        ? 'integer'
+        : typeof value === 'boolean'
+          ? 'boolean'
+          : 'string'
+    )
+  );
+  const type = types.size === 1 ? { type: [...types][0] } : {};
+  return values.length === 1
+    ? { ...type, const: values[0] }
+    : { ...type, enum: [...values] };
 }
 
 function jsonTypeOf(declared: string): string {

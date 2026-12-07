@@ -125,17 +125,6 @@ describe('PCL Init Command', () => {
       expect(pkgContent.name).toBe('my-awesome-project');
     });
 
-    it('should use provided version option', async () => {
-      await initCommand({ version: '2.0.0' });
-
-      const writeFileCall = vi
-        .mocked(writeFile)
-        .mock.calls.find((call) => call[0].toString().includes('pcl.json'));
-
-      const pkgContent = JSON.parse(writeFileCall![1] as string);
-      expect(pkgContent.version).toBe('2.0.0');
-    });
-
     it('should use provided description option', async () => {
       await initCommand({ description: 'Test project description' });
 
@@ -421,31 +410,6 @@ describe('PCL Init Command', () => {
     });
   });
 
-  describe('Interactive Mode', () => {
-    beforeEach(() => {
-      vi.mocked(existsSync).mockReturnValue(false);
-      vi.mocked(mkdir).mockResolvedValue(undefined);
-      vi.mocked(writeFile).mockResolvedValue(undefined);
-    });
-
-    it('should display warning for unimplemented interactive mode', async () => {
-      await initCommand({ interactive: true });
-
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Interactive mode not yet implemented')
-      );
-    });
-
-    it('should still initialize project in interactive mode', async () => {
-      await initCommand({ interactive: true });
-
-      expect(writeFile).toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Project initialized successfully')
-      );
-    });
-  });
-
   describe('Validation Warnings', () => {
     beforeEach(() => {
       vi.mocked(existsSync).mockReturnValue(false);
@@ -455,7 +419,7 @@ describe('PCL Init Command', () => {
 
     it('should warn on validation issues but continue', async () => {
       // Create a package that might have validation warnings
-      await initCommand({ name: 'test-project', version: '1.0.0' });
+      await initCommand({ name: 'test-project' });
 
       // Should complete successfully even if there are warnings
       expect(consoleLogSpy).toHaveBeenCalledWith(
@@ -601,7 +565,6 @@ describe('PCL Init Command', () => {
     it('should handle all options simultaneously', async () => {
       await initCommand({
         name: 'full-project',
-        version: '3.0.0',
         description: 'Full test',
         author: 'Jane Doe',
         license: 'BSD-3-Clause',
@@ -614,7 +577,6 @@ describe('PCL Init Command', () => {
 
       const pkgContent = JSON.parse(writeFileCall![1] as string);
       expect(pkgContent.name).toBe('full-project');
-      expect(pkgContent.version).toBe('3.0.0');
       expect(pkgContent.description).toBe('Full test');
       expect(pkgContent.author).toBe('Jane Doe');
       expect(pkgContent.license).toBe('BSD-3-Clause');

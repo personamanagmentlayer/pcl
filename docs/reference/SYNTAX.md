@@ -1,6 +1,6 @@
 # PCL Syntax — quick reference
 
-**Last verified against the compiler:** 2026-10-16
+**Last verified against the compiler:** 2026-10-17
 
 > **Rewritten.** This page taught a persona shape PCL does not have:
 > `config: { model, temperature, max_tokens }` and
@@ -225,6 +225,41 @@ is attributed to the fragment it came from.
 
 ---
 
+## Capability and `fn`
+
+A capability is a computation a persona may ask for. The `.pcl` file declares its
+**shape**; the code is never in the file. Two spellings:
+
+```pcl
+capability Search {
+  description: "Search the corpus"
+  input  { query: String, limit: Int? }
+  output { results: Array<String>, total: Int }
+}
+
+persona Researcher {
+  intent: "answer from the corpus"
+  capabilities: [Search]
+  max_capability_rounds: 2
+}
+```
+
+```pcl
+// The same declaration as a signature. Its code is capabilities/Search.ts (or
+// .js, .mjs, or Search.cap.json for another language) in the project, and
+// `pcl check` fails until that file exists. Inside a persona, a `fn` also
+// grants the capability to that persona.
+fn Search(query: String, limit: Int?) -> { results: Array<String>, total: Int }
+```
+
+With `capability` the embedding host registers the handler (checked at load); with
+`fn` the project holds it (checked at compile time). Shapes use `String`, `Int`,
+`Float`, `Bool` and `Array<T>` of those, optional with `?`. The full account —
+the implementation folder, the process protocol for Go, Python or Rust, and every
+diagnostic — is [Declared capabilities](LANGUAGE.md#declared-capabilities).
+
+---
+
 ## Comments
 
 ```pcl
@@ -257,18 +292,23 @@ parses.
 
 This section exists because the page it replaces taught several of these.
 
-| Not in PCL                  | Why, and what to write                                                                                                                    |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `try` / `catch`             | failure is declarative: `on_failure: fail \| escalate(P, N) \| fallback` (ADR-003)                                                        |
-| `if` / `else` in a workflow | `when:` preconditions, `\|` choice, `gate()`                                                                                              |
-| `fn` with a body            | PCL declares and governs; the **host** executes. A capability is declared (`capability Search { }`) and implemented by the host (ADR-013) |
-| A command or path to run    | a `.pcl` file never names something to execute. `gate: "npm test"` was rejected for exactly this                                          |
-| Unbounded loops             | every iterative construct carries a bound                                                                                                 |
+| Not in PCL               | Why, and what to write                                                                                                                                                                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `try` / `catch`          | failure is declarative: `on_failure: fail \| escalate(P, N) \| fallback` (ADR-003)                                                                                                                                                                          |
+| `if` / `else` statements | a workflow `when:` precondition, an `if <condition> then A else B` step, `\|` choice, `gate()`                                                                                                                                                              |
+| `fn` with a body         | a `fn` is a signature, and its code is a file in the project's `capabilities/` folder (`E_SEMANTIC_060`); a `capability` is the same declaration implemented by the host (ADR-013, ADR-026). See [Declared capabilities](LANGUAGE.md#declared-capabilities) |
+| `let` / `const` / `var`  | no declaration reads a variable (`E_SEMANTIC_064`); write the value where it is used                                                                                                                                                                        |
+| A command or path to run | a `.pcl` file never names something to execute. `gate: "npm test"` was rejected for exactly this                                                                                                                                                            |
+| Unbounded loops          | every iterative construct carries a bound                                                                                                                                                                                                                   |
+| Decorators `@name`       | nothing reads an annotation (`E_SEMANTIC_124`); a property carries what a consumer reads. `@onActivate(capability)` is a hook, a member of its own                                                                                                          |
+| `persona A<T>`           | nothing instantiates a persona (`E_SEMANTIC_125`); a `type` alias is the only generic form                                                                                                                                                                  |
+| A persona in a persona   | declare it at top level (`E_SEMANTIC_126`); `extends` to specialise, a `team` to work together                                                                                                                                                              |
+| `#Name`, `@lib::x`       | a persona is referenced by its bare name (`E_SEMANTIC_127`); a skill comes from `requires(...)` after an `import`, or is prose (`E_SEMANTIC_128`). See [Refused forms](LANGUAGE.md#refused-forms)                                                           |
 
-The reasoning behind the last four is one decision, not four: PCL promises
-that the worst-case cost and the observable effect of a file can be decided
-**at compile time**. A construct that would require running the program to
-know them does not get in.
+The reasoning behind every row is one decision, not ten: PCL promises that the
+worst-case cost and the observable effect of a file can be decided **at compile
+time**. A construct that would require running the program to know them does not
+get in — see [The language boundary](LANGUAGE.md#the-language-boundary).
 
 ---
 

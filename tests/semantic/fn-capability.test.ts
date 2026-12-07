@@ -71,7 +71,7 @@ describe('a `type` naming a shape carries the shape vocabulary', () => {
 
   it('refuses an Array without exactly one element type', () => {
     const errors = check('type Bad = { a: Array<String, Int> }');
-    expect(codes(errors)).toEqual(['E_TYPE_001']);
+    expect(codes(errors)).toEqual(['E_SEMANTIC_103']);
     expect(errors[0].message).toContain('exactly one element type');
   });
 });
@@ -161,5 +161,13 @@ describe('E_SEMANTIC_043 / 065 — a signature that is not a shape', () => {
     expect(
       codes(check('async fn a(x: String) -> { y: Int }', implementing('a')))
     ).toEqual(['E_SEMANTIC_065']);
+  });
+
+  it('refuses async on a persona fn, where it arrives as a modifier', () => {
+    const source =
+      'persona P {\n  intent: "x"\n  async fn f(x: String) -> { y: String }\n}';
+    expect(codes(check(source, implementing('f')))).toEqual([
+      'E_SEMANTIC_065',
+    ]);
   });
 });

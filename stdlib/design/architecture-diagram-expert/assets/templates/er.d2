@@ -1,0 +1,37 @@
+# Orders — physical schema (PostgreSQL)
+direction: right
+title: |md
+  ## Orders — physical schema (PostgreSQL 17)
+  Which tables hold an order and how are they keyed?
+| {near: top-center}
+
+customer: {
+  shape: sql_table
+  id: uuid {constraint: primary_key}
+  email: text {constraint: unique}
+  name: text
+}
+orders: {
+  shape: sql_table
+  id: uuid {constraint: primary_key}
+  customer_id: uuid {constraint: foreign_key}
+  status: order_status
+  placed_at: timestamptz
+}
+order_line: {
+  shape: sql_table
+  order_id: uuid {constraint: [primary_key; foreign_key]}
+  line_no: int {constraint: primary_key}
+  product_id: uuid {constraint: foreign_key}
+  quantity: int
+  unit_price: "numeric(12,2)"
+}
+product: {
+  shape: sql_table
+  id: uuid {constraint: primary_key}
+  sku: text {constraint: unique}
+  title: text
+}
+orders.customer_id -> customer.id
+order_line.order_id -> orders.id
+order_line.product_id -> product.id

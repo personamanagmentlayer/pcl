@@ -7,6 +7,7 @@
 
 import { Lexer, TokenType, tokenize } from '../src/lexer';
 import { Parser, parse, parseExpression, parseType } from '../src/parser';
+import { compileDiagnostics, diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              LEXER TESTS
@@ -382,7 +383,7 @@ describe('Parser', () => {
           intent: "Security analysis"
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         expect(result.value.program.statements.length).toBe(1);
         const stmt = result.value.program.statements[0];
@@ -399,7 +400,7 @@ describe('Parser', () => {
           }
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
         expect(persona.kind).toBe('PersonaDeclaration');
@@ -420,7 +421,7 @@ describe('Parser', () => {
           }
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
         const constraints = persona.body.members.find(
@@ -441,7 +442,7 @@ describe('Parser', () => {
           }
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
         const tags = persona.body.members.find(
@@ -460,7 +461,7 @@ describe('Parser', () => {
           }
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
         const method = persona.body.members.find(
@@ -479,7 +480,7 @@ describe('Parser', () => {
           intent: "Enhanced security"
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const persona = result.value.program.statements[0] as any;
         expect(persona.requires.length).toBe(1);
@@ -487,19 +488,24 @@ describe('Parser', () => {
       }
     });
 
-    it('should parse persona with generics', () => {
-      const result = parse(`
-        persona Processor<T: Serializable, R> {
-          intent: "Process data"
-        }
-      `);
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        const persona = result.value.program.statements[0] as any;
-        expect(persona.typeParameters.length).toBe(2);
-        expect(persona.typeParameters[0].name.name).toBe('T');
-        expect(persona.typeParameters[0].constraint).toBeDefined();
-      }
+    it('refuses type parameters on a persona: nothing instantiates them (E_SEMANTIC_125)', () => {
+      // Parsed so the analyzer can underline them — and refused there. They
+      // compiled clean before ADR-039, and no target, no runtime read them.
+      expect(
+        compileDiagnostics(`persona Processor<T: Serializable, R> {
+  intent: "Process data"
+}`)
+      ).toEqual({
+        parse: [],
+        analyze: [
+          {
+            code: 'E_SEMANTIC_125',
+            at: '1:19',
+            message:
+              'a persona has no type parameters: nothing instantiates them',
+          },
+        ],
+      });
     });
   });
 
@@ -510,7 +516,7 @@ describe('Parser', () => {
           members: [SEC, AUDIT, ARCHI]
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const team = result.value.program.statements[0] as any;
         expect(team.kind).toBe('TeamDeclaration');
@@ -529,7 +535,7 @@ describe('Parser', () => {
           merge: Debate
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const team = result.value.program.statements[0] as any;
         const primary = team.body.members.find(
@@ -550,7 +556,7 @@ describe('Parser', () => {
           quorum: 3/4
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const team = result.value.program.statements[0] as any;
         const quorum = team.body.members.find(
@@ -569,7 +575,7 @@ describe('Parser', () => {
           conflict: SEC > AUDIT > ARCHI
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const team = result.value.program.statements[0] as any;
         const conflict = team.body.members.find(
@@ -588,7 +594,7 @@ describe('Parser', () => {
           steps: ARCHI -> SEC -> CRITIC
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const workflow = result.value.program.statements[0] as any;
         expect(workflow.kind).toBe('WorkflowDeclaration');
@@ -606,7 +612,7 @@ describe('Parser', () => {
           steps: (ARCHI || SEC) -> CRITIC
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const workflow = result.value.program.statements[0] as any;
         const steps = workflow.body.members.find(
@@ -624,7 +630,7 @@ describe('Parser', () => {
           steps: ARCHI -> DEV
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const workflow = result.value.program.statements[0] as any;
         const input = workflow.body.members.find(
@@ -646,7 +652,7 @@ describe('Parser', () => {
           retry: 3
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const workflow = result.value.program.statements[0] as any;
         const timeout = workflow.body.members.find(
@@ -666,7 +672,7 @@ describe('Parser', () => {
           steps: (ARCHI || SEC) -> merge(Consensus)
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const workflow = result.value.program.statements[0] as any;
         const steps = workflow.body.members.find(
@@ -682,7 +688,7 @@ describe('Parser', () => {
       const result = parse(`
         type SecurityPersona = SEC | AUDIT;
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.kind).toBe('TypeDeclaration');
@@ -694,7 +700,7 @@ describe('Parser', () => {
       const result = parse(`
         type Container<T> = Array<T>;
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.typeParameters.length).toBe(1);
@@ -705,7 +711,7 @@ describe('Parser', () => {
       const result = parse(`
         type FullStack = DEV & ARCHI & UX;
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.type.kind).toBe('IntersectionType');
@@ -722,7 +728,7 @@ describe('Parser', () => {
           fn review() -> Result
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.kind).toBe('InterfaceDeclaration');
@@ -736,7 +742,7 @@ describe('Parser', () => {
           securityScore: Int
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.extends.length).toBe(1);
@@ -751,7 +757,7 @@ describe('Parser', () => {
           return analyze(target);
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.kind).toBe('FunctionDeclaration');
@@ -765,7 +771,7 @@ describe('Parser', () => {
           return await http.get(url);
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.kind).toBe('FunctionDeclaration');
@@ -777,7 +783,7 @@ describe('Parser', () => {
   describe('Variable Declarations', () => {
     it('should parse let declarations', () => {
       const result = parse(`let x = 42;`);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.kind).toBe('VariableDeclaration');
@@ -787,7 +793,7 @@ describe('Parser', () => {
 
     it('should parse const declarations', () => {
       const result = parse(`const PI = 3.14;`);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.declarationKind).toBe('const');
@@ -796,7 +802,7 @@ describe('Parser', () => {
 
     it('should parse typed declarations', () => {
       const result = parse(`let name: String = "test";`);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.declarations[0].type).toBeDefined();
@@ -872,7 +878,7 @@ describe('Parser', () => {
           log(-x);
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('IfStatement');
@@ -886,7 +892,7 @@ describe('Parser', () => {
           process(item);
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('ForInStatement');
@@ -899,7 +905,7 @@ describe('Parser', () => {
           tick();
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('WhileStatement');
@@ -916,7 +922,7 @@ describe('Parser', () => {
           cleanup();
         }
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('TryStatement');
@@ -933,7 +939,7 @@ describe('Parser', () => {
           _ => "other"
         };
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
         expect(decl.declarations[0].init.kind).toBe('MatchExpression');
@@ -946,7 +952,7 @@ describe('Parser', () => {
       const result = parse(`
         import { SEC, AUDIT } from "@pcl/security";
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('ImportDeclaration');
@@ -958,7 +964,7 @@ describe('Parser', () => {
       const result = parse(`
         import * as Security from "@pcl/security";
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.specifiers[0].kind).toBe('ImportNamespaceSpecifier');
@@ -969,7 +975,7 @@ describe('Parser', () => {
       const result = parse(`
         export { SEC, AUDIT };
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.kind).toBe('ExportDeclaration');
@@ -980,7 +986,7 @@ describe('Parser', () => {
       const result = parse(`
         export default persona SEC { };
       `);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const stmt = result.value.program.statements[0] as any;
         expect(stmt.default).toBe(true);
@@ -1116,7 +1122,7 @@ describe('Integration', () => {
     `;
 
     const result = parse(source);
-    expect(result.ok).toBe(true);
+    expect(diagnosticsOf(result)).toEqual([]);
     if (result.ok) {
       expect(result.value.program.statements.length).toBe(3);
       expect(result.value.program.statements[0].kind).toBe(

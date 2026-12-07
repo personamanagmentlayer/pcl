@@ -14,6 +14,7 @@ import type {
   ComparisonOp,
   HookType,
   MergeMode,
+  RiskLevel,
   Span,
 } from '../types';
 
@@ -176,9 +177,100 @@ export type PersonaMember =
   | PersonaOnStreamDeclaration
   | PersonaProvidersDeclaration
   | PersonaCapabilitiesDeclaration
+  | PersonaAccessDeclaration
+  | PersonaApprovalDeclaration
+  | PersonaMemoryDeclaration
+  | PersonaShareDeclaration
+  | PersonaCacheDeclaration
   | HookDeclaration
-  | PersonaDeclaration // Nested persona
+  | RiskDeclaration
   | ImperativeMember;
+
+/**
+ * `memory { see: session  dedupe: exact  store: disk(retain: 30d) }` — what a
+ * persona sees of the session conversation, which context layers reshape it,
+ * and whether its judgements persist (ADR-020).
+ *
+ * Kept as raw settings: one reading, `readSessionSettings`
+ * (`src/compose/session-settings.ts`), decides what each means for the
+ * analyzer, the runtime, the targets and the document writer — the way
+ * `readMergeArguments` does for `debate(…)`.
+ */
+export interface PersonaMemoryDeclaration extends ASTNode {
+  readonly kind: 'PersonaMemoryDeclaration';
+  readonly entries: readonly SettingEntry[];
+}
+
+/** `share { publish: [incidents]  receive: [incidents]  limit: 5 }` (ADR-020 D7). */
+export interface PersonaShareDeclaration extends ASTNode {
+  readonly kind: 'PersonaShareDeclaration';
+  readonly entries: readonly SettingEntry[];
+}
+
+/** `cache: exact(ttl: 10m)` (ADR-020 D9). */
+export interface PersonaCacheDeclaration extends ASTNode {
+  readonly kind: 'PersonaCacheDeclaration';
+  readonly value: SettingValue;
+}
+
+/** One `key: value` line of a settings block. */
+export interface SettingEntry extends ASTNode {
+  readonly kind: 'SettingEntry';
+  readonly key: Identifier;
+  readonly value: SettingValue;
+}
+
+/**
+ * The closed value vocabulary of a settings block: a word, a number, a
+ * string, a duration, a list, or a call with named or positional arguments
+ * (`similar(0.9)`, `disk(retain: 30d, plaintext)`). Nothing here evaluates:
+ * the reading in `session-settings.ts` names what each position may hold.
+ */
+export type SettingValue =
+  | SettingWord
+  | SettingNumber
+  | SettingString
+  | SettingDuration
+  | SettingList
+  | SettingCall;
+
+export interface SettingWord extends ASTNode {
+  readonly kind: 'SettingWord';
+  readonly name: string;
+}
+
+export interface SettingNumber extends ASTNode {
+  readonly kind: 'SettingNumber';
+  readonly value: number;
+}
+
+export interface SettingString extends ASTNode {
+  readonly kind: 'SettingString';
+  readonly value: string;
+}
+
+export interface SettingDuration extends ASTNode {
+  readonly kind: 'SettingDuration';
+  readonly duration: DurationLiteral;
+}
+
+export interface SettingList extends ASTNode {
+  readonly kind: 'SettingList';
+  readonly items: readonly SettingValue[];
+}
+
+export interface SettingCall extends ASTNode {
+  readonly kind: 'SettingCall';
+  readonly name: string;
+  readonly arguments: readonly SettingArgument[];
+}
+
+export interface SettingArgument extends ASTNode {
+  readonly kind: 'SettingArgument';
+  /** Null for a positional argument (`similar(0.9)`, `plaintext`). */
+  readonly name: string | null;
+  readonly value: SettingValue;
+}
 
 export interface PropertyDeclaration extends ASTNode {
   readonly kind: 'PropertyDeclaration';
@@ -227,12 +319,19 @@ export type SkillItem =
       readonly kind: 'IdentifierSkill';
       readonly name: Identifier;
       readonly span: Span;
-    }
-  | {
-      readonly kind: 'RefSkill';
-      readonly ref: QualifiedIdentifier;
-      readonly span: Span;
     };
+
+/**
+ * The skill a `skills { }` item names: `"code review"` and `review` alike.
+ * (`@lib::review` is refused by the parser, E_SEMANTIC_128.)
+ *
+ * Every consumer goes through this. The runtime once kept the quoted form only,
+ * so `skills { review }` was in the compiled prompt and absent from the prompt
+ * the runtime applied.
+ */
+export function skillItemName(item: SkillItem): string {
+  return item.kind === 'StringSkill' ? item.value : item.name.name;
+}
 
 export interface ConstraintBlock extends ASTNode {
   readonly kind: 'ConstraintBlock';
@@ -332,7 +431,24 @@ export interface CapabilityDeclaration extends ASTNode {
   readonly input: CapabilityShape | null;
   /** The shape the host must return. Validated **after** invocation. */
   readonly output: CapabilityShape | null;
+  /**
+   * Who declared it, which decides its implementation key (ADR-040):
+   * `file` for a top-level `capability` or `fn`; the persona or interface
+   * whose body held the `fn` otherwise. `redefines` is true when that
+   * persona's `fn` replaces one it inherits — its implementation is then its
+   * own, `capabilities/<Persona>/<name>.*`. An interface's `fn` is always
+   * keyed by its interface.
+   */
+  readonly origin: CapabilityOrigin;
 }
+
+export type CapabilityOrigin =
+  | { readonly kind: 'file' }
+  | {
+      readonly kind: 'persona' | 'interface';
+      readonly name: Identifier;
+      readonly redefines: boolean;
+    };
 
 /** An `input { }` or `output { }` shape: named fields with declared types. */
 export interface CapabilityShape extends ASTNode {
@@ -359,6 +475,150 @@ export interface CapabilityField extends ASTNode {
 export interface PersonaCapabilitiesDeclaration extends ASTNode {
   readonly kind: 'PersonaCapabilitiesDeclaration';
   readonly capabilities: readonly TypeReference[];
+}
+
+/**
+ * `access { path { … } url { … } subject: … }` — what a persona's capabilities
+ * may be **called with** (ADR-015).
+ *
+ * `tools.allowlist` decides which capability is offered; this decides which
+ * resource each may touch. Default deny: a kind with no block refuses every
+ * argument of that kind. Decided at the one place a model-produced resource
+ * crosses PCL's boundary — a capability argument, after shape validation and
+ * before the handler — by `src/access`, which the analyzer, the runtime and
+ * every target share.
+ */
+/**
+ * `approval { default within 15m  role("release-manager")  capability Deploy  rule
+ * prod_write within 5m  handover gaining }` — the actions that do not happen
+ * until their decider decides, and how long to wait (ADR-031, ADR-038).
+ *
+ * The timeout is never a constant of the code (D29): an entry's own `within`,
+ * else the block's `default within`, else the project's (`pcl.json`), else the
+ * persona is refused. A role names a function, never a person.
+ */
+export interface PersonaApprovalDeclaration extends ASTNode {
+  readonly kind: 'PersonaApprovalDeclaration';
+  readonly defaultWithin: DurationLiteral | null;
+  /** The block's decider, which an entry without one inherits. */
+  readonly decider: ApprovalDecider | null;
+  readonly entries: readonly ApprovalEntry[];
+}
+
+/**
+ * One action under approval: `capability Deploy`, `rule prod_write` (an access
+ * rule by its `as` name), `handover gaining`. `target` and `name` are the
+ * words as written; the analyzer checks them against the closed vocabulary.
+ */
+export interface ApprovalEntry extends ASTNode {
+  readonly kind: 'ApprovalEntry';
+  readonly target: Identifier;
+  readonly name: Identifier;
+  readonly within: DurationLiteral | null;
+  /** At most one; it replaces the block's (ADR-038). */
+  readonly decider: ApprovalDecider | null;
+}
+
+/**
+ * Who decides an approval (ADR-038): a human holding a role, another declared
+ * persona, or the human driving the session.
+ */
+export type ApprovalDecider = ApprovalRole | ApprovalAgent | ApprovalRequester;
+
+/** `role("release-manager")` — who may decide, as a function (ADR-031 D30). */
+export interface ApprovalRole extends ASTNode {
+  readonly kind: 'ApprovalRole';
+  readonly value: StringLiteral;
+}
+
+/**
+ * `agent(SafetyReviewer)` — a declared persona decides, as a filter and never
+ * as human oversight (ADR-038). The name resolves like `escalate(P, N)`.
+ */
+export interface ApprovalAgent extends ASTNode {
+  readonly kind: 'ApprovalAgent';
+  readonly persona: Identifier;
+}
+
+/** `requester` — the human driving the session confirms (ADR-038 Q2). */
+export interface ApprovalRequester extends ASTNode {
+  readonly kind: 'ApprovalRequester';
+}
+
+export interface PersonaAccessDeclaration extends ASTNode {
+  readonly kind: 'PersonaAccessDeclaration';
+  readonly blocks: readonly AccessKindBlock[];
+  /** `subject: verified_by "id" on_request` (ADR-015 D7). */
+  readonly subjects: readonly AccessSubjectDeclaration[];
+  /** `audit_values: true` — the audit event carries the value (D9). */
+  readonly auditValues: BooleanLiteral | null;
+}
+
+/** `path { … }`, `resource ticket { … }` — the rules for one kind. */
+export interface AccessKindBlock extends ASTNode {
+  readonly kind: 'AccessKindBlock';
+  /** The resource kind as written; the analyzer checks the vocabulary. */
+  readonly resource: Identifier;
+  /** `resource K` names a host namespace; null on every other kind. */
+  readonly namespace: Identifier | null;
+  readonly settings: readonly AccessSetting[];
+  readonly rules: readonly AccessRuleDeclaration[];
+}
+
+/** `platform: posix`, `path_case: insensitive`, `vocabulary ["a", "b"]`. */
+export interface AccessSetting extends ASTNode {
+  readonly kind: 'AccessSetting';
+  readonly name: Identifier;
+  readonly value: Identifier | readonly StringLiteral[];
+}
+
+/**
+ * `allow read under "/srv" resolve_with "fs.inside" as project_read`.
+ *
+ * The clauses are a conjunction. Order inside a block does not matter; the
+ * decision order is fixed by the language: deny, then allow, then refuse.
+ */
+export interface AccessRuleDeclaration extends ASTNode {
+  readonly kind: 'AccessRuleDeclaration';
+  readonly effect: 'allow' | 'deny';
+  /** `read` / `write` on a path rule; null applies to both. */
+  readonly mode: Identifier | null;
+  readonly clauses: readonly AccessClauseDeclaration[];
+  readonly resolver: StringLiteral | null;
+  readonly name: Identifier | null;
+}
+
+/** One predicate: its word, and the operand it takes. */
+export interface AccessClauseDeclaration extends ASTNode {
+  readonly kind: 'AccessClauseDeclaration';
+  readonly predicate: Identifier;
+  readonly operand: AccessOperand | null;
+}
+
+export type AccessOperand =
+  | StringLiteral
+  | NumberLiteral
+  | AccessRangeOperand
+  | AccessListOperand;
+
+/** `1024..65535`. */
+export interface AccessRangeOperand extends ASTNode {
+  readonly kind: 'AccessRangeOperand';
+  readonly min: NumberLiteral;
+  readonly max: NumberLiteral;
+}
+
+/** `["https", "wss"]`, `[443, 8000..8080]`. */
+export interface AccessListOperand extends ASTNode {
+  readonly kind: 'AccessListOperand';
+  readonly items: readonly (StringLiteral | NumberLiteral | AccessRangeOperand)[];
+}
+
+/** `subject: verified_by "scope.in-domain" on_request`. */
+export interface AccessSubjectDeclaration extends ASTNode {
+  readonly kind: 'AccessSubjectDeclaration';
+  readonly verifier: StringLiteral;
+  readonly stage: Identifier;
 }
 
 /**
@@ -497,11 +757,33 @@ export interface PersonaOnStreamDeclaration extends ASTNode {
   readonly mode: 'auto' | 'buffer' | 'refuse';
 }
 
+/**
+ * `@onActivate(notify)` — a lifecycle hook naming the capability it triggers
+ * (ADR-027 D1). The computation lives in the project, like a `fn`'s.
+ *
+ * `body` is set only for the refused form `@onActivate { … }` (or
+ * `@onError(e) { … }`), so the analyzer can refuse it on the block
+ * (`E_SEMANTIC_075`); `capability` is then null.
+ */
 export interface HookDeclaration extends ASTNode {
   readonly kind: 'HookDeclaration';
   readonly hookType: HookType;
-  readonly parameters: readonly Parameter[];
-  readonly body: BlockStatement;
+  readonly capability: Identifier | null;
+  readonly body: BlockStatement | null;
+}
+
+/**
+ * `risk: high because "writes to production"` on a persona, a team or a
+ * workflow (ADR-030). `written` is the spelling as written (`minimal`,
+ * `limited`, …); `level` its canonical level, null when the spelling is in
+ * neither vocabulary or names a prohibited practice — the analyzer refuses
+ * both (`E_SEMANTIC_090`, `E_SEMANTIC_093`).
+ */
+export interface RiskDeclaration extends ASTNode {
+  readonly kind: 'RiskDeclaration';
+  readonly written: Identifier;
+  readonly level: RiskLevel | null;
+  readonly because: StringLiteral | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -530,8 +812,11 @@ export type TeamMember =
   | TeamConflictDeclaration
   | TeamDelegateDeclaration
   | TeamWeightsDeclaration
+  | TeamTopicDeclaration
+  | TeamTimeoutDeclaration
   | PropertyDeclaration
   | HookDeclaration
+  | RiskDeclaration
   | ImperativeMember;
 
 export interface TeamMembersDeclaration extends ASTNode {
@@ -547,6 +832,32 @@ export interface TeamPrimaryDeclaration extends ASTNode {
 export interface TeamMergeDeclaration extends ASTNode {
   readonly kind: 'TeamMergeDeclaration';
   readonly mode: MergeModeNode;
+}
+
+/**
+ * `topic: "the release plan"` — the subject `merge: debate` presents its
+ * positions under (ADR-028 D7).
+ *
+ * `TeamConfig.topic` was read by the debate merge and settable only by a
+ * command (`/persona topic=…`) or by the `merge: { topic: … }` block, which no
+ * loader ever read: a file had no applied way to say what its team debates.
+ */
+export interface TeamTopicDeclaration extends ASTNode {
+  readonly kind: 'TeamTopicDeclaration';
+  readonly topic: StringLiteral;
+}
+
+/**
+ * `timeout: 45s` — the per-attempt budget of one member, and of a custom
+ * merge strategy (ADR-028 D6, D7).
+ *
+ * `TeamConfig.timeout` bounded every member attempt and had no file spelling:
+ * only the `merge: { timeout: … }` block named it, and that block was never
+ * read, so every loaded team ran on the 30 s default whatever it declared.
+ */
+export interface TeamTimeoutDeclaration extends ASTNode {
+  readonly kind: 'TeamTimeoutDeclaration';
+  readonly duration: DurationLiteral;
 }
 
 export interface TeamQuorumDeclaration extends ASTNode {
@@ -705,8 +1016,10 @@ export type WorkflowMember =
   | WorkflowConditionDeclaration
   | WorkflowGatesDeclaration
   | WorkflowOnFailureDeclaration
+  | WorkflowRequestDeclaration
   | PropertyDeclaration
   | HookDeclaration
+  | RiskDeclaration
   | ImperativeMember;
 
 export interface WorkflowInputDeclaration extends ASTNode {
@@ -769,6 +1082,38 @@ export interface WorkflowGateBinding extends ASTNode {
 }
 
 /**
+ * `request { topic: "billing" }` — the request metadata a workflow serves,
+ * as **defaults** (ADR-019 D1).
+ *
+ * The run's metadata are the caller's values overlaid field by field on these,
+ * resolved once before the first step and frozen for the whole run (D2): no
+ * step, round, retry or escalation can write them. They are what a
+ * `route(R)` step dispatches on, and what a persona or team step receives as
+ * its message metadata.
+ *
+ * Named `request` and not `metadata` because `metadata: { … }` is already the
+ * ARAL manifest section of a persona — one word, one sense.
+ */
+export interface WorkflowRequestDeclaration extends ASTNode {
+  readonly kind: 'WorkflowRequestDeclaration';
+  readonly fields: readonly WorkflowRequestField[];
+}
+
+/**
+ * One field of `request { }`, as written. The parser decides nothing: an
+ * unknown field, a value outside the priority vocabulary, or a list where the
+ * field holds one value is the analyzer's to refuse (`E_SEMANTIC_051`, the
+ * router's own code — one vocabulary, one diagnostic).
+ */
+export interface WorkflowRequestField extends ASTNode {
+  readonly kind: 'WorkflowRequestField';
+  readonly field: Identifier;
+  readonly values: readonly RouterPredicateValue[];
+  /** True when the value was written as a list, `[ … ]`. */
+  readonly list: boolean;
+}
+
+/**
  * `on_failure: fail` or `on_failure: escalate(Persona, N)`.
  * `maxRounds` is null only when the source omits the bound; the semantic
  * analyzer rejects that and the runtime refuses to run it.
@@ -809,13 +1154,41 @@ export type WorkflowExpression =
   | WorkflowComposeExpr
   | WorkflowBreakStmt
   | WorkflowContinueStmt
-  | WorkflowGateExpr;
+  | WorkflowGateExpr
+  | WorkflowRouteExpr
+  | WorkflowApprovalExpr;
+
+/**
+ * `route(Support)`: the router selects one persona or team from the run's
+ * frozen request metadata, and that target runs with the step's input
+ * (ADR-019 D3). The step behaves exactly as if the target had been written in
+ * its place; routing happens once per step occurrence, before the first
+ * attempt, so retry and escalation replay the chosen target (D4).
+ */
+export interface WorkflowRouteExpr extends ASTNode {
+  readonly kind: 'WorkflowRouteExpr';
+  readonly router: Identifier;
+}
 
 /**
  * `gate(types, tests)`: a step that passes its input through unchanged when
  * every named gate passes, and fails otherwise. Names refer to the bindings of
  * the workflow's `gates` block.
  */
+/**
+ * `approval("release to production", 30m, role("release-manager"))`: the run
+ * holds until its decider decides (ADR-031, ADR-038). Refused or timed out,
+ * the step fails the run — never routed by `on_failure`, never recovered by
+ * `fallback` (D31). `within` may be omitted when the project declares a
+ * default (`pcl.json`); with none anywhere the workflow is refused.
+ */
+export interface WorkflowApprovalExpr extends ASTNode {
+  readonly kind: 'WorkflowApprovalExpr';
+  readonly reason: StringLiteral;
+  readonly within: DurationLiteral | null;
+  readonly decider: ApprovalDecider | null;
+}
+
 export interface WorkflowGateExpr extends ASTNode {
   readonly kind: 'WorkflowGateExpr';
   readonly gates: readonly Identifier[];
@@ -946,7 +1319,56 @@ export type MergeModeNode =
       readonly mode: MergeMode;
       readonly span: Span;
     }
+  | CustomMergeModeNode
+  | MergeModeWithArgumentsNode
   | MergeConfigNode;
+
+/**
+ * `merge: debate(rounds: 3, consensus: 0.7)` — a built-in mode written with
+ * arguments (ADR-028 D12).
+ *
+ * The spelling was taught by the documentation and was a parse error
+ * ("Expected property name"). No built-in mode reads a parameter — `debate`
+ * presents each answer once and has no rounds, and no mode computes an
+ * agreement score — so the node exists to be **refused precisely**, argument
+ * by argument (E_SEMANTIC_081), instead of either failing to parse or being
+ * accepted and ignored.
+ */
+export interface MergeModeWithArgumentsNode extends ASTNode {
+  readonly kind: 'MergeModeWithArguments';
+  readonly mode: MergeMode;
+  readonly arguments: readonly MergeArgument[];
+}
+
+/** `rounds: 3`, or a positional `3` (`name` null). */
+export interface MergeArgument extends ASTNode {
+  readonly kind: 'MergeArgument';
+  readonly name: Identifier | null;
+  readonly value: Expression;
+}
+
+/**
+ * `merge: custom(Synthesize)` — a merge strategy implemented in the project
+ * (ADR-028).
+ *
+ * A strategy is a computation, so it never lives in the file (ADR-025): the
+ * file names it, and the implementation is found by that name exactly as a
+ * `fn` is (ADR-026 D4) — `capabilities/Synthesize.ts`, or registered by the
+ * host. The node counts every argument written so that `custom`, `custom()`
+ * and `custom(A, B)` are refused (E_SEMANTIC_081) rather than parsed into a
+ * strategy the author did not write.
+ */
+export interface CustomMergeModeNode extends ASTNode {
+  readonly kind: 'CustomMergeMode';
+  readonly mode: 'custom';
+  /**
+   * The strategy named between the parentheses. Null when nothing is written,
+   * or when the first argument is not a bare name.
+   */
+  readonly strategy: Identifier | null;
+  /** Arguments written between the parentheses. Exactly one is valid. */
+  readonly argumentCount: number;
+}
 
 export interface MergeConfigNode extends ASTNode {
   readonly kind: 'MergeConfigNode';
@@ -989,12 +1411,17 @@ export interface InterfaceDeclaration extends ASTNode {
   readonly members: readonly InterfaceMember[];
 }
 
+/** A member of an object type, `{ a: String, b?: Int }`. */
+export type ObjectTypeMember = PropertySignature | MethodSignature | IndexSignature;
+
+/**
+ * A member of an interface body. `fn` is a capability every implementer
+ * inherits (ADR-040 D1); an index signature, a bare method and `readonly` parse
+ * so that each is refused by name (`E_SEMANTIC_131`), never accepted inert.
+ */
 export type InterfaceMember =
-  | PropertySignature
-  | MethodSignature
-  | IndexSignature
-  | CallSignature
-  | ConstructSignature
+  | ObjectTypeMember
+  | MethodDeclaration
   | InterfaceContractDeclaration;
 
 /**
@@ -1033,20 +1460,6 @@ export interface IndexSignature extends ASTNode {
   readonly readonly: boolean;
   readonly parameter: Parameter;
   readonly type: TypeNode;
-}
-
-export interface CallSignature extends ASTNode {
-  readonly kind: 'CallSignature';
-  readonly typeParameters: readonly TypeParameter[];
-  readonly parameters: readonly Parameter[];
-  readonly returnType: TypeNode;
-}
-
-export interface ConstructSignature extends ASTNode {
-  readonly kind: 'ConstructSignature';
-  readonly typeParameters: readonly TypeParameter[];
-  readonly parameters: readonly Parameter[];
-  readonly returnType: TypeNode;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1241,15 +1654,8 @@ export type TypeNode =
   | IntersectionType
   | ArrayType
   | TupleType
-  | FunctionType
   | ObjectType
   | LiteralType
-  | ConditionalType
-  | MappedType
-  | TemplateLiteralType
-  | InferType
-  | KeyofType
-  | TypeofType
   | ParenthesizedType;
 
 export interface TypeReference extends ASTNode {
@@ -1278,22 +1684,9 @@ export interface TupleType extends ASTNode {
   readonly elements: readonly TypeNode[];
 }
 
-export interface FunctionType extends ASTNode {
-  readonly kind: 'FunctionType';
-  readonly typeParameters: readonly TypeParameter[];
-  readonly parameters: readonly ParameterType[];
-  readonly returnType: TypeNode;
-}
-
-export interface ParameterType extends ASTNode {
-  readonly kind: 'ParameterType';
-  readonly name: Identifier | null;
-  readonly type: TypeNode;
-}
-
 export interface ObjectType extends ASTNode {
   readonly kind: 'ObjectType';
-  readonly members: readonly InterfaceMember[];
+  readonly members: readonly ObjectTypeMember[];
 }
 
 export interface LiteralType extends ASTNode {
@@ -1301,47 +1694,14 @@ export interface LiteralType extends ASTNode {
   readonly literal: StringLiteral | NumberLiteral | BooleanLiteral;
 }
 
-export interface ConditionalType extends ASTNode {
-  readonly kind: 'ConditionalType';
-  readonly checkType: TypeNode;
-  readonly extendsType: TypeNode;
-  readonly trueType: TypeNode;
-  readonly falseType: TypeNode;
-}
-
-export interface MappedType extends ASTNode {
-  readonly kind: 'MappedType';
-  readonly typeParameter: Identifier;
-  readonly constraint: TypeNode;
-  readonly optional: '+?' | '-?' | '?' | null;
-  readonly type: TypeNode;
-}
-
-export interface TemplateLiteralType extends ASTNode {
-  readonly kind: 'TemplateLiteralType';
-  readonly spans: readonly TemplateLiteralTypeSpan[];
-}
-
-export interface TemplateLiteralTypeSpan extends ASTNode {
-  readonly kind: 'TemplateLiteralTypeSpan';
-  readonly type: TypeNode | null;
-  readonly text: string;
-}
-
-export interface InferType extends ASTNode {
-  readonly kind: 'InferType';
-  readonly typeParameter: Identifier;
-}
-
-export interface KeyofType extends ASTNode {
-  readonly kind: 'KeyofType';
-  readonly type: TypeNode;
-}
-
-export interface TypeofType extends ASTNode {
-  readonly kind: 'TypeofType';
-  readonly expression: Expression;
-}
+/*
+ * `ConditionalType`, `MappedType`, `TemplateLiteralType`, `InferType`,
+ * `KeyofType` and `TypeofType` were removed on 2026-10-18. The parser built
+ * the last three and nothing built the first three; the analyzer resolved all
+ * six to `Any`, so a type that read as precise checked nothing. `keyof`,
+ * `typeof` and `infer` are now refused at parse time (E_PARSE_003), as a
+ * function type is: a PCL type is written out, never computed.
+ */
 
 export interface ParenthesizedType extends ASTNode {
   readonly kind: 'ParenthesizedType';
@@ -1376,7 +1736,6 @@ export type Expression =
   | MatchExpression
   | IfExpression
   | CommandExpression
-  | PersonaLiteralExpression
   | ParenthesizedExpression
   | SpreadElement
   | TemplateLiteral;
@@ -1635,11 +1994,6 @@ export interface CommandExpression extends ASTNode {
   readonly command: CommandStatement;
 }
 
-export interface PersonaLiteralExpression extends ASTNode {
-  readonly kind: 'PersonaLiteralExpression';
-  readonly id: Identifier;
-}
-
 export interface ParenthesizedExpression extends ASTNode {
   readonly kind: 'ParenthesizedExpression';
   readonly expression: Expression;
@@ -1828,7 +2182,9 @@ export interface ActivationCommand extends ASTNode {
     | 'clear'
     | 'reset'
     | 'spawn'
-    | 'isolate';
+    | 'isolate'
+    /** `handover A -> B` (ADR-016 D4): `targets` is `[from, to]`. */
+    | 'handover';
   readonly targets: readonly PersonaReference[];
   readonly options: readonly CommandOption[];
   readonly count: NumberLiteral | null;
@@ -1860,7 +2216,12 @@ export interface TeamCommand extends ASTNode {
     | 'show'
     | 'create'
     | 'edit'
-    | 'delete';
+    | 'delete'
+    /**
+     * `team handover A -> B X=Y` (ADR-016 D7): `target` is `A`, the first
+     * option (valueless) names `B`, and each later one maps a member.
+     */
+    | 'handover';
   readonly target: Identifier | null;
   readonly options: readonly CommandOption[];
   readonly body: TeamBody | null;
@@ -2005,27 +2366,123 @@ export interface QueryCommand extends ASTNode {
   readonly name: Identifier | null;
 }
 
+/**
+ * A PQL query (ADR-036): `[WITH name AS (SELECT …), …] SELECT …`.
+ *
+ * Names are not resolved here — `src/commands/pql/analyze.ts` resolves every
+ * table, column and relation against a closed schema before a row is read.
+ */
 export interface PQLStatement extends ASTNode {
   readonly kind: 'PQLStatement';
-  readonly columns: readonly Identifier[] | '*';
-  readonly table: 'personas' | 'teams' | 'workflows' | 'skills' | 'registries';
+  /** Non-recursive common table expressions, in declaration order. */
+  readonly ctes: readonly PQLCommonTableExpression[];
+  readonly select: PQLSelect;
+}
+
+export interface PQLCommonTableExpression extends ASTNode {
+  readonly kind: 'PQLCommonTableExpression';
+  readonly name: Identifier;
+  readonly select: PQLSelect;
+}
+
+export interface PQLSelect extends ASTNode {
+  readonly kind: 'PQLSelect';
+  readonly items: readonly PQLSelectItem[];
+  readonly from: PQLSource;
+  readonly joins: readonly PQLJoin[];
   readonly where: PQLCondition | null;
+  readonly groupBy: readonly PQLColumnRef[];
+  readonly having: PQLCondition | null;
   readonly orderBy: readonly PQLOrderBy[];
   readonly limit: NumberLiteral | null;
   readonly offset: NumberLiteral | null;
 }
 
-export interface PQLCondition extends ASTNode {
-  readonly kind: 'PQLCondition';
-  readonly left: Identifier;
+/** A table or a CTE in `FROM` / `JOIN`, with its optional alias. */
+export interface PQLSource extends ASTNode {
+  readonly kind: 'PQLSource';
+  readonly name: Identifier;
+  readonly alias: Identifier | null;
+}
+
+/** `[INNER | LEFT] JOIN source ON a == b` — an equi-join, nothing else. */
+export interface PQLJoin extends ASTNode {
+  readonly kind: 'PQLJoin';
+  readonly type: 'inner' | 'left';
+  readonly source: PQLSource;
+  readonly left: PQLColumnRef;
+  readonly right: PQLColumnRef;
+}
+
+export type PQLSelectItem = PQLStar | PQLSelectExpression;
+
+/** `*` or `alias.*`. */
+export interface PQLStar extends ASTNode {
+  readonly kind: 'PQLStar';
+  readonly qualifier: Identifier | null;
+}
+
+export interface PQLSelectExpression extends ASTNode {
+  readonly kind: 'PQLSelectExpression';
+  readonly expression: PQLColumnRef | PQLAggregate | PQLWindow;
+  readonly alias: Identifier | null;
+}
+
+/** `column` or `qualifier.column`. */
+export interface PQLColumnRef extends ASTNode {
+  readonly kind: 'PQLColumnRef';
+  readonly qualifier: Identifier | null;
+  readonly column: Identifier;
+}
+
+export type PQLAggregateFunction = 'COUNT' | 'SUM' | 'AVG' | 'MIN' | 'MAX';
+
+/** `COUNT(*)` (argument null) or `FN(column)`. */
+export interface PQLAggregate extends ASTNode {
+  readonly kind: 'PQLAggregate';
+  readonly fn: PQLAggregateFunction;
+  readonly argument: PQLColumnRef | null;
+}
+
+/** `FN(…) OVER ([PARTITION BY …] [ORDER BY …])`. */
+export interface PQLWindow extends ASTNode {
+  readonly kind: 'PQLWindow';
+  readonly fn: 'ROW_NUMBER' | 'RANK' | 'DENSE_RANK' | PQLAggregateFunction;
+  readonly argument: PQLColumnRef | null;
+  readonly partitionBy: readonly PQLColumnRef[];
+  readonly orderBy: readonly PQLOrderBy[];
+}
+
+export type PQLCondition = PQLLogical | PQLNot | PQLComparison;
+
+export interface PQLLogical extends ASTNode {
+  readonly kind: 'PQLLogical';
+  readonly op: 'AND' | 'OR';
+  readonly left: PQLCondition;
+  readonly right: PQLCondition;
+}
+
+export interface PQLNot extends ASTNode {
+  readonly kind: 'PQLNot';
+  readonly operand: PQLCondition;
+}
+
+/**
+ * `operand op literal` or `operand op column` (ADR-036 A1). `IS NULL` /
+ * `IS NOT NULL` are read as `== null` / `!= null`: one node, one meaning. An
+ * aggregate operand is legal in `HAVING` only.
+ */
+export interface PQLComparison extends ASTNode {
+  readonly kind: 'PQLComparison';
+  readonly left: PQLColumnRef | PQLAggregate;
   readonly op: ComparisonOp;
-  readonly right: Expression;
-  readonly next: { logic: 'AND' | 'OR'; condition: PQLCondition } | null;
+  /** A literal, or a column: a bare word on the right is a column. */
+  readonly right: Expression | PQLColumnRef;
 }
 
 export interface PQLOrderBy extends ASTNode {
   readonly kind: 'PQLOrderBy';
-  readonly column: Identifier;
+  readonly key: PQLColumnRef;
   readonly direction: 'ASC' | 'DESC';
 }
 
@@ -2073,7 +2530,13 @@ export interface Modifier extends ASTNode {
     | 'async'
     | 'static'
     | 'abstract'
-    | 'final';
+    | 'final'
+    /**
+     * Optional before a `fn` that redefines an inherited one (ADR-040
+     * addendum): the same program with or without it, and refused
+     * (`E_SEMANTIC_133`) where nothing is inherited to redefine.
+     */
+    | 'override';
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2102,6 +2565,101 @@ export interface ASTVisitor<T = void> {
   visitCommandStatement?(node: CommandStatement): T;
   visitWorkflowExpression?(node: WorkflowExpression): T;
   visitDefault?(node: ASTNode): T;
+}
+
+/** The value of one literal type: `"success"`, `404`, `true`. */
+export type LiteralTypeValue = string | number | boolean;
+
+/**
+ * The values a type admits when it is written as literals only — `"a"`,
+ * `"a" | "b"`, `(1 | 2)` — or null for any other type.
+ *
+ * One reading, shared by the analyzer (assignability, duplicates), the tool
+ * schema (`enum` / `const`), the runtime check of capability arguments and
+ * results, and the writers: a literal set read two ways would let the schema
+ * offer a value the runtime refuses.
+ */
+export function literalValuesOf(
+  type: TypeNode
+): readonly LiteralTypeValue[] | null {
+  switch (type.kind) {
+    case 'LiteralType':
+      return [type.literal.value];
+    case 'ParenthesizedType':
+      return literalValuesOf(type.type);
+    case 'UnionType': {
+      const values: LiteralTypeValue[] = [];
+      for (const member of type.types) {
+        const inner = literalValuesOf(member);
+        if (inner === null) return null;
+        values.push(...inner);
+      }
+      return values;
+    }
+    default:
+      return null;
+  }
+}
+
+/** A literal set as PCL source: `"a" | "b"`, `404`, `true | false`. */
+export function literalSetSource(values: readonly LiteralTypeValue[]): string {
+  return values
+    .map((value) =>
+      typeof value === 'string' ? JSON.stringify(value) : String(value)
+    )
+    .join(' | ');
+}
+
+/**
+ * The sub-expressions of a workflow expression, for any traversal.
+ *
+ * Exhaustive over the union: a new expression kind fails to compile here
+ * rather than being skipped, in silence, by every traversal that relies on
+ * it — the class of defect that hid six `skill` body branches. One function,
+ * so the analyzer and the runtime cannot disagree about what a workflow
+ * contains. A `::` operand written as a bare name is an `Identifier`, not an
+ * expression, and is left to the caller.
+ */
+export function workflowChildExpressions(
+  expr: WorkflowExpression
+): readonly WorkflowExpression[] {
+  switch (expr.kind) {
+    case 'WorkflowSequenceExpr':
+    case 'WorkflowAccumulateExpr':
+      return expr.steps;
+    case 'WorkflowParallelExpr':
+    case 'WorkflowChoiceExpr':
+      return expr.branches;
+    case 'WorkflowGroupExpr':
+      return [expr.expr];
+    case 'WorkflowConditionalExpr':
+      return expr.else ? [expr.then, expr.else] : [expr.then];
+    case 'WorkflowLoopExpr':
+      return [expr.body];
+    case 'WorkflowAsyncPipeExpr':
+    case 'WorkflowBidirectionalExpr':
+      return [expr.left, expr.right];
+    case 'WorkflowTransformExpr':
+      return [expr.input, expr.output];
+    case 'WorkflowComposeExpr':
+      return expr.workflows.filter(
+        (operand): operand is WorkflowExpression =>
+          operand.kind !== 'Identifier'
+      );
+    case 'WorkflowPersonaRef':
+    case 'WorkflowGateExpr':
+    case 'WorkflowRouteExpr':
+    case 'WorkflowApprovalExpr':
+    case 'WorkflowCallExpr':
+    case 'WorkflowMergeExpr':
+    case 'WorkflowBreakStmt':
+    case 'WorkflowContinueStmt':
+      return [];
+    default: {
+      const unhandled: never = expr;
+      return unhandled;
+    }
+  }
 }
 
 /**

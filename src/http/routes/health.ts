@@ -11,9 +11,10 @@
  * @version 1.0.0
  */
 
-import { Request, Response, Router } from 'express';
+import { Request, RequestHandler, Response, Router } from 'express';
 import { getHealthAggregator } from '../../observability/health.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
+import { getStringParam } from '../utils/params.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -21,8 +22,16 @@ import { sendOperationalFailure } from '../utils/route-error.js';
 
 /**
  * Create enhanced health routes
+ *
+ * `liveness` and `readiness` answer anyone: they are what an orchestrator
+ * probes, and requiring a token would break the probe. `status` and
+ * `components` describe every component and why it is unhealthy - the map an
+ * attacker would draw first - so they sit behind `detailGuard`, which the API
+ * router sets to the operator gate.
  */
-export function createHealthRoute(): Router {
+export function createHealthRoute(
+  detailGuard: readonly RequestHandler[] = []
+): Router {
   const router = Router();
   const aggregator = getHealthAggregator();
 
@@ -108,7 +117,7 @@ export function createHealthRoute(): Router {
    *
    * Returns comprehensive health information
    */
-  router.get('/status', async (req: Request, res: Response) => {
+  router.get('/status', ...detailGuard, async (req: Request, res: Response) => {
     try {
       const health = await aggregator.checkAll();
 
@@ -140,10 +149,11 @@ export function createHealthRoute(): Router {
    */
   router.get(
     '/components/:component',
+    ...detailGuard,
     async (req: Request, res: Response): Promise<void> => {
       try {
         const { component } = req.params;
-        const comp = Array.isArray(component) ? component[0] : component;
+        const comp = getStringParam(component);
         const componentHealth = await aggregator.checkComponent(comp);
 
         if (!componentHealth) {
@@ -188,7 +198,7 @@ export function createHealthRoute(): Router {
    * GET /health/components
    * List all registered components
    */
-  router.get('/components', (req: Request, res: Response) => {
+  router.get('/components', ...detailGuard, (req: Request, res: Response) => {
     try {
       const components = aggregator.getComponents();
 

@@ -37,31 +37,23 @@ export interface MemoryQuery {
 }
 
 /**
- * Long-term memory storage configuration
+ * Long-term memory configuration (ADR-020 D8).
+ *
+ * No `persistToDisk` and no `diskPath`: persistence is a `MemoryPersistence`
+ * handed to `MemoryStorage`, and there is none unless a persona declares
+ * `memory { store: disk(…) }`. No decay: retention (`ttl`) is the only thing
+ * that ages an entry.
  */
 export interface MemoryStorageConfig {
   enabled: boolean;
   maxEntries: number; // Maximum entries per persona
-  ttl: number; // Time-to-live in milliseconds (0 = no expiration)
-  persistToDisk: boolean;
-  diskPath?: string;
-  compressionEnabled: boolean;
-  importanceDecay: boolean; // Decay importance over time
-  decayRate: number; // Decay factor per day (0-1)
+  ttl: number; // Retention in milliseconds (0 = kept until erased)
 }
 
-/**
- * Default memory storage configuration
- */
 export const DEFAULT_MEMORY_STORAGE_CONFIG: MemoryStorageConfig = {
   enabled: true,
   maxEntries: 10000,
-  ttl: 30 * 24 * 60 * 60 * 1000, // 30 days
-  persistToDisk: true,
-  diskPath: './.pcl/memory',
-  compressionEnabled: true,
-  importanceDecay: true,
-  decayRate: 0.95, // 5% decay per day
+  ttl: 0,
 };
 
 /**
@@ -116,47 +108,6 @@ export interface ContextSummary {
 }
 
 /**
- * Knowledge entry shared across personas
- */
-export interface KnowledgeEntry {
-  id: string;
-  sourcePersonaId: string;
-  timestamp: number;
-  type: 'fact' | 'pattern' | 'solution' | 'best-practice';
-  content: string;
-  context: string; // Original context where knowledge was discovered
-  confidence: number; // 0-1 score
-  usageCount: number;
-  lastUsed: number;
-  tags: string[];
-  relatedEntries: string[]; // IDs of related knowledge entries
-}
-
-/**
- * Cross-persona knowledge sharing configuration
- */
-export interface KnowledgeSharingConfig {
-  enabled: boolean;
-  autoShare: boolean; // Automatically share high-confidence knowledge
-  shareThreshold: number; // Confidence threshold for auto-sharing (0-1)
-  maxEntries: number;
-  ttl: number; // Time-to-live in milliseconds
-  relevanceScoring: boolean;
-}
-
-/**
- * Default knowledge sharing configuration
- */
-export const DEFAULT_KNOWLEDGE_SHARING_CONFIG: KnowledgeSharingConfig = {
-  enabled: true,
-  autoShare: true,
-  shareThreshold: 0.8,
-  maxEntries: 5000,
-  ttl: 60 * 24 * 60 * 60 * 1000, // 60 days
-  relevanceScoring: true,
-};
-
-/**
  * Conversation thread
  */
 export interface ConversationThread {
@@ -186,7 +137,9 @@ export interface ThreadConfig {
  */
 export const DEFAULT_THREAD_CONFIG: ThreadConfig = {
   enabled: true,
-  autoSummarize: true,
+  // Off: a timer that writes fabricated summaries is never on by default
+  // (ADR-020; decision of 2026-10-11). `threads: topic` runs without it.
+  autoSummarize: false,
   inactivityThreshold: 30 * 60 * 1000, // 30 minutes
   maxThreads: 50,
   maxMessagesPerThread: 100,
@@ -265,44 +218,6 @@ export interface DeduplicationResult {
 }
 
 /**
- * Comprehensive memory and context configuration
- */
-export interface MemoryContextConfig {
-  memory: MemoryStorageConfig;
-  contextWindow: ContextWindowConfig;
-  knowledgeSharing: KnowledgeSharingConfig;
-  threading: ThreadConfig;
-  prioritization: PrioritizationConfig;
-}
-
-/**
- * What a caller may pass to `MemoryManager`.
- *
- * Each section is partial: every subsystem merges its own defaults, so
- * `{ memory: { maxEntries: 100 } }` is a complete instruction. `Partial<
- * MemoryContextConfig>` said each section had to arrive whole, which is why the
- * constructor needed a cast.
- */
-export interface MemoryContextConfigInput {
-  memory?: Partial<MemoryStorageConfig>;
-  contextWindow?: Partial<ContextWindowConfig>;
-  knowledgeSharing?: Partial<KnowledgeSharingConfig>;
-  threading?: Partial<ThreadConfig>;
-  prioritization?: Partial<PrioritizationConfig>;
-}
-
-/**
- * Default memory and context configuration
- */
-export const DEFAULT_MEMORY_CONTEXT_CONFIG: MemoryContextConfig = {
-  memory: DEFAULT_MEMORY_STORAGE_CONFIG,
-  contextWindow: DEFAULT_CONTEXT_WINDOW_CONFIG,
-  knowledgeSharing: DEFAULT_KNOWLEDGE_SHARING_CONFIG,
-  threading: DEFAULT_THREAD_CONFIG,
-  prioritization: DEFAULT_PRIORITIZATION_CONFIG,
-};
-
-/**
  * Memory statistics
  */
 export interface MemoryStats {
@@ -326,15 +241,4 @@ export interface ContextStats {
   summaryCount: number;
   compressionRatio: number;
   deduplicatedCount: number;
-}
-
-/**
- * Knowledge sharing statistics
- */
-export interface KnowledgeStats {
-  totalEntries: number;
-  entriesByType: Record<KnowledgeEntry['type'], number>;
-  avgConfidence: number;
-  avgUsageCount: number;
-  topContributors: Array<{ personaId: string; contributions: number }>;
 }

@@ -1,0 +1,322 @@
+/**
+ * PCL showcase — one security-review pipeline, written with what PCL applies.
+ *
+ * Check it from this directory:   pcl check showcase.pcl
+ * Read what it compiles to:       pcl gen showcase.pcl --target prompt
+ *
+ * What changed, and why. The v1.0.0 version of this file (520 lines) was written
+ * in an imperative grammar: `fn` bodies, `let`, `try`/`catch`, `match`,
+ * `async`/`await`, decorators, `@onActivate { }` hooks and `@workflow run …`
+ * command lines. PCL refuses all of it (ADR-025): a construct is accepted only
+ * when its worst-case cost and its observable effect are known at compile time,
+ * and a configuration language has no use for a statement nothing reads. It
+ * never compiled, and a showcase that does not compile teaches the opposite of
+ * the language.
+ *
+ * Each v1.0.0 idea now has a declarative home:
+ *
+ *   control flow, try/catch      -> workflow `when`, `if … then … else`, `retry`,
+ *                                   `fallback`, `on_failure: escalate(P, N)`
+ *   loops                        -> `A <->(N) B`, `loop A times N`, `loop A until …`
+ *   computation in a `fn` body   -> `fn` signature here, implementation in this
+ *                                   project's capabilities/ folder (ADR-026)
+ *   `@onActivate { }` hooks      -> `@onActivate(capability)`: the hook names what it
+ *                                   triggers, the code lives in the project (ADR-027)
+ *   resource rights              -> `access { }` on the persona, over a typed `Path<read>`
+ *   locking a persona            -> `lock: "reason"`, declared in the file and nowhere else
+ *   enums / string unions        -> a union of literals, `"low" | "medium" | "high"`
+ *   decorators                   -> verify { } contracts and events on the runtime
+ *   `@activate`, `@workflow run` -> commands, which belong to `pcl repl`, not to a
+ *                                   file: see "Commands" at the bottom
+ *
+ * Because it declares `fn`, this file is checked inside its project: pcl.json
+ * next to it marks the root, and capabilities/ holds what the `fn` below run:
+ * analyze.ts and recorded.ts (in-process modules) and scan.cap.json (a
+ * subprocess: scan.py, JSON on stdin and stdout). The `@onComplete(recorded)`
+ * hook runs the same way. Copied alone to
+ * a directory without them, `pcl check` refuses it (E_SEMANTIC_061) and names
+ * the files it looked for.
+ *
+ * The host supplies the rest — providers (`anthropic`, `openai`), the
+ * `ManifestLookup` handler and the verifiers behind the two gates — because a
+ * PCL file never names something to execute. A runtime refuses to load the file
+ * until they are registered; `pcl check` does not look for them.
+ */
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 1. A TYPE names a shape — here the result a `fn` must return, with a literal set
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// A union of literals is a closed set: the runtime refuses "critical" where the
+// shape says "low" | "medium" | "high", and never rounds it to the nearest one.
+type Verdict = {
+  approved: Bool
+  findings: Array<String>
+  riskScore: Int
+  severity: "low" | "medium" | "high"
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 2. CAPABILITIES — what a persona may call, with the shape checked both ways
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// `fn` at the top level declares a capability; the code is capabilities/analyze.ts.
+// Arguments are validated before the call and the result after it, with no
+// coercion: `"7"` is not `7`.
+fn analyze(target: String, deep: Bool?) -> Verdict
+
+// `capability` is the same mechanism when the host application, not this
+// project, supplies the handler. A `fn` cannot carry a resource type (a tool
+// schema cannot), so a capability whose argument is a `Path<read>` is declared
+// this way; the persona's `access { }` block below governs it.
+capability ReadNote {
+  description: "Read one note of the project"
+  input { path: Path<read> }
+  output { text: String }
+}
+
+capability ManifestLookup {
+  description: "Look up one package in the project manifest"
+  input { package: String }
+  output { declared: Bool, range: String?, installed: String? }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 3. SKILLS — a contract fragment, composed with requires(...)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+skill EvidenceFirst {
+  category: "assurance"
+  instructions: "Separate what you verified from what you inferred, and name the evidence for every finding."
+  items: ["threat modelling", "control mapping"]
+
+  constraints {
+    // The arrow turns a sentence into a control: it names the contract below.
+    "never put a credential, key or token in the answer" -> secrets
+  }
+
+  verify { secrets: "output.no-secrets" }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 4. PERSONAS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+persona Auditor requires(EvidenceFirst) {
+  intent: "Find vulnerabilities in a target and report each with its evidence"
+  tone: vigilant
+  depth: thorough
+  verbosity: detailed
+  tier: deep
+  temperature: 0.1
+  max_tokens: 6000
+
+  skills {
+    "Threat modelling"
+    "Security code review"
+    "Zero-trust architecture"
+  }
+  tags: ["security", "review"]
+
+  // A `fn` inside a persona declares the capability AND grants it to this
+  // persona. The code is capabilities/scan.cap.json, which runs scan.py.
+  fn scan(url: String, depth: Int?) -> { findings: Array<String> }
+
+  // `analyze` and `ManifestLookup` are declared above; listing them grants them.
+  // Two rounds at most, so a send costs at most three model calls.
+  capabilities: [analyze, ReadNote, ManifestLookup]
+  max_capability_rounds: 2
+
+  // A right is over a resource, not a tool name. `ReadNote` may read under the
+  // project root only, and the host's `fs.realpath-inside-root` resolver (shipped
+  // with PCL) re-checks the path after symlinks are followed. Everything else —
+  // a path outside, a kind with no block — is refused, never coerced.
+  access {
+    path {
+      platform: posix
+      allow read under "/srv/project" resolve_with "fs.realpath-inside-root" as project_read
+      deny under "/srv/project/.git"
+    }
+  }
+
+  // A lifecycle hook names a capability, never a body (ADR-027). After this
+  // persona answers, `recorded` runs with { persona, content }: bounded to 10 s,
+  // validated in and out, audited by digest. Code: capabilities/recorded.ts.
+  fn recorded(persona: String, content: String) -> { ok: Bool }
+  @onComplete(recorded)
+
+  verify { tools: "output.tool-allowlist" }
+
+  constraints {
+    "never announce a tool outside the declared policy" -> tools
+    // Checked by the compiler: the field exists and the bound holds.
+    temperature <= 0.3
+    max_tokens <= 8000
+  }
+}
+
+// `extends` inherits intent, skills, tags and composed fragments. The contract
+// is NEVER inherited: this child must bind `secrets` and `tools` itself, to
+// verifiers of its own choosing, or it does not compile (E_SEMANTIC_033).
+persona Reviewer extends Auditor {
+  intent: "Challenge the Auditor's findings and say which ones do not hold"
+  tone: formal
+  depth: standard
+  verbosity: concise
+
+  verify {
+    secrets: "output.no-secrets"
+    tools: "output.tool-allowlist"
+  }
+}
+
+// An ensemble: two providers answer, a judge persona reconciles them. Three
+// model calls per send (N + 1), readable here. `tier` would conflict with a
+// providers block (E_SEMANTIC_046), so this persona picks its providers itself.
+persona Architect {
+  intent: "Judge whether the design contains the blast radius of a breach"
+  tone: pragmatic
+  depth: detailed
+
+  providers {
+    anthropic: 0.7
+    openai: 0.3
+    fuse: judge(Arbiter)
+    quorum: 0.7
+  }
+  verify { secrets: "output.no-secrets" }
+  constraints { "never put a credential in the answer" -> secrets }
+}
+
+persona Arbiter {
+  intent: "Reconcile candidate assessments, weighting each source as given"
+  // Sealed for the life of the runtime that loads it, and the reason is quoted
+  // in every refusal and audit event. A locked persona is never activated,
+  // deactivated, spawned or despawned, so it carries no @onActivate-style hook.
+  lock: "the judge's frame is fixed: nothing may reconfigure it mid-run"
+  tone: formal
+  tier: balanced
+  verify { secrets: "output.no-secrets" }
+  constraints { "never put a credential in the answer" -> secrets }
+}
+
+// A fallback chain: the next provider is tried only if the previous one failed.
+persona Publisher {
+  intent: "Write the release note for the approved change"
+  tone: formal
+  verbosity: concise
+  providers { anthropic, openai  order: fastest  retries: 2 }
+}
+
+// The failure persona: receives a failure report and returns a corrected input.
+persona Debugger {
+  intent: "Diagnose a failed check and return a corrected patch"
+  tier: deep
+}
+
+persona Developer {
+  intent: "Implement the requested change"
+  tier: balanced
+}
+
+// The cheap one: a fast model with its system prompt cached across repeated calls.
+persona Formatter {
+  intent: "Format the review summary"
+  tier: fast
+  prompt_cache: true
+}
+
+persona Triager {
+  intent: "Answer general questions about the review process"
+  tier: fast
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 5. TEAMS — how several answers become one
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// `weighted` picks the highest weight x confidence; the two require each other
+// (E_SEMANTIC_058) and every member needs a weight in (0, 1] (E_SEMANTIC_059).
+team Panel {
+  members: [Auditor, Reviewer, Architect]
+  merge: weighted
+  weights { Auditor: 0.5  Reviewer: 0.3  Architect: 0.2 }
+  conflict: Auditor > Reviewer > Architect
+}
+
+// `debate` combines: every answer is kept as a position instead of one being picked.
+team Roundtable {
+  members: [Auditor, Architect]
+  merge: debate
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 6. ROUTER — who answers, never what they may do
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Rules are read in order; the first whose predicates all match decides, and
+// the fallback makes dispatch total. A router confers no capability.
+router Intake {
+  rules: [
+    { priority: urgent, tags: ["incident"], route: Panel },
+    { tags: ["code", "debug"],              route: Developer },
+    { topic: ["audit", "review"],           route: Auditor }
+  ]
+  fallback: Triager
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 7. WORKFLOW — every operator, every bound readable before the run
+// ═══════════════════════════════════════════════════════════════════════════════
+
+workflow GovernedReview {
+  input: String
+  output: String
+
+  // Gates bind a local name to a verifier id the HOST registers. The file
+  // never holds a command. A failed gate is re-verified after escalation.
+  gates {
+    types: "typescript.typecheck"
+    tests: "typescript.test"
+  }
+
+  retry: { count: 2, delay: 1s, backoff: exponential, maxDelay: 30s }
+  on_failure: escalate(Debugger, 2)
+  timeout: 30m
+  fallback: Triager
+  // A precondition over the run input: when false, no step runs.
+  when: !isEmpty(input)
+
+  // Developer and the Auditor/Reviewer pair exchange at most 3 rounds; then
+  // two readings run in parallel, the gates check the evidence, the Panel
+  // decides, and the Formatter shapes the summary. Worst case is the sum of
+  // the bounds, which is why none of them is optional.
+  steps:
+    Developer ->
+    (Auditor <->(3) Reviewer) ->
+    (Auditor || Architect) ->
+    gate(types, tests) ->
+    Panel ->
+    Formatter
+}
+
+workflow Triage {
+  // Counted loops need a bound too: `times`, `while`, `until` or `for`.
+  steps: loop Triager times 3 -> Publisher
+}
+
+workflow Release {
+  when: !isEmpty(input)
+  steps: if (isEmpty(result)) then Debugger else Publisher
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Commands
+// ═══════════════════════════════════════════════════════════════════════════════
+//
+// v1.0.0 ended with `@activate`, `@team load`, `@workflow run review` and a PQL
+// query. Those are commands — things an operator does to a running session —
+// and a file declares; it does not act. Type them in `pcl repl showcase.pcl`
+// (see docs/reference/COMMANDS.md). Once a host has registered the providers,
+// handlers and verifiers named above, `pcl run showcase.pcl --workflow Triage`
+// executes a workflow of this file.

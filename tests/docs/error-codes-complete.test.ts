@@ -36,24 +36,17 @@ const PAGE = join(ROOT, 'docs/reference/ERROR-CODES.md');
 const SRC = join(ROOT, 'src');
 
 /**
- * Codes an accepted ADR has reserved and nobody has implemented.
+ * Codes an accepted ADR has reserved in `ErrorCode` and nobody has
+ * implemented yet. Reservations live in the diagnostic-code register of the
+ * roadmap; taking one by accident is how ADR-023 and ADR-024 first shipped
+ * with colliding numbers.
  *
- * `053`…`055` belong to ADR-019, whose workflow metadata channel is not
- * built. They are listed in the diagnostic-code register of the roadmap, and
- * taking one by accident is how ADR-023 and ADR-024 first shipped with
- * colliding numbers.
- *
- * ADR-018's `047`…`052` left this list the day the router shipped: a
- * reserved code that is now emitted must be documented like any other, and
- * the test below would otherwise excuse it.
+ * Empty since ADR-019 shipped: ADR-018's `047`…`052` left it the day the
+ * router did, and ADR-019's `053`…`055` the day `route(R)` and
+ * `request { }` did. A reserved code that is now emitted must be documented
+ * like any other, and the test below would otherwise excuse it.
  */
-const RESERVED = new Set([
-  // ADR-018's six became live when the router shipped; the three below are
-  // ADR-019's, and the workflow metadata channel is not built.
-  'E_SEMANTIC_053',
-  'E_SEMANTIC_054',
-  'E_SEMANTIC_055',
-]);
+const RESERVED = new Set<string>([]);
 
 /** `E_<AREA>_NNN` codes only: the operational ones carry no span. */
 const DIAGNOSTIC = /^E_[A-Z]+_\d+$/;

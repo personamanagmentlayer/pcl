@@ -94,6 +94,14 @@ lib/
 !vite.config.js
 !vitest.config.js
 
+# The tree-sitter grammar is source, not output (ADR-034). What
+# `tree-sitter generate` produces from it is not committed.
+!extensions/tree-sitter-pcl/grammar.js
+extensions/tree-sitter-pcl/src/
+extensions/tree-sitter-pcl/bindings/
+extensions/tree-sitter-pcl/build/
+extensions/tree-sitter-pcl/*.wasm
+
 # ============================================
 # Testing & Coverage
 # ============================================

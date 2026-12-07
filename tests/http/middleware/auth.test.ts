@@ -4,16 +4,24 @@
  * These are the gates in front of every mutating route, so each test names the
  * exact status, the exact error code and the actionable part of the message —
  * a test that passes on the wrong refusal proves nothing.
+ *
+ * The accounts are real: `authenticate` reads the subject of a token from the
+ * user store and takes its roles from there, so a token for a subject nobody
+ * registered is refused. The fixtures register through the service, the way
+ * the API does.
  */
 
 import type { NextFunction, Request, Response } from 'express';
 import {
   authenticate,
   optionalAuthenticate,
-  requireAllRoles,
   requireRole,
 } from '../../../src/http/middleware/auth';
-import { signToken } from '../../../src/http/utils/jwt';
+import {
+  registerUser,
+  seedOperatorAccount,
+} from '../../../src/http/services/auth.service';
+import { signRefreshToken, signToken } from '../../../src/http/utils/jwt';
 import type { JWTPayload } from '../../../src/http/utils/jwt';
 
 interface Captured {
@@ -42,11 +50,27 @@ function makeReq(authorization?: string, user?: JWTPayload): Request {
   } as unknown as Request;
 }
 
-function tokenFor(roles: string[]): string {
-  return signToken({
-    sub: 'user_gate',
+let gate: { id: string; username: string; email: string };
+
+beforeAll(async () => {
+  const registered = await registerUser({
     username: 'gate',
     email: 'gate@example.com',
+    password: 'SecurePass123',
+  });
+  gate = {
+    id: registered.user.id,
+    username: registered.user.username,
+    email: registered.user.email,
+  };
+});
+
+/** A correctly signed access token for the registered gate user. */
+function tokenFor(roles: string[]): string {
+  return signToken({
+    sub: gate.id,
+    username: gate.username,
+    email: gate.email,
     roles,
   });
 }
@@ -62,24 +86,65 @@ function errorBody(captured: Captured): {
 }
 
 describe('authenticate', () => {
-  it('admits a request carrying a valid Bearer token and populates req.user', () => {
+  it('admits a request carrying a valid Bearer token and populates req.user', async () => {
     const req = makeReq(`Bearer ${tokenFor(['user'])}`);
     const captured: Captured = {};
     const next = vi.fn();
 
-    authenticate(req, makeRes(captured), next as unknown as NextFunction);
+    await authenticate(req, makeRes(captured), next as unknown as NextFunction);
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(captured.status).toBeUndefined();
-    expect(req.user?.sub).toBe('user_gate');
+    expect(req.user?.sub).toBe(gate.id);
     expect(req.user?.roles).toEqual(['user']);
   });
 
-  it('refuses a request with no Authorization header', () => {
+  it('takes the roles from the store, not from the token', async () => {
+    // Correctly signed, claiming a role the account does not hold.
+    const req = makeReq(`Bearer ${tokenFor(['user', 'operator', 'admin'])}`);
+    const next = vi.fn();
+
+    await authenticate(req, makeRes({}), next as unknown as NextFunction);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(req.user?.roles).toEqual(['user']);
+  });
+
+  it('sees a role granted after the token was signed', async () => {
+    await registerUser({
+      username: 'promoted',
+      email: 'promoted@example.com',
+      password: 'SecurePass123',
+    });
+    // Sign in as the plain user, then promote the account.
+    const { loginUser } =
+      await import('../../../src/http/services/auth.service');
+    const signedIn = await loginUser({
+      username: 'promoted',
+      password: 'SecurePass123',
+    });
+    await seedOperatorAccount({
+      username: 'promoted',
+      email: 'promoted@example.com',
+      password: 'SecurePass123',
+    });
+
+    const req = makeReq(`Bearer ${signedIn.token}`);
+    await authenticate(req, makeRes({}), vi.fn() as unknown as NextFunction);
+
+    expect(signedIn.user.roles).toEqual(['user']);
+    expect(req.user?.roles).toEqual(['user', 'operator']);
+  });
+
+  it('refuses a request with no Authorization header', async () => {
     const captured: Captured = {};
     const next = vi.fn();
 
-    authenticate(makeReq(), makeRes(captured), next as unknown as NextFunction);
+    await authenticate(
+      makeReq(),
+      makeRes(captured),
+      next as unknown as NextFunction
+    );
 
     expect(next).not.toHaveBeenCalled();
     expect(captured.status).toBe(401);
@@ -96,11 +161,11 @@ describe('authenticate', () => {
     ['the wrong scheme', 'Basic abc.def.ghi'],
     ['a lowercase scheme', 'bearer abc.def.ghi'],
     ['more than two parts', 'Bearer abc def'],
-  ])('refuses %s as "no token provided"', (_label, header) => {
+  ])('refuses %s as "no token provided"', async (_label, header) => {
     const captured: Captured = {};
     const next = vi.fn();
 
-    authenticate(
+    await authenticate(
       makeReq(header),
       makeRes(captured),
       next as unknown as NextFunction
@@ -113,12 +178,12 @@ describe('authenticate', () => {
     );
   });
 
-  it('refuses a token whose signature does not verify, naming it invalid', () => {
+  it('refuses a token whose signature does not verify, naming it invalid', async () => {
     const tampered = `${tokenFor(['user']).slice(0, -4)}AAAA`;
     const captured: Captured = {};
     const next = vi.fn();
 
-    authenticate(
+    await authenticate(
       makeReq(`Bearer ${tampered}`),
       makeRes(captured),
       next as unknown as NextFunction
@@ -132,12 +197,12 @@ describe('authenticate', () => {
     );
   });
 
-  it('refuses an expired token with a message distinct from an invalid one', () => {
+  it('refuses an expired token with a message distinct from an invalid one', async () => {
     const expired = signToken(
       {
-        sub: 'user_gate',
-        username: 'gate',
-        email: 'gate@example.com',
+        sub: gate.id,
+        username: gate.username,
+        email: gate.email,
         roles: ['user'],
       },
       { expiresIn: '-1s' }
@@ -145,7 +210,7 @@ describe('authenticate', () => {
     const captured: Captured = {};
     const next = vi.fn();
 
-    authenticate(
+    await authenticate(
       makeReq(`Bearer ${expired}`),
       makeRes(captured),
       next as unknown as NextFunction
@@ -158,7 +223,7 @@ describe('authenticate', () => {
     );
   });
 
-  it('refuses a token signed with a foreign secret', () => {
+  it('refuses a token signed with a foreign secret', async () => {
     const foreign = signToken(
       {
         sub: 'attacker',
@@ -172,19 +237,65 @@ describe('authenticate', () => {
     const next = vi.fn();
     const req = makeReq(`Bearer ${foreign}`);
 
-    authenticate(req, makeRes(captured), next as unknown as NextFunction);
+    await authenticate(req, makeRes(captured), next as unknown as NextFunction);
 
     expect(next).not.toHaveBeenCalled();
     expect(captured.status).toBe(401);
     expect(req.user).toBeUndefined();
   });
 
-  it('leaks no token material and no internals in the refusal body', () => {
+  it('refuses a refresh token presented as a bearer token', async () => {
+    const refresh = signRefreshToken({
+      sub: gate.id,
+      username: gate.username,
+      email: gate.email,
+      roles: ['user'],
+    });
+    const captured: Captured = {};
+    const next = vi.fn();
+
+    await authenticate(
+      makeReq(`Bearer ${refresh}`),
+      makeRes(captured),
+      next as unknown as NextFunction
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(captured.status).toBe(401);
+    expect(errorBody(captured).error.message).toBe(
+      'Invalid authentication token'
+    );
+  });
+
+  it('refuses a correctly signed token for a subject the store does not know', async () => {
+    const orphan = signToken({
+      sub: 'user_0_gone',
+      username: 'gone',
+      email: 'gone@example.com',
+      roles: ['user'],
+    });
+    const captured: Captured = {};
+    const next = vi.fn();
+
+    await authenticate(
+      makeReq(`Bearer ${orphan}`),
+      makeRes(captured),
+      next as unknown as NextFunction
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(captured.status).toBe(401);
+    expect(errorBody(captured).error.message).toBe(
+      'Invalid authentication token'
+    );
+  });
+
+  it('leaks no token material and no internals in the refusal body', async () => {
     const token = tokenFor(['user']);
     const tampered = `${token.slice(0, -4)}AAAA`;
     const captured: Captured = {};
 
-    authenticate(
+    await authenticate(
       makeReq(`Bearer ${tampered}`),
       makeRes(captured),
       vi.fn() as unknown as NextFunction
@@ -291,64 +402,13 @@ describe('requireRole', () => {
   });
 });
 
-describe('requireAllRoles', () => {
-  const payload = (roles: string[]): JWTPayload => ({
-    sub: 'user_gate',
-    username: 'gate',
-    email: 'gate@example.com',
-    roles,
-  });
-
-  it('admits a user holding every listed role', () => {
-    const captured: Captured = {};
-    const next = vi.fn();
-
-    requireAllRoles('admin', 'operator')(
-      makeReq(undefined, payload(['operator', 'admin', 'user'])),
-      makeRes(captured),
-      next as unknown as NextFunction
-    );
-
-    expect(next).toHaveBeenCalledTimes(1);
-  });
-
-  it('refuses a user holding only some of them with 403', () => {
-    const captured: Captured = {};
-    const next = vi.fn();
-
-    requireAllRoles('admin', 'operator')(
-      makeReq(undefined, payload(['admin'])),
-      makeRes(captured),
-      next as unknown as NextFunction
-    );
-
-    expect(next).not.toHaveBeenCalled();
-    expect(captured.status).toBe(403);
-    expect(errorBody(captured).error.code).toBe('FORBIDDEN');
-  });
-
-  it('refuses an unauthenticated request with 401', () => {
-    const captured: Captured = {};
-    const next = vi.fn();
-
-    requireAllRoles('admin')(
-      makeReq(),
-      makeRes(captured),
-      next as unknown as NextFunction
-    );
-
-    expect(captured.status).toBe(401);
-    expect(next).not.toHaveBeenCalled();
-  });
-});
-
 describe('optionalAuthenticate', () => {
-  it('continues with no user when no token is present', () => {
+  it('continues with no user when no token is present', async () => {
     const req = makeReq();
     const captured: Captured = {};
     const next = vi.fn();
 
-    optionalAuthenticate(
+    await optionalAuthenticate(
       req,
       makeRes(captured),
       next as unknown as NextFunction
@@ -359,17 +419,21 @@ describe('optionalAuthenticate', () => {
     expect(req.user).toBeUndefined();
   });
 
-  it('populates req.user when the token verifies', () => {
+  it('populates req.user when the token verifies', async () => {
     const req = makeReq(`Bearer ${tokenFor(['user'])}`);
     const next = vi.fn();
 
-    optionalAuthenticate(req, makeRes({}), next as unknown as NextFunction);
+    await optionalAuthenticate(
+      req,
+      makeRes({}),
+      next as unknown as NextFunction
+    );
 
     expect(next).toHaveBeenCalledTimes(1);
-    expect(req.user?.sub).toBe('user_gate');
+    expect(req.user?.sub).toBe(gate.id);
   });
 
-  it('continues without a user — never with the claimed one — on a bad token', () => {
+  it('refuses a presented token that does not verify — never continues as the claimed user, nor silently as anonymous', async () => {
     const forged = signToken(
       {
         sub: 'attacker',
@@ -383,14 +447,17 @@ describe('optionalAuthenticate', () => {
     const captured: Captured = {};
     const next = vi.fn();
 
-    optionalAuthenticate(
+    await optionalAuthenticate(
       req,
       makeRes(captured),
       next as unknown as NextFunction
     );
 
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(captured.status).toBeUndefined();
+    expect(next).not.toHaveBeenCalled();
+    expect(captured.status).toBe(401);
+    expect(errorBody(captured).error.message).toBe(
+      'Invalid authentication token'
+    );
     expect(req.user).toBeUndefined();
   });
 });

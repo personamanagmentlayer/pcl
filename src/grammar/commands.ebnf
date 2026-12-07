@@ -1,0 +1,520 @@
+(* ========================================================================= *)
+(*  PCL - PERSONA CONTROL LANGUAGE                                           *)
+(*  Formal grammar of the pcl command line                                   *)
+(*                                                                           *)
+(*  Notation: ISO/IEC 14977 EBNF, as in pcl.ebnf.  "," concatenates, "|"     *)
+(*  separates alternatives, [ ] is optional, { } is zero or more, ( )        *)
+(*  groups, "-" is an exception, ? ... ? names an argument class.            *)
+(*                                                                           *)
+(*  The alphabet is not characters but ARGUMENTS: the elements of the        *)
+(*  argument vector a shell hands to pcl (process.argv.slice(2)), after its  *)
+(*  own quoting, globbing and expansion.  A quoted terminal matches one      *)
+(*  whole argument: "--json" is the argument --json, never a prefix of it.   *)
+(*  "--port=8080" is one argument, and no rule below accepts it.             *)
+(*                                                                           *)
+(*  Ground truth: src/cli/surface.ts, its COMMANDS and OPTIONS tables and    *)
+(*  parseArgv.  This file describes them; it generates nothing.              *)
+(*  tests/grammar/commands-ebnf-conformance.test.ts reads it, checks that    *)
+(*  every command, sub-command, option spelling and closed value set here    *)
+(*  is the table's, and runs it as a recognizer next to parseArgv over       *)
+(*  every pcl invocation of docs/, README.md and examples/, the examples of  *)
+(*  pcl --help, the argument vectors of tests/cli/, and a probe set          *)
+(*  generated from the table.  When the parser changes, that test fails      *)
+(*  until this file is changed with it.                                      *)
+(*                                                                           *)
+(*  What this grammar is not:                                                *)
+(*                                                                           *)
+(*  - The session command language typed at a pcl repl prompt and passed    *)
+(*    to pcl cmd (/persona +Auditor, team list, SELECT ...).  Here a         *)
+(*    session line is a run of arguments (section 6); what the line means    *)
+(*    is decided by parseCommand (src/commands/parse.ts, ADR-007) and        *)
+(*    specified in docs/reference/COMMANDS.md.  A command written in a .pcl  *)
+(*    file is refused at analysis (E_SEMANTIC_026): a file declares, a       *)
+(*    command acts.                                                          *)
+(*                                                                           *)
+(*  - The language of a .pcl file: pcl.ebnf.                                 *)
+(*                                                                           *)
+(*  Relations between arguments that a context-free grammar does not        *)
+(*  carry are checked by parseArgv after this grammar, each with its own     *)
+(*  refusal (exit 2).  An invocation this grammar accepts may still get one  *)
+(*  of these, and no other:                                                  *)
+(*                                                                           *)
+(*    duplicate-option      an option that is not repeatable, given twice    *)
+(*                          (--tier, --request and --approver-role repeat)   *)
+(*    missing-option        sign and verify without --signer; registry       *)
+(*                          init without --backend; repl --watch with no     *)
+(*                          file                                             *)
+(*    conflicting-options   repl given its file twice (argument and          *)
+(*                          --file); gen --persona or --prompt-style with a  *)
+(*                          target other than prompt; registry export or     *)
+(*                          import given both --db and --backend; registry   *)
+(*                          init given an option its backend does not read   *)
+(*                          (--db: json-file, sqlite; --host, --port,        *)
+(*                          --database, --user, --pool-size: postgres)       *)
+(*                                                                           *)
+(*  Beyond the command line, a command checks what only it can: that a file  *)
+(*  exists, that --input and --input-file are not both given (run), the      *)
+(*  shape of --tier <tier>=<model> and --request <key>=<value> (run), the    *)
+(*  keys an audit seal needs.  Those refusals are the command's, not the     *)
+(*  parser's, and they are outside this file.                                *)
+(*                                                                           *)
+(*  Exit codes: every refusal of parseArgv exits 2.  A command that runs     *)
+(*  exits 0 when it succeeded and 1 when it failed; pcl run adds 130 for a   *)
+(*  cancelled run.                                                           *)
+(* ========================================================================= *)
+
+
+(* ========================================================================= *)
+(*  1. ARGUMENT CLASSES                                                      *)
+(* ========================================================================= *)
+
+argument             = ? any one element of the argument vector ? ;
+
+(* A positional argument: a file, a name, a query, a word of a session     *)
+(* line.  Nothing that begins with "-" is ever positional, except in a      *)
+(* session line (section 6).                                                *)
+word                 = ? an argument that does not begin with "-" ? ;
+
+(* "-Auditor", "-x": one "-", then anything but "-".                       *)
+dash_word            = ? an argument of two characters or more whose first
+                         character is "-" and whose second is not ? ;
+
+count                = ? an argument made of the decimal digits 0 to 9 only ? ;
+
+positive_count       = ? an argument made of the decimal digits 0 to 9 only,
+                         whose first digit is not 0 ? ;
+
+port_number          = ? an argument made of the decimal digits 0 to 9 only,
+                         whose value is at most 65535 ? ;
+
+(* The first argument of a session line written as the command itself:     *)
+(* /persona status, @persona +A, +Auditor.  "-Auditor" starts one too       *)
+(* (section 6).                                                             *)
+command_line_start   = ? an argument that begins with "/", "@" or "+" ? ;
+
+
+(* ========================================================================= *)
+(*  2. AN INVOCATION                                                         *)
+(* ========================================================================= *)
+
+invocation           = help_request
+                     | version_request
+                     | bare_invocation
+                     | command_invocation ;
+
+(* -h or --help anywhere asks, and nothing runs: the help of the first      *)
+(* word that names a command, or the general help.  Three commands write    *)
+(* files (init, build, install); asking what they do must never do it.      *)
+help_request         = { argument - help_flag } , help_flag , { argument } ;
+help_flag            = "-h" | "--help" ;
+
+version_request      = { no_color } , "--version" , { no_color } ;
+
+(* pcl alone prints the general help and exits 0.                           *)
+bare_invocation      = { no_color } ;
+
+(* --no-color is accepted anywhere, by every command.  Every other option   *)
+(* follows the command it belongs to: "pcl --json run f.pcl" is refused     *)
+(* (misplaced-option).                                                      *)
+command_invocation   = { no_color } , command ;
+no_color             = "--no-color" ;
+
+command              = parse_command
+                     | lex_command
+                     | check_command
+                     | fmt_command
+                     | gen_command
+                     | run_command
+                     | eval_command
+                     | audit_command
+                     | keygen_command
+                     | sign_command
+                     | verify_command
+                     | repl_command
+                     | cmd_command
+                     | session_command
+                     | init_command
+                     | build_command
+                     | install_command
+                     | registry_command
+                     | skill_command
+                     | serve_command
+                     | completion_command
+                     | version_command
+                     | help_command ;
+
+(* The words a command is introduced by, aliases included.                 *)
+command_name         = "parse" | "lex" | "tokenize" | "check" | "fmt" | "format"
+                     | "gen" | "generate" | "run" | "eval" | "audit" | "keygen"
+                     | "sign" | "verify" | "repl" | "cmd" | "init" | "build"
+                     | "install" | "registry" | "skill" | "serve" | "completion"
+                     | "version" | "help" ;
+
+
+(* ========================================================================= *)
+(*  3. OPTIONS SHARED BY SEVERAL COMMANDS                                    *)
+(* ========================================================================= *)
+
+(* An option that takes a value takes the NEXT argument, whatever it is:    *)
+(* "--input -x" gives -x as the input.  A closed value set is listed where  *)
+(* the option is used, because two commands may close it differently.       *)
+
+output_option        = ( "-o" | "--output" ) , argument ;
+quiet_option         = "-q" | "--quiet" ;
+verbose_option       = "-v" | "--verbose" ;
+strict_option        = "--strict" ;
+json_option          = "--json" ;
+
+ast_format_option    = ( "-f" | "--format" ) , ( "json" | "pretty" ) ;
+rendering_option     = ( "-f" | "--format" ) , rendering ;
+rendering            = "json" | "yaml" | "table" | "list" | "pretty" ;
+
+provider_option      = "--provider" , ( "anthropic" | "openai" ) ;
+model_option         = "--model" , argument ;
+tier_option          = "--tier" , argument ;             (* <tier>=<model>, repeatable *)
+verifiers_option     = "--verifiers" , argument ;
+workspace_option     = "--workspace" , argument ;
+approver_role_option = "--approver-role" , argument ;    (* repeatable *)
+allow_agent_option   = "--allow-agent-approval" ;
+audit_dir_option     = "--audit" , argument ;
+file_option          = "--file" , argument ;
+watch_option         = "--watch" ;
+
+signer_option        = "--signer" , argument ;
+key_ed25519_option   = "--key-ed25519" , argument ;
+key_ml_dsa_option    = "--key-ml-dsa-65" , argument ;
+
+backend_option       = "--backend" , argument ;          (* a configured backend's name *)
+config_option        = "--config" , argument ;
+force_option         = "--force" ;
+dry_run_option       = "--dry-run" ;
+publish_flag_option  = "--publish" ;
+purge_option         = "--purge" ;
+db_option            = "--db" , argument ;
+host_option          = "--host" , argument ;
+port_option          = "--port" , port_number ;
+limit_option         = "--limit" , count ;
+offset_option        = "--offset" , count ;
+tags_option          = "--tags" , argument ;
+author_option        = "--author" , argument ;
+license_option       = "--license" , argument ;
+description_option   = "--description" , argument ;
+tools_option         = "--tools" , argument ;
+directory_option     = "--directory" , argument ;
+complexity_option    = "--complexity" , ( "beginner" | "intermediate"
+                                        | "advanced" | "expert" ) ;
+artifact_type_option = "--type" , ( "persona" | "team" | "workflow" | "skill" ) ;
+published_option     = "--published" ;
+
+
+(* ========================================================================= *)
+(*  4. COMPILER COMMANDS                                                     *)
+(* ========================================================================= *)
+
+parse_command        = "parse" , { parse_option } , word , { parse_option } ;
+parse_option         = output_option | ast_format_option | quiet_option | no_color ;
+
+lex_command          = ( "lex" | "tokenize" ) , { lex_option } , word , { lex_option } ;
+lex_option           = ast_format_option | quiet_option | no_color ;
+
+(* One file or several: pcl check src/*.pcl checks every one, and exits 1   *)
+(* when any has an error.                                                   *)
+check_command        = "check" , { check_option } , word , { word | check_option } ;
+check_option         = strict_option | no_color ;
+
+fmt_command          = ( "fmt" | "format" ) , { fmt_option } , word , { fmt_option } ;
+fmt_option           = output_option | quiet_option | no_color ;
+
+gen_command          = ( "gen" | "generate" ) , { gen_option } , word , { gen_option } ;
+gen_option           = gen_target_option | output_option | persona_option
+                     | prompt_style_option | no_color ;
+gen_target_option    = ( "-t" | "--target" ) , ( "prompt" | "typescript" | "javascript"
+                                                | "json" | "yaml" | "markdown" ) ;
+persona_option       = "--persona" , argument ;
+prompt_style_option  = "--prompt-style" , ( "generic" | "claude" | "openai" | "gemini" ) ;
+
+
+(* ========================================================================= *)
+(*  5. EXECUTION, EVALUATION AND SIGNATURES                                  *)
+(* ========================================================================= *)
+
+run_command          = "run" , { run_option } , word , { run_option } ;
+run_option           = workflow_option | input_option | input_file_option
+                     | provider_option | model_option | tier_option
+                     | request_option | verifiers_option | workspace_option
+                     | json_option | quiet_option | strict_option
+                     | allow_autonomous_option | allow_agent_option
+                     | approver_role_option | audit_dir_option | no_color ;
+workflow_option      = "--workflow" , argument ;
+input_option         = "--input" , argument ;
+input_file_option    = "--input-file" , argument ;
+request_option       = "--request" , argument ;          (* <key>=<value>, repeatable *)
+allow_autonomous_option = "--allow-autonomous" ;
+
+eval_command         = "eval" , { eval_option } , word , { eval_option } ;
+eval_option          = json_option | no_color ;
+
+audit_command        = "audit" , { no_color } ,
+                       ( audit_verify | audit_seal | audit_purge ) ;
+audit_verify         = "verify" , { audit_verify_option } , word , { audit_verify_option } ;
+audit_verify_option  = signing_option | require_sealed_option | no_color ;
+audit_seal           = "seal" , { audit_seal_option } , word , { audit_seal_option } ;
+audit_seal_option    = signing_option | no_color ;
+audit_purge          = "purge" , { audit_purge_option } , word , { audit_purge_option } ;
+audit_purge_option   = signing_option | no_color ;
+signing_option       = signer_option | key_ed25519_option | key_ml_dsa_option
+                     | json_option ;
+require_sealed_option = "--require-sealed" ;
+
+keygen_command       = "keygen" , { keygen_option } , [ word , { keygen_option } ] ;
+keygen_option        = json_option | no_color ;
+
+(* --signer is required by both: parseArgv refuses its absence             *)
+(* (missing-option).                                                        *)
+(* --migrate re-signs an earlier AST version's signature, read from        *)
+(* --signature (default <file>.sig), with the original signer's keys.     *)
+sign_command         = "sign" , { sign_option } , word , { sign_option } ;
+sign_option          = signing_option | out_option | migrate_option
+                     | signature_option | no_color ;
+out_option           = "--out" , argument ;
+migrate_option       = "--migrate" ;
+
+verify_command       = "verify" , { verify_option } , word , { verify_option } ;
+verify_option        = signing_option | signature_option | require_hybrid_option
+                     | no_color ;
+signature_option     = "--signature" , argument ;
+require_hybrid_option = "--require-hybrid" ;
+
+
+(* ========================================================================= *)
+(*  6. SESSIONS                                                              *)
+(* ========================================================================= *)
+
+(* The program is given as the argument or by --file, not both, and         *)
+(* --watch needs one of them: both are relations parseArgv checks.          *)
+repl_command         = "repl" , { repl_option } , [ word , { repl_option } ] ;
+repl_option          = session_option | watch_option | no_color ;
+
+session_option       = file_option | verifiers_option | tier_option
+                     | provider_option | model_option | quiet_option
+                     | approver_role_option | allow_agent_option
+                     | audit_dir_option ;
+
+(* A session line is every argument that is not an option of the session,  *)
+(* joined by one space and handed to parseCommand.  An argument with one    *)
+(* "-" is a word of the line ("-Auditor" deactivates Auditor) unless it is   *)
+(* -q, the one short option a session takes.  pcl cmd "/persona -q" sends   *)
+(* the line whole.                                                          *)
+cmd_command          = "cmd" , { cmd_option } , session_word , { session_word | cmd_option } ;
+cmd_option           = session_option | json_option | no_color ;
+session_word         = word | dash_word - "-q" ;
+
+(* pcl /persona status, pcl +Auditor --file team.pcl, pcl -Auditor: the     *)
+(* line written as the command (ADR-007 D2).  A short option of any         *)
+(* command in first place is that option, out of place, not a line.        *)
+session_command      = session_start , { session_word | cmd_option } ;
+session_start        = command_line_start | dash_word - short_option ;
+short_option         = "-o" | "-f" | "-t" | "-q" | "-v" ;
+
+
+(* ========================================================================= *)
+(*  7. PROJECT COMMANDS                                                      *)
+(* ========================================================================= *)
+
+init_command         = "init" , { init_option } , [ word , { init_option } ] ;
+init_option          = force_option | description_option | author_option
+                     | license_option | no_color ;
+
+build_command        = "build" , { build_option } ;
+build_option         = config_option | watch_option | verbose_option
+                     | build_target_option | no_color ;
+build_target_option  = ( "-t" | "--target" ) , ( "prompt" | "json" | "yaml"
+                                                | "typescript" | "markdown" ) ;
+
+install_command      = "install" , { word | install_option } ;
+install_option       = config_option | save_option | save_dev_option
+                     | production_option | verbose_option | no_color ;
+save_option          = "--save" ;
+save_dev_option      = "--save-dev" ;
+production_option    = "--production" ;
+
+
+(* ========================================================================= *)
+(*  8. REGISTRY                                                              *)
+(* ========================================================================= *)
+
+registry_command     = "registry" , { no_color } ,
+                       ( registry_init | registry_create | registry_search
+                       | registry_list | registry_info | registry_publish
+                       | registry_delete | registry_export | registry_import ) ;
+
+(* --backend is required (missing-option), and here it is a backend type,  *)
+(* where every other sub-command takes the name of a configured backend.    *)
+registry_init        = "init" , { registry_init_option } ;
+registry_init_option = backend_type_option | scope_option | db_option
+                     | host_option | port_option | database_option
+                     | user_option | pool_size_option | force_option
+                     | no_color ;
+backend_type_option  = "--backend" , ( "memory" | "json-file" | "sqlite" | "postgres" ) ;
+scope_option         = "--scope" , ( "global" | "local" ) ;
+database_option      = "--database" , argument ;
+user_option          = "--user" , argument ;
+pool_size_option     = "--pool-size" , positive_count ;   (* PostgreSQL connections *)
+
+registry_create      = "create" , { registry_create_option } , word ,
+                       { registry_create_option } ;
+registry_create_option = backend_option | publish_flag_option | dry_run_option
+                       | force_option | no_color ;
+
+registry_search      = "search" , { registry_search_option } ,
+                       [ word , { registry_search_option } ] ;
+registry_search_option = backend_option | artifact_type_option | tags_option
+                       | author_option | search_field_option
+                       | published_option | limit_option | offset_option
+                       | rendering_option | no_color ;
+(* Repeatable: each names one field the query is matched against; without *)
+(* any, every field but the source.                                        *)
+search_field_option  = "--field" , ( "name" | "description" | "tags" | "skills"
+                                   | "source" ) ;
+
+registry_list        = "list" , { registry_list_option } ;
+registry_list_option = backend_option | artifact_type_option | published_option
+                     | sort_option | order_option | limit_option
+                     | offset_option | rendering_option | no_color ;
+sort_option          = "--sort" , ( "name" | "createdAt" | "updatedAt"
+                                 | "downloads" | "stars" | "views" ) ;
+order_option         = "--order" , ( "asc" | "desc" ) ;
+
+registry_info        = "info" , { registry_info_option } , word ,
+                       { registry_info_option } ;
+registry_info_option = backend_option | artifact_version_option
+                     | show_source_option | rendering_option | no_color ;
+(* Not --version: that spelling is the global one, which stands alone.     *)
+artifact_version_option = "--artifact-version" , argument ;
+show_source_option   = "--show-source" ;
+
+registry_publish     = "publish" , { registry_publish_option } , word ,
+                       { registry_publish_option } ;
+registry_publish_option = backend_option | force_option | no_color ;
+
+registry_delete      = "delete" , { registry_delete_option } , word ,
+                       { registry_delete_option } ;
+registry_delete_option = backend_option | purge_option | force_option | no_color ;
+
+(* The file is a JSON-file registry: --db names it, or --backend names a    *)
+(* configured JSON-file backend, or the default backend is one.  Not both   *)
+(* (conflicting-options).                                                   *)
+registry_export      = "export" , { registry_export_option } , word ,
+                       { registry_export_option } ;
+registry_export_option = backend_option | db_option | include_versions_option
+                       | include_deleted_option | compress_option
+                       | pretty_option | no_color ;
+include_versions_option = "--include-versions" ;
+include_deleted_option = "--include-deleted" ;
+compress_option      = "--compress" ;
+pretty_option        = "--pretty" ;
+
+registry_import      = "import" , { registry_import_option } , word ,
+                       { registry_import_option } ;
+registry_import_option = backend_option | db_option | merge_option
+                       | skip_duplicates_option | compressed_option | no_color ;
+merge_option         = "--merge" ;
+skip_duplicates_option = "--skip-duplicates" ;
+compressed_option    = "--compressed" ;
+
+
+(* ========================================================================= *)
+(*  9. SKILLS                                                                *)
+(* ========================================================================= *)
+
+skill_command        = "skill" , { no_color } ,
+                       ( skill_create | skill_wizard | skill_import | skill_export
+                       | skill_validate | skill_lint | skill_compile
+                       | skill_optimize | skill_test | skill_list | skill_info
+                       | skill_install | skill_publish | skill_search ) ;
+
+skill_create         = "create" , { skill_create_option } , word , { skill_create_option } ;
+skill_create_option  = template_option | description_option | free_category_option
+                     | tools_option | complexity_option | author_option
+                     | output_option | no_color ;
+template_option      = "--template" , ( "basic" | "language" | "framework"
+                                      | "tool" | "domain" ) ;
+free_category_option = "--category" , argument ;
+
+skill_wizard         = "wizard" , { no_color } ;
+
+(* A directory is searched for SKILL.md files at every depth.              *)
+skill_import         = "import" , { skill_import_option } , word , { skill_import_option } ;
+skill_import_option  = output_option | verbose_option | no_color ;
+
+skill_export         = "export" , { skill_export_option } , word , { skill_export_option } ;
+(* claude-code (default) and agentskills write a SKILL.md, pcl a skill     *)
+(* declaration; what a format cannot carry is named on stderr.             *)
+skill_export_option  = output_option | skill_format_option | no_color ;
+skill_format_option  = ( "-f" | "--format" ) , ( "claude-code" | "agentskills" | "pcl" ) ;
+
+skill_validate       = "validate" , { skill_validate_option } , word ,
+                       { skill_validate_option } ;
+skill_validate_option = spec_option | verbose_option | no_color ;
+spec_option          = "--spec" , ( "agentskills" | "claude-code" ) ;
+
+skill_lint           = "lint" , { skill_lint_option } , word , { skill_lint_option } ;
+skill_lint_option    = strict_option | no_color ;
+
+skill_compile        = "compile" , { skill_compile_option } , word , { skill_compile_option } ;
+skill_compile_option = output_option | rendering_option | verbose_option | no_color ;
+
+skill_optimize       = "optimize" , { skill_optimize_option } , word ,
+                       { skill_optimize_option } ;
+skill_optimize_option = output_option | aggressive_option | dry_run_option | no_color ;
+aggressive_option    = "--aggressive" ;
+
+skill_test           = "test" , { skill_test_option } , word , { skill_test_option } ;
+skill_test_option    = example_option | verbose_option | composition_option
+                     | benchmark_option | directory_option | no_color ;
+example_option       = "--example" , count ;
+composition_option   = "--composition" ;
+benchmark_option     = "--benchmark" ;
+
+skill_list           = "list" , { skill_list_option } ;
+skill_list_option    = verbose_option | no_color ;
+
+skill_info           = "info" , { skill_info_option } , word , { skill_info_option } ;
+skill_info_option    = verbose_option | no_color ;
+
+skill_install        = "install" , { skill_install_option } , word , { skill_install_option } ;
+skill_install_option = backend_option | directory_option | force_option | no_color ;
+
+skill_publish        = "publish" , { skill_publish_option } , word , { skill_publish_option } ;
+skill_publish_option = backend_option | public_option | tags_option | author_option
+                     | license_option | no_color ;
+public_option        = "--public" ;
+
+skill_search         = "search" , { skill_search_option } , [ word , { skill_search_option } ] ;
+skill_search_option  = backend_option | skill_category_option | tools_option
+                     | complexity_option | tags_option | limit_option
+                     | offset_option | rendering_option | no_color ;
+skill_category_option = "--category" , ( "language" | "framework" | "devops" | "domain"
+                                       | "data" | "security" | "qa" | "api" | "cloud"
+                                       | "ai" | "professional" | "scientific"
+                                       | "tools" | "design" ) ;
+
+
+(* ========================================================================= *)
+(*  10. SERVERS, SHELL AND INFORMATION                                       *)
+(* ========================================================================= *)
+
+serve_command        = "serve" , { no_color } , ( serve_mcp | serve_http ) ;
+serve_mcp            = "mcp" , { serve_mcp_option } , word , { serve_mcp_option } ;
+serve_mcp_option     = provider_option | model_option | tier_option
+                     | verifiers_option | workspace_option | strict_option
+                     | no_color ;
+serve_http           = "http" , { serve_http_option } ;
+serve_http_option    = host_option | port_option | no_color ;
+
+completion_command   = "completion" , { completion_option } ;
+completion_option    = shell_option | verbose_option | no_color ;
+shell_option         = "--shell" , ( "bash" | "zsh" | "fish" | "powershell" ) ;
+
+version_command      = "version" , { no_color } ;
+help_command         = "help" , { no_color } ;

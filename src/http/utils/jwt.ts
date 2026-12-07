@@ -8,6 +8,17 @@ import jwt, { type Secret } from 'jsonwebtoken';
 import { isHardened } from './environment';
 
 /**
+ * What a token is for.
+ *
+ * Access and refresh tokens used to carry the same claims under the same
+ * secret, so `authenticate` accepted a refresh token as a bearer token: a
+ * 30-day credential where a 24-hour one was meant, and still valid after
+ * `logout` had deleted it from the refresh store. Every token now says which
+ * it is, and every verification names which one it expects.
+ */
+export type TokenType = 'access' | 'refresh';
+
+/**
  * JWT payload structure
  */
 export interface JWTPayload {
@@ -19,6 +30,8 @@ export interface JWTPayload {
   email: string;
   /** User roles */
   roles: string[];
+  /** What the token is for. Absent on a token this server did not issue. */
+  typ?: TokenType;
   /** JWT ID (unique identifier) */
   jti?: string;
   /** Issued at (seconds) */
@@ -85,51 +98,78 @@ function generateJTI(): string {
 }
 
 /**
- * Sign a JWT token
+ * The one algorithm this server signs with, and therefore the only one it
+ * verifies. Pinned rather than left to the library default, so a token whose
+ * header names another algorithm is refused whatever the library accepts.
+ */
+const ALGORITHM = 'HS256';
+
+type TokenClaims = Omit<JWTPayload, 'iat' | 'exp' | 'jti' | 'typ'>;
+
+function sign(
+  payload: TokenClaims,
+  typ: TokenType,
+  secret: string,
+  expiresIn: string
+): string {
+  // @ts-expect-error - jwt.sign overload resolution issue with Secret type
+  return jwt.sign({ ...payload, typ, jti: generateJTI() }, secret as Secret, {
+    algorithm: ALGORITHM,
+    expiresIn,
+  });
+}
+
+/**
+ * Sign an access token
  */
 export function signToken(
-  payload: Omit<JWTPayload, 'iat' | 'exp' | 'jti'>,
+  payload: TokenClaims,
   config?: Partial<JWTConfig>
 ): string {
   const jwtConfig = getJWTConfig();
-  const secret = config?.secret || jwtConfig.secret;
-  const expiresIn = config?.expiresIn || jwtConfig.expiresIn;
-
-  // @ts-expect-error - jwt.sign overload resolution issue with Secret type
-  return jwt.sign({ ...payload, jti: generateJTI() }, secret as Secret, {
-    expiresIn,
-  });
+  return sign(
+    payload,
+    'access',
+    config?.secret || jwtConfig.secret,
+    config?.expiresIn || jwtConfig.expiresIn
+  );
 }
 
 /**
  * Sign a refresh token
  */
 export function signRefreshToken(
-  payload: Omit<JWTPayload, 'iat' | 'exp' | 'jti'>,
+  payload: TokenClaims,
   config?: Partial<JWTConfig>
 ): string {
   const jwtConfig = getJWTConfig();
-  const secret = config?.secret || jwtConfig.secret;
-  const expiresIn = config?.refreshExpiresIn || jwtConfig.refreshExpiresIn;
-
-  // @ts-expect-error - jwt.sign overload resolution issue with Secret type
-  return jwt.sign({ ...payload, jti: generateJTI() }, secret as Secret, {
-    expiresIn,
-  });
+  return sign(
+    payload,
+    'refresh',
+    config?.secret || jwtConfig.secret,
+    config?.refreshExpiresIn || jwtConfig.refreshExpiresIn
+  );
 }
 
 /**
- * Verify and decode a JWT token
+ * Verify a token and that it is the kind the caller expects.
+ *
+ * A token of the other kind, or one carrying no kind at all, is `Invalid
+ * token` — the same answer as a bad signature, because to the caller it is the
+ * same thing: not a credential for this use.
  */
 export function verifyToken(
   token: string,
+  expected: TokenType,
   config?: Partial<JWTConfig>
 ): JWTPayload {
   const jwtConfig = getJWTConfig();
 
+  let decoded: JWTPayload;
   try {
-    const decoded = jwt.verify(token, config?.secret || jwtConfig.secret);
-    return decoded as JWTPayload;
+    decoded = jwt.verify(token, config?.secret || jwtConfig.secret, {
+      algorithms: [ALGORITHM],
+    }) as JWTPayload;
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
       throw new Error('Token expired', { cause: error });
@@ -139,18 +179,11 @@ export function verifyToken(
     }
     throw error;
   }
-}
 
-/**
- * Decode a JWT token without verification (for debugging)
- */
-export function decodeToken(token: string): JWTPayload | null {
-  try {
-    const decoded = jwt.decode(token);
-    return decoded as JWTPayload;
-  } catch {
-    return null;
+  if (decoded.typ !== expected) {
+    throw new Error('Invalid token');
   }
+  return decoded;
 }
 
 /**

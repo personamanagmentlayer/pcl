@@ -1,1103 +1,1139 @@
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                                                                             *)
-(*  PCL — PERSONA CONTROL LANGUAGE                                             *)
-(*  Complete Formal Grammar Specification                                      *)
-(*                                                                             *)
-(*  Version: 1.0.0                                                             *)
-(*  Date: 2025-01-15                                                           *)
-(*  License: Apache-2.0                                                        *)
-(*                                                                             *)
-(*  The World's First Programming Language for AI Persona Management           *)
-(*                                                                             *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  PCL - PERSONA CONTROL LANGUAGE                                           *)
+(*  Formal grammar of a .pcl file                                            *)
+(*                                                                           *)
+(*  Notation: ISO/IEC 14977 EBNF.  "," concatenates, "|" separates           *)
+(*  alternatives, [ ] is optional, { } is zero or more, ( ) groups,          *)
+(*  "-" is an exception, ? ... ? names a token class, a comment is           *)
+(*  written between the two-character brackets used around this line.       *)
+(*                                                                           *)
+(*  Ground truth: src/lexer/index.ts and src/parser/index.ts.  This file     *)
+(*  describes them; it generates nothing.  tests/grammar/ebnf-conformance    *)
+(*  .test.ts reads it, runs it as a recognizer over the real token stream    *)
+(*  and checks it against the examples, every compiling pcl block of         *)
+(*  docs/, a probe set of refused forms, and the closed vocabularies of      *)
+(*  src/types and src/access.  When the parser changes, that test fails      *)
+(*  until this file is changed with it.                                      *)
+(*                                                                           *)
+(*  Two languages are described, and kept apart:                             *)
+(*                                                                           *)
+(*  - pcl_file (sections 2 to 11) is the language: every form a file may     *)
+(*    contain and compile.  It is declarative.  There is no statement, no    *)
+(*    variable, no assignment, no function body, no exception handling and   *)
+(*    no unbounded loop.  Every iteration declares its bound (ADR-002,       *)
+(*    ADR-025): a workflow's worst-case number of model calls is known       *)
+(*    before it runs.                                                        *)
+(*                                                                           *)
+(*  - parsed_file (section 12) adds the forms the parser still reads only    *)
+(*    so that the analyzer can refuse them with their exact span and the     *)
+(*    declarative form that replaces them (ADR-025 D2).  Nothing in it       *)
+(*    compiles; each alternative names the diagnostic it receives.           *)
+(*                                                                           *)
+(*  A calculation a persona needs is not written in PCL.  It is declared     *)
+(*  by a fn signature (section 9) and implemented in the project's           *)
+(*  capabilities/ folder, in TypeScript or behind a .cap.json manifest       *)
+(*  (ADR-026).  That code has its own language and is outside this grammar.  *)
+(*                                                                           *)
+(*  The command language typed at a prompt (/persona ...) is not part of     *)
+(*  a file either: a command in a .pcl file is refused (E_SEMANTIC_026).     *)
+(*  It is specified in docs/reference/COMMANDS.md and implemented by         *)
+(*  src/commands/parse.ts and src/commands/pql/parse.ts (ADR-007, ADR-036).  *)
+(*                                                                           *)
+(*  Words.  A word in double quotes that the lexer lists in KEYWORDS         *)
+(*  (section 1.5) is a reserved keyword.  Any other quoted word is           *)
+(*  contextual: an ordinary identifier, recognised only where this grammar   *)
+(*  places it, usually by the token that follows ("verify" "{",              *)
+(*  "when" ":", "gate" "(").  Everywhere else it stays a name.               *)
+(*                                                                           *)
+(*  Where this grammar is ambiguous, the parser takes the first              *)
+(*  alternative its comment says it tests first; such places are noted.     *)
+(* ========================================================================= *)
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                           1. LEXICAL GRAMMAR                                *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
 
-(* --- 1.1 Source Characters --- *)
+(* ========================================================================= *)
+(*  1. LEXICAL GRAMMAR - characters to tokens (src/lexer/index.ts)           *)
+(* ========================================================================= *)
+
+(* The lexer produces the token stream the rest of this file is written     *)
+(* over.  Whitespace and comments separate tokens and are then dropped.      *)
+
+token                = classified_word | string_token | template_token
+                     | number_token | operator_token | command_prefix ;
+
+(* --- 1.1 Characters and layout --- *)
+
 source_character     = ? any Unicode code point ? ;
-line_terminator      = "\n" | "\r\n" | "\r" ;
-whitespace           = " " | "\t" | line_terminator ;
+line_terminator      = ? the character U+000A ? ;
+blank                = " " | ? the character U+0009 ? | ? the character U+000D ? ;
+whitespace           = blank , { blank } | line_terminator ;
 
 (* --- 1.2 Comments --- *)
-comment              = line_comment | block_comment | doc_comment ;
-line_comment         = "//" , { source_character - line_terminator } , line_terminator ;
-block_comment        = "/*" , { source_character } , "*/" ;
-doc_comment          = "///" , { source_character - line_terminator } , line_terminator
-                     | "/**" , { source_character } , "*/" ;
 
-(* --- 1.3 Identifiers --- *)
-identifier           = identifier_start , { identifier_continue } ;
-identifier_start     = letter | "_" | "$" ;
-identifier_continue  = identifier_start | digit | unicode_connector ;
-letter               = unicode_letter ;
-digit                = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
-unicode_letter       = ? Unicode category L ? ;
-unicode_connector    = ? Unicode category Pc ? ;
+(* Block comments nest.  A comment opening with three slashes, or with a    *)
+(* slash and two stars (not three), is a documentation comment.             *)
+comment              = line_comment | doc_line_comment | block_comment ;
+line_comment         = "//" , { source_character - line_terminator } ;
+doc_line_comment     = "///" , { source_character - line_terminator } ;
+block_comment        = "/*" , { block_comment | source_character } , "*/" ;
 
-(* --- 1.4 Identifier Categories --- *)
-persona_id           = upper_letter , { upper_letter | digit | "_" } ;
-type_id              = upper_letter , { letter | digit } ;
-variable_id          = lower_letter , { letter | digit | "_" } ;
-namespace_id         = lower_letter , { lower_letter | digit | "_" } ;
+(* --- 1.3 Words --- *)
 
-upper_letter         = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J"
-                     | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T"
-                     | "U" | "V" | "W" | "X" | "Y" | "Z" ;
-lower_letter         = "a" | "b" | "c" | "d" | "e" | "f" | "g" | "h" | "i" | "j"
-                     | "k" | "l" | "m" | "n" | "o" | "p" | "q" | "r" | "s" | "t"
-                     | "u" | "v" | "w" | "x" | "y" | "z" ;
+(* ASCII only.  A dollar sign is refused with its own message: it only      *)
+(* opens a substitution inside a template string.                           *)
+word_token           = word_start , { word_part } ;
+word_start           = ascii_letter | "_" ;
+word_part            = ascii_letter | decimal_digit | "_" ;
+ascii_letter         = ? a character from A to Z or from a to z ? ;
+decimal_digit        = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
 
-(* --- 1.5 Keywords --- *)
-keyword              = declaration_keyword | control_keyword | modifier_keyword
-                     | type_keyword | composition_keyword | literal_keyword
-                     | operator_keyword | reserved_keyword ;
+(* --- 1.4 How a word is classified --- *)
 
-declaration_keyword  = "persona" | "team" | "workflow" | "skill" | "constraint"
+(* In this order: a boolean literal, a null literal, a keyword (1.5), a     *)
+(* reserved word (1.6, a lexical error), else an identifier.  An             *)
+(* identifier made only of capitals, digits and underscores is tagged        *)
+(* PERSONA_ID by the lexer; the parser reads it wherever it reads an         *)
+(* identifier.  "none" is a null literal, exactly like "null".               *)
+classified_word      = boolean_word | null_word | keyword | reserved_word | identifier_word ;
+boolean_word         = "true" | "false" ;
+null_word            = "null" | "none" ;
+identifier_word      = word_token - ( boolean_word | null_word | keyword | reserved_word ) ;
+
+(* --- 1.5 Keywords (the lexer's KEYWORDS set, complete) --- *)
+
+(* Most are reserved for a position: "tone", "depth", "merge" are keywords  *)
+(* and also valid property names, because a name position accepts a        *)
+(* keyword (see name, section 2).  Many of these words have no construct    *)
+(* at all in pcl_file; they are reserved, not features.                     *)
+keyword              = "persona" | "team" | "workflow" | "skill" | "constraint"
                      | "type" | "interface" | "enum" | "fn" | "let" | "const"
-                     | "var" | "import" | "export" | "from" | "module" | "package" ;
-
-control_keyword      = "if" | "else" | "match" | "for" | "while" | "loop"
+                     | "var" | "import" | "export" | "default" | "from"
+                     | "module" | "package"
+                     | "if" | "else" | "match" | "for" | "while" | "loop"
                      | "break" | "continue" | "return" | "yield" | "await"
-                     | "try" | "catch" | "finally" | "throw" ;
-
-modifier_keyword     = "pub" | "priv" | "mut" | "async" | "static" | "abstract"
-                     | "override" | "final" | "lazy" | "inline" ;
-
-type_keyword         = "String" | "Int" | "Float" | "Bool" | "Void" | "Never"
+                     | "try" | "catch" | "finally" | "throw" | "then"
+                     | "pub" | "priv" | "mut" | "async" | "static" | "abstract"
+                     | "override" | "final" | "lazy" | "inline" | "readonly"
+                     | "String" | "Int" | "Float" | "Bool" | "Void" | "Never"
                      | "Any" | "Unknown" | "Self" | "Option" | "Result"
-                     | "Array" | "Map" | "Set" | "Tuple" ;
-
-composition_keyword  = "merge" | "primary" | "chain" | "parallel" | "spawn"
+                     | "Array" | "Map" | "Set" | "Tuple"
+                     | "merge" | "primary" | "chain" | "parallel" | "spawn"
                      | "delegate" | "isolate" | "compose" | "extends"
-                     | "implements" | "with" | "as" ;
+                     | "implements" | "with" | "as" | "requires"
+                     | "some"
+                     | "and" | "or" | "not" | "in" | "is" | "typeof"
+                     | "instanceof" | "new" | "keyof" | "infer"
+                     | "skills" | "constraints" | "tags" | "members" | "steps"
+                     | "input" | "output" | "timeout" | "retry" | "fallback"
+                     | "quorum" | "conflict" | "weights" | "topic" | "depth"
+                     | "verbosity" | "tone" | "context" | "lang" | "trace"
+                     | "audit" | "times" | "until"
+                     | "Primary" | "Consensus" | "Majority" | "Dissent"
+                     | "Compare" | "Append" | "Debate" | "Chain" | "Vote"
+                     | "Weighted" | "RoundRobin" | "Random" ;
 
-literal_keyword      = "true" | "false" | "null" | "none" | "some" ;
+(* --- 1.6 Reserved words (the lexer's RESERVED set, complete) --- *)
 
-operator_keyword     = "and" | "or" | "not" | "in" | "is" | "typeof" | "instanceof" ;
-
-reserved_keyword     = "class" | "struct" | "trait" | "impl" | "macro" | "unsafe"
-                     | "extern" | "super" | "this" | "new" | "delete" | "sizeof"
+(* A reserved word is a lexical error wherever it is written.               *)
+reserved_word        = "class" | "struct" | "trait" | "impl" | "macro" | "unsafe"
+                     | "extern" | "super" | "this" | "delete" | "sizeof"
                      | "alignof" | "offsetof" | "asm" | "volatile" ;
 
-(* --- 1.6 Literals --- *)
-literal              = string_literal | number_literal | bool_literal
-                     | null_literal | array_literal | object_literal ;
+(* --- 1.7 Strings --- *)
 
-(* String Literals *)
-string_literal       = double_string | single_string | template_string | raw_string ;
-double_string        = '"' , { string_char | escape_sequence } , '"' ;
-single_string        = "'" , { string_char | escape_sequence } , "'" ;
-template_string      = "`" , { template_part } , "`" ;
-raw_string           = 'r"' , { source_character - '"' } , '"'
-                     | "r'" , { source_character - "'" } , "'" ;
+(* A quoted string stays on one line.  A triple-quoted string spans lines   *)
+(* and is taken literally: no escape is processed inside it.  There is no   *)
+(* raw string prefix.  An unknown escape is an error (E_PARSE_004), never   *)
+(* kept as its bare character; an unterminated string is E_PARSE_005.       *)
+string_token         = '"' , { string_character | escape_sequence } , '"'
+                     | "'" , { string_character | escape_sequence } , "'"
+                     | '"""' , { source_character } , '"""' ;
+string_character     = source_character - ( '"' | "'" | "\" | line_terminator ) ;
+escape_sequence      = "\" , ( "n" | "t" | "r" | "0" | "b" | "f" | "v" | "\"
+                            | "'" | '"' | "`" | "$" | line_terminator
+                            | "x" , hex_digit , hex_digit
+                            | "u" , hex_digit , hex_digit , hex_digit , hex_digit
+                            | "u" , "{" , hex_digit , { hex_digit } , "}" ) ;
+hex_digit            = decimal_digit | "a" | "b" | "c" | "d" | "e" | "f"
+                     | "A" | "B" | "C" | "D" | "E" | "F" ;
 
-template_part        = template_char | template_expr ;
-template_char        = source_character - ( "`" | "${" ) | escape_sequence ;
-template_expr        = "${" , expression , "}" ;
+(* --- 1.8 Template strings --- *)
 
-string_char          = source_character - ( '"' | "'" | "\\" | line_terminator ) ;
-escape_sequence      = "\\" , ( single_escape | hex_escape | unicode_escape ) ;
-single_escape        = "n" | "r" | "t" | "\\" | '"' | "'" | "0" | "b" | "f" | "v" ;
-hex_escape           = "x" , hex_digit , hex_digit ;
-unicode_escape       = "u" , "{" , hex_digit , { hex_digit } , "}"
-                     | "u" , hex_digit , hex_digit , hex_digit , hex_digit ;
+(* Between backticks, with ${ ... } substitutions.  The lexer cuts a        *)
+(* template into a head, middles and a tail around the substitutions, or    *)
+(* one whole token when it has none.                                        *)
+template_token       = "`" , { template_character | escape_sequence } , "`"
+                     | "`" , { template_character | escape_sequence } , "${"
+                     | "}" , { template_character | escape_sequence } , "${"
+                     | "}" , { template_character | escape_sequence } , "`" ;
+template_character   = source_character - ( "`" | "\" | "${" ) ;
 
-(* Number Literals *)
-number_literal       = integer_literal | float_literal ;
-integer_literal      = decimal_integer | hex_integer | octal_integer | binary_integer ;
-decimal_integer      = "0" | non_zero_digit , { digit | "_" } ;
-hex_integer          = "0" , ( "x" | "X" ) , hex_digit , { hex_digit | "_" } ;
-octal_integer        = "0" , ( "o" | "O" ) , octal_digit , { octal_digit | "_" } ;
-binary_integer       = "0" , ( "b" | "B" ) , binary_digit , { binary_digit | "_" } ;
+(* --- 1.9 Numbers --- *)
 
-float_literal        = decimal_integer , "." , { digit } , [ exponent ]
-                     | decimal_integer , exponent
-                     | "." , digit , { digit } , [ exponent ] ;
-exponent             = ( "e" | "E" ) , [ "+" | "-" ] , digit , { digit } ;
-
-non_zero_digit       = "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
-hex_digit            = digit | "a" | "b" | "c" | "d" | "e" | "f"
-                              | "A" | "B" | "C" | "D" | "E" | "F" ;
+(* Underscores separate digits and are removed.  0x needs at least one      *)
+(* digit.  An exponent needs at least one digit.  A unit written after a    *)
+(* number (30s) is a separate word token: see duration_literal.             *)
+number_token         = decimal_number | radix_number ;
+decimal_number       = decimal_digit , { decimal_digit | "_" } ,
+                       [ "." , decimal_digit , { decimal_digit | "_" } ] , [ exponent ]
+                     | "." , decimal_digit , { decimal_digit | "_" } , [ exponent ] ;
+exponent             = ( "e" | "E" ) , [ "+" | "-" ] , decimal_digit , { decimal_digit | "_" } ;
+radix_number         = "0" , ( "x" | "X" ) , hex_digit , { hex_digit | "_" }
+                     | "0" , ( "o" | "O" ) , { octal_digit | "_" }
+                     | "0" , ( "b" | "B" ) , { binary_digit | "_" } ;
 octal_digit          = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" ;
 binary_digit         = "0" | "1" ;
 
-(* Boolean Literals *)
-bool_literal         = "true" | "false" ;
+(* --- 1.10 Operators and punctuation --- *)
 
-(* Null Literals *)
-null_literal         = "null" | "none" ;
+(* The longest match wins.  The parser splits a closing ">>", ">>>", ">="   *)
+(* or ">>=" when it closes a type argument list: Array<Array<Int>>.         *)
+operator_token       = "(" | ")" | "[" | "]" | "{" | "}" | "<" | ">"
+                     | "+" | "-" | "*" | "/" | "%" | "**" | "++" | "--"
+                     | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
+                     | "==" | "!=" | "===" | "!==" | "<=" | ">=" | "<=>"
+                     | "&" | "|" | "^" | "~" | "&&" | "||" | "!"
+                     | "?" | "??" | "?." | "?["
+                     | "&=" | "|=" | "^=" | "&&=" | "||=" | "??="
+                     | "<<" | ">>" | ">>>" | "<<=" | ">>="
+                     | "->" | "=>" | "~>" | "<->"
+                     | "." | ".." | "..." | ":" | "::" | ";" | "," | "@" | "#" ;
 
-(* --- 1.7 Operators and Punctuation --- *)
-operator             = arithmetic_op | comparison_op | logical_op | bitwise_op
-                     | assignment_op | composition_op | access_op | misc_op ;
+(* --- 1.11 Command prefix --- *)
 
-arithmetic_op        = "+" | "-" | "*" | "/" | "%" | "**" ;
-comparison_op        = "==" | "!=" | "<" | ">" | "<=" | ">=" | "<=>" ;
-logical_op           = "&&" | "||" | "!" | "??" | "?." ;
-bitwise_op           = "&" | "|" | "^" | "~" | "<<" | ">>" | ">>>" ;
-assignment_op        = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
-                     | "&=" | "|=" | "^=" | "<<=" | ">>=" | "&&=" | "||=" | "??=" ;
-composition_op       = "->" | "||" | "|" | "=>" | "~>" | "<->" | ">>>" ;
-access_op            = "." | "::" | "?." | "?[" ;
-misc_op              = "?" | ":" | "," | ";" | "@" | "#" | "..." | ".." ;
-
-punctuation          = "(" | ")" | "[" | "]" | "{" | "}" | "<" | ">" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                           2. SYNTACTIC GRAMMAR                              *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-(* --- 2.1 Program Structure --- *)
-program              = { statement } , [ EOF ] ;
-
-statement            = declaration_stmt
-                     | expression_stmt
-                     | control_stmt
-                     | command_stmt
-                     | empty_stmt ;
-
-empty_stmt           = ";" ;
-expression_stmt      = expression , ";" ;
-
-(* --- 2.2 Declarations --- *)
-declaration_stmt     = persona_decl
-                     | team_decl
-                     | workflow_decl
-                     | skill_decl
-                     | type_decl
-                     | interface_decl
-                     | enum_decl
-                     | function_decl
-                     | variable_decl
-                     | import_decl
-                     | export_decl
-                     | module_decl ;
+(* A slash followed by a letter is one command-prefix token (/persona).     *)
+(* It only begins a command, which a file refuses (section 12).  The        *)
+(* consequence for a file: a/b, written without spaces, is a then /b.       *)
+command_prefix       = "/" , ascii_letter , { word_part } ;
 
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        3. PERSONA DECLARATIONS                              *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  2. TOKEN CLASSES AND SHARED FORMS                                        *)
+(* ========================================================================= *)
 
-persona_decl         = { decorator } , { modifier } , "persona" , persona_id ,
-                       [ type_parameters ] , [ inheritance_clause ] ,
-                       [ capability_clause ] , persona_body ;
+(* From here on the grammar is written over tokens.  These are the token    *)
+(* classes it uses; each is a token the lexer of section 1 produces.        *)
 
-inheritance_clause   = extends_clause , [ implements_clause ]
-                     | implements_clause ;
+identifier           = ? IDENTIFIER or PERSONA_ID token: identifier_word ? ;
+string_literal       = ? STRING token: string_token ? ;
+integer_literal      = ? NUMBER_INT, NUMBER_HEX, NUMBER_OCTAL or NUMBER_BINARY token ? ;
+decimal_integer      = ? NUMBER_INT token: decimal_number without fraction or exponent ? ;
+float_literal        = ? NUMBER_FLOAT token: decimal_number with a fraction or an exponent ? ;
+boolean_literal      = ? BOOLEAN token: boolean_word ? ;
+null_literal         = ? NULL token: null_word ? ;
+template_whole       = ? TEMPLATE_LITERAL token ? ;
+template_head        = ? TEMPLATE_HEAD token ? ;
+template_middle      = ? TEMPLATE_MIDDLE token ? ;
+template_tail        = ? TEMPLATE_TAIL token ? ;
+keyword_token        = ? KEYWORD token: keyword ? ;
+command_prefix_token = ? COMMAND_PREFIX token: command_prefix ? ;
 
-extends_clause       = "extends" , type_ref , { "," , type_ref } ;
-implements_clause    = "implements" , type_ref , { "," , type_ref } ;
+number_literal       = integer_literal | float_literal ;
+decimal_number_literal = decimal_integer | float_literal ;
 
-capability_clause    = "requires" , "(" , capability_list , ")" ;
-capability_list      = type_ref , { "," , type_ref } ;
+(* A name is where the parser reads an identifier: a keyword is accepted    *)
+(* too, so a persona may be called "audit" and a property "tone".           *)
+name                 = identifier | keyword_token ;
 
-persona_body         = "{" , { persona_member } , "}" ;
+qualified_name       = name , { "::" , name } ;
 
-persona_member       = property_decl
-                     | method_decl
-                     | skill_block
-                     | constraint_block
-                     | tag_block
-                     | hook_decl
-                     | nested_persona ;
+(* A duration always carries its unit: a bare number is refused, never      *)
+(* read as seconds.  The unit is a separate lowercase word on the same      *)
+(* line (30s and 30 s are one duration; 30S is refused by name).            *)
+duration_literal     = number_literal , duration_unit ;
+duration_unit        = "ms" | "s" | "m" | "h" | "d" ;
 
-(* --- 3.1 Persona Properties --- *)
-property_decl        = { decorator } , [ modifier ] , identifier , 
-                       [ "?" ] , ":" , ( type_ref | property_value ) , [ ";" ] ;
+(* An optional separator after a member.  Most bodies accept "," or ";"     *)
+(* between members, and neither is required.                                *)
+separator            = "," | ";" ;
 
-property_value       = expression | string_literal | array_literal | object_literal ;
 
-(* --- 3.2 Persona Methods --- *)
-method_decl          = { decorator } , { modifier } , 
-                       [ "async" ] , "fn" , identifier ,
-                       [ type_parameters ] , parameter_list ,
-                       [ return_type ] , ( block | ";" ) ;
+(* ========================================================================= *)
+(*  3. FILE                                                                  *)
+(* ========================================================================= *)
 
-parameter_list       = "(" , [ parameters ] , ")" ;
-parameters           = parameter , { "," , parameter } , [ "," ] ;
-parameter            = { decorator } , [ "..." ] , identifier , 
-                       [ "?" ] , [ ":" , type_ref ] , [ "=" , expression ] ;
+pcl_file             = { ";" | declaration } ;
 
-return_type          = "->" , type_ref ;
+declaration          = entity_declaration
+                     | import_declaration
+                     | export_declaration
+                     | module_declaration ;
 
-(* --- 3.3 Skill Blocks --- *)
-skill_block          = "skills" , "{" , { skill_item } , "}" ;
-skill_item           = string_literal , [ "," ]
-                     | identifier , [ "," ]
-                     | skill_ref , [ "," ] ;
-skill_ref            = "@" , qualified_id ;
+(* "pub" is read before every declaration: it is the older spelling of      *)
+(* export, and marks the declaration exported.  Every other modifier is     *)
+(* refused (E_SEMANTIC_106; "override" before a top-level fn,               *)
+(* E_SEMANTIC_133), and so is every decorator (E_SEMANTIC_124, ADR-039):    *)
+(* section 12.                                                              *)
+entity_declaration   = [ "pub" ] ,
+                       ( persona_declaration
+                       | team_declaration
+                       | workflow_declaration
+                       | skill_declaration
+                       | router_declaration
+                       | capability_declaration
+                       | fn_declaration
+                       | type_declaration
+                       | interface_declaration
+                       | enum_declaration ) ;
 
-(* --- 3.4 Constraint Blocks --- *)
-constraint_block     = "constraints" , "{" , { constraint_item } , "}" ;
-constraint_item      = string_literal , [ "," ]
-                     | constraint_expr , [ "," ] ;
-constraint_expr      = identifier , comparator , expression ;
+(* --- 3.1 Modules, imports, exports (ADR-035) --- *)
 
-(* --- 3.5 Tag Blocks --- *)
-tag_block            = "tags" , "{" , { tag_item } , "}" ;
-tag_item             = string_literal , [ "," ]
-                     | identifier , [ "," ] ;
+(* A file imports by name from another file of the same project; the path   *)
+(* is resolved relative to the importing file and may not leave the        *)
+(* project (E_SEMANTIC_111).  Named imports only, without renaming: every   *)
+(* other import form is refused (E_SEMANTIC_114, section 12).  Commas       *)
+(* between names are optional.                                              *)
+import_declaration   = "import" , "{" , [ name , { [ "," ] , name } , [ "," ] ] , "}" ,
+                       "from" , string_literal , [ ";" ] ;
 
-(* --- 3.6 Lifecycle Hooks --- *)
-hook_decl            = "@" , hook_name , [ "(" , [ parameters ] , ")" ] , block ;
+export_declaration   = "export" , ( entity_declaration | export_list ) ;
+export_list          = "{" , [ name , { [ "," ] , name } , [ "," ] ] , "}" , [ ";" ] ;
+
+module_declaration   = "module" , qualified_name , "{" , { ";" | declaration } , "}" ;
+
+(* Five forms used to be accepted here and consumed by nothing: a           *)
+(* decorator, type parameters outside a type alias (and type arguments on a *)
+(* name that is not generic), a persona inside a persona, a #Name value and *)
+(* a skills { @lib::x } item.  None is in this language (ADR-039); section  *)
+(* 12 says which phase refuses each, and with which code.                   *)
+
+
+(* ========================================================================= *)
+(*  4. PERSONA                                                               *)
+(* ========================================================================= *)
+
+(* One parent at most: a second "extends" name is a parse error (ADR-010    *)
+(* D1).  "implements" names interfaces whose shape the persona satisfies    *)
+(* and copies nothing (D6).  "requires" composes skills (ADR-009).  A      *)
+(* persona takes no type parameters, and a name it refers to takes no type *)
+(* arguments (E_SEMANTIC_125, section 12).                                  *)
+persona_declaration  = "persona" , name ,
+                       [ "extends" , qualified_name ] ,
+                       [ "implements" , qualified_name , { "," , qualified_name } ] ,
+                       [ "requires" , "(" , qualified_name , { "," , qualified_name } , ")" ] ,
+                       "{" , { persona_member } , "}" ;
+
+(* Tested in this order: a hook, a risk level, then the member.  "skills", *)
+(* "constraints" and "tags" followed by ":" and "[" are the inline list    *)
+(* form; followed by ":" and anything else they are a plain property (an   *)
+(* ARAL manifest section, LANGUAGE.md).  A persona is never a member: one  *)
+(* declared in a body is a parse error (E_SEMANTIC_126, section 12).       *)
+persona_member       = hook_declaration
+                     | risk_declaration
+                     | ( skills_member
+                       | constraints_member
+                       | tags_member
+                       | verify_block
+                       | on_violation_declaration
+                       | on_stream_declaration
+                       | providers_block
+                       | capabilities_declaration
+                       | access_block
+                       | approval_block
+                       | memory_block
+                       | share_block
+                       | cache_declaration
+                       | [ "override" ] , fn_signature
+                       | ( name - persona_word ) , property_tail ) ;
+
+(* Words a persona body always reads as its own member, never as a         *)
+(* property name ("persona" to refuse it, E_SEMANTIC_126).                  *)
+persona_word         = "fn" | "async" | "persona" | "on_violation" | "on_stream" | "risk" ;
+
+(* --- 4.1 Properties --- *)
+
+(* A property carries a value, a type, or both; a bare name is refused.     *)
+(* After ":" the parser decides between a type and a value by looking       *)
+(* ahead: a word starting with a capital, "(" ... ")" followed by an arrow, *)
+(* or a brace or bracket holding types starts a type; anything else, and a  *)
+(* brace or bracket holding values, starts a value.  So tone: formal is a   *)
+(* value and tone: Formal is a type.                                        *)
+(*                                                                          *)
+(* Which names a persona applies is closed by the analyzer: intent, tone,   *)
+(* depth, verbosity, output_format, temperature, max_tokens, tier,          *)
+(* prompt_cache, max_capability_rounds, lock, autonomous, the registry      *)
+(* metadata and the ARAL manifest sections; any other name is reported      *)
+(* (E_SEMANTIC_021).  lock is lock: "reason" or lock: true (ADR-016).       *)
+(* Each body excludes from property names the words it reads as its own    *)
+(* members (persona_word, team_word, workflow_word, skill_word).            *)
+property_tail        = [ "?" ] ,
+                       ( ":" , ( type | expression ) , [ "=" , expression ]
+                       | "=" , expression ) ,
+                       [ ";" ] ;
+
+(* --- 4.2 Skills, constraints, tags --- *)
+
+skills_member        = "skills" , "{" , { skill_item , [ "," ] } , "}"
+                     | "skills" , ":" , string_list ;
+(* An item is prose or a name; "@lib::x" is refused (E_SEMANTIC_128).       *)
+skill_item           = string_literal | name ;
+
+(* An expression constraint is checked by the compiler against the literal *)
+(* value of the field; one it cannot check is reported as not enforced.     *)
+(* "sentence" -> contract binds the sentence to a verify contract, so the   *)
+(* runtime enforces it (ADR-005 D7).  The field is a single name: a member  *)
+(* path or a call is a parse error.                                         *)
+constraints_member   = "constraints" , "{" , { constraint_item , [ "," ] } , "}"
+                     | "constraints" , ":" , string_list ;
+constraint_item      = string_literal , [ "->" , name ]
+                     | name , comparison_operator , expression ;
+comparison_operator  = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" | "matches" ;
+
+tags_member          = "tags" , "{" , { ( string_literal | name ) , [ "," ] } , "}"
+                     | "tags" , ":" , string_list ;
+
+(* The inline list form: strings only, commas optional.                     *)
+string_list          = "[" , { string_literal , [ "," ] } , "]" , [ ";" ] ;
+
+(* --- 4.3 Contracts (ADR-005) --- *)
+
+(* A contract binds a local name to a verifier identifier the host          *)
+(* registers: lowercase segments joined by "." or "-", never a path or a    *)
+(* command (E_SEMANTIC_018).                                                *)
+verify_block         = "verify" , "{" , { name , ":" , string_literal , [ separator ] } , "}" , [ ";" ] ;
+
+(* regenerate(N) re-asks the model at most N times (1 to 3).                *)
+on_violation_declaration = "on_violation" , ":" ,
+                       ( "fail" | "regenerate" , "(" , number_literal , ")" ) , [ ";" ] ;
+
+on_stream_declaration = "on_stream" , ":" , ( "auto" | "buffer" | "refuse" ) , [ ";" ] ;
+
+(* --- 4.4 Providers (ADR-011) --- *)
+
+(* A bare name is a provider source; "name: 0.7" weights it.  Every         *)
+(* contradiction between keys is the analyzer's (E_SEMANTIC_037 to 041).    *)
+providers_block      = "providers" , "{" , { provider_entry , [ separator ] } , "}" , [ ";" ] ;
+provider_entry       = "order" , ":" , name
+                     | "route" , ":" , name
+                     | "retries" , ":" , number_literal
+                     | "quorum" , ":" , number_literal
+                     | "fuse" , ":" , provider_fusion
+                     | name , [ ":" , number_literal ] ;
+provider_fusion      = "judge" , "(" , qualified_name , ")"
+                     | "weighted_vote" , "(" , [ name , { "," , name } , [ "," ] ] , ")" ;
+
+(* --- 4.5 Capabilities granted (ADR-013) --- *)
+
+(* "[" decides: a brace after "capabilities:" is the ARAL manifest section, *)
+(* a plain property.                                                        *)
+capabilities_declaration = "capabilities" , ":" , "[" ,
+                       [ qualified_name , { "," , qualified_name } , [ "," ] ] , "]" , [ ";" ] ;
+
+(* --- 4.6 Resource access (ADR-015) --- *)
+
+(* Parsed generically: kinds, settings and predicates reach the analyzer    *)
+(* as written and are checked there against the closed vocabulary of       *)
+(* src/access/vocabulary.ts.  "," and ";" may separate anything.            *)
+access_block         = "access" , "{" , { access_member | separator } , "}" , [ ";" ] ;
+access_member        = "subject" , ":" , "verified_by" , string_literal , name , [ ";" ]
+                     | "audit_values" , ":" , boolean_literal
+                     | access_kind_block ;
+
+(* path, url, host, port, protocol, endpoint, topic; or resource and a      *)
+(* namespace name.                                                          *)
+access_kind_block    = name , [ name ] , "{" , { access_setting | access_rule | separator } , "}" ;
+access_setting       = name , ":" , name
+                     | name , "[" , [ string_literal , { "," , string_literal } , [ "," ] ] , "]" ;
+access_rule          = ( "allow" | "deny" ) , [ "read" | "write" ] , { access_clause } ,
+                       [ "resolve_with" , string_literal ] , [ "as" , name ] , [ separator ] ;
+access_clause        = access_predicate , [ access_operand ] ;
+access_predicate     = "exact" | "one_of" | "under" | "prefix" | "suffix" | "glob"
+                     | "matches" | "host" | "scheme" | "port" | "range" | "cidr"
+                     | "private_networks" ;
+access_operand       = string_literal
+                     | access_number
+                     | "[" , [ access_list_item , { "," , access_list_item } , [ "," ] ] , "]" ;
+access_list_item     = string_literal | access_number ;
+access_number        = number_literal , [ ".." , number_literal ] ;
+
+(* --- 4.7 Approval (ADR-031, ADR-038) --- *)
+
+(* Nothing under approval happens without a decision; no answer within the *)
+(* time is a refusal.  One decider per block and per entry.  The target     *)
+(* word is capability, rule or handover (E_SEMANTIC_094).                   *)
+approval_block       = "approval" , "{" ,
+                       { "default" , "within" , duration_literal
+                       | approval_decider
+                       | approval_entry
+                       | separator } ,
+                       "}" , [ ";" ] ;
+approval_entry       = name , qualified_name , { "within" , duration_literal | approval_decider } ;
+
+(* role("...") names a role, never a person (E_SEMANTIC_118).  agent(P) is  *)
+(* another declared persona: a filter, never human oversight.               *)
+approval_decider     = "role" , "(" , string_literal , ")"
+                     | "agent" , "(" , qualified_name , ")"
+                     | "requester" ;
+
+(* --- 4.8 Session settings (ADR-020) --- *)
+
+memory_block         = "memory" , "{" , { setting_entry } , "}" , [ ";" ] ;
+share_block          = "share" , "{" , { setting_entry } , "}" , [ ";" ] ;
+setting_entry        = name , ":" , setting_value , [ "," ] , [ ";" ] ;
+
+(* cache: is this declaration only when a call follows the colon; any       *)
+(* other cache: is a plain property, which the analyzer refuses with the    *)
+(* call form as its fix.                                                    *)
+cache_declaration    = "cache" , ":" , name , "(" , [ setting_argument , { "," , setting_argument } , [ "," ] ] , ")" , [ ";" ] ;
+
+setting_value        = string_literal
+                     | duration_literal
+                     | decimal_number_literal
+                     | "[" , [ setting_value , { "," , setting_value } , [ "," ] ] , "]"
+                     | name , [ "(" , [ setting_argument , { "," , setting_argument } , [ "," ] ] , ")" ] ;
+setting_argument     = [ name , ":" ] , setting_value ;
+
+(* --- 4.9 Lifecycle hooks (ADR-027) --- *)
+
+(* A hook names the one capability it triggers; it never has a body.  Also *)
+(* a member of a team and of a workflow.                                    *)
+hook_declaration     = "@" , hook_name , "(" , name , ")" , [ ";" ] ;
 hook_name            = "onActivate" | "onDeactivate" | "onError" | "onMessage"
                      | "onStep" | "onComplete" | "beforeMerge" | "afterMerge"
                      | "onSpawn" | "onDespawn" | "onTimeout" | "onRetry" ;
 
-(* --- 3.7 Nested Personas --- *)
-nested_persona       = persona_decl ;
+(* --- 4.10 Risk (ADR-030) --- *)
+
+(* Also a member of a team and of a workflow.  The level is checked by the  *)
+(* analyzer: low, medium, high, critical, or minimal (low) and limited      *)
+(* (medium); "unacceptable" is refused.  The mapping to EU AI Act words is  *)
+(* lexical, never a legal qualification.                                    *)
+risk_declaration     = "risk" , ":" , name , [ "because" , string_literal ] , [ ";" ] ;
+risk_level           = "low" | "medium" | "high" | "critical" | "minimal" | "limited" ;
 
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          4. TEAM DECLARATIONS                               *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  5. TEAM                                                                  *)
+(* ========================================================================= *)
 
-team_decl            = { decorator } , { modifier } , "team" , identifier ,
-                       [ type_parameters ] , team_body ;
+team_declaration     = "team" , name , "{" , { team_member } , "}" ;
 
-team_body            = "{" , { team_member } , "}" ;
+(* "topic" and "timeout" are team members only before ":", "weights" only  *)
+(* before "{"; otherwise each is a plain property.                          *)
+team_member          = hook_declaration
+                     | risk_declaration
+                     | ( "members" , ":" , "[" , [ persona_reference , { "," , persona_reference } , [ "," ] ] , "]" , [ ";" ]
+                       | "primary" , ":" , persona_reference , [ ";" ]
+                       | "merge" , ":" , merge_mode , [ ";" ]
+                       | "quorum" , ":" , number_literal , "/" , number_literal , [ ";" ]
+                       | "topic" , ":" , string_literal , [ ";" ]
+                       | "timeout" , ":" , duration_literal , [ ";" ]
+                       | "conflict" , ":" , persona_reference , { ">" , persona_reference } , [ ";" ]
+                       | "delegate" , "{" , { ( string_literal | name ) , ":" , persona_reference , [ separator ] } , "}" , [ ";" ]
+                       | "weights" , "{" , { name , ":" , number_literal , [ separator ] } , "}" , [ ";" ]
+                       | ( name - team_word ) , property_tail ) ;
 
-team_member          = team_members_decl
-                     | team_primary_decl
-                     | team_merge_decl
-                     | team_quorum_decl
-                     | team_conflict_decl
-                     | property_decl
-                     | hook_decl ;
+(* "topic" and "timeout" are properties only when no ":" follows them.     *)
+team_word            = "members" | "primary" | "merge" | "quorum" | "conflict"
+                     | "delegate" | "topic" | "timeout" ;
 
-team_members_decl    = "members" , ":" , "[" , member_list , "]" , [ ";" ] ;
-member_list          = persona_ref , { "," , persona_ref } , [ "," ] ;
-persona_ref          = persona_id | qualified_id | spawn_expr ;
+(* A merge mode is lowercase; Consensus is refused by name (E_SEMANTIC_007).*)
+(* Arguments are refused one by one except those a mode reads (debate's    *)
+(* rounds, ADR-028 D13).  custom(Name) names a strategy implemented in the *)
+(* project (ADR-028).  A configuration block merge: { ... } is refused     *)
+(* (E_SEMANTIC_081, section 12).                                           *)
+merge_mode           = "custom" , "(" , name , ")"
+                     | merge_mode_name , [ "(" , [ merge_argument , { "," , merge_argument } , [ "," ] ] , ")" ] ;
+merge_mode_name      = "primary" | "consensus" | "majority" | "dissent" | "compare"
+                     | "append" | "debate" | "chain" | "vote" | "weighted"
+                     | "roundrobin" | "random" ;
+merge_argument       = [ name , ":" ] , expression ;
 
-team_primary_decl    = "primary" , ":" , persona_ref , [ ";" ] ;
-team_merge_decl      = "merge" , ":" , merge_mode , [ ";" ] ;
-team_quorum_decl     = "quorum" , ":" , quorum_expr , [ ";" ] ;
-team_conflict_decl   = "conflict" , ":" , conflict_order , [ ";" ] ;
-
-spawn_expr           = integer_literal , "x" , persona_ref ;
-quorum_expr          = integer_literal , "/" , integer_literal ;
-conflict_order       = persona_ref , { ">" , persona_ref } ;
+(* A persona or team by name, a name declared in a module, or N copies of  *)
+(* one persona: 3 x Reviewer.  The count and the x are separate tokens:    *)
+(* 3xReviewer lexes as 3 and the name xReviewer.                            *)
+persona_reference    = decimal_integer , ( "x" | "X" ) , name
+                     | qualified_name ;
 
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        5. WORKFLOW DECLARATIONS                             *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  6. ROUTER (ADR-018)                                                      *)
+(* ========================================================================= *)
 
-workflow_decl        = { decorator } , { modifier } , "workflow" , identifier ,
-                       [ type_parameters ] , workflow_body ;
+(* "router" is contextual: followed by a name it starts a declaration.  The *)
+(* first rule that matches, in textual order, wins; fallback is mandatory   *)
+(* (E_SEMANTIC_047), so dispatch is total.  Every refusal is the            *)
+(* analyzer's (E_SEMANTIC_047 to 052, 055).                                 *)
+router_declaration   = "router" , name , "{" , { router_member } , "}" , [ ";" ] ;
+router_member        = "rules" , ":" , "[" , [ router_rule , { "," , router_rule } , [ "," ] ] , "]" , [ ";" ]
+                     | "fallback" , ":" , persona_reference , [ ";" ] ;
 
-workflow_body        = "{" , { workflow_member } , "}" ;
+(* A rule is a conjunction.  topic and priority hold one value, so a list  *)
+(* means any of them; tags is a set, so a list means all of them (D3).     *)
+(* The priority vocabulary is low, normal, high, urgent.                    *)
+router_rule          = "{" , [ router_rule_entry , { "," , router_rule_entry } , [ "," ] ] , "}" ;
+router_rule_entry    = "route" , ":" , persona_reference
+                     | name , ":" , routing_values ;
+routing_values       = routing_value
+                     | "[" , [ routing_value , { "," , routing_value } , [ "," ] ] , "]" ;
+routing_value        = string_literal | name ;
 
-workflow_member      = workflow_input_decl
-                     | workflow_output_decl
-                     | workflow_steps_decl
-                     | workflow_option
-                     | hook_decl ;
 
-(* Each member except hooks and properties appears at most once           *)
-(* (E_SEMANTIC_017).                                                        *)
-workflow_input_decl  = "input" , ":" , type_ref , [ ";" ] ;
-workflow_output_decl = "output" , ":" , type_ref , [ ";" ] ;
-workflow_steps_decl  = "steps" , ":" , workflow_expr , [ ";" ] ;
+(* ========================================================================= *)
+(*  7. WORKFLOW                                                              *)
+(* ========================================================================= *)
 
-workflow_option      = workflow_timeout
-                     | workflow_retry
-                     | workflow_fallback
-                     | workflow_condition
-                     | workflow_gates
-                     | workflow_on_failure
-                     | property_decl ;
+workflow_declaration = "workflow" , name , "{" , { workflow_member } , "}" ;
 
-(* timeout: whole run, 1ms to 24h. retry: 0 to 10 additional attempts of a *)
-(* failed persona or team step, never of a gate. fallback: runs after an   *)
-(* execution failure, never after a gate failure, timeout or cancellation. *)
-workflow_timeout     = "timeout" , ":" , duration_expr , [ ";" ] ;
-workflow_retry       = "retry" , ":" , ( integer_literal | retry_config ) , [ ";" ] ;
-workflow_fallback    = "fallback" , ":" , persona_ref , [ ";" ] ;
+(* Each structural member appears at most once (E_SEMANTIC_017).  A        *)
+(* workflow's properties are the registry metadata and metadata { }        *)
+(* (E_SEMANTIC_105).                                                        *)
+workflow_member      = hook_declaration
+                     | risk_declaration
+                     | ( "input" , ":" , type , [ ";" ]
+                       | "output" , ":" , type , [ ";" ]
+                       | "steps" , ":" , workflow_expression , [ ";" ]
+                       | "timeout" , ":" , duration_literal , [ ";" ]
+                       | "retry" , ":" , ( number_literal | retry_configuration ) , [ ";" ]
+                       | "fallback" , ":" , persona_reference , [ ";" ]
+                       | "when" , ":" , condition , [ ";" ]
+                       | gates_block
+                       | request_block
+                       | "on_failure" , ":" , failure_policy , [ ";" ]
+                       | ( name - workflow_word ) , property_tail ) ;
 
-(* `when`, `gates` and `on_failure` are contextual keywords.               *)
-(* when: precondition over `input` only; false skips the run.             *)
-workflow_condition   = "when" , ":" , runtime_condition , [ ";" ] ;
+(* "when" and "on_failure" are properties only when no ":" follows them.   *)
+workflow_word        = "input" | "output" | "steps" | "timeout" | "retry" | "fallback"
+                     | "when" | "on_failure" ;
 
-(* A gate binds a local name to a verifier identifier registered by the    *)
-(* host application. Never a command or a path (E_SEMANTIC_018).           *)
-workflow_gates       = "gates" , "{" , { gate_binding } , "}" , [ ";" ] ;
-gate_binding         = identifier , ":" , verifier_id , [ "," | ";" ] ;
-verifier_id          = '"' , id_segment , { ( "." | "-" ) , id_segment } , '"' ;
-id_segment           = ( lowercase_letter | digit ) , { lowercase_letter | digit } ;
+(* timeout bounds the whole run, 1ms to 24h.  retry is 0 to 10 more        *)
+(* attempts of a failed persona or team step, never of a gate.  fallback   *)
+(* runs after an execution failure, never after a gate failure, a timeout  *)
+(* or a cancellation.  when is a precondition over input; false skips the  *)
+(* run.                                                                     *)
 
-(* on_failure: a failed step (persona, team or gate) is handed to a        *)
-(* diagnosis persona at most N times (1-10), then the step is retried.     *)
-workflow_on_failure  = "on_failure" , ":" , failure_policy , [ ";" ] ;
+retry_configuration  = "{" , { retry_option , [ "," ] } , "}" ;
+retry_option         = "count" , ":" , number_literal
+                     | "delay" , ":" , duration_literal
+                     | "maxDelay" , ":" , duration_literal
+                     | "backoff" , ":" , ( "constant" | "linear" | "exponential" )
+                     | "jitter" , ":" , boolean_literal ;
+
+(* A gate binds a local name to a verifier identifier the host registers.  *)
+gates_block          = "gates" , "{" , { name , ":" , string_literal , [ separator ] } , "}" , [ ";" ] ;
+
+(* The request metadata the workflow serves, as defaults (ADR-019 D1),     *)
+(* frozen for the whole run.  Field names and the priority vocabulary are  *)
+(* the router's (E_SEMANTIC_051).                                          *)
+request_block        = "request" , "{" , { name , ":" , routing_values , [ separator ] } , "}" , [ ";" ] ;
+
+(* escalate(P, N) hands a failed step to a diagnosis persona at most N     *)
+(* times (1 to 10), then retries the step.                                  *)
 failure_policy       = "fail"
-                     | "escalate" , "(" , persona_ref , "," , integer_literal , ")" ;
+                     | "escalate" , "(" , persona_reference , [ "," , number_literal ] , ")" ;
 
-retry_config         = "{" ,
-                         "count" , ":" , integer_literal , "," ,
-                         [ "delay" , ":" , duration_expr , "," ] ,
-                         [ "backoff" , ":" , backoff_strategy , "," ] ,
-                         [ "maxDelay" , ":" , duration_expr , "," ] ,
-                         [ "jitter" , ":" , boolean_literal , "," ] ,
-                       "}" ;
+(* --- 7.1 Steps --- *)
 
-(* Jitter defaults to true (full jitter). Unknown keys are parse errors.   *)
-backoff_strategy     = "linear" | "exponential" | "constant" ;
+(* From the loosest to the tightest binding:                               *)
+(*   ::   chain workflows, personas and teams                              *)
+(*   >>>  accumulate: each step runs on the same input, results collected  *)
+(*   <->  bounded feedback loop, never chained without parentheses         *)
+(*   ~>   asynchronous pipe                                                *)
+(*   ->   sequence                                                          *)
+(*   ||   parallel: binds tighter than ->, so A -> B || C is A -> (B || C) *)
+(*   |    choice: the first branch that completes                          *)
+workflow_expression  = workflow_accumulate , { "::" , workflow_accumulate } ;
+workflow_accumulate  = workflow_feedback , { ">>>" , workflow_feedback } ;
 
-(* Conditions evaluated at runtime: literals, comparisons, arithmetic,     *)
-(* ! && ||, member access, parentheses and the functions length, isEmpty,  *)
-(* isNull, isDefined. Available names: `input` (when); `input`, `result`   *)
-(* (if); `input`, `result`, `iteration` (while, until); `input`, `result`  *)
-(* (for iterable). Anything else is E_SEMANTIC_019.                        *)
-runtime_condition    = expression ;
-duration_expr        = integer_literal , duration_unit ;
-duration_unit        = "ms" | "s" | "m" | "h" | "d" ;
-
-(* --- 5.1 Workflow Expressions --- *)
-workflow_expr        = workflow_term , { workflow_op , workflow_term } ;
-
-workflow_term        = persona_ref
-                     | "(" , workflow_expr , ")"
-                     | workflow_group
-                     | gate_step
-                     | workflow_call
-                     | workflow_conditional
-                     | workflow_loop ;
-
-(* gate(a, b): passes its input through unchanged when every named gate    *)
-(* passes (checked in order, stopping at the first failure); fails the     *)
-(* step otherwise. Names must be declared in `gates` (E_SEMANTIC_016).     *)
-gate_step            = "gate" , "(" , identifier , { "," , identifier } , ")" ;
-
-workflow_op          = "->"                     (* Sequential *)
-                     | "||"                     (* Parallel *)
-                     | "|"                      (* Choice/Branch *)
-                     | "=>"                     (* Transform/Pipe *)
-                     | "~>"                     (* Async pipe *)
-                     | "<->" , iteration_bound  (* Bidirectional, bounded *)
-                     | ">>>" ;                  (* Accumulate *)
-
-(* A feedback loop always declares its maximum number of rounds, an integer  *)
-(* in [1, 100]: A <->(3) B. Semantic rules E_SEMANTIC_011 / E_SEMANTIC_012.  *)
-(* The postfix form  A <-> B (3)  is deprecated (warning E_PARSE_006).       *)
-(* Chained loops need parentheses: (A <->(3) B) <->(2) C.                   *)
+(* A feedback loop declares its maximum number of rounds, an integer from  *)
+(* 1 to 100 (E_SEMANTIC_011, 012).  The postfix bound A <-> B (3) is       *)
+(* deprecated (warning E_PARSE_006).  A "(" after "<->" is the bound when  *)
+(* it holds one number, else it opens a grouped operand.                    *)
+workflow_feedback    = workflow_pipe , [ "<->" , iteration_bound , workflow_pipe
+                                       | "<->" , workflow_pipe , iteration_bound ] ;
 iteration_bound      = "(" , integer_literal , ")" ;
 
-workflow_group       = "(" , workflow_expr , { "," , workflow_expr } , ")" ;
-workflow_call        = identifier , "(" , [ arg_list ] , ")" ;
+workflow_pipe        = workflow_sequence , { "~>" , workflow_sequence } ;
+workflow_sequence    = workflow_parallel , { "->" , workflow_parallel } ;
+workflow_parallel    = workflow_choice , { "||" , workflow_choice } ;
+workflow_choice      = workflow_step , { "|" , workflow_step } ;
 
-workflow_conditional = "if" , expression , "then" , workflow_expr ,
-                       [ "else" , workflow_expr ] ;
+(* gate, route and approval are contextual: each only before "(".          *)
+workflow_step        = "(" , workflow_expression , ")"
+                     | "if" , condition , "then" , workflow_expression , [ "else" , workflow_expression ]
+                     | "loop" , workflow_expression , loop_bound
+                     | "merge" , "(" , merge_mode , ")"
+                     | gate_step
+                     | route_step
+                     | approval_step
+                     | persona_reference - ( "if" | "loop" | "merge" | "break" | "continue" ) ;
 
-workflow_loop        = "loop" , workflow_expr , loop_condition ;
-loop_condition       = "times" , integer_literal
-                     | "until" , expression
-                     | "while" , expression
-                     | "for" , identifier , "in" , expression ;
+(* Every loop is bounded.  times N runs N times (1 to 100); while and      *)
+(* until stop at the shared limit of 100 iterations; for runs the body     *)
+(* once per element of a list of at most 100, the element being the        *)
+(* body's input (the variable name is not readable in the body).            *)
+loop_bound           = "times" , integer_literal
+                     | "while" , condition
+                     | "until" , condition
+                     | "for" , name , "in" , condition ;
 
-(* --- 5.2 Merge Expressions --- *)
-merge_mode           = "Primary" | "Consensus" | "Majority" | "Dissent"
-                     | "Compare" | "Append" | "Debate" | "Chain"
-                     | "Vote" | "Weighted" | "RoundRobin" | "Random"
-                     | merge_config ;
+(* gate(a, b): passes its input through when every named gate passes, in   *)
+(* order; a name must be declared in gates (E_SEMANTIC_016).               *)
+gate_step            = "gate" , "(" , identifier , { "," , identifier } , ")" ;
 
-merge_config         = "{" ,
-                         "mode" , ":" , merge_mode_simple , "," ,
-                         [ "weights" , ":" , weights_map , "," ] ,
-                         [ "topic" , ":" , string_literal , "," ] ,
-                         [ "timeout" , ":" , duration_expr , "," ] ,
-                       "}" ;
+(* route(R): exactly one router; R must be a declared router               *)
+(* (E_SEMANTIC_053).  Resolved once per step, before the first attempt.    *)
+route_step           = "route" , "(" , identifier , ")" ;
 
-merge_mode_simple    = "primary" | "consensus" | "majority" | "dissent"
-                     | "compare" | "append" | "debate" | "chain"
-                     | "vote" | "weighted" | "roundrobin" | "random" ;
+(* approval("reason", 30m, role("release-manager")): the step waits for a  *)
+(* decision; no answer within the time is a refusal (E_SEMANTIC_117, 119). *)
+approval_step        = "approval" , "(" , string_literal ,
+                       { "," , ( duration_literal | approval_decider ) } , ")" ;
 
-weights_map          = "{" , { persona_ref , ":" , number_literal , "," } , "}" ;
+(* A merge step merges the parallel or accumulate block written right      *)
+(* before it, with consensus, append, compare, vote or random              *)
+(* (E_SEMANTIC_101, 102).                                                  *)
+
+(* --- 7.2 Runtime conditions --- *)
+
+(* The subset the workflow evaluator applies                                *)
+(* (src/runtime/workflow/expression-evaluator.ts); anything else in a      *)
+(* condition is refused at compile time (E_SEMANTIC_019).  The names       *)
+(* available are input (when); input and result (if, for); input, result  *)
+(* and iteration (while, until).                                           *)
+condition            = condition_and , { "||" , condition_and } ;
+condition_and        = condition_equality , { "&&" , condition_equality } ;
+condition_equality   = condition_relation , { ( "==" | "!=" ) , condition_relation } ;
+condition_relation   = condition_sum , { ( "<" | "<=" | ">" | ">=" ) , condition_sum } ;
+condition_sum        = condition_product , { ( "+" | "-" ) , condition_product } ;
+condition_product    = condition_unary , { ( "*" | "/" | "%" ) , condition_unary } ;
+condition_unary      = ( "!" | "-" | "+" ) , condition_unary
+                     | condition_member ;
+condition_member     = condition_primary , { ( "." | "?." ) , name } ;
+condition_primary    = string_literal | number_literal | boolean_literal | null_literal
+                     | "(" , condition , ")"
+                     | condition_function , "(" , [ condition , { "," , condition } ] , ")"
+                     | "input" | "result" | "iteration" ;
+condition_function   = "length" | "isEmpty" | "isNull" | "isDefined" ;
 
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          6. TYPE DECLARATIONS                               *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  8. SKILL                                                                 *)
+(* ========================================================================= *)
 
-type_decl            = { decorator } , { modifier } , "type" , type_id ,
-                       [ type_parameters ] , "=" , type_expr , [ ";" ] ;
+(* A skill is a contract fragment (ADR-009 D3): it may carry the persona's *)
+(* own constraints and verify blocks, with the same meaning.  A skill body *)
+(* reads no decorator, hook or risk.                                        *)
+skill_declaration    = "skill" , name , "{" , { skill_member } , "}" ;
+skill_member         = "instructions" , ":" , string_literal , [ ";" ]
+                     | "category" , ":" , string_literal , [ ";" ]
+                     | "items" , ":" , string_list
+                     | "tools" , ":" , string_list
+                     | "dependencies" , ":" , string_list
+                     | "examples" , ":" , "[" , { skill_example , [ "," ] } , "]" , [ ";" ]
+                     | "constraints" , "{" , { constraint_item , [ "," ] } , "}"
+                     | verify_block
+                     | ( name - skill_word ) , property_tail ;
 
-type_expr            = union_type ;
+(* Each is a property only when no ":" follows it; "constraints" never is. *)
+skill_word           = "instructions" | "category" | "items" | "tools"
+                     | "dependencies" | "examples" | "constraints" ;
+skill_example        = "{" , "description" , ":" , string_literal , [ "," ] ,
+                             "code" , ":" , string_literal , [ "," ] , "}" ;
 
-union_type           = intersection_type , { "|" , intersection_type } ;
-intersection_type    = primary_type , { "&" , primary_type } ;
 
-primary_type         = parenthesized_type
-                     | type_ref
-                     | array_type
-                     | tuple_type
-                     | function_type
-                     | object_type
+(* ========================================================================= *)
+(*  9. CAPABILITIES (ADR-013, ADR-026)                                       *)
+(* ========================================================================= *)
+
+(* A capability is a shape and nothing else: there is no syntax here for   *)
+(* code, a path, a command or a URL.  The host registers the handler.      *)
+capability_declaration = "capability" , name , "{" , { capability_member , [ separator ] } , "}" , [ ";" ] ;
+capability_member    = "description" , ":" , string_literal
+                     | "input" , capability_shape
+                     | "output" , capability_shape ;
+capability_shape     = "{" , { name , ":" , type , [ "?" ] , [ separator ] } , "}" ;
+
+(* fn declares a capability whose implementation is a file of the project *)
+(* (capabilities/<name>.ts, .js, .mjs or .cap.json), found at compile time *)
+(* (E_SEMANTIC_061).  The parameters are the input shape, the return type  *)
+(* the output shape: String, Int, Float, Bool, an Array of one of them, a  *)
+(* literal set, or a type alias resolving to one (E_SEMANTIC_065).  Inside *)
+(* a persona it also grants the capability to that persona.  A body, a    *)
+(* missing return type, async, type parameters and decorators are refused  *)
+(* (section 12).  In a persona, "override" may precede a fn that redefines *)
+(* one the persona inherits (ADR-040 addendum): the program is the same    *)
+(* with or without it.  Where nothing is inherited to redefine -- and on a *)
+(* top-level or an interface fn, which never redefines -- it is refused    *)
+(* (E_SEMANTIC_133, section 12).                                            *)
+fn_declaration       = fn_signature ;
+fn_signature         = "fn" , name , "(" , [ fn_parameter , { "," , fn_parameter } ] , ")" ,
+                       "->" , type , [ ";" ] ;
+fn_parameter         = name , [ "?" ] , ":" , type , [ "?" ] ;
+
+
+(* ========================================================================= *)
+(*  10. TYPES                                                                *)
+(* ========================================================================= *)
+
+(* The only generic declaration in PCL (ADR-039 D2).                       *)
+type_declaration     = "type" , name , [ type_parameters ] , "=" , type , [ ";" ] ;
+
+(* An interface is a shape a persona satisfies with "implements".  Its     *)
+(* verify { } names the contracts an implementing persona must bind,       *)
+(* without verifiers (ADR-010 D6); its properties are required.  Its fn    *)
+(* members are capabilities every implementer inherits, keyed              *)
+(* Interface::name and implemented in capabilities/<Interface>/<name>.*;   *)
+(* an implementer's own fn of the same name and shape overrides one       *)
+(* (ADR-040).  Members are separated by ";" or by nothing; a comma is not  *)
+(* accepted here, unlike in an object type.                                *)
+interface_declaration = "interface" , name ,
+                       [ "extends" , qualified_name , { "," , qualified_name } ] ,
+                       "{" , { interface_contracts | interface_property | fn_signature } , "}" ;
+interface_property   = ( name | string_literal ) , [ "?" ] , ":" , type , [ "?" ] , [ ";" ] ;
+interface_contracts  = "verify" , "{" , { name , [ separator ] } , "}" , [ ";" ] ;
+
+enum_declaration     = "enum" , name , "{" , { name , [ "=" , expression ] , [ "," ] } , "}" ;
+
+(* A PCL type is written out, never computed from another: function        *)
+(* types, keyof, typeof, infer, conditional, mapped and template literal   *)
+(* types, and float literal types are parse errors (E_PARSE_003).          *)
+type                 = type_intersection , { "|" , type_intersection } ;
+type_intersection    = type_postfix , { "&" , type_postfix } ;
+type_postfix         = type_atom , { "[" , "]" } ;
+
+(* [T] is an array of T; [T, U] is a tuple.                                 *)
+type_atom            = "(" , type , ")"
+                     | "[" , type , { "," , type } , "]"
+                     | "{" , { type_member , [ "," ] } , "}"
                      | literal_type
-                     | conditional_type
-                     | mapped_type
-                     | template_literal_type
-                     | infer_type
-                     | keyof_type
-                     | typeof_type ;
+                     | type_reference ;
 
-parenthesized_type   = "(" , type_expr , ")" ;
-type_ref             = qualified_id , [ type_arguments ] ;
-array_type           = primary_type , "[" , "]" ;
-tuple_type           = "[" , [ type_list ] , "]" ;
-type_list            = type_expr , { "," , type_expr } , [ "," ] ;
+(* A literal type admits exactly its value; a union of literals is a JSON  *)
+(* Schema enum in a capability shape.                                       *)
+literal_type         = string_literal | integer_literal | boolean_literal ;
 
-function_type        = "(" , [ param_type_list ] , ")" , "->" , type_expr ;
-param_type_list      = param_type , { "," , param_type } ;
-param_type           = [ identifier , ":" ] , type_expr ;
+(* The closing ">" may be the first character of a ">>", ">>>" or ">="    *)
+(* token, which the parser splits.                                          *)
+type_reference       = qualified_name , [ "<" , type , { "," , type } , ">" ] ;
 
-object_type          = "{" , { object_type_member } , "}" ;
-object_type_member   = property_signature | method_signature | index_signature ;
-property_signature   = [ "readonly" ] , identifier , [ "?" ] , ":" , type_expr , [ ";" | "," ] ;
-method_signature     = identifier , [ "?" ] , [ type_parameters ] , 
-                       parameter_list , [ return_type ] , [ ";" | "," ] ;
-index_signature      = "[" , identifier , ":" , type_expr , "]" , ":" , type_expr , [ ";" | "," ] ;
+(* name: T? and name?: T are both optional.                                *)
+type_member          = [ "readonly" ] ,
+                       ( "[" , name , ":" , type , "]" , ":" , type
+                       | "fn" , name , [ type_parameters ] , parameter_list , [ ( "->" | ":" ) , type ]
+                       | ( name | string_literal ) , [ "?" ] ,
+                         ( [ type_parameters ] , parameter_list , [ ":" , type ]
+                         | ":" , type , [ "?" ] ) ) ,
+                       [ ";" ] ;
 
-literal_type         = string_literal | number_literal | bool_literal ;
-conditional_type     = type_expr , "extends" , type_expr , "?" , type_expr , ":" , type_expr ;
-mapped_type          = "{" , "[" , identifier , "in" , type_expr , "]" , 
-                       [ "?" | "-?" ] , ":" , type_expr , "}" ;
-template_literal_type = "`" , { template_type_span } , "`" ;
-template_type_span   = string_literal | "${" , type_expr , "}" ;
-infer_type           = "infer" , type_id ;
-keyof_type           = "keyof" , type_expr ;
-typeof_type          = "typeof" , expression ;
+type_parameters      = "<" , type_parameter , { "," , type_parameter } , ">" ;
+type_parameter       = name , [ ( "extends" | ":" ) , type ] , [ "=" , type ] ;
 
-type_parameters      = "<" , type_parameter_list , ">" ;
-type_parameter_list  = type_parameter , { "," , type_parameter } ;
-type_parameter       = type_id , [ type_constraint ] , [ "=" , type_expr ] ;
-type_constraint      = "extends" , type_expr ;
-
-type_arguments       = "<" , type_list , ">" ;
+parameter_list       = "(" , [ parameter , { "," , parameter } ] , ")" ;
+parameter            = name , [ "?" ] , [ ":" , type , [ "?" ] ] ;
 
 
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                       7. INTERFACE DECLARATIONS                             *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+(* ========================================================================= *)
+(*  11. VALUES                                                               *)
+(* ========================================================================= *)
 
-interface_decl       = { decorator } , { modifier } , "interface" , type_id ,
-                       [ type_parameters ] , [ extends_clause ] ,
-                       "{" , { interface_member } , "}" ;
+(* The value of a property, a merge argument, an enum initializer or an   *)
+(* expression constraint.  A property is read as    *)
+(* written: an operator here is type-checked, never evaluated at run time. *)
+(* The forms a value may not take are in section 12.                       *)
+(* From the loosest to the tightest binding; every operator is left        *)
+(* associative except "**".                                                 *)
+expression           = expression_or , { "??" , expression_or } ;
+expression_or        = expression_and , { "||" , expression_and } ;
+expression_and       = expression_bit_or , { "&&" , expression_bit_or } ;
+expression_bit_or    = expression_bit_xor , { "|" , expression_bit_xor } ;
+expression_bit_xor   = expression_bit_and , { "^" , expression_bit_and } ;
+expression_bit_and   = expression_equality , { "&" , expression_equality } ;
+expression_equality  = expression_relation , { ( "==" | "!=" | "===" | "!==" ) , expression_relation } ;
+expression_relation  = expression_shift , { ( "<" | ">" | "<=" | ">=" | "<=>" ) , expression_shift } ;
+expression_shift     = expression_sum , { ( "<<" | ">>" | ">>>" ) , expression_sum } ;
+expression_sum       = expression_product , { ( "+" | "-" ) , expression_product } ;
+expression_product   = expression_power , { ( "*" | "/" | "%" ) , expression_power } ;
+expression_power     = expression_unary , [ "**" , expression_power ] ;
+expression_unary     = ( "!" | "~" | "+" | "-" | "typeof" ) , expression_unary
+                     | expression_postfix ;
+expression_postfix   = expression_primary , { ( "." | "?." ) , name
+                                            | "(" , [ argument , { "," , argument } ] , ")" } ;
+argument             = [ "..." ] , expression ;
 
-interface_member     = property_signature
-                     | method_signature
-                     | index_signature
-                     | call_signature
-                     | construct_signature ;
-
-call_signature       = [ type_parameters ] , parameter_list , return_type , [ ";" ] ;
-construct_signature  = "new" , [ type_parameters ] , parameter_list , return_type , [ ";" ] ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          8. ENUM DECLARATIONS                               *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-enum_decl            = { decorator } , { modifier } , "enum" , type_id ,
-                       "{" , { enum_member } , "}" ;
-
-enum_member          = identifier , [ "=" , expression ] , [ "," ] ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        9. FUNCTION DECLARATIONS                             *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-function_decl        = { decorator } , { modifier } , [ "async" ] , "fn" , identifier ,
-                       [ type_parameters ] , parameter_list , [ return_type ] ,
-                       ( block | ";" ) ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        10. VARIABLE DECLARATIONS                            *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-variable_decl        = variable_kind , binding_list , ";" ;
-variable_kind        = "let" | "const" | "var" ;
-
-binding_list         = binding , { "," , binding } ;
-binding              = binding_pattern , [ type_annotation ] , [ initializer ] ;
-
-binding_pattern      = identifier
-                     | array_pattern
-                     | object_pattern ;
-
-array_pattern        = "[" , [ binding_element_list ] , "]" ;
-binding_element_list = binding_element , { "," , binding_element } , [ "," ] ;
-binding_element      = binding_pattern , [ "=" , expression ]
-                     | "..." , binding_pattern
-                     | (* empty *) ;
-
-object_pattern       = "{" , [ property_pattern_list ] , "}" ;
-property_pattern_list = property_pattern , { "," , property_pattern } , [ "," ] ;
-property_pattern     = identifier , [ ":" , binding_pattern ] , [ "=" , expression ]
-                     | "..." , identifier ;
-
-type_annotation      = ":" , type_expr ;
-initializer          = "=" , expression ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                       11. IMPORT/EXPORT DECLARATIONS                        *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-import_decl          = "import" , import_clause , "from" , string_literal , ";" ;
-
-import_clause        = default_import
-                     | namespace_import
-                     | named_imports
-                     | default_import , "," , ( namespace_import | named_imports ) ;
-
-default_import       = identifier ;
-namespace_import     = "*" , "as" , identifier ;
-named_imports        = "{" , [ import_specifier_list ] , "}" ;
-import_specifier_list = import_specifier , { "," , import_specifier } , [ "," ] ;
-import_specifier     = identifier , [ "as" , identifier ]
-                     | "type" , identifier , [ "as" , identifier ] ;
-
-export_decl          = "export" , export_clause ;
-
-export_clause        = export_declaration
-                     | export_list
-                     | export_from
-                     | export_default ;
-
-export_declaration   = declaration_stmt ;
-export_list          = "{" , [ export_specifier_list ] , "}" , [ ";" ] ;
-export_specifier_list = export_specifier , { "," , export_specifier } , [ "," ] ;
-export_specifier     = identifier , [ "as" , identifier ] ;
-export_from          = export_list , "from" , string_literal , ";" 
-                     | "*" , "from" , string_literal , ";"
-                     | "*" , "as" , identifier , "from" , string_literal , ";" ;
-export_default       = "default" , ( expression_stmt | declaration_stmt ) ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        12. MODULE DECLARATIONS                              *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-module_decl          = "module" , qualified_id , "{" , { statement } , "}" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                         13. SKILL DECLARATIONS                              *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-skill_decl           = { decorator } , { modifier } , "skill" , identifier ,
-                       [ type_parameters ] , skill_body ;
-
-skill_body           = "{" , { skill_member } , "}" ;
-
-skill_member         = skill_items
-                     | skill_category
-                     | property_decl ;
-
-skill_items          = "items" , ":" , "[" , skill_list , "]" , [ ";" ] ;
-skill_list           = string_literal , { "," , string_literal } , [ "," ] ;
-
-skill_category       = "category" , ":" , string_literal , [ ";" ] ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          14. EXPRESSIONS                                    *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-expression           = assignment_expr ;
-
-assignment_expr      = conditional_expr , [ assignment_operator , assignment_expr ] ;
-assignment_operator  = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
-                     | "&=" | "|=" | "^=" | "<<=" | ">>=" | "&&=" | "||=" | "??=" ;
-
-conditional_expr     = nullish_expr , [ "?" , expression , ":" , expression ] ;
-nullish_expr         = logical_or_expr , { "??" , logical_or_expr } ;
-logical_or_expr      = logical_and_expr , { "||" , logical_and_expr } ;
-logical_and_expr     = bitwise_or_expr , { "&&" , bitwise_or_expr } ;
-bitwise_or_expr      = bitwise_xor_expr , { "|" , bitwise_xor_expr } ;
-bitwise_xor_expr     = bitwise_and_expr , { "^" , bitwise_and_expr } ;
-bitwise_and_expr     = equality_expr , { "&" , equality_expr } ;
-
-equality_expr        = relational_expr , { equality_operator , relational_expr } ;
-equality_operator    = "==" | "!=" | "===" | "!==" ;
-
-relational_expr      = shift_expr , { relational_operator , shift_expr }
-                     | shift_expr , ( "instanceof" | "in" ) , shift_expr ;
-relational_operator  = "<" | ">" | "<=" | ">=" | "<=>" ;
-
-shift_expr           = additive_expr , { shift_operator , additive_expr } ;
-shift_operator       = "<<" | ">>" | ">>>" ;
-
-additive_expr        = multiplicative_expr , { additive_operator , multiplicative_expr } ;
-additive_operator    = "+" | "-" ;
-
-multiplicative_expr  = exponential_expr , { multiplicative_operator , exponential_expr } ;
-multiplicative_operator = "*" | "/" | "%" ;
-
-exponential_expr     = unary_expr , [ "**" , exponential_expr ] ;
-
-unary_expr           = prefix_expr | postfix_expr ;
-prefix_expr          = prefix_operator , unary_expr ;
-prefix_operator      = "++" | "--" | "+" | "-" | "!" | "~" | "typeof" | "await" | "yield" ;
-
-postfix_expr         = primary_expr , { postfix_operation } ;
-postfix_operation    = "++"
-                     | "--"
-                     | member_access
-                     | optional_chain
-                     | call_expr
-                     | index_access
-                     | non_null_assertion ;
-
-member_access        = "." , identifier ;
-optional_chain       = "?." , identifier ;
-call_expr            = [ type_arguments ] , "(" , [ arg_list ] , ")" ;
-index_access         = "[" , expression , "]" ;
-non_null_assertion   = "!" ;
-
-primary_expr         = literal
+(* A bare word is a value (tone: formal), not a reference.  A keyword is   *)
+(* not a value, except input and output.  A number followed by a duration  *)
+(* unit on the same line is a duration (b: 100ms).                         *)
+expression_primary   = string_literal
+                     | duration_literal
+                     | number_literal
+                     | boolean_literal
+                     | null_literal
+                     | template_literal
+                     | array_value
+                     | object_value
+                     | "(" , expression , ")"
                      | identifier
-                     | parenthesized_expr
-                     | array_expr
-                     | object_expr
-                     | function_expr
+                     | "input"
+                     | "output" ;
+
+template_literal     = template_whole
+                     | template_head , expression , { template_middle , expression } , template_tail ;
+
+(* Commas between elements are optional; a lone comma is a hole.            *)
+array_value          = "[" , { array_element } , "]" ;
+array_element        = ","
+                     | expression , [ "," ]
+                     | "..." , expression , [ "," ] ;
+
+(* Commas between entries are optional.  { a, b } is shorthand for         *)
+(* { a: a, b: b }.                                                          *)
+object_value         = "{" , { object_entry , [ "," ] } , "}" ;
+object_entry         = ( string_literal | decimal_integer | name ) , ":" , expression
+                     | name
+                     | "..." , expression
+                     | "[" , expression , "]" , ":" , expression ;
+
+
+(* ========================================================================= *)
+(*  12. APPENDIX - WHAT THE PARSER READS ONLY TO REFUSE IT                   *)
+(* ========================================================================= *)
+
+(* parsed_file is the token sequences src/parser accepts without a parse   *)
+(* error.  It is pcl_file plus the forms below, each of which the analyzer *)
+(* refuses with the code named in its comment, at its exact span, with the *)
+(* declarative form that replaces it (docs/reference/ERROR-CODES.md).  The *)
+(* parser keeps reading them so the refusal can point at what was written  *)
+(* instead of at the first token it did not expect (ADR-025 D2).           *)
+parsed_file          = { ";" | parsed_statement } ;
+
+(* Decorators and modifiers are read before a declaration.  Modifiers are  *)
+(* also read, and dropped, before an import, an export, a module or a      *)
+(* statement; a decorator there is a parse error (12.5).                   *)
+parsed_statement     = { decorator } , { modifier } ,
+                       ( persona_declaration_parsed
+                       | team_declaration_parsed
+                       | workflow_declaration_parsed
+                       | skill_declaration_parsed
+                       | router_declaration
+                       | capability_declaration
+                       | fn_declaration_parsed
+                       | type_declaration
+                       | interface_declaration_parsed
+                       | enum_declaration_parsed
+                       | variable_declaration )
+                     | { modifier } ,
+                       ( import_declaration_parsed
+                       | export_declaration_parsed
+                       | module_declaration_parsed
+                       | refused_statement ) ;
+
+(* --- 12.1 Modifiers: E_SEMANTIC_106 for all but "pub" (and "override"  *)
+(*      before a fn: E_SEMANTIC_133 when it redefines nothing); a modifier *)
+(*      before a member that carries none: E_SEMANTIC_132; decorators:      *)
+(*      E_SEMANTIC_124 (ADR-039 D1) --- *)
+
+modifier             = "pub" | "priv" | "mut" | "async" | "static" | "abstract" | "final"
+                     | "override" ;
+
+(* A decorator is read only where a node carries it — a declaration, a    *)
+(* property, a fn, a parameter — so the analyzer refuses it at its span.   *)
+(* Nothing consumes one.  A name a typo away from a hook is pointed at the *)
+(* hook: @onActivate(capability) is a member of its own, never a decorator. *)
+decorator            = "@" , qualified_name , [ "(" , [ full_expression , { "," , full_expression } ] , ")" ] ;
+
+(* --- 12.2 Statements: E_SEMANTIC_063, variables E_SEMANTIC_064, commands *)
+(*      E_SEMANTIC_026 --- *)
+
+refused_statement    = variable_declaration
+                     | control_statement
+                     | command_statement
+                     | block_statement
+                     | expression_statement ;
+
+(* let/const/var: no declaration reads a variable.                         *)
+variable_declaration = ( "let" | "const" | "var" ) , variable_binding , { "," , variable_binding } , [ ";" ] ;
+variable_binding     = ( name | pattern ) , [ ":" , type ] , [ "=" , full_expression ] ;
+
+control_statement    = "if" , full_expression , block_statement , [ "else" , ( control_statement | block_statement ) ]
+                     | "match" , full_expression , "{" , { match_case } , "}"
+                     | "for" , name , ( "in" | "of" ) , full_expression , block_statement
+                     | "for" , "(" , [ variable_declaration | full_expression ] , [ ";" ] ,
+                       [ full_expression ] , ";" , [ full_expression ] , ")" , block_statement
+                     | "while" , full_expression , block_statement
+                     | "loop" , [ identifier ] , block_statement
+                     | "try" , block_statement ,
+                       { "catch" , [ "(" , name , [ ":" , type ] , ")" ] , block_statement } ,
+                       [ "finally" , block_statement ]
+                     | "return" , [ full_expression ] , [ ";" ]
+                     | ( "break" | "continue" ) , [ identifier ] , [ ";" ]
+                     | "throw" , full_expression , [ ";" ] ;
+
+(* A { } block: nothing reads what it holds.                               *)
+block_statement      = "{" , { ";" | parsed_statement } , "}" ;
+
+(* An expression on its own line: nothing evaluates it.  "export Name" is  *)
+(* this form too, refused with its own message.                            *)
+expression_statement = full_expression , [ ";" ] ;
+
+(* A command drives a live runtime; a file declares and does not act.  Its *)
+(* body is the command language (docs/reference/COMMANDS.md).               *)
+command_statement    = ( command_prefix_token | "@" , [ "persona" ] ) , ? a command body, read by src/commands/parse.ts ? ;
+
+match_case           = pattern , [ "if" , full_expression ] , "=>" , ( block_statement | full_expression ) , [ "," ] ;
+pattern              = "_"
+                     | string_literal | number_literal | boolean_literal | null_literal
+                     | "[" , { pattern , [ "," ] } , [ "..." , name ] , "]"
+                     | "{" , { name , [ ":" , pattern ] , [ "," ] } , [ "..." , name ] , "}"
+                     | name ;
+
+(* --- 12.3 Expressions: E_SEMANTIC_063 --- *)
+
+(* Every value position also reads these.  Refused: a ternary, an          *)
+(* assignment, if ... then ... else and match as values, an index access,  *)
+(* a function or arrow function, an object method, ++, --, await, yield.   *)
+full_expression      = parsed_ternary , [ assignment_operator , full_expression ] ;
+assignment_operator  = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&=" | "|="
+                     | "^=" | "<<=" | ">>=" | "&&=" | "||=" | "??=" ;
+parsed_ternary       = parsed_binary , [ "?" , full_expression , ":" , parsed_ternary ] ;
+parsed_binary        = parsed_unary , { binary_operator , parsed_unary } ;
+binary_operator      = "??" | "||" | "&&" | "|" | "^" | "&" | "==" | "!=" | "===" | "!=="
+                     | "<" | ">" | "<=" | ">=" | "<=>" | "<<" | ">>" | ">>>"
+                     | "+" | "-" | "*" | "/" | "%" | "**" ;
+parsed_unary         = ( "!" | "~" | "+" | "-" | "++" | "--" | "typeof" | "await" | "yield" ) , parsed_unary
+                     | parsed_postfix ;
+parsed_postfix       = parsed_primary , { ( "." | "?." ) , name
+                                        | "[" , full_expression , "]"
+                                        | "(" , [ parsed_argument , { "," , parsed_argument } ] , ")"
+                                        | "++" | "--" } ;
+parsed_argument      = [ "..." ] , full_expression ;
+parsed_primary       = expression_primary
+                     | "fn" , [ identifier ] , [ type_parameters ] , parameter_list , [ "->" , type ] , block_statement
+                     | "async" , ( "fn" , [ identifier ] , [ type_parameters ] , parameter_list , [ "->" , type ] , block_statement
+                                 | arrow_function )
                      | arrow_function
-                     | class_expr
-                     | if_expr
-                     | match_expr
-                     | try_expr
-                     | command_expr
-                     | persona_literal
-                     | workflow_literal ;
-
-parenthesized_expr   = "(" , expression , ")" ;
-
-arg_list             = arg , { "," , arg } , [ "," ] ;
-arg                  = expression | spread_element ;
-spread_element       = "..." , expression ;
-
-(* --- 14.1 Array Expressions --- *)
-array_expr           = "[" , [ array_element_list ] , "]" ;
-array_element_list   = array_element , { "," , array_element } , [ "," ] ;
-array_element        = expression | spread_element | (* empty *) ;
-
-(* --- 14.2 Object Expressions --- *)
-object_expr          = "{" , [ property_list ] , "}" ;
-property_list        = property_definition , { "," , property_definition } , [ "," ] ;
-property_definition  = property_name , ":" , expression
-                     | shorthand_property
-                     | method_definition
-                     | spread_property
-                     | computed_property ;
-
-property_name        = identifier | string_literal | number_literal ;
-shorthand_property   = identifier ;
-method_definition    = [ "async" ] , [ "*" ] , property_name , parameter_list , block ;
-spread_property      = "..." , expression ;
-computed_property    = "[" , expression , "]" , ":" , expression ;
-
-(* --- 14.3 Function Expressions --- *)
-function_expr        = [ "async" ] , "fn" , [ identifier ] , 
-                       [ type_parameters ] , parameter_list , 
-                       [ return_type ] , block ;
-
-arrow_function       = [ "async" ] , arrow_parameters , "=>" , arrow_body ;
-arrow_parameters     = identifier | parameter_list ;
-arrow_body           = expression | block ;
-
-(* --- 14.4 Control Expressions --- *)
-if_expr              = "if" , expression , "then" , expression , "else" , expression ;
-
-match_expr           = "match" , expression , "{" , { match_arm } , "}" ;
-match_arm            = pattern , [ "if" , expression ] , "=>" , ( expression | block ) , [ "," ] ;
-
-pattern              = literal_pattern
-                     | identifier_pattern
-                     | wildcard_pattern
-                     | tuple_pattern
-                     | array_pattern_match
-                     | object_pattern_match
-                     | type_pattern
-                     | or_pattern ;
-
-literal_pattern      = literal ;
-identifier_pattern   = identifier ;
-wildcard_pattern     = "_" ;
-tuple_pattern        = "(" , pattern , { "," , pattern } , ")" ;
-array_pattern_match  = "[" , [ pattern , { "," , pattern } ] , [ "," , "..." , identifier ] , "]" ;
-object_pattern_match = "{" , [ pattern_property , { "," , pattern_property } ] , "}" ;
-pattern_property     = identifier , [ ":" , pattern ] ;
-type_pattern         = type_ref , "(" , pattern , ")" ;
-or_pattern           = pattern , "|" , pattern ;
-
-try_expr             = "try" , expression ;
-
-(* --- 14.5 PCL-Specific Expressions --- *)
-command_expr         = "@" , command_name , { command_arg } ;
-persona_literal      = "#" , persona_id ;
-workflow_literal     = "#workflow" , "{" , workflow_expr , "}" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                        15. CONTROL STATEMENTS                               *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-control_stmt         = if_stmt
-                     | match_stmt
-                     | for_stmt
-                     | for_in_stmt
-                     | for_of_stmt
-                     | while_stmt
-                     | do_while_stmt
-                     | loop_stmt
-                     | try_stmt
-                     | return_stmt
-                     | break_stmt
-                     | continue_stmt
-                     | throw_stmt
-                     | with_stmt ;
-
-(* --- 15.1 Conditional Statements --- *)
-if_stmt              = "if" , expression , block , 
-                       { "else" , "if" , expression , block } ,
-                       [ "else" , block ] ;
-
-match_stmt           = "match" , expression , "{" , { match_arm } , "}" ;
-
-(* --- 15.2 Loop Statements --- *)
-for_stmt             = "for" , "(" , [ for_init ] , ";" , [ expression ] , ";" , 
-                       [ expression ] , ")" , block ;
-for_init             = variable_decl | expression ;
-
-for_in_stmt          = "for" , binding_pattern , "in" , expression , block ;
-for_of_stmt          = "for" , binding_pattern , "of" , expression , block ;
-
-while_stmt           = "while" , expression , block ;
-do_while_stmt        = "do" , block , "while" , expression , ";" ;
-loop_stmt            = "loop" , [ identifier ] , block ;
-
-(* --- 15.3 Error Handling --- *)
-try_stmt             = "try" , block , 
-                       { catch_clause } , 
-                       [ finally_clause ] ;
-
-catch_clause         = "catch" , [ "(" , binding_pattern , [ ":" , type_ref ] , ")" ] , block ;
-finally_clause       = "finally" , block ;
-
-throw_stmt           = "throw" , expression , ";" ;
-
-(* --- 15.4 Jump Statements --- *)
-return_stmt          = "return" , [ expression ] , ";" ;
-break_stmt           = "break" , [ identifier ] , ";" ;
-continue_stmt        = "continue" , [ identifier ] , ";" ;
-
-(* --- 15.5 With Statement --- *)
-with_stmt            = "with" , expression , block ;
-
-(* --- 15.6 Block --- *)
-block                = "{" , { statement } , "}" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                         16. COMMAND STATEMENTS                              *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-command_stmt         = command_prefix , command_body , [ ";" ] ;
-command_prefix       = "/" | "@" ;
-
-command_body         = activation_cmd
-                     | deactivation_cmd
-                     | configuration_cmd
-                     | team_cmd
-                     | workflow_cmd
-                     | registry_cmd
-                     | state_cmd
-                     | cognitive_cmd
-                     | observability_cmd
-                     | debug_cmd
-                     | security_cmd
-                     | module_cmd
-                     | event_cmd
-                     | query_cmd
-                     | test_cmd
-                     | help_cmd ;
-
-(* --- 16.1 Activation Commands --- *)
-activation_cmd       = "persona" , ( activate_sub | deactivate_sub | clear_sub 
-                                   | reset_sub | spawn_sub | isolate_sub ) ;
-
-activate_sub         = { "+" , persona_ref } , { config_option } ;
-deactivate_sub       = { "-" , persona_ref } ;
-clear_sub            = "clear" ;
-reset_sub            = "reset" ;
-spawn_sub            = "spawn" , integer_literal , "x" , persona_ref ;
-isolate_sub          = "isolate" , persona_ref ;
-
-(* --- 16.2 Configuration Commands --- *)
-configuration_cmd    = "persona" , config_sub ;
-config_sub           = "primary" , "=" , persona_ref
-                     | "merge" , "=" , merge_mode
-                     | "weights" , weight_list
-                     | "quorum" , "=" , quorum_expr
-                     | "conflict" , "=" , conflict_order
-                     | "topic" , "=" , string_literal
-                     | "delegate" , persona_ref , "--to=" , persona_ref
-                     | "compose" , persona_ref , { "+" , persona_ref } , [ "--as=" , persona_id ]
-                     | "chain" , workflow_expr
-                     | "parallel" , workflow_group , [ "--sync" ]
-                     | "context" , context_sub ;
-
-weight_list          = persona_ref , "=" , number_literal ,
-                       { "," , persona_ref , "=" , number_literal } ;
-
-context_sub          = "set" , identifier , "=" , expression
-                     | "get" , identifier
-                     | "clear"
-                     | "list" ;
-
-config_option        = identifier , "=" , ( expression | identifier ) ;
-
-(* --- 16.3 Team Commands --- *)
-team_cmd             = "persona" , "team" , team_sub ;
-team_sub             = "load" , identifier , { config_option }
-                     | "unload" , identifier
-                     | "list" , [ "--" , identifier , [ "=" , expression ] ]
-                     | "show" , identifier
-                     | "create" , identifier , team_body
-                     | "edit" , identifier
-                     | "delete" , identifier ;
-
-(* --- 16.4 Workflow Commands --- *)
-workflow_cmd         = "persona" , "workflow" , workflow_sub ;
-workflow_sub         = workflow_expr
-                     | "run" , identifier , [ "--async" ]
-                     | "save" , identifier , "=" , workflow_expr
-                     | "delete" , identifier
-                     | "list"
-                     | "graph" , [ identifier ]
-                     | "export" , identifier
-                     | "import" , string_literal
-                     | "pause" , identifier
-                     | "resume" , identifier
-                     | "cancel" , identifier
-                     | "status" , identifier ;
-
-(* --- 16.5 Registry Commands --- *)
-registry_cmd         = "persona" , "registry" , registry_sub ;
-registry_sub         = "list" , { registry_filter }
-                     | "show" , persona_ref
-                     | "search" , string_literal
-                     | "add" , string_literal
-                     | "remove" , string_literal
-                     | "sync"
-                     | "auth" , string_literal , string_literal
-                     | "publish" , string_literal , persona_ref
-                     | "install" , string_literal
-                     | "update" , [ persona_ref | "--all" ]
-                     | "remote" , remote_sub ;
-
-registry_filter      = "--" , identifier , [ "=" , expression ] ;
-
-remote_sub           = "list"
-                     | "info" , persona_ref
-                     | "verify" , persona_ref
-                     | "cache" , ( "clear" | "list" ) ;
-
-(* --- 16.6 State Commands --- *)
-state_cmd            = "persona" , state_sub ;
-state_sub            = "status" , [ "--detailed" ]
-                     | "export" , [ export_format ] , [ "--pack" ]
-                     | "import" , [ string_literal ]
-                     | "convert" , ( "to-yaml" | "to-json" )
-                     | "snapshot" , snapshot_sub
-                     | "session" , session_sub
-                     | "pack" , pack_sub
-                     | "template" , template_sub ;
-
-export_format        = "JSON" | "YAML" | "MD" | "MINIMAL" ;
-
-snapshot_sub         = "save" , identifier
-                     | "restore" , identifier
-                     | "list"
-                     | "diff" , identifier , identifier
-                     | "delete" , identifier ;
-
-session_sub          = "save" , identifier
-                     | "load" , identifier
-                     | "list"
-                     | "share" , identifier
-                     | "export" , identifier , string_literal
-                     | "fork" , identifier ;
-
-pack_sub             = "create" , identifier
-                     | "publish" , identifier , string_literal
-                     | "install" , string_literal ;
-
-template_sub         = "persona" | "team" | "workflow" | "pack" | "pack-full" ;
-
-(* --- 16.7 Cognitive Commands --- *)
-cognitive_cmd        = "persona" , cognitive_sub ;
-cognitive_sub        = "depth" , "=" , integer_literal
-                     | "verbosity" , "=" , integer_literal
-                     | "tone" , "=" , tone_value
-                     | "output" , "=" , output_format
-                     | "context" , "=" , context_size
-                     | "lang" , "=" , string_literal ;
-
-tone_value           = "formal" | "direct" | "casual" | "socratic" | "academic"
-                     | "analytical" | "pragmatic" | "vigilant" | "strategic"
-                     | "empathetic" | "challenging" | "accessible" | "precise"
-                     | "rigorous" | "nuanced" | "technical" | "factual" ;
-
-output_format        = "prose" | "markdown" | "json" | "yaml" | "code" | "table"
-                     | "RFC" | "PRD" | "ADR" | "C4" | "mermaid" | "plantuml"
-                     | "openapi" | "executive" ;
-
-context_size         = "minimal" | "compact" | "standard" | "full" ;
-
-(* --- 16.8 Observability Commands --- *)
-observability_cmd    = "persona" , observability_sub ;
-observability_sub    = "trace" , ( "=" , bool_literal | "level" , "=" , trace_level )
-                     | "audit" , "=" , audit_mode
-                     | "diff" , persona_ref , persona_ref , [ "--detailed" ]
-                     | "explain" , persona_ref , [ "--why" ]
-                     | "history" , [ integer_literal | "--full" ]
-                     | "metrics" , [ "--export" ]
-                     | "profile" , ( "start" | "stop" | "report" ) ;
-
-trace_level          = "debug" | "info" | "warn" | "error" | "events" | "reasoning" | "full" ;
-audit_mode           = "on" | "off" | "strict" ;
-
-(* --- 16.9 Debug Commands --- *)
-debug_cmd            = "persona" , "debug" , debug_sub ;
-debug_sub            = "enable" | "disable"
-                     | "breakpoint" , persona_ref
-                     | "step"
-                     | "inspect" , identifier
-                     | "stack"
-                     | "watch" , identifier
-                     | "unwatch" , identifier
-                     | "eval" , expression ;
-
-(* --- 16.10 Security Commands --- *)
-security_cmd         = "persona" , "security" , security_sub ;
-security_sub         = "audit"
-                     | "scan" , persona_ref
-                     | "allowlist" , ( "add" | "remove" | "list" ) , [ string_literal ]
-                     | "sign" , persona_ref , string_literal
-                     | "verify" , persona_ref
-                     | "encrypt" , persona_ref
-                     | "decrypt" , persona_ref ;
-
-(* --- 16.11 Module Commands --- *)
-module_cmd           = "persona" , "module" , module_sub ;
-module_sub           = "create" , identifier
-                     | "import" , identifier
-                     | "export" , persona_ref
-                     | "list"
-                     | "deps" , identifier
-                     | "namespace" , namespace_sub
-                     | "alias" , identifier , "=" , persona_ref ;
-
-namespace_sub        = "create" , identifier
-                     | "use" , identifier
-                     | "list" ;
-
-(* --- 16.12 Event Commands --- *)
-event_cmd            = "persona" , "event" , event_sub ;
-event_sub            = "emit" , identifier , [ expression ]
-                     | "on" , identifier , expression
-                     | "off" , identifier
-                     | "list"
-                     | "watch" , identifier
-                     | "unwatch" , identifier ;
-
-(* --- 16.13 Query Commands (PQL) --- *)
-query_cmd            = "persona" , "query" , query_sub ;
-query_sub            = pql_statement
-                     | "save" , identifier
-                     | "run" , identifier
-                     | "list"
-                     | "explain" , pql_statement ;
-
-pql_statement        = pql_select ;
-pql_select           = "SELECT" , pql_columns , 
-                       "FROM" , pql_table , 
-                       [ pql_where ] , 
-                       [ pql_order ] , 
-                       [ pql_limit ] ;
-
-pql_columns          = "*" | pql_column_list ;
-pql_column_list      = identifier , { "," , identifier } ;
-pql_table            = "personas" | "teams" | "workflows" | "skills" | "registries" ;
-pql_where            = "WHERE" , pql_condition ;
-pql_condition        = pql_comparison , { ( "AND" | "OR" ) , pql_comparison } ;
-pql_comparison       = identifier , comparator , ( string_literal | number_literal | identifier ) ;
-pql_order            = "ORDER" , "BY" , identifier , [ "ASC" | "DESC" ] ;
-pql_limit            = "LIMIT" , integer_literal , [ "OFFSET" , integer_literal ] ;
-
-(* --- 16.14 Test Commands --- *)
-test_cmd             = "persona" , "test" , test_sub ;
-test_sub             = "create" , identifier
-                     | "run" , identifier
-                     | "assert" , expression
-                     | "mock" , persona_ref
-                     | "coverage"
-                     | "benchmark" , identifier
-                     | "report"
-                     | "watch" ;
-
-(* --- 16.15 Help Commands --- *)
-help_cmd             = "persona" , "help" , [ identifier | string_literal ] ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          17. DECORATORS                                     *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-decorator            = "@" , decorator_name , [ decorator_args ] ;
-decorator_name       = identifier | qualified_id ;
-decorator_args       = "(" , [ arg_list ] , ")" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                           18. MODIFIERS                                     *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-modifier             = visibility_modifier | mutation_modifier | async_modifier
-                     | static_modifier | abstract_modifier | final_modifier ;
-
-visibility_modifier  = "pub" | "priv" ;
-mutation_modifier    = "mut" ;
-async_modifier       = "async" ;
-static_modifier      = "static" ;
-abstract_modifier    = "abstract" ;
-final_modifier       = "final" ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          19. UTILITIES                                      *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-
-qualified_id         = identifier , { "::" , identifier } ;
-comparator           = "==" | "!=" | "<" | ">" | "<=" | ">=" | "in" | "is" 
-                     | "matches" | "contains" | "startsWith" | "endsWith" ;
-
-command_name         = identifier ;
-command_arg          = expression
-                     | identifier , "=" , expression
-                     | string_literal
-                     | persona_ref
-                     | "+" , persona_ref
-                     | "-" , persona_ref
-                     | "--" , identifier , [ "=" , expression ] ;
-
-
-(* ═══════════════════════════════════════════════════════════════════════════ *)
-(*                          END OF GRAMMAR                                     *)
-(* ═══════════════════════════════════════════════════════════════════════════ *)
+                     | "if" , full_expression , "then" , full_expression , "else" , full_expression
+                     | "match" , full_expression , "{" , { match_case } , "}"
+                     | "@" , ? a command body ? ;
+arrow_function       = ( identifier | parameter_list , [ ":" , type ] ) , "=>" , ( block_statement | full_expression ) ;
+
+(* --- 12.4 Declarations with refused parts --- *)
+
+(* A hook with a body (E_SEMANTIC_075); a persona method with a body       *)
+(* (E_SEMANTIC_060) or with async (E_SEMANTIC_065); a member written as a  *)
+(* statement (E_SEMANTIC_063, 064).  Type parameters on the persona, and   *)
+(* type arguments on a name it refers to — extends, implements, requires,  *)
+(* capabilities, judge — are E_SEMANTIC_125 (ADR-039 D2): nothing          *)
+(* instantiates a persona.  A decorator is E_SEMANTIC_124.                  *)
+persona_declaration_parsed = "persona" , name , [ type_parameters ] ,
+                       [ "extends" , type_reference ] ,
+                       [ "implements" , type_reference , { "," , type_reference } ] ,
+                       [ "requires" , "(" , type_reference , { "," , type_reference } , ")" ] ,
+                       "{" , { persona_member | refused_member } , "}" ;
+
+refused_member       = "@" , hook_name , [ parameter_list ] , block_statement
+                     | { decorator } , { modifier } ,
+                       ( fn_parsed
+                       | variable_declaration
+                       | "merge" , ":" , merge_configuration , [ ";" ]
+                       | property_declaration_parsed )
+                     | { modifier } , control_statement
+                     | "capabilities" , ":" , "[" ,
+                       [ type_reference , { "," , type_reference } , [ "," ] ] , "]" , [ ";" ]
+                     | "providers" , "{" ,
+                       { ( provider_entry | "fuse" , ":" , "judge" , "(" , type_reference , ")" ) ,
+                         [ separator ] } , "}" , [ ";" ] ;
+
+property_declaration_parsed = name , [ "?" ] ,
+                       ( ":" , ( type | full_expression ) , [ "=" , full_expression ]
+                       | "=" , full_expression ) ,
+                       [ ";" ] ;
+
+(* Type parameters: E_SEMANTIC_125.                                         *)
+team_declaration_parsed = "team" , name , [ type_parameters ] , "{" , { team_member | refused_member } , "}" ;
+
+(* merge: { mode: ..., weights: { ... }, topic: ..., timeout: ... } is     *)
+(* applied by nothing (E_SEMANTIC_081).                                     *)
+merge_configuration  = "{" , { name , ":" , ( "{" , { persona_reference , ":" , number_literal , [ "," ] } , "}"
+                                            | duration_literal | string_literal | name ) , [ "," ] } , "}" ;
+
+(* A step with no bound (loop A: E_SEMANTIC_011), break and continue       *)
+(* (E_SEMANTIC_022), a call written as a step (E_SEMANTIC_063), a          *)
+(* condition outside the evaluator's subset (E_SEMANTIC_019), and type     *)
+(* parameters (E_SEMANTIC_125).                                             *)
+workflow_declaration_parsed = "workflow" , name , [ type_parameters ] , "{" ,
+                       { workflow_member_parsed | refused_member } , "}" ;
+workflow_member_parsed = workflow_member
+                     | "when" , ":" , full_expression , [ ";" ]
+                     | "steps" , ":" , parsed_workflow_expression , [ ";" ] ;
+parsed_workflow_expression = parsed_workflow_term , { workflow_operator , parsed_workflow_term } ;
+workflow_operator    = "::" | ">>>" | "<->" , [ iteration_bound ] | "~>" | "->" | "||" | "|" ;
+parsed_workflow_term = workflow_step
+                     | "(" , parsed_workflow_expression , ")"
+                     | "if" , full_expression , "then" , parsed_workflow_expression , [ "else" , parsed_workflow_expression ]
+                     | "loop" , parsed_workflow_expression ,
+                       [ "times" , integer_literal
+                       | ( "while" | "until" ) , full_expression
+                       | "for" , name , "in" , full_expression ]
+                     | "merge" , "(" , ( merge_mode | merge_configuration ) , ")"
+                     | ( "break" | "continue" ) , [ identifier ]
+                     | identifier , "(" , [ full_expression , { "," , full_expression } ] , ")" ;
+
+(* Type parameters: E_SEMANTIC_125.                                         *)
+skill_declaration_parsed = "skill" , name , [ type_parameters ] , "{" ,
+                       { skill_member | variable_declaration | control_statement
+                       | { modifier } , property_declaration_parsed } , "}" ;
+
+(* A fn with a body (E_SEMANTIC_060), with no return type (E_SEMANTIC_043),*)
+(* async, untyped, defaulted or rest parameters (E_SEMANTIC_065), type      *)
+(* parameters (E_SEMANTIC_125), a decorator on a parameter (E_SEMANTIC_124).*)
+fn_declaration_parsed = fn_parsed ;
+fn_parsed            = [ "async" ] , "fn" , name , [ type_parameters ] , "(" ,
+                       [ fn_parameter_parsed , { "," , fn_parameter_parsed } ] , ")" ,
+                       [ "->" , type ] , ( block_statement | [ ";" ] ) ;
+fn_parameter_parsed  = { decorator } , [ "..." ] , ( name | pattern ) , [ "?" ] ,
+                       [ ":" , type , [ "?" ] ] , [ "=" , full_expression ] ;
+
+enum_declaration_parsed = "enum" , name , "{" , { name , [ "=" , full_expression ] , [ "," ] } , "}" ;
+
+(* import X from, import * as N from, import type { ... }, import { A as B }*)
+(* and every export form beyond export Declaration and export { A }:        *)
+(* E_SEMANTIC_114.                                                          *)
+import_declaration_parsed = "import" , [ "type" ] ,
+                       ( identifier , [ "," , import_clause ] | import_clause ) ,
+                       "from" , string_literal , [ ";" ] ;
+import_clause        = "*" , "as" , name
+                     | "{" , { [ "type" ] , name , [ "as" , name ] , [ "," ] } , "}" ;
+
+export_declaration_parsed = "export" ,
+                       ( "default" , parsed_statement
+                       | "*" , [ "as" , name ] , "from" , string_literal , [ ";" ]
+                       | "{" , { name , [ "as" , name ] , [ "," ] } , "}" , [ "from" , string_literal ] , [ ";" ]
+                       | parsed_statement ) ;
+
+module_declaration_parsed = "module" , qualified_name , "{" , { ";" | parsed_statement } , "}" ;
+
+(* Type parameters, and type arguments on a name it extends: E_SEMANTIC_125.*)
+(* An index signature, a bare method (name(...): T) and readonly in the    *)
+(* body: E_SEMANTIC_131 (ADR-040 D5).  A fn as in a persona (fn_parsed).   *)
+interface_declaration_parsed = "interface" , name , [ type_parameters ] ,
+                       [ "extends" , type_reference , { "," , type_reference } ] ,
+                       "{" , { interface_contracts
+                             | { decorator } , { modifier } , fn_parsed
+                             | type_member } , "}" ;
+
+(* --- 12.5 Refused by the parser itself (ADR-039) --- *)
+
+(* These are in neither pcl_file nor parsed_file: the parser reads each    *)
+(* whole, so the rest of the file still reads, reports it with its code    *)
+(* and drops it.  The analyzer, Runtime.load and every target refuse the   *)
+(* same forms in an AST that did not come from the parser                  *)
+(* (src/compose/refused-forms.ts).                                          *)
+(*                                                                          *)
+(*   persona A { persona B { ... } }      E_SEMANTIC_126  a persona inside a *)
+(*                                        persona: declare it at top level   *)
+(*   #A, in any position                  E_SEMANTIC_127  a persona is       *)
+(*                                        referenced by its bare name        *)
+(*   skills { @lib::review }              E_SEMANTIC_128  names a skill      *)
+(*                                        nothing resolves                   *)
+(*   a decorator nothing carries: before  E_SEMANTIC_124  the analyzer's     *)
+(*   "}", import, export, module, or a                    words, from the    *)
+(*   member such as skills { } or                         parser             *)
+(*   members: [ ]                                                            *)
+(*                                                                          *)
+(* An "@" at statement level that no declaration follows is a command       *)
+(* (12.2), never a decorator.                                               *)
+
+
+(* ========================================================================= *)
+(*  END                                                                      *)
+(* ========================================================================= *)

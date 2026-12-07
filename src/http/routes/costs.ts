@@ -14,6 +14,7 @@
 import { Request, Response, Router } from 'express';
 import type { CostTrackerRegistry } from '../../runtime/providers/cost-tracker.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
+import { getStringParam } from '../utils/params.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -231,7 +232,7 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
         }
 
         const { provider } = req.params;
-        const providerName = Array.isArray(provider) ? provider[0] : provider;
+        const providerName = getStringParam(provider);
         const cost = costRegistry.getProviderCost(providerName);
         res.status(200).json({
           success: true,
@@ -264,7 +265,7 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
       }
 
       const { model } = req.params;
-      const modelName = Array.isArray(model) ? model[0] : model;
+      const modelName = getStringParam(model);
       const cost = costRegistry.getModelCost(modelName);
 
       res.status(200).json({

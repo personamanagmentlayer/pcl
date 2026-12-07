@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="d" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="p" isExecutable="false">
+    <bpmn:startEvent id="s" name="Request received"/>
+    <bpmn:exclusiveGateway id="g" name="Approved?"/>
+    <bpmn:task id="t1" name="Fulfil"/>
+    <bpmn:task id="t2" name="Reject"/>
+    <bpmn:sequenceFlow id="f0" sourceRef="s" targetRef="g"/>
+    <bpmn:sequenceFlow id="f1" sourceRef="g" targetRef="t1"/>
+    <bpmn:sequenceFlow id="f2" sourceRef="g" targetRef="t2" name="no"/>
+  </bpmn:process>
+</bpmn:definitions>

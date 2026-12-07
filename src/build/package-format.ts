@@ -40,6 +40,14 @@ export interface PCLPackage {
    */
   capabilities?: CapabilitiesConfig;
 
+  /**
+   * The project's human-approval settings (ADR-031 D29): `within` is the
+   * timeout an `approval` entry or step uses when it declares none of its own
+   * (`"15m"`, 1s…24h). Absent, such an approval is refused — PCL never picks
+   * how long a human has.
+   */
+  approval?: ApprovalConfig;
+
   // Scripts
   scripts?: Record<string, string>;
 
@@ -65,6 +73,11 @@ export interface Repository {
   type: string;
   url: string;
   directory?: string;
+}
+
+/** Human-approval settings (ADR-031). */
+export interface ApprovalConfig {
+  within?: string;
 }
 
 /** Capability implementation settings (ADR-026 D4). */

@@ -1,46 +1,38 @@
 # src/mcp
 
-> Model Context Protocol server, client and transports: exposes PCL personas, teams and workflows as MCP tools and resources for Claude Code, Cursor, VS Code and other MCP-compatible clients. Reachable only through `src/index.ts`'s wholesale re-export — there is no `pcl mcp` CLI subcommand and no bin entry.
+> Model Context Protocol server, client and transports. `pcl serve mcp <file>` (ADR-033) serves the personas, teams and workflows of a PCL file to an MCP client over stdio. Revisions spoken: 2025-06-18 (preferred) and 2024-11-05.
 
 ## Role in the pipeline
 
-Off to the side of the compiler and runtime, an integration surface: `PclMcpServer` (in `server/pcl-server.ts`) wraps a `src/runtime` `Runtime` instance and exposes its personas/teams/workflows as MCP tools and resources, so an MCP client can invoke a PCL persona the way it would invoke any other MCP tool.
+An integration surface beside the runtime: `PclServer` (`server/pcl-server.ts`) wraps a loaded `Runtime` and exposes it as MCP tools and resources. The dependency direction is mcp → runtime only.
 
 ## Entry points
 
-`src/mcp/index.ts` re-exports, wholesale, `types/index.ts`, `server/index.ts` (which itself re-exports `server.ts` and `pcl-server.ts`), `client/index.ts`, and `transports/index.ts`. The two names that matter: `PclMcpServer`/`PclServerConfig` (`server/pcl-server.ts` — the PCL-aware server) and the lower-level `McpServer`-style class in `server/server.ts` it is built on.
+- `pcl serve mcp <file>` — `src/cli/commands/serve.ts` compiles the file as `pcl run` does, builds the runtime, and runs `PclServer` over `StdioTransport`. stdout carries JSON-RPC frames only; every `console` writer is pointed at stderr for the life of the server.
+- `@pcl/sdk/mcp` — the `./mcp` exports subpath (a `tsup` entry), and the same names through `src/index.ts`'s `export * from './mcp'`.
 
-## Consumed by
+## Layers
 
-`src/index.ts` only (`export * from './mcp'` at `src/index.ts:191`) — no other file in `src/` imports anything from this directory. `server/pcl-server.ts` itself imports `Runtime`, `PersonaInstance`, `TeamInstance` from `src/runtime/index.ts`, so the dependency direction is mcp → runtime, never the reverse.
+| file                                 | role                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server/server.ts` (`PclMcpServer`)  | protocol: JSON-RPC envelope validation, lifecycle and revision negotiation, capabilities derived from what is registered, tool argument validation (no coercion, undeclared fields refused), cancellation (`notifications/cancelled`), resources and URI templates, fixed error messages (internal detail goes to `log`, never to the client) |
+| `server/pcl-server.ts` (`PclServer`) | PCL tools — `persona_list`, `persona_get`, `team_list`, `team_get`, `workflow_list`, and with a provider `persona_execute`, `team_execute`, `workflow_run` — and resources `pcl://persona/{name}`, `pcl://team/{name}`                                                                                                                        |
+| `transports/stdio.ts`                | newline-delimited JSON over a pair of streams, bounded line length (4 MiB), parse errors reported, close reported                                                                                                                                                                                                                             |
+| `transports/streamable-http.ts`      | **client-side** Streamable HTTP transport, for `PclMcpClient` to reach a remote server (https, or http to loopback)                                                                                                                                                                                                                           |
+| `client/client.ts` (`PclMcpClient`)  | MCP client: lifecycle, revision check, answers `ping`, cancels on timeout                                                                                                                                                                                                                                                                     |
+| `types/{mcp,jsonrpc}.ts`             | wire shapes; `McpMethod` lists exactly the methods served or sent                                                                                                                                                                                                                                                                             |
 
-## Depends on
+## Not provided
 
-`src/runtime/index.ts` (type-only and value imports for `Runtime`/`PersonaInstance`/`TeamInstance`), and its own sibling `types/mcp.ts`/`types/jsonrpc.ts` for the MCP/JSON-RPC wire shapes. No dependency on the compiler phases.
-
-## Key files
-
-| group          | files                                                                         | notes                                                                                                                                                 |
-| -------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Server**     | `server/server.ts` (374), `server/pcl-server.ts` (615), `server/index.ts` (8) | `server.ts` is the protocol-level MCP server; `pcl-server.ts` is the PCL-specific layer on top, translating `Runtime` state into MCP tools/resources. |
-| **Client**     | `client/client.ts` (357), `client/index.ts` (7)                               | An MCP client implementation — for a PCL process to _consume_ another MCP server, the mirror capability to the server above.                          |
-| **Transports** | `transports/{stdio,http-sse}.ts`, `transports/index.ts`                       | stdio and HTTP/SSE transport implementations for the server/client above.                                                                             |
-| **Types**      | `types/{mcp,jsonrpc}.ts`, `types/index.ts`                                    | MCP resource/tool-call shapes and the underlying JSON-RPC envelope.                                                                                   |
-
-## Declared but unconsumed
-
-Not in the sense of dead exports — everything here is reachable through the wholesale `src/index.ts` re-export and is individually tested. The gap is at the integration layer: no CLI subcommand (`pcl mcp ...`) and no `bin` entry start an MCP server, and there is no `./mcp` exports subpath either — the **only** way a package consumer reaches any of this is importing the main `.` entry point and finding `PclMcpServer` among everything else `pcl-lite` exports wholesale. A host wanting to run PCL as an MCP server today must write that wiring themselves; PCL ships the pieces, not the assembled server process.
-
-## Published surface
-
-Reachable via the `.` entry (`src/index.ts`'s `export * from './mcp'`), since `src/index.ts` is itself re-exported at the package's main `.` export. Not a `tsup` build entry of its own (not in the `build` script's entry list — it is pulled in only as part of bundling `src/index.ts`), and no `./mcp` exports subpath, so a consumer cannot `import 'pcl-lite/mcp'` directly; they must go through `pcl-lite` itself.
+A remote MCP **server** over HTTP: it would need the MCP authorization flow (an OAuth 2.1 resource server), and SSO/OIDC is deferred to the Enterprise edition (decision D2 of 2026-10-17). Prompts, logging, subscriptions: not offered, not announced.
 
 ## Tests
 
-`tests/mcp/*`: `client/client.test.ts`, `mcp-server.test.mjs`, `server/{pcl-server,server}.test.ts`, `transports/{http-sse,stdio}.test.ts`, `types/{jsonrpc,mcp}.test.ts`. Each piece is unit-tested; there is no integration test proving an actual MCP client can discover and invoke a `pcl-lite`-hosted persona end to end through a real process, consistent with there being no shipped process to run.
+`tests/mcp/**` (protocol, PCL tools against a scripted provider, transports, client) and `tests/cli/commands/serve.test.ts`, which also runs `pcl serve mcp` as a real child process and checks that every stdout line is a JSON-RPC frame.
 
 ## Invariants and gotchas
 
-- The dependency direction is strictly mcp → runtime. `server/pcl-server.ts` reads `Runtime`/`PersonaInstance`/`TeamInstance` to build its tool/resource list; the runtime has no knowledge of MCP and must not acquire one — adding an MCP-specific branch inside `src/runtime` would invert this and couple the execution engine to one integration surface.
-- There is exactly one MCP server implementation layered as protocol (`server.ts`) + PCL translation (`pcl-server.ts`); a new integration need belongs in `pcl-server.ts`, not in a parallel server file, since the protocol layer should stay PCL-agnostic.
-- Because the only consumer of this directory is the wholesale `export *` in `src/index.ts`, every name exported here becomes part of the main package entry's surface — adding an export here has the same public-API weight as adding one directly to `src/index.ts`, and should be reviewed that way.
+- Never write to stdout from anything reachable by `pcl serve mcp`; the redirect covers `console`, not direct `process.stdout.write`.
+- A tool is only registered with a schema the server can enforce (`assertEnforceableSchema`), and only with a name clients forward to a model (`^[A-Za-z0-9_-]{1,64}$`).
+- The execution tools are offered only when a provider is attached: the runtime otherwise answers with a placeholder that a model would read as the persona's reply. `persona_execute` also refuses that placeholder.
+- A capability is announced only when something serves it; `McpMethod` must not grow a member nothing answers or sends.

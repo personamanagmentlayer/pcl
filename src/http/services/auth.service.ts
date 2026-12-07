@@ -2,6 +2,7 @@
  * Authentication Service
  */
 
+import { randomBytes } from 'crypto';
 import { APIException } from '../middleware/error-handler.js';
 import type {
   AuthResponse,
@@ -9,12 +10,30 @@ import type {
   RegisterInput,
   UserResponse,
 } from '../schemas/auth.schema.js';
-import { signRefreshToken, signToken, verifyToken } from '../utils/jwt.js';
+import {
+  getJWTConfig,
+  getTokenExpirationSeconds,
+  signRefreshToken,
+  signToken,
+  verifyToken,
+} from '../utils/jwt.js';
 import {
   hashPassword,
   needsRehash,
   verifyPassword,
 } from '../utils/password.js';
+
+/**
+ * The roles this server knows.
+ *
+ * `user` is what registration grants. `operator` is granted only to the
+ * account the environment designates, seeded before the server listens
+ * (`seedOperatorAccount`), and is what the operator surfaces — profiler,
+ * costs, SLOs, detailed health — require. No route grants a role, so no request
+ * can escalate to one.
+ */
+export const ROLE_USER = 'user';
+export const ROLE_OPERATOR = 'operator';
 
 /**
  * In-memory user store (temporary - will be replaced with database)
@@ -126,7 +145,16 @@ class RefreshTokenStore {
 
 const refreshTokenStore = new RefreshTokenStore();
 
-import { randomBytes } from 'crypto';
+/**
+ * Compared against when the account does not exist, so a login for an unknown
+ * name costs the same bcrypt work as a wrong password. Without it, the answer
+ * time told which usernames are registered. Computed once, lazily.
+ */
+let absentAccountHash: Promise<string> | null = null;
+function hashForAbsentAccount(): Promise<string> {
+  absentAccountHash ??= hashPassword(randomBytes(24).toString('base64'));
+  return absentAccountHash;
+}
 
 /**
  * Generate unique user ID using cryptographically secure random
@@ -148,6 +176,40 @@ function toUserResponse(user: User): UserResponse {
     roles: user.roles,
     createdAt: user.createdAt.toISOString(),
     updatedAt: user.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * Sign an access and a refresh token for a user and record the refresh token.
+ *
+ * `expiresIn` is read from the configuration that signed the token. It used to
+ * be the literal 3600 while the access token lived 24 hours, and the refresh
+ * record expired after 7 days while the refresh token itself claimed 30: a
+ * client scheduling its refresh from the response was told something the
+ * server did not do.
+ */
+async function issueTokens(user: User): Promise<AuthResponse> {
+  const claims = {
+    sub: user.id,
+    username: user.username,
+    email: user.email,
+    roles: user.roles,
+  };
+  const config = getJWTConfig();
+  const token = signToken(claims);
+  const refreshToken = signRefreshToken(claims);
+
+  await refreshTokenStore.save(
+    user.id,
+    refreshToken,
+    getTokenExpirationSeconds(config.refreshExpiresIn)
+  );
+
+  return {
+    user: toUserResponse(user),
+    token,
+    refreshToken,
+    expiresIn: getTokenExpirationSeconds(config.expiresIn),
   };
 }
 
@@ -177,38 +239,14 @@ export async function registerUser(
     email: input.email,
     password: hashedPassword,
     fullName: input.fullName,
-    roles: ['user'], // Default role
+    roles: [ROLE_USER],
     createdAt: new Date(),
     updatedAt: new Date(),
   };
 
   await userStore.create(user);
 
-  // Generate tokens
-  const token = signToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  const refreshToken = signRefreshToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  // Store refresh token
-  const refreshTokenExpiry = 7 * 24 * 60 * 60; // 7 days in seconds
-  await refreshTokenStore.save(user.id, refreshToken, refreshTokenExpiry);
-
-  return {
-    user: toUserResponse(user),
-    token,
-    refreshToken,
-    expiresIn: 3600, // 1 hour in seconds (default)
-  };
+  return issueTokens(user);
 }
 
 /**
@@ -221,6 +259,7 @@ export async function loginUser(input: LoginInput): Promise<AuthResponse> {
     : await userStore.findByUsername(input.username);
 
   if (!user) {
+    await verifyPassword(input.password, await hashForAbsentAccount());
     throw new APIException(
       401,
       'INVALID_CREDENTIALS',
@@ -247,31 +286,7 @@ export async function loginUser(input: LoginInput): Promise<AuthResponse> {
     );
   }
 
-  // Generate tokens
-  const token = signToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  const refreshToken = signRefreshToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  // Store refresh token
-  const refreshTokenExpiry = 7 * 24 * 60 * 60; // 7 days in seconds
-  await refreshTokenStore.save(user.id, refreshToken, refreshTokenExpiry);
-
-  return {
-    user: toUserResponse(user),
-    token,
-    refreshToken,
-    expiresIn: 3600, // 1 hour in seconds
-  };
+  return issueTokens(user);
 }
 
 /**
@@ -280,11 +295,12 @@ export async function loginUser(input: LoginInput): Promise<AuthResponse> {
 export async function refreshAccessToken(
   refreshToken: string
 ): Promise<AuthResponse> {
-  // Verify refresh token
+  // Verify refresh token. An access token is refused here: it is not a
+  // credential for this use (`verifyToken` checks the kind).
   let payload;
   try {
-    payload = verifyToken(refreshToken);
-  } catch (error) {
+    payload = verifyToken(refreshToken, 'refresh');
+  } catch {
     throw new APIException(
       401,
       'INVALID_REFRESH_TOKEN',
@@ -294,7 +310,7 @@ export async function refreshAccessToken(
 
   // Check if refresh token exists in store
   const storedToken = await refreshTokenStore.findByToken(refreshToken);
-  if (!storedToken) {
+  if (!storedToken || storedToken.userId !== payload.sub) {
     throw new APIException(
       401,
       'INVALID_REFRESH_TOKEN',
@@ -308,33 +324,10 @@ export async function refreshAccessToken(
     throw new APIException(401, 'USER_NOT_FOUND', 'User not found');
   }
 
-  // Generate new access token
-  const token = signToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  // Generate new refresh token (rotate refresh token)
-  const newRefreshToken = signRefreshToken({
-    sub: user.id,
-    username: user.username,
-    email: user.email,
-    roles: user.roles,
-  });
-
-  // Delete old refresh token and store new one
+  // Rotate: the presented token is spent whatever happens next.
   await refreshTokenStore.deleteByToken(refreshToken);
-  const refreshTokenExpiry = 7 * 24 * 60 * 60; // 7 days in seconds
-  await refreshTokenStore.save(user.id, newRefreshToken, refreshTokenExpiry);
 
-  return {
-    user: toUserResponse(user),
-    token,
-    refreshToken: newRefreshToken,
-    expiresIn: 3600, // 1 hour in seconds
-  };
+  return issueTokens(user);
 }
 
 /**
@@ -354,4 +347,84 @@ export async function getUserById(userId: string): Promise<UserResponse> {
     throw new APIException(404, 'USER_NOT_FOUND', 'User not found');
   }
   return toUserResponse(user);
+}
+
+/** The account a request is authorized as, read from the store. */
+export interface AuthenticatedUser {
+  readonly id: string;
+  readonly username: string;
+  readonly email: string;
+  readonly roles: readonly string[];
+}
+
+/**
+ * The account a verified access token names, as it is **now**.
+ *
+ * Authorization reads the store, not the token: roles carried in a token are
+ * what was true when it was signed, and a token outlives the in-memory store
+ * that issued it — a restart empties the store while the secret, and so the
+ * token, stays valid. A subject the store does not know is no one: null, and
+ * the caller refuses.
+ */
+export async function findAuthenticatedUser(
+  userId: string
+): Promise<AuthenticatedUser | null> {
+  const user = await userStore.findById(userId);
+  if (!user) return null;
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    roles: [...user.roles],
+  };
+}
+
+/** The operator account the environment designates. */
+export interface OperatorAccount {
+  readonly username: string;
+  readonly email: string;
+  readonly password: string;
+}
+
+/**
+ * Create the operator account, or grant the role to the account already
+ * holding that username — only if the configured password verifies against it.
+ *
+ * Seeded **before** the server listens. Designating the operator by username
+ * alone would let whoever registers that name first become the operator, and
+ * since the store is in memory that race reopens on every restart. Here the
+ * name is taken before any request can arrive.
+ */
+export async function seedOperatorAccount(
+  account: OperatorAccount
+): Promise<void> {
+  const existing = await userStore.findByUsername(account.username);
+  if (existing) {
+    if (!(await verifyPassword(account.password, existing.password))) {
+      throw new Error(
+        `the operator username "${account.username}" is already registered with another password`
+      );
+    }
+    if (!existing.roles.includes(ROLE_OPERATOR)) {
+      existing.roles = [...existing.roles, ROLE_OPERATOR];
+      existing.updatedAt = new Date();
+    }
+    return;
+  }
+
+  if (await userStore.existsByEmail(account.email)) {
+    throw new Error(
+      'the operator email is already registered to another account'
+    );
+  }
+
+  await userStore.create({
+    id: generateUserId(),
+    username: account.username,
+    email: account.email,
+    password: await hashPassword(account.password),
+    roles: [ROLE_USER, ROLE_OPERATOR],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
 }

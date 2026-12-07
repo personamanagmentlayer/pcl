@@ -24,6 +24,12 @@ import { formatBytes, getProfiler } from '../../observability/profiler';
 import { SESSION_LIMITS } from '../session';
 import type { CommandContext } from '../executor';
 import { done, failed, noop, type CommandResult } from '../result';
+import { describeAccessSurface } from '../../access/prompt';
+import { durationText } from '../../compose/session-settings';
+import { describeDecider, type ApprovalPolicy } from '../../compose/approval';
+import type { PersonaSessionSettings } from '../../runtime/session/binding';
+import type { CapabilityProvenance } from '../../runtime';
+import { CAPABILITY_IMPLEMENTATION_DIR } from '../../types';
 
 /** Event types a session may watch: the runtime's own, and session events. */
 const KNOWN_EVENT_PREFIXES = [
@@ -363,6 +369,37 @@ async function profile(): Promise<CommandResult> {
   );
 }
 
+/** `own`, `parent P`, `interface I`, and `redefines K` for an override. */
+function provenanceText(entry: CapabilityProvenance): string {
+  const origin =
+    entry.from.kind === 'own' ? 'own' : `${entry.from.kind} ${entry.from.name}`;
+  return entry.replaces.length > 0
+    ? `${origin}, redefines ${entry.replaces.join(', ')}`
+    : origin;
+}
+
+/** Where a project implements a key, if it does: segments are folders. */
+function implementationFile(key: string): string {
+  return `${CAPABILITY_IMPLEMENTATION_DIR}/${key.split('::').join('/')}.*`;
+}
+
+/** One line per tool whose implementation is not its own name, or whose origin is not the persona. */
+function capabilityProvenanceLines(
+  implementations: readonly ({ readonly tool: string } & CapabilityProvenance)[]
+): string[] {
+  const told = implementations.filter(
+    (entry) => entry.key !== entry.tool || entry.from.kind !== 'own'
+  );
+  if (told.length === 0) return [];
+  return [
+    '  implemented by:',
+    ...told.map(
+      (entry) =>
+        `    · ${entry.tool} → ${entry.key} (${provenanceText(entry)}) — ${implementationFile(entry.key)} or a host handler of that key`
+    ),
+  ];
+}
+
 /**
  * `explain P` — why this persona behaves the way it does.
  *
@@ -389,9 +426,35 @@ function explain(
     (name) => !capabilities.offered.includes(name)
   );
 
+  // A handover no longer copies the conversation (ADR-020 D4/D12, decided
+  // 2026-12-07): it moves judgements only, so there is nothing of another
+  // persona's history held in `state.memory.shortTerm` to report here. A
+  // journal-based provenance line (which persona's lineage this one carries)
+  // is deferred to the pass that implements ADR-020 D2.
+  const lock = persona.getLock();
+  const risk = context.runtime.getRisk(state.name);
+  const decidesFor = context.runtime.approvalPinnedBy(state.name);
+
   const lines = [
     `${state.name} — ${config.intent || '(no intent declared)'}`,
     `  active:      ${state.active}`,
+    // The level and the autonomous mode (ADR-030): an operator must see that
+    // a persona runs without the controls its level requires.
+    ...(risk !== null
+      ? [
+          `  risk:        ${risk.level}${risk.written !== risk.level ? ` (written ${risk.written})` : ''}${risk.because !== null ? ` — ${risk.because}` : ''} — a PCL level, not a legal category`,
+        ]
+      : []),
+    ...(risk?.autonomous
+      ? [
+          `  autonomous:  ${risk.autonomous.reason} — runs without ${risk.autonomous.waived.length > 0 ? risk.autonomous.waived.join(', ') : 'approval'}${(config.approvals?.entries.length ?? 0) > 0 && risk.autonomous.waived.length > 0 ? '; no decider — human or agent — is asked for the approvals it declares either' : ''}; the host allowed it, and the audit log records each waiver`,
+        ]
+      : []),
+    ...(lock !== null
+      ? [
+          `  locked:      ${lock.reason ?? '(no reason given)'}${lock.from !== null ? ` [inherited from ${lock.from}]` : ''} — every change is refused; a different file lifts it`,
+        ]
+      : []),
     `  tone/depth:  ${config.tone} / ${config.depth}, verbosity ${config.verbosity}`,
     `  output:      ${config.outputFormat}${config.language ? `, in ${config.language}` : ''}`,
     `  context:     ${config.contextSize}, ${state.memory.shortTerm.length} message(s) held`,
@@ -436,8 +499,14 @@ function explain(
                 `  withheld:    ${withheld.join(', ')} — declared, and not offered to the model`,
               ]
             : []),
+          // Which code each tool runs and why (ADR-040): an inherited
+          // `search` and an override of it are one tool and two files.
+          ...capabilityProvenanceLines(capabilities.implementations),
         ]
       : []),
+    ...accessLines(config.access, capabilities.declared.length > 0),
+    ...approvalLines(config.approvals, decidesFor),
+    ...sessionLines(persona.sessionSettings()),
     ...(verified.length > 0
       ? [
           '  constraints that are checked:',
@@ -461,6 +530,12 @@ function explain(
   return noop(lines.join('\n'), {
     persona: state.name,
     capabilities: [...capabilities.offered],
+    capabilityImplementations: capabilities.implementations.map((entry) => ({
+      tool: entry.tool,
+      key: entry.key,
+      origin: provenanceText(entry),
+      file: implementationFile(entry.key),
+    })),
     capabilitiesWithheld: withheld,
     capabilityRounds: capabilities.rounds,
     verified: config.verify.map((v) => v.name),
@@ -468,8 +543,189 @@ function explain(
     unverifiedConstraints: guidance.length,
     composedFrom: [...config.composedFrom],
     inheritedFrom: [...config.inheritedFrom],
+    accessRules: describeAccessSurface(config.access).length,
+    requestScope: (config.access?.subjects ?? []).map((s) => s.verifier),
+    locked: lock !== null,
+    risk: risk?.level ?? null,
+    autonomous: risk?.autonomous !== null && risk?.autonomous !== undefined,
+    approvals: (config.approvals?.entries ?? []).map((entry) => ({
+      kind: entry.kind,
+      target: entry.target,
+      decider: describeDecider(entry.decider),
+      withinMs: entry.withinMs,
+      from: entry.from,
+    })),
+    decidesApprovalsFor: [...decidesFor],
+    session: sessionData(persona.sessionSettings()),
   });
 }
+
+/**
+ * What waits for a decision, and who decides it (ADR-031, ADR-038) — an agent
+ * named as what it is, a filter, never as human oversight — and, for a
+ * persona some `agent(P)` names, whom it decides for.
+ */
+function approvalLines(
+  approvals: ApprovalPolicy | null,
+  decidesFor: readonly string[]
+): string[] {
+  const lines: string[] = [];
+  for (const entry of approvals?.entries ?? []) {
+    const who =
+      entry.decider?.kind === 'agent'
+        ? `${describeDecider(entry.decider)} — another persona decides: a filter, not human oversight`
+        : entry.decider?.kind === 'requester'
+          ? 'requester — the person driving the session confirms'
+          : entry.decider?.kind === 'role'
+            ? `${describeDecider(entry.decider)} — a human holding the role`
+            : '(no decider — refused at load)';
+    lines.push(
+      `  approval:    ${entry.kind} ${entry.target} — ${who}, within ${entry.withinMs !== null ? `${entry.withinMs / 1000}s` : 'the project default'}${entry.from !== null ? ` [inherited from ${entry.from}]` : ''}`
+    );
+  }
+  if (decidesFor.length > 0) {
+    lines.push(
+      `  decides:     approvals for ${decidesFor.join(', ')} — one call per request with no history, a closed verdict or a refusal; pinned, so it cannot be swapped or handed over`
+    );
+  }
+  return lines;
+}
+
+/**
+ * What a persona sees of the session, what reshapes it, what it shares and
+ * caches (ADR-020) — every declared layer named, and the ones that cost
+ * reproducibility or fabricate text said to (decision D14 of 2026-10-18).
+ */
+function sessionLines(settings: PersonaSessionSettings | null): string[] {
+  if (settings === null) return [];
+  const { memory, share, cache } = settings;
+  const layers: string[] = [];
+  if (memory.threads !== null) layers.push('threads by topic');
+  if (memory.dedupe !== null) {
+    layers.push(
+      memory.dedupe.kind === 'exact'
+        ? 'dedupe exact'
+        : `dedupe similar(${memory.dedupe.threshold}) — not reproducible`
+    );
+  }
+  if (memory.compress !== null) {
+    layers.push(
+      `compress at ${memory.compress.at} of the window, keeping ${memory.compress.keep} — a FABRICATED summary, marked as such`
+    );
+  }
+  if (memory.prioritize !== null) {
+    layers.push(
+      memory.prioritize.kind === 'keywords'
+        ? `keep by keywords ${memory.prioritize.keywords.map((k) => JSON.stringify(k)).join(', ')}`
+        : 'keep by recency on the wall clock — not reproducible'
+    );
+  }
+  return [
+    `  sees:        ${
+      memory.see === 'own'
+        ? 'its own exchanges'
+        : `the whole session${memory.exclude.length > 0 ? `, except ${memory.exclude.join(', ')}` : ''} — other personas' entries as data`
+    }`,
+    ...(layers.length > 0 ? [`  memory:      ${layers.join('; ')}`] : []),
+    ...(memory.store !== null
+      ? [
+          `  kept:        judgements on disk for ${durationText(memory.store.retain)}, ${memory.store.plaintext ? 'UNENCRYPTED' : 'AES-256-GCM'} — erasable with forget`,
+        ]
+      : []),
+    ...(share !== null
+      ? [
+          `  shares:      ${share.publish.length > 0 ? `publishes ${share.publish.join(', ')}` : 'publishes nothing'}; ${
+            share.receive.length > 0
+              ? `receives ${share.receive.join(', ')} (at most ${share.limit}${share.retain ? `, ${durationText(share.retain)} old` : ''})`
+              : 'receives nothing'
+          }`,
+        ]
+      : []),
+    ...(cache !== null
+      ? [
+          `  cache:       exact requests only, ${durationText(cache.ttl)} — a hit is announced, never counted as a model call`,
+        ]
+      : []),
+  ];
+}
+
+function sessionData(settings: PersonaSessionSettings | null): unknown {
+  if (settings === null) return null;
+  return {
+    see: settings.memory.see,
+    exclude: [...settings.memory.exclude],
+    layers: {
+      threads: settings.memory.threads,
+      dedupe: settings.memory.dedupe,
+      compress: settings.memory.compress,
+      prioritize: settings.memory.prioritize,
+    },
+    store:
+      settings.memory.store === null
+        ? null
+        : {
+            retain: durationText(settings.memory.store.retain),
+            encrypted: !settings.memory.store.plaintext,
+          },
+    share: settings.share,
+    cache: settings.cache === null ? null : durationText(settings.cache.ttl),
+  };
+}
+
+/**
+ * The effective access surface as a table (ADR-015 — the UI/UX and DevX
+ * conditions of its approval): kind, rule, effect, mode, predicate, resolver,
+ * origin, denies first because they are decided first. Without it no author
+ * knows what they granted, least of all through inheritance.
+ *
+ * A persona with capabilities and no access is said to refuse every resource
+ * argument — absence is not permission, and `explain` must not read as though
+ * it were.
+ */
+function accessLines(
+  access: PersonaAccess,
+  hasCapabilities: boolean
+): string[] {
+  const rows = describeAccessSurface(access);
+  const lines: string[] = [];
+
+  if (rows.length === 0 && hasCapabilities) {
+    lines.push(
+      '  access:      (none declared — every resource-typed argument is refused)'
+    );
+  }
+  if (rows.length > 0) {
+    const header = ['kind', 'rule', 'effect', 'mode', 'predicate', 'resolver', 'origin'];
+    const table = rows.map((row) => [
+      row.kind,
+      row.rule,
+      row.effect,
+      row.mode,
+      row.predicate,
+      row.resolver,
+      row.origin,
+    ]);
+    const widths = header.map((title, column) =>
+      Math.max(title.length, ...table.map((cells) => cells[column]!.length))
+    );
+    const render = (cells: readonly string[]) =>
+      `    ${cells.map((cell, column) => cell.padEnd(widths[column]!)).join('  ').trimEnd()}`;
+    lines.push('  access (decided before a capability runs; denies first, default deny):');
+    lines.push(render(header));
+    lines.push(render(widths.map((width) => '-'.repeat(width))));
+    for (const cells of table) lines.push(render(cells));
+  }
+  for (const subject of access?.subjects ?? []) {
+    const scope =
+      access?.kinds.find((block) => block.kind === 'topic')?.vocabulary ?? [];
+    lines.push(
+      `  request scope: verified by ${subject.verifier} before any provider call${scope.length > 0 ? ` (${scope.join(', ')})` : ''}${subject.from !== null ? ` [inherited from ${subject.from}]` : ''}`
+    );
+  }
+  return lines;
+}
+
+type PersonaAccess = Parameters<typeof describeAccessSurface>[0];
 
 /**
  * ` [from X]`, or nothing when the persona declared the item itself.

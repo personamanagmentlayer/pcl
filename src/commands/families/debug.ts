@@ -25,6 +25,8 @@
  */
 
 import type * as AST from '../../ast';
+import { workflowChildExpressions } from '../../ast';
+import { routerTargets } from '../../runtime/router';
 import { ExpressionEvaluator } from '../../runtime/workflow/expression-evaluator';
 import { SESSION_LIMITS } from '../session';
 import type { CommandContext } from '../executor';
@@ -197,41 +199,29 @@ function step(context: CommandContext): CommandResult {
 function stepNames(context: CommandContext): Set<string> {
   const names = new Set<string>();
 
+  // Every expression kind, through the AST's one exhaustive child walker: the
+  // switch this replaced stopped at five kinds, so a step inside `<->`, `|`,
+  // `~>` or `>>>` was refused as a breakpoint the run would have honoured.
   const walk = (expr: AST.WorkflowExpression): void => {
-    switch (expr.kind) {
-      case 'WorkflowPersonaRef': {
-        const ref = expr.ref.ref;
-        names.add(
-          ref.type === 'id'
-            ? ref.id.name
-            : ref.type === 'spawn'
-              ? ref.persona.name
-              : ref.path.parts.map((part) => part.name).join('::')
-        );
-        return;
-      }
-      case 'WorkflowGateExpr':
-        for (const gate of expr.gates) names.add(gate.name);
-        return;
-      case 'WorkflowSequenceExpr':
-        expr.steps.forEach(walk);
-        return;
-      case 'WorkflowParallelExpr':
-        expr.branches.forEach(walk);
-        return;
-      case 'WorkflowGroupExpr':
-        walk(expr.expr);
-        return;
-      case 'WorkflowConditionalExpr':
-        walk(expr.then);
-        if (expr.else) walk(expr.else);
-        return;
-      case 'WorkflowLoopExpr':
-        walk(expr.body);
-        return;
-      default:
-        return;
+    if (expr.kind === 'WorkflowPersonaRef') {
+      const ref = expr.ref.ref;
+      names.add(
+        ref.type === 'id'
+          ? ref.id.name
+          : ref.type === 'spawn'
+            ? ref.persona.name
+            : ref.path.parts.map((part) => part.name).join('::')
+      );
+    } else if (expr.kind === 'WorkflowGateExpr') {
+      for (const gate of expr.gates) names.add(gate.name);
+    } else if (expr.kind === 'WorkflowRouteExpr') {
+      // A routed step holds at a breakpoint on its router or on the target
+      // it selects (ADR-019): both are names the operator can see in a trace.
+      names.add(expr.router.name);
+      const table = context.runtime.getRouter(expr.router.name);
+      if (table) routerTargets(table).forEach((target) => names.add(target));
     }
+    workflowChildExpressions(expr).forEach(walk);
   };
 
   for (const workflow of context.runtime.getWorkflowNames()) {
@@ -285,7 +275,7 @@ function inspect(
       [
         `team ${state.name}`,
         `  members: ${state.members.map((m) => m.name).join(', ')}`,
-        `  merge:   ${state.config.mergeMode}`,
+        `  merge:   ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''}`,
         `  stats:   ${state.stats.requestsProcessed} request(s), ${state.stats.conflictsResolved} conflict(s) resolved`,
       ].join('\n'),
       { kind: 'team', name: state.name, members: state.members.length }

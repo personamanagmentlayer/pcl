@@ -44,6 +44,7 @@ function artifact(source = 'persona A { intent: "x" }'): Artifact {
     own,
     ancestors: [],
     fragments: [],
+    capabilities: [],
   });
 
   return {

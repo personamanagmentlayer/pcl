@@ -14,6 +14,7 @@ import type {
   ContextStats,
 } from '../memory/types.js';
 import { DEFAULT_CONTEXT_WINDOW_CONFIG } from '../memory/types.js';
+import { wordPairSimilarity } from './deduplication.js';
 
 /**
  * Context window manager with intelligent compression
@@ -269,9 +270,9 @@ export class ContextWindow {
   }
 
   /**
-   * Create a summary of messages
-   * In a real implementation, this would call an LLM to generate the summary
-   * For now, we use a simple heuristic
+   * A fabricated summary: a count of roles and characters, never a model call
+   * (ADR-020 D14). It says nothing of what was said, and the session view
+   * prefixes it as fabricated before a model sees it.
    */
   private createSummary(messages: ContextMessage[]): ContextSummary {
     const originalTokens = messages.reduce(
@@ -291,8 +292,11 @@ export class ContextWindow {
       .map(([role, count]) => `${count} ${role} message${count > 1 ? 's' : ''}`)
       .join(', ');
 
-    // Create summary text (placeholder - in production, use LLM)
-    const summaryText = `[Summary of ${messages.length} messages (${roleBreakdown}), avg length: ${Math.round(avgLength)} chars, timespan: ${new Date(messages[0].timestamp).toISOString()} to ${new Date(messages[messages.length - 1].timestamp).toISOString()}]`;
+    // A description of the messages, not of their content — and no timespan:
+    // `addMessage` stamps the time a message entered the window, not the time
+    // anyone said it, so a timespan here described nothing that happened.
+    // Shown to a model only as a summary marked fabricated (ADR-020 D6).
+    const summaryText = `[Summary of ${messages.length} messages (${roleBreakdown}), avg length: ${Math.round(avgLength)} chars]`;
 
     const summaryTokens = Math.ceil(summaryText.length / 4); // Rough token estimate
 
@@ -356,22 +360,14 @@ export class ContextWindow {
 
   /**
    * Compute similarity between two messages
-   * Uses simple token overlap (Jaccard similarity)
+   * Over ordered word pairs, so an instruction and its inverse differ
    */
   private computeSimilarity(
     msg1: ContextMessage,
     msg2: ContextMessage
   ): number {
-    // Simple token-based similarity
-    const tokens1 = new Set(msg1.content.toLowerCase().split(/\s+/));
-    const tokens2 = new Set(msg2.content.toLowerCase().split(/\s+/));
-
-    const intersection = new Set(
-      Array.from(tokens1).filter((t) => tokens2.has(t))
-    );
-    const union = new Set([...Array.from(tokens1), ...Array.from(tokens2)]);
-
-    return intersection.size / union.size;
+    // Ordered word pairs, not a word set: see `wordPairSimilarity`.
+    return wordPairSimilarity(msg1.content, msg2.content);
   }
 
   /**

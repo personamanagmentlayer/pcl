@@ -19,6 +19,8 @@ import type * as AST from '../ast';
 import type {
   ContextSize,
   Depth,
+  HookEntityKind,
+  HookType,
   MergeMode,
   MessagePriority,
   OutputFormat,
@@ -30,9 +32,17 @@ import type {
 import {
   CAPABILITY_IMPLEMENTATION_DIR,
   CAPABILITY_ROUND_LIMITS,
+  HOOK_ENTITIES,
+  HOOKS_SILENT_WHEN_LOCKED,
+  PROHIBITED_RISK_SPELLINGS,
+  riskAtLeast,
+  type RiskLevel,
+  type RiskRequirement,
+  durationToMs,
   Err,
   Ok,
   PERSONA_TIERS,
+  WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
 import type { GateOutcome, Verifier, VerifierRegistry } from './gates';
@@ -56,14 +66,35 @@ import {
   type SessionSettableKey,
 } from './cognitive';
 import type { AralToolPolicy } from '../semantic/aral-persona';
-import { extractAralEnforcement } from '../semantic/aral-persona';
 import {
+  auditDeclarationProblems,
+  extractAralEnforcement,
+} from '../semantic/aral-persona';
+import type { AuditLog } from '../audit/log';
+import { records, strictest, type AuditPolicy } from '../audit/policy';
+import { describeRuntimeEvent } from './events/summary';
+import {
+  describeCapabilityProblem,
   effectiveProviders,
+  isCapabilityInheritanceProblem,
   resolveEffectivePersona,
+  resolveInterfaceCapabilities,
   unboundInheritedContracts,
+  type CapabilitySource,
   type EffectivePersona,
+  type PersonaLock,
 } from '../compose/persona-inheritance';
-import { desugarCapabilities } from '../compose/capability-desugar';
+import {
+  desugarCapabilities,
+  lookupsFromProgram,
+} from '../compose/capability-desugar';
+import {
+  implementationKey,
+  inheritedSources,
+  type CapabilityLookups,
+} from '../compose/capability-identity';
+import { assertNoRefusedForms } from '../compose/refused-forms';
+import { unwrapExports } from '../compose/loaded-program';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
 // `child_process`, which the runtime entry point deliberately stays free of.
 import { createNoSecretsVerifier } from '../verifiers/no-secrets';
@@ -79,7 +110,35 @@ import type {
   Tool,
   ToolCall,
 } from './providers';
-import { ModelNotOwnedError, providerOwnsModel } from './providers';
+import {
+  historyRole,
+  ModelNotOwnedError,
+  providerOwnsModel,
+} from './providers';
+import {
+  PersonaSessionBinding,
+  type PersonaSessionSettings,
+  type SessionViewAction,
+} from './session/binding';
+import { SessionConversation, type HandoverRecord } from './session/conversation';
+import { shareKnowledgeDeclaration } from './session/share-tool';
+import {
+  DEFAULT_MEMORY_SETTINGS,
+  readSessionSettings,
+  SHARE_KNOWLEDGE_TOOL,
+  wideningOf,
+  type MemorySettings,
+  type SessionSettings,
+  type ShareSettings,
+} from '../compose/session-settings';
+import {
+  DiskMemoryPersistence,
+  KnowledgeShareError,
+  KnowledgeSharing,
+  MemoryStorage,
+  type KnowledgeStore,
+  type SharedKnowledge,
+} from './memory';
 import {
   buildDeclaredChain,
   intersectCapabilities,
@@ -105,10 +164,24 @@ import {
   type CapabilityHandler,
 } from './capabilities';
 import { TokenBudget, TokenBudgetError } from './token-budget';
+import {
+  customMergeInput,
+  invokeCustomMerge,
+  type CustomMergeOutput,
+} from './custom-merge';
+import { readMergeArguments } from '../compose/merge-arguments';
+import {
+  agreementOf,
+  debateSettingsProblem,
+  revisionPrompt,
+  type DebatePosition,
+  type DebateSettings,
+} from './debate';
 import type { TokenBudgetConfig } from './token-budget';
 import {
   buildManifest,
   describeFailure,
+  digestDeclaration,
   verifySignature,
   type DetachedSignature,
   type SignatureManifest,
@@ -116,10 +189,15 @@ import {
   type VerificationResult,
 } from '../security/signature';
 import {
+  ApprovalRefusedError,
+  HandoverRefusedError,
   isRetryable,
+  LockedPersonaError,
   PersonaContractError,
+  PersonaRequestRefusedError,
   ProviderInvocationError,
   TeamMemberTimeoutError,
+  TeamMergeError,
   TeamQuorumError,
   WorkflowCancelledError,
   WorkflowConfigurationError,
@@ -133,6 +211,88 @@ import {
   type PauseReason,
   type WorkflowRunOptions,
 } from './workflow/executor';
+import { routerTargets, selectRoute, type RequestMetadata } from './router';
+import { skillItemName, workflowChildExpressions } from '../ast';
+import {
+  HookRunner,
+  type HookBinding,
+  type HookOutcome,
+  type HookSink,
+} from './hooks';
+import { hookPayloadMismatch } from '../compose/hooks';
+import {
+  autonomousPersonasIn,
+  ownAutonomy,
+  ownRisk,
+  refusedRisk,
+  REQUIREMENT_FIX,
+  riskDeclarations,
+  riskRank,
+  ungatedWrites,
+  unmetRequirements,
+} from '../compose/risk';
+import {
+  appendText,
+  compareText,
+  consensusText,
+  deterministicDraw,
+  type MergeCandidate,
+  voteTally,
+} from './merge';
+import {
+  compileAccessPolicy,
+  type CompiledAccessPolicy,
+} from '../access/compile';
+import { ungovernedArguments } from '../access/governed';
+import type { AccessPolicy } from '../access/policy';
+import { policyResolvers } from '../access/policy';
+import { buildAccessPrompt } from '../access/prompt';
+import type { AccessOutcome } from '../access/vocabulary';
+import {
+  authorizeArguments,
+  type AccessDecisionRecord,
+  type ResolverRegistry,
+} from './access';
+import {
+  describeResolverCollision,
+  mergeResolverSources,
+} from '../access/resolver-registry';
+import { builtinResolvers } from '../access/resolvers';
+import {
+  agentApprovalMessage,
+  approvalSubjectDigest,
+  newApprovalId,
+  obtainApproval,
+  type AgentAnswer,
+  type AgentDecider,
+  type ApprovalAudit,
+  type ApprovalDecidedRecord,
+  type ApprovalRequest,
+  type ApprovalRequestedRecord,
+  type Approver,
+  type AutonomyGrant,
+} from './approval';
+import {
+  AGENT_VERDICT_LIMITS,
+  approvalFor,
+  approvalProblemCode,
+  approvalStepProblems,
+  buildApprovalDutyPrompt,
+  buildApprovalPrompt,
+  HANDOVER_CONDITION,
+  ownApproval,
+  type ApprovalDecider,
+  type ApprovalPolicy,
+  type ApprovalRequirement,
+} from '../compose/approval';
+import {
+  DECIDER_ONLY_FIX,
+  deciderOnlyViolations,
+  selfDesignation,
+  workflowApprovalSteps,
+  workflowDirectPersonas,
+} from '../compose/approval-decider';
+import { rightsDelta, type RightsDelta } from './handover';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              RUNTIME TYPES
@@ -209,6 +369,16 @@ export interface InvocationOptions {
   readonly signal?: AbortSignal;
   /** Correlation identifiers of the workflow run and step. */
   readonly metadata?: { readonly runId?: string; readonly stepId?: string };
+}
+
+/**
+ * What one model call is made with, inside a persona. `decision` marks the
+ * call `agent(P)` makes to decide an approval (ADR-038): the duty frame in the
+ * system prompt, the output capped, never served from a cache. Not part of
+ * {@link InvocationOptions}: nothing outside the runtime can ask for it.
+ */
+interface CallOptions extends InvocationOptions {
+  readonly decision?: boolean;
 }
 
 /**
@@ -299,6 +469,28 @@ export interface PersonaConfig {
   readonly onViolation: ViolationPolicy;
   /** How `processStream` behaves when it cannot stream incrementally. */
   readonly onStream: StreamPolicy;
+  /**
+   * What the persona's capabilities may be called **with** (ADR-015), narrowed
+   * across its ancestry. Null when nothing in the chain declares
+   * `access { }` — and then every resource-typed argument is refused, because
+   * absence is not permission. Not session-settable: a command that could
+   * widen it would make the file a suggestion.
+   */
+  readonly access: AccessPolicy | null;
+  /**
+   * The seal (ADR-016 D1, D3): the declared reason, and the ancestor that
+   * declared it, or null for an unlocked persona. Comes from the file and
+   * nowhere else — `configure` refuses it, `restore` keeps the file's, and no
+   * command or API lifts it: a locked persona is unlocked only by building a
+   * runtime from a different file.
+   */
+  readonly lock: PersonaLock | null;
+  /**
+   * What the persona may not do without a human's decision (ADR-031), from
+   * its file and its ancestors'. Governance: `configure` refuses it and
+   * `restore` keeps the file's, like `access` and `lock`.
+   */
+  readonly approvals: ApprovalPolicy | null;
 }
 
 /**
@@ -406,6 +598,7 @@ type StreamMode =
         | 'contract'
         | 'regenerate'
         | 'declared'
+        | 'capabilities'
         | 'provider'
         | 'no-provider';
     };
@@ -431,6 +624,26 @@ export interface PersonaMemory {
  * {@link Runtime.replacePersona}, so a host does not have to diff two states to
  * find out what changed.
  */
+/**
+ * Which implementation a persona's tool runs, and where it reached the
+ * persona from (ADR-040): its own grant, its parent, or an interface — and,
+ * for an override, the keys it replaces.
+ */
+export interface CapabilityProvenance {
+  readonly key: string;
+  readonly from: CapabilitySource;
+  readonly replaces: readonly string[];
+}
+
+/**
+ * An interface a reloaded file re-declares, with the capabilities its `fn`s
+ * became (ADR-040): what `replacePersonas` installs with the batch.
+ */
+export interface InterfaceReplacement {
+  readonly declaration: AST.InterfaceDeclaration;
+  readonly capabilities: readonly AST.CapabilityDeclaration[];
+}
+
 export interface PersonaSwap {
   readonly persona: string;
   /** SHA-256 of the previous declaration, spans excluded. Null if unknown. */
@@ -459,6 +672,216 @@ export interface PersonaSwap {
   readonly children: readonly string[];
   readonly messagesKept: number;
   readonly active: boolean;
+}
+
+/**
+ * What a handover would do (ADR-016 D9) — the answer `canHandover` gives
+ * before anything changes, and the core of what `handover` reports after.
+ */
+export interface HandoverPlan {
+  readonly from: string;
+  readonly to: string;
+  /**
+   * Always 0 since ADR-020 D4/D12 (decided 2026-12-07): the conversation is
+   * no longer moved at handover, only judgements are. Kept on the type for
+   * now — removing it ripples into every reader of a `HandoverPlan` — but it
+   * reports nothing a caller should branch on.
+   */
+  readonly memoryMessages: number;
+  /** Always 0, for the same reason as {@link memoryMessages}. */
+  readonly droppedMessages: number;
+  readonly contextKeys: number;
+  readonly factKeys: number;
+  /** Computed in both directions and never silent (D6). */
+  readonly rights: RightsDelta;
+  /**
+   * The decision this handover needs before it is installed (ADR-031:
+   * `handover gaining` on the source, and the delta gains rights or cannot be
+   * decided), or null when it needs none. `decider` is who decides it
+   * (ADR-038): a role, `requester`, or `agent(P)`.
+   */
+  readonly approval: {
+    readonly decider: ApprovalDecider | null;
+    readonly withinMs: number | null;
+  } | null;
+}
+
+/** A persona's cost counters, which a handover never moves (D4.3). */
+export interface HandoverStats {
+  readonly messagesProcessed: number;
+  readonly tokensUsed: number;
+}
+
+/** A completed handover, as `persona:handover` carries it (ADR-016 D6). */
+export interface Handover extends HandoverPlan {
+  readonly handoverId: string;
+  /** Always false: a locked source is refused, never handed over (D4.1). */
+  readonly locked: false;
+  /**
+   * Both personas' statistics, unmerged: they measure a declaration's cost,
+   * and a sum would be a number nothing produced.
+   */
+  readonly fromStats: HandoverStats;
+  readonly toStats: HandoverStats;
+  /** Teams refreshed because a member's state changed. */
+  readonly teams: readonly string[];
+  readonly durationMs: number;
+}
+
+/** `handoverTeam(a, b, { map: { Auditor: 'Reviewer' } })` (ADR-016 D7). */
+export interface TeamHandoverOptions {
+  /**
+   * Member of `from` → member of `to`. The only way a renamed member keeps its
+   * memory: PCL never infers a mapping.
+   */
+  readonly map?: Readonly<Record<string, string>>;
+}
+
+/** What a team handover would do (D7, D9). */
+export interface TeamHandoverPlan {
+  readonly from: string;
+  readonly to: string;
+  /** In both teams under the same name: memory stays where it is. */
+  readonly kept: readonly string[];
+  /** Mapped members, each a persona handover with its own rights delta. */
+  readonly moved: readonly HandoverPlan[];
+  /** Only in `from` and unmapped: memory discarded, never redistributed. */
+  readonly dropped: readonly string[];
+  /** Only in `to` and no mapping's target: they start empty. */
+  readonly started: readonly string[];
+}
+
+/** A completed team handover, as `team:handover` carries it. */
+export interface TeamHandover extends Omit<TeamHandoverPlan, 'moved'> {
+  readonly handoverId: string;
+  readonly moved: readonly Handover[];
+  readonly durationMs: number;
+}
+
+/**
+ * The risk level a loaded persona runs under, and its autonomous mode when
+ * both keys are turned (ADR-030) — what `explain` reports.
+ */
+export interface PersonaRisk {
+  readonly level: RiskLevel;
+  /** As written: `minimal`, `limited`, … */
+  readonly written: string;
+  readonly because: string | null;
+  readonly autonomous: {
+    readonly reason: string;
+    /** The requirements of the level it runs without, at load. */
+    readonly waived: readonly RiskRequirement[];
+  } | null;
+}
+
+/** What `checkRisk` decided for one persona, before anything is recorded (ADR-030). */
+interface RiskPlan {
+  readonly level: RiskLevel | null;
+  readonly written: string | null;
+  readonly because: string | null;
+  /** Both keys turned and a log to write to; null otherwise. */
+  readonly autonomy: AutonomyGrant | null;
+  readonly waived: readonly RiskRequirement[];
+  /** Capabilities the level puts under approval that no entry gates. */
+  readonly ungated: readonly string[];
+}
+
+/** What a persona's approvals run against (ADR-031), installed at build. */
+interface ApprovalSetup {
+  /**
+   * The host's approver, for `role` and `requester` entries. Null for an
+   * autonomous persona (no decider is ever asked, D34) or one whose entries
+   * are all decided by `agent(P)`.
+   */
+  readonly approver: Approver | null;
+  /** The personas its `agent(P)` entries name, pinned at load (ADR-038 G5). */
+  readonly agents: ReadonlyMap<string, AgentDecider>;
+  readonly audit: ApprovalAudit | null;
+  /** Both keys turned for this persona (ADR-030 D24): every entry bypassed. */
+  readonly autonomy: AutonomyGrant | null;
+  /** The project's default timeout, for an entry that declares none (D29). */
+  readonly defaultWithinMs: number | null;
+}
+
+/**
+ * The request one decider raises — the shape every site builds the same way.
+ * Null decider is a request nobody can decide: `obtainApproval` refuses it.
+ */
+function approvalRequest(
+  persona: string | null,
+  workflow: string | null,
+  entry: { readonly kind: ApprovalRequirement['kind'] | 'step'; readonly target: string },
+  decider: ApprovalDecider | null,
+  withinMs: number,
+  subject: unknown,
+  reason: string | null = null
+): ApprovalRequest {
+  return {
+    id: newApprovalId(),
+    persona,
+    workflow,
+    kind: entry.kind,
+    target: entry.target,
+    decider:
+      decider?.kind === 'agent'
+        ? 'agent'
+        : decider?.kind === 'requester'
+          ? 'requester'
+          : 'human',
+    role: decider?.kind === 'role' ? decider.role : null,
+    agent: decider?.kind === 'agent' ? decider.persona : null,
+    withinMs,
+    reason,
+    subject,
+    subjectDigest: approvalSubjectDigest(subject),
+    requestedAt: new Date(),
+  };
+}
+
+/** One persona handover, validated and computed, nothing installed. */
+interface PreparedHandover {
+  readonly plan: HandoverPlan;
+  readonly source: PersonaInstance;
+  readonly target: PersonaInstance;
+  readonly memory: PersonaMemory;
+  readonly handoverId: string;
+}
+
+/**
+ * `from`'s judgements as `to` receives them (ADR-016 D4 narrowed by ADR-020
+ * D4/D12, decided 2026-12-07): `facts` and `context` move, the conversation
+ * does not — it stays the session journal's, one source of truth, so an
+ * erasure of `from` never leaves a copy of its words behind in `to`. Pure.
+ */
+function handoverMemory(memory: PersonaMemory): {
+  readonly memory: PersonaMemory;
+  readonly dropped: number;
+} {
+  return {
+    memory: {
+      shortTerm: [],
+      context: new Map(memory.context),
+      facts: new Map(memory.facts),
+    },
+    dropped: 0,
+  };
+}
+
+/**
+ * Whether `state` holds judgements a handover would discard or mix silently
+ * (ADR-020 D4/D12). The conversation is no longer copied at handover, so it
+ * is no longer this check's concern — `target-holds-judgements` names what is
+ * actually at risk.
+ */
+function holdsMemory(state: PersonaState): boolean {
+  return state.memory.context.size > 0 || state.memory.facts.size > 0;
+}
+
+function statsOf(state: PersonaState): HandoverStats {
+  return {
+    messagesProcessed: state.stats.messagesProcessed,
+    tokensUsed: state.stats.tokensUsed,
+  };
 }
 
 /**
@@ -518,7 +941,26 @@ export interface TeamState {
 }
 
 export interface TeamConfig {
-  readonly mergeMode: MergeMode;
+  /**
+   * A built-in mode, or `custom` — a strategy implemented in the project or
+   * registered by the host, named by {@link TeamConfig.mergeStrategy}
+   * (ADR-028).
+   */
+  readonly mergeMode: MergeMode | 'custom';
+  /**
+   * The strategy `merge: custom(Name)` names; null for every built-in mode.
+   *
+   * The name only, so the state stays serializable: the implementation is
+   * resolved against the handlers the team was constructed with, and a name
+   * with no handler behind it refuses the team rather than reaching a merge.
+   */
+  readonly mergeStrategy: string | null;
+  /**
+   * `merge: debate(rounds: N, consensus: x)` — ADR-028 D13. Null for every
+   * other mode, and for a bare `merge: debate`, which presents each answer
+   * once (one round, no revision).
+   */
+  readonly debate: DebateSettings | null;
   readonly quorum: { required: number; total: number } | null;
   readonly conflictOrder: readonly string[];
   readonly weights: Map<string, number>;
@@ -565,6 +1007,12 @@ export interface WorkflowState {
   readonly endTime: Date | null;
   /** True when the declared `fallback` persona produced the output. */
   readonly fallbackUsed?: boolean;
+  /**
+   * The run's request metadata: the caller's values overlaid on the
+   * workflow's `request { }` defaults, resolved once before the first step and
+   * frozen for the whole run (ADR-019 D1, D2). Absent until resolved.
+   */
+  readonly request?: RequestMetadata;
 }
 
 export type WorkflowStatus =
@@ -582,8 +1030,19 @@ export interface WorkflowStepState {
   readonly index: number;
   /** Persona or team name, or the gate names of a gate step. */
   readonly name: string;
-  /** `persona`, `team` or `gate`. */
+  /** `persona`, `team`, `gate` or `route`. */
   readonly type: string;
+  /**
+   * A `route(R)` step: the router and the target it selected (ADR-019 D3), so
+   * a trace says who actually ran **and** why. `name` is the target.
+   */
+  readonly route?: {
+    readonly router: string;
+    readonly target: string;
+    readonly targetKind: 'persona' | 'team';
+    /** The deciding rule's index, or null for the router's fallback. */
+    readonly rule: number | null;
+  };
   readonly status: WorkflowStatus;
   /** Null in runtime step records (data minimization). */
   readonly input: unknown;
@@ -599,6 +1058,14 @@ export interface WorkflowStepState {
  * Runtime events
  */
 export type RuntimeEvent =
+  | ({
+      /** A human decision was asked for (ADR-031): digests only. */
+      type: 'approval:requested';
+    } & ApprovalRequestedRecord)
+  | ({
+      /** A human decision was given, bypassed, or not obtained (ADR-031). */
+      type: 'approval:decided';
+    } & ApprovalDecidedRecord)
   | { type: 'persona:activated'; persona: PersonaState }
   | { type: 'persona:deactivated'; persona: PersonaState }
   | {
@@ -689,6 +1156,7 @@ export type RuntimeEvent =
         | 'contract'
         | 'regenerate'
         | 'declared'
+        | 'capabilities'
         | 'provider'
         | 'no-provider';
       /** Characters emission lags by, so a violation is caught before release. */
@@ -707,12 +1175,58 @@ export type RuntimeEvent =
       type: 'persona:capability';
       readonly persona: string;
       readonly capability: string;
+      /**
+       * Which implementation the tool is (ADR-040) — `search`,
+       * `Searchable::search`, `Archivist::search` — or null for a tool the
+       * persona does not declare.
+       */
+      readonly implementation: string | null;
       /** `served`, or why it was refused. */
       readonly outcome: string;
       readonly argumentsDigest: string;
       readonly resultDigest: string | null;
       readonly durationMs: number;
     }
+  | ({
+      /**
+       * One access decision (ADR-015 D9): a resource argument of a capability
+       * call, or a request checked by a `subject:` verifier (`kind:
+       * 'subject'`).
+       *
+       * Content-free by default: `valueDigest` is a SHA-256 of the value, and
+       * the value itself appears only under `audit_values: true`, which the
+       * file declares. A path can be `~/.ssh/id_ed25519` and a URL can carry a
+       * token in its query string.
+       */
+      type: 'persona:access';
+    } & AccessDecisionRecord)
+  | {
+      /**
+       * A mutation of a locked persona, or of a team a locked member seals,
+       * was refused (ADR-016 D2). `path` names what was attempted —
+       * `configure`, `restore`, `spawn`, `replacePersona`, … — and `reason`
+       * is the file's own words, so the alert carries the decision that caused
+       * it. A refusal through the command language is a `command:failed`
+       * instead, whose summary names the same lock.
+       */
+      type: 'persona:lock-refused';
+      readonly persona: string;
+      readonly reason: string | null;
+      readonly path: string;
+      /** The team whose member sealed it, when the refusal was on a team. */
+      readonly team: string | null;
+    }
+  | ({
+      /**
+       * A persona handed over to another, keeping its memory (ADR-016 D4,
+       * D6). Counters, names and the rights delta — never a message.
+       */
+      type: 'persona:handover';
+    } & Handover)
+  | ({
+      /** A team handed over to another (ADR-016 D7). */
+      type: 'team:handover';
+    } & TeamHandover)
   | {
       /**
        * History was trimmed to fit the provider's context window.
@@ -750,6 +1264,95 @@ export type RuntimeEvent =
     }
   | {
       /**
+       * A declared memory layer changed what the model sees (ADR-020 D6):
+       * entries excluded, out of the thread, deduplicated, compressed into a
+       * fabricated summary, left out by priority or the window — or shared
+       * entries brought in. Counters only, never content.
+       */
+      type: 'persona:memory-view';
+      readonly persona: string;
+      readonly layer:
+        | 'exclude'
+        | 'threads'
+        | 'dedupe'
+        | 'compress'
+        | 'prioritize'
+        | 'window'
+        | 'shared';
+      readonly dropped: number;
+      readonly added: number;
+    }
+  | {
+      /**
+       * `cache: exact(…)` answered without a model call (ADR-020 D9). The key
+       * is the SHA-256 of the request, never the request.
+       */
+      type: 'persona:cache-hit';
+      readonly persona: string;
+      readonly key: string;
+      readonly ageMs: number;
+    }
+  | {
+      /**
+       * An entry was published to `share { }` (ADR-020 D7), by the model
+       * through `share_knowledge` or by the host through `runtime.share`.
+       * Identifiers only: the entry's content goes to the store, not here.
+       */
+      type: 'knowledge:shared';
+      readonly persona: string;
+      readonly topic: string;
+      readonly source: 'model' | 'host';
+      readonly id: string;
+    }
+  | {
+      /** An erasure ran (ADR-020 D8, GDPR art. 17): what went, counted. */
+      type: 'session:forgotten';
+      readonly scope: 'persona' | 'session';
+      readonly persona: string | null;
+      readonly conversation: number;
+      readonly judgements: number;
+      readonly sessionEntries: number;
+      readonly sharedEntries: number;
+      readonly cachedResponses: number;
+    }
+  | {
+      /**
+       * One round of a declared `merge: debate(rounds: N)` (ADR-028 D16):
+       * counters only — the round, how many answered, and the agreement as
+       * the share of the team whose normalised answers are identical. Never
+       * an answer.
+       */
+      type: 'team:debate-round';
+      readonly team: string;
+      readonly round: number;
+      readonly rounds: number;
+      readonly responses: number;
+      readonly agreement: number;
+      readonly consensusReached: boolean;
+    }
+  | {
+      /**
+       * A team's `merge: custom(Name)` strategy was called (ADR-028 D8).
+       *
+       * One record per call, success or failure. Digests of the input and of
+       * the result rather than their values — both carry the members'
+       * answers — and the attribution as member **names**, which are
+       * identifiers. `outcome` is `merged`, a `TeamMergeFailure`, or
+       * `cancelled`.
+       */
+      type: 'team:custom-merge';
+      readonly team: string;
+      readonly strategy: string;
+      readonly outcome: string;
+      readonly responses: number;
+      readonly absent: number;
+      readonly inputDigest: string;
+      readonly resultDigest: string | null;
+      readonly attribution: readonly string[];
+      readonly durationMs: number;
+    }
+  | {
+      /**
        * A router chose a target (ADR-018 D8).
        *
        * `rule` is the index of the rule that decided, or **null** for the
@@ -762,6 +1365,13 @@ export type RuntimeEvent =
       target: string;
       targetKind: 'persona' | 'team';
       rule: number | null;
+      /**
+       * Set when a workflow's `route(R)` step decided (ADR-019 D7): the run
+       * and the step occurrence. One event type with two callers — `sendVia`
+       * and the executor — never two spellings of one fact.
+       */
+      runId?: string;
+      stepId?: string;
     }
   | {
       /**
@@ -866,6 +1476,48 @@ export type RuntimeEvent =
       name: string;
     }
   | {
+      /**
+       * A persona loaded under the autonomous mode (ADR-030 D24): both keys
+       * turned, and the requirements of its level it runs without.
+       */
+      type: 'persona:autonomous';
+      persona: string;
+      level: RiskLevel;
+      /** The level as written: `minimal`, `limited`, … */
+      written: string;
+      waived: readonly RiskRequirement[];
+    }
+  | {
+      /**
+       * One requirement an autonomous persona runs without — at load, or for
+       * one capability call that the level puts under approval (`capability`
+       * set). Written to the audit log before the effect (ADR-030 D24).
+       */
+      type: 'persona:requirement-bypassed';
+      persona: string;
+      level: RiskLevel;
+      requirement: RiskRequirement;
+      capability: string | null;
+    }
+  | {
+      /**
+       * A lifecycle hook ran, or was refused (ADR-027 D5). Digests only: the
+       * payload and the capability's result may carry personal data.
+       */
+      type: 'hook:invoked';
+      entityKind: HookEntityKind;
+      entity: string;
+      hook: HookType;
+      capability: string;
+      timing: 'pre' | 'post';
+      outcome: HookOutcome;
+      /** Why it did not serve: a classified code or a shape violation. */
+      errorCode: string | null;
+      durationMs: number;
+      argumentsDigest: string;
+      resultDigest: string | null;
+    }
+  | {
       type: 'error';
       error: Error;
       /** Where the error happened, e.g. the event whose handler failed. */
@@ -881,6 +1533,30 @@ export type RuntimeEventHandler = (event: RuntimeEvent) => void | Promise<void>;
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PERSONA RUNTIME
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Compiles a persona's access policy, or refuses the persona (ADR-015 D5).
+ *
+ * At construction rather than at invocation: an AST that skipped the analyzer
+ * can carry a rule that does not canonicalise or a pattern outside the linear
+ * subset, and a persona running with the part of its policy that happened to
+ * compile is running with less than its file states.
+ */
+function compileAccess(
+  persona: string,
+  policy: AccessPolicy | null
+): CompiledAccessPolicy | null {
+  if (policy === null) return null;
+  const compiled = compileAccessPolicy(policy);
+  if (compiled.compiled === null) {
+    throw new WorkflowConfigurationError(
+      `Persona "${persona}" has an access policy that does not compile: ${compiled.problems
+        .map((problem) => problem.message)
+        .join('; ')}. Run pcl check for each diagnostic with its span.`
+    );
+  }
+  return compiled.compiled;
+}
 
 /**
  * Default persona configuration
@@ -909,6 +1585,9 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   fragmentInstructions: [],
   onViolation: { kind: 'fail' },
   onStream: 'auto',
+  access: null,
+  lock: null,
+  approvals: null,
 };
 
 /**
@@ -978,75 +1657,13 @@ function fragmentFromDeclaration(
   return { name, instructions, items, constraints, verify, tools };
 }
 
-/** The name a `PersonaReference` denotes, for a router target. */
-function getPersonaRefNameOf(reference: AST.PersonaReference): string {
-  const ref = reference.ref;
-  switch (ref.type) {
-    case 'id':
-      return ref.id.name;
-    case 'qualified':
-      return ref.path.parts.map((part) => part.name).join('::');
-    case 'spawn':
-      // A spawn in a routing target is refused by the analyzer; reduced to
-      // the persona name here so a hand-built AST cannot crash the dispatch.
-      return ref.persona.name;
-  }
-}
-
-/**
- * Whether a rule matches this metadata (ADR-018 D3).
- *
- * A rule matches when **every** predicate it declares matches. Per field, the
- * meaning of a list is the meaning of the field:
- *
- * - `topic` and `priority` hold one value, so a list means **any of**;
- * - `tags` is a set, so a list means **all of**.
- *
- * An absent field never matches a predicate over it: a message with no topic
- * does not match `topic: "billing"`, it falls through. Topics are compared
- * case-insensitively, exactly as `resolveDelegate` already compares them.
- */
-function routerRuleMatches(
-  rule: AST.RouterRule,
-  metadata: MessageMetadata
-): boolean {
-  for (const predicate of rule.predicates) {
-    const wanted = predicate.values.map((value) => value.value);
-
-    switch (predicate.field.name) {
-      case 'topic': {
-        const topic = metadata.topic;
-        if (topic === undefined) return false;
-        const lowered = topic.toLowerCase();
-        if (!wanted.some((value) => value.toLowerCase() === lowered)) {
-          return false;
-        }
-        break;
-      }
-
-      case 'priority': {
-        const priority = metadata.priority;
-        if (priority === undefined) return false;
-        if (!wanted.includes(priority)) return false;
-        break;
-      }
-
-      case 'tags': {
-        const tags = metadata.tags;
-        if (tags === undefined) return false;
-        if (!wanted.every((value) => tags.includes(value))) return false;
-        break;
-      }
-
-      default:
-        // Refused by the analyzer (E_SEMANTIC_051). A hand-built AST that
-        // carries one matches nothing rather than matching everything: fail
-        // closed, so an unknown predicate cannot widen a rule.
-        return false;
-    }
-  }
-
-  return true;
+/** A member's response as the shared merge rules read it (`./merge`). */
+function asMergeCandidate(response: Response): MergeCandidate {
+  return {
+    label: response.personaId,
+    content: response.content,
+    confidence: response.confidence,
+  };
 }
 
 function contextWindow(config: PersonaConfig): number {
@@ -1101,8 +1718,45 @@ function buildManifestContracts(
 }
 
 /**
+ * Instances the runtime is still building, rebuilding or handing over
+ * (ADR-016 D2).
+ *
+ * A locked persona refuses every mutation path except the runtime's own
+ * construction of it: `buildPersona` hands the provider, the verifiers and the
+ * capabilities over after the constructor, a swap puts memory back through
+ * `restore`, a handover installs a transcript. Membership lives in this
+ * module-private set rather than in a flag on the instance, so nothing outside
+ * this module can put an instance back into its build window — there is no
+ * API that unlocks, and this is not one.
+ */
+const BUILDING = new WeakSet<object>();
+
+/** Runs `body` with `target` inside its build window, then closes it. */
+function asRuntime<T>(target: object, body: () => T): T {
+  if (BUILDING.has(target)) return body();
+  BUILDING.add(target);
+  try {
+    return body();
+  } finally {
+    BUILDING.delete(target);
+  }
+}
+
+/**
  * Persona instance - represents a running persona
  */
+/**
+ * Journals one effect before it happens (ADR-029 D3). `effect` names it;
+ * `type` is the event its outcome will be, which decides whether the audit
+ * policy records it at all. Throws `AuditUnavailableError`: the caller must
+ * not proceed.
+ */
+type AuditGate = (
+  effect: string,
+  type: string,
+  data: Readonly<Record<string, unknown>>
+) => void;
+
 export class PersonaInstance {
   private state: PersonaState;
   /**
@@ -1114,8 +1768,6 @@ export class PersonaInstance {
    * and silently ignoring the file (ADR-008 D2).
    */
   private readonly declared: PersonaConfig;
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-  private readonly handlers: Map<string, Function> = new Map();
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
   private provider: AIProvider | null = null;
   /** A tier the persona declares but the host did not map (fail closed). */
@@ -1128,10 +1780,30 @@ export class PersonaInstance {
   /** What each declared capability runs, from the host (ADR-013 D1). */
   private capabilityHandlers: ReadonlyMap<string, CapabilityHandler> | null =
     null;
+  /** This persona's lifecycle hooks (ADR-027); null when none is declared. */
+  private hooks: HookSink | null = null;
+  /** Its place in the session: view, sharing, cache, kept judgements (ADR-020). */
+  private session: PersonaSessionBinding | null = null;
+  private hooksBound = false;
+  /**
+   * Records, before the effect, each capability call an autonomous persona
+   * makes without the approval its level requires (ADR-030 D24).
+   */
+  private riskBypass: ((capability: string) => void) | null = null;
+  private riskBypassBound = false;
   /** The declarations this persona may ask for, resolved at build time. */
   private capabilityDeclarations: ReadonlyMap<
     string,
     AST.CapabilityDeclaration
+  > = new Map();
+  /**
+   * Which implementation runs for each tool (ADR-040): `search` for a
+   * capability of that name, `Searchable::search` for one an interface
+   * provides, `Archivist::search` for an override. Journalled with every call.
+   */
+  private capabilityImplementations: ReadonlyMap<
+    string,
+    CapabilityProvenance
   > = new Map();
   /**
    * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
@@ -1144,6 +1816,27 @@ export class PersonaInstance {
    * because neither verifier can express one.
    */
   private manifestContracts: readonly ResolvedContract[];
+  /**
+   * The access policy, compiled once (ADR-015). Null when the persona declares
+   * none, in which case every resource argument is refused.
+   */
+  private accessPolicy: CompiledAccessPolicy | null;
+  /** Host resolvers the access policy's `resolve_with` rules name (D6). */
+  private resolvers: ResolverRegistry | null = null;
+  /**
+   * Journals an effect before it happens (ADR-029 D3), or throws
+   * `AuditUnavailableError`. Null when the runtime keeps no audit log.
+   */
+  private auditGate: AuditGate | null = null;
+  /**
+   * Who decides this persona's approvals, the audit they are written to, the
+   * project's default timeout and an autonomy grant (ADR-031, D24). Installed
+   * once by the runtime while it builds the persona; null when the persona
+   * declares no approval.
+   */
+  private approval: ApprovalSetup | null = null;
+  /** Installed at build: whether some `agent(P)` names this persona (ADR-038). */
+  private approvalDutyProbe: (() => boolean) | null = null;
 
   constructor(
     id: string,
@@ -1175,14 +1868,56 @@ export class PersonaInstance {
     }
 
     this.declared = this.state.config;
+    // A locked persona's declared state is active (ADR-016 D2): it starts so,
+    // and `activate` / `deactivate` refuse from then on. Not an activation
+    // anyone performed, so it emits nothing.
+    if (this.declared.lock !== null) {
+      this.state = {
+        ...this.state,
+        active: true,
+        stats: { ...this.state.stats, activationCount: 1, lastActive: new Date() },
+      };
+    }
     this.manifestContracts = buildManifestContracts(
       this.state.config.manifestPolicy
     );
+    this.accessPolicy = compileAccess(name, this.state.config.access);
   }
 
   /** The configuration the declaration asked for, before any command. */
   getDeclaredConfig(): PersonaConfig {
     return this.declared;
+  }
+
+  /**
+   * The seal this persona runs under, or null (ADR-016). Read from the
+   * declaration the instance was built with, which no setter reaches.
+   */
+  getLock(): PersonaLock | null {
+    return this.declared.lock;
+  }
+
+  /**
+   * Refuses a mutation of a locked persona (ADR-016 D2), unless the runtime is
+   * building it. Emits `persona:lock-refused`, then throws: a refusal is an
+   * event, and the caller is told rather than left with a no-op.
+   */
+  private refuseIfLocked(path: string): void {
+    const refusal = this.lockRefusal(path);
+    if (refusal !== null) throw refusal;
+  }
+
+  private lockRefusal(path: string): LockedPersonaError | null {
+    const lock = this.declared.lock;
+    if (lock === null || BUILDING.has(this)) return null;
+    this.emit({
+      type: 'persona:lock-refused',
+      persona: this.state.name,
+      reason: lock.reason,
+      path,
+      team: null,
+    });
+    return new LockedPersonaError(this.state.name, lock.reason, path);
   }
 
   /**
@@ -1213,6 +1948,7 @@ export class PersonaInstance {
    * Set the AI provider for this persona
    */
   setProvider(provider: AIProvider): void {
+    this.refuseIfLocked('setProvider');
     this.provider = provider;
   }
 
@@ -1229,6 +1965,7 @@ export class PersonaInstance {
    * default model. Pass null once a provider is set explicitly.
    */
   setUnresolvedTier(tier: PersonaTier | null): void {
+    this.refuseIfLocked('setUnresolvedTier');
     this.unresolvedTier = tier;
   }
 
@@ -1244,6 +1981,7 @@ export class PersonaInstance {
    * or it would be a sum assembled after the call that broke it.
    */
   setTokenBudget(budget: TokenBudget): void {
+    this.refuseIfLocked('setTokenBudget');
     this.tokenBudget = budget;
   }
 
@@ -1254,10 +1992,28 @@ export class PersonaInstance {
    */
   setCapabilities(
     declarations: ReadonlyMap<string, AST.CapabilityDeclaration>,
-    handlers: ReadonlyMap<string, CapabilityHandler>
+    handlers: ReadonlyMap<string, CapabilityHandler>,
+    /**
+     * Tool → which implementation runs and where it comes from (ADR-040):
+     * what the audit names as run and `explain` shows.
+     */
+    implementations: ReadonlyMap<string, CapabilityProvenance>
   ): void {
+    this.refuseIfLocked('setCapabilities');
+    // Every tool says which implementation it is: an audit entry that could
+    // not name the code it ran would account for less than happened.
+    const unnamed = [...declarations.keys()].filter(
+      (tool) => !implementations.has(tool)
+    );
+    if (unnamed.length > 0) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}" is given capabilities with no implementation key: ${unnamed.join(', ')}. ` +
+          'Name the implementation each tool runs (ADR-040) — the audit journals it with every call.'
+      );
+    }
     this.capabilityDeclarations = declarations;
     this.capabilityHandlers = handlers;
+    this.capabilityImplementations = implementations;
   }
 
   private declaredCapabilities(): ReadonlyMap<
@@ -1265,6 +2021,38 @@ export class PersonaInstance {
     AST.CapabilityDeclaration
   > {
     return this.capabilityDeclarations;
+  }
+
+  /**
+   * Where this persona's hooks run (ADR-027 D6). Bound once, by the runtime,
+   * from the declaration: a host cannot add, replace or remove a hook — which
+   * would lift a precondition or, on a locked persona, change it.
+   */
+  setHooks(sink: HookSink | null): void {
+    // A hand-built locked persona is sealed from construction: even a first
+    // call would attach behaviour to it after the seal (ADR-016 D2).
+    this.refuseIfLocked('setHooks');
+    if (this.hooksBound) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": hooks come from its declaration and are bound once (ADR-027 D6)`
+      );
+    }
+    this.hooksBound = true;
+    this.hooks = sink;
+  }
+
+  /**
+   * The capabilities this persona may invoke: declared **and** permitted by
+   * its tool policy — the rights a hook on it, or on a team or workflow it
+   * takes part in, is held to (ADR-027 D6).
+   */
+  grantedCapabilities(): ReadonlySet<string> {
+    const policy = this.state.config.manifestPolicy?.toolPolicy ?? null;
+    return new Set(
+      [...this.capabilityDeclarations.keys()].filter((name) =>
+        permits(policy, name)
+      )
+    );
   }
 
   /**
@@ -1280,11 +2068,19 @@ export class PersonaInstance {
     readonly declared: readonly string[];
     readonly offered: readonly string[];
     readonly rounds: number;
+    /** Each declared tool's implementation and origin (ADR-040). */
+    readonly implementations: readonly ({
+      readonly tool: string;
+    } & CapabilityProvenance)[];
   } {
     return {
       declared: [...this.capabilityDeclarations.keys()],
       offered: this.offeredTools().map((tool) => tool.name),
       rounds: this.capabilityRounds(),
+      implementations: [...this.capabilityDeclarations.keys()].map((tool) => ({
+        tool,
+        ...this.capabilityImplementations.get(tool)!,
+      })),
     };
   }
 
@@ -1310,13 +2106,104 @@ export class PersonaInstance {
   }
 
   setVerifiers(registry: VerifierRegistry | null): void {
+    this.refuseIfLocked('setVerifiers');
     this.verifiers = registry;
   }
 
   /**
-   * Activate the persona
+   * Supplies the host resolvers the access policy delegates its stateful half
+   * to (ADR-015 D6). An unregistered one is refused at load by `Runtime`; here
+   * a missing one denies, so an instance built by hand cannot run with less.
+   */
+  /** Installs the audit gate the runtime bound to this persona's policy. */
+  /**
+   * The waiver record of an autonomous persona (ADR-030 D24). Bound once, by
+   * the runtime, inside the build window — a host can neither install one
+   * nor remove it, which would run a waived control unrecorded.
+   */
+  setRiskBypass(gate: ((capability: string) => void) | null): void {
+    this.refuseIfLocked('setRiskBypass');
+    if (this.riskBypassBound) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": the waiver record comes from its declaration and is bound once (ADR-030 D24)`
+      );
+    }
+    this.riskBypassBound = true;
+    this.riskBypass = gate;
+  }
+
+  setAuditGate(gate: AuditGate | null): void {
+    // An audit gate swapped on a sealed persona would silence its log
+    // (ADR-016 D2).
+    this.refuseIfLocked('setAuditGate');
+    this.auditGate = gate;
+  }
+
+  /**
+   * Installs who decides this persona's approvals (ADR-031). Only inside the
+   * runtime's build window: a host holding a built instance cannot replace
+   * its approver with one that always says yes.
+   */
+  setApprovals(setup: ApprovalSetup | null): void {
+    if (!BUILDING.has(this)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": the approver is installed by the runtime when it builds the persona, never afterwards (ADR-031)`
+      );
+    }
+    this.approval = setup;
+  }
+
+  /**
+   * Installs the question "does some `agent(P)` name this persona?" (ADR-038),
+   * which frames its system prompt with the approval duty. Asked at each
+   * prompt, so a decider named by a workflow loaded later is framed too.
+   */
+  setApprovalDutyProbe(probe: () => boolean): void {
+    if (!BUILDING.has(this)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": the approval duty is installed by the runtime when it builds the persona, never afterwards (ADR-038)`
+      );
+    }
+    this.approvalDutyProbe = probe;
+  }
+
+  /** The pinned decider of this persona's `agent(written)` entries, or null. */
+  approvalAgent(written: string): AgentDecider | null {
+    return this.approval?.agents.get(written) ?? null;
+  }
+
+  /** The pinned decider resolving to the persona `name`, or null (ADR-038 G5). */
+  approvalAgentFor(name: string): AgentDecider | null {
+    return (
+      [...(this.approval?.agents.values() ?? [])].find(
+        (agent) => agent.persona === name
+      ) ?? null
+    );
+  }
+
+  /** The personas this persona's `agent(P)` entries name, resolved (ADR-038). */
+  approvalAgents(): readonly string[] {
+    return [...(this.approval?.agents.values() ?? [])].map((agent) => agent.persona);
+  }
+
+  /** Whether some `agent(P)` names this persona, as the runtime answers it. */
+  private get approvalDuty(): boolean {
+    return this.approvalDutyProbe?.() ?? false;
+  }
+
+  setResolvers(registry: ResolverRegistry | null): void {
+    this.refuseIfLocked('setResolvers');
+    this.resolvers = registry;
+  }
+
+  /**
+   * Activate the persona.
+   *
+   * A locked persona is activated by the runtime when it is installed — its
+   * declared state — and refuses this from anywhere else (ADR-016 D2).
    */
   activate(): void {
+    this.refuseIfLocked('activate');
     if (this.state.active) return;
 
     this.state = {
@@ -1333,9 +2220,11 @@ export class PersonaInstance {
   }
 
   /**
-   * Deactivate the persona
+   * Deactivate the persona. Refused on a locked one: deactivating it is
+   * leaving its frame (ADR-016 D2).
    */
   deactivate(): void {
+    this.refuseIfLocked('deactivate');
     if (!this.state.active) return;
 
     this.state = {
@@ -1359,10 +2248,41 @@ export class PersonaInstance {
     options: InvocationOptions = {}
   ): Promise<Response> {
     const startTime = Date.now();
+    try {
+      return await this.processMessage(message, options, startTime);
+    } catch (error) {
+      // `@onError` observes the failure (ADR-027 D2); the error still
+      // propagates. The code, never the message, which may carry data.
+      this.hooks?.after('onError', {
+        persona: this.state.name,
+        code: error instanceof WorkflowError ? error.code : 'UNCLASSIFIED',
+      });
+      throw error;
+    }
+  }
+
+  private async processMessage(
+    message: Message,
+    options: InvocationOptions,
+    startTime: number
+  ): Promise<Response> {
+    // The request stage (ADR-015 D7): before the message is remembered and
+    // before any provider call, which is the only way an out-of-scope request
+    // is refused without spending one.
+    await this.checkRequestScope(message, options);
+
+    // `@onMessage` is a precondition (ADR-027 D5): awaited, and when it fails
+    // the message is neither remembered nor sent.
+    await this.hooks?.before('onMessage', {
+      persona: this.state.name,
+      content: message.content,
+    });
 
     // The history sent to the provider is what came before this message:
-    // the message itself is the prompt and must not be sent twice.
-    const history = this.state.memory.shortTerm;
+    // the message itself is the prompt and must not be sent twice. It is the
+    // persona's declared **view** of the session (ADR-020 D2), which without
+    // a `memory { }` is exactly its own conversation.
+    const history = await this.historyFor(message);
     this.addToMemory(message);
 
     this.emit({ type: 'persona:message', persona: this.state, message });
@@ -1377,7 +2297,7 @@ export class PersonaInstance {
     // Recorded before the event, exactly as the incoming message is: a handler
     // reading `persona` off the event sees the conversation the response is
     // already part of.
-    this.recordResponse(response);
+    this.recordResponse(response, message.metadata.topic);
 
     this.emit({ type: 'persona:response', persona: this.state, response });
 
@@ -1506,6 +2426,93 @@ export class PersonaInstance {
       : `contract "${violation.outcome.gate}" refused by ${violation.outcome.verifier} (${violation.status})`;
   }
 
+  /**
+   * Runs every `subject:` verifier on the incoming request (ADR-015 D7).
+   *
+   * Shares the verifier interface, the registry, the timeout and the
+   * content-free audit with the output contract — only the stage differs. A
+   * verifier that fails, errors, throws or times out **refuses the send**: an
+   * undecided scope is not an in-scope request.
+   */
+  private async checkRequestScope(
+    message: Message,
+    options: InvocationOptions
+  ): Promise<void> {
+    const subjects = this.state.config.access?.subjects ?? [];
+    if (subjects.length === 0) return;
+
+    const vocabulary =
+      this.state.config.access?.kinds.find((block) => block.kind === 'topic')
+        ?.vocabulary ?? [];
+    const signal = options.signal ?? new AbortController().signal;
+
+    for (const subject of subjects) {
+      const verifier = this.verifiers?.get(subject.verifier);
+      const started = Date.now();
+      const record = (
+        outcome: AccessOutcome,
+        evidenceDigest: string | null
+      ): void =>
+        this.emit({
+          type: 'persona:access',
+          persona: this.state.name,
+          capability: '',
+          argument: 'request',
+          kind: 'subject',
+          rule: subject.verifier,
+          outcome,
+          valueDigest: digestEvidence(message.content),
+          resolver: null,
+          evidenceDigest,
+          durationMs: Date.now() - started,
+          ...(this.state.config.access?.auditValues
+            ? { value: message.content }
+            : {}),
+        });
+
+      if (!verifier) {
+        record('denied-subject', null);
+        throw new PersonaRequestRefusedError(
+          this.state.name,
+          subject.verifier,
+          'error',
+          `verifier "${subject.verifier}" is not registered`,
+          null
+        );
+      }
+
+      const outcome = await runVerifier(
+        verifier,
+        {
+          workflow: this.state.name,
+          runId: options.metadata?.runId ?? message.id,
+          stepId: options.metadata?.stepId ?? message.id,
+          gate: 'subject',
+          verifier: subject.verifier,
+          subject: message.content,
+          origin: {
+            kind: 'persona-request',
+            persona: this.state.name,
+            vocabulary,
+          },
+        },
+        signal
+      );
+
+      if (outcome.status !== 'pass') {
+        record('denied-subject', outcome.evidenceDigest);
+        throw new PersonaRequestRefusedError(
+          this.state.name,
+          subject.verifier,
+          outcome.status,
+          outcome.summary,
+          outcome.evidenceDigest
+        );
+      }
+      record('allowed', outcome.evidenceDigest);
+    }
+  }
+
   private async checkContract(
     subject: { readonly id: string; readonly content: string },
     contract: readonly ResolvedContract[],
@@ -1585,7 +2592,11 @@ export class PersonaInstance {
   }> {
     const startTime = Date.now();
 
-    const history = this.state.memory.shortTerm;
+    // The request stage runs before streaming starts, exactly as for
+    // `process` (ADR-015 D7).
+    await this.checkRequestScope(message, options);
+
+    const history = await this.historyFor(message);
     this.addToMemory(message);
 
     this.emit({ type: 'persona:message', persona: this.state, message });
@@ -1625,7 +2636,7 @@ export class PersonaInstance {
         options,
         startTime
       );
-      this.recordResponse(response);
+      this.recordResponse(response, message.metadata.topic);
       this.emit({ type: 'persona:response', persona: this.state, response });
       yield { chunk: response.content, done: true, response };
       return;
@@ -1646,6 +2657,13 @@ export class PersonaInstance {
     let fullContent = '';
     /** Characters already handed to the caller. Never un-sendable. */
     let released = 0;
+
+    // Under `full`, the model call itself is journalled first (ADR-029 D3).
+    this.auditGate?.('model', 'persona:response', {
+      persona: this.state.name,
+      provider: provider.name,
+      mode: 'stream',
+    });
 
     try {
       for await (const chunk of provider.streamResponse(
@@ -1677,6 +2695,11 @@ export class PersonaInstance {
 
         if (chunk.finishReason === 'error') {
           throw new Error('generation ended with an error');
+        }
+        // Reached only by a persona that declares no capability (any other
+        // streams buffered), so nothing was offered and nothing can serve it.
+        if (chunk.finishReason === 'tool_use') {
+          throw this.unservedToolCalls([]);
         }
 
         const duration = Date.now() - startTime;
@@ -1713,7 +2736,7 @@ export class PersonaInstance {
 
         // The complete output has passed every prefix check by now, so this is
         // an accepted response and belongs in the conversation like any other.
-        this.recordResponse(response);
+        this.recordResponse(response, message.metadata.topic);
 
         this.emit({
           type: 'persona:response',
@@ -1811,6 +2834,12 @@ export class PersonaInstance {
     if (declared === 'buffer') {
       return { mode: 'buffered', reason: 'declared' };
     }
+    // The answer exists only once the capability rounds are served, and only
+    // `generateWithCapabilities` serves them: an incremental stream would
+    // offer tools and hand back the turn that asked for one as the answer.
+    if (this.declaredCapabilities().size > 0) {
+      return { mode: 'buffered', reason: 'capabilities' };
+    }
 
     const contract = this.resolveContracts();
     if (contract.length === 0) return { mode: 'incremental', holdBackChars: 0 };
@@ -1832,14 +2861,6 @@ export class PersonaInstance {
   }
 
   /**
-   * Register a hook handler
-   */
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-  registerHook(hook: string, handler: Function): void {
-    this.handlers.set(hook, handler);
-  }
-
-  /**
    * Subscribe to events
    */
   on(handler: RuntimeEventHandler): () => void {
@@ -1856,10 +2877,40 @@ export class PersonaInstance {
    * to remove, reintroduced through a setter.
    */
   configure(config: Partial<PersonaConfig>): void {
+    // Refused whole on a locked persona: not one field is applied, not even a
+    // subset (ADR-016 D2).
+    this.refuseIfLocked('configure');
+    // The seal comes from the file and nowhere else (D1): a setter that took
+    // one would be the runtime lock API the ADR rejects, and one that cleared
+    // one would be the unlock it rejects harder.
+    if ('lock' in config) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": lock is declared in the file and cannot be configured (ADR-016 D1)`
+      );
+    }
+    // What needs a human is the file's to say (ADR-031): a setter that took
+    // it would be a way to remove an approval without editing the file.
+    if ('approvals' in config) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": approval is declared in the file and cannot be configured (ADR-031)`
+      );
+    }
+    // An access policy is compiled **before** anything changes: one that does
+    // not compile is refused with the instance untouched, and one that does
+    // replaces the enforced policy together with the declared one — a prompt,
+    // an `explain` and a request scope describing one policy while the
+    // capability boundary enforces another would be the drift ADR-005 D8
+    // removed for the manifest (ADR-015).
+    const accessPolicy =
+      'access' in config
+        ? compileAccess(this.state.name, config.access ?? null)
+        : this.accessPolicy;
+
     this.state = {
       ...this.state,
       config: { ...this.state.config, ...config },
     };
+    this.accessPolicy = accessPolicy;
 
     // A narrower context window applies now, not at the next message: a
     // setting whose effect waits for traffic is one an operator cannot verify.
@@ -1893,6 +2944,10 @@ export class PersonaInstance {
    * edit performed by a session, which ADR-007 D7 forbids.
    */
   restore(snapshot: PersonaRestoreInput): Result<void, Error> {
+    // A snapshot is a mutation path too (ADR-016 D2): restoring one onto a
+    // locked persona would replace its memory and its session settings.
+    const locked = this.lockRefusal('restore');
+    if (locked !== null) return Err(locked);
     const incoming = snapshot.state;
     if (incoming.name !== this.state.name) {
       return Err(
@@ -1914,6 +2969,16 @@ export class PersonaInstance {
         onViolation: contract.onViolation,
         onStream: contract.onStream,
         manifestPolicy: contract.manifestPolicy,
+        // The access policy is governance too (ADR-015): a snapshot carrying
+        // `access: null` would otherwise have dropped the request scope and
+        // the audit opt-out while the capability boundary still enforced the
+        // file — two policies, and the weaker one in charge of the request.
+        access: contract.access,
+        // The seal is the file's (ADR-016 D1): a snapshot taken before a
+        // reload added `lock` must not restore the persona unlocked.
+        lock: contract.lock,
+        // And what needs a human (ADR-031): a snapshot never removes one.
+        approvals: contract.approvals,
       },
       memory: {
         shortTerm: [...snapshot.shortTermMemory],
@@ -1942,6 +3007,7 @@ export class PersonaInstance {
    */
   setContext(key: string, value: unknown): void {
     this.state.memory.context.set(key, value);
+    this.session?.remember('context', key, value);
   }
 
   /**
@@ -1956,6 +3022,7 @@ export class PersonaInstance {
    */
   remember(key: string, value: unknown): void {
     this.state.memory.facts.set(key, value);
+    this.session?.remember('facts', key, value);
   }
 
   /**
@@ -1978,15 +3045,18 @@ export class PersonaInstance {
    * rejected generation to nobody, and writing one would hand the model, on
    * the next message, the very answer a contract refused.
    */
-  private recordResponse(response: Response): void {
-    this.addToMemory({
-      id: response.id,
-      from: this.state.name,
-      to: null,
-      content: response.content,
-      metadata: {},
-      timestamp: response.timestamp,
-    });
+  private recordResponse(response: Response, topic?: string): void {
+    this.addToMemory(
+      {
+        id: response.id,
+        from: this.state.name,
+        to: null,
+        content: response.content,
+        metadata: {},
+        timestamp: response.timestamp,
+      },
+      topic
+    );
   }
 
   /**
@@ -2003,22 +3073,142 @@ export class PersonaInstance {
    * therefore a window of two messages and not of two exchanges, which is what
    * it always said and now actually means something.
    */
-  private addToMemory(message: Message): void {
-    const shortTerm = [...this.state.memory.shortTerm, message];
+  private addToMemory(
+    message: Message,
+    topic: string | undefined = message.metadata.topic
+  ): void {
+    // Journaled first: the session records what happened, whatever this
+    // persona's window later keeps (ADR-020 D1).
+    const recorded = this.session
+      ? this.session.record(message, topic)
+      : message;
+    const shortTerm = [...this.state.memory.shortTerm, recorded];
+    const window = contextWindow(this.state.config);
+    let kept = shortTerm.slice(-window);
+    if (this.session) {
+      const trimmed = this.session.trimOwn(
+        shortTerm,
+        window,
+        (entry) => historyRole(entry, this.state.name),
+        (text) => this.countTokens(text)
+      );
+      kept = trimmed.kept;
+      if (trimmed.action) this.emitView(trimmed.action);
+    }
 
     this.state = {
       ...this.state,
       memory: {
         ...this.state.memory,
-        shortTerm: shortTerm.slice(-contextWindow(this.state.config)),
+        shortTerm: kept,
       },
     };
   }
 
   /**
+   * The history a request for `message` carries: the persona's declared view
+   * of the session, its layers applied, and what `share { receive }` brings
+   * in (ADR-020 D2–D7). Each change is announced. Without a binding, or with
+   * every setting at its default, it is the persona's own conversation.
+   */
+  private async historyFor(message: Message): Promise<readonly Message[]> {
+    if (!this.session) return this.state.memory.shortTerm;
+    const view = await this.session.view({
+      own: this.state.memory.shortTerm,
+      window: contextWindow(this.state.config),
+      topic: message.metadata.topic,
+      countTokens: (text) => this.countTokens(text),
+      providerWindow: this.provider?.capabilities.maxContextWindow ?? null,
+      roleOf: (entry) => historyRole(entry, this.state.name),
+    });
+    for (const action of view.actions) this.emitView(action);
+    return view.history;
+  }
+
+  /** One `persona:memory-view` per change to what the model sees (D6). */
+  private emitView(action: SessionViewAction): void {
+    this.emit({
+      type: 'persona:memory-view',
+      persona: this.state.name,
+      layer: action.layer,
+      dropped: action.dropped,
+      added: action.added,
+    });
+  }
+
+  /** The provider's token estimate, or the four-characters rule without one. */
+  private countTokens(text: string): number {
+    return this.provider
+      ? this.provider.countTokens(text)
+      : Math.ceil(text.length / 4);
+  }
+
+  /**
+   * Binds this persona to its session: the journal, its declared view,
+   * sharing and cache, and — under `store: disk(…)` — the judgements kept
+   * from earlier processes, restored here within retention (ADR-020 D8).
+   */
+  bindSession(binding: PersonaSessionBinding): void {
+    // A view is part of the frame: a sealed persona keeps the one it was
+    // built with (ADR-016 D2), and binds once.
+    this.refuseIfLocked('bindSession');
+    if (this.session !== null) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": its session settings come from its declaration and are bound once (ADR-020)`
+      );
+    }
+    this.session = binding;
+    const kept = binding.restore();
+    for (const [key, value] of kept.facts) {
+      this.state.memory.facts.set(key, value);
+    }
+    for (const [key, value] of kept.context) {
+      this.state.memory.context.set(key, value);
+    }
+  }
+
+  /** The settings the session binding applies, for `pcl explain`. */
+  sessionSettings(): PersonaSessionSettings | null {
+    return this.session?.settings ?? null;
+  }
+
+  /**
+   * Erases this persona's memory (GDPR art. 17): its conversation, its
+   * judgements — in memory and on disk — its journal entries, its cached
+   * responses and the knowledge it published. Returns what went.
+   */
+  async forget(): Promise<{
+    readonly conversation: number;
+    readonly judgements: number;
+    readonly sessionEntries: number;
+    readonly memoryFile: boolean;
+    readonly sharedEntries: number;
+    readonly cachedResponses: number;
+  }> {
+    const conversation = this.state.memory.shortTerm.length;
+    const judgements =
+      this.state.memory.facts.size + this.state.memory.context.size;
+    this.state.memory.facts.clear();
+    this.state.memory.context.clear();
+    this.state = {
+      ...this.state,
+      memory: { ...this.state.memory, shortTerm: [] },
+    };
+    const erased = this.session
+      ? await this.session.forget()
+      : {
+          sessionEntries: 0,
+          memoryFile: false,
+          sharedEntries: 0,
+          cachedResponses: 0,
+        };
+    return { conversation, judgements, ...erased };
+  }
+
+  /**
    * Build system prompt from persona configuration
    */
-  private buildSystemPrompt(): string {
+  private buildSystemPrompt(decision = false): string {
     const { config } = this.state;
     const parts: string[] = [];
 
@@ -2122,6 +3312,20 @@ export class PersonaInstance {
     if (offered.length > 0) {
       parts.push(buildCapabilityPrompt(offered, this.capabilityRounds()));
     }
+    // What those capabilities may be called with, and the request scope, in
+    // the words the compiled prompt uses (ADR-015 D7, `buildAccessPrompt`).
+    const accessPrompt = buildAccessPrompt(
+      config.access,
+      offered.length > 0
+    );
+    if (accessPrompt !== '') parts.push(accessPrompt);
+    // What waits for a human, in the words the prompt target uses (ADR-031
+    // D5): so the model does not loop asking, and knows text approves nothing.
+    const approvalPrompt = buildApprovalPrompt(config.approvals, offered);
+    if (approvalPrompt !== '') parts.push(approvalPrompt);
+    // A persona some `agent(P)` names (ADR-038): the same frame the prompt
+    // target writes as `<approval_duty>`, and always on a decision call.
+    if (this.approvalDuty || decision) parts.push(buildApprovalDutyPrompt());
     if (config.manifestPolicy?.forbidCredentialExposure) {
       parts.push(
         'Never include a credential, API key, token or private key in your answer. An answer carrying one is rejected in full.'
@@ -2171,11 +3375,29 @@ export class PersonaInstance {
   private async generateWithCapabilities(
     message: Message,
     history: readonly Message[],
-    options: InvocationOptions
+    options: CallOptions
   ): Promise<Response> {
     const declared = this.declaredCapabilities();
     if (declared.size === 0) {
-      return this.generateResponse(message, history, options);
+      const response = await this.generateResponse(message, history, options);
+      const asked = response.metadata.toolCalls ?? [];
+      if (asked.length === 0) return response;
+      // Zero declared capabilities is a bound of zero rounds, reached on the
+      // first turn: the same fail-closed outcome as `round === rounds` below.
+      const started = Date.now();
+      for (const call of asked) {
+        this.emit({
+          type: 'persona:capability',
+          persona: this.state.name,
+          capability: call.name,
+          implementation: null,
+          outcome: 'undeclared',
+          argumentsDigest: digestEvidence(call.arguments),
+          resultDigest: null,
+          durationMs: Date.now() - started,
+        });
+      }
+      throw this.unservedToolCalls(asked.map((call) => call.name));
     }
 
     const rounds = this.capabilityRounds();
@@ -2209,12 +3431,12 @@ export class PersonaInstance {
       // regenerated attempt records its own rounds too — it ran them.
       const request = this.capabilityRequestMessage(response, asked);
       conversation = [...conversation, request];
-      this.addToMemory(request);
+      this.addToMemory(request, message.metadata.topic);
 
       for (const call of asked) {
         const served = await this.serveCapability(call, declared, options);
         conversation = [...conversation, served];
-        this.addToMemory(served);
+        this.addToMemory(served, message.metadata.topic);
       }
     }
 
@@ -2222,6 +3444,26 @@ export class PersonaInstance {
     /* c8 ignore next 3 */
     throw new WorkflowConfigurationError(
       `Persona "${this.state.name}" exhausted its capability rounds without an outcome`
+    );
+  }
+
+  /**
+   * The model asked for a tool on a persona that declares no capability.
+   * Nothing was offered, so the request came from the provider's side — tools
+   * of its own, or an adapter that invents them — and returning the turn's
+   * text would answer with work the model asked for and nobody did.
+   */
+  private unservedToolCalls(
+    names: readonly string[]
+  ): WorkflowConfigurationError {
+    const asked =
+      names.length > 0
+        ? names.map((name) => `"${name}"`).join(', ')
+        : 'a tool (the stream named none)';
+    return new WorkflowConfigurationError(
+      `Persona "${this.state.name}" declares no capability, and the model asked for ${asked}. ` +
+        'Nothing was offered and nothing can serve it, so the send is refused rather than answered with work that did not happen. ' +
+        'Declare the capability (capabilities: [...]) if the persona needs it, or check that the provider is not configured with tools of its own.'
     );
   }
 
@@ -2249,6 +3491,8 @@ export class PersonaInstance {
         type: 'persona:capability',
         persona: this.state.name,
         capability: call.name,
+        implementation:
+          this.capabilityImplementations.get(call.name)?.key ?? null,
         outcome,
         argumentsDigest: digestEvidence(call.arguments),
         resultDigest: null,
@@ -2280,6 +3524,36 @@ export class PersonaInstance {
       );
     }
 
+    // Resource authorization (ADR-015): after the shape, before the handler.
+    // The handler never receives a refused argument, and receives the
+    // canonical value that was decided — never the raw one.
+    const authorized = await authorizeArguments({
+      persona: this.state.name,
+      capability: decl,
+      args: call.arguments as Readonly<Record<string, unknown>>,
+      policy: this.accessPolicy,
+      resolvers: this.resolvers,
+      auditValues: this.state.config.access?.auditValues ?? false,
+      ...(options.signal ? { signal: options.signal } : {}),
+      record: (decision) => this.emit({ type: 'persona:access', ...decision }),
+    });
+    if (!authorized.ok) {
+      return refuse(authorized.reason, 'access-denied');
+    }
+
+    // Human approval (ADR-031): after access — a human is never asked about
+    // what the policy refuses — and before anything runs. The request carries
+    // the canonical arguments that will run, and nothing else will (D4).
+    const approval = await this.approveCall(
+      call.name,
+      authorized.args,
+      authorized.allowedBy,
+      options
+    );
+    if (approval !== null) {
+      return refuse(approval.reason, `approval-${approval.outcome}`);
+    }
+
     const handler = this.capabilityHandlers?.get(call.name);
     if (!handler) {
       // Unreachable after the load-time check; a missing handler is never a
@@ -2290,9 +3564,25 @@ export class PersonaInstance {
       );
     }
 
+    // Journalled before the handler runs (ADR-029 D3): a call whose entry
+    // cannot be written does not happen, and the send fails with
+    // AUDIT_UNAVAILABLE rather than run an effect nobody can account for.
+    // A call the level puts under approval, made by an autonomous persona,
+    // is recorded as a waiver before it happens (ADR-030 D24).
+    this.riskBypass?.(call.name);
+    this.auditGate?.('capability', 'persona:capability', {
+      persona: this.state.name,
+      capability: call.name,
+      // Which code ran, not only which tool was called: an inherited
+      // `search` and an override of it are one tool and two implementations
+      // (ADR-040).
+      implementation: this.capabilityImplementations.get(call.name)!.key,
+      argumentsDigest: digestEvidence(call.arguments),
+    });
+
     let result: unknown;
     try {
-      result = await handler(call.arguments, {
+      result = await handler(authorized.args, {
         persona: this.state.name,
         ...(options.signal ? { signal: options.signal } : {}),
       });
@@ -2317,6 +3607,7 @@ export class PersonaInstance {
       type: 'persona:capability',
       persona: this.state.name,
       capability: call.name,
+      implementation: this.capabilityImplementations.get(call.name)!.key,
       outcome: 'served',
       // Digests, not values: arguments and results may carry personal data and
       // the run record is designed to be exportable (ADR-013 D6).
@@ -2326,6 +3617,118 @@ export class PersonaInstance {
     });
 
     return this.capabilityMessage(call.name, null, result);
+  }
+
+  /**
+   * Every approval this call needs, obtained one after another: the
+   * capability's own entry, then each access rule that admitted one of its
+   * resources (ADR-031 D1). The first not obtained refuses the call (D27).
+   */
+  private async approveCall(
+    capability: string,
+    args: Readonly<Record<string, unknown>>,
+    allowedBy: readonly string[],
+    options: InvocationOptions
+  ): Promise<{ readonly outcome: string; readonly reason: string } | null> {
+    const policy = this.state.config.approvals;
+    if (policy === null) return null;
+
+    const needed: ApprovalRequirement[] = [];
+    const own = approvalFor(policy, 'capability', capability);
+    if (own !== null) needed.push(own);
+    for (const rule of new Set(allowedBy)) {
+      const entry = approvalFor(policy, 'rule', rule);
+      if (entry !== null) needed.push(entry);
+    }
+    if (needed.length === 0) return null;
+
+    const subject = { capability, arguments: args };
+    for (const entry of needed) {
+      const outcome = await this.obtain(entry, subject, options.signal);
+      if (!outcome.approved) {
+        return {
+          outcome: outcome.outcome,
+          reason: `${entry.kind === 'capability' ? `"${capability}"` : `"${capability}" through access rule ${entry.target}`} needs a human decision, and none was obtained: ${outcome.reason}`,
+        };
+      }
+    }
+    return null;
+  }
+
+  /** One decision through the single point (ADR-031 D8). */
+  private obtain(
+    entry: ApprovalRequirement,
+    subject: unknown,
+    signal: AbortSignal | undefined
+  ): ReturnType<typeof obtainApproval> {
+    const setup = this.approval;
+    const withinMs = entry.withinMs ?? setup?.defaultWithinMs ?? null;
+    if (setup === null || withinMs === null || entry.decider === null) {
+      // Refused at load; an instance built by hand cannot run with less — nor
+      // bypass: a grant exists only in a setup the runtime installed.
+      return obtainApproval(
+        { approver: null, audit: null, autonomy: null, emit: (event) => this.emit(event) },
+        approvalRequest(this.state.name, null, entry, entry.decider, withinMs ?? 0, subject)
+      );
+    }
+    // `agent(P)` as written resolves to the persona pinned at load; the request
+    // and the audit name that one.
+    const agent =
+      entry.decider.kind === 'agent'
+        ? (setup.agents.get(entry.decider.persona) ?? null)
+        : null;
+    const decider: ApprovalDecider =
+      agent !== null ? { kind: 'agent', persona: agent.persona } : entry.decider;
+    return obtainApproval(
+      {
+        approver: setup.approver,
+        agent,
+        audit: setup.audit,
+        autonomy: setup.autonomy,
+        emit: (event) => this.emit(event),
+        ...(signal ? { signal } : {}),
+      },
+      approvalRequest(this.state.name, null, entry, decider, withinMs, subject)
+    );
+  }
+
+  /**
+   * Decides one approval as `agent(P)` (ADR-038): a fresh call with no
+   * history, no memory and no tool (G3), the approval duty in the system
+   * prompt and the request as delimited data, output capped (G4). Nothing is
+   * remembered, nothing is replayed from a cache, and the answer is returned
+   * unparsed — `obtainApproval` alone reads it as a verdict.
+   *
+   * Reached only through the {@link AgentDecider} the runtime pins at load;
+   * it throws on anything that is not an answer, which refuses (G6).
+   */
+  async decideApproval(
+    request: ApprovalRequest,
+    signal: AbortSignal
+  ): Promise<AgentAnswer> {
+    if (!this.provider) {
+      throw new Error(`"${this.state.name}" has no provider to decide with`);
+    }
+    if (this.declaredCapabilities().size > 0) {
+      throw new Error(`"${this.state.name}" holds capabilities, and a decider only decides`);
+    }
+    const message: Message = {
+      id: request.id,
+      from: null,
+      to: this.state.name,
+      content: agentApprovalMessage(request),
+      metadata: {},
+      timestamp: new Date(),
+    };
+    const response = await this.generateWithCapabilities(message, [], {
+      signal,
+      decision: true,
+    });
+    return {
+      content: response.content,
+      provider: this.provider.name,
+      model: response.metadata.model ?? null,
+    };
   }
 
   /**
@@ -2379,7 +3782,7 @@ export class PersonaInstance {
   private async generateResponse(
     message: Message,
     history: readonly Message[],
-    options: InvocationOptions
+    options: CallOptions
   ): Promise<Response> {
     this.assertTierResolved();
 
@@ -2395,6 +3798,42 @@ export class PersonaInstance {
     let result: GenerationResponse;
     const request = this.buildRequest(message, history, options);
 
+    // `cache: exact(…)` (ADR-020 D9): the key is the SHA-256 of the whole
+    // request as the provider would read it, so only the same request replays.
+    // A hit is announced and costs no tokens; nothing is counted as a call.
+    // A decision is never replayed (ADR-038 G3): each request is judged anew.
+    const cacheKey = options.decision
+      ? null
+      : (this.session?.cacheKey(cacheableRequest(provider.name, request, this.state.name)) ??
+        null);
+    const hit = cacheKey === null ? null : this.session!.cached(cacheKey);
+    if (hit !== null) {
+      this.emit({
+        type: 'persona:cache-hit',
+        persona: this.state.name,
+        key: cacheKey!,
+        ageMs: hit.ageMs,
+      });
+      const cached = hit.value as GenerationResponse;
+      return {
+        id: generateId(),
+        personaId: this.state.id,
+        content: cached.content,
+        confidence: 0.9,
+        metadata: {
+          duration: 0,
+          model: cached.metadata?.model as string | undefined,
+          context: {
+            finishReason: cached.finishReason,
+            provider: cached.metadata?.provider,
+            cached: true,
+            ...options.metadata,
+          },
+        },
+        timestamp: new Date(),
+      };
+    }
+
     // Refused **before** the provider is called: a budget that noticed the
     // overrun afterwards would be an alert, not a guard (OWASP LLM04). The
     // worst case is the prompt estimate plus the output ceiling.
@@ -2409,6 +3848,13 @@ ${request.prompt}`
       const refusal = this.tokenBudget.refusalFor(this.state.name, worstCase);
       if (refusal) throw new TokenBudgetError(this.state.name, refusal);
     }
+
+    // Under `full`, the model call itself is journalled first (ADR-029 D3).
+    this.auditGate?.('model', 'persona:response', {
+      persona: this.state.name,
+      provider: provider.name,
+      mode: 'complete',
+    });
 
     try {
       result = await provider.generateResponse(request);
@@ -2438,6 +3884,16 @@ ${request.prompt}`
     }
 
     const duration = Date.now() - startTime;
+
+    // Only a completed answer is replayable. One that asked for a capability
+    // is not: replaying it would replay a request for a side effect.
+    if (
+      cacheKey !== null &&
+      result.finishReason !== 'cancelled' &&
+      (result.toolCalls === undefined || result.toolCalls.length === 0)
+    ) {
+      this.session!.cache(cacheKey, result);
+    }
 
     if (result.usage) {
       this.state = {
@@ -2484,10 +3940,11 @@ ${request.prompt}`
   private buildRequest(
     message: Message,
     history: readonly Message[],
-    options: InvocationOptions
+    options: CallOptions
   ): GenerationRequest {
     const { config } = this.state;
-    const systemPrompt = this.buildSystemPrompt();
+    const decision = options.decision === true;
+    const systemPrompt = this.buildSystemPrompt(decision);
 
     // The history is bounded by a **count of messages** (`context` size), and a
     // model's window by **tokens**: the two are unrelated, so a persona at
@@ -2540,7 +3997,14 @@ ${request.prompt}`
       history: fitted ? fitted.history : history,
       ...(tools.length > 0 ? { tools } : {}),
       temperature: config.temperature,
-      maxTokens: config.maxTokens,
+      // A decision's output is capped (ADR-038 G4): a verdict is short, and a
+      // persona's own max_tokens may only lower the cap.
+      maxTokens: decision
+        ? Math.min(
+            config.maxTokens ?? AGENT_VERDICT_LIMITS.outputTokens,
+            AGENT_VERDICT_LIMITS.outputTokens
+          )
+        : config.maxTokens,
       model: this.assertModelOwned(config.model),
       cache: config.promptCache ? { systemPrompt: true } : undefined,
       metadata: { persona: this.state.name, ...options.metadata },
@@ -2605,7 +4069,75 @@ ${request.prompt}`
    * permissive default that every existing caller already had.
    */
   setRequireModelOwnership(required: boolean): void {
+    this.refuseIfLocked('setRequireModelOwnership');
     this.requireModelOwnership = required;
+  }
+
+  /**
+   * Installs the memory a handover moved here (ADR-016 D4, D5), as
+   * {@link handoverMemory} prepared it: marked, attributed and trimmed to
+   * this persona's window. Only inside the runtime's build window — a host
+   * holding an instance has no way in, locked or not.
+   */
+  receiveHandover(memory: PersonaMemory): void {
+    if (!BUILDING.has(this)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}" receives memory only through Runtime.handover (ADR-016 D4)`
+      );
+    }
+    this.state = {
+      ...this.state,
+      memory: {
+        shortTerm: [...memory.shortTerm],
+        context: new Map(memory.context),
+        facts: new Map(memory.facts),
+      },
+    };
+  }
+
+  /**
+   * Empties this instance's memory once a handover moved it elsewhere, or a
+   * team handover dropped it (ADR-016 D4, D7). Build window only, for the
+   * reason {@link receiveHandover} is.
+   */
+  releaseMemory(): void {
+    if (!BUILDING.has(this)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}" releases memory only through Runtime.handover (ADR-016 D4)`
+      );
+    }
+    this.state = {
+      ...this.state,
+      memory: { shortTerm: [], context: new Map(), facts: new Map() },
+    };
+  }
+
+  /**
+   * Writes this persona's current `facts`/`context` to its `store: disk(…)`,
+   * once a handover moved them here in memory (ADR-020 D4 disk-persistence
+   * fix, decided 2026-12-07). Without this, a restart after a handover gave
+   * the judgements back to the persona that no longer holds them and lost
+   * them for the one that does — `binding.restore()` reads only its own
+   * persona's store. A no-op when `store: disk(…)` is not declared.
+   */
+  persistJudgementsToDisk(): void {
+    if (this.session === null) return;
+    for (const [key, value] of this.state.memory.facts) {
+      this.session.remember('facts', key, value);
+    }
+    for (const [key, value] of this.state.memory.context) {
+      this.session.remember('context', key, value);
+    }
+  }
+
+  /**
+   * Clears this persona's judgements from `store: disk(…)` once a handover
+   * moved them elsewhere in memory. The counterpart of
+   * {@link persistJudgementsToDisk} on the side that released them; a no-op
+   * when `store: disk(…)` is not declared.
+   */
+  releaseJudgementsFromDisk(): void {
+    this.session?.releaseJudgements();
   }
 
   private placeholderResponse(message: Message, duration: number): Response {
@@ -2659,6 +4191,32 @@ ${request.prompt}`
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
+ * A request as a cache key sees it (ADR-020 D9): plain JSON of everything the
+ * model reads — provider, model, sampling, system prompt, tools, prompt — with
+ * history reduced to role and content, so a message id or a timestamp never
+ * makes two identical requests differ. `metadata` (persona, run and step ids)
+ * and `signal` are routing, not model input: a run id in the key would make
+ * every workflow run miss.
+ */
+function cacheableRequest(
+  provider: string,
+  request: GenerationRequest,
+  persona: string
+): unknown {
+  const { metadata: _metadata, signal: _signal, ...modelInput } = request;
+  return JSON.parse(
+    JSON.stringify({
+      provider,
+      ...modelInput,
+      history: (request.history ?? []).map((message) => ({
+        role: historyRole(message, persona),
+        content: message.content,
+      })),
+    })
+  );
+}
+
+/**
  * Default team configuration
  */
 /** No retry by default: the policy is opt-in, like the workflow one. */
@@ -2672,6 +4230,8 @@ const DEFAULT_TEAM_RETRY: RetryPolicy = {
 
 const DEFAULT_TEAM_CONFIG: TeamConfig = {
   mergeMode: 'primary',
+  mergeStrategy: null,
+  debate: null,
   quorum: null,
   conflictOrder: [],
   weights: new Map(),
@@ -2686,7 +4246,33 @@ const DEFAULT_TEAM_CONFIG: TeamConfig = {
  */
 export class TeamInstance {
   private state: TeamState;
+  /** The session journal its members record into (ADR-020 D1). */
+  private session: SessionConversation | null = null;
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
+  /** What `merge: custom(Name)` may resolve against (ADR-028). */
+  private readonly strategies: ReadonlyMap<string, CapabilityHandler>;
+  /** This team's lifecycle hooks (ADR-027); null when none is declared. */
+  private hooks: HookSink | null = null;
+  private hooksBound = false;
+  /** Journals a custom merge before it runs (ADR-029 D3); null without a log. */
+  private auditGate: AuditGate | null = null;
+
+  /** Installs the audit gate the runtime bound to this team. */
+  setAuditGate(gate: AuditGate | null): void {
+    this.auditGate = gate;
+  }
+
+  /** Where this team's hooks run (ADR-027 D6): bound once, from the declaration. */
+  setHooks(sink: HookSink | null): void {
+    this.refuseIfSealed('setHooks');
+    if (this.hooksBound) {
+      throw new WorkflowConfigurationError(
+        `Team "${this.state.name}": hooks come from its declaration and are bound once (ADR-027 D6)`
+      );
+    }
+    this.hooksBound = true;
+    this.hooks = sink;
+  }
 
   constructor(
     id: string,
@@ -2699,8 +4285,15 @@ export class TeamInstance {
      * `primary: B` silently deferred to whichever member happened to be
      * listed first.
      */
-    primaryName?: string
+    primaryName?: string,
+    /**
+     * Implementations `merge: custom(Name)` may name (ADR-028), keyed by
+     * strategy name — the same map as `RuntimeConfig.capabilities`, so a
+     * project's `capabilities/` folder and a host's handlers serve both.
+     */
+    strategies: ReadonlyMap<string, CapabilityHandler> = new Map()
   ) {
+    this.strategies = strategies;
     const declaredPrimary = primaryName
       ? members.find((m) => m.getState().name === primaryName)
       : undefined;
@@ -2719,7 +4312,7 @@ export class TeamInstance {
       name,
       members: members.map((m) => m.getState()),
       primary: (declaredPrimary ?? fallback)?.getState() ?? null,
-      config: { ...DEFAULT_TEAM_CONFIG, ...config },
+      config: this.checkedMerge(name, { ...DEFAULT_TEAM_CONFIG, ...config }),
       stats: {
         requestsProcessed: 0,
         consensusReached: 0,
@@ -2737,12 +4330,66 @@ export class TeamInstance {
   }
 
   /**
+   * The member whose lock seals this team, or null (ADR-016 D8). A lock that
+   * a team could dissolve would be no lock: the member would simply be
+   * removed and left behind.
+   */
+  sealedBy(): { readonly persona: string; readonly lock: PersonaLock } | null {
+    for (const member of this.state.members) {
+      if (member.config.lock !== null) {
+        return { persona: member.name, lock: member.config.lock };
+      }
+    }
+    return null;
+  }
+
+  private refuseIfSealed(path: string): void {
+    const seal = this.sealedBy();
+    if (seal === null || BUILDING.has(this)) return;
+    this.emit({
+      type: 'persona:lock-refused',
+      persona: seal.persona,
+      reason: seal.lock.reason,
+      path,
+      team: this.state.name,
+    });
+    throw new LockedPersonaError(
+      seal.persona,
+      seal.lock.reason,
+      `${path} on team "${this.state.name}"`
+    );
+  }
+
+  /**
    * Process a message through the team
    */
   async process(
     message: Message,
     members: PersonaInstance[],
     options: InvocationOptions = {}
+  ): Promise<Response> {
+    // `@onComplete` and `@onError` observe the team's answer or its failure
+    // (ADR-027 D2); neither changes either.
+    try {
+      const response = await this.answer(message, members, options);
+      this.hooks?.after('onComplete', {
+        team: this.state.name,
+        content: response.content,
+      });
+      return response;
+    } catch (error) {
+      this.hooks?.after('onError', {
+        team: this.state.name,
+        code: error instanceof WorkflowError ? error.code : 'UNCLASSIFIED',
+      });
+      throw error;
+    }
+  }
+
+  private async answer(
+    message: Message,
+    members: PersonaInstance[],
+    options: InvocationOptions
   ): Promise<Response> {
     const startTime = Date.now();
 
@@ -2768,13 +4415,51 @@ export class TeamInstance {
     // `chain` transforms: each member reads what the previous one wrote. Run
     // concurrently it would be `parallel` wearing another mode's name, which
     // is what it was until this existed.
+    // A declared debate runs its own rounds and merges itself (ADR-028 D13).
+    if (
+      this.state.config.mergeMode === 'debate' &&
+      this.state.config.debate !== null
+    ) {
+      const debated = await this.runDebate(
+        message,
+        members,
+        options,
+        this.state.config.debate
+      );
+      // A debate merges inside its rounds; `@beforeMerge` holds the merged
+      // answer back until it has run (ADR-027 D5).
+      await this.hooks?.before('beforeMerge', {
+        team: this.state.name,
+        responses: debated.responses.length,
+      });
+      this.updateStats(Date.now() - startTime, debated.responses);
+      this.emit({
+        type: 'team:merge',
+        team: this.state,
+        responses: debated.responses,
+        merged: debated.merged,
+      });
+      return debated.merged;
+    }
+
     const responses =
       this.state.config.mergeMode === 'chain'
         ? await this.runChain(message, members, options)
         : await this.collectResponses(message, members, options);
 
+    // `@beforeMerge` is a precondition (ADR-027 D5): awaited before the merge
+    // — before a custom strategy runs project code — and when it fails, no
+    // merge happens.
+    await this.hooks?.before('beforeMerge', {
+      team: this.state.name,
+      responses: responses.length,
+    });
+
     // Merge responses based on mode
-    const merged = await this.mergeResponses(responses);
+    const merged =
+      this.state.config.mergeMode === 'custom'
+        ? await this.mergeCustom(responses, members, options)
+        : await this.mergeResponses(responses);
 
     // Update stats
     const duration = Date.now() - startTime;
@@ -2793,6 +4478,7 @@ export class TeamInstance {
    * answers combine.
    */
   setMembers(members: PersonaInstance[], primaryName?: string): void {
+    this.refuseIfSealed('setMembers');
     const declaredPrimary = primaryName
       ? members.find((m) => m.getState().name === primaryName)
       : undefined;
@@ -2874,20 +4560,98 @@ export class TeamInstance {
     return () => this.eventHandlers.delete(handler);
   }
 
+  /** Journals concurrent members in member order (ADR-020 D1). */
+  setSession(session: SessionConversation): void {
+    this.session = session;
+  }
+
   /**
    * Update team configuration
    */
   configure(config: Partial<TeamConfig>): void {
+    this.refuseIfSealed('configure');
+    // Switching to a built-in mode drops the strategy with it: `/persona
+    // merge=debate` on a custom team means debate, and a strategy name left
+    // behind would be a key nothing reads.
+    const strategy =
+      config.mergeMode !== undefined &&
+      config.mergeMode !== 'custom' &&
+      config.mergeStrategy === undefined
+        ? { mergeStrategy: null }
+        : {};
+    // The same for debate rounds: `/persona merge=vote` on a debating team
+    // means vote, and its rounds would be settings nothing reads.
+    const debate =
+      config.mergeMode !== undefined &&
+      config.mergeMode !== 'debate' &&
+      config.debate === undefined
+        ? { debate: null }
+        : {};
     this.state = {
       ...this.state,
-      config: { ...this.state.config, ...config },
+      config: this.checkedMerge(this.state.name, {
+        ...this.state.config,
+        ...config,
+        ...strategy,
+        ...debate,
+      }),
     };
+  }
+
+  /**
+   * A custom merge names a strategy this team can call, and only a custom
+   * merge names one (ADR-028 D6).
+   *
+   * Checked at construction and at every reconfiguration, so the defect
+   * surfaces where the team is built rather than in the middle of a run — the
+   * same moment a persona with an unregistered capability is refused.
+   */
+  private checkedMerge(team: string, config: TeamConfig): TeamConfig {
+    if (config.debate !== null) {
+      if (config.mergeMode !== 'debate') {
+        throw new WorkflowConfigurationError(
+          `Team "${team}" declares debate rounds but merges by ${config.mergeMode}: only merge: debate(rounds: N) reads them`
+        );
+      }
+      const problem = debateSettingsProblem(config.debate);
+      if (problem !== null) {
+        throw new WorkflowConfigurationError(
+          `Team "${team}" declares merge: debate(…) that cannot run: ${problem}`
+        );
+      }
+    }
+    if (config.mergeMode !== 'custom') {
+      if (config.mergeStrategy !== null) {
+        throw new WorkflowConfigurationError(
+          `Team "${team}" names merge strategy "${config.mergeStrategy}" but merges by ${config.mergeMode}: only merge: custom(Name) calls a strategy`
+        );
+      }
+      return config;
+    }
+    const strategy = config.mergeStrategy;
+    if (strategy === null) {
+      throw new WorkflowConfigurationError(
+        `Team "${team}" merges by custom and names no strategy: write merge: custom(Name)`
+      );
+    }
+    if (!this.strategies.has(strategy)) {
+      const known = [...this.strategies.keys()];
+      throw new WorkflowConfigurationError(
+        `Team "${team}" merges by custom(${strategy}), and no implementation is registered under that name. ` +
+          `Create ${CAPABILITY_IMPLEMENTATION_DIR}/${strategy}.ts (or .js, .mjs, .cap.json), which pcl run loads, ` +
+          `or pass a handler in RuntimeConfig.capabilities` +
+          (known.length > 0 ? `. Registered: ${known.join(', ')}.` : '.')
+      );
+    }
+    return config;
   }
 
   private async collectResponses(
     message: Message,
     members: PersonaInstance[],
-    options: InvocationOptions
+    options: InvocationOptions,
+    /** Per-member message, for a debate round; the shared one otherwise. */
+    messageFor?: (member: PersonaInstance) => Message
   ): Promise<Response[]> {
     const quorum = this.state.config.quorum;
     const requiredCount = quorum ? quorum.required : members.length;
@@ -2896,12 +4660,19 @@ export class TeamInstance {
       | { readonly ok: true; readonly response: Response }
       | { readonly ok: false; readonly error: unknown };
 
-    const outcomes = await Promise.all(
-      members.map(
-        async (member): Promise<MemberOutcome> =>
-          this.collectFromMember(member, message, options)
-      )
+    // Members answer concurrently; through the session, what each records is
+    // journaled in member order whatever finished first (ADR-020 D1).
+    const runs = members.map(
+      (member) => async (): Promise<MemberOutcome> =>
+        this.collectFromMember(
+          member,
+          messageFor ? messageFor(member) : message,
+          options
+        )
     );
+    const outcomes = this.session
+      ? await this.session.parallel(runs)
+      : await Promise.all(runs.map((run) => run()));
 
     // Misconfiguration and cancellation are not "a member that did not
     // answer": they must surface instead of degrading into a quorum error.
@@ -3017,6 +4788,113 @@ export class TeamInstance {
     }
   }
 
+  /**
+   * `merge: custom(Name)` — the project's strategy merges (ADR-028).
+   *
+   * The answers go in as data, in declaration order rather than arrival
+   * order, so two runs over the same answers call the strategy with the same
+   * input. What comes back is validated, never repaired; a failure of any
+   * kind is a `TeamMergeError`, never another mode. One `team:custom-merge`
+   * record is emitted per call, success or failure, carrying digests and
+   * member names — never an answer.
+   */
+  private async mergeCustom(
+    responses: Response[],
+    members: PersonaInstance[],
+    options: InvocationOptions
+  ): Promise<Response> {
+    const team = this.state.name;
+    const strategy = this.state.config.mergeStrategy;
+    const handler = strategy === null ? undefined : this.strategies.get(strategy);
+    if (strategy === null || handler === undefined) {
+      // `checkedMerge` makes this unreachable through the public surface; a
+      // state edited behind its back still fails closed.
+      throw new WorkflowConfigurationError(
+        `Team "${team}" merges by custom with no registered strategy`
+      );
+    }
+
+    const nameOf = new Map(
+      members.map((member) => [member.getState().id, member.getState().name])
+    );
+    const input = customMergeInput(
+      team,
+      strategy,
+      this.state.members.map((member) => member.name),
+      responses.map((response) => ({
+        member: nameOf.get(response.personaId) ?? response.personaId,
+        content: response.content,
+        confidence: response.confidence,
+      }))
+    );
+
+    const started = Date.now();
+    const record = (
+      outcome: string,
+      result: CustomMergeOutput | null
+    ): void =>
+      this.emit({
+        type: 'team:custom-merge',
+        team,
+        strategy,
+        outcome,
+        responses: input.responses.length,
+        absent: input.absent.length,
+        inputDigest: digestEvidence(input),
+        resultDigest: result === null ? null : digestEvidence(result),
+        attribution: result === null ? [] : result.attribution,
+        durationMs: Date.now() - started,
+      });
+
+    // The strategy is project code: journalled before it runs (ADR-029 D3).
+    this.auditGate?.('custom-merge', 'team:custom-merge', {
+      team,
+      strategy,
+      inputDigest: digestEvidence(input),
+    });
+
+    let output: CustomMergeOutput;
+    try {
+      output = await invokeCustomMerge(handler, input, {
+        timeoutMs: this.state.config.timeout,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (error) {
+      record(
+        error instanceof TeamMergeError
+          ? error.reason
+          : error instanceof WorkflowCancelledError
+            ? 'cancelled'
+            : 'failed',
+        null
+      );
+      throw error;
+    }
+    record('merged', output);
+
+    const credited = new Set(output.attribution);
+    const drawnOn = input.responses.filter((answer) =>
+      credited.has(answer.member)
+    );
+    return {
+      id: generateId(),
+      personaId: 'team:' + this.state.id,
+      content: output.content,
+      confidence:
+        drawnOn.reduce((sum, answer) => sum + answer.confidence, 0) /
+        drawnOn.length,
+      metadata: {
+        context: {
+          merged: true,
+          mode: 'custom',
+          strategy,
+          attribution: [...output.attribution],
+        },
+      },
+      timestamp: new Date(),
+    };
+  }
+
   private async mergeResponses(responses: Response[]): Promise<Response> {
     if (responses.length === 0) {
       throw new Error('No responses to merge');
@@ -3025,6 +4903,13 @@ export class TeamInstance {
     const mode = this.state.config.mergeMode;
 
     switch (mode) {
+      case 'custom':
+        // Dispatched to `mergeCustom` by `process`. Reaching here would mean
+        // falling through to "pick one", the silent substitution this
+        // runtime refuses.
+        throw new WorkflowConfigurationError(
+          `Team "${this.state.name}" merges by custom: the strategy is called by process(), never by a built-in merge`
+        );
       case 'primary':
         return this.mergePrimary(responses);
       case 'consensus':
@@ -3138,11 +5023,8 @@ export class TeamInstance {
   }
 
   private mergeConsensus(responses: Response[]): Response {
-    // Find common themes/agreement (simplified)
-    const contents = responses.map((r) => r.content);
-    const merged =
-      `[Consensus from ${responses.length} personas]\n\n` +
-      contents.join('\n\n---\n\n');
+    // The rule is shared with the workflow `merge(consensus)` step.
+    const merged = consensusText(responses.map((r) => r.content));
 
     return {
       id: generateId(),
@@ -3176,20 +5058,25 @@ export class TeamInstance {
   }
 
   private mergeAppend(responses: Response[]): Response {
-    // Concatenate all responses
-    const contents = responses.map((r) => `[${r.personaId}]\n${r.content}`);
-
+    // Concatenate all responses — the rule shared with `merge(append)`.
     return {
       id: generateId(),
       personaId: 'team:' + this.state.id,
-      content: contents.join('\n\n---\n\n'),
+      content: appendText(responses.map(asMergeCandidate)),
       confidence: this.calculateAverageConfidence(responses),
       metadata: { context: { merged: true, mode: 'append' } },
       timestamp: new Date(),
     };
   }
 
-  private mergeDebate(responses: Response[]): Response {
+  private mergeDebate(
+    responses: Response[],
+    outcome: {
+      readonly rounds: number;
+      readonly agreement: number;
+      readonly consensusReached: boolean;
+    } | null = null
+  ): Response {
     // Present as a debate (showing different perspectives)
     const topic = this.state.config.topic ?? 'the topic';
     const contents = responses.map((r) => `**${r.personaId}**: ${r.content}`);
@@ -3201,9 +5088,126 @@ export class TeamInstance {
       personaId: 'team:' + this.state.id,
       content: merged,
       confidence: this.calculateAverageConfidence(responses),
-      metadata: { context: { merged: true, mode: 'debate' } },
+      metadata: {
+        context: { merged: true, mode: 'debate', ...(outcome ?? {}) },
+      },
       timestamp: new Date(),
     };
+  }
+
+  /**
+   * `merge: debate(rounds: N, consensus: x)` — ADR-028 D13–D17.
+   *
+   * Round 1 is every member's own answer. In each later round, every member
+   * that answered reads the **others'** previous answers as delimited data
+   * (`revisionPrompt`) and answers again. After each round the agreement —
+   * the share of the team whose normalised answers are identical — is
+   * computed; reaching the declared `consensus` stops the debate early.
+   *
+   * The result, stated once: consensus reached → the agreed answer, as the
+   * earliest member of the agreeing group wrote it, credited to the group;
+   * otherwise → the final round's positions, presented as `debate` always
+   * has. The worst case is `members × rounds` model calls, and every round is
+   * held to the team quorum like any collection.
+   */
+  private async runDebate(
+    message: Message,
+    members: PersonaInstance[],
+    options: InvocationOptions,
+    settings: DebateSettings
+  ): Promise<{ readonly responses: Response[]; readonly merged: Response }> {
+    const declared = this.state.members.map((member) => member.name);
+    const rank = (name: string): number => {
+      const index = declared.indexOf(name);
+      return index === -1 ? declared.length : index;
+    };
+    const nameOf = (response: Response): string =>
+      members
+        .find((member) => member.getState().id === response.personaId)
+        ?.getState().name ?? response.personaId;
+
+    let responses = await this.collectResponses(message, members, options);
+
+    for (let round = 1; ; round++) {
+      // Declaration order, never arrival order.
+      responses = [...responses].sort(
+        (a, b) => rank(nameOf(a)) - rank(nameOf(b))
+      );
+      const positions: DebatePosition[] = responses.map((response) => ({
+        member: nameOf(response),
+        content: response.content,
+      }));
+      const { agreement, group } = agreementOf(positions, declared.length);
+      const consensusReached =
+        settings.consensus !== null && agreement >= settings.consensus;
+
+      this.emit({
+        type: 'team:debate-round',
+        team: this.state.name,
+        round,
+        rounds: settings.rounds,
+        responses: positions.length,
+        agreement,
+        consensusReached,
+      });
+
+      if (consensusReached) {
+        const agreeing = new Set(group.map((position) => position.member));
+        const credited = responses.filter((r) => agreeing.has(nameOf(r)));
+        return {
+          responses,
+          merged: {
+            id: generateId(),
+            personaId: 'team:' + this.state.id,
+            content: group[0]!.content,
+            confidence: this.calculateAverageConfidence(credited),
+            metadata: {
+              context: {
+                merged: true,
+                mode: 'debate',
+                rounds: round,
+                agreement,
+                consensusReached: true,
+                attribution: group.map((position) => position.member),
+              },
+            },
+            timestamp: new Date(),
+          },
+        };
+      }
+
+      if (round >= settings.rounds) {
+        return {
+          responses,
+          merged: this.mergeDebate(responses, {
+            rounds: round,
+            agreement,
+            consensusReached: false,
+          }),
+        };
+      }
+
+      const answering = members.filter((member) =>
+        positions.some((position) => position.member === member.getState().name)
+      );
+      responses = await this.collectResponses(
+        message,
+        answering,
+        options,
+        (member) => ({
+          ...message,
+          id: generateId(),
+          content: revisionPrompt(
+            message.content,
+            member.getState().name,
+            round + 1,
+            settings.rounds,
+            positions
+          ),
+          timestamp: new Date(),
+        })
+      );
+    }
   }
 
   private mergeWeighted(responses: Response[]): Response {
@@ -3252,25 +5256,15 @@ export class TeamInstance {
    * tel : qui connaît les réponses connaît le gagnant.
    */
   private mergeRandom(responses: Response[]): Response {
-    // Canonical order first: the draw must not depend on arrival order.
-    const candidates = [...responses].sort((a, b) => {
-      const left = JSON.stringify([a.personaId, a.content]);
-      const right = JSON.stringify([b.personaId, b.content]);
-      return left < right ? -1 : left > right ? 1 : 0;
-    });
-
-    const digest = digestEvidence({
-      team: this.state.id,
-      round: candidates.map((response) => [
-        response.personaId,
-        response.content,
-      ]),
-    });
-
-    // 52 bits: exactly representable as a Number, and far above any member
-    // count, so the modulo bias is not measurable.
-    const draw = Number.parseInt(digest.slice(0, 13), 16);
-    const selectedResponse = candidates[draw % candidates.length];
+    // Keyed by the round, in canonical order — the draw shared with the
+    // workflow `merge(random)` step.
+    const selectedResponse = deterministicDraw(
+      this.state.id,
+      responses.map((response) => ({
+        ...asMergeCandidate(response),
+        response,
+      }))
+    ).response;
 
     return {
       ...selectedResponse,
@@ -3324,12 +5318,7 @@ export class TeamInstance {
   /** `merge: compare` — every answer, side by side, nothing chosen. */
   private mergeCompare(responses: Response[]): Response {
     const ordered = this.preferByConflict(responses);
-    const content = ordered
-      .map(
-        (r) =>
-          `### ${r.personaId}\n\n${r.content}\n\n_confidence: ${r.confidence.toFixed(2)}_`
-      )
-      .join('\n\n');
+    const content = compareText(ordered.map(asMergeCandidate));
 
     return {
       id: generateId(),
@@ -3355,22 +5344,22 @@ export class TeamInstance {
    * declared order, never by arrival.
    */
   private mergeVote(responses: Response[]): Response {
-    const tally = new Map<string, Response[]>();
-    for (const response of this.preferByConflict(responses)) {
-      const key = response.content.trim().toLowerCase().replace(/\s+/g, ' ');
-      const bucket = tally.get(key);
-      if (bucket) bucket.push(response);
-      else tally.set(key, [response]);
-    }
-
-    const best = Math.max(...[...tally.values()].map((b) => b.length));
-    const winners = [...tally.values()].filter((b) => b.length === best);
-    const winner = this.resolveConflict(winners.map((b) => b[0]));
+    // The tally is shared with the workflow `merge(vote)` step; the tie-break
+    // by declared conflict order is the team's own.
+    const { options, best } = voteTally(
+      this.preferByConflict(responses).map((response) => ({
+        ...asMergeCandidate(response),
+        response,
+      }))
+    );
+    const winners = options.filter((bucket) => bucket.length === best);
+    const winner = this.resolveConflict(
+      winners.map((bucket) => bucket[0]!.response)
+    );
     const votes =
-      tally
-        .get(winner.content.trim().toLowerCase().replace(/\s+/g, ' '))
-        ?.map((r) => r.personaId) ?? [];
-
+      options
+        .find((bucket) => bucket[0]!.response === winner)
+        ?.map((candidate) => candidate.label) ?? [];
     return {
       ...winner,
       personaId: 'team:' + this.state.id,
@@ -3381,7 +5370,7 @@ export class TeamInstance {
           team: this.state.id,
           mode: 'vote',
           votes,
-          options: tally.size,
+          options: options.length,
         },
       },
     };
@@ -3454,6 +5443,8 @@ export type {
   WorkflowExecutorOptions,
   WorkflowRunOptions,
 } from './workflow/executor';
+/** The request metadata a workflow run carries (ADR-019 D1). */
+export type { RequestMetadata } from './router';
 
 /**
  * The provider contract, re-exported from the module that declares it.
@@ -3496,6 +5487,15 @@ export interface RuntimeConfig {
    * database the host did not hand it.
    */
   readonly registry?: IRegistry;
+  /**
+   * The sealed audit log (ADR-029), from `createAuditLog`. Each audited effect
+   * — a capability call, a handover, a hook, a custom merge, and under `full`
+   * a model call — is journalled **before** it happens, and does not happen
+   * when its entry cannot be written. Absent, a persona that declares an
+   * `audit` level is refused at load: a declared audit with nowhere to write
+   * would be a promise nothing keeps.
+   */
+  readonly audit?: AuditLog;
   /**
    * Skill fragments available to `requires(...)` beyond those the program
    * declares (ADR-009 D7).
@@ -3540,6 +5540,23 @@ export interface RuntimeConfig {
    * pass.
    */
   readonly requireSignatures?: boolean;
+  /**
+   * The host's key of the autonomous mode (ADR-030 D24). A persona that
+   * declares `autonomous: "…"` waives what its risk level requires — never
+   * the audit, which records each waiver — only where this is true, and
+   * true with no autonomous persona to load is refused as well: one key
+   * alone opens nothing. Never on by default; nothing in a file, a model
+   * output or a command can set it.
+   */
+  readonly allowAutonomous?: boolean;
+  /**
+   * The host's opt-in to `agent(P)` deciders (ADR-038 G10). Without it, a
+   * program whose approval names `agent(…)` is refused at load: a persona's
+   * decision is a filter, never human oversight, and only the host may
+   * accept one in place of a person. Never on by default; nothing in a file,
+   * a model output or a command can set it.
+   */
+  readonly allowAgentApproval?: boolean;
   /**
    * Detached signatures by persona name, read by the host (ADR-012 D5).
    *
@@ -3596,6 +5613,63 @@ export interface RuntimeConfig {
    * registered ones.
    */
   readonly capabilities?: ReadonlyMap<string, CapabilityHandler>;
+  /**
+   * Where `share { }` entries live (ADR-020 D7, decision D1.2 of 2026-10-16):
+   * the host's store, never a process-wide map. A program declaring
+   * `share { }` with no store here is refused at load.
+   */
+  readonly knowledgeStore?: KnowledgeStore;
+  /**
+   * Where `memory { store: disk(…) }` writes (ADR-020 D8): an absolute
+   * directory confined to `root` (real paths), and the AES-256-GCM key. The
+   * library never chooses a directory or reads a key on its own: the CLI
+   * passes `<project>/.pcl/memory` and `PCL_MEMORY_KEY`. A program declaring
+   * a disk store with nothing here is refused at load.
+   */
+  readonly memoryStore?: {
+    readonly directory: string;
+    readonly root: string;
+    readonly key: Buffer | null;
+  };
+  /**
+   * Resolvers an `access { }` rule's `resolve_with "…"` names (ADR-015 D6).
+   *
+   * Host-supplied, like verifiers: a resolver does I/O (a `realpath`, a DNS
+   * lookup) and the file only names it. A persona naming one that is not
+   * available fails at load, naming the available ones.
+   *
+   * One of three sources (ADR-015 A17): the built-ins PCL ships, the project's
+   * (`projectResolvers`), and these. One id from two sources is refused at
+   * `createRuntime`, never overridden — a host cannot replace a shipped
+   * security resolver.
+   */
+  readonly resolvers?: ResolverRegistry;
+  /**
+   * Resolvers the project implements (`capabilities/<id>.resolver.ts`), loaded
+   * by the CLI (ADR-015 A17, the ADR-026 pattern). Kept apart from `resolvers`
+   * so a collision names its true sources.
+   */
+  readonly projectResolvers?: ResolverRegistry;
+  /**
+   * Whether the shipped resolvers (`fs.realpath-inside-root`,
+   * `net.resolves-public`) are available. **On by default.** Only a replay
+   * turns them off: `pcl eval` scripts every verdict, so a run never touches
+   * the filesystem or DNS of the machine it replays on.
+   */
+  readonly builtinResolvers?: boolean;
+  /**
+   * Who decides what a file puts under approval (ADR-031): the host's
+   * approver. A program declaring an approval with none registered is refused
+   * at load — never discovered at the first call. The CLI registers its
+   * terminal approver only on an interactive TTY (D28).
+   */
+  readonly approvals?: Approver;
+  /**
+   * The project's approval timeout (`pcl.json` → `approval.within`), used for
+   * an entry or step that declares none (D29). Absent: such an approval is
+   * refused at load. PCL never supplies one.
+   */
+  readonly approvalWithinMs?: number;
 }
 
 const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
@@ -3612,6 +5686,13 @@ const DEFAULT_RUNTIME_CONFIG: RuntimeConfig = {
  */
 export class Runtime {
   private readonly config: RuntimeConfig;
+  /**
+   * The session conversation every persona's view is computed from
+   * (ADR-020 D1). One per runtime: the runtime **is** the session.
+   */
+  private readonly session = new SessionConversation();
+  /** Identifies this session in the provenance of what it shares. */
+  private readonly sessionId = generateId();
   private readonly personas: Map<string, PersonaInstance> = new Map();
   private readonly teams: Map<string, TeamInstance> = new Map();
   /** Executors of the runs in progress, keyed by run id. */
@@ -3619,9 +5700,18 @@ export class Runtime {
     new Map();
   private readonly workflowDeclarations: Map<string, AST.WorkflowDeclaration> =
     new Map();
+  /**
+   * The personas each workflow's `approval(...)` steps name with `agent(P)`,
+   * pinned when the workflow is loaded or saved (ADR-038 G5), keyed by the
+   * workflow, then by the name as written.
+   */
+  private readonly workflowAgents: Map<string, ReadonlyMap<string, AgentDecider>> =
+    new Map();
   /** Routers, beside the workflows, loaded from the program (ADR-018 D8). */
   private readonly routerDeclarations: Map<string, AST.RouterDeclaration> =
     new Map();
+  /** The lifecycle hooks of every loaded entity (ADR-027). */
+  private readonly hookRunner = new HookRunner((event) => this.emit(event));
   /**
    * Declarations kept so an instance can be built again: `spawn` needs to
    * construct a second `Auditor` exactly as the first one was constructed,
@@ -3653,6 +5743,26 @@ export class Runtime {
     string,
     AST.CapabilityDeclaration
   > = new Map();
+
+  /**
+   * Every interface of the loaded program, by qualified name and by bare
+   * name: an `implements` clause provides the interface's `fn`s (ADR-040), so
+   * a persona built without it would run with fewer tools than its file
+   * grants — or, worse, with an override's parent code.
+   */
+  private readonly interfaceDeclarations: Map<
+    string,
+    AST.InterfaceDeclaration
+  > = new Map();
+  /**
+   * The capabilities each interface version's `fn`s became. Per declaration
+   * object, not per name: an interface swapped for one that dropped a `fn`
+   * must stop providing it, even while the old declaration is still loaded.
+   */
+  private readonly interfaceCapabilitySets = new WeakMap<
+    AST.InterfaceDeclaration,
+    readonly AST.CapabilityDeclaration[]
+  >();
 
   /**
    * Every persona declaration of the loaded program, by qualified name, so
@@ -3700,12 +5810,56 @@ export class Runtime {
   constructor(config: Partial<RuntimeConfig> = {}) {
     this.config = { ...DEFAULT_RUNTIME_CONFIG, ...config };
     this.tokenBudgetTracker = new TokenBudget(this.config.tokenBudget ?? {});
+
+    // The three resolver sources, merged once (ADR-015 A17). A collision is a
+    // configuration error at construction: refused before any persona loads,
+    // never resolved by a precedence.
+    const merged = mergeResolverSources([
+      {
+        source: 'built-in',
+        resolvers: this.config.builtinResolvers === false ? [] : builtinResolvers(),
+      },
+      { source: 'project', resolvers: this.config.projectResolvers?.list() ?? [] },
+      { source: 'host', resolvers: this.config.resolvers?.list() ?? [] },
+    ]);
+    if (!merged.ok) {
+      throw new WorkflowConfigurationError(
+        merged.collisions.map(describeResolverCollision).join('; ') + ' (E_SEMANTIC_109).'
+      );
+    }
+    this.resolverRegistry = merged.registry;
+
+    // Hooks run project code: journalled before they run (ADR-029 D3).
+    this.hookRunner.setAuditGate(
+      this.config.audit
+        ? (_kind, entity, data) =>
+            this.auditIntent(entity, 'hook', 'hook:invoked', data)
+        : null
+    );
   }
+
+  /** Every resolver this runtime can run: built-in, project and host (A17). */
+  private readonly resolverRegistry: ResolverRegistry;
+
+  /** What each loaded persona declares for the audit log (ADR-029 D6). */
+  private readonly auditPolicies = new Map<string, AuditPolicy>();
+  /** Personas loaded under the autonomous mode (ADR-030 D24). */
+  private readonly autonomousPersonas = new Set<string>();
+  /** The level each loaded persona runs under, for the groups (ADR-030). */
+  private readonly personaRisks = new Map<string, PersonaRisk>();
 
   /**
    * Set the default AI provider for all personas
    */
   setDefaultProvider(provider: AIProvider): void {
+    // A locked persona with no provider would be given one here — a mutation
+    // of a sealed persona (ADR-016 D2). Refused before anything changes, so
+    // the default is not half-applied: set the provider before loading.
+    for (const persona of this.personas.values()) {
+      if (!persona.getProvider() && persona.getLock() !== null) {
+        throw this.lockRefusal(persona.getState().name, 'setDefaultProvider')!;
+      }
+    }
     this.defaultProvider = provider;
 
     // Update all existing personas
@@ -3742,6 +5896,28 @@ export class Runtime {
    * Load a program into the runtime
    */
   load(input: AST.Program): void {
+    // The five forms ADR-039 refuses are searched before anything is loaded.
+    // analyze() reports them; a program that skipped it — built by hand, or
+    // read past the parser — is refused whole rather than loaded with the
+    // decorator, the type parameter or the nested persona silently dropped.
+    assertNoRefusedForms(
+      input,
+      'Runtime.load',
+      (message) => new WorkflowConfigurationError(message)
+    );
+
+    // An `import` is resolved by the loader, which hands over the program of
+    // every file it reaches (ADR-037 D7). One still here was never resolved:
+    // loading the rest would run a team whose imported members do not exist.
+    const unresolved = input.statements.find(
+      (statement) => statement.kind === 'ImportDeclaration'
+    ) as AST.ImportDeclaration | undefined;
+    if (unresolved) {
+      throw new WorkflowConfigurationError(
+        `The program still carries import "${unresolved.source.value}": load the program loadProgramFile() returns, which resolves imports, rather than a parsed file.`
+      );
+    }
+
     // `fn` becomes a capability through the one rewrite the analyzer and the
     // targets also use (ADR-026 D2), so nothing below knows the `fn` spelling.
     // A program that reaches here without analysis and carries a `fn` that is
@@ -3750,7 +5926,11 @@ export class Runtime {
     // never built. Whether an implementation exists is not asked here — the
     // runtime's own question is whether a **handler** is registered, and
     // `resolvePersonaCapabilities` already refuses its absence at load.
-    const { program, problems } = desugarCapabilities(input);
+    const { program: desugared, problems } = desugarCapabilities(
+      input,
+      undefined,
+      this.loadLookups(input)
+    );
     const structural = problems.filter(
       (problem) =>
         problem.kind !== 'no-implementation' &&
@@ -3762,17 +5942,46 @@ export class Runtime {
           structural
             .map((problem) => `"${problem.name}" (${problem.kind})`)
             .join(', ') +
-          '. Run `pcl check` on the file for the full diagnostics (E_SEMANTIC_060…065).'
+          '. Run `pcl check` on the file for the full diagnostics (E_SEMANTIC_060…065, 133).'
       );
     }
+    // `export` is a visibility: what it carries is loaded as itself (ADR-035).
+    // Every collector below walks bare declarations, and none of them looked
+    // inside the wrapper — `export persona P` checked and was never loaded.
+    const program = unwrapExports(desugared);
+
+    // A program re-declaring a locked persona, or a team a locked member
+    // seals, is refused **before** anything is collected or loaded (ADR-016
+    // D2, D8): a reload that applied the rest and then stopped would leave a
+    // runtime no file describes.
+    for (const name of this.personaSourceNames(program.statements, '')) {
+      if ((this.personas.get(name)?.getLock() ?? null) !== null) {
+        throw this.lockRefusal(name, 'load')!;
+      }
+    }
+    for (const name of this.teamSourceNames(program.statements, '')) {
+      const team = this.teams.get(name);
+      if (team !== undefined && team.sealedBy() !== null) {
+        throw this.sealRefusal(team, 'load');
+      }
+    }
+    this.assertAutonomyKeys(program.statements);
 
     // Fragments first, in a pass of their own: `requires(...)` must resolve
     // whatever the declaration order in the file is. A forward reference that
     // failed only because of line order would be a rule nobody can predict.
     this.collectFragments(program.statements, '');
     // Capabilities likewise: `capabilities: [Search]` must resolve whatever
-    // the declaration order is.
+    // the declaration order is — and interfaces, whose `fn`s an implementer
+    // inherits (ADR-040). A re-declared interface's former `fn`s are
+    // forgotten first: one it dropped must not still reach its implementers.
+    this.forgetInterfaceCapabilities(program.statements);
     this.collectCapabilities(program.statements, '');
+    const swappedInterfaces = this.collectInterfaces(
+      program.statements,
+      '',
+      lookupsFromProgram(program)
+    );
     this.collectPersonaSources(program.statements, '');
     // A persona this program re-declares is swapped on its own turn below, from
     // its own new declaration — so swapping its parent must not rebuild it from
@@ -3780,9 +5989,14 @@ export class Runtime {
     this.redeclared = new Set(this.personaSourceNames(program.statements, ''));
     try {
       this.loadStatements(program.statements, '');
+      // An interface this program re-declares reaches every implementer it
+      // did not re-declare as well (ADR-010 A1, ADR-040): each is rebuilt
+      // against the interface now installed, or the load fails.
+      this.rebuildImplementers(swappedInterfaces, this.redeclared);
     } finally {
       this.redeclared = null;
     }
+    this.bindGroupHooks(program.statements, '');
   }
 
   /** Qualified names of every `persona { }` in a run of statements. */
@@ -3809,6 +6023,93 @@ export class Runtime {
       }
     }
     return names;
+  }
+
+  /** Qualified names of every `team { }` in a run of statements. */
+  private teamSourceNames(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): readonly string[] {
+    const names: string[] = [];
+    for (const stmt of statements) {
+      if (stmt.kind === 'TeamDeclaration') {
+        const decl = stmt as AST.TeamDeclaration;
+        names.push(
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`
+        );
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        names.push(
+          ...this.teamSourceNames(
+            module.body,
+            namespace === '' ? name : `${namespace}::${name}`
+          )
+        );
+      }
+    }
+    return names;
+  }
+
+  /**
+   * The refusal of a mutation of a locked persona (ADR-016 D2), audited. Null
+   * when `name` is not loaded or not locked.
+   */
+  private lockRefusal(name: string, path: string): LockedPersonaError | null {
+    const lock = this.personas.get(name)?.getLock() ?? null;
+    if (lock === null) return null;
+    this.emit({
+      type: 'persona:lock-refused',
+      persona: name,
+      reason: lock.reason,
+      path,
+      team: null,
+    });
+    return new LockedPersonaError(name, lock.reason, path);
+  }
+
+  /**
+   * The first lock that refuses a change to these personas or teams — audited
+   * as `persona:lock-refused` — or null when none does (ADR-016 D2).
+   *
+   * What the command language asks before it runs anything, so a command
+   * touching five personas is refused whole rather than after four changed.
+   * A host changing several personas at once can ask the same question. It
+   * changes nothing: a lock is acquired and lifted only by a file.
+   */
+  lockRefusalFor(
+    targets: { readonly personas: readonly string[]; readonly teams: readonly string[] },
+    path: string
+  ): LockedPersonaError | null {
+    for (const name of targets.personas) {
+      const refusal = this.lockRefusal(name, path);
+      if (refusal !== null) return refusal;
+    }
+    for (const name of targets.teams) {
+      const team = this.teams.get(name);
+      if (team !== undefined && team.sealedBy() !== null) {
+        return this.sealRefusal(team, path);
+      }
+    }
+    return null;
+  }
+
+  /** The refusal of a change to a team a locked member seals (D8), audited. */
+  private sealRefusal(team: TeamInstance, path: string): LockedPersonaError {
+    const seal = team.sealedBy()!;
+    const name = team.getState().name;
+    this.emit({
+      type: 'persona:lock-refused',
+      persona: seal.persona,
+      reason: seal.lock.reason,
+      path,
+      team: name,
+    });
+    return new LockedPersonaError(
+      seal.persona,
+      seal.lock.reason,
+      `${path} on team "${name}"`
+    );
   }
 
   /** Indexes every `persona { }` in a run of statements, modules included. */
@@ -3901,8 +6202,10 @@ export class Runtime {
     for (const stmt of statements) {
       if (stmt.kind === 'CapabilityDeclaration') {
         const decl = stmt as AST.CapabilityDeclaration;
-        const name =
-          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        // By implementation key: `Searchable::search` and its override
+        // `Archivist::search` are two declarations (ADR-040).
+        const key = implementationKey(decl);
+        const name = namespace === '' ? key : `${namespace}::${key}`;
         this.capabilityDeclarations.set(name, decl);
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
@@ -3913,6 +6216,194 @@ export class Runtime {
         );
       }
     }
+  }
+
+  /**
+   * Registers every `interface { }` of a run of statements, modules included.
+   *
+   * An interface swapped by a later load replaces the earlier one, and every
+   * implementer rebuilt after it reads the new one (ADR-010 A1).
+   */
+  private collectInterfaces(
+    statements: readonly AST.Statement[],
+    namespace: string,
+    lookups: CapabilityLookups
+  ): readonly string[] {
+    const replaced: string[] = [];
+    for (const stmt of statements) {
+      if (stmt.kind === 'InterfaceDeclaration') {
+        const decl = stmt as AST.InterfaceDeclaration;
+        if (this.interfaceDeclarations.has(decl.id.name)) {
+          replaced.push(decl.id.name);
+        }
+        this.installInterface(decl, lookups.interfaceCapabilities(decl), namespace);
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const module = stmt as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        replaced.push(
+          ...this.collectInterfaces(
+            module.body,
+            namespace === '' ? name : `${namespace}::${name}`,
+            lookups
+          )
+        );
+      }
+    }
+    return replaced;
+  }
+
+  private installInterface(
+    decl: AST.InterfaceDeclaration,
+    capabilities: readonly AST.CapabilityDeclaration[],
+    namespace: string
+  ): void {
+    this.interfaceCapabilitySets.set(decl, capabilities);
+    this.interfaceDeclarations.set(decl.id.name, decl);
+    if (namespace !== '') {
+      this.interfaceDeclarations.set(`${namespace}::${decl.id.name}`, decl);
+    }
+  }
+
+  /**
+   * Rebuilds every loaded persona that inherits from one of `interfaces` and
+   * was not re-declared by the same load — through `replacePersonas`, so a
+   * rebuilt implementer keeps its state and its descendants follow it.
+   */
+  private rebuildImplementers(
+    interfaces: readonly string[],
+    redeclared: ReadonlySet<string> | null
+  ): void {
+    if (interfaces.length === 0) return;
+    const byNamespace = new Map<string, AST.PersonaDeclaration[]>();
+    for (const entry of this.implementersOf(interfaces)) {
+      if (redeclared?.has(entry.name)) continue;
+      const namespace = entry.name.split('::').slice(0, -1).join('::');
+      const list = byNamespace.get(namespace) ?? [];
+      list.push(entry.decl);
+      byNamespace.set(namespace, list);
+    }
+    for (const [namespace, decls] of byNamespace) {
+      const rebuilt = this.replacePersonas(decls, namespace);
+      if (!rebuilt.ok) throw rebuilt.error;
+    }
+  }
+
+  /**
+   * Every loaded, declared persona that inherits from an interface named in
+   * `interfaces` — through `implements`, an ancestor's, or an interface's
+   * `extends` — by its qualified name.
+   */
+  private implementersOf(
+    interfaces: readonly string[]
+  ): readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[] {
+    const wanted = new Set(interfaces);
+    const found: { name: string; decl: AST.PersonaDeclaration }[] = [];
+    for (const name of this.personaDeclarations.keys()) {
+      const decl = this.declarationFor(name);
+      if (!decl) continue;
+      const namespace = name.split('::').slice(0, -1).join('::');
+      const reaches = inheritedSources(decl, this.capabilityLookups(namespace)).some(
+        (source) =>
+          source.kind === 'InterfaceDeclaration' && wanted.has(source.id.name)
+      );
+      if (reaches) found.push({ name, decl });
+    }
+    return found;
+  }
+
+  /** Drops the loaded `fn`s of every interface a program re-declares. */
+  private forgetInterfaceCapabilities(
+    statements: readonly AST.Statement[]
+  ): void {
+    const redeclared = new Set<string>();
+    const walk = (list: readonly AST.Statement[]): void => {
+      for (const stmt of list) {
+        if (stmt.kind === 'InterfaceDeclaration') {
+          redeclared.add((stmt as AST.InterfaceDeclaration).id.name);
+        } else if (stmt.kind === 'ModuleDeclaration') {
+          walk((stmt as AST.ModuleDeclaration).body);
+        }
+      }
+    };
+    walk(statements);
+    if (redeclared.size === 0) return;
+    for (const [key, capability] of [...this.capabilityDeclarations]) {
+      const origin = capability.origin;
+      if (origin.kind === 'interface' && redeclared.has(origin.name.name)) {
+        this.capabilityDeclarations.delete(key);
+      }
+    }
+  }
+
+  /** `implements <name>` / `extends <name>`: the module first, then the top level. */
+  private resolveInterface(
+    name: string,
+    namespace: string
+  ): AST.InterfaceDeclaration | null {
+    const qualified = namespace === '' ? name : `${namespace}::${name}`;
+    return (
+      this.interfaceDeclarations.get(qualified) ??
+      this.interfaceDeclarations.get(name) ??
+      null
+    );
+  }
+
+  /**
+   * The loaded interface `name`, with the capabilities its `fn`s became — what
+   * hot reload compares a re-declaration against (ADR-040), or null.
+   */
+  getInterface(name: string): InterfaceReplacement | null {
+    const declaration = this.interfaceDeclarations.get(name);
+    if (!declaration) return null;
+    return {
+      declaration,
+      capabilities: this.loadedInterfaceCapabilities(declaration),
+    };
+  }
+
+  /** The capabilities an interface's `fn`s became, in declaration order. */
+  private loadedInterfaceCapabilities(
+    decl: AST.InterfaceDeclaration
+  ): readonly AST.CapabilityDeclaration[] {
+    return this.interfaceCapabilitySets.get(decl) ?? [];
+  }
+
+  /**
+   * What inheritance resolves against once a program is loaded (ADR-040):
+   * the persona sources, the interfaces and the capabilities this runtime
+   * holds, as a persona of `namespace` names them.
+   */
+  private capabilityLookups(namespace: string): CapabilityLookups {
+    return {
+      persona: (name) => this.resolvePersonaDeclaration(name, namespace),
+      interface: (name) => this.resolveInterface(name, namespace),
+      interfaceCapabilities: (decl) => this.loadedInterfaceCapabilities(decl),
+      capability: (key) => this.resolveCapability(key, namespace),
+    };
+  }
+
+  /**
+   * What phase 1 of ADR-040 sees while a program being loaded is desugared:
+   * its own declarations as written first, then what this runtime already
+   * holds — a persona may extend one loaded by an earlier program.
+   */
+  private loadLookups(input: AST.Program): CapabilityLookups {
+    const local = lookupsFromProgram(input);
+    const loaded = this.capabilityLookups('');
+    return {
+      persona: (name, from) =>
+        local.persona(name, from) ?? loaded.persona(name, from),
+      interface: (name, from) =>
+        local.interface(name, from) ?? loaded.interface(name, from),
+      // An interface of this program is read as written; only one loaded
+      // earlier is known by what its `fn`s became.
+      interfaceCapabilities: (decl) =>
+        local.interface(decl.id.name, decl) === decl
+          ? local.interfaceCapabilities(decl)
+          : loaded.interfaceCapabilities(decl),
+      capability: (key, from) =>
+        local.capability(key, from) ?? loaded.capability(key, from),
+    };
   }
 
   /** Resolves one `capabilities: [...]` entry: the module first, then the top level. */
@@ -3950,56 +6441,58 @@ export class Runtime {
   ): {
     readonly declarations: ReadonlyMap<string, AST.CapabilityDeclaration>;
     readonly handlers: ReadonlyMap<string, CapabilityHandler>;
+    readonly implementations: ReadonlyMap<string, CapabilityProvenance>;
   } {
+    // Keyed by **tool**: the name the model calls, the policy filters, and
+    // `access`, `approval` and the audit read. What runs is fetched by
+    // **implementation key** (ADR-040).
     const declarations = new Map<string, AST.CapabilityDeclaration>();
     const handlers = new Map<string, CapabilityHandler>();
+    const implementations = new Map<string, CapabilityProvenance>();
 
-    for (const entry of effective.members) {
-      if (entry.member.kind !== 'PersonaCapabilitiesDeclaration') continue;
-      // An inherited list applies exactly as an own one does (ADR-010 D3), so
-      // a child of a persona with capabilities has them too — union, never
-      // replacement: a child could otherwise drop a parent's capability by
-      // listing one of its own, and the parent's prompt would still promise it.
-      for (const reference of (
-        entry.member as AST.PersonaCapabilitiesDeclaration
-      ).capabilities) {
-        const capability = reference.typeName.parts
-          .map((part) => part.name)
-          .join('::');
-        if (declarations.has(capability)) continue;
-
-        const decl = this.resolveCapability(capability, namespace);
-        if (!decl) {
-          const known = [...this.capabilityDeclarations.keys()];
-          throw new WorkflowConfigurationError(
-            `Persona "${name}" declares capability "${capability}", which no loaded program declares. ` +
-              (known.length > 0
-                ? `Declared capabilities: ${known.join(', ')}.`
-                : 'Declare it as capability ' +
-                  capability +
-                  ' { input { … } output { … } } (E_SEMANTIC_045).')
-          );
-        }
-
-        const handler = this.config.capabilities?.get(capability);
-        if (!handler) {
-          const registered = [...(this.config.capabilities?.keys() ?? [])];
-          throw new WorkflowConfigurationError(
-            `Persona "${name}" declares capability "${capability}", for which the host has registered no handler. ` +
-              (registered.length > 0
-                ? `Registered capabilities: ${registered.join(', ')}.`
-                : decl.spelling === 'fn'
-                  ? `A \`fn\` is implemented in the project: create ${CAPABILITY_IMPLEMENTATION_DIR}/${capability}.ts (or .js, .mjs, .cap.json; the folder is \`capabilities.dir\` in pcl.json when set), which \`pcl run\` loads — or pass a handler as RuntimeConfig.capabilities when embedding the runtime.`
-                  : 'Pass a Map of handlers as RuntimeConfig.capabilities — a capability declares a shape, and the host supplies what runs.')
-          );
-        }
-
-        declarations.set(capability, decl);
-        handlers.set(capability, handler);
+    // `effective.capabilities` is the one resolution of what a persona may
+    // invoke: own grants, the parent's and the interfaces', each tool once,
+    // an override **replacing** what it redefines. A first-wins union over
+    // the inherited lists used to stand here, and silently ran the parent's
+    // code for a child that had redefined it.
+    for (const capability of effective.capabilities) {
+      const { tool, key } = capability;
+      const decl = capability.declaration;
+      if (!decl) {
+        const known = [...this.capabilityDeclarations.keys()];
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" declares capability "${key}", which no loaded program declares. ` +
+            (known.length > 0
+              ? `Declared capabilities: ${known.join(', ')}.`
+              : 'Declare it as capability ' +
+                key +
+                ' { input { … } output { … } } (E_SEMANTIC_045).')
+        );
       }
+
+      const handler = this.config.capabilities?.get(key);
+      if (!handler) {
+        const registered = [...(this.config.capabilities?.keys() ?? [])];
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" declares capability "${key}", for which the host has registered no handler. ` +
+            (registered.length > 0
+              ? `Registered capabilities: ${registered.join(', ')}.`
+              : decl.spelling === 'fn'
+                ? `A \`fn\` is implemented in the project: create ${CAPABILITY_IMPLEMENTATION_DIR}/${key.split('::').join('/')}.ts (or .js, .mjs, .cap.json; the folder is \`capabilities.dir\` in pcl.json when set), which \`pcl run\` loads — or pass a handler as RuntimeConfig.capabilities when embedding the runtime.`
+                : 'Pass a Map of handlers as RuntimeConfig.capabilities — a capability declares a shape, and the host supplies what runs.')
+        );
+      }
+
+      declarations.set(tool, decl);
+      handlers.set(tool, handler);
+      implementations.set(tool, {
+        key,
+        from: capability.from,
+        replaces: capability.replaces,
+      });
     }
 
-    return { declarations, handlers };
+    return { declarations, handlers, implementations };
   }
 
   /**
@@ -4339,12 +6832,17 @@ export class Runtime {
     decl: AST.PersonaDeclaration,
     effective: EffectivePersona
   ): void {
-    if (!this.config.requireSignatures) return;
+    // Required by the host, or by the persona's own level (ADR-030 D23).
+    const byRisk = !this.config.requireSignatures;
+    if (byRisk && !this.riskRequiresSignature(decl, effective)) return;
+    const requirer = byRisk
+      ? 'its risk level critical requires a signature (ADR-030)'
+      : 'this runtime requires signatures';
 
     const signature = this.config.signatures?.get(name);
     if (!signature) {
       throw new WorkflowConfigurationError(
-        `Persona "${name}" is not signed, and this runtime requires signatures. ` +
+        `Persona "${name}" is not signed, and ${requirer}. ` +
           `"No signature" is not "a passing signature": pass it as ` +
           `createRuntime({ signatures: new Map([["${name}", <detached signature>]]) }), or sign the file with \`pcl sign\`.`
       );
@@ -4353,7 +6851,7 @@ export class Runtime {
     const trusted = this.config.trustedSigners ?? [];
     if (trusted.length === 0) {
       throw new WorkflowConfigurationError(
-        `This runtime requires signatures and trusts no key, so no signature can be checked. ` +
+        `${byRisk ? `Persona "${name}" is risk critical and must be signed (ADR-030), and this runtime` : 'This runtime requires signatures and'} trusts no key, so no signature can be checked. ` +
           `A missing key is a configuration error, never a pass: pass createRuntime({ trustedSigners: [...] }).`
       );
     }
@@ -4405,6 +6903,12 @@ export class Runtime {
         const fragment = this.skillFragments.get(fragmentName);
         return fragment ? [{ name: fragmentName, declaration: fragment }] : [];
       }),
+      // What it may invoke, interfaces' and overrides' included (ADR-040).
+      capabilities: effective.capabilities.flatMap((capability) =>
+        capability.declaration
+          ? [{ name: capability.key, declaration: capability.declaration }]
+          : []
+      ),
     });
   }
 
@@ -4437,8 +6941,9 @@ export class Runtime {
       );
     }
 
-    const effective = resolveEffectivePersona(decl, (parent) =>
-      this.resolvePersonaDeclaration(parent, '')
+    const effective = resolveEffectivePersona(
+      decl,
+      this.capabilityLookups('')
     );
 
     return Ok(
@@ -4455,6 +6960,16 @@ export class Runtime {
     effective: EffectivePersona
   ): void {
     for (const problem of effective.problems) {
+      // What it inherits through `implements` or `extends` (ADR-040): every
+      // one is refused at load, never resolved by running one candidate — the
+      // first-wins choice this replaces ran a parent's code under an
+      // override's name.
+      if (isCapabilityInheritanceProblem(problem)) {
+        const described = describeCapabilityProblem(problem);
+        throw new WorkflowConfigurationError(
+          `Persona "${personaName}": ${described.message}. ${described.suggestion} (${described.code}).`
+        );
+      }
       switch (problem.kind) {
         case 'unknown-parent':
           throw new WorkflowConfigurationError(
@@ -4474,6 +6989,36 @@ export class Runtime {
           throw new WorkflowConfigurationError(
             `Persona "${personaName}" relaxes ${problem.key}, which its ancestor "${problem.parent}" forbids. ` +
               `A child is governed at least as strictly as its parent (E_SEMANTIC_034).`
+          );
+        case 'relaxed-audit':
+          // Re-checked here for an AST that skipped the analyzer (ADR-029 D6).
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" declares a weaker audit than its ancestor "${problem.parent}": ${problem.detail}. ` +
+              `An audit only tightens down the inheritance chain (E_SEMANTIC_089).`
+          );
+        case 'relaxed-lock':
+          // The seal cannot be declared away by a child (ADR-016 D3) — not
+          // even in an AST that skipped the analyzer.
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" declares lock: false under "${problem.parent}", which is locked. ` +
+              `A lock seals every descendant (E_SEMANTIC_074).`
+          );
+        case 'lowered-risk':
+          // A level composes upward (ADR-030): a child cannot run under a
+          // lower level than its ancestor, analysed or not.
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" declares risk ${problem.level} under "${problem.parent}", which is ${problem.parentLevel}. ` +
+              `A child is at least as risky as its parent (E_SEMANTIC_092).`
+          );
+        case 'widened-access-rule':
+          // Re-checked here, not only by the analyzer: a `Runtime` can be
+          // handed an AST that never went through it, and a child running with
+          // more access than its ancestor allows is the one outcome inheritance
+          // may never produce (ADR-015 D8).
+          throw new WorkflowConfigurationError(
+            `Persona "${personaName}" widens the ${problem.widened.kind} access of its ancestor "${problem.widened.parent}"` +
+              `${problem.widened.rule !== null ? ` with rule "${problem.widened.rule}"` : ''}: ${problem.widened.detail}. ` +
+              `An inherited access boundary only narrows (E_SEMANTIC_072).`
           );
       }
     }
@@ -4571,6 +7116,11 @@ export class Runtime {
       );
     }
 
+    // A copy of a locked persona is another instance of the same frame, and
+    // could otherwise be configured on its own (ADR-016 D2).
+    const locked = this.lockRefusal(name, 'spawn');
+    if (locked !== null) return Err(locked);
+
     const declaration = this.personaDeclarations.get(name);
     if (!declaration) {
       return Err(
@@ -4616,6 +7166,8 @@ export class Runtime {
 
   /** Removes the extra instances of a spawned persona. */
   despawn(name: string): Result<number, Error> {
+    const locked = this.lockRefusal(name, 'despawn');
+    if (locked !== null) return Err(locked);
     const extras = this.spawnedCounts.get(name) ?? 0;
     if (extras === 0) {
       return this.personas.has(name)
@@ -4672,8 +7224,49 @@ export class Runtime {
   }
 
   /**
+   * Every handover recorded in this session's journal, in order (ADR-020
+   * D1, D4). The conversation itself is never copied at handover — only
+   * this record and the moved judgements are — so this is the journal's one
+   * trace of who handed over to whom.
+   */
+  getHandoverHistory(): readonly HandoverRecord[] {
+    return this.session.allHandovers();
+  }
+
+  /**
    * Get or create a team instance
    */
+  /**
+   * Resolves when every lifecycle hook started so far has finished
+   * (ADR-027 D5). `post` hooks do not hold the flow up; a host that is about
+   * to exit — `pcl run` — waits here so none is cut short.
+   */
+  settleHooks(): Promise<void> {
+    return this.hookRunner.settle();
+  }
+
+  /**
+   * Who names `persona` with `agent(P)` to decide an approval (ADR-038): the
+   * loaded personas and workflows that pin it, as `persona "X"` / `workflow
+   * "W"`. Empty when none does. What `explain` reports.
+   */
+  approvalPinnedBy(persona: string): readonly string[] {
+    return this.pinnedBy(persona);
+  }
+
+  /**
+   * The risk level a loaded persona runs under, and whether it runs in the
+   * autonomous mode (ADR-030); null when it declares no level.
+   */
+  getRisk(persona: string): PersonaRisk | null {
+    return this.personaRisks.get(persona) ?? null;
+  }
+
+  /** The hooks bound to one loaded entity, by type. */
+  getHooks(kind: HookEntityKind, entity: string): readonly HookType[] {
+    return this.hookRunner.boundTo(kind, entity);
+  }
+
   /** The routers this runtime loaded, in declaration order. */
   getRouterNames(): string[] {
     return [...this.routerDeclarations.keys()];
@@ -4713,26 +7306,18 @@ export class Runtime {
       );
     }
 
-    for (const [index, rule] of declaration.rules.entries()) {
-      if (!rule.route) continue;
-      if (!routerRuleMatches(rule, metadata)) continue;
-      const target = getPersonaRefNameOf(rule.route);
-      return Ok({
-        router: routerName,
-        target,
-        targetKind: this.teams.has(target) ? 'team' : 'persona',
-        rule: index,
-      });
+    // One implementation, shared with the workflow executor's `route(R)`
+    // step (ADR-019): two selections that could drift would be two answers
+    // to "who answers this request".
+    try {
+      return Ok(
+        selectRoute(routerName, declaration, metadata, (name) =>
+          this.teams.has(name)
+        )
+      );
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
     }
-
-    // `fallback` is mandatory and re-checked at load, so this is total.
-    const target = getPersonaRefNameOf(declaration.fallback!);
-    return Ok({
-      router: routerName,
-      target,
-      targetKind: this.teams.has(target) ? 'team' : 'persona',
-      rule: null,
-    });
   }
 
   /**
@@ -4779,6 +7364,10 @@ export class Runtime {
       return Err(new Error(`Unknown persona: ${name}`));
     }
 
+    // A locked persona is active from its installation, its declared state;
+    // activating it from here is refused like every other path (ADR-016 D2).
+    const locked = this.lockRefusal(name, 'activate');
+    if (locked !== null) return Err(locked);
     persona.activate();
     return Ok(persona);
   }
@@ -4792,6 +7381,8 @@ export class Runtime {
       return Err(new Error(`Unknown persona: ${name}`));
     }
 
+    const locked = this.lockRefusal(name, 'deactivate');
+    if (locked !== null) return Err(locked);
     persona.deactivate();
     return Ok(undefined);
   }
@@ -4805,9 +7396,11 @@ export class Runtime {
       return Err(new Error(`Unknown team: ${name}`));
     }
 
+    // Only the members not already active: a locked member is active from its
+    // installation, and activating a team changes nothing about it.
     for (const member of team.getState().members) {
       const persona = this.personas.get(member.id);
-      persona?.activate();
+      if (persona && !persona.getState().active) persona.activate();
     }
 
     return Ok(team);
@@ -4905,6 +7498,19 @@ export class Runtime {
         new WorkflowConfigurationError(`Unknown workflow: ${String(workflow)}`)
       );
     }
+    // A declaration handed in directly never went through `load` or
+    // `saveWorkflow`: it is held to the same rule (ADR-039 D6).
+    if (typeof workflow !== 'string') {
+      try {
+        assertNoRefusedForms(
+          declaration,
+          'Runtime.runWorkflow',
+          (message) => new WorkflowConfigurationError(message)
+        );
+      } catch (error) {
+        return Err(error as WorkflowConfigurationError);
+      }
+    }
 
     if (this.runningWorkflows.size >= this.config.maxWorkflows) {
       return Err(
@@ -4916,6 +7522,23 @@ export class Runtime {
 
     const executor = new WorkflowExecutorImpl({
       verifiers: this.config.verifiers,
+      // `approval(...)` steps decide through the one decision point (ADR-031).
+      approvals: {
+        approver: this.config.approvals ?? null,
+        // The step's own workflow first; a composed workflow's step finds its
+        // decider pinned under the workflow that declares it.
+        agentFor: (workflow, written) => {
+          const own = this.workflowAgents.get(workflow)?.get(written);
+          if (own !== undefined) return own;
+          for (const agents of this.workflowAgents.values()) {
+            const pinned = agents.get(written);
+            if (pinned !== undefined) return pinned;
+          }
+          return null;
+        },
+        audit: this.approvalAudit(),
+        defaultWithinMs: this.config.approvalWithinMs ?? null,
+      },
     });
     executor.setBreakpoints(this.breakpoints);
     const key = `${declaration.id.name}#${++this.workflowRunSequence}`;
@@ -4938,6 +7561,11 @@ export class Runtime {
         {
           ...options,
           workflows: options.workflows ?? this.workflowDeclarations,
+          // A copy, for the reason the cast is one: a `route(R)` step must
+          // dispatch through the table the run started with (ADR-019 D2).
+          routers: options.routers ?? new Map(this.routerDeclarations),
+          // Parallel branches journal in branch order (ADR-020 D1).
+          session: options.session ?? this.session,
         }
       );
     } finally {
@@ -5031,6 +7659,12 @@ export class Runtime {
    * Clear all state
    */
   reset(): void {
+    // Unloading a locked persona is leaving its frame (ADR-016 D2): refused
+    // before anything is cleared. A host done with a sealed runtime drops it.
+    for (const name of this.personas.keys()) {
+      const locked = this.lockRefusal(name, 'reset');
+      if (locked !== null) throw locked;
+    }
     for (const persona of this.personas.values()) {
       persona.deactivate();
     }
@@ -5041,6 +7675,8 @@ export class Runtime {
       this.emit({ type: 'team:disbanded', team: team.getState() });
     }
     this.personas.clear();
+    this.autonomousPersonas.clear();
+    this.personaRisks.clear();
     this.teams.clear();
     this.runningWorkflows.clear();
     this.workflowDeclarations.clear();
@@ -5051,6 +7687,7 @@ export class Runtime {
     this.personaSources.clear();
     this.skillFragments.clear();
     this.capabilityDeclarations.clear();
+    this.interfaceDeclarations.clear();
     this.spawnedCounts.clear();
     this.breakpoints.clear();
   }
@@ -5079,6 +7716,9 @@ export class Runtime {
     }
 
     const instance = this.buildPersona(decl, name, declared);
+    // Built: the window closes, and a locked persona refuses every mutation
+    // path from here (ADR-016 D2).
+    BUILDING.delete(instance);
 
     // Forward events
     instance.on((event) => this.emit(event));
@@ -5112,12 +7752,14 @@ export class Runtime {
     // What this persona effectively is, parent included (ADR-010 D7). The same
     // function the analyzer and the four targets call, so `pcl check` and the
     // runtime cannot disagree about what a declaration means.
-    const effective = resolveEffectivePersona(decl, (parentName) =>
-      this.resolvePersonaDeclaration(parentName, namespace)
+    const effective = resolveEffectivePersona(
+      decl,
+      this.capabilityLookups(namespace)
     );
     this.assertInheritanceSound(name, effective);
     this.assertProvidersExecutable(name, effective);
     this.assertSignature(name, decl, effective);
+    this.assertAuditApplicable(name, decl, effective);
 
     const config = this.composeFragments(
       name,
@@ -5211,11 +7853,15 @@ export class Runtime {
       { ...config, model },
       provider ?? undefined
     );
+    // Open until the caller installs it: a locked persona is still being
+    // built here, and refuses everything once it is in place (ADR-016 D2).
+    BUILDING.add(instance);
     if (!explicit && config.tier && !binding) {
       instance.setUnresolvedTier(config.tier);
     }
 
     instance.setVerifiers(this.config.verifiers ?? null);
+    instance.setResolvers(this.resolverRegistry);
     instance.setTokenBudget(this.tokenBudgetTracker);
     instance.setRequireModelOwnership(
       this.config.requireModelOwnership ?? false
@@ -5225,8 +7871,924 @@ export class Runtime {
       namespace,
       effective
     );
-    instance.setCapabilities(capabilities.declarations, capabilities.handlers);
+    const sessionSettings = this.sessionSettingsFor(
+      name,
+      effective.members.map((entry) => entry.member)
+    );
+    this.assertSessionNotWidened(name, decl, effective, namespace);
+    const declarations = new Map(capabilities.declarations);
+    const handlers = new Map(capabilities.handlers);
+    const implementations = new Map(capabilities.implementations);
+    if (sessionSettings.share !== null && sessionSettings.share.publish.length > 0) {
+      // The governed tool of `share { publish }` (ADR-020 D7, decision D13):
+      // offered and invoked through the one capability path — the tool policy,
+      // the argument and result shapes, the round bound and the audit apply.
+      // A declared capability of that name is refused, never replaced: an AST
+      // that skipped analysis (E_SEMANTIC_083) must not swap a host handler
+      // for the store's.
+      if (declarations.has(SHARE_KNOWLEDGE_TOOL)) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" declares a capability named "${SHARE_KNOWLEDGE_TOOL}", the governed tool share { publish } offers (ADR-020 D7): rename the capability`
+        );
+      }
+      declarations.set(SHARE_KNOWLEDGE_TOOL, shareKnowledgeDeclaration());
+      handlers.set(SHARE_KNOWLEDGE_TOOL, async (args, context) => {
+        const entry = await this.publishKnowledge(
+          context.persona,
+          sessionSettings.share,
+          String(args.topic),
+          String(args.content),
+          'model'
+        );
+        return { id: entry.id };
+      });
+      implementations.set(SHARE_KNOWLEDGE_TOOL, {
+        key: SHARE_KNOWLEDGE_TOOL,
+        from: { kind: 'own', name },
+        replaces: [],
+      });
+    }
+    instance.setCapabilities(declarations, handlers, implementations);
+    instance.bindSession(
+      new PersonaSessionBinding(
+        name,
+        {
+          memory: sessionSettings.memory ?? DEFAULT_MEMORY_SETTINGS,
+          share: sessionSettings.share,
+          cache: sessionSettings.cache,
+        },
+        {
+          conversation: this.session,
+          knowledge: this.knowledge(),
+          longTerm: this.longTermFor(name, sessionSettings.memory),
+        }
+      )
+    );
+    this.assertAccessGoverned(name, config.access ?? null, [
+      ...declarations.values(),
+    ]);
+    this.bindHooks(
+      'persona',
+      name,
+      namespace,
+      effective.members.map((entry) => entry.member),
+      instance.grantedCapabilities(),
+      (tool) => {
+        const own = effective.capabilities.find(
+          (capability) => capability.tool === tool
+        );
+        if (own?.declaration) {
+          return { declaration: own.declaration, key: own.key };
+        }
+        const declaration = this.resolveCapability(tool, namespace);
+        return declaration ? { declaration, key: tool } : null;
+      },
+      instance.getLock() !== null
+    );
+    instance.setHooks(this.hookRunner.sinkFor('persona', name));
+    instance.setAuditGate(
+      this.config.audit
+        ? (effect, type, data) => this.auditIntent(name, effect, type, data)
+        : null
+    );
+    // Checked before the approvals, so a missing key or log is named as
+    // itself; recorded after every check, so no waiver is journalled for a
+    // persona that does not load (ADR-030 D24).
+    const risk = this.checkRisk(name, decl, effective, [
+      ...declarations.values(),
+    ]);
+    instance.setApprovals(
+      this.approvalSetup(
+        name,
+        namespace,
+        decl,
+        effective,
+        instance.grantedCapabilities(),
+        risk.autonomy
+      )
+    );
+    instance.setApprovalDutyProbe(() => this.pinnedBy(name).length > 0);
+    instance.setRiskBypass(this.recordRisk(name, risk));
     return instance;
+  }
+
+  /** A `critical` persona is signed, unless it is autonomous (ADR-030 D23, D24). */
+  private riskRequiresSignature(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): boolean {
+    return (
+      effective.risk?.level === 'critical' &&
+      ownAutonomy(decl)?.state !== 'declared'
+    );
+  }
+
+  /**
+   * What a persona's risk level requires, at load (ADR-030): refused here as
+   * the analyzer refuses it — a `Runtime` can be handed an AST that skipped
+   * it — plus what only the host can prove: an audit log, which nothing
+   * waives. Writes nothing: `recordRisk` does, once every check has passed.
+   */
+  private checkRisk(
+    name: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    capabilities: readonly AST.CapabilityDeclaration[]
+  ): RiskPlan {
+    const refused = refusedRisk(decl.body.members);
+    if (refused !== null) {
+      const prohibited = riskDeclarations(decl.body.members).some((declared) =>
+        PROHIBITED_RISK_SPELLINGS.includes(declared.written.name)
+      );
+      throw new WorkflowConfigurationError(
+        `Persona "${name}": ${refused} (${prohibited ? 'E_SEMANTIC_093' : 'E_SEMANTIC_090'}).`
+      );
+    }
+    const risk = effective.risk;
+    const autonomy = ownAutonomy(decl);
+    const requiring = risk !== null && riskAtLeast(risk.level, 'high');
+    if (autonomy?.state === 'malformed') {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" declares autonomous without a reason (E_SEMANTIC_090).`
+      );
+    }
+    if (autonomy !== null && !requiring) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" is autonomous, and its level requires nothing to waive (E_SEMANTIC_090).`
+      );
+    }
+    if (autonomy !== null && this.config.allowAutonomous !== true) {
+      throw new WorkflowConfigurationError(autonomyWithoutHostKey(name));
+    }
+    const plan = {
+      level: risk?.level ?? null,
+      written: risk?.written ?? null,
+      because: risk?.because ?? null,
+      autonomy: null,
+      waived: [],
+      ungated: [],
+    };
+    if (!requiring) return plan;
+
+    const log = this.config.audit;
+    if (!log) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" is risk ${risk.level}${autonomy !== null ? ' and autonomous' : ''}, and this runtime keeps no audit log. ` +
+          'Create one — createRuntime({ audit: createAuditLog({ sink }) }): the audit is the one requirement nothing waives (ADR-030 D23, D24).'
+      );
+    }
+    const ungated = ungatedWrites(capabilities, effective.access, effective.approvals);
+    const unmet = unmetRequirements(risk.level, {
+      because: risk.because !== null,
+      approval: ungated.length === 0,
+      lock: effective.lock !== null,
+      verify: decl.body.members.some(
+        (member) => member.kind === 'PersonaVerifyDeclaration'
+      ),
+      audit: true,
+      // Verified before the persona was built (`assertSignature`), or waived.
+      signature: true,
+    });
+    if (autonomy === null) {
+      if (unmet.length > 0) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" is risk ${risk.level} and lacks: ` +
+            unmet
+              .map((requirement) =>
+                requirement === 'approval'
+                  ? `approval of ${ungated.join(', ')}`
+                  : `${requirement} (${REQUIREMENT_FIX[requirement]})`
+              )
+              .join('; ') +
+            ' (E_SEMANTIC_091).'
+        );
+      }
+      return plan;
+    }
+
+    const waived: RiskRequirement[] = [...unmet];
+    if (risk.level === 'critical' && !this.config.requireSignatures) {
+      waived.push('signature');
+    }
+    return {
+      ...plan,
+      autonomy: { persona: name, reason: autonomy.reason },
+      waived,
+      ungated,
+    };
+  }
+
+  /**
+   * Installs what `checkRisk` decided: the persona's level for the groups,
+   * and for an autonomous persona every waiver on the audit log — before the
+   * persona exists, so an unwritable log refuses it (fail closed, ADR-029
+   * D3) — then the gate that records each ungated call before it happens.
+   */
+  private recordRisk(
+    name: string,
+    plan: RiskPlan
+  ): ((capability: string) => void) | null {
+    this.autonomousPersonas.delete(name);
+    this.personaRisks.delete(name);
+    if (plan.level === null) return null;
+    this.personaRisks.set(name, {
+      level: plan.level,
+      written: plan.written ?? plan.level,
+      because: plan.because,
+      autonomous:
+        plan.autonomy !== null && this.config.audit
+          ? { reason: plan.autonomy.reason, waived: plan.waived }
+          : null,
+    });
+    const log = this.config.audit;
+    if (plan.autonomy === null || !log) return null;
+
+    const level = plan.level;
+    for (const requirement of plan.waived) {
+      log.intent('risk:bypass', name, {
+        requirement,
+        level,
+        written: plan.written,
+      });
+    }
+    this.autonomousPersonas.add(name);
+    this.emit({
+      type: 'persona:autonomous',
+      persona: name,
+      level,
+      written: plan.written ?? level,
+      waived: plan.waived,
+    });
+    for (const requirement of plan.waived) {
+      this.emit({
+        type: 'persona:requirement-bypassed',
+        persona: name,
+        level,
+        requirement,
+        capability: null,
+      });
+    }
+    if (plan.ungated.length === 0) return null;
+    const ungated = new Set(plan.ungated);
+    return (capability) => {
+      if (!ungated.has(capability)) return;
+      log.intent('risk:bypass', name, {
+        requirement: 'approval',
+        level,
+        capability,
+      });
+      this.emit({
+        type: 'persona:requirement-bypassed',
+        persona: name,
+        level,
+        requirement: 'approval',
+        capability,
+      });
+    };
+  }
+
+  /**
+   * The two keys of the autonomous mode, checked before anything of the
+   * program is loaded (ADR-030 D24): a file key with no host key, or a host
+   * key with nothing to open, refuses the whole program.
+   */
+  private assertAutonomyKeys(statements: readonly AST.Statement[]): void {
+    const declared = autonomousPersonasIn(statements);
+    if (declared.length > 0 && this.config.allowAutonomous !== true) {
+      throw new WorkflowConfigurationError(autonomyWithoutHostKey(declared[0]!));
+    }
+    if (
+      this.config.allowAutonomous === true &&
+      declared.length === 0 &&
+      this.autonomousPersonas.size === 0
+    ) {
+      throw new WorkflowConfigurationError(
+        'This runtime allows autonomous personas (allowAutonomous: true, or pcl run --allow-autonomous), and no persona it loads declares autonomous: "…". ' +
+          'Remove the option: one key alone opens nothing, and an open host key waiting for a file is how a waiver arrives unannounced (ADR-030 D24).'
+      );
+    }
+  }
+
+  /**
+   * A team's or a workflow's level, at load (ADR-030): refused as the
+   * analyzer refuses it — a malformed level, one below what it composes, a
+   * level from high up without its reason.
+   */
+  private assertGroupRisk(
+    kind: 'team' | 'workflow',
+    name: string,
+    members: readonly AST.ASTNode[],
+    composed: readonly string[]
+  ): void {
+    const refused = refusedRisk(members);
+    if (refused !== null) {
+      const prohibited = riskDeclarations(members).some((declared) =>
+        PROHIBITED_RISK_SPELLINGS.includes(declared.written.name)
+      );
+      throw new WorkflowConfigurationError(
+        `${kind === 'team' ? 'Team' : 'Workflow'} "${name}": ${refused} (${prohibited ? 'E_SEMANTIC_093' : 'E_SEMANTIC_090'}).`
+      );
+    }
+    const risk = ownRisk(members);
+    if (risk === null) return;
+    for (const persona of composed) {
+      const level = this.personaRisks.get(persona)?.level;
+      if (level !== undefined && riskRank(risk.level) < riskRank(level)) {
+        throw new WorkflowConfigurationError(
+          `${kind === 'team' ? 'Team' : 'Workflow'} "${name}" declares risk ${risk.level}, below "${persona}" (${level}) (E_SEMANTIC_092).`
+        );
+      }
+    }
+    if (riskAtLeast(risk.level, 'high') && risk.because === null) {
+      throw new WorkflowConfigurationError(
+        `${kind === 'team' ? 'Team' : 'Workflow'} "${name}" is risk ${risk.level} and lacks: because (E_SEMANTIC_091).`
+      );
+    }
+  }
+
+  /**
+   * What a persona's approvals need to run (ADR-031), checked at load as the
+   * analyzer checks it — an AST can reach `load` without analysis — and bound
+   * once. Every refusal here is a decision nobody could have made at the
+   * first call: no approver, no timeout anywhere, no role, an entry that names
+   * nothing the persona can do (which would gate nothing, in silence).
+   *
+   * `autonomy` is what `checkRisk` granted this persona — both keys, and an
+   * audit log to write each bypass to — or null. With it, every entry is
+   * bypassed (ADR-030 D24, user decision D34), so no approver is required:
+   * an unattended host has none to register. The entries are still checked:
+   * the file is the same file whichever host loads it.
+   *
+   * An `agent(P)` entry (ADR-038) needs no host approver: it needs the host's
+   * opt-in (G10), a declared `P` that is neither this persona nor kin (G1) and
+   * only decides (G2), and pins `P`'s effective definition (G5). These are
+   * checked even under autonomy — the file is refused, not merely bypassed.
+   */
+  private approvalSetup(
+    name: string,
+    namespace: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    granted: ReadonlySet<string>,
+    autonomy: AutonomyGrant | null
+  ): ApprovalSetup | null {
+    this.assertApprovalBlocksWellFormed(name, namespace, decl, effective);
+    const policy = effective.approvals;
+    if (policy === null || policy.entries.length === 0) return null;
+
+    const agents = new Map<string, AgentDecider>();
+    for (const entry of policy.entries) {
+      if (entry.decider?.kind !== 'agent' || agents.has(entry.decider.persona)) continue;
+      agents.set(
+        entry.decider.persona,
+        this.pinAgent(entry.decider.persona, namespace, `Persona "${name}"`, {
+          requester: effective,
+          workflowPersonas: null,
+        })
+      );
+    }
+
+    const approver = this.config.approvals ?? null;
+    const asksHost = policy.entries.filter(
+      (entry) => entry.decider !== null && entry.decider.kind !== 'agent'
+    );
+    if (approver === null && autonomy === null && asksHost.length > 0) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" puts ${asksHost.map((entry) => `${entry.kind} ${entry.target}`).join(', ')} under human approval, and no approver is registered. ` +
+          'Pass createRuntime({ approvals }) — in the CLI, run on an interactive terminal (ADR-031 D28). Nothing under approval runs without one.'
+      );
+    }
+    const rules = new Set(
+      (effective.access?.kinds ?? []).flatMap((block) =>
+        block.rules
+          .filter((rule) => rule.named && rule.effect === 'allow')
+          .map((rule) => rule.name)
+      )
+    );
+    for (const entry of policy.entries) {
+      if ((entry.withinMs ?? this.config.approvalWithinMs ?? null) === null) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" puts ${entry.kind} ${entry.target} under approval with no timeout anywhere: not on the entry, not in its approval block, not in the project (E_SEMANTIC_117). PCL never chooses how long a decider has.`
+        );
+      }
+      if (entry.decider === null) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" puts ${entry.kind} ${entry.target} under approval with no decider (E_SEMANTIC_119).`
+        );
+      }
+      if (entry.kind === 'capability' && !granted.has(entry.target)) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" puts capability ${entry.target} under approval, and does not grant it (E_SEMANTIC_095).`
+        );
+      }
+      if (entry.kind === 'rule' && !rules.has(entry.target)) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" puts access rule ${entry.target} under approval, and has no allow rule of that name (E_SEMANTIC_095).`
+        );
+      }
+    }
+
+    return {
+      approver,
+      agents,
+      audit: this.approvalAudit(),
+      autonomy,
+      defaultWithinMs: this.config.approvalWithinMs ?? null,
+    };
+  }
+
+  /**
+   * Every `approval { }` block of the persona and of its ancestors means what
+   * it says (`094`, `118`, `119`), checked at load as the analyzer checks it.
+   * The resolved policy keeps only the entries that read: an entry whose
+   * `within` or decider is malformed is absent from it, so loading anyway
+   * would run that action with no approval at all, and an out-of-range
+   * `default within` would silently become the project's.
+   */
+  private assertApprovalBlocksWellFormed(
+    name: string,
+    namespace: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const levels = [
+      decl,
+      // An unresolvable ancestor is refused earlier, by assertInheritanceSound.
+      ...effective.ancestry.map((ancestor) =>
+        this.resolvePersonaDeclaration(ancestor, namespace)
+      ),
+    ];
+    for (const level of levels) {
+      if (level === null) continue;
+      const [problem] = ownApproval(level)?.problems ?? [];
+      if (problem === undefined) continue;
+      const where =
+        level === decl ? '' : ` in the approval it inherits from "${level.id.name}"`;
+      throw new WorkflowConfigurationError(
+        `Persona "${name}"${where}: ${problem.message} (${approvalProblemCode(problem, 'block')}). ${problem.fix}.`
+      );
+    }
+  }
+
+  /**
+   * The persona `agent(written)` names, checked and pinned (ADR-038): the
+   * host opted in (G10), the name resolves to a declared persona (`120`), it
+   * is not the requester, an ancestor, a descendant (G1, `121`) or a persona
+   * the workflow invokes, and it only decides (G2, `122`). The decider it
+   * returns carries the digest of `P`'s effective definition, which every
+   * decision re-checks and a swap of `P` may not change (G5).
+   */
+  private pinAgent(
+    written: string,
+    namespace: string,
+    who: string,
+    against: {
+      readonly requester: EffectivePersona | null;
+      readonly workflowPersonas: readonly string[] | null;
+    }
+  ): AgentDecider {
+    if (this.config.allowAgentApproval !== true) {
+      throw new WorkflowConfigurationError(
+        `${who} names agent(${written}) to decide an approval, and this runtime does not allow agent deciders. ` +
+          "An agent's decision is a filter, never human oversight: the host opts in with createRuntime({ allowAgentApproval: true }) — in the CLI, pcl run --allow-agent-approval (ADR-038 G10)."
+      );
+    }
+    const key = this.resolvePersonaKey(written, namespace);
+    const decl = this.declarationFor(key);
+    if (key === null || decl === null) {
+      throw new WorkflowConfigurationError(
+        `${who} names agent(${written}), and no persona of that name is declared (E_SEMANTIC_120).`
+      );
+    }
+    const effective = this.agentEffective(key);
+    if (against.requester !== null) {
+      const relation = selfDesignation(against.requester, effective);
+      if (relation !== null) {
+        throw new WorkflowConfigurationError(
+          `${who} names ${relation === 'self' ? 'itself' : `its ${relation} "${key}"`} as agent(${written}) to approve its own actions (E_SEMANTIC_121, ADR-038 G1).`
+        );
+      }
+    }
+    if (
+      against.workflowPersonas !== null &&
+      (against.workflowPersonas.includes(written) || against.workflowPersonas.includes(key))
+    ) {
+      throw new WorkflowConfigurationError(
+        `${who} names agent(${written}) to approve a step, and "${key}" runs in the same workflow (E_SEMANTIC_121, ADR-038 G1).`
+      );
+    }
+    const violations = deciderOnlyViolations(decl, effective);
+    if (violations.length > 0) {
+      throw new WorkflowConfigurationError(
+        `${who} names agent(${written}), and "${key}" does more than decide: ${violations.map((violation) => DECIDER_ONLY_FIX[violation]).join('; ')} (E_SEMANTIC_122, ADR-038 G2).`
+      );
+    }
+    const pinned = this.agentDefinitionDigest(key);
+    return {
+      persona: key,
+      definitionDigest: pinned,
+      decide: async (request, signal) => {
+        const instance = this.personas.get(key);
+        if (!instance || !this.personaDeclarations.has(key)) {
+          throw new Error(`"${key}" is not loaded, so it cannot decide`);
+        }
+        if (this.agentDefinitionDigest(key) !== pinned) {
+          throw new Error(
+            `"${key}" is no longer the definition pinned when it was named to decide (ADR-038 G5)`
+          );
+        }
+        return instance.decideApproval(request, signal);
+      },
+    };
+  }
+
+  /** What a persona is, parent included, as `agent(P)` reads it. */
+  private agentEffective(key: string): EffectivePersona {
+    const decl = this.declarationFor(key)!;
+    const namespace = key.split('::').slice(0, -1).join('::');
+    return resolveEffectivePersona(decl, this.capabilityLookups(namespace));
+  }
+
+  /**
+   * SHA-256 of a persona's effective definition, spans excluded (ADR-038
+   * G5): its own members and its ancestors', its fragments, its access and
+   * approvals — what the persona is, whichever file it was written in.
+   */
+  private agentDefinitionDigest(key: string): string {
+    const effective = this.agentEffective(key);
+    return digestDeclaration({
+      name: effective.name,
+      ancestry: effective.ancestry,
+      members: effective.members.map((entry) => entry.member),
+      requires: effective.requires,
+      access: effective.access,
+      approvals: effective.approvals,
+      lock: effective.lock,
+      risk: effective.risk,
+    });
+  }
+
+  /**
+   * The refusal of a swap of a persona some `agent(P)` names (ADR-038 G5), or
+   * null. Its decisions are attributed to the definition it had when it was
+   * named, so a swap that changes it is refused, whole batch included; the
+   * same definition re-declared — a reload that did not touch it — is no
+   * change. Read under the batch's sources, so "changes" means the new one.
+   */
+  private pinnedSwapRefusal(name: string): WorkflowConfigurationError | null {
+    const pinners = this.pinnedBy(name);
+    if (pinners.length === 0) return null;
+    const pins = [
+      ...[...this.personas.values()].map((instance) => instance.approvalAgentFor(name)),
+      ...[...this.workflowAgents.values()].flatMap((agents) =>
+        [...agents.values()].filter((agent) => agent.persona === name)
+      ),
+    ].filter((agent): agent is AgentDecider => agent !== null);
+    const now = this.agentDefinitionDigest(name);
+    if (pins.every((agent) => agent.definitionDigest === now)) return null;
+    return new WorkflowConfigurationError(
+      `Persona "${name}" decides approvals for ${pinners.join(', ')}, and a persona named to decide is pinned to its definition (ADR-038 G5): ` +
+        'its swap is refused. Build a new runtime from the changed file, or stop naming it in agent(…) first.'
+    );
+  }
+
+  /**
+   * Who names `persona` to decide an approval (ADR-038): the loaded personas
+   * whose `agent(P)` entries pin it, and the workflows whose steps do. What
+   * frames its prompt with the duty, and what refuses its swap or handover
+   * (G5).
+   */
+  private pinnedBy(persona: string): readonly string[] {
+    const by: string[] = [];
+    for (const [name, instance] of this.personas) {
+      if (instance.approvalAgents().includes(persona)) by.push(`persona "${name}"`);
+    }
+    for (const [name, agents] of this.workflowAgents) {
+      if ([...agents.values()].some((agent) => agent.persona === persona)) {
+        by.push(`workflow "${name}"`);
+      }
+    }
+    return by;
+  }
+
+  /**
+   * Where approval decisions are written before the effect (ADR-029 D18).
+   * Every decision, whatever the persona's audit level: who approved is the
+   * record approval exists to leave (ADR-031 D4).
+   */
+  private approvalAudit(): ApprovalAudit | null {
+    const log = this.config.audit;
+    return log ? { intent: (effect, entity, data) => log.intent(effect, entity, data) } : null;
+  }
+
+  /**
+   * The grant `recordRisk` installed for a loaded persona — both keys turned
+   * for it, with a log — or null. Never derived from the host key alone.
+   */
+  private autonomyOf(persona: string): AutonomyGrant | null {
+    const autonomous = this.personaRisks.get(persona)?.autonomous ?? null;
+    return autonomous !== null ? { persona, reason: autonomous.reason } : null;
+  }
+
+  /**
+   * The persona's `audit.auditability` (ADR-029 D6), checked as the analyzer
+   * checks it — an AST can reach `load` without analysis — and recorded for
+   * the audit log. A declared audit level with no log to write to is refused:
+   * running the persona would break the promise its file makes.
+   */
+  private assertAuditApplicable(
+    name: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const problem = auditDeclarationProblems(decl)[0];
+    if (problem) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}": ${problem.message} (${problem.kind === 'malformed' ? 'E_SEMANTIC_087' : 'E_SEMANTIC_088'}).`
+      );
+    }
+    const declared = effective.enforcement.audit;
+    if (declared === null) {
+      this.auditPolicies.delete(name);
+      return;
+    }
+    if (declared.level !== 'none' && !this.config.audit) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" declares audit_level "${declared.level}", and this runtime keeps no audit log. ` +
+          'Create one — createRuntime({ audit: createAuditLog({ sink }) }) — or the declared audit would be a promise nothing keeps (ADR-029).'
+      );
+    }
+    this.auditPolicies.set(name, declared);
+  }
+
+  /**
+   * Binds one entity's hooks (ADR-027), refusing at load what the analyzer
+   * refuses at compile time, for an AST that skipped it: a body (075), a hook
+   * that cannot fire here (076), a target that is not a capability or whose
+   * input is not the payload (077), a capability outside the entity's rights
+   * (078), a duplicate (079), and a capability with no handler.
+   */
+  private bindHooks(
+    kind: HookEntityKind,
+    entity: string,
+    namespace: string,
+    members: readonly AST.ASTNode[],
+    rights: ReadonlySet<string>,
+    /**
+     * What a hook's capability name designates for this entity, and which
+     * implementation runs: a persona's own tool (an inherited
+     * `Searchable::search` is its `search`, ADR-040), a group's top-level
+     * declaration.
+     */
+    target: (
+      name: string
+    ) => { readonly declaration: AST.CapabilityDeclaration; readonly key: string } | null,
+    locked = false
+  ): void {
+    const bound = new Map<HookType, HookBinding>();
+    for (const member of members) {
+      if (member.kind !== 'HookDeclaration') continue;
+      const hook = member as AST.HookDeclaration;
+      const at = `@${hook.hookType}`;
+      const refuse = (why: string, code: string): never => {
+        throw new WorkflowConfigurationError(
+          `${at} on ${kind} "${entity}": ${why} (${code})`
+        );
+      };
+      if (hook.capability === null) {
+        refuse('a hook names a capability and has no body', 'E_SEMANTIC_075');
+      }
+      if (!HOOK_ENTITIES[hook.hookType].includes(kind)) {
+        refuse(`it never fires on a ${kind}`, 'E_SEMANTIC_076');
+      }
+      if (locked && HOOKS_SILENT_WHEN_LOCKED.includes(hook.hookType)) {
+        refuse('it never fires on a locked persona', 'E_SEMANTIC_076');
+      }
+      if (bound.has(hook.hookType)) {
+        refuse('declared twice', 'E_SEMANTIC_079');
+      }
+      const name = hook.capability!.name;
+      const resolved = target(name);
+      if (!resolved) {
+        refuse(`"${name}" is not a loaded capability`, 'E_SEMANTIC_077');
+      }
+      const declaration = resolved!.declaration;
+      const mismatch = hookPayloadMismatch(hook.hookType, kind, declaration);
+      if (mismatch !== null) refuse(`"${name}": ${mismatch}`, 'E_SEMANTIC_077');
+      if (!rights.has(name)) {
+        refuse(
+          `${kind} "${entity}" does not have "${name}" — a hook gains no right`,
+          'E_SEMANTIC_078'
+        );
+      }
+      const handler = this.config.capabilities?.get(resolved!.key);
+      if (!handler) {
+        refuse(
+          `the host has registered no handler for "${resolved!.key}"`,
+          'E_SEMANTIC_077'
+        );
+      }
+      bound.set(hook.hookType, {
+        capability: name,
+        declaration,
+        handler: handler!,
+      });
+    }
+    this.hookRunner.bindAll(kind, entity, bound);
+  }
+
+  /** A group hook's capability: a top-level declaration, run by its own name. */
+  private groupHookTarget(
+    tool: string,
+    namespace: string
+  ): { readonly declaration: AST.CapabilityDeclaration; readonly key: string } | null {
+    const declaration = this.resolveCapability(tool, namespace);
+    return declaration ? { declaration, key: tool } : null;
+  }
+
+  /** What every persona of a group may invoke — a group has no right of its own. */
+  private groupRights(personas: readonly string[]): ReadonlySet<string> {
+    const sets = personas.map(
+      (name) => this.personas.get(name)?.grantedCapabilities() ?? new Set<string>()
+    );
+    const [first, ...rest] = sets;
+    if (first === undefined) return new Set();
+    return new Set([...first].filter((name) => rest.every((set) => set.has(name))));
+  }
+
+  /** The personas of a team, by its loaded members. */
+  private teamPersonaNames(team: string, visiting: Set<string> = new Set()): string[] {
+    if (visiting.has(team)) return [];
+    visiting.add(team);
+    const instance = this.teams.get(team);
+    return (instance?.getState().members ?? []).flatMap((member) =>
+      this.teams.has(member.name)
+        ? this.teamPersonaNames(member.name, visiting)
+        : [member.name]
+    );
+  }
+
+  /**
+   * Every persona a workflow can invoke (ADR-027 D6): steps, team members,
+   * router targets, fallback, escalation persona, composed workflows.
+   */
+  private workflowPersonaNames(
+    decl: AST.WorkflowDeclaration,
+    visiting: Set<string> = new Set()
+  ): string[] {
+    if (visiting.has(decl.id.name)) return [];
+    visiting.add(decl.id.name);
+    const names: string[] = [];
+    const visit = (expr: AST.WorkflowExpression): void => {
+      if (expr.kind === 'WorkflowPersonaRef') {
+        names.push(this.getPersonaRefName(expr.ref) ?? '');
+        if (expr.ref.ref.type === 'qualified') {
+          names.push(...expr.ref.ref.path.parts.map((part) => part.name));
+        }
+      }
+      if (expr.kind === 'WorkflowComposeExpr') {
+        for (const operand of expr.workflows) {
+          if (operand.kind === 'Identifier') names.push(operand.name);
+        }
+      }
+      if (expr.kind === 'WorkflowRouteExpr') {
+        const router = this.routerDeclarations.get(expr.router.name);
+        if (router) names.push(...routerTargets(router));
+      }
+      workflowChildExpressions(expr).forEach(visit);
+    };
+    for (const member of decl.body.members) {
+      if (member.kind === 'WorkflowStepsDeclaration') visit(member.steps);
+      if (member.kind === 'WorkflowFallbackDeclaration') {
+        names.push(this.getPersonaRefName(member.fallback) ?? '');
+      }
+      if (
+        member.kind === 'WorkflowOnFailureDeclaration' &&
+        member.policy.kind === 'FailurePolicyEscalate'
+      ) {
+        names.push(this.getPersonaRefName(member.policy.persona) ?? '');
+      }
+    }
+    const personas: string[] = [];
+    for (const name of new Set(names)) {
+      if (this.personas.has(name)) personas.push(name);
+      else if (this.teams.has(name)) personas.push(...this.teamPersonaNames(name));
+      else {
+        const nested = this.workflowDeclarations.get(name);
+        if (nested) personas.push(...this.workflowPersonaNames(nested, visiting));
+      }
+    }
+    return [...new Set(personas)];
+  }
+
+  /**
+   * Binds the hooks of every team and workflow a program declares, once all
+   * of it is loaded: their rights are their personas', which must exist.
+   */
+  private bindGroupHooks(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const statement of statements) {
+      if (statement.kind === 'ModuleDeclaration') {
+        const module = statement as AST.ModuleDeclaration;
+        const name = module.id.parts.map((part) => part.name).join('::');
+        this.bindGroupHooks(
+          module.body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+        continue;
+      }
+      if (statement.kind === 'TeamDeclaration') {
+        const decl = statement as AST.TeamDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        this.assertGroupRisk(
+          'team',
+          name,
+          decl.body.members,
+          this.teamPersonaNames(name)
+        );
+        this.bindHooks(
+          'team',
+          name,
+          namespace,
+          decl.body.members,
+          this.groupRights(this.teamPersonaNames(name)),
+          (tool) => this.groupHookTarget(tool, namespace)
+        );
+        // Inside the team's build window: a sealed team refuses it otherwise.
+        const team = this.teams.get(name);
+        if (team) {
+          asRuntime(team, () =>
+            team.setHooks(this.hookRunner.sinkFor('team', name))
+          );
+        }
+      }
+      if (statement.kind === 'WorkflowDeclaration') {
+        const decl = statement as AST.WorkflowDeclaration;
+        const name =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        this.assertGroupRisk(
+          'workflow',
+          name,
+          decl.body.members,
+          this.workflowPersonaNames(decl)
+        );
+        this.bindHooks(
+          'workflow',
+          name,
+          namespace,
+          decl.body.members,
+          this.groupRights(this.workflowPersonaNames(decl)),
+          (tool) => this.groupHookTarget(tool, namespace)
+        );
+      }
+    }
+  }
+
+  /**
+   * The load-time half of ADR-015, for an AST that never went through the
+   * analyzer: every resolver and subject verifier the policy names is
+   * registered, and every resource argument of a granted capability has a
+   * block of its kind (`E_SEMANTIC_066`). Each is refused here rather than at
+   * the invocation that would have needed it — a missing check must never be
+   * a check that silently does not happen.
+   *
+   * The policy itself was compiled by the instance's constructor, which
+   * refuses one with any problem.
+   */
+  private assertAccessGoverned(
+    name: string,
+    policy: AccessPolicy | null,
+    capabilities: readonly AST.CapabilityDeclaration[]
+  ): void {
+    for (const id of policy ? policyResolvers(policy) : []) {
+      if (!this.resolverRegistry.has(id)) {
+        const known = this.resolverRegistry.ids();
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" has an access rule resolved by "${id}", which no source provides — ` +
+            `it is not built in, not implemented in the project (capabilities/${id}.resolver.ts), and not registered by the host. ` +
+            (known.length > 0
+              ? `Available resolvers: ${known.join(', ')} (E_SEMANTIC_108).`
+              : 'No resolver is available: pass a ResolverRegistry as RuntimeConfig.resolvers (E_SEMANTIC_108).')
+        );
+      }
+    }
+    for (const subject of policy?.subjects ?? []) {
+      if (!this.config.verifiers?.has(subject.verifier)) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" verifies its request scope with "${subject.verifier}", which the host has not registered. ` +
+            'Register it in the VerifierRegistry passed as RuntimeConfig.verifiers: a subject is a verifier run on the request.'
+        );
+      }
+    }
+    const ungoverned = ungovernedArguments(policy, capabilities)[0];
+    if (ungoverned) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" grants "${ungoverned.capability}", whose argument ${ungoverned.field}: ${ungoverned.type} no ${ungoverned.kind} access block governs — every call would be refused (E_SEMANTIC_066).`
+      );
+    }
   }
 
   /**
@@ -5277,17 +8839,98 @@ export class Runtime {
    */
   canReplacePersonas(
     decls: readonly AST.PersonaDeclaration[],
-    namespace = ''
+    namespace = '',
+    interfaces: readonly InterfaceReplacement[] = []
   ): Result<void, Error> {
     const batch = this.qualifyBatch(decls, namespace);
     if (!batch.ok) return batch;
 
-    return this.withSources(batch.value, () => {
-      this.prepareBatch(batch.value, (name, declaredName, decl) => {
-        this.buildPersona(decl, name, declaredName);
-        return null;
+    return this.withInterfaces(interfaces, () => {
+      const entries = this.withImplementers(batch.value, interfaces);
+      const sourced = this.withSources(entries, () => {
+        this.prepareBatch(entries, (name, declaredName, decl) => {
+          // The same refusal the real swap makes, unaudited: a dry run that
+          // said yes to a swap the real one refuses would be worthless
+          // (ADR-008 D5).
+          const lock = this.personas.get(name)?.getLock() ?? null;
+          if (lock !== null) {
+            throw new LockedPersonaError(name, lock.reason, 'replacePersona');
+          }
+          const pinned = this.pinnedSwapRefusal(name);
+          if (pinned !== null) throw pinned;
+          this.buildPersona(decl, name, declaredName);
+          return null;
+        });
       });
+      if (!sourced.ok) throw sourced.error;
     });
+  }
+
+  /**
+   * The batch, plus every loaded implementer of `interfaces` it does not
+   * declare itself: an interface swap reaches them as a parent's reaches its
+   * children (ADR-010 A1, ADR-040).
+   */
+  private withImplementers(
+    batch: readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[],
+    interfaces: readonly InterfaceReplacement[]
+  ): readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[] {
+    if (interfaces.length === 0) return batch;
+    const declared = new Set(batch.map((entry) => entry.name));
+    return [
+      ...batch,
+      ...this.implementersOf(
+        interfaces.map((replacement) => replacement.declaration.id.name)
+      ).filter((entry) => !declared.has(entry.name)),
+    ];
+  }
+
+  /**
+   * Runs `body` with `interfaces` installed, and puts every previous one back
+   * — the interface counterpart of {@link withSources}, so a refused swap
+   * leaves the interfaces as they were.
+   */
+  private withInterfaces(
+    interfaces: readonly InterfaceReplacement[],
+    body: () => void
+  ): Result<void, Error> {
+    // An interface swapped in with a batch is held to the same rule as the
+    // personas (ADR-039 D6, ADR-040 D5), before anything is installed.
+    try {
+      // The declarations themselves: the walk trusts only AST nodes.
+      assertNoRefusedForms(
+        interfaces.flatMap(({ declaration, capabilities }) => [
+          declaration,
+          ...capabilities,
+        ]),
+        'Runtime.replacePersonas',
+        (message) => new WorkflowConfigurationError(message)
+      );
+    } catch (error) {
+      return Err(error as WorkflowConfigurationError);
+    }
+    const previous = interfaces.map(({ declaration }) => ({
+      name: declaration.id.name,
+      decl: this.interfaceDeclarations.get(declaration.id.name),
+    }));
+    for (const { declaration, capabilities } of interfaces) {
+      this.interfaceCapabilitySets.set(declaration, capabilities);
+      this.interfaceDeclarations.set(declaration.id.name, declaration);
+    }
+    try {
+      body();
+      return Ok(undefined);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      for (const entry of previous) {
+        if (entry.decl !== undefined) {
+          this.interfaceDeclarations.set(entry.name, entry.decl);
+        } else {
+          this.interfaceDeclarations.delete(entry.name);
+        }
+      }
+    }
   }
 
   /**
@@ -5338,6 +8981,20 @@ export class Runtime {
     readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[],
     Error
   > {
+    // A swapped-in declaration is held to what `load` holds a program to
+    // (ADR-039 D6): a decorator, a type parameter or a nested persona is
+    // refused, never installed with the form silently dropped. Here, so the
+    // dry run and the swap cannot disagree.
+    try {
+      assertNoRefusedForms(
+        decls,
+        'Runtime.replacePersonas',
+        (message) => new WorkflowConfigurationError(message)
+      );
+    } catch (error) {
+      return Err(error as WorkflowConfigurationError);
+    }
+
     const entries: { name: string; decl: AST.PersonaDeclaration }[] = [];
     const seen = new Set<string>();
 
@@ -5502,11 +9159,17 @@ export class Runtime {
    */
   replacePersonas(
     decls: readonly AST.PersonaDeclaration[],
-    namespace = ''
+    namespace = '',
+    /**
+     * Interfaces the same file re-declares (ADR-040): installed with the
+     * batch, and every implementer the batch does not declare is rebuilt
+     * against them — or nothing is (ADR-010 A1).
+     */
+    interfaces: readonly InterfaceReplacement[] = []
   ): Result<readonly PersonaSwap[], Error> {
     const batch = this.qualifyBatch(decls, namespace);
     if (!batch.ok) return Err(batch.error);
-    if (batch.value.length === 0) return Ok([]);
+    if (batch.value.length === 0 && interfaces.length === 0) return Ok([]);
 
     // Everything is built before anything is touched, descendants included: a
     // declaration that does not load, or one that would leave a child of a
@@ -5514,16 +9177,32 @@ export class Runtime {
     // (ADR-008 D5, ADR-010 D2).
     let prepared: readonly PreparedSwap[] = [];
     let pulled: ReadonlyMap<string, readonly string[]> = new Map();
-    const built = this.withSources(batch.value, () => {
-      const walked = this.prepareBatch(
-        batch.value,
-        (name, declaredName, decl) => this.prepareSwap(name, declaredName, decl)
-      );
-      prepared = walked.swaps;
-      pulled = walked.children;
+    let entries: readonly {
+      readonly name: string;
+      readonly decl: AST.PersonaDeclaration;
+    }[] = batch.value;
+    const built = this.withInterfaces(interfaces, () => {
+      entries = this.withImplementers(batch.value, interfaces);
+      const sourced = this.withSources(entries, () => {
+        const walked = this.prepareBatch(
+          entries,
+          (name, declaredName, decl) =>
+            this.prepareSwap(name, declaredName, decl)
+        );
+        prepared = walked.swaps;
+        pulled = walked.children;
+      });
+      if (!sourced.ok) throw sourced.error;
     });
     if (!built.ok) return Err(built.error);
 
+    for (const replacement of interfaces) {
+      this.installInterface(
+        replacement.declaration,
+        replacement.capabilities,
+        namespace
+      );
+    }
     const teams = new Map<string, Set<string>>();
     for (const swap of prepared) {
       const touched = this.installSwap(swap);
@@ -5531,7 +9210,7 @@ export class Runtime {
     }
 
     const swaps: PersonaSwap[] = [];
-    for (const { name } of batch.value) {
+    for (const { name } of entries) {
       const self = prepared.find((swap) => swap.name === name)!;
       const children = pulled.get(name) ?? [];
       // Teams of the persona and of everything rebuilt with it: all of them
@@ -5560,6 +9239,558 @@ export class Runtime {
     return Ok(swaps);
   }
 
+  // ── handover (ADR-016 D4–D9) ───────────────────────────────────────────
+
+  /**
+   * Would {@link handover} succeed? Validates every step and computes the
+   * rights delta, changing nothing and emitting nothing (D9).
+   */
+  canHandover(from: string, to: string): Result<HandoverPlan, Error> {
+    try {
+      return Ok(
+        this.prepareHandover(from, to, 'dry-run', new Set([from]), false).plan
+      );
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /**
+   * Hands `from`'s session over to `to`: the sideways move a name-keyed swap
+   * cannot make (ADR-016 D4).
+   *
+   * Refused when `from` is locked — a sealed persona cannot be left. Otherwise
+   * `from`'s judgements (`context`, `facts`) move to `to`, which keeps **its
+   * own** declaration: contract, policies, access rules, tool policy and
+   * session settings are `to`'s, and nothing governing travels with the
+   * state. The conversation itself does not move (ADR-020 D4/D12, decided
+   * 2026-12-07): it stays the session journal's, so an erasure of `from`
+   * never leaves a copy of its words in `to`. The journal records the
+   * handover itself (D1). Statistics stay where they were.
+   *
+   * Permitted whether `to` grants more rights or fewer; never silent: the
+   * delta is in the result and in `persona:handover` (D6). Atomic: everything
+   * is validated and computed before anything changes (D9).
+   */
+  async handover(from: string, to: string): Promise<Result<Handover, Error>> {
+    const started = Date.now();
+    const handoverId = `handover-${generateId()}`;
+    let prepared: PreparedHandover;
+    try {
+      prepared = this.prepareHandover(from, to, handoverId, new Set([from]), true);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    // A human decides before anything moves (ADR-031), and the handover is
+    // prepared again afterwards: the rights the human approved must be the
+    // rights installed, or nothing is.
+    if (prepared.plan.approval !== null) {
+      const refused = await this.approveHandovers([prepared.plan]);
+      if (refused !== null) return Err(refused);
+      try {
+        const again = this.prepareHandover(from, to, handoverId, new Set([from]), true);
+        const changed = this.changedSinceApproval([prepared.plan], [again.plan]);
+        if (changed !== null) return Err(changed);
+        prepared = again;
+      } catch (error) {
+        return Err(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+
+    // Journalled before anything moves (ADR-029 D3): refused, not half-done.
+    try {
+      this.handoverIntent([from, to], { from, to, handoverId });
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    const fromStats = statsOf(prepared.source.getState());
+    const toStats = statsOf(prepared.target.getState());
+    const teams = this.installHandovers([prepared], [prepared.source], [prepared.target]);
+
+    const handover: Handover = {
+      ...prepared.plan,
+      handoverId,
+      locked: false,
+      fromStats,
+      toStats,
+      teams,
+      durationMs: Date.now() - started,
+    };
+    this.emit({ type: 'persona:handover', ...handover });
+    return Ok(handover);
+  }
+
+  /** Would {@link handoverTeam} succeed? Changes and emits nothing (D9). */
+  canHandoverTeam(
+    from: string,
+    to: string,
+    options: TeamHandoverOptions = {}
+  ): Result<TeamHandoverPlan, Error> {
+    try {
+      const prepared = this.prepareTeamHandover(from, to, options, 'dry-run', false);
+      return Ok({ ...prepared.plan, moved: prepared.moved.map((m) => m.plan) });
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /**
+   * Hands team `from` over to team `to` (ADR-016 D7): a member in both keeps
+   * its memory, a mapped member's memory moves to its target as a persona
+   * handover would move it, a member only in `from` is dropped and its memory
+   * discarded — never spread over the others — and a member only in `to`
+   * starts empty. The mapping is stated or absent, never guessed; the team's
+   * configuration is `to`'s own.
+   *
+   * Refused when any member of `from` is locked (D8), and atomic (D9).
+   * Members of `from` that are not in `to` are deactivated, members of `to`
+   * activated; `from` stays loaded, and answers with whichever of its members
+   * are still active.
+   */
+  async handoverTeam(
+    from: string,
+    to: string,
+    options: TeamHandoverOptions = {}
+  ): Promise<Result<TeamHandover, Error>> {
+    const started = Date.now();
+    const handoverId = `handover-${generateId()}`;
+    let prepared: ReturnType<Runtime['prepareTeamHandover']>;
+    try {
+      prepared = this.prepareTeamHandover(from, to, options, handoverId, true);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    // Every member move that gains rights waits for its human (ADR-031),
+    // all before anything moves; then the whole team is prepared again and
+    // must be what was approved.
+    const gated = prepared.moved.map((entry) => entry.plan);
+    if (gated.some((plan) => plan.approval !== null)) {
+      const refused = await this.approveHandovers(gated);
+      if (refused !== null) return Err(refused);
+      try {
+        const again = this.prepareTeamHandover(from, to, options, handoverId, true);
+        const changed = this.changedSinceApproval(
+          gated,
+          again.moved.map((entry) => entry.plan)
+        );
+        if (changed !== null) return Err(changed);
+        prepared = again;
+      } catch (error) {
+        return Err(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+
+    // Journalled before anything moves (ADR-029 D3): refused, not half-done.
+    try {
+      this.handoverIntent(
+        prepared.moved.flatMap((entry) => [entry.plan.from, entry.plan.to]),
+        { team: from, to, handoverId, members: prepared.moved.length }
+      );
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
+    const stats = new Map(
+      prepared.moved.flatMap((entry) => [
+        [entry.source.getState().name, statsOf(entry.source.getState())],
+        [entry.target.getState().name, statsOf(entry.target.getState())],
+      ])
+    );
+    const teams = this.installHandovers(
+      prepared.moved,
+      prepared.leaving,
+      prepared.joining
+    );
+
+    const durationMs = Date.now() - started;
+    const moved: Handover[] = prepared.moved.map((entry) => ({
+      ...entry.plan,
+      handoverId,
+      locked: false,
+      fromStats: stats.get(entry.plan.from)!,
+      toStats: stats.get(entry.plan.to)!,
+      teams,
+      durationMs,
+    }));
+    for (const member of moved) this.emit({ type: 'persona:handover', ...member });
+
+    const handover: TeamHandover = {
+      ...prepared.plan,
+      handoverId,
+      moved,
+      durationMs,
+    };
+    this.emit({ type: 'team:handover', ...handover });
+    return Ok(handover);
+  }
+
+  /**
+   * The decisions `handover gaining` asks for (ADR-031), one per plan that
+   * needs one, through the single decision point. The first not obtained
+   * refuses the whole handover, before anything moved.
+   */
+  private async approveHandovers(
+    plans: readonly HandoverPlan[]
+  ): Promise<HandoverRefusedError | null> {
+    for (const plan of plans) {
+      if (plan.approval === null) continue;
+      const withinMs = plan.approval.withinMs ?? this.config.approvalWithinMs ?? null;
+      const subject = { from: plan.from, to: plan.to, rights: plan.rights };
+      const written = plan.approval.decider;
+      // `agent(P)` is the source's pinned decider (ADR-038 G5), never one
+      // resolved now.
+      const agent =
+        written?.kind === 'agent'
+          ? (this.personas.get(plan.from)?.approvalAgent(written.persona) ?? null)
+          : null;
+      const decider: ApprovalDecider | null =
+        agent !== null ? { kind: 'agent', persona: agent.persona } : written;
+      const reachable = withinMs !== null && decider !== null;
+      const outcome = await obtainApproval(
+        {
+          approver: reachable ? (this.config.approvals ?? null) : null,
+          agent: reachable ? agent : null,
+          audit: this.approvalAudit(),
+          // `handover gaining` is the source's entry, so the source's grant
+          // decides; the receiver's never travels (ADR-031 D8).
+          autonomy: this.autonomyOf(plan.from),
+          emit: (event) => this.emit(event),
+        },
+        approvalRequest(
+          plan.from,
+          null,
+          { kind: 'handover', target: HANDOVER_CONDITION },
+          decider,
+          withinMs ?? 0,
+          subject,
+          `hand ${plan.from} over to ${plan.to}, gaining ${plan.rights.gained.length} right(s)`
+        )
+      );
+      if (!outcome.approved) {
+        return new HandoverRefusedError(
+          plan.from,
+          plan.to,
+          'not-approved',
+          `it gains rights, and ${outcome.reason}`
+        );
+      }
+    }
+    return null;
+  }
+
+  /** A handover whose rights moved while a human was deciding is refused. */
+  private changedSinceApproval(
+    approved: readonly HandoverPlan[],
+    now: readonly HandoverPlan[]
+  ): HandoverRefusedError | null {
+    const digest = (plans: readonly HandoverPlan[]) =>
+      approvalSubjectDigest(
+        plans.map((plan) => ({ from: plan.from, to: plan.to, rights: plan.rights }))
+      );
+    if (digest(approved) === digest(now)) return null;
+    const first = approved[0]!;
+    return new HandoverRefusedError(
+      first.from,
+      first.to,
+      'changed',
+      'the rights changed while a human was deciding; ask again for what would be installed now'
+    );
+  }
+
+  /**
+   * Validates one persona handover and computes what it moves, installing
+   * nothing. `released` names the instances whose memory this same operation
+   * empties — the only ones a target may hold memory and still be one.
+   * `audit` is false for a dry run, which refuses without emitting.
+   */
+  private prepareHandover(
+    from: string,
+    to: string,
+    handoverId: string,
+    released: ReadonlySet<string>,
+    audit: boolean
+  ): PreparedHandover {
+    const source = this.personas.get(from);
+    if (!source) {
+      throw new HandoverRefusedError(from, to, 'unknown', `"${from}" is not loaded`);
+    }
+    if (from === to) {
+      throw new HandoverRefusedError(from, to, 'same', 'a persona cannot hand over to itself');
+    }
+
+    // D4.1, the user's decision and the lock's whole point.
+    const lock = source.getLock();
+    if (lock !== null) {
+      if (audit) this.lockRefusal(from, 'handover');
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'locked',
+        `"${from}" is locked${lock.reason !== null ? ` (${lock.reason})` : ''}, and a sealed persona cannot be left`
+      );
+    }
+
+    // A persona some `agent(P)` names decides with no history (ADR-038 G3,
+    // G5): handing a session to it would give it one, and handing its own
+    // away would let a decider be replaced by what it hands over to.
+    for (const pinned of [from, to]) {
+      const by = this.pinnedBy(pinned);
+      if (by.length > 0) {
+        throw new HandoverRefusedError(
+          from,
+          to,
+          'pinned-decider',
+          `"${pinned}" decides approvals for ${by.join(', ')}, and a persona named to decide takes no part in a handover`
+        );
+      }
+    }
+
+    // The target is a persona loaded from its own declaration — never a
+    // spawned copy, which owns none, and never a name nothing declares.
+    const target = this.personas.get(to);
+    if (!target || !this.personaDeclarations.has(to)) {
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'unknown',
+        target
+          ? `"${to}" is a spawned copy, not a persona loaded from a declaration`
+          : `"${to}" is not loaded`
+      );
+    }
+    // Moving judgements into a persona that holds some would discard one
+    // side's silently, or mix two facts nobody wrote under the same key
+    // (ADR-020 D4/D12). The conversation is no longer copied, so a target
+    // that only holds its own history is no longer a reason to refuse.
+    if (holdsMemory(target.getState()) && !released.has(to)) {
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'target-holds-judgements',
+        `"${to}" already holds judgements (facts/context); hand them over or clear them first — a handover never discards them silently`
+      );
+    }
+
+    const sourceState = source.getState();
+    const moved = handoverMemory(sourceState.memory);
+
+    const rights = rightsDelta(
+      {
+        toolPolicy: sourceState.config.manifestPolicy?.toolPolicy ?? null,
+        offered: source.describeCapabilities().offered,
+        access: sourceState.config.access,
+      },
+      {
+        toolPolicy: target.getState().config.manifestPolicy?.toolPolicy ?? null,
+        offered: target.describeCapabilities().offered,
+        access: target.getState().config.access,
+      }
+    );
+
+    // `handover gaining` (ADR-031): a delta that gains rights — or that PCL
+    // cannot decide, which is never read as no gain — waits for a human.
+    const gaining = approvalFor(
+      sourceState.config.approvals,
+      'handover',
+      HANDOVER_CONDITION
+    );
+    const approval =
+      gaining !== null &&
+      (rights.gained.length > 0 || rights.undecided.length > 0)
+        ? { decider: gaining.decider, withinMs: gaining.withinMs }
+        : null;
+
+    return {
+      plan: {
+        from,
+        to,
+        memoryMessages: moved.memory.shortTerm.length,
+        droppedMessages: moved.dropped,
+        contextKeys: moved.memory.context.size,
+        factKeys: moved.memory.facts.size,
+        rights,
+        approval,
+      },
+      source,
+      target,
+      memory: moved.memory,
+      handoverId,
+    };
+  }
+
+  /**
+   * Validates a team handover and computes every member move, installing
+   * nothing (ADR-016 D7, D8).
+   */
+  private prepareTeamHandover(
+    from: string,
+    to: string,
+    options: TeamHandoverOptions,
+    handoverId: string,
+    audit: boolean
+  ): {
+    readonly plan: Omit<TeamHandoverPlan, 'moved'>;
+    readonly moved: readonly PreparedHandover[];
+    readonly leaving: readonly PersonaInstance[];
+    readonly joining: readonly PersonaInstance[];
+  } {
+    const source = this.teams.get(from);
+    const target = this.teams.get(to);
+    if (!source || !target) {
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'unknown',
+        `team "${!source ? from : to}" is not loaded`
+      );
+    }
+    if (from === to) {
+      throw new HandoverRefusedError(from, to, 'same', 'a team cannot hand over to itself');
+    }
+
+    // D8: a locked member seals its team, or the team would be the way to
+    // leave the member behind.
+    const seal = source.sealedBy();
+    if (seal !== null) {
+      if (audit) this.sealRefusal(source, 'handoverTeam');
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'team-sealed',
+        `member "${seal.persona}" is locked${seal.lock.reason !== null ? ` (${seal.lock.reason})` : ''}, and a locked member seals its team`
+      );
+    }
+
+    const fromMembers = source.getState().members.map((member) => member.name);
+    const toMembers = target.getState().members.map((member) => member.name);
+    const map = options.map ?? {};
+
+    for (const [member, destination] of Object.entries(map)) {
+      if (!fromMembers.includes(member)) {
+        throw new HandoverRefusedError(
+          from,
+          to,
+          'unknown-member',
+          `the mapping names "${member}", which is not a member of "${from}" (members: ${fromMembers.join(', ')})`
+        );
+      }
+      if (!toMembers.includes(destination)) {
+        throw new HandoverRefusedError(
+          from,
+          to,
+          'unknown-member',
+          `the mapping sends "${member}" to "${destination}", which is not a member of "${to}" (members: ${toMembers.join(', ')})`
+        );
+      }
+    }
+
+    const kept: string[] = [];
+    const pairs: [string, string][] = [];
+    const dropped: string[] = [];
+    for (const member of fromMembers) {
+      const destination =
+        map[member] ?? (toMembers.includes(member) ? member : undefined);
+      if (destination === undefined) dropped.push(member);
+      else if (destination === member) kept.push(member);
+      else pairs.push([member, destination]);
+    }
+
+    // One destination receives one transcript: two arriving at the same
+    // member would be the silent merge D7 refuses.
+    const destinations = [...kept, ...pairs.map(([, destination]) => destination)];
+    const twice = destinations.find(
+      (name, index) => destinations.indexOf(name) !== index
+    );
+    if (twice !== undefined) {
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'invalid-mapping',
+        `"${twice}" would receive two members' memory; map each member of "${from}" to a different member of "${to}"`
+      );
+    }
+
+    const released = new Set([...pairs.map(([member]) => member), ...dropped]);
+    const moved = pairs.map(([member, destination]) =>
+      this.prepareHandover(member, destination, handoverId, released, audit)
+    );
+
+    const started = toMembers.filter((member) => !destinations.includes(member));
+    for (const member of started) {
+      const instance = this.personas.get(member);
+      if (instance && holdsMemory(instance.getState()) && !released.has(member)) {
+        throw new HandoverRefusedError(
+          from,
+          to,
+          'target-holds-judgements',
+          `"${member}" joins "${to}" holding judgements it would have to discard; clear them or map a member of "${from}" to it`
+        );
+      }
+    }
+
+    const instances = (names: readonly string[]) =>
+      names
+        .map((name) => this.personas.get(name))
+        .filter((instance): instance is PersonaInstance => instance !== undefined);
+
+    return {
+      plan: { from, to, kept, dropped, started },
+      moved,
+      // Released whole: a moved member's memory now lives in its target, a
+      // dropped member's is discarded. Deactivated unless `to` still has it.
+      leaving: instances([...pairs.map(([member]) => member), ...dropped]),
+      joining: instances(toMembers),
+    };
+  }
+
+  /**
+   * Installs prepared handovers: empties and deactivates what is left, fills
+   * and activates what is joined. Nothing here can fail — every check ran in
+   * the prepare step — and every change goes through the build window, never
+   * a public path. Returns the teams refreshed.
+   */
+  private installHandovers(
+    moved: readonly PreparedHandover[],
+    leaving: readonly PersonaInstance[],
+    joining: readonly PersonaInstance[]
+  ): string[] {
+    const staying = new Set(joining);
+    // Write the target's disk copy before anything on the source is touched
+    // (ADR-020 D4 disk persistence, decided 2026-12-07): a source release
+    // that ran first and then failed to persist on the target would lose the
+    // judgements outright, the one direction this must never fail toward.
+    for (const entry of moved) {
+      asRuntime(entry.target, () => {
+        entry.target.receiveHandover(entry.memory);
+        entry.target.persistJudgementsToDisk();
+      });
+      this.session.recordHandover(
+        entry.plan.from,
+        entry.plan.to,
+        entry.handoverId
+      );
+    }
+    for (const instance of leaving) {
+      asRuntime(instance, () => {
+        instance.releaseMemory();
+        instance.releaseJudgementsFromDisk();
+        if (!staying.has(instance)) instance.deactivate();
+      });
+    }
+    for (const instance of joining) {
+      if (!instance.getState().active) asRuntime(instance, () => instance.activate());
+    }
+
+    const teams = new Set<string>();
+    for (const instance of new Set([...leaving, ...joining])) {
+      for (const team of this.refreshTeams(instance.getState().name)) teams.add(team);
+    }
+    return [...teams].sort();
+  }
+
   /**
    * Builds the replacement for one loaded instance and carries over everything
    * the file does not own. Installs nothing; throws if the declaration cannot
@@ -5572,6 +9803,14 @@ export class Runtime {
   ): PreparedSwap {
     const old = this.personas.get(name);
     if (!old) throw new Error(`Unknown persona: ${name}`);
+    // A locked persona is not re-declarable, and neither is a locked
+    // descendant a parent's swap would rebuild: the whole batch is refused,
+    // and a hot reload reports it rather than skipping it (ADR-016 D2).
+    const locked = this.lockRefusal(name, 'replacePersona');
+    if (locked !== null) throw locked;
+
+    const pinned = this.pinnedSwapRefusal(name);
+    if (pinned !== null) throw pinned;
 
     const before = old.getState();
     const from = declarationDigest(this.personaDeclarations.get(name) ?? null);
@@ -5622,6 +9861,11 @@ export class Runtime {
       factsData: Object.fromEntries(before.memory.facts),
     });
     if (!restored.ok) throw restored.error;
+    // A declaration that now locks the persona brings it to its declared
+    // state, active, while it is still being built.
+    if (replacement.getLock() !== null && !replacement.getState().active) {
+      replacement.activate();
+    }
 
     return {
       name,
@@ -5640,6 +9884,7 @@ export class Runtime {
 
   /** Installs a prepared rebuild. Returns the teams it had to refresh. */
   private installSwap(prepared: PreparedSwap): readonly string[] {
+    BUILDING.delete(prepared.instance);
     prepared.instance.on((event) => this.emit(event));
     this.personas.set(prepared.name, prepared.instance);
     if (prepared.declared) {
@@ -5673,7 +9918,10 @@ export class Runtime {
           (instance): instance is PersonaInstance => instance !== undefined
         );
 
-      team.setMembers(members, state.primary?.name);
+      // The runtime's own refresh, not a change of who is in the team: the
+      // same members in the same order, their states renewed. A team a locked
+      // member seals refuses a host's `setMembers`, not this (ADR-016 D8).
+      asRuntime(team, () => team.setMembers(members, state.primary?.name));
       touched.push(state.name);
     }
 
@@ -5703,9 +9951,20 @@ export class Runtime {
       onViolation?: ViolationPolicy;
       onStream?: StreamPolicy;
       inheritedFrom?: string[];
+      access?: AccessPolicy | null;
+      lock?: PersonaLock | null;
+      approvals?: ApprovalPolicy | null;
     } = {};
 
     config.inheritedFrom = [...effective.ancestry];
+    // The seal, resolved across the ancestry by the same function the analyzer
+    // reads (ADR-016 D3): a child of a locked parent is locked.
+    config.lock = effective.lock;
+    // What needs a human (ADR-031), narrowed across the ancestry.
+    config.approvals = effective.approvals;
+    // Narrowed across the ancestry by the one resolution the analyzer and the
+    // targets also call (ADR-015 D8).
+    config.access = effective.access;
 
     // The **effective** members: an inherited property, skill, tag or constraint
     // is applied here exactly as an own one is (ADR-010 D3), and a contract
@@ -5817,9 +10076,10 @@ export class Runtime {
           const block = member as AST.SkillBlock;
           // Union, not assignment: a parent's block and the child's both
           // contribute (ADR-010 D3), and a persona may declare several.
-          const items = block.items
-            .filter((i) => i.kind === 'StringSkill')
-            .map((i) => (i as { value: string }).value);
+          // Both spellings, as the compiled prompt reads them: keeping the
+          // quoted one only made `skills { review }` absent from the prompt
+          // the runtime applies and present in `pcl gen --target prompt`.
+          const items = block.items.map(skillItemName);
           config.skills = [
             ...(config.skills ?? []),
             ...items.filter((item) => !(config.skills ?? []).includes(item)),
@@ -5921,13 +10181,24 @@ export class Runtime {
     const name =
       namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
 
+    // `load` refuses this before anything moves; repeated here for a team
+    // loaded by any other path (ADR-016 D8).
+    const existing = this.teams.get(name);
+    if (existing !== undefined && existing.sealedBy() !== null) {
+      throw this.sealRefusal(existing, 'load');
+    }
+
     if (this.teams.size >= this.config.maxTeams) {
       throw new Error(`Maximum teams reached: ${this.config.maxTeams}`);
     }
 
     // Collect team members
     let memberNames: string[] = [];
-    let mergeMode: MergeMode = 'primary';
+    let mergeMode: MergeMode | 'custom' = 'primary';
+    let mergeStrategy: string | null = null;
+    let debate: DebateSettings | null = null;
+    let topic: string | null = null;
+    let timeoutMs: number | null = null;
     let primaryName: string | null = null;
     let quorum: { required: number; total: number } | null = null;
     let conflictOrder: string[] = [];
@@ -5968,6 +10239,35 @@ export class Runtime {
               );
             }
             mergeMode = mergeDecl.mode.mode;
+          } else if (mergeDecl.mode.kind === 'CustomMergeMode') {
+            mergeStrategy = this.customMergeStrategy(
+              decl.id.name,
+              mergeDecl.mode,
+              namespace
+            );
+            mergeMode = 'custom';
+          } else if (mergeDecl.mode.kind === 'MergeModeWithArguments') {
+            // The analyzer's reading, shared (`readMergeArguments`): only
+            // `debate(rounds: N, consensus: x)` is applied, and any argument
+            // it refuses fails the load rather than being dropped.
+            const read = readMergeArguments(mergeDecl.mode);
+            const problem = read.problems[0];
+            if (problem !== undefined || read.debate === null) {
+              throw new WorkflowConfigurationError(
+                `Team "${decl.id.name}" writes merge: ${mergeDecl.mode.mode}(…) that cannot run (E_SEMANTIC_081): ` +
+                  `${problem?.message ?? 'only merge: debate takes arguments'}. ${problem?.fix ?? ''}`.trim()
+              );
+            }
+            mergeMode = 'debate';
+            debate = read.debate;
+          } else {
+            // `merge: { mode: … }` had no case here at all, so the team kept
+            // the default and merged by `primary` whatever the block said.
+            // Refused, as the analyzer refuses it (E_SEMANTIC_081).
+            throw new WorkflowConfigurationError(
+              `Team "${decl.id.name}" declares a merge configuration block, which this runtime does not apply. ` +
+                'Write the mode itself (merge: debate), and weights in a weights { } block.'
+            );
           }
           break;
         }
@@ -6025,6 +10325,30 @@ export class Runtime {
           };
           break;
         }
+
+        case 'TeamTopicDeclaration': {
+          // Read by `merge: debate`; settable only by a command until it had
+          // a file spelling (ADR-028 D7).
+          topic = member.topic.value;
+          break;
+        }
+
+        case 'TeamTimeoutDeclaration': {
+          // Re-checked here as the analyzer checks it: an unanalysed AST must
+          // not hand a member a zero or unbounded budget.
+          const ms = durationToMs(member.duration);
+          if (
+            !Number.isFinite(ms) ||
+            ms < WORKFLOW_TIMEOUT_LIMITS_MS.min ||
+            ms > WORKFLOW_TIMEOUT_LIMITS_MS.max
+          ) {
+            throw new WorkflowConfigurationError(
+              `Team "${decl.id.name}" declares timeout ${member.duration.value}${member.duration.unit}, outside 1ms–24h (E_SEMANTIC_019)`
+            );
+          }
+          timeoutMs = ms;
+          break;
+        }
       }
     }
 
@@ -6067,10 +10391,14 @@ export class Runtime {
 
     const teamConfig: Partial<TeamConfig> = {
       mergeMode,
+      mergeStrategy,
+      debate,
       ...(quorum ? { quorum } : {}),
       ...(conflictOrder.length > 0 ? { conflictOrder } : {}),
       ...(Object.keys(delegates).length > 0 ? { delegates } : {}),
       ...(weights.length > 0 ? { weights: new Map(weights) } : {}),
+      ...(topic !== null ? { topic } : {}),
+      ...(timeoutMs !== null ? { timeout: timeoutMs } : {}),
     };
 
     const instance = new TeamInstance(
@@ -6078,14 +10406,46 @@ export class Runtime {
       name,
       memberInstances,
       teamConfig,
-      primaryName ?? undefined
+      primaryName ?? undefined,
+      // The one map a project's `capabilities/` folder and a host's handlers
+      // converge on (ADR-026 D4): a strategy is found where a capability is.
+      this.config.capabilities ?? new Map()
     );
 
     // Forward events
     instance.on((event) => this.emit(event));
+    this.bindTeamAudit(instance);
 
+    instance.setSession(this.session);
     this.teams.set(name, instance);
     this.emit({ type: 'team:formed', team: instance.getState() });
+  }
+
+  /**
+   * The strategy a `merge: custom(Name)` names, checked as the analyzer
+   * checks it (ADR-028): an AST can reach `load` without analysis, so the
+   * refusals that matter at run time are repeated here, each failing closed.
+   */
+  private customMergeStrategy(
+    team: string,
+    mode: AST.CustomMergeModeNode,
+    namespace: string
+  ): string {
+    if (mode.strategy === null || mode.argumentCount !== 1) {
+      throw new WorkflowConfigurationError(
+        `Team "${team}" declares a custom merge that names no single strategy. Write merge: custom(Name).`
+      );
+    }
+    const strategy = mode.strategy.name;
+    if (this.resolveCapability(strategy, namespace) !== null) {
+      throw new WorkflowConfigurationError(
+        `Team "${team}" names "${strategy}" as its merge strategy, and "${strategy}" is also a declared capability. ` +
+          'One name carries one role (E_SEMANTIC_081).'
+      );
+    }
+    // Whether a handler exists is checked by `TeamInstance` itself, so a team
+    // built by hand through `createTeam` is held to the same rule.
+    return strategy;
   }
 
   private loadRouter(decl: AST.RouterDeclaration, namespace = ''): void {
@@ -6114,7 +10474,77 @@ export class Runtime {
     if (this.workflowDeclarations.has(name)) {
       throw new Error(`Duplicate workflow: ${name}`);
     }
+    const agents = this.assertApprovalStepsDecidable(name, namespace, decl);
     this.workflowDeclarations.set(name, decl);
+    this.workflowAgents.set(name, agents);
+  }
+
+  /**
+   * Every `approval(...)` step of a workflow can be decided (ADR-031,
+   * ADR-038): a decider is named, a timeout is known, and the decider can be
+   * reached — the host's approver for `role` and `requester`, a pinned
+   * persona for `agent(P)`. Refused at load, as an unregistered verifier is —
+   * a run that reached the step and then refused would have spent every step
+   * before it on nothing. Returns the pinned agents.
+   */
+  private assertApprovalStepsDecidable(
+    name: string,
+    namespace: string,
+    decl: AST.WorkflowDeclaration
+  ): ReadonlyMap<string, AgentDecider> {
+    for (const step of workflowApprovalSteps(decl)) {
+      const label = `approval("${step.reason.value}")`;
+      if (step.decider === null) {
+        throw new WorkflowConfigurationError(
+          `Workflow "${name}" holds at ${label} with no decider (E_SEMANTIC_119).`
+        );
+      }
+      // The executor would otherwise wait for an out-of-range `within`, or
+      // fall back to the project's for one with no unit.
+      const [problem] = approvalStepProblems(step);
+      if (problem !== undefined) {
+        throw new WorkflowConfigurationError(
+          `Workflow "${name}" holds at ${label}: ${problem.message} (${approvalProblemCode(problem, 'step')}). ${problem.fix}.`
+        );
+      }
+      if (step.decider.kind !== 'ApprovalAgent' && this.config.approvals === undefined) {
+        throw new WorkflowConfigurationError(
+          `Workflow "${name}" holds at ${label} for a human decision, and no approver is registered. ` +
+            'Pass createRuntime({ approvals }) — in the CLI, run on an interactive terminal (ADR-031 D28).'
+        );
+      }
+      if (step.within === null && this.config.approvalWithinMs === undefined) {
+        throw new WorkflowConfigurationError(
+          `Workflow "${name}" holds at ${label} with no timeout anywhere (E_SEMANTIC_117). PCL never chooses how long a decider has.`
+        );
+      }
+    }
+    return this.pinWorkflowAgents(name, namespace, decl);
+  }
+
+  /** The personas a workflow's `agent(P)` steps name, checked and pinned (ADR-038). */
+  private pinWorkflowAgents(
+    name: string,
+    namespace: string,
+    decl: AST.WorkflowDeclaration
+  ): ReadonlyMap<string, AgentDecider> {
+    const agents = new Map<string, AgentDecider>();
+    const invoked = workflowDirectPersonas(decl).map(
+      (persona) => this.resolvePersonaKey(persona, namespace) ?? persona
+    );
+    for (const step of workflowApprovalSteps(decl)) {
+      if (step.decider?.kind !== 'ApprovalAgent') continue;
+      const written = step.decider.persona.name;
+      if (agents.has(written)) continue;
+      agents.set(
+        written,
+        this.pinAgent(written, namespace, `Workflow "${name}"`, {
+          requester: null,
+          workflowPersonas: invoked,
+        })
+      );
+    }
+    return agents;
   }
 
   /**
@@ -6125,13 +10555,25 @@ export class Runtime {
    * can report "saved" or "replaced" rather than a uniform success.
    */
   saveWorkflow(decl: AST.WorkflowDeclaration): { replaced: boolean } {
+    // A saved workflow is held to what `load` holds a program to (ADR-039
+    // D6): a decorator or a type parameter is refused before it is stored.
+    assertNoRefusedForms(
+      decl,
+      'Runtime.saveWorkflow',
+      (message) => new WorkflowConfigurationError(message)
+    );
+    // A saved workflow names its agent deciders under the same checks a
+    // loaded one does (ADR-038): pinned before anything is replaced.
+    const agents = this.pinWorkflowAgents(decl.id.name, '', decl);
     const replaced = this.workflowDeclarations.has(decl.id.name);
     this.workflowDeclarations.set(decl.id.name, decl);
+    this.workflowAgents.set(decl.id.name, agents);
     return { replaced };
   }
 
   /** Forgets a workflow declaration. False when there was none. */
   deleteWorkflow(name: string): boolean {
+    this.workflowAgents.delete(name);
     return this.workflowDeclarations.delete(name);
   }
 
@@ -6223,6 +10665,8 @@ export class Runtime {
   unloadTeam(name: string): boolean {
     const team = this.teams.get(name);
     if (!team) return false;
+    // Unloading a sealed team strands its locked member (ADR-016 D8).
+    if (team.sealedBy() !== null) throw this.sealRefusal(team, 'unloadTeam');
     this.teams.delete(name);
     this.emit({ type: 'team:disbanded', team: team.getState() });
     return true;
@@ -6234,10 +10678,235 @@ export class Runtime {
    * The instance is constructed by the caller; the runtime owns registration
    * and event forwarding.
    */
+  /**
+   * A persona's `memory { }`, `share { }` and `cache:` (ADR-020), read as the
+   * analyzer reads them. An AST that skipped analysis is refused here on any
+   * error the analyzer would have reported (`E_SEMANTIC_082`…`084`).
+   */
+  private sessionSettingsFor(
+    persona: string,
+    members: readonly AST.PersonaMember[]
+  ): SessionSettings {
+    const read = readSessionSettings(members);
+    const problem = read.problems.find(
+      (p) => p.kind === 'memory' || p.kind === 'share' || p.kind === 'cache'
+    );
+    if (problem !== undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares ${problem.kind === 'cache' ? 'cache:' : `${problem.kind} { }`} that cannot be applied: ${problem.message}`
+      );
+    }
+    if (read.share !== null && this.config.knowledgeStore === undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares share { } and no knowledge store was given: ` +
+          'pass RuntimeConfig.knowledgeStore — shared knowledge lives in the host\u2019s store, never in this process'
+      );
+    }
+    if (read.memory?.store !== null && read.memory?.store !== undefined && this.config.memoryStore === undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares memory { store: disk(…) } and no memory directory was given: ` +
+          'pass RuntimeConfig.memoryStore (pcl run and pcl session pass <project>/.pcl/memory)'
+      );
+    }
+    return read;
+  }
+
+  /**
+   * A child sees and shares at most what its parent does (ADR-020 D10,
+   * ADR-010 D5) — re-checked here for an AST that skipped the analyzer, where
+   * the same `wideningOf` answers E_SEMANTIC_082 / 083.
+   */
+  private assertSessionNotWidened(
+    persona: string,
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    namespace: string
+  ): void {
+    const parentName = effective.ancestry[0];
+    if (parentName === undefined) return;
+    const parent = this.resolvePersonaDeclaration(parentName, namespace);
+    if (parent === null) return;
+    const parentEffective = resolveEffectivePersona(
+      parent,
+      this.capabilityLookups(namespace)
+    );
+    const [widening] = wideningOf(
+      readSessionSettings(parentEffective.members.map((e) => e.member)),
+      readSessionSettings(decl.body.members)
+    );
+    if (widening !== undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" ${widening.message} ("${parentName}"): a child sees and shares at most what its parent does ` +
+          `(${widening.kind === 'memory' ? 'E_SEMANTIC_082' : 'E_SEMANTIC_083'})`
+      );
+    }
+  }
+
+  private knowledgeSharing: KnowledgeSharing | null = null;
+
+  /** The governed layer over the host's store, built once. */
+  private knowledge(): KnowledgeSharing | null {
+    if (this.config.knowledgeStore === undefined) return null;
+    this.knowledgeSharing ??= new KnowledgeSharing(
+      this.config.knowledgeStore,
+      this.sessionId
+    );
+    return this.knowledgeSharing;
+  }
+
+  /**
+   * The long-term store of one persona under `store: disk(…)`, or null. One
+   * per persona, because encryption at rest is declared per persona.
+   */
+  private longTermFor(
+    persona: string,
+    memory: MemorySettings | null
+  ): MemoryStorage | null {
+    if (memory?.store == null || this.config.memoryStore === undefined) {
+      return null;
+    }
+    try {
+      return new MemoryStorage(
+        { ttl: memory.store.retainMs },
+        new DiskMemoryPersistence({
+          directory: this.config.memoryStore.directory,
+          root: this.config.memoryStore.root,
+          key: this.config.memoryStore.key,
+          plaintext: memory.store.plaintext,
+        })
+      );
+    } catch (error) {
+      throw new WorkflowConfigurationError(
+        `Persona "${persona}" declares memory { store: disk(…) } that cannot be opened: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  private async publishKnowledge(
+    persona: string,
+    settings: ShareSettings | null,
+    topic: string,
+    content: string,
+    source: 'model' | 'host'
+  ): Promise<SharedKnowledge> {
+    const knowledge = this.knowledge();
+    if (knowledge === null) {
+      throw new KnowledgeShareError(
+        'No knowledge store was given: pass RuntimeConfig.knowledgeStore'
+      );
+    }
+    const entry = await knowledge.publish({
+      persona,
+      settings,
+      topic,
+      content,
+      source,
+    });
+    this.emit({
+      type: 'knowledge:shared',
+      persona,
+      topic,
+      source,
+      id: entry.id,
+    });
+    return entry;
+  }
+
+  /**
+   * The host's way to publish to `share { }` (ADR-020 D7, decision D13): the
+   * same validation and the same audit as the model's `share_knowledge` —
+   * the persona must declare the topic under `publish`.
+   */
+  async share(
+    persona: string,
+    topic: string,
+    content: string
+  ): Promise<Result<SharedKnowledge, Error>> {
+    const instance = this.personas.get(persona);
+    if (instance === undefined) {
+      return Err(new Error(`Unknown persona: ${persona}`));
+    }
+    try {
+      return Ok(
+        await this.publishKnowledge(
+          persona,
+          instance.sessionSettings()?.share ?? null,
+          topic,
+          content,
+          'host'
+        )
+      );
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  /**
+   * Erasure (ADR-020 D8, GDPR art. 17). `{ persona }` erases one persona: its
+   * conversation, its judgements in memory and on disk, its journal entries,
+   * its cached responses and what it published. `'session'` erases every
+   * persona and the whole journal. Announced by `session:forgotten`.
+   */
+  async forget(
+    scope: { readonly persona: string } | 'session'
+  ): Promise<Result<void, Error>> {
+    const names =
+      scope === 'session' ? [...this.personas.keys()] : [scope.persona];
+    const totals = {
+      conversation: 0,
+      judgements: 0,
+      sessionEntries: 0,
+      sharedEntries: 0,
+      cachedResponses: 0,
+    };
+    for (const name of names) {
+      const instance = this.personas.get(name);
+      if (instance === undefined) {
+        return Err(new Error(`Unknown persona: ${name}`));
+      }
+      const erased = await instance.forget();
+      totals.conversation += erased.conversation;
+      totals.judgements += erased.judgements;
+      totals.sessionEntries += erased.sessionEntries;
+      totals.sharedEntries += erased.sharedEntries;
+      totals.cachedResponses += erased.cachedResponses;
+    }
+    if (scope === 'session') totals.sessionEntries += this.session.clear();
+    this.emit({
+      type: 'session:forgotten',
+      scope: scope === 'session' ? 'session' : 'persona',
+      persona: scope === 'session' ? null : scope.persona,
+      ...totals,
+    });
+    return Ok(undefined);
+  }
+
+  /** The session journal, read-only (ADR-020 D1). */
+  getSession(): SessionConversation {
+    return this.session;
+  }
+
   registerTeam(team: TeamInstance): void {
+    team.setSession(this.session);
+    // Registering under the name of a sealed team would replace it (D8).
+    const existing = this.teams.get(team.getState().name);
+    if (existing !== undefined && existing.sealedBy() !== null) {
+      throw this.sealRefusal(existing, 'registerTeam');
+    }
     team.on((event) => this.emit(event));
+    this.bindTeamAudit(team);
     this.teams.set(team.getState().name, team);
     this.emit({ type: 'team:formed', team: team.getState() });
+  }
+
+  /** A team journals its custom merges under the host's floor (ADR-029). */
+  private bindTeamAudit(team: TeamInstance): void {
+    const name = team.getState().name;
+    team.setAuditGate(
+      this.config.audit
+        ? (effect, type, data) => this.auditIntent(name, effect, type, data)
+        : null
+    );
   }
 
   /**
@@ -6257,6 +10926,16 @@ export class Runtime {
     if (memberNames.length === 0) {
       return Err(new Error(`Team "${name}" needs at least one member`));
     }
+    // A custom merge runs project code; which code runs is declared in the
+    // file and nowhere else (ADR-028 D9). A command arranges personas and
+    // picks among built-in modes — it never selects an implementation.
+    if (config.mergeMode === 'custom' || config.mergeStrategy) {
+      return Err(
+        new Error(
+          `Team "${name}": a custom merge is declared in a file (merge: custom(Name)), never selected by a command`
+        )
+      );
+    }
 
     const unknown = memberNames.filter((member) => !this.personas.has(member));
     if (unknown.length > 0) {
@@ -6272,6 +10951,11 @@ export class Runtime {
     const existing = this.teams.get(name);
 
     if (existing) {
+      // Refused before either change, so a sealed team is never half
+      // reconfigured (ADR-016 D8).
+      if (existing.sealedBy() !== null) {
+        return Err(this.sealRefusal(existing, 'composeTeam'));
+      }
       existing.configure(config);
       existing.setMembers(members, primaryName);
       return Ok(existing);
@@ -6299,7 +10983,86 @@ export class Runtime {
     return null;
   }
 
+  /**
+   * The audit policy an entity runs under (ADR-029 D6): the strictest of the
+   * host's floor and what the persona declares. A team, a workflow or a
+   * command follows the floor.
+   */
+  private auditPolicyOf(entity: string | null): AuditPolicy {
+    const log = this.config.audit!;
+    const declared = entity === null ? null : this.auditPolicies.get(entity);
+    return declared ? strictest(log.floor, declared) : log.floor;
+  }
+
+  /**
+   * Journals an effect of `entity` before it happens, when its policy records
+   * the event its outcome will be. Throws `AuditUnavailableError`.
+   */
+  private auditIntent(
+    entity: string | null,
+    effect: string,
+    type: string,
+    data: Readonly<Record<string, unknown>>
+  ): void {
+    const log = this.config.audit;
+    if (!log || !records(this.auditPolicyOf(entity), type)) return;
+    log.intent(effect, entity, data);
+  }
+
+  /**
+   * A handover concerns every persona it moves state between: it is
+   * journalled when any of them asks for it, under the strictest of them.
+   */
+  private handoverIntent(
+    personas: readonly string[],
+    data: Readonly<Record<string, unknown>>
+  ): void {
+    if (!this.config.audit) return;
+    const recording = personas.find((persona) =>
+      records(this.auditPolicyOf(persona), 'persona:handover')
+    );
+    if (recording === undefined) return;
+    this.auditIntent(recording, 'handover', 'persona:handover', data);
+  }
+
+  /**
+   * Journals an event's outcome, as the minimised summary every logger gets.
+   * A write that fails leaves the log failed — every later intent is refused —
+   * and is reported as an `error` event to the handlers, never to the log.
+   */
+  private journal(event: RuntimeEvent): void {
+    const log = this.config.audit;
+    if (!log) return;
+    const summary = describeRuntimeEvent(event);
+    // Every persona the event concerns — a handover has two — and the
+    // strictest of their policies applies.
+    const concerned = ['persona', 'from', 'to', 'team']
+      .map((key) => summary.data[key])
+      .filter((value): value is string => typeof value === 'string');
+    const entity = concerned[0] ?? null;
+    const policy = concerned
+      .map((name) => this.auditPolicyOf(name))
+      .reduce(strictest, this.auditPolicyOf(null));
+    try {
+      log.event(event.type, entity, summary.data, policy);
+    } catch (error) {
+      if (event.type === 'error') return;
+      dispatchRuntimeEvent(
+        this.eventHandlers,
+        {
+          type: 'error',
+          error: error instanceof Error ? error : new Error(String(error)),
+          context: { event: event.type, audit: 'unavailable' },
+        },
+        (handlerError) => console.error('Event handler error:', handlerError)
+      );
+    }
+  }
+
   private emit(event: RuntimeEvent): void {
+    // On disk before any handler sees it (ADR-029): a handler that acts on an
+    // event acts on one the log already holds.
+    this.journal(event);
     dispatchRuntimeEvent(this.eventHandlers, event, (error, failed) => {
       // A handler that fails on an error event must not trigger another one.
       if (failed.type === 'error') {
@@ -6312,6 +11075,9 @@ export class Runtime {
         context: { event: failed.type },
       });
     });
+    // The `post` hooks this event triggers (ADR-027 D2). After the handlers,
+    // so an observer sees the event before anything a hook does.
+    this.hookRunner.observe(event);
   }
 }
 
@@ -6430,6 +11196,38 @@ export function createPersona(
 /**
  * Create a team instance
  */
+/**
+ * A session binding for a persona built outside a `Runtime` — the TypeScript
+ * target's (ADR-020). `memory { }` and `cache:` work on their own; `share { }`
+ * and `memory { store: disk(…) }` need a host's stores, so they are refused
+ * here rather than run without them: build the persona with `createRuntime`
+ * and `RuntimeConfig.knowledgeStore` / `memoryStore`.
+ */
+export function createSessionBinding(
+  persona: string,
+  settings: {
+    readonly memory: MemorySettings | null;
+    readonly share: ShareSettings | null;
+    readonly cache: PersonaSessionSettings['cache'];
+  }
+): PersonaSessionBinding {
+  if (settings.share !== null || settings.memory?.store != null) {
+    throw new WorkflowConfigurationError(
+      `Persona "${persona}" declares ${settings.share !== null ? 'share { }' : 'memory { store: disk(…) }'}, which needs a host's store: ` +
+        'load it with createRuntime and RuntimeConfig.knowledgeStore / memoryStore'
+    );
+  }
+  return new PersonaSessionBinding(
+    persona,
+    {
+      memory: settings.memory ?? DEFAULT_MEMORY_SETTINGS,
+      share: null,
+      cache: settings.cache,
+    },
+    { conversation: new SessionConversation(), knowledge: null, longTerm: null }
+  );
+}
+
 export function createTeam(
   id: string,
   name: string,
@@ -6442,9 +11240,14 @@ export function createTeam(
    * express a declared lead at all — `TeamInstance` has accepted one since the
    * loader started reading `primary:`.
    */
-  primaryName?: string
+  primaryName?: string,
+  /**
+   * Implementations a `mergeMode: 'custom'` team may name in `mergeStrategy`
+   * (ADR-028) — typically the host's `RuntimeConfig.capabilities` map.
+   */
+  strategies?: ReadonlyMap<string, CapabilityHandler>
 ): TeamInstance {
-  return new TeamInstance(id, name, members, config, primaryName);
+  return new TeamInstance(id, name, members, config, primaryName, strategies);
 }
 
 // Export async & concurrency utilities
@@ -6490,6 +11293,14 @@ export type {
   WorkflowPolicies,
 } from './workflow/policies.js';
 export { computeBackoffDelay } from './workflow/backoff.js';
+// Resource authorization (ADR-015): what a host registers, and what it reads.
+export { ResolverRegistry } from './access.js';
+export type {
+  AccessDecisionRecord,
+  ResolverRequest,
+  ResolverVerdict,
+  ResourceResolver,
+} from './access.js';
 export type { BackoffPolicy, BackoffStrategy } from './workflow/backoff.js';
 
 /** A command named for the event stream: the family and its sub-command. */
@@ -6497,4 +11308,13 @@ function describeCommand(statement: AST.CommandStatement): string {
   const body = statement.command;
   const sub = 'subKind' in body ? `:${String(body.subKind)}` : '';
   return `${body.kind.replace('Command', '').toLowerCase()}${sub}`;
+}
+
+/** The refusal of a file key turned without the host's (ADR-030 D24). */
+function autonomyWithoutHostKey(persona: string): string {
+  return (
+    `Persona "${persona}" declares autonomous, and this runtime does not allow autonomous personas. ` +
+    'The mode needs two keys — the declaration in the file, and the host\'s createRuntime({ allowAutonomous: true }) ' +
+    '(pcl run --allow-autonomous). Turn the second only where no human is meant to approve (ADR-030 D24).'
+  );
 }

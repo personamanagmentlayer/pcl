@@ -18,6 +18,7 @@ import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { RegistryManager } from '../../src/registry/manager';
 import { MemoryBackend } from '../../src/registry/backends/memory';
 import { ArtifactType } from '../../src/registry/interfaces';
+import { diagnosticsOf } from '../helpers/diagnostics';
 
 const PROGRAM = `
 persona Auditor { intent: "review a diff" skills: ["review"] }
@@ -316,7 +317,7 @@ workflow Broken { steps: Auditor }
 
     expect(result.ok).toBe(true);
     const parsed = parse(String(result.data?.text));
-    expect(parsed.ok).toBe(true);
+    expect(diagnosticsOf(parsed)).toEqual([]);
   });
 });
 

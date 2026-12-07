@@ -11,6 +11,7 @@ import {
   PERSONA_TIERS,
   TONES,
   VERBOSITY_LEVELS,
+  WORKFLOW_PROPERTY_NAMES,
 } from '../types';
 import { PCLKeyword, PCLKeywordCategory } from './completion-types';
 
@@ -125,12 +126,6 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
     keyword: 'pub',
     category: PCLKeywordCategory.Visibility,
     documentation: 'Make a declaration public (accessible from outside)',
-    detail: 'Visibility modifier',
-  },
-  {
-    keyword: 'priv',
-    category: PCLKeywordCategory.Visibility,
-    documentation: 'Make a declaration private (internal use only)',
     detail: 'Visibility modifier',
   },
 
@@ -254,6 +249,10 @@ export const PERSONA_PROPERTIES: string[] = [
   'skills',
   'constraints',
   'tags',
+  // ADR-020: what the persona sees of the session, what it shares, its cache.
+  'memory',
+  'share',
+  'cache',
   'name',
   'version',
   'description',
@@ -290,10 +289,15 @@ export const TEAM_PROPERTIES: string[] = [
   'conflict',
 ];
 
+/**
+ * What a workflow body accepts: its structural members and the closed
+ * property vocabulary (`WORKFLOW_PROPERTY_NAMES`, E_SEMANTIC_105). `name` is
+ * not offered: nothing reads it — the declaration's identifier is the name.
+ */
 export const WORKFLOW_PROPERTIES: string[] = [
-  'name',
-  'version',
-  'metadata',
+  ...WORKFLOW_PROPERTY_NAMES,
+  'input',
+  'output',
   'steps',
   'timeout',
   'retry',
@@ -301,6 +305,7 @@ export const WORKFLOW_PROPERTIES: string[] = [
   'when',
   'gates',
   'on_failure',
+  'request',
 ];
 
 export const SKILL_PROPERTIES: string[] = [

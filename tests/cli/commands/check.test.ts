@@ -91,7 +91,9 @@ describe('pcl check', () => {
 
   it('passes with warnings by default and fails on them with --strict', () => {
     const file = writeSource(
-      'persona Assistant {\n  maxTokens: Int\n  constraints { maxTokens <= 8000 }\n}\n'
+      // A key nothing reads: `maxTokens: Int` with no value is an error now,
+      // since the runtime reads `maxTokens` only from a value.
+      'persona Assistant {\n  budget: Int\n  constraints { budget <= 8000 }\n}\n'
     );
 
     expect(checkCommand(file)).toBe(0);

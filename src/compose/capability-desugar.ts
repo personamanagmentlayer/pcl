@@ -11,9 +11,10 @@
  * was `throw new Error("Not implemented")`.
  *
  * After this rewrite **no consumer sees a `fn`**: a top-level `fn` has become a
- * `CapabilityDeclaration`, and a persona's `fn` has become a declaration plus an
- * entry in that persona's `capabilities: [...]` (D3). Nothing downstream needs
- * to learn a second spelling.
+ * `CapabilityDeclaration`, a persona's `fn` has become a declaration plus an
+ * entry in that persona's `capabilities: [...]` (D3), and an interface's `fn`
+ * a declaration keyed by the interface, which its implementers inherit
+ * (ADR-040). Nothing downstream needs to learn a second spelling.
  *
  * Pure: the only lookup that touches a disk — does this project implement that
  * name — is supplied by the caller as a `CapabilityImplementationResolver`, so
@@ -28,6 +29,13 @@
  */
 
 import type * as AST from '../ast';
+import { assertNoRefusedForms } from './refused-forms';
+import {
+  implementationKey,
+  inheritedToolNames,
+  keyOf,
+  type CapabilityLookups,
+} from './capability-identity';
 import {
   CAPABILITY_SCALAR_TYPES,
   type CapabilityImplementationResolver,
@@ -42,13 +50,40 @@ import {
  * place, and this module stays testable without a diagnostic bag.
  */
 export type FnProblem =
-  /** A body in the file — `E_SEMANTIC_060`. The calculation lives in the project. */
-  | { readonly kind: 'body'; readonly name: string; readonly span: Span }
-  /** `async`, a type parameter or a decorator on a signature — `E_SEMANTIC_065`. */
+  /**
+   * A body in the file — `E_SEMANTIC_060`. The calculation lives in the
+   * project, at the path the key names (`Searchable::search` →
+   * `capabilities/Searchable/search.ts`, ADR-040).
+   */
+  | {
+      readonly kind: 'body';
+      readonly name: string;
+      readonly key: string;
+      readonly span: Span;
+    }
+  /**
+   * `async` or a modifier on a signature — `E_SEMANTIC_065`. A type parameter
+   * and a decorator are refused for every declaration alike, `fn` included
+   * (`E_SEMANTIC_125`, `124`; ADR-039), by `./refused-forms`.
+   */
   | {
       readonly kind: 'modifier';
       readonly name: string;
       readonly modifier: string;
+      readonly span: Span;
+    }
+  /**
+   * `override fn x` with nothing to redefine — `E_SEMANTIC_133` (ADR-040
+   * addendum). `owner` is where the `fn` is written; `inherited` the tool
+   * names the persona does inherit, so a typo can be pointed at.
+   */
+  | {
+      readonly kind: 'override-without-inherited';
+      readonly name: string;
+      readonly owner:
+        | { readonly kind: 'file' }
+        | { readonly kind: 'persona' | 'interface'; readonly name: string };
+      readonly inherited: readonly string[];
       readonly span: Span;
     }
   /** No `-> …`: nothing would validate the host's result — `E_SEMANTIC_043`. */
@@ -84,6 +119,12 @@ export type FnProblem =
       readonly name: string;
       readonly alias: string;
       readonly resolved: string;
+      /**
+       * The generic alias the chain reached, when that is why it left the
+       * vocabulary: a schema has no type parameters, and saying so is a
+       * different fix from "use a scalar".
+       */
+      readonly generic: string | null;
       readonly span: Span;
     }
   /** A `fn` and a `capability` of one name — `E_SEMANTIC_062`. */
@@ -96,7 +137,21 @@ export type FnProblem =
   | {
       readonly kind: 'no-implementation';
       readonly name: string;
+      /** The implementation key, `name` or `Owner::name` (ADR-040). */
+      readonly key: string;
       readonly candidates: readonly string[];
+      /**
+       * For an owned key: the files the **bare** name resolves to. A persona
+       * whose `fn` became an override, or a `fn` moved into an interface,
+       * leaves its old `capabilities/<name>.*` behind, and that file
+       * implements a different capability — the message says so.
+       */
+      readonly stale: readonly string[];
+      /** Why the key is owned: an interface declares it, or it overrides. */
+      readonly owner: {
+        readonly kind: 'persona' | 'interface';
+        readonly name: string;
+      } | null;
       readonly span: Span;
     }
   /** Several implementations: refused, never arbitrated by precedence (D4). */
@@ -144,9 +199,9 @@ function describeType(type: AST.TypeNode): string {
 /**
  * Collects every `type X = …` a signature may name.
  *
- * Generic aliases are left out rather than mis-resolved: a shape is a JSON
- * schema, and a schema has no type parameters. A signature naming one lands on
- * `alias-outside-vocabulary`, which says so.
+ * Generic aliases are collected too, so that a signature naming one is
+ * refused **as** generic: a shape is a JSON schema, and a schema has no type
+ * parameters. `resolveType` never follows one.
  */
 function collectAliases(statements: readonly AST.Statement[]): AliasTable {
   const table = new Map<string, AST.TypeDeclaration>();
@@ -154,7 +209,7 @@ function collectAliases(statements: readonly AST.Statement[]): AliasTable {
     for (const statement of list) {
       if (statement.kind === 'TypeDeclaration') {
         const decl = statement as AST.TypeDeclaration;
-        if (decl.typeParameters.length === 0 && !table.has(decl.id.name)) {
+        if (!table.has(decl.id.name)) {
           table.set(decl.id.name, decl);
         }
         continue;
@@ -193,6 +248,7 @@ type Resolution =
       readonly kind: 'outside';
       readonly alias: string;
       readonly resolved: string;
+      readonly generic: string | null;
     };
 
 /**
@@ -214,7 +270,20 @@ function resolveType(
 
   const alias = aliases.get(name);
   if (!alias) {
-    return { kind: 'outside', alias: name, resolved: describeType(type) };
+    return {
+      kind: 'outside',
+      alias: name,
+      resolved: describeType(type),
+      generic: null,
+    };
+  }
+  if (alias.typeParameters.length > 0) {
+    return {
+      kind: 'outside',
+      alias: name,
+      resolved: describeType(type),
+      generic: name,
+    };
   }
   if (seen.has(name)) return { kind: 'cycle', alias: name };
 
@@ -222,7 +291,12 @@ function resolveType(
   if (next.kind === 'outside') {
     // The alias is the name the author wrote, so it is the name the message
     // carries — not the innermost type they never mentioned.
-    return { kind: 'outside', alias: name, resolved: next.resolved };
+    return {
+      kind: 'outside',
+      alias: name,
+      resolved: next.resolved,
+      generic: next.generic,
+    };
   }
   return next;
 }
@@ -240,10 +314,8 @@ function field(
 /** The signature of a `fn`, whichever node carried it. */
 interface Signature {
   readonly id: AST.Identifier;
-  readonly decorators: readonly AST.Decorator[];
   readonly modifiers: readonly AST.Modifier[];
   readonly async: boolean;
-  readonly typeParameters: readonly AST.TypeParameter[];
   readonly parameters: readonly AST.Parameter[];
   readonly returnType: AST.TypeNode | null;
   readonly body: AST.BlockStatement | null;
@@ -255,10 +327,8 @@ function signatureOf(
 ): Signature {
   return {
     id: decl.kind === 'FunctionDeclaration' ? decl.id : decl.name,
-    decorators: decl.decorators,
     modifiers: decl.modifiers,
     async: decl.async,
-    typeParameters: decl.typeParameters,
     parameters: decl.parameters,
     returnType: decl.returnType,
     body: decl.body,
@@ -335,6 +405,7 @@ function inputShape(
         name,
         alias: resolved.alias,
         resolved: resolved.resolved,
+        generic: resolved.generic,
         span: parameter.span,
       });
       continue;
@@ -395,6 +466,7 @@ function outputShape(
         name,
         alias: resolved.alias,
         resolved: resolved.resolved,
+        generic: resolved.generic,
         span: signature.returnType.span,
       });
       return null;
@@ -450,6 +522,7 @@ function outputShape(
         name,
         alias: resolved.alias,
         resolved: resolved.resolved,
+        generic: resolved.generic,
         span: property.span,
       });
       continue;
@@ -472,9 +545,9 @@ function outputShape(
  * What a `fn` carries that a signature may not.
  *
  * `async` because a capability invocation is asynchronous by construction and
- * the keyword would suggest a choice the author does not have; a type parameter
- * because a schema has none; a decorator because nothing consumes one here and
- * ADR-025 D4 refuses a construct without a consumer.
+ * the keyword would suggest a choice the author does not have. A type
+ * parameter and a decorator are not asked here: they are refused on every
+ * declaration under one code each (ADR-039), and a `fn` is one of them.
  */
 function refusedModifiers(signature: Signature, problems: FnProblem[]): void {
   const name = signature.id.name;
@@ -487,8 +560,13 @@ function refusedModifiers(signature: Signature, problems: FnProblem[]): void {
     });
   }
   for (const modifier of signature.modifiers) {
-    if (modifier.type === 'async') continue; // already named above
+    // A persona member's `async` arrives here as a modifier, not as the flag.
+    if (modifier.type === 'async' && signature.async) continue;
     if (modifier.type === 'pub') continue; // visibility is a declaration's own
+    // Refused for every declaration alike, by the analyzer (E_SEMANTIC_106).
+    if (modifier.type === 'priv') continue;
+    // A claim checked against what is inherited, by `checkOverride`.
+    if (modifier.type === 'override') continue;
     problems.push({
       kind: 'modifier',
       name,
@@ -496,22 +574,34 @@ function refusedModifiers(signature: Signature, problems: FnProblem[]): void {
       span: modifier.span,
     });
   }
-  for (const parameter of signature.typeParameters) {
-    problems.push({
-      kind: 'modifier',
-      name,
-      modifier: `type parameter ${parameter.name.name}`,
-      span: parameter.span,
-    });
-  }
-  for (const decorator of signature.decorators) {
-    problems.push({
-      kind: 'modifier',
-      name,
-      modifier: 'a decorator',
-      span: decorator.span,
-    });
-  }
+}
+
+/**
+ * `override` is optional before a `fn` that redefines (ADR-040 addendum), and
+ * the program is the same with or without it. Written where nothing is
+ * redefined, it asserts a structure the program does not have — and the
+ * moment a parent's `fn` is renamed, the child's would silently become a new
+ * bare capability with another implementation file — so it is refused.
+ */
+function checkOverride(
+  signature: Signature,
+  origin: AST.CapabilityOrigin,
+  inherited: readonly string[],
+  problems: FnProblem[]
+): void {
+  const marker = signature.modifiers.find((m) => m.type === 'override');
+  if (!marker) return;
+  if (origin.kind === 'persona' && origin.redefines) return;
+  problems.push({
+    kind: 'override-without-inherited',
+    name: signature.id.name,
+    owner:
+      origin.kind === 'file'
+        ? { kind: 'file' }
+        : { kind: origin.kind, name: origin.name.name },
+    inherited,
+    span: marker.span,
+  });
 }
 
 /**
@@ -520,18 +610,25 @@ function refusedModifiers(signature: Signature, problems: FnProblem[]): void {
  * Null is returned only when the shapes could not be built: a refused modifier
  * is reported *and* the declaration still produced, so one misplaced `async`
  * does not cascade into "unknown capability" on every persona that names it.
+ *
+ * `override` never reaches the declaration: it changes nothing, so a marked
+ * and an unmarked override produce the same capability, digest included.
  */
 function capabilityFrom(
   decl: AST.FunctionDeclaration | AST.MethodDeclaration,
   aliases: AliasTable,
-  problems: FnProblem[]
+  problems: FnProblem[],
+  origin: AST.CapabilityOrigin,
+  inherited: readonly string[] = []
 ): AST.CapabilityDeclaration | null {
   const signature = signatureOf(decl);
+  checkOverride(signature, origin, inherited, problems);
 
   if (signature.body !== null) {
     problems.push({
       kind: 'body',
       name: signature.id.name,
+      key: keyOf(origin, signature.id.name),
       span: signature.body.span,
     });
   }
@@ -551,23 +648,31 @@ function capabilityFrom(
     description: null,
     input,
     output,
+    origin,
     span: signature.span,
   };
 }
 
-/** `capabilities: [...]` with one more name, or a new block carrying it. */
+/**
+ * `capabilities: [...]` with more names, or a new block carrying them. A name
+ * is the implementation key's parts: `[search]`, or `[Archivist, search]` for
+ * a `fn` that redefines one the persona inherits (ADR-040).
+ */
 function grantTo(
   members: readonly AST.PersonaMember[],
-  names: readonly AST.Identifier[]
+  names: readonly (readonly AST.Identifier[])[]
 ): readonly AST.PersonaMember[] {
   if (names.length === 0) return members;
 
-  const references: AST.TypeReference[] = names.map((name) => ({
-    kind: 'TypeReference',
-    typeName: { kind: 'QualifiedIdentifier', parts: [name], span: name.span },
-    typeArguments: [],
-    span: name.span,
-  }));
+  const references: AST.TypeReference[] = names.map((parts) => {
+    const span = parts[parts.length - 1]!.span;
+    return {
+      kind: 'TypeReference',
+      typeName: { kind: 'QualifiedIdentifier', parts: [...parts], span },
+      typeArguments: [],
+      span,
+    };
+  });
 
   const index = members.findIndex(
     (member) => member.kind === 'PersonaCapabilitiesDeclaration'
@@ -576,7 +681,7 @@ function grantTo(
     const block: AST.PersonaCapabilitiesDeclaration = {
       kind: 'PersonaCapabilitiesDeclaration',
       capabilities: references,
-      span: names[0]!.span,
+      span: references[0]!.span,
     };
     return [...members, block];
   }
@@ -602,6 +707,7 @@ function rewritePersona(
   aliases: AliasTable,
   problems: FnProblem[],
   hoisted: AST.CapabilityDeclaration[],
+  lookups: CapabilityLookups,
   /**
    * Grant a `fn` even when its shapes could not be built here. True only for
    * {@link desugarPersona}, which sees no `type` aliases and must not lose a
@@ -610,37 +716,42 @@ function rewritePersona(
   grantUnbuilt = false
 ): AST.PersonaDeclaration {
   const kept: AST.PersonaMember[] = [];
-  const granted: AST.Identifier[] = [];
+  const granted: (readonly AST.Identifier[])[] = [];
+  // Asked only when there is a `fn` to key: phase 1 of ADR-040 reads the
+  // declarations as written, so whether this `fn` overrides is known before
+  // any key exists — and an override is keyed by the persona, never by name.
+  let inherited: ReadonlySet<string> | null = null;
+  let inheritedList: readonly string[] = [];
 
   for (const member of decl.body.members) {
     if (member.kind === 'MethodDeclaration') {
       const method = member as AST.MethodDeclaration;
-      const capability = capabilityFrom(method, aliases, problems);
+      if (inherited === null) {
+        inherited = inheritedToolNames(decl, lookups);
+        inheritedList = [...inherited].sort();
+      }
+      const redefines = inherited.has(method.name.name);
+      const capability = capabilityFrom(
+        method,
+        aliases,
+        problems,
+        { kind: 'persona', name: decl.id, redefines },
+        inheritedList
+      );
+      const key = redefines ? [decl.id, method.name] : [method.name];
       if (capability) {
         hoisted.push(capability);
-        granted.push(capability.id);
+        granted.push(key);
       } else if (grantUnbuilt) {
-        granted.push(method.name);
+        granted.push(key);
       }
-      continue;
-    }
-    if (member.kind === 'PersonaDeclaration') {
-      kept.push(
-        rewritePersona(
-          member as AST.PersonaDeclaration,
-          aliases,
-          problems,
-          hoisted,
-          grantUnbuilt
-        )
-      );
       continue;
     }
     kept.push(member);
   }
 
-  // Identity, not length: a nested persona rewritten one-for-one keeps the
-  // count, and returning the original would carry its `fn` past the rewrite.
+  // Identity, not length: a member rewritten one-for-one would keep the
+  // count, and returning the original would carry a `fn` past the rewrite.
   if (
     granted.length === 0 &&
     kept.length === decl.body.members.length &&
@@ -670,9 +781,108 @@ function rewritePersona(
  * invoke, and the shapes are emitted by the program-level targets.
  */
 export function desugarPersona(
-  decl: AST.PersonaDeclaration
+  decl: AST.PersonaDeclaration,
+  lookups: CapabilityLookups
 ): AST.PersonaDeclaration {
-  return rewritePersona(decl, new Map(), [], [], true);
+  // The prompt target is handed one declaration, not a program, so it is
+  // asked here: a refused form fails closed rather than vanish from the
+  // prompt (ADR-039).
+  assertNoRefusedForms(decl, 'Prompt generation');
+  return rewritePersona(decl, new Map(), [], [], lookups, true);
+}
+
+/**
+ * Rewrites an interface: its `fn` members leave as capabilities keyed by the
+ * interface (ADR-040), and it keeps only its properties and `verify { }`.
+ */
+function rewriteInterface(
+  decl: AST.InterfaceDeclaration,
+  aliases: AliasTable,
+  problems: FnProblem[],
+  hoisted: AST.CapabilityDeclaration[]
+): AST.InterfaceDeclaration {
+  if (!decl.members.some((member) => member.kind === 'MethodDeclaration')) {
+    return decl;
+  }
+  const kept: AST.InterfaceMember[] = [];
+  for (const member of decl.members) {
+    if (member.kind !== 'MethodDeclaration') {
+      kept.push(member);
+      continue;
+    }
+    const capability = capabilityFrom(member, aliases, problems, {
+      kind: 'interface',
+      name: decl.id,
+      redefines: false,
+    });
+    if (capability) hoisted.push(capability);
+  }
+  return { ...decl, members: kept };
+}
+
+/**
+ * The lookups a single program answers by itself: its personas, interfaces
+ * and capabilities, modules included — a module's declaration under its
+ * qualified name and its bare one, as the runtime resolves them.
+ *
+ * For a caller holding one loaded program (the runtime's input, a target's,
+ * `pcl run`'s); the analyzer builds its own, which also follows `import`.
+ */
+export function lookupsFromProgram(program: AST.Program): CapabilityLookups {
+  const personas = new Map<string, AST.PersonaDeclaration>();
+  const interfaces = new Map<string, AST.InterfaceDeclaration>();
+  const capabilities = new Map<string, AST.CapabilityDeclaration>();
+  const owned = new Map<string, AST.CapabilityDeclaration[]>();
+
+  const walk = (list: readonly AST.Statement[], namespace: string): void => {
+    const set = <T>(map: Map<string, T>, name: string, value: T): void => {
+      if (!map.has(name)) map.set(name, value);
+      if (namespace !== '') map.set(`${namespace}::${name}`, value);
+    };
+    for (const statement of list) {
+      switch (statement.kind) {
+        case 'PersonaDeclaration': {
+          const decl = statement as AST.PersonaDeclaration;
+          set(personas, decl.id.name, decl);
+          break;
+        }
+        case 'InterfaceDeclaration': {
+          const decl = statement as AST.InterfaceDeclaration;
+          set(interfaces, decl.id.name, decl);
+          break;
+        }
+        case 'CapabilityDeclaration': {
+          const decl = statement as AST.CapabilityDeclaration;
+          set(capabilities, implementationKey(decl), decl);
+          if (decl.origin.kind === 'interface') {
+            const list = owned.get(decl.origin.name.name) ?? [];
+            list.push(decl);
+            owned.set(decl.origin.name.name, list);
+          }
+          break;
+        }
+        case 'ExportDeclaration': {
+          const inner = (statement as AST.ExportDeclaration).declaration;
+          if (inner) walk([inner], namespace);
+          break;
+        }
+        case 'ModuleDeclaration': {
+          const module = statement as AST.ModuleDeclaration;
+          const name = module.id.parts.map((part) => part.name).join('::');
+          walk(module.body, namespace === '' ? name : `${namespace}::${name}`);
+          break;
+        }
+      }
+    }
+  };
+  walk(program.statements, '');
+
+  return {
+    persona: (name) => personas.get(name) ?? null,
+    interface: (name) => interfaces.get(name) ?? null,
+    interfaceCapabilities: (decl) => owned.get(decl.id.name) ?? [],
+    capability: (key) => capabilities.get(key) ?? null,
+  };
 }
 
 /**
@@ -685,16 +895,29 @@ export function desugarPersona(
  */
 export function desugarCapabilities(
   program: AST.Program,
-  implementations?: CapabilityImplementationResolver
+  implementations: CapabilityImplementationResolver | undefined,
+  /**
+   * What a persona inherits from outside its own body — its parent and
+   * interfaces, which another file may hold (ADR-037). Required: without it
+   * no `fn` could be known to override, and an override keyed by its bare
+   * name runs the parent's code under the child's name.
+   */
+  lookups: CapabilityLookups
 ): CapabilityDesugarResult {
   const aliases = collectAliases(program.statements);
   const problems: FnProblem[] = [];
 
   const declared = new Set<string>();
+  // A `fn` that arrived already a declaration — read from a document, which
+  // writes `spelling: fn` — promises a file in the project exactly as one
+  // rewritten here does (ADR-026 D5), so its implementation is asked too.
+  const declaredFn: AST.CapabilityDeclaration[] = [];
   const collectDeclared = (list: readonly AST.Statement[]): void => {
     for (const statement of list) {
       if (statement.kind === 'CapabilityDeclaration') {
-        declared.add((statement as AST.CapabilityDeclaration).id.name);
+        const capability = statement as AST.CapabilityDeclaration;
+        declared.add(implementationKey(capability));
+        if (capability.spelling === 'fn') declaredFn.push(capability);
       } else if (statement.kind === 'ModuleDeclaration') {
         collectDeclared((statement as AST.ModuleDeclaration).body);
       } else if (statement.kind === 'ExportDeclaration') {
@@ -745,7 +968,8 @@ export function desugarCapabilities(
           const capability = capabilityFrom(
             statement as AST.FunctionDeclaration,
             aliases,
-            problems
+            problems,
+            { kind: 'file' }
           );
           if (capability) {
             fromFn.push(capability);
@@ -759,7 +983,8 @@ export function desugarCapabilities(
             statement as AST.PersonaDeclaration,
             aliases,
             problems,
-            hoisted
+            hoisted,
+            lookups
           );
           if (persona !== statement) metFn = true;
           // Before the persona, so a reader meets the declaration before the
@@ -769,6 +994,24 @@ export function desugarCapabilities(
             out.push(capability);
           }
           out.push(persona);
+          break;
+        }
+        case 'InterfaceDeclaration': {
+          const hoisted: AST.CapabilityDeclaration[] = [];
+          const rewritten = rewriteInterface(
+            statement as AST.InterfaceDeclaration,
+            aliases,
+            problems,
+            hoisted
+          );
+          if (rewritten !== statement) metFn = true;
+          // Before the interface, as a persona's are: what an implementer
+          // inherits is met before the clause that names it.
+          for (const capability of hoisted) {
+            fromFn.push(capability);
+            out.push(capability);
+          }
+          out.push(rewritten);
           break;
         }
         case 'ModuleDeclaration': {
@@ -790,27 +1033,42 @@ export function desugarCapabilities(
   // a top-level `fn` does, and the check should not know where it came from.
   const seen = new Set<string>();
   const refused = new Set<AST.CapabilityDeclaration>();
+  //
+  // Keyed by implementation, not by name (ADR-040): two interfaces each
+  // declaring `fn search` are two capabilities, `A::search` and `B::search`,
+  // and two personas each overriding one are two more.
+  const implementable: AST.CapabilityDeclaration[] = [...declaredFn];
   for (const capability of fromFn) {
-    const name = capability.id.name;
-    if (declared.has(name) || seen.has(name)) {
-      problems.push({ kind: 'collision', name, span: capability.span });
+    const key = implementationKey(capability);
+    if (declared.has(key) || seen.has(key)) {
+      problems.push({ kind: 'collision', name: key, span: capability.span });
       refused.add(capability);
       continue;
     }
-    seen.add(name);
+    seen.add(key);
+    implementable.push(capability);
+  }
 
-    const found = implementations?.resolve(name) ?? [];
+  for (const capability of implementable) {
+    const name = capability.id.name;
+    const key = implementationKey(capability);
+    const found = implementations?.resolve(key) ?? [];
     if (found.length === 0) {
+      const origin = capability.origin;
+      const owned = key !== name && origin.kind !== 'file';
       problems.push({
         kind: 'no-implementation',
         name,
-        candidates: implementations?.candidates(name) ?? [],
+        key,
+        candidates: implementations?.candidates(key) ?? [],
+        stale: owned ? (implementations?.resolve(name) ?? []) : [],
+        owner: owned ? { kind: origin.kind, name: origin.name.name } : null,
         span: capability.span,
       });
     } else if (found.length > 1) {
       problems.push({
         kind: 'ambiguous-implementation',
-        name,
+        name: key,
         paths: found,
         span: capability.span,
       });

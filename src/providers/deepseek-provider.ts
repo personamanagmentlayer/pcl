@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * DeepSeek API configuration
@@ -79,7 +80,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
 export class DeepSeekProvider extends BaseProvider {
   readonly name = 'deepseek';
   readonly displayName = 'DeepSeek';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private baseUrl: string = 'https://api.deepseek.com/v1';

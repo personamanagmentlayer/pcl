@@ -86,6 +86,7 @@ import { MistralProvider } from './mistral-provider';
 import { GroqProvider } from './groq-provider';
 import { CohereProvider } from './cohere-provider';
 import { registerProvider } from './provider-registry';
+import { packageVersion } from '../package-version.js';
 
 // Register Anthropic provider
 registerProvider({
@@ -94,7 +95,9 @@ registerProvider({
     name: 'anthropic',
     displayName: 'Anthropic',
     description: 'Anthropic Claude models (3.5 Sonnet, 3.5 Haiku, 3 Opus)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://anthropic.com',
     documentation: 'https://docs.anthropic.com',
   },
@@ -107,7 +110,9 @@ registerProvider({
     name: 'openai',
     displayName: 'OpenAI',
     description: 'OpenAI GPT models (GPT-4 Turbo, GPT-4o, GPT-3.5 Turbo)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://openai.com',
     documentation: 'https://platform.openai.com/docs',
   },
@@ -121,7 +126,9 @@ registerProvider({
     displayName: 'Google',
     description:
       'Google Gemini models (Gemini 2.0 Flash, Gemini 1.5 Pro/Flash)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://ai.google.dev',
     documentation: 'https://ai.google.dev/docs',
   },
@@ -134,7 +141,9 @@ registerProvider({
     name: 'deepseek',
     displayName: 'DeepSeek',
     description: 'DeepSeek models (DeepSeek Chat, DeepSeek Coder)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://www.deepseek.com',
     documentation: 'https://platform.deepseek.com/api-docs',
   },
@@ -147,7 +156,9 @@ registerProvider({
     name: 'ollama',
     displayName: 'Ollama',
     description: 'Ollama local models (Llama, Mistral, Gemma, and more)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://ollama.com',
     documentation: 'https://github.com/ollama/ollama/blob/main/docs/api.md',
   },
@@ -160,7 +171,9 @@ registerProvider({
     name: 'mistral',
     displayName: 'Mistral AI',
     description: 'Mistral AI models (Large, Small, Codestral, Nemo)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://mistral.ai',
     documentation: 'https://docs.mistral.ai',
   },
@@ -173,7 +186,9 @@ registerProvider({
     name: 'groq',
     displayName: 'Groq',
     description: 'Groq ultra-fast inference (Llama, Mixtral, Gemma)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://groq.com',
     documentation: 'https://console.groq.com/docs',
   },
@@ -186,7 +201,9 @@ registerProvider({
     name: 'cohere',
     displayName: 'Cohere',
     description: 'Cohere models (Command R+, Command R, Command Light)',
-    version: '1.0.0',
+    get version() {
+      return packageVersion();
+    },
     homepage: 'https://cohere.com',
     documentation: 'https://docs.cohere.com',
   },

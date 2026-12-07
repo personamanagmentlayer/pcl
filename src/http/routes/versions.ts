@@ -3,7 +3,7 @@
  */
 
 import { Router } from 'express';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, optionalAuthenticate } from '../middleware/auth.js';
 import {
   create,
   getByVersion,
@@ -19,7 +19,9 @@ export const versionRoutes = Router({ mergeParams: true }); // mergeParams to ac
 
 /**
  * GET /artifacts/:artifactId/versions
- * List all versions of an artifact
+ * List the versions the caller may see. Every version of an unpublished
+ * artifact is hidden from anyone but its author (404), and an unpublished
+ * version of a published artifact is listed only for the author.
  *
  * Response: 200
  * {
@@ -46,7 +48,7 @@ export const versionRoutes = Router({ mergeParams: true }); // mergeParams to ac
  *   }
  * }
  */
-versionRoutes.get('/', list);
+versionRoutes.get('/', optionalAuthenticate, list);
 
 /**
  * POST /artifacts/:artifactId/versions
@@ -81,7 +83,9 @@ versionRoutes.post('/', authenticate, createLimiter, create);
  * Get the latest version
  *
  * Query parameters:
- * - published: true | false (default: true)
+ * - published: true | false (default: true). `false` widens the answer to
+ *   unpublished versions for the author only; anyone else gets the latest
+ *   published version.
  *
  * Response: 200
  * {
@@ -89,7 +93,7 @@ versionRoutes.post('/', authenticate, createLimiter, create);
  *   "data": { ... }
  * }
  */
-versionRoutes.get('/latest', latest);
+versionRoutes.get('/latest', optionalAuthenticate, latest);
 
 /**
  * GET /artifacts/:artifactId/versions/:version
@@ -101,7 +105,7 @@ versionRoutes.get('/latest', latest);
  *   "data": { ... }
  * }
  */
-versionRoutes.get('/:version', getByVersion);
+versionRoutes.get('/:version', optionalAuthenticate, getByVersion);
 
 /**
  * PUT /artifacts/:artifactId/versions/:versionId
@@ -158,4 +162,9 @@ versionRoutes.delete('/:versionId', authenticate, deleteById);
  *   }
  * }
  */
-versionRoutes.post('/:versionId/download', downloadLimiter, download);
+versionRoutes.post(
+  '/:versionId/download',
+  downloadLimiter,
+  optionalAuthenticate,
+  download
+);

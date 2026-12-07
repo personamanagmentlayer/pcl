@@ -19,7 +19,7 @@ Start with **[README.md](README.md)**.
 - **[PCL Copilot Quick Reference Card](COPILOT-QUICK-REFERENCE.md)**
 - **[PCL Core Concepts](CORE_CONCEPTS.md)** — pcl
 - **[PCL Features](FEATURES.md)** — - ✅ Parse PCL files to AST
-- **[Governance Model for PCL Skills](GOVERNANCE_MODEL.md)** — Comprehensive governance framework for AI personas using the PCL Standard Library, ensuring security, compliance, and auditability.
+- **[Governance Model for PCL Skills](GOVERNANCE_MODEL.md)** — A governance model for AI personas using the PCL Standard Library: the controls PCL enforces today and the intent behind the rest.
 - **[How PCL Works: Architecture & Internals](HOW_PCL_WORKS.md)** — 1. Overview
 - **[PCL Installation Guide](INSTALLATION.md)** — bash
 - **[PCL MCP Integration Guide](MCP_INTEGRATION_GUIDE.md)** — PCL integrates with the Model Context Protocol (MCP) to expose personas, teams, and workflows as tools and resources for IDE clients…
@@ -44,7 +44,9 @@ Start with **[README.md](README.md)**.
 
 ## Guides
 
+- **[Access control: what a persona may touch](guides/ACCESS-CONTROL.md)** — PCL governs a resource only when it is a capability argument typed as a resource: `access { }`, default deny, decided before the handler runs.
 - **[Composition and inheritance: sharing a persona's governed parts](guides/COMPOSITION.md)** — PCL has two ways to share, and they do different jobs:
+- **[Editor Support for PCL](guides/EDITORS.md)** — PCL files get the same help in every editor, because every editor talks to the same server: `pcl-lsp`.
 - **[PCL Event System Guide](guides/EVENT-SYSTEM.md)** — The PCL runtime emits a single, typed RuntimeEvent union covering persona,
 - **[Getting Started with PCL (Current Features)](guides/GETTING-STARTED-CURRENT.md)** — PCL is currently in Phase 1 completion with these working features:
 - **[Getting Started with PCL](guides/GETTING-STARTED.md)** — 1. What is PCL?
@@ -53,6 +55,7 @@ Start with **[README.md](README.md)**.
 - **[Hot reload and persona swapping](guides/HOT-RELOAD.md)** — Edit a persona file, save it, and keep the conversation. A swap replaces what the
 - **[JSON File Backend - Database-Free Local Registry](guides/JSON-FILE-BACKEND.md)** — The JSON File Backend provides a simple, dependency-free way to persist your PCL registry locally without requiring PostgreSQL or SQLite.
 - **[Migration Guide: Bounded Feedback Loops and Verified Constraints](guides/MIGRATION-BOUNDED-FEEDBACK-LOOPS.md)** — This release makes two guarantees explicit that PCL previously implied without
+- **[Migration Guide: Re-signing for AST Version 2](guides/SIGNATURE-MIGRATION.md)** — Every signature made before interface `fn` inheritance fails as "re-sign"; `pcl sign --migrate` re-signs it with the original signer's keys.
 - **[Multi-Language Integration Guide](guides/MULTI-LANGUAGE.md)** — PCL is a language-agnostic persona definition system. While it's written in TypeScript, you can use PCL-defined personas in any…
 - **[Quick Start - Local Development (No Database Required!)](guides/QUICK-START-LOCAL.md)** — Get started with PCL registry in under 1 minute - no database installation needed!
 - **[PCL Registry Usage Guide](guides/REGISTRY-USAGE.md)** — Complete guide to using the PCL Registry System for managing AI personas, teams, workflows, and skills.
@@ -63,9 +66,8 @@ Start with **[README.md](README.md)**.
 
 - **[PCL Code Generator API Documentation](api/CODEGEN.md)** — The PCL code generator transforms validated AST into various output formats. It supports multiple languages and use cases through a…
 - **[Events API Reference](api/EVENTS.md)** — Complete reference for the PCL Runtime event system: the RuntimeEvent union
-- **[Parser Enhancement Quick Reference](api/PARSER-QUICK-REFERENCE.md)** — typescript
 - **[PCL Parser API Documentation](api/PARSER.md)** — The PCL parser is a hand-written recursive descent parser that transforms PCL source code into an Abstract Syntax Tree (AST). It…
-- **[PCL Registry System Architecture](api/REGISTRY-ARCHITECTURE.md)** — The PCL Registry System is a multi-backend, distributed, enterprise-grade storage and retrieval system for personas, teams, workflows,…
+- **[PCL Registry System Architecture](api/REGISTRY-ARCHITECTURE.md)** — The PCL Registry System is a multi-backend storage and retrieval system for personas, teams, workflows,…
 - **[PCL Registry System v2.0](api/REGISTRY-SYSTEM.md)** — The PCL Registry System is a production-ready, multi-backend storage solution for managing personas, teams, workflows, and skills. It…
 - **[PCL Semantic Analyzer API Documentation](api/SEMANTIC.md)** — The PCL semantic analyzer performs type checking, symbol resolution, and constraint validation on parsed AST. It ensures programs are…
 
@@ -76,7 +78,7 @@ Start with **[README.md](README.md)**.
 - **[PCL Skills CLI - Complete Usage Guide](skills/CLI-USAGE.md)** — The PCL Skills CLI provides comprehensive command-line tools for managing skills in both Agent Skills and Claude Code formats. Import,…
 - **[PCL Skill Authoring Guide](skills/SKILL-AUTHORING-GUIDE.md)** — 1. Introduction
 - **[Skill Composition Patterns](skills/SKILL-COMPOSITION-PATTERNS.md)** — 1. Introduction
-- **[Skill Marketplace Guidelines](skills/SKILL-MARKETPLACE-GUIDELINES.md)** — 1. Introduction
+- **[Publishing a skill](skills/SKILL-PUBLISHING.md)** — What pcl skill publish checks and stores, the registries it publishes to, and the checks to run first.
 - **[Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** — Complete guide for integrating and using skills from the PCL Standard Library in your AI personas.
 - **[Skill Runtime System](skills/SKILL_RUNTIME.md)** — Complete guide to PCL's skill runtime system - loading, compiling, merging, and executing skills with personas.
 

@@ -260,6 +260,18 @@ function restoreSnapshot(
   const personas = restorer.restorePersonas(stored);
   if (!personas.ok) return failed(personas.error.message);
 
+  // A locked persona refuses a restore (ADR-016 D2). Asked first, through
+  // its own `restore` — which refuses without changing anything and audits the
+  // refusal — so no persona before it in the snapshot has been restored when
+  // the command fails.
+  for (const persona of personas.value.values()) {
+    const instance = runtime.getPersona(persona.state.name);
+    if (instance && instance.getLock() !== null) {
+      const outcome = instance.restore(persona);
+      if (!outcome.ok) return failed(outcome.error.message);
+    }
+  }
+
   const restored: string[] = [];
   const missing: string[] = [];
 
@@ -398,7 +410,7 @@ async function importState(
  * the ADR-006 writers, so a `.pcl` persona becomes a `.yaml` one that reads
  * back as the same AST.
  *
- * Whatever has no document spelling (`fn`, hooks, nested personas) is **named** in
+ * Whatever has no document spelling (`fn`, hook bodies) is **named** in
  * the result rather than dropped silently: that is what `unwritableMembers`
  * exists for, and an export that quietly lost a member is the defect phase 12
  * found.

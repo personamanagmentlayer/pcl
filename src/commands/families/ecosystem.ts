@@ -17,13 +17,20 @@
 
 import { dirname } from 'node:path';
 import type * as AST from '../../ast';
-import { implementationsFrom } from '../../capabilities/analysis-resolver';
+import { workflowChildExpressions } from '../../ast';
+import {
+  implementationsFrom,
+  projectAnalysisOptions,
+} from '../../capabilities/analysis-resolver';
+import { programAsLoaded } from '../../compose/loaded-program';
+import { autonomousPersonasIn } from '../../compose/risk';
 import { runEvalSuite, type EvalReport } from '../../eval/harness';
 import { ScriptedProvider } from '../../eval/scripted-provider';
 import { loadEvalSuite } from '../../eval/suite';
 import { parseSource } from '../../loader';
 import { analyze } from '../../semantic';
 import { ArtifactType, type Artifact } from '../../registry/interfaces';
+import { routerTargets } from '../../runtime/router';
 import type { CommandContext } from '../executor';
 import { SESSION_LIMITS } from '../session';
 import { done, failed, noop, type CommandResult } from '../result';
@@ -268,6 +275,9 @@ async function installArtifact(
   const checked = compile(artifact.source, `${artifact.metadata.name}`, null);
   if ('error' in checked) return checked.error;
 
+  const autonomous = refuseAutonomy(checked.program);
+  if (autonomous) return autonomous;
+
   const before = new Set(
     context.runtime.getAllPersonas().map((p) => p.getState().name)
   );
@@ -477,6 +487,9 @@ async function importModule(
     ...context.runtime.getWorkflowNames(),
   ]);
 
+  const autonomous = refuseAutonomy(program);
+  if (autonomous) return autonomous;
+
   try {
     context.runtime.load(program);
   } catch (error) {
@@ -571,7 +584,14 @@ function moduleDeps(
     if (only !== null && name !== only) continue;
     const declaration = runtime.getWorkflow(name);
     if (!declaration) continue;
-    const referenced = [...collectWorkflowNames(declaration)];
+    // A `route(R)` step depends on every target its router can select; a
+    // router this runtime does not have is itself the unresolved reference.
+    const referenced = [
+      ...collectWorkflowNames(declaration, (router) => {
+        const table = runtime.getRouter(router);
+        return table ? routerTargets(table) : null;
+      }),
+    ];
     const teams = new Set(
       runtime.getAllTeams().map((team) => team.getState().name)
     );
@@ -615,44 +635,36 @@ function moduleDeps(
   });
 }
 
-/** Every persona or team a workflow's steps name, in declaration order. */
+/**
+ * Every persona or team a workflow's steps name, in declaration order.
+ *
+ * Walks every expression kind through the AST's one exhaustive child walker:
+ * the hand-written switch this replaced stopped at sequence, parallel, group,
+ * conditional and loop, so a step inside `<->`, `|`, `~>` or `>>>` was a
+ * dependency nobody reported. `routeTargets` gives the targets a router can
+ * select, or null when the router is not loaded.
+ */
 function collectWorkflowNames(
-  declaration: AST.WorkflowDeclaration
+  declaration: AST.WorkflowDeclaration,
+  routeTargets: (router: string) => readonly string[] | null
 ): Set<string> {
   const names = new Set<string>();
 
   const walk = (expr: AST.WorkflowExpression): void => {
-    switch (expr.kind) {
-      case 'WorkflowPersonaRef': {
-        const ref = expr.ref.ref;
-        names.add(
-          ref.type === 'id'
-            ? ref.id.name
-            : ref.type === 'spawn'
-              ? ref.persona.name
-              : ref.path.parts.map((part) => part.name).join('::')
-        );
-        return;
-      }
-      case 'WorkflowSequenceExpr':
-        expr.steps.forEach(walk);
-        return;
-      case 'WorkflowParallelExpr':
-        expr.branches.forEach(walk);
-        return;
-      case 'WorkflowGroupExpr':
-        walk(expr.expr);
-        return;
-      case 'WorkflowConditionalExpr':
-        walk(expr.then);
-        if (expr.else) walk(expr.else);
-        return;
-      case 'WorkflowLoopExpr':
-        walk(expr.body);
-        return;
-      default:
-        return;
+    if (expr.kind === 'WorkflowPersonaRef') {
+      const ref = expr.ref.ref;
+      names.add(
+        ref.type === 'id'
+          ? ref.id.name
+          : ref.type === 'spawn'
+            ? ref.persona.name
+            : ref.path.parts.map((part) => part.name).join('::')
+      );
+    } else if (expr.kind === 'WorkflowRouteExpr') {
+      const targets = routeTargets(expr.router.name);
+      for (const target of targets ?? [expr.router.name]) names.add(target);
     }
+    workflowChildExpressions(expr).forEach(walk);
   };
 
   for (const member of declaration.body.members) {
@@ -1154,13 +1166,29 @@ function compile(
   }
   const analysis = analyze(parsed.value.program, {
     source: file,
-    capabilityImplementations:
-      'resolver' in implementations ? implementations.resolver : undefined,
+    ...projectAnalysisOptions(implementations),
   });
   const errors = analysis.ok ? analysis.value.errors : analysis.error;
   if (errors.length > 0) {
     return { error: failed(`"${file}" does not check`, errors[0]?.message) };
   }
 
-  return { program: parsed.value.program };
+  // What every caller loads or reads: `fn` rewritten, `export` unwrapped
+  // (ADR-026, ADR-035) — an `export persona` imported here is a persona.
+  return { program: programAsLoaded(parsed.value.program) };
+}
+
+/**
+ * An autonomous persona is loaded by the host, never by a command (ADR-030
+ * D24): a command is what a session — or a model driving one — can type, and
+ * the waiver of approval must not be reachable from there, whatever the host
+ * allows.
+ */
+function refuseAutonomy(program: AST.Program): CommandResult | null {
+  const autonomous = autonomousPersonasIn(program.statements);
+  if (autonomous.length === 0) return null;
+  return failed(
+    `Persona "${autonomous[0]}" declares autonomous, and a command never loads an autonomous persona`,
+    'Load it from the host program (createRuntime({ allowAutonomous: true }) with runtime.load, or pcl run --allow-autonomous)'
+  );
 }

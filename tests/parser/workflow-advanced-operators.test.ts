@@ -9,6 +9,7 @@
 
 import { parse } from '../../src/index';
 import { asKind, memberOf, present, stepsOf, workflowOf } from '../helpers/ast';
+import { diagnosticsOf } from '../helpers/diagnostics';
 
 describe('Advanced Workflow Operators', () => {
   describe('Async Pipe Operator (~>)', () => {
@@ -19,7 +20,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
 
@@ -76,7 +77,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
 
@@ -96,7 +97,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
 
@@ -114,7 +115,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
 
@@ -285,7 +286,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -308,7 +309,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -331,7 +332,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -354,7 +355,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -378,7 +379,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -404,7 +405,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -429,7 +430,7 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([]); // Should parse successfully
 
       const workflow = workflowOf(result);
       const retry = asKind(
@@ -500,7 +501,10 @@ describe('Advanced Workflow Operators', () => {
       ).toBeTruthy(); // Should have steps
     });
 
-    it('should parse nested loops with break and continue', () => {
+    it('refuses block loops with break and continue inside', () => {
+      // `loop { … } times N` is not the loop grammar (`loop Body times N`),
+      // and break/continue are refused even where they parse
+      // (E_SEMANTIC_022). The case asserted `toBeTruthy()` on `ok`.
       const source = `
         workflow NestedLoops {
           steps: loop {
@@ -513,7 +517,21 @@ describe('Advanced Workflow Operators', () => {
         }
       `;
       const result = parse(source);
-      expect(result.ok).toBeTruthy(); // Should parse successfully
+      expect(diagnosticsOf(result)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '3:23',
+          message: 'Expected identifier at 3:23',
+        },
+        { code: 'E_PARSE_001', at: '5:31', message: 'Expected "{" at 5:31' },
+        { code: 'E_PARSE_001', at: '6:30', message: 'Expected "{" at 6:30' },
+        {
+          code: 'E_PARSE_001',
+          at: '8:15',
+          message: 'Unexpected token: KEYWORD at 8:15',
+        },
+        { code: 'E_PARSE_001', at: '10:9', message: 'Expected "{" at 10:9' },
+      ]);
     });
   });
 });

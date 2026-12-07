@@ -1,0 +1,291 @@
+{
+ "title": "Too big",
+ "question": "q",
+ "owner": "o",
+ "updated": "2026-10-18",
+ "level": "container",
+ "elements": [
+  {
+   "id": "n0",
+   "kind": "container",
+   "name": "Service 0",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n1",
+   "kind": "container",
+   "name": "Service 1",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n2",
+   "kind": "container",
+   "name": "Service 2",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n3",
+   "kind": "container",
+   "name": "Service 3",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n4",
+   "kind": "container",
+   "name": "Service 4",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n5",
+   "kind": "container",
+   "name": "Service 5",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n6",
+   "kind": "container",
+   "name": "Service 6",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n7",
+   "kind": "container",
+   "name": "Service 7",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n8",
+   "kind": "container",
+   "name": "Service 8",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n9",
+   "kind": "container",
+   "name": "Service 9",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n10",
+   "kind": "container",
+   "name": "Service 10",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n11",
+   "kind": "container",
+   "name": "Service 11",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n12",
+   "kind": "container",
+   "name": "Service 12",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n13",
+   "kind": "container",
+   "name": "Service 13",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n14",
+   "kind": "container",
+   "name": "Service 14",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n15",
+   "kind": "container",
+   "name": "Service 15",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n16",
+   "kind": "container",
+   "name": "Service 16",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n17",
+   "kind": "container",
+   "name": "Service 17",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n18",
+   "kind": "container",
+   "name": "Service 18",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n19",
+   "kind": "container",
+   "name": "Service 19",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n20",
+   "kind": "container",
+   "name": "Service 20",
+   "technology": "Go",
+   "description": "x"
+  },
+  {
+   "id": "n21",
+   "kind": "container",
+   "name": "Service 21",
+   "technology": "Go",
+   "description": "x"
+  }
+ ],
+ "relations": [
+  {
+   "from": "n0",
+   "to": "n1",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n1",
+   "to": "n2",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n2",
+   "to": "n3",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n3",
+   "to": "n4",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n4",
+   "to": "n5",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n5",
+   "to": "n6",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n6",
+   "to": "n7",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n7",
+   "to": "n8",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n8",
+   "to": "n9",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n9",
+   "to": "n10",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n10",
+   "to": "n11",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n11",
+   "to": "n12",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n12",
+   "to": "n13",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n13",
+   "to": "n14",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n14",
+   "to": "n15",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n15",
+   "to": "n16",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n16",
+   "to": "n17",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n17",
+   "to": "n18",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n18",
+   "to": "n19",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n19",
+   "to": "n20",
+   "label": "Calls",
+   "technology": "HTTPS"
+  },
+  {
+   "from": "n20",
+   "to": "n21",
+   "label": "Calls",
+   "technology": "HTTPS"
+  }
+ ]
+}

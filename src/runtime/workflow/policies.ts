@@ -4,8 +4,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * Resolves the declarative options of a workflow (`retry`, `timeout`,
- * `fallback`, `when`, `on_failure`, `gates`) into the values the executor
- * applies.
+ * `fallback`, `when`, `on_failure`, `gates`, `request`) into the values the
+ * executor applies.
  *
  * The semantic analyzer reports the same problems with source locations, but
  * an AST can reach the runtime without analysis (built programmatically,
@@ -16,14 +16,18 @@
  */
 
 import type * as AST from '../../ast';
+import { workflowChildExpressions } from '../../ast';
 import {
   durationToMs,
+  MESSAGE_PRIORITIES,
+  type MessagePriority,
   SUPPORTED_BACKOFF_STRATEGIES,
   VERIFIER_ID_PATTERN,
   WORKFLOW_ESCALATION_LIMITS,
   WORKFLOW_RETRY_LIMITS,
   WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../../types';
+import type { RequestMetadata } from '../router';
 import type { BackoffPolicy, BackoffStrategy } from './backoff';
 import { WorkflowConfigurationError } from './errors';
 
@@ -49,6 +53,12 @@ export interface WorkflowPolicies {
   readonly onFailure: OnFailurePolicy;
   /** Gate name → verifier identifier. */
   readonly gates: ReadonlyMap<string, string>;
+  /**
+   * The `request { }` defaults (ADR-019 D1), validated. Empty when the
+   * workflow declares none. The run's metadata are the caller's values
+   * overlaid on these, field by field.
+   */
+  readonly request: RequestMetadata;
 }
 
 export const DEFAULT_RETRY_DELAY_MS = 1_000;
@@ -82,6 +92,7 @@ export function resolveWorkflowPolicies(
   let fallback: string | null = null;
   let when: AST.Expression | null = null;
   let onFailure: OnFailurePolicy = { kind: 'fail' };
+  let request: RequestMetadata = {};
   const gates = new Map<string, string>();
 
   for (const member of workflow.body.members) {
@@ -110,6 +121,10 @@ export function resolveWorkflowPolicies(
         once(member.kind, 'on_failure');
         onFailure = resolveOnFailure(name, member);
         break;
+      case 'WorkflowRequestDeclaration':
+        once(member.kind, 'request');
+        request = resolveRequest(name, member);
+        break;
       case 'WorkflowGatesDeclaration':
         once(member.kind, 'gates');
         for (const binding of member.gates) {
@@ -135,7 +150,16 @@ export function resolveWorkflowPolicies(
     throw new WorkflowConfigurationError(`Workflow ${name} has no steps`);
   }
 
-  return { steps, retry, timeoutMs, fallback, when, onFailure, gates };
+  return {
+    steps,
+    retry,
+    timeoutMs,
+    fallback,
+    when,
+    onFailure,
+    gates,
+    request,
+  };
 }
 
 /** Names of all gates referenced by `gate(...)` steps, in traversal order. */
@@ -143,54 +167,26 @@ export function collectGateReferences(
   expr: AST.WorkflowExpression,
   into: string[] = []
 ): string[] {
-  switch (expr.kind) {
-    case 'WorkflowGateExpr':
-      for (const gate of expr.gates) into.push(gate.name);
-      break;
-    case 'WorkflowSequenceExpr':
-    case 'WorkflowAccumulateExpr':
-      for (const step of expr.steps) collectGateReferences(step, into);
-      break;
-    case 'WorkflowParallelExpr':
-    case 'WorkflowChoiceExpr':
-      for (const branch of expr.branches) collectGateReferences(branch, into);
-      break;
-    case 'WorkflowGroupExpr':
-      collectGateReferences(expr.expr, into);
-      break;
-    case 'WorkflowConditionalExpr':
-      collectGateReferences(expr.then, into);
-      if (expr.else) collectGateReferences(expr.else, into);
-      break;
-    case 'WorkflowLoopExpr':
-      collectGateReferences(expr.body, into);
-      break;
-    case 'WorkflowAsyncPipeExpr':
-    case 'WorkflowBidirectionalExpr':
-      collectGateReferences(expr.left, into);
-      collectGateReferences(expr.right, into);
-      break;
-    case 'WorkflowTransformExpr':
-      collectGateReferences(expr.input, into);
-      collectGateReferences(expr.output, into);
-      break;
-    case 'WorkflowComposeExpr':
-      for (const operand of expr.workflows) {
-        if (operand.kind !== 'Identifier') {
-          collectGateReferences(operand, into);
-        }
-      }
-      break;
-    case 'WorkflowPersonaRef':
-    case 'WorkflowCallExpr':
-    case 'WorkflowMergeExpr':
-    case 'WorkflowBreakStmt':
-    case 'WorkflowContinueStmt':
-      break;
-    default: {
-      const unhandled: never = expr;
-      void unhandled;
-    }
+  if (expr.kind === 'WorkflowGateExpr') {
+    for (const gate of expr.gates) into.push(gate.name);
+  }
+  for (const child of workflowChildExpressions(expr)) {
+    collectGateReferences(child, into);
+  }
+  return into;
+}
+
+/**
+ * Names of all routers referenced by `route(R)` steps, in traversal order —
+ * checked before the first step, as gates are (ADR-019 D3).
+ */
+export function collectRouteReferences(
+  expr: AST.WorkflowExpression,
+  into: string[] = []
+): string[] {
+  if (expr.kind === 'WorkflowRouteExpr') into.push(expr.router.name);
+  for (const child of workflowChildExpressions(expr)) {
+    collectRouteReferences(child, into);
   }
   return into;
 }
@@ -330,4 +326,54 @@ function resolveOnFailure(
     persona: personaReferenceName(policy.persona),
     maxRounds: rounds,
   };
+}
+
+/**
+ * `request { }`, validated again for an AST that skipped analysis (ADR-002
+ * A1): the analyzer's `E_SEMANTIC_051` and `E_SEMANTIC_017`, refused here as a
+ * configuration error before the first step. No repair: an unknown field is
+ * not dropped, a list is not reduced to its first element.
+ */
+function resolveRequest(
+  workflow: string,
+  decl: AST.WorkflowRequestDeclaration
+): RequestMetadata {
+  const seen = new Set<string>();
+  let topic: string | undefined;
+  let tags: readonly string[] | undefined;
+  let priority: MessagePriority | undefined;
+
+  for (const entry of decl.fields) {
+    const field = entry.field.name;
+    if (seen.has(field)) {
+      throw new WorkflowConfigurationError(
+        `Workflow ${workflow}: request { } declares "${field}" more than once (E_SEMANTIC_017)`
+      );
+    }
+    seen.add(field);
+    const values = entry.values.map((value) => value.value);
+    const single = !entry.list && values.length === 1;
+
+    if (field === 'topic' && single) {
+      topic = values[0];
+    } else if (field === 'tags' && values.length > 0) {
+      tags = Object.freeze([...values]);
+    } else if (
+      field === 'priority' &&
+      single &&
+      (MESSAGE_PRIORITIES as readonly string[]).includes(values[0]!)
+    ) {
+      priority = values[0] as MessagePriority;
+    } else {
+      throw new WorkflowConfigurationError(
+        `Workflow ${workflow}: request { ${field} } is not a valid request field — topic takes one string, tags a list, priority one of ${MESSAGE_PRIORITIES.join(', ')} (E_SEMANTIC_051)`
+      );
+    }
+  }
+
+  return Object.freeze({
+    ...(topic !== undefined && { topic }),
+    ...(tags !== undefined && { tags }),
+    ...(priority !== undefined && { priority }),
+  });
 }

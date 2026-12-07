@@ -278,7 +278,6 @@ node dist/cli/index.js registry init --backend postgres \
 
 **Pros**:
 
-- ✅ Enterprise-grade
 - ✅ Multi-user
 - ✅ ACID transactions
 

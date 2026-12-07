@@ -6,22 +6,30 @@
 
 import type {
   McpClient,
-  McpClientInfo,
+  McpImplementation,
   McpTransport,
   McpInitializeResult,
   McpTool,
   McpToolCallResult,
   McpResource,
-  McpResourceContent,
+  McpReadResourceResult,
   McpPrompt,
   McpPromptResult,
-  McpRequest,
   McpResponse,
 } from '../types/mcp.js';
-import { MCP_VERSION, McpMethod } from '../types/mcp.js';
 import {
+  isSupportedProtocolVersion,
+  MCP_VERSION,
+  McpMethod,
+} from '../types/mcp.js';
+import {
+  createJsonRpcErrorResponse,
+  createJsonRpcNotification,
   createJsonRpcRequest,
+  createJsonRpcSuccessResponse,
   isJsonRpcSuccessResponse,
+  JsonRpcErrorCode,
+  JSONRPC_VERSION,
 } from '../types/jsonrpc.js';
 
 /**
@@ -33,28 +41,20 @@ export interface McpClientConfig {
   /**
    * How long to wait for a response before failing a request, in milliseconds.
    * Defaults to 30s. A server that never answers must not hang the caller
-   * forever, nor leave the request pending in memory.
+   * forever, nor leave the request pending in memory. A request that times out
+   * is cancelled at the server (`notifications/cancelled`).
    */
   readonly requestTimeoutMs?: number;
-  /**
-   * How long disconnect() waits for the shutdown acknowledgement, in
-   * milliseconds. Defaults to 5s: closing must stay responsive even when the
-   * server has stopped answering.
-   */
-  readonly shutdownTimeoutMs?: number;
 }
 
 /** Default request timeout (ms) */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
-/** Default shutdown acknowledgement timeout (ms) */
-const DEFAULT_SHUTDOWN_TIMEOUT_MS = 5_000;
-
 /**
  * PCL MCP Client Implementation
  */
 export class PclMcpClient implements McpClient {
-  public readonly info: McpClientInfo;
+  public readonly info: McpImplementation;
 
   private transport: McpTransport | null = null;
   private requestId = 0;
@@ -67,22 +67,23 @@ export class PclMcpClient implements McpClient {
   >();
   private serverInfo: McpInitializeResult | null = null;
   private readonly requestTimeoutMs: number;
-  private readonly shutdownTimeoutMs: number;
 
   constructor(config: McpClientConfig) {
     this.info = {
       name: config.name,
       version: config.version,
-      protocolVersion: MCP_VERSION,
     };
     this.requestTimeoutMs =
       config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this.shutdownTimeoutMs =
-      config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   }
 
   /**
    * Connect to an MCP server
+   *
+   * Follows the lifecycle: `initialize`, check the revision the server
+   * answered, then `notifications/initialized`. A server answering with a
+   * revision this client does not speak is disconnected, as the specification
+   * has the client do.
    */
   public async connect(transport: McpTransport): Promise<McpInitializeResult> {
     if (this.transport) {
@@ -91,49 +92,58 @@ export class PclMcpClient implements McpClient {
 
     this.transport = transport;
 
-    // Set up response handler
-    transport.onMessage((response) => {
-      this.handleResponse(response);
+    transport.onMessage((message) => {
+      this.handleMessage(message);
+    });
+    transport.onClose?.(() => {
+      this.transport = null;
+      this.serverInfo = null;
+      this.failPendingRequests(new Error('Server closed the connection'));
     });
 
-    // Send initialize request
-    const result = await this.sendRequest<McpInitializeResult>(
-      McpMethod.Initialize,
-      {
-        protocolVersion: MCP_VERSION,
-        capabilities: [],
-        clientInfo: this.info,
-      }
-    );
+    let result: McpInitializeResult;
+    try {
+      result = await this.sendRequest<McpInitializeResult>(
+        McpMethod.Initialize,
+        {
+          protocolVersion: MCP_VERSION,
+          capabilities: {},
+          clientInfo: this.info,
+        }
+      );
+    } catch (error) {
+      await this.disconnect();
+      throw error;
+    }
+
+    if (!isSupportedProtocolVersion(result.protocolVersion)) {
+      await this.disconnect();
+      throw new Error(
+        `The server speaks MCP ${String(result.protocolVersion)}, which this client does not`
+      );
+    }
 
     this.serverInfo = result;
-
-    // Send initialized notification
-    await this.sendNotification(McpMethod.Initialized);
+    await this.transport?.send(
+      createJsonRpcNotification(McpMethod.NotificationInitialized)
+    );
 
     return result;
   }
 
   /**
    * Disconnect from the server
+   *
+   * MCP has no shutdown request: a client ends the session by closing its
+   * transport. (This client used to send `shutdown`, an LSP method no MCP
+   * server answers, and wait for it to time out.)
    */
   public async disconnect(): Promise<void> {
-    if (!this.transport) {
-      return;
-    }
-
-    try {
-      // Send shutdown request. A server that never answers must not keep the
-      // client from closing, so failures here are reported but not fatal.
-      await this.sendRequest(McpMethod.Shutdown, undefined, {
-        timeoutMs: this.shutdownTimeoutMs,
-      });
-    } finally {
-      await this.transport.close();
-      this.transport = null;
-      this.serverInfo = null;
-      this.failPendingRequests(new Error('Client disconnected'));
-    }
+    const transport = this.transport;
+    this.transport = null;
+    this.serverInfo = null;
+    this.failPendingRequests(new Error('Client disconnected'));
+    if (transport) await transport.close();
   }
 
   /**
@@ -170,15 +180,10 @@ export class PclMcpClient implements McpClient {
   ): Promise<McpToolCallResult> {
     this.ensureConnected();
 
-    const result = await this.sendRequest<McpToolCallResult>(
-      McpMethod.ToolsCall,
-      {
-        name,
-        arguments: args,
-      }
-    );
-
-    return result;
+    return this.sendRequest<McpToolCallResult>(McpMethod.ToolsCall, {
+      name,
+      arguments: args,
+    });
   }
 
   /**
@@ -197,17 +202,12 @@ export class PclMcpClient implements McpClient {
   /**
    * Read a resource
    */
-  public async readResource(uri: string): Promise<McpResourceContent> {
+  public async readResource(uri: string): Promise<McpReadResourceResult> {
     this.ensureConnected();
 
-    const result = await this.sendRequest<McpResourceContent>(
-      McpMethod.ResourcesRead,
-      {
-        uri,
-      }
-    );
-
-    return result;
+    return this.sendRequest<McpReadResourceResult>(McpMethod.ResourcesRead, {
+      uri,
+    });
   }
 
   /**
@@ -232,15 +232,10 @@ export class PclMcpClient implements McpClient {
   ): Promise<McpPromptResult> {
     this.ensureConnected();
 
-    const result = await this.sendRequest<McpPromptResult>(
-      McpMethod.PromptsGet,
-      {
-        name,
-        arguments: args,
-      }
-    );
-
-    return result;
+    return this.sendRequest<McpPromptResult>(McpMethod.PromptsGet, {
+      name,
+      ...(args !== undefined ? { arguments: args } : {}),
+    });
   }
 
   /**
@@ -248,47 +243,49 @@ export class PclMcpClient implements McpClient {
    */
   private async sendRequest<T>(
     method: string,
-    params?: unknown,
-    options?: { timeoutMs?: number }
+    params?: Record<string, unknown>
   ): Promise<T> {
-    if (!this.transport) {
+    const transport = this.transport;
+    if (!transport) {
       throw new Error('Not connected');
     }
 
     const id = ++this.requestId;
+    const request = createJsonRpcRequest(method, params, id);
 
-    const request = createJsonRpcRequest(
-      method,
-      params as Record<string, unknown>,
-      id
-    );
-
-    // Create promise for response, bounded by the request timeout so an
-    // unresponsive server cannot block the caller or leak the pending entry.
-    const timeoutMs = options?.timeoutMs ?? this.requestTimeoutMs;
+    // Bounded by the request timeout so an unresponsive server cannot block
+    // the caller or leak the pending entry.
+    const timeoutMs = this.requestTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const responsePromise = new Promise<McpResponse>((resolve, reject) => {
       this.pendingRequests.set(id, { resolve, reject });
 
       timer = setTimeout(() => {
         this.pendingRequests.delete(id);
+        // Tell the server to stop working on it; nothing waits any more.
+        void transport
+          .send(
+            createJsonRpcNotification(McpMethod.NotificationCancelled, {
+              requestId: id,
+              reason: 'timeout',
+            })
+          )
+          .catch(() => {});
         reject(new Error(`Request timed out after ${timeoutMs}ms: ${method}`));
       }, timeoutMs);
       // Do not hold the process open just for this timer
       timer.unref?.();
     });
 
-    // Send request
     let response: McpResponse;
     try {
-      await this.transport.send(request as McpRequest);
+      await transport.send(request);
       response = await responsePromise;
     } finally {
       clearTimeout(timer);
       this.pendingRequests.delete(id);
     }
 
-    // Check for errors
     if (!isJsonRpcSuccessResponse(response)) {
       throw new Error(`Request failed: ${response.error.message}`);
     }
@@ -297,38 +294,39 @@ export class PclMcpClient implements McpClient {
   }
 
   /**
-   * Send a JSON-RPC notification (no response expected)
+   * Handle one incoming message: a response to a request of ours, or a
+   * request or notification from the server.
    */
-  private async sendNotification(
-    method: string,
-    params?: unknown
-  ): Promise<void> {
-    if (!this.transport) {
-      throw new Error('Not connected');
-    }
+  private handleMessage(message: unknown): void {
+    if (typeof message !== 'object' || message === null) return;
+    const incoming = message as Record<string, unknown>;
+    if (incoming.jsonrpc !== JSONRPC_VERSION) return;
 
-    const notification = createJsonRpcRequest(
-      method,
-      params as Record<string, unknown>
-    );
-
-    await this.transport.send(notification as McpRequest);
-  }
-
-  /**
-   * Handle incoming response
-   */
-  private handleResponse(response: McpResponse): void {
-    if (!('id' in response) || response.id === null) {
-      // Notification, ignore
+    if (typeof incoming.method === 'string') {
+      // A server request. Both sides must answer `ping`; this client offers no
+      // other client feature, so anything else is "method not found".
+      // Notifications (no id) need no answer.
+      const id = incoming.id;
+      if (typeof id !== 'string' && typeof id !== 'number') return;
+      void this.transport
+        ?.send(
+          incoming.method === McpMethod.Ping
+            ? createJsonRpcSuccessResponse({}, id)
+            : createJsonRpcErrorResponse(
+                JsonRpcErrorCode.MethodNotFound,
+                'Method not found',
+                id
+              )
+        )
+        .catch(() => {});
       return;
     }
 
-    const handler = this.pendingRequests.get(response.id as number);
-
+    if (typeof incoming.id !== 'number') return;
+    const handler = this.pendingRequests.get(incoming.id);
     if (handler) {
-      this.pendingRequests.delete(response.id as number);
-      handler.resolve(response);
+      this.pendingRequests.delete(incoming.id);
+      handler.resolve(incoming as unknown as McpResponse);
     }
   }
 

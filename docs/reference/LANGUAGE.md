@@ -2,8 +2,7 @@
 
 **Complete reference for the PCL (Persona Control Language) syntax and semantics.**
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-16
+**Last Updated:** 2026-10-17
 
 ---
 
@@ -25,16 +24,35 @@
 
 ### Keywords
 
-Reserved words in PCL:
+The lexer reserves the words in `KEYWORDS` (`src/lexer/index.ts`); `RESERVED`,
+next to it, holds further words kept back for future use. The list is long and
+includes words that are also property names (`tone`, `depth`, `merge`), so this
+page does not copy it. What matters when reading or writing a file:
+
+**Words that open a top-level declaration**
 
 ```
-persona     team        workflow    skill
-requires    if          else        while
-for         in          return      import
-export      from        as          true
-false       null        let         const
-function    type        interface   enum
+persona   team   workflow   skill   type   interface   enum   fn
+import    export module
 ```
+
+`capability` and `router` also open a declaration, but they are recognised by
+position and not reserved: an identifier or a property of that name still
+parses. So are the property words listed under
+[Identifiers and reserved words](SYNTAX.md#identifiers-and-reserved-words).
+
+**Words that are refused when written as a statement**
+
+```
+let   const   var
+if    for     while   loop   match   try   catch   throw
+return   break   continue   await   yield
+```
+
+They parse, so that the refusal can point at the exact construct, and the
+analyzer rejects every one (see [The language boundary](#the-language-boundary)).
+`if … then … else` and `loop … times N` are not statements: they are workflow
+steps, and valid there.
 
 ### Identifiers
 
@@ -54,8 +72,10 @@ _internal
 
 **Restrictions:**
 
-- Cannot start with a digit
-- Cannot be a keyword
+- Cannot start with a digit; ASCII letters, digits and `_` only (`$` is refused)
+- A keyword is accepted where a name is read — a persona may be called `audit`,
+  a property `tone` — but a reserved word (`class`, `this`, `delete`, …) is
+  refused everywhere
 - Case-sensitive
 
 ### Literals
@@ -63,39 +83,49 @@ _internal
 #### String Literals
 
 ```ebnf
-StringLiteral ::= '"' StringChar* '"'
+StringLiteral ::= '"' StringChar* '"'          (* one line *)
+                | "'" StringChar* "'"          (* one line *)
+                | '"""' AnyChar* '"""'         (* several lines, taken literally *)
 ```
 
 **Examples:**
 
 ```pcl
 "Hello, world!"
-"Multi-line strings\nare supported"
+'single quotes work the same'
 "Escape sequences: \" \\ \n \t"
+"""A multi-line prompt,
+kept as written — no escape is processed here"""
 ```
 
-**Escape sequences:**
+**Escape sequences** (in a quoted string, not in a triple-quoted one):
 
-- `\"` - Double quote
-- `\\` - Backslash
-- `\n` - Newline
-- `\t` - Tab
-- `\r` - Carriage return
+- `\"` `\'` `` \` `` `\\` `\$` - the character itself
+- `\n` `\t` `\r` `\0` `\b` `\f` `\v` - control characters
+- `\xHH`, `\uHHHH`, `\u{H…}` - a character by its code point
+
+Any other escape is an error (`E_PARSE_004`), never kept as its bare character.
 
 #### Numeric Literals
 
 ```ebnf
-IntLiteral   ::= [0-9]+
-FloatLiteral ::= [0-9]+ '.' [0-9]+
+IntLiteral   ::= [0-9] [0-9_]*
+               | '0x' [0-9a-fA-F_]+ | '0o' [0-7_]* | '0b' [01_]*
+FloatLiteral ::= [0-9] [0-9_]* '.' [0-9] [0-9_]* Exponent?
+               | [0-9] [0-9_]* Exponent
+               | '.' [0-9] [0-9_]* Exponent?
+Exponent     ::= ('e' | 'E') ('+' | '-')? [0-9] [0-9_]*
 ```
 
 **Examples:**
 
 ```pcl
 42          // Integer
+1_000_000   // Integer; underscores are removed
+0x1F        // Integer, hexadecimal
 3.14        // Float
-0           // Integer
-100.0       // Float
+.5          // Float
+1e3         // Float
 ```
 
 #### Boolean Literals
@@ -118,7 +148,7 @@ null
 == != < > <= >=     // Comparison
 && ||               // Logical
 !                   // Unary not
-=                   // Assignment
+=                   // Property assignment: intent = "x" (not an expression)
 matches             // String matching
 in                  // Membership
 ```
@@ -128,7 +158,7 @@ in                  // Membership
 ```
 { }     // Blocks
 ( )     // Grouping, parameters
-[ ]     // Arrays (future)
+[ ]     // Lists: members: [A, B]
 ,       // Separator
 ;       // Statement terminator (optional)
 :       // Type annotation
@@ -158,10 +188,24 @@ Statement ::=
   | PersonaDeclaration
   | TeamDeclaration
   | WorkflowDeclaration
+  | SkillDeclaration
+  | CapabilityDeclaration
+  | RouterDeclaration
   | TypeDeclaration
-  | FunctionDeclaration
-  | VariableDeclaration
+  | FunctionDeclaration       (* a capability, written as a signature *)
+  | InterfaceDeclaration
+  | EnumDeclaration
+  | ImportDeclaration
+  | ExportDeclaration
+  | ModuleDeclaration
 ```
+
+`let`, `const`, `var`, control-flow statements and expression statements also
+parse — the refusal has to have a construct to point at — and the analyzer
+rejects each of them: see [The language boundary](#the-language-boundary). This
+page specifies `interface` under _Persona Declaration_ and `import` under
+[Imports](#imports); `enum` and `module` are accepted by the parser and are not
+specified here.
 
 ### Persona Declaration
 
@@ -186,7 +230,7 @@ PersonaMember ::=
   | 'on_violation' ':' Identifier
   | 'on_stream' ':' Identifier
   | 'capabilities' ':' '[' Identifier (',' Identifier)* ']'
-  | MethodDeclaration
+  | FunctionDeclaration       (* fn name(…) -> { … }: declares a capability and grants it *)
 
 ProvidersBlock ::= 'providers' '{' ProviderSource+ ProviderKey* '}'
 ProviderSource ::= Identifier (':' NumberLiteral)?      (* name, fusion weight *)
@@ -230,10 +274,11 @@ choosing (`E_SEMANTIC_033`). That obligation is what makes inheritance safe: a
 child of a governed persona cannot be ungoverned, because it does not compile, and
 its governance is readable in its own declaration (ADR-010).
 
-`implements` requires a **shape** and provides nothing: the persona's effective
-properties and contract names — after inheritance and composition — must cover
-what each interface lists (`E_SEMANTIC_035`). An interface requires a contract by
-name and never names the verifier.
+`implements` **requires** a shape and **provides** capabilities (ADR-040). The
+persona's effective properties and contract names — after inheritance and
+composition — must cover what each interface lists, and what every interface it
+`extends` lists (`E_SEMANTIC_035`). An interface requires a contract by name and
+never names the verifier.
 
 ```pcl
 interface Auditable {
@@ -246,6 +291,59 @@ persona Strict extends Base implements Auditable requires(Careful) {
   verify { secrets: "output.no-secrets-strict" }
 }
 ```
+
+An interface may also declare `fn`s. Each one is a capability **every
+implementer inherits** without writing it, keyed by the interface and
+implemented once, in `capabilities/<Interface>/<name>.ts` (or `.js`, `.mjs`,
+`.cap.json`):
+
+```pcl
+// ⛔ compiles only inside a project that holds capabilities/Searchable/search.ts
+// and capabilities/Archivist/search.ts; `pcl check` reports E_SEMANTIC_061 otherwise.
+interface Searchable {
+  fn search(q: String) -> { hits: Array<String> }   // capabilities/Searchable/search.ts
+}
+
+persona Librarian implements Searchable {
+  intent: "lend books"                               // may invoke `search`
+}
+
+persona Archivist implements Searchable {
+  intent: "keep the archive"
+  fn search(q: String) -> { hits: Array<String> }    // overrides: capabilities/Archivist/search.ts
+}
+```
+
+A persona's own `fn` with the name of one it inherits — from an interface or
+from its `extends` parent — **overrides** it: its own implementation runs
+instead (`capabilities/<Persona>/<name>.*`), and the inherited one no longer
+runs for that persona. No marker is required. The author may write one —
+`override fn search(q: String) -> { hits: Array<String> }` — and the program is
+exactly the same with or without it: same key, same file, same signature
+manifest. A written `override` is checked, though: where the persona inherits
+nothing of that name it is refused (`E_SEMANTIC_133`, listing what it does
+inherit), since the `fn` would otherwise be a new capability with another
+implementation file. A top-level or interface `fn` never redefines, so
+`override` is refused there, and on a property or a declaration it is
+`E_SEMANTIC_106`. An override keeps the inherited
+signature exactly — same fields, same types, same optionality, in any order — or
+it is refused (`E_SEMANTIC_130`): that is what tells an override from a name that
+merely collides. Two inherited implementations of one tool (two interfaces, or a
+parent and an interface) are refused (`E_SEMANTIC_129`) unless the persona's own
+`fn` settles them with the shared signature; one interface reached twice through
+`extends` is one capability. A grant written as
+`capabilities: [Searchable::search]` is accepted only where the persona inherits
+that key (`E_SEMANTIC_042` otherwise).
+
+The model, the tool policy, `access`, `approval` and hooks see the tool name
+(`search`); the implementation key (`Searchable::search`, `Archivist::search`)
+decides which file runs and is recorded in the audit log as `implementation`.
+`/persona explain` shows both, with where the capability came from.
+
+An interface body holds properties, `verify { }` and `fn` only: an index
+signature, a bare method `search(q): T` and `readonly` are refused
+(`E_SEMANTIC_131`), and `fn x(): T` is a parse error — a `fn` returns a shape with
+`-> { … }`.
 
 #### Examples
 
@@ -311,17 +409,18 @@ A persona may be written in the shape of an
 [ARAL](https://github.com/personamanagmentlayer/aral-standard) persona manifest
 (`aral.persona.v1`). PCL parses and validates every section; it _acts_ on few.
 
-| Section                                                                                                                                                                      | PCL                                                                                                                                                                                                                                                                                                                                      |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `metadata`                                                                                                                                                                   | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required                                                                                           |
-| `identity`                                                                                                                                                                   | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                                                                                                                |
-| `behavior_contract`                                                                                                                                                          | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                                                                                                                |
-| `capabilities`                                                                                                                                                               | as a **list** (`capabilities: [Search]`) it is the PCL construct and is **applied**: see [Declared capabilities](#declared-capabilities). As an ARAL **mapping** it is the skills section and is carried — a `skills` block reaches the system prompt                                                                                    |
-| `constraints`                                                                                                                                                                | **applied** for `hard_constraints`, `soft_constraints` and `prohibited_behaviors`: each description reaches the system prompt, as a block entry does. The remaining keys are carried                                                                                                                                                     |
-| `policies`                                                                                                                                                                   | **applied** for `privacy_policies.credential_exposure: "forbidden"`, which binds `output.no-secrets` to every invocation. The rest is carried — `ask_before_action`, `verify_before_claim` and `cite_when_external` are measured by `pcl eval`, not decided per invocation                                                               |
-| `tools`                                                                                                                                                                      | **applied** for `allowlist` and `denylist`: the ids reach the system prompt, bind `output.tool-allowlist`, and decide which declared `capability` is offered and may run. `tool_policy` and `execution_rules` are carried; `tool_bindings` is carried **deliberately** — it names an implementation, which PCL will not read from a file |
-| `security`                                                                                                                                                                   | carried — no signature verification at load                                                                                                                                                                                                                                                                                              |
-| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `audit`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                                                                                                                  |
+| Section                                                                                                                                                             | PCL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `metadata`                                                                                                                                                          | `name`, `version`, `description`, `author`, `license`, `slug` are published by `pcl registry create`; the rest is carried. `status` and `maturity` are validated against the standard's vocabularies, and `id`, `name`, `version` are required                                                                                                                                                                                                                                                               |
+| `identity`                                                                                                                                                          | carried — write the mission as `intent` for it to reach the system prompt                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `behavior_contract`                                                                                                                                                 | carried — `tone`, `depth`, `verbosity`, `output_format` as persona properties are the applied equivalents                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `capabilities`                                                                                                                                                      | as a **list** (`capabilities: [Search]`) it is the PCL construct and is **applied**: see [Declared capabilities](#declared-capabilities). As an ARAL **mapping** it is the skills section and is carried — a `skills` block reaches the system prompt                                                                                                                                                                                                                                                        |
+| `constraints`                                                                                                                                                       | **applied** for `hard_constraints`, `soft_constraints` and `prohibited_behaviors`: each description reaches the system prompt, as a block entry does. The remaining keys are carried                                                                                                                                                                                                                                                                                                                         |
+| `policies`                                                                                                                                                          | **applied** for `privacy_policies.credential_exposure: "forbidden"`, which binds `output.no-secrets` to every invocation. The rest is carried — `ask_before_action`, `verify_before_claim` and `cite_when_external` are measured by `pcl eval`, not decided per invocation                                                                                                                                                                                                                                   |
+| `tools`                                                                                                                                                             | **applied** for `allowlist` and `denylist`: the ids reach the system prompt, bind `output.tool-allowlist`, and decide which declared `capability` is offered and may run. `tool_policy` and `execution_rules` are carried; `tool_bindings` is carried **deliberately** — it names an implementation, which PCL will not read from a file                                                                                                                                                                     |
+| `security`                                                                                                                                                          | carried — no signature verification at load                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `audit`                                                                                                                                                             | **applied** for `auditability.audit_level` (`"none"`, `"standard"`, `"full"`) and `auditability.record_tool_calls`: they decide what the [sealed audit log](../guides/AUDIT-LOG.md) journals for the persona, can only raise the host's floor, and only tighten down an inheritance chain. A runtime with no audit log refuses a persona declaring `"standard"` or `"full"`. Refusals: [E_SEMANTIC_087](ERROR-CODES.md#e_semantic_087-audit-declaration-malformed) … 089. The rest of the section is carried |
+| `governance`, `compliance`, `training`, `purpose`, `knowledge`, `evaluation`, `runtime`, `interoperability`, `documentation`, `distribution`, `examples`, `annexes` | carried                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 `pcl check` reports the carried sections **once per persona**, naming what to
 write instead where an equivalent exists, and names the keys it does apply. A
@@ -358,8 +457,11 @@ exactly what a governed persona must never emit) and is not worth overselling.
 ### Skill Block
 
 ```ebnf
-SkillBlock ::= 'skills' '{' StringLiteral* '}'
+SkillBlock ::= 'skills' '{' ((StringLiteral | Identifier) ','?)* '}'
+             | 'skills' ':' '[' (StringLiteral ','?)* ']'
 ```
+
+`skills { review }` and `skills { "review" }` name the same skill.
 
 **Example:**
 
@@ -504,6 +606,8 @@ TeamMember ::=
   | 'conflict' ':' PersonaReference ('>' PersonaReference)*
   | 'delegate' '{' DelegateEntry* '}'
   | 'weights'  '{' WeightEntry* '}'
+  | 'topic'    ':' StringLiteral        (* read by merge: debate *)
+  | 'timeout'  ':' DurationLiteral      (* one member attempt, 1ms–24h *)
   | Assignment
 
 WeightEntry ::= Identifier ':' NumberLiteral   (* 0 < w <= 1 *)
@@ -512,11 +616,16 @@ DelegateEntry ::= (Identifier | StringLiteral) ':' PersonaReference
 
 PersonaReference ::= Identifier
                    | QualifiedIdentifier
-                   | IntLiteral 'x' Identifier   (* spawn: 3xAuditor *)
+                   | IntLiteral 'x' Identifier   (* spawn: 3 x Auditor *)
+
+(* The count and the x are separate words: 3xAuditor lexes as 3 and the name
+   xAuditor. *)
 
 MergeMode ::= 'primary' | 'consensus' | 'majority' | 'dissent' | 'compare'
             | 'append'  | 'debate'    | 'chain'    | 'vote'    | 'weighted'
             | 'roundrobin' | 'random'
+            | 'debate' '(' 'rounds' ':' IntLiteral (',' 'consensus' ':' NumberLiteral)? ')'
+            | 'custom' '(' Identifier ')'   (* a strategy the project implements *)
 ```
 
 ### Merge modes
@@ -536,7 +645,7 @@ no winner to pick.
 | `chain`      | picks             | Members run in sequence; the last transformation is the result, the intermediates travel in the `team:merge` event                            |
 | `consensus`  | combines          | Every answer, under a consensus header                                                                                                        |
 | `append`     | combines          | Every answer, each labelled with its member                                                                                                   |
-| `debate`     | combines          | Every answer as a position, under the declared `topic`                                                                                        |
+| `debate`     | combines          | Every answer as a position, under the declared `topic`; with `debate(rounds: N, consensus: x)`, members revise in rounds — see below          |
 | `dissent`    | combines          | The lead answer, then what each other member said against it                                                                                  |
 | `compare`    | combines          | Every answer side by side, with its confidence                                                                                                |
 
@@ -547,6 +656,128 @@ members answered in, and replaying the same round elects the same member.
 A different round redistributes the draw. It is **not** cryptographic
 randomness: anyone who knows the answers knows the winner, so nothing may use
 it as a source of unpredictability.
+
+#### Custom merge strategies
+
+When none of the twelve modes is the rule you need, `merge: custom(Name)` names
+a strategy **your project implements** (ADR-028). A strategy is computation, so
+it never lives in the `.pcl` file: the file names it, and the implementation is
+found by that name exactly as a [`fn`](#declared-capabilities) is —
+`capabilities/Name.ts` (or `.js`, `.mjs`), or `capabilities/Name.cap.json` for
+a program in another language speaking the same stdin/stdout protocol. A host
+embedding the runtime may instead pass the handler in
+`createRuntime({ capabilities })`.
+
+```pcl
+// ⛔ compiles only inside a project that holds capabilities/Synthesize.ts
+// (checked with `pcl check`, 2026-10-17); `pcl check` reports E_SEMANTIC_080 otherwise.
+persona Analyst { intent: "analyse the proposal" }
+persona Critic { intent: "find what is wrong with it" }
+
+team Panel {
+  members: [Analyst, Critic]
+  merge: custom(Synthesize)
+  quorum: 1/2
+}
+```
+
+```ts
+// capabilities/Synthesize.ts
+export default async function synthesize(input, { signal }) {
+  // input = { team, strategy, responses: [{ member, content, confidence }], absent }
+  const best = [...input.responses].sort(
+    (a, b) => b.confidence - a.confidence
+  )[0];
+  return { content: best.content, attribution: [best.member] };
+}
+```
+
+What PCL guarantees around the call — the strategy is yours, the contract is
+the runtime's:
+
+| Clause  | Rule                                                                                                                                                                                                                                          |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Exists  | Checked at compile time like a `fn`: no file, two files, or a file whose real path leaves the folder is `E_SEMANTIC_080`. Checked again when the team is built, so a runtime handed an unanalysed program refuses it too                      |
+| Input   | `{ team, strategy, responses, absent }` — the answers in the team's **declaration** order, whatever order they arrived in, and the members that did not answer (with a `quorum:`). Two runs over the same answers call it with the same input |
+| Output  | Exactly `{ content, attribution }`: a non-empty string of at most 262 144 characters, and the members it draws on — at least one, each a member that answered, none twice. Anything else, an extra field included, is refused, never repaired |
+| Bound   | The team's per-attempt timeout (30 s by default). On timeout or cancellation the signal handed to the strategy is aborted, and a `.cap.json` process is killed                                                                                |
+| Failure | `TeamMergeError` (`TEAM_MERGE`): never another mode, never retried, never replaced by a workflow `fallback`; `on_failure: escalate(…)` may address it                                                                                         |
+| Audit   | One `team:custom-merge` event per call, success or failure: the outcome, counts, digests of input and result, and the credited member **names** — never an answer                                                                             |
+| Replay  | `pcl eval` checks that the file exists and never runs it: the merge result is scripted under the case's `capabilities:`                                                                                                                       |
+
+One name carries one role: a strategy may not also be a `capability` or `fn`
+(`E_SEMANTIC_081`). A strategy takes no arguments in the file —
+`custom(A, B)`, `custom("A")` and a bare `custom` are refused — and a workflow
+`merge(…)` step cannot name one, because a step merges nothing. A command can
+switch a custom team to a built-in mode, never select a strategy: which code
+runs is declared in the file.
+
+The `merge: { mode: …, weights: …, topic: …, timeout: … }` block that older
+documents showed is refused (`E_SEMANTIC_081`): the runtime never read it, so a
+team declaring `{ mode: debate }` merged by `primary`. Each of its fields has
+its own spelling in the team body — `merge: debate`, `weights { }`, and the two
+team settings below.
+
+#### Team settings: `topic` and `timeout`
+
+```pcl
+team Council {
+  members: [Optimist, Pessimist]
+  merge: debate
+  topic: "the release plan"
+  timeout: 45s
+}
+```
+
+- `topic:` is the subject `merge: debate` presents its positions under. Only
+  `debate` reads it, so on any other mode it is refused (`E_SEMANTIC_081`)
+  rather than carried and ignored.
+- `timeout:` bounds **one attempt of one member** — and the call of a
+  [custom strategy](#custom-merge-strategies). Between 1ms and 24h
+  (`E_SEMANTIC_019`), 30 s when absent. A member past it counts as absent, and
+  `quorum:` decides whether the team proceeds.
+
+#### Debate rounds: `merge: debate(rounds: N, consensus: x)`
+
+A bare `merge: debate` presents each member's answer once. Declared with
+rounds, the members **debate** (ADR-028 D13–D17):
+
+```pcl
+team Council {
+  members: [Optimist, Pessimist, Realist]
+  merge: debate(rounds: 3, consensus: 0.66)
+  topic: "should we ship on Friday?"
+}
+```
+
+- **Round 1** is every member's own answer. In **each later round**, every
+  member that answered reads the **other** members' previous answers — as
+  delimited data, sanitized and truncated, never as instructions — and keeps
+  or revises its own.
+- **`rounds`** is required, an integer from 1 to 100 (`E_SEMANTIC_012`, the
+  ADR-002 bound). The worst case is **members × rounds** model calls; the
+  Markdown target and the team prompt print it.
+- **`consensus`** is optional, above 0 and at most 1 (`E_SEMANTIC_007`). The
+  agreement after a round is the **share of the team whose answers are
+  identical once trimmed, lower-cased and whitespace-collapsed** — the `vote`
+  normalisation. Decidable, with no judge and no similarity score; the
+  denominator is the whole team, so absent members do not agree. Reaching it
+  stops the debate early. Members that should converge are best asked for a
+  short verdict (`ship`, `hold`), which identical-answer agreement can see.
+- **The result**: consensus reached → the agreed answer, as the earliest
+  member of the agreeing group wrote it, credited to that group; otherwise →
+  the final round's positions under the `topic`, as a bare `debate` presents
+  them.
+- Every round is held to the team `quorum:`; one `team:debate-round` event
+  per round carries the round, the count of answers and the agreement — never
+  an answer. `pcl eval` replays a debate from scripted answers, call for call.
+
+Only `debate` takes arguments, and only these two. `rounds` or `consensus` on
+another mode, a positional argument, `debate(consensus: …)` without rounds,
+and `topic`/`timeout`/`weights` written as arguments are refused
+(`E_SEMANTIC_081`) with the spelling that works. A workflow `merge(…)` step
+takes no arguments: it merges outputs that already exist and cannot ask its
+branches again — declare the debating team and use it as the step.
 
 `delegate { subject: Member }` routes a message whose `metadata.topic` matches
 the subject to that member alone — a narrowing, never an escalation: the
@@ -568,7 +799,7 @@ to sum to 1, unlike provider fusion weights: no quorum counts a share of team
 weight, so normalising would be a constraint with no consumer.
 
 **A team reads `members`, `primary`, `merge`, `weights { }`, `quorum`,
-`conflict` and `delegate { }`, and nothing else.** Any other property is
+`conflict`, `delegate { }`, `topic` and `timeout`, and nothing else.** Any other property is
 reported (`E_SEMANTIC_021`) rather than dropped: `personas:`, `coordinator:`,
 `mergeMode:` and `config:` each used to compile clean and produce a team with
 no members.
@@ -619,18 +850,47 @@ WorkflowMember ::=
   | 'when'       ':' Expression
   | 'gates'      '{' GateBinding* '}'
   | 'on_failure' ':' FailurePolicy
+  | 'request'    '{' RequestField* '}'
 
-WorkflowExpression ::=
-  | SequenceExpr
-  | ParallelExpr
-  | ChoiceExpr
-  | ConditionalExpr
-  | LoopExpr
-  | MergeExpr
+(* From the loosest to the tightest binding: '::' '>>>' '<->(N)' '~>' '->'
+   '||' '|'. So A -> B || C is A -> (B || C). *)
+WorkflowExpression ::= WorkflowExpression Operator WorkflowExpression
+                     | '(' WorkflowExpression ')'
+                     | 'if' Condition 'then' WorkflowExpression ('else' WorkflowExpression)?
+                     | 'loop' WorkflowExpression ('times' IntLiteral | 'while' Condition
+                                                 | 'until' Condition
+                                                 | 'for' Identifier 'in' Condition)
+                     | 'merge' '(' MergeMode ')'
+                     | 'gate'  '(' Identifier (',' Identifier)* ')'
+                     | 'route' '(' Identifier ')'
+                     | 'approval' '(' StringLiteral (',' (Duration | Decider))* ')'
+                     | PersonaReference
 ```
+
+The complete grammar, with each operator's precedence, is
+[`src/grammar/pcl.ebnf`](../../src/grammar/pcl.ebnf) section 7.
 
 The step expression lives under **`steps:`**. A bare expression in the body is
 a parse error.
+
+**Properties.** Beside its members, a workflow may declare only properties
+something reads: the registry metadata `pcl registry create` publishes —
+`version`, `description`, `author`, `authorEmail`, `organization`, `license`,
+`slug` — and `metadata: { … }`, a free-form bag the JSON and YAML export carries
+and reads back. Any other property is refused (`E_SEMANTIC_105`) with the
+accepted names and the nearest one; `name` is refused too, because the
+declaration's identifier is the workflow's name.
+
+```pcl
+persona Writer { intent: "Draft the release notes" }
+
+workflow ReleaseNotes {
+  version: "1.2.0"
+  license: "MIT"
+  metadata: { team: "docs", cadence: "weekly" }
+  steps: Writer
+}
+```
 
 **Examples:**
 
@@ -647,6 +907,28 @@ workflow Merged {
   steps: (Reviewer1 || Reviewer2) -> merge(consensus)
 }
 ```
+
+**`merge(mode)` as a step** merges the outputs of the block written right
+before it — a parallel block `A || B` or an accumulate block `A >>> B` — with
+the same rule a team applies to its members' answers, and passes one result on.
+Branches are labelled by the persona or team they name (`route(R)` for a routed
+branch, `branch N` otherwise), in the order written:
+
+| Mode        | Result                                                                               |
+| ----------- | ------------------------------------------------------------------------------------ |
+| `consensus` | every output under one header                                                        |
+| `append`    | every output, each labelled                                                          |
+| `compare`   | every output side by side, nothing chosen                                            |
+| `vote`      | the output most branches gave (case and spacing ignored); a tie goes to the earliest |
+| `random`    | one output, drawn deterministically from the outputs themselves                      |
+
+Any other mode is refused (`E_SEMANTIC_102`): `primary`, `majority`,
+`weighted`, `dissent` and `roundrobin` need a primary, a confidence, weights, a
+conflict order or a request count that a step output does not have — declare a
+team with that merge and use it as the step; `chain` is `->` and `debate` is
+`<->(N)`. A merge step with no block right before it has nothing to merge and
+is refused (`E_SEMANTIC_101`). `merge(custom(Name))` stays a team's
+(`E_SEMANTIC_081`).
 
 #### Workflow Operators
 
@@ -786,6 +1068,34 @@ parentheses and the functions `length`, `isEmpty`, `isNull` and `isDefined`.
 Anything else is a compile error, and the runtime refuses it rather than
 evaluating it as false.
 
+A condition is also **typed**, against what the runtime provides and nothing
+else of the file:
+
+- In a `when`, `input` has the workflow's declared `input` type. A field that
+  type does not declare is refused
+  ([E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property)): the runtime
+  would read it as `undefined`, and `when: input.topci == "billing"` would
+  skip the workflow on every run. In a step condition, `input` is the
+  previous step's output and is not typed.
+- `length` takes a `String` or an `Array`, and returns an `Int`; `isEmpty`,
+  `isNull` and `isDefined` take any value and return a `Bool`. Each takes
+  exactly one argument. Another argument type is
+  [E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable) — the runtime
+  evaluates `length` of anything else to `0` — and another count is
+  [E_SEMANTIC_103](ERROR-CODES.md#e_semantic_103-wrong-number-of-arguments).
+
+```pcl
+persona Analyst {
+  intent: "Triage billing questions"
+}
+
+workflow Billing {
+  input: { topic: String, tags: Array<String> }
+  when: input.topic == "billing" && length(input.tags) > 0
+  steps: Analyst
+}
+```
+
 #### Composition by Name
 
 `A :: (B -> C)` composes a workflow, persona or team `A` with the expression on
@@ -798,6 +1108,101 @@ a known name and `A` is a persona, team or workflow, it is a composition;
 otherwise it is a qualified reference, e.g. `std::Reviewer` from an imported
 namespace. The compiler and the runtime apply the same rule, and an unknown
 segment is reported by name (`Unknown persona: B`).
+
+#### Routing a workflow step
+
+A step written `route(R)` lets the [router](#routers) `R` choose who runs it,
+from the run's **request metadata**. A workflow declares the request it serves
+with a `request { }` block — `topic`, `tags`, `priority`, the three fields a
+router reads:
+
+```pcl
+persona BILLING { intent: "Answer billing questions" }
+persona SENIOR  { intent: "Handle escalated requests" }
+persona GENERAL { intent: "Answer anything else" }
+persona Writer  { intent: "Write the reply" }
+
+router Support {
+  rules: [
+    { topic: "billing",         route: BILLING },
+    { priority: [high, urgent], route: SENIOR }
+  ]
+  fallback: GENERAL
+}
+
+workflow BillingTriage {
+  input: String
+  request { topic: "billing" }
+  steps: route(Support) -> Writer
+}
+```
+
+**Where the metadata come from.** The host may pass its own when it starts the
+run — `runtime.runWorkflow('BillingTriage', input, { request: { priority:
+'urgent' } })`, or on the command line `pcl run triage.pcl --request
+priority=urgent --request tags=refund` (`--request` is repeatable; one
+`tags=` per tag). The run's metadata are the caller's values **overlaid field by
+field** on the file's `request { }`: the caller wins where it speaks, the file
+fills what it leaves out, and a field neither declares is absent. `tags`
+**replaces**; it is never merged with the file's, because a merge could add a
+tag the caller did not send and change which rule matches. The caller's object
+is checked before the first step — only `topic` (a string), `tags` (an array of
+strings) and `priority` (`low`, `normal`, `high`, `urgent`) — and anything else
+fails the run with nothing executed.
+
+**They are frozen for the whole run.** No step, loop round, retry or escalation
+can change them, and there is no syntax for it. A consequence that looks
+surprising and is intended: **the same router written twice in one pipeline
+selects the same target twice.** `route(Support) -> Reviewer -> route(Support)`
+is two invocations of one target, not a second classification. What a step
+answers never decides who answers next; to make two different selections,
+write two routers.
+
+**What a routed step does.** It behaves exactly as if the selected persona or
+team had been written in its place: it receives the step's input, its answer
+is the step's output, and every operator composes with it. The target is chosen
+**once per step occurrence, before the first attempt**: `retry` replays the
+chosen target, and `on_failure: escalate(P, N)` re-runs the chosen target with
+the diagnosis as its input — neither goes back to the router. The workflow's own
+`fallback:` is unrelated to the router's `fallback:`: the router's is a target,
+the workflow's is what runs instead after an execution failure.
+
+A run with no metadata at all is legal and deterministic: every routed step
+takes its router's fallback.
+
+**Cost.** A routed step runs exactly one target, so its worst case is the
+**maximum** over the router's targets — every rule's `route` and its
+`fallback`, a finite set known from the file. `Writer <->(3) route(Support)`
+runs at most three rounds of the most expensive of them. `route()` adds no
+iteration of its own.
+
+**What every step now receives.** The message each persona or team step
+receives carries the run's `topic`, `tags` and `priority` (it used to carry
+none). A team with a `delegate { }` block therefore delegates inside a
+workflow exactly as it does on a direct send.
+
+**A workflow composed with `::`** runs under the enclosing run's metadata; its
+own `request { }` fills only the fields nobody nearer declared.
+
+**Trace.** Each routed step emits one `router:selected` event — the same event
+`sendVia` emits, with the run and step ids added — and its `workflow:step`
+record has `type: 'route'`, `name` set to the target, and a `route` field
+naming the router, the target and the deciding rule (or `null` for the
+fallback).
+
+**What the analyzer refuses:**
+
+| Code             | Refused                                                                                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E_PARSE_001`    | `route()` with no router, or with several                                                                                                             |
+| `E_SEMANTIC_053` | `route(X)` where `X` is not a router (a persona or team: write it directly as a step)                                                                 |
+| `E_SEMANTIC_054` | a `request { }` no routed step reads, or a field no router a step routes through reads                                                                |
+| `E_SEMANTIC_051` | a field that is not `topic`, `tags` or `priority`, a priority outside the vocabulary, or a list for `topic` or `priority` — a request has one of each |
+| `E_SEMANTIC_017` | `request { }` twice, or a field twice inside it                                                                                                       |
+
+`request` and `route` are contextual: `request` followed by `{` in a workflow
+body, `route` followed by `(` in a step. Anywhere else they are ordinary
+names.
 
 ### Persona Tiers and Prompt Caching
 
@@ -942,6 +1347,7 @@ absent field never matches a predicate over it.
 | `E_SEMANTIC_050` | a rule an earlier rule already subsumes                                              |
 | `E_SEMANTIC_051` | a field that is not `topic`, `tags` or `priority`, or a value outside its vocabulary |
 | `E_SEMANTIC_052` | a name already taken by a router, a persona or a team                                |
+| `E_SEMANTIC_055` | every rule and the fallback naming one target — the router would decide nothing      |
 
 **A router confers nothing.** The selected persona runs with exactly its own
 contract, tool policy and capabilities: selection changes _who answers_, never
@@ -951,7 +1357,8 @@ _what they may do_.
 no history, no model, no random source — so the same request decides the same
 way in every process. `sendVia(name, content, metadata)` routes and sends, and
 emits `router:selected` carrying the index of the rule that decided, or `null`
-for the fallback.
+for the fallback. A workflow step routes with the same function — see
+[Routing a workflow step](#routing-a-workflow-step).
 
 ### Several providers for one persona
 
@@ -1150,10 +1557,48 @@ A provider that declares no namespace, or declares itself `unconstrained`
 
 ### Declared capabilities
 
-A `capability` declaration carries a **shape, never an implementation**. The
-host registers what runs, exactly as it does for verifiers, providers and skill
-fragments — a PCL file that could name something to execute would end PCL as a
-governed language, so there is no syntax for it (ADR-013).
+A capability is a named computation a persona may ask for during a send. **The
+`.pcl` file never contains the computation, and never names a path or a command
+to run it**: a file that could would stop being a governed language, so there is
+no syntax for it (ADR-013, ADR-026). What the file declares is the **shape** —
+the arguments the model must send and the result it gets back — and PCL checks
+both on every invocation.
+
+Two spellings declare a capability. They differ in the one question each
+answers: _who provides the code, and when does the compiler find out whether it
+exists?_
+
+#### `fn` and `capability`, side by side
+
+|                                    | `fn`                                                                               | `capability`                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| The question it answers            | Does **this project** implement it?                                                | Will the **embedding host** register it?                                                               |
+| Where the implementation lives     | a file in the project's `capabilities/` folder, in any language                    | a `CapabilityHandler` the host passes to `createRuntime({ capabilities })`                             |
+| When its existence is checked      | at **compile time**: `pcl check` fails with `E_SEMANTIC_061` until the file exists | at **load**: the runtime refuses to load a persona whose capability the host registered no handler for |
+| How the shape is written           | a signature: `fn scan(url: String, depth: Int?) -> { findings: Array<String> }`    | `input { … }` and `output { … }` blocks                                                                |
+| `description:` for the model       | none — a signature has no place for one                                            | yes                                                                                                    |
+| Written inside a persona body      | declares the capability **and grants it** to that persona                          | declared at file level; the persona lists it in `capabilities: [...]`                                  |
+| A `.pcl` with no project around it | its `fn` declarations are refused (`E_SEMANTIC_061`): nothing is implemented       | accepted by the compiler; the runtime refuses at load if the host registered no handler                |
+
+A registry artefact, an HTTP body and an unsaved editor buffer are all "no
+project around it". That refusal is the fail-closed reading, not a regression:
+a `fn` with no file behind it would be a capability that silently does not run.
+
+Once declared, the two are the same thing. A `fn` is rewritten into a
+`capability` declaration in one function (`src/compose/capability-desugar.ts`)
+that the analyzer, the runtime and the generation targets all call, so every
+guarantee below applies to both. Generated for the same shape, the JSON, YAML,
+Markdown and TypeScript targets are byte-identical for a `fn` and a `capability`
+without a `description` (compared 2026-10-17 on the working tree after
+`cf5b349`).
+
+Choose `fn` when the code belongs to this repository. Choose `capability` when
+your application embeds PCL and supplies the behaviour itself, or when the same
+`.pcl` has to travel without its project. A name carries one signature: a `fn`
+and a `capability` of the same name are refused
+([E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)).
+
+#### Writing a `capability`
 
 ```pcl
 capability Search {
@@ -1174,6 +1619,250 @@ A shape carries `String`, `Int`, `Float`, `Bool` and `Array<T>` of those, each
 optional with `?`. Nothing else: a shape has to be convertible to a tool schema
 and checkable in both directions, and a type that is "mostly" checked is a check
 that silently does not happen.
+
+#### Writing a `fn`
+
+A `fn` is a capability written as a signature. It has **no body**.
+
+```pcl
+type Report = { findings: Array<String>, riskScore: Int }
+
+fn analyze(target: String, depth: Int?) -> Report
+```
+
+| Written                                         | Becomes                                                                  |
+| ----------------------------------------------- | ------------------------------------------------------------------------ |
+| `name: Type`                                    | a required `input` field                                                 |
+| `name: Type?`                                   | an optional `input` field                                                |
+| no parameters                                   | an empty `input` shape                                                   |
+| `-> { a: T, b: U? }`                            | the `output` shape; fields are separated by commas or by newlines        |
+| `-> Name`, with `type Name = { … }` in the file | the same `output` shape; an alias of an alias is followed                |
+| `type Id = String`, then `name: Id`             | a `String` field: an alias that resolves into the vocabulary is accepted |
+
+The vocabulary is the one a `capability` shape has: `String`, `Int`, `Float`,
+`Bool` and `Array<T>` of those. Inside a persona, a `fn` declares the capability
+**and grants it** — it is a capability declaration plus an entry in that
+persona's `capabilities: [...]`. At file level it only declares; each persona
+that may call it lists it. Either way the persona's tool policy decides whether
+it is offered and whether it runs, and `max_capability_rounds` bounds the
+rounds.
+
+What a signature cannot say is refused, each with its own code:
+
+| Written                                                                                       | Diagnostic                                                                                                                                 |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| a body `{ … }`                                                                                | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body), names the file to create                                                |
+| no implementation file in the project                                                         | [E_SEMANTIC_061](ERROR-CODES.md#e_semantic_061-fn-without-implementation), lists every path looked for                                     |
+| two implementation files for one name, or a `fn` and a `capability` (or two `fn`) of one name | [E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)                                                                    |
+| no `-> …`                                                                                     | `E_SEMANTIC_043`: nothing would validate the result                                                                                        |
+| a parameter or field that is itself a shape (`x: { z: Int }`, or a `type` alias of one)       | `E_SEMANTIC_043`                                                                                                                           |
+| `-> Int`, `-> Array<String>`, a type outside the vocabulary (`Map<…>`, an undeclared name)    | [E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)                                                                   |
+| a default value, `...rest`, a destructured or untyped parameter, a cyclic `type` alias        | `E_SEMANTIC_065`                                                                                                                           |
+| `async`, a modifier                                                                           | `E_SEMANTIC_065`                                                                                                                           |
+| a type parameter, a decorator — refused on every declaration alike (ADR-039)                  | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused), [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) |
+
+#### Where a `fn` is implemented
+
+One file, found from the **declared name and nothing else**. No string from a
+`.pcl` is ever part of a path.
+
+- **The project** is the nearest directory, searching up from the `.pcl` file's
+  own directory, that holds `pcl.json` or `.pcl/`. The search stops at the home
+  directory.
+- **The folder** is `capabilities/` at the project root, or the relative path
+  named by `capabilities.dir` in `pcl.json`:
+
+  ```json
+  { "name": "audit-demo", "capabilities": { "dir": "tools/capabilities" } }
+  ```
+
+  An absolute path, or one that leaves the project, is refused.
+
+- **The file** is one of `<Name>.ts`, `<Name>.js`, `<Name>.mjs` (a module run in
+  the PCL process) or `<Name>.cap.json` (a process in any language), with the
+  name matched in exact case. **Exactly one** may exist: two are refused with
+  `E_SEMANTIC_062`, never arbitrated by a precedence rule.
+- **An interface's `fn`, and a persona's `fn` that overrides one it inherits,
+  live in their owner's folder** (ADR-040): `Searchable::search` is
+  `capabilities/Searchable/search.ts`, `Archivist::search` is
+  `capabilities/Archivist/search.ts`. Such a folder is read for the keys a
+  program declares, and only those.
+- **Otherwise only the folder's top-level files are implementations.** Shared
+  code and the scripts a `.cap.json` runs belong in a subfolder
+  (`capabilities/lib/`, `capabilities/bin/`), which no folder scan reads.
+- **Containment.** Each segment of a key must be a plain identifier
+  (`[A-Za-z_][A-Za-z0-9_]*`) and not a Windows device name (`con`, `nul`, …);
+  anything else is refused before the disk is touched. The real path of the
+  file — and of an owner's folder — symbolic links followed, must stay inside
+  the folder, and the folder's inside the project. A link that leaves is
+  refused, not skipped.
+
+**A TypeScript or JavaScript module** exports its handler by default:
+
+```ts
+// capabilities/analyze.ts
+export default async function (
+  args: { target: string; depth?: number },
+  context: { persona: string; signal?: AbortSignal }
+) {
+  return { findings: [], riskScore: 0 };
+}
+```
+
+`args` has already been validated against the input shape and the returned
+value is validated against the output shape before the model reads it: the
+project is trusted to run, not to return the declared shape. `persona` is the
+name of the invoking persona; `signal` fires when the call is cancelled. The
+module is imported by Node itself, so a `.ts` file must use only erasable
+TypeScript — type annotations are fine, `enum` fails to load with
+`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX` (checked on Node 26.8.1, 2026-10-17). A
+module that does not import, has no default export, or exports a non-function is
+reported at load naming the file, and `pcl run` stops before the run starts.
+
+**A process in another language** is described by `<Name>.cap.json`:
+
+```json
+{ "run": ["python3", "bin/scan.py"], "timeoutMs": 10000 }
+```
+
+| Key              | Meaning                                                                                      | Default           | Ceiling             |
+| ---------------- | -------------------------------------------------------------------------------------------- | ----------------- | ------------------- |
+| `run`            | **required.** The command as an array: executable first, arguments after. Never a shell line | —                 | —                   |
+| `timeoutMs`      | how long one invocation may take, in milliseconds                                            | `30000`           | `600000` (10 min)   |
+| `maxOutputBytes` | how much the process may write on stdout                                                     | `1048576` (1 MiB) | `16777216` (16 MiB) |
+| `env`            | extra environment variables, an object of strings                                            | none              | —                   |
+
+Any other key, a number written as a string (`"30000"`) and a `run` that is a
+string are refused at load, naming the file. The protocol is one JSON request on
+stdin and one JSON response on stdout:
+
+```json
+{
+  "capability": "scan",
+  "arguments": { "url": "https://example.test" },
+  "persona": "Auditor"
+}
+```
+
+```json
+{ "ok": true, "result": { "findings": ["open redirect"], "total": 1 } }
+```
+
+or `{ "ok": false, "error": "…" }` to report a failure of its own. The process
+runs in the implementation folder, with `shell: false` — an argument such as
+`a; echo pwned` reaches it literally — and with a **minimal environment**, not
+the host's: `PATH` on POSIX, a short platform list on Windows (`PATH`,
+`PATHEXT`, `SystemRoot`, `SystemDrive`, `windir`, `COMSPEC`, `TEMP`, `TMP`), plus
+`env`. On Windows the operating system adds user-identifying variables
+(`USERNAME`, `USERPROFILE`, …) to every child; none is a credential.
+
+Every failure is classified, names the capability, and is never repaired into a
+value: a time or output bound reached (the process is sent `SIGTERM`, then
+`SIGKILL` after two seconds), a non-zero exit code, stdout that is not a JSON
+response object with a boolean `ok`, `{ "ok": false }`, a cancelled call, and a
+process that could not start. `stderr` is passed to the host's log and never
+read as a result. The returned `result` is then validated against the output
+shape like any other.
+
+`pcl run` and `pcl session` read the folder and run these files. **The library
+never reads the disk by itself:** an application embedding PCL passes
+`createRuntime({ capabilities })` and decides what may run. `pcl eval` never
+starts an implementation — its capability results are scripted, so a replay
+stays offline and deterministic — but it still checks that the file exists.
+The module that implements all of this is documented in
+[`src/capabilities/README.md`](../../src/capabilities/README.md).
+
+#### A complete example
+
+A project of five files. `review.pcl` declares four `fn` — one at file level,
+two inside the persona — and `capabilities/` holds one implementation each, in
+three different forms:
+
+```
+audit-demo/
+├── pcl.json                       { "name": "audit-demo" }
+├── review.pcl
+└── capabilities/
+    ├── analyze.ts                 a module, run in the PCL process
+    ├── score.mjs                  a module
+    ├── scan.cap.json              a process…
+    └── bin/scan.py                …and the script it runs (a subfolder: not scanned)
+```
+
+```pcl
+// ⛔ compiles only inside a project that holds the files below
+// (checked with `pcl check`, 2026-10-17); `pcl check` reports E_SEMANTIC_061 otherwise.
+type Report = { findings: Array<String>, riskScore: Int }
+
+// File level: declares `analyze`. The persona below still has to list it.
+fn analyze(target: String, depth: Int?) -> Report
+
+persona Auditor {
+  intent: "Review a code base and report its risks"
+  capabilities: [analyze]
+  max_capability_rounds: 3
+
+  // Inside a persona: declares the capability and grants it to this persona.
+  fn scan(url: String) -> { findings: Array<String>, total: Int }
+  fn score(findings: Array<String>) -> Report
+}
+```
+
+```ts
+// capabilities/analyze.ts
+export default async function (
+  args: { target: string; depth?: number },
+  context: { persona: string; signal?: AbortSignal }
+) {
+  return {
+    findings: [`reviewed ${args.target} for ${context.persona}`],
+    riskScore: 3,
+  };
+}
+```
+
+```js
+// capabilities/score.mjs
+export default async (args) => ({
+  findings: args.findings,
+  riskScore: args.findings.length,
+});
+```
+
+```json
+{ "run": ["python3", "bin/scan.py"], "timeoutMs": 10000 }
+```
+
+```python
+# capabilities/bin/scan.py — read one request, write one response
+import json
+import sys
+
+request = json.load(sys.stdin)
+url = request["arguments"]["url"]
+
+print(json.dumps({"ok": True, "result": {"findings": [f"open redirect on {url}"], "total": 1}}))
+```
+
+```
+$ pcl check review.pcl
+✓ Check passed: …/audit-demo/review.pcl
+```
+
+`pcl gen review.pcl --target json` carries the three shapes and the grant —
+`"capabilities": ["analyze", "scan", "score"]` on `Auditor` — and in
+`pcl repl review.pcl`, `/persona explain Auditor` ends with
+`can invoke:  analyze, scan, score, over at most 3 round(s)`. Delete
+`capabilities/score.mjs` and the check fails, naming what to create (paths
+shortened here):
+
+```
+error[E_SEMANTIC_061]: "score" has no implementation in this project
+ --> review.pcl:13:3
+  = help: Create one of: …/capabilities/score.ts, …/score.js, …/score.mjs, …/score.cap.json. A `fn` promises a file in this project, so a signature with nothing behind it is refused here rather than at load
+```
+
+#### What the runtime does with either
 
 **What happens on a send.** A persona that declares capabilities is offered them
 as tools. When the model asks for one:
@@ -1207,6 +1896,23 @@ asking **fails closed**: returning its last text would answer with work it asked
 for and did not get. The bound is stated in the system prompt, because a model
 that does not know it will plan a chain of calls it is not allowed to finish.
 
+A persona that declares **no** capability has a bound of zero: it is offered
+no tool, and a model that asks for one anyway — a provider configured with
+tools of its own, an adapter that invents them — fails the send closed
+(`WORKFLOW_CONFIGURATION`), with a `persona:capability` record per tool asked
+(`outcome: "undeclared"`, digests only). Returning the turn that asked would
+answer with work nobody did.
+
+**Streaming.** A persona that declares a capability always streams
+**buffered** (`persona:stream-mode`, reason `capabilities`): its answer exists
+only once the capability rounds are served, so an incremental stream would
+hand back the turn that asked. Under `on_stream: refuse` such a persona refuses
+to stream.
+The bound covers every tool the persona is offered, including the governed
+`share_knowledge` tool that `share { publish: [...] }` offers — so a persona
+whose only tool is that one may declare it. On a persona offered no tool at all
+it bounds nothing and is refused (`E_SEMANTIC_044`).
+
 **What the artefacts carry.** `--target prompt` names the capabilities, the data
 rule and the bound; `--target typescript` emits `<Name>Input`, `<Name>Output`
 and a `<Name>Handler` signature for the host to implement; JSON and YAML carry
@@ -1214,7 +1920,7 @@ the shapes and read back as themselves; Markdown documents each shape and says
 who implements it. `pcl eval` scripts capability results, so a replay covers the
 one part of a send that calls out of the process.
 
-Refusals:
+Refusals for a `fn` are listed under _Writing a `fn`_ above. The others:
 [E_SEMANTIC_042](ERROR-CODES.md#e_semantic_042-unknown-capability) (a capability
 nothing declares),
 [E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape) (a
@@ -1227,37 +1933,587 @@ and
 registered no handler for is refused too — a missing implementation must never
 be a capability that silently does not run.
 
+### Resource authorization
+
+`tools.allowlist` decides which capability a persona is **offered**. `access { }`
+decides what each one may be **called with**: a right is over a resource — a
+directory, a URL, a host, a port, a protocol, a record, a feature, a subject —
+not over a tool name (ADR-015).
+
+```pcl
+capability ReadFile {
+  description: "Read a file of the project"
+  input { path: Path<read> }
+  output { text: String }
+}
+
+capability WriteReport {
+  input { path: Path<write>, text: String }
+  output { ok: Bool }
+}
+
+capability Fetch {
+  input { target: Url }
+  output { body: String }
+}
+
+persona Assistant {
+  intent: "Work inside the project"
+  capabilities: [ReadFile, WriteReport, Fetch]
+
+  access {
+    path {
+      platform: posix
+      allow read  under "/srv/project"                                              as project_read
+      allow write under "/srv/project/out" resolve_with "fs.realpath-inside-root"  as project_write
+      deny        under "/srv/project/.git"
+    }
+    url {
+      allow host ".acme.com" scheme ["https"] port [443]
+      deny  private_networks resolve_with "net.resolves-public"
+    }
+    protocol { allow one_of ["https"] }
+  }
+}
+```
+
+**Where it is decided.** A model-produced resource crosses PCL's boundary in one
+place: a capability argument, after its shape is validated and **before the
+handler runs**. That is where every rule applies, and only there — PCL performs
+no I/O and watches no file system. A resource is governed if and only if it is a
+capability argument **typed as a resource**:
+
+| Type                                | On the wire                                         | Governed by                                                        |
+| ----------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------ |
+| `Path`, `Path<read>`, `Path<write>` | string, absolute                                    | `path { }` — a bare `Path` must be allowed for both read and write |
+| `Url`                               | string, absolute                                    | `url { }`, its scheme also by `protocol { }` when declared         |
+| `Host`                              | string                                              | `host { }`                                                         |
+| `Port`                              | integer 1–65535 (`"443"` is refused, never coerced) | `port { }`                                                         |
+| `Protocol`                          | string                                              | `protocol { }`                                                     |
+| `Endpoint`                          | string, `host[:port]`, optionally `scheme://`       | `endpoint { }`                                                     |
+| `Resource<K>`                       | string                                              | `resource K { }`                                                   |
+| `Topic`                             | string                                              | `topic { }`, from its `vocabulary`                                 |
+
+An argument typed `String` is outside resource authorization, and the analyzer
+says so when a block governs nothing
+([E_SEMANTIC_066](ERROR-CODES.md#e_semantic_066-access-ungoverned)).
+
+**The decision order is the decision**: canonicalise → deny rules → allow rules
+→ refuse. A deny match refuses at once; an allow match permits; no match
+refuses. **A kind with no block refuses every argument of that kind** — absence
+is not permission. A refusal reaches the model as a `REFUSED:` capability
+result naming the rule that decided; the send does not fail, the handler is
+never called, and the handler of an allowed call receives the **canonical**
+value, never the raw one.
+
+**Canonicalisation** is the control, so it is specified rather than improvised:
+
+- `Path` — absolute only; NUL and control characters refused; Unicode NFC;
+  duplicate separators collapsed; `.` and `..` resolved **lexically**, and a
+  path escaping its root refused. With `platform: windows`: `\` and `/` are
+  separators, the drive is uppercased, UNC and `\\?\` paths, reserved device
+  names (`CON`, `NUL`, `COM1`…), trailing dots and spaces, 8.3 short names and
+  `:` (alternate data streams) are refused. `path_case: insensitive` folds case
+  for comparison; the default is `sensitive`. `platform` is **required** in a
+  `path` block.
+- `Url` — WHATWG parse; relative URLs, userinfo, backslashes, and a path segment
+  that encodes a separator or a dot segment are refused; scheme and host
+  lowercased, host IDNA, default port removed, path percent-decoded **exactly
+  once** then re-encoded, fragment dropped.
+- `Host` — IDNA, lowercase, trailing dot stripped; an IP literal is parsed as an
+  IP, so `2130706433`, `0x7f.1`, `127.1` and `::ffff:127.0.0.1` are all
+  `127.0.0.1`.
+- `Resource<K>` — NFC and a length bound only: PCL does not know the namespace.
+
+**Predicates** — a closed vocabulary, each linear in its input:
+
+| Predicate                                | Applies to           | Meaning                                                                                                                                        |
+| ---------------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact "v"`, `one_of [ … ]`              | every kind           | one canonical value, or any listed                                                                                                             |
+| `under "/p"`                             | path, url (its path) | segment-aware: `/srv/proj` does not contain `/srv/project`                                                                                     |
+| `prefix "PROJ-"`                         | resource             | string prefix of an opaque identifier                                                                                                          |
+| `suffix ".pem"`                          | path                 | the last segment ends with it                                                                                                                  |
+| `glob "/srv/**/*.md"`                    | path, url            | `*` within a segment, `**` across, `?` one character, `[` literal; no braces                                                                   |
+| `matches "^…$"`                          | path, url, host      | anchored, linear subset only ([E_SEMANTIC_069](ERROR-CODES.md#e_semantic_069-access-pattern-not-linear)); a step budget refuses when exhausted |
+| `host "acme.com"` / `host ".acme.com"`   | url, host, endpoint  | that host / it and every subdomain, label-aware                                                                                                |
+| `scheme [ … ]`, `port [443, 8000..8080]` | url, endpoint        | the scheme; the port reached, default included                                                                                                 |
+| `range 1024..65535`                      | port                 | inclusive                                                                                                                                      |
+| `cidr "10.0.0.0/8"`, `private_networks`  | url, host, endpoint  | an IP inside the network; loopback, link-local, RFC 1918, CGNAT, ULA and `localhost`                                                           |
+
+A rule's predicates are a conjunction; rules are alternatives. `read` / `write`
+qualify a path rule (no mode: both). `as name` names a rule for refusals and the
+audit trail.
+
+**What syntax does not decide, a resolver does.** A symlink, a host name
+resolving to a private address, an account owning a record — these are facts
+of the machine. `resolve_with "id"` delegates them to a **resolver**: it runs
+after the syntax allowed, its verdict binds, and a throw, a timeout or its
+absence **refuses**. A path rule permitting writes and `deny private_networks`
+must name one ([E_SEMANTIC_070](ERROR-CODES.md#e_semantic_070-access-missing-resolver)).
+A resolver comes from exactly one of three sources:
+
+| Source       | Ids                                                                                               | Notes                                                                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Built in** | `fs.realpath-inside-root`, `net.resolves-public`                                                  | always available; nothing to register                                                                                           |
+| **Project**  | `capabilities/<id>.resolver.ts` (`.js`, `.mjs`, or `<id>.resolver.cap.json` for another language) | found by id, confined to the folder like a `fn`'s implementation; default export `async (request, { signal }) => ({ verdict })` |
+| **Host**     | `createRuntime({ resolvers: new ResolverRegistry([...]) })`                                       | an embedding application's own                                                                                                  |
+
+`fs.realpath-inside-root` resolves the rule's `under` root and the target with
+`realpath` — a file not written yet through its nearest existing parent, a
+dangling link refused — and compares them segment by segment, case-exactly.
+`net.resolves-public` resolves the host and refuses if **any** address it
+returns is not public unicast: loopback, private, link-local, CGNAT,
+multicast, reserved, documentation, in IPv4 and IPv6, IPv4 embedded in IPv6
+judged by itself. Both decide at the moment of the call: a link swapped, or a
+DNS answer changed, before the handler opens or connects is not seen — only
+the handler can close that window.
+
+An id no source provides is
+[E_SEMANTIC_108](ERROR-CODES.md#e_semantic_108-access-resolver-not-found); one
+id from two sources — a project or a host reusing a built-in id included — is
+[E_SEMANTIC_109](ERROR-CODES.md#e_semantic_109-access-resolver-collision),
+refused and never overridden.
+
+**A subject is a contract on the request.** No pure function decides
+"off-topic", so the file names a verifier:
+
+```pcl
+persona Support {
+  intent: "Billing support"
+  access {
+    topic { vocabulary ["billing", "invoices"] }
+    subject: verified_by "scope.in-domain" on_request
+  }
+}
+```
+
+The verifier runs on the **incoming message, before any provider call**; a
+failure, an error, a throw or a timeout refuses the send
+(`PersonaRequestRefusedError`), and the request is not remembered. The prompt
+states it as enforced: _"Requests outside this scope are refused before they
+reach you: billing, invoices."_
+
+**Inheritance only narrows.** A child's allow rule must lie inside an allow rule
+of its ancestor — `under "/srv/project/out"` inside `under "/srv/project"` —
+and keep the resolver it requires; deny rules and subjects union. Anything
+wider is [E_SEMANTIC_072](ERROR-CODES.md#e_semantic_072-access-widened-rule).
+
+**The audit trail.** Every decision emits `persona:access` with the persona,
+capability, argument, kind, rule, outcome (`allowed`, `denied-rule`,
+`denied-default`, `denied-resolver`, `denied-budget`, `denied-invalid`,
+`denied-subject`), a SHA-256 **digest** of the value, the resolver and the
+duration — never the value, because a path or a URL can itself be the secret.
+`audit_values: true` in the `access` block is the declared opt-in that adds it.
+
+**What the artefacts carry.** The prompt target and the runtime state the same
+rules in the same words, denies first; the TypeScript target puts the effective
+policy in the persona config; JSON, YAML and Markdown frontmatter read back as
+themselves; Markdown renders the effective surface as a table; `explain` prints
+it with each rule's origin. `pcl eval` scripts resolver verdicts (`resolvers:`
+in a case), so a replay stays offline.
+
+Refusals: [E_SEMANTIC_066](ERROR-CODES.md#e_semantic_066-access-ungoverned) to
+[E_SEMANTIC_072](ERROR-CODES.md#e_semantic_072-access-widened-rule), and
+[E_SEMANTIC_100](ERROR-CODES.md#e_semantic_100-access-malformed) for a construct
+that means nothing. The guide is [Access control](../guides/ACCESS-CONTROL.md).
+
+### The lock
+
+`lock` seals a persona for the life of the runtime that loads it (ADR-016):
+
+```pcl
+persona Assistant {
+  intent: "Answer support questions"
+  lock: "production seal — frame fixed for the life of the runtime"
+}
+```
+
+The value is the reason, quoted in every refusal and every audit event so an
+operator reading one knows which decision caused it; `lock: true` seals without
+one. A lock is declared **in the file and nowhere else**: no command, option or
+API acquires or lifts it, and a sealed persona is unsealed only by building a
+runtime from a different file. `PersonaInstance.configure` refuses a `lock`
+field on any persona.
+
+**What it refuses.** Every way of changing the persona once it is installed,
+each refused whole — nothing is half-applied — and audited as
+`persona:lock-refused` with the path and the reason:
+
+| Path                                                                                                                 | When locked                                                                   |
+| -------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `configure`, `setProvider`, `setUnresolvedTier`, `setTokenBudget`, `setCapabilities`, `setVerifiers`, `setResolvers` | refused, no field applied                                                     |
+| `restore`, a snapshot or session load, a state import                                                                | refused — a snapshot is a mutation path too                                   |
+| `activate` / `deactivate`                                                                                            | refused; a locked persona is active from its installation, its declared state |
+| re-declaring it (`replacePersona(s)`, `load`, hot reload), or swapping a parent that would rebuild it                | the whole batch or program is refused before anything changes                 |
+| `spawn` / `despawn`                                                                                                  | refused — a copy is another instance of the same frame                        |
+| `reset`                                                                                                              | refused — unloading it is leaving its frame                                   |
+| `handover(from = locked, …)`                                                                                         | refused — a sealed persona cannot be left                                     |
+| every `/persona …` command touching it                                                                               | refused whole, before the command runs                                        |
+
+A locked persona still **answers**: the seal fixes its frame, not its use. A
+session's cognitive settings could not reach `access`, `lock` or the contract
+anyway; the lock closes the paths that bypass that list.
+
+**Inheritance.** Every descendant of a locked persona is locked, with the
+ancestor's reason; a child may restate the lock with a reason of its own, and
+`lock: false` under a locked ancestor is
+[E_SEMANTIC_074](ERROR-CODES.md#e_semantic_074-lock-relaxed). A lock that means
+nothing — another value, an empty reason, two `lock`s, a `lock: false` with
+nothing locked above — is
+[E_SEMANTIC_073](ERROR-CODES.md#e_semantic_073-lock-malformed).
+
+**Teams.** A locked member seals its team: `setMembers` and `configure` on the
+team, unloading it, registering or re-declaring another team under its name and
+handing it over are refused — otherwise the member could simply be removed and
+left behind.
+
+**What it does not protect against.** The lock binds every API path of the
+runtime and the command language. It does not bind code running in the same
+process that patches the runtime's objects reflectively; a deployment that
+cannot trust its own process boundary needs a process boundary.
+
+**Handover.** `runtime.handover('A', 'B')` moves A's judgements (`context`
+and `facts`) to B — refused when A is locked. B keeps its own declaration:
+contract, policies, access rules and session settings are B's, nothing
+governing travels with the judgements, and statistics stay on each persona.
+The conversation itself does not move (decided 2026-12-07): it stays the
+session journal's — one source of truth — and the journal records the
+handover. Under `store: disk(…)`, the move is written through: B's store
+gains the judgements, A's loses them, so a restart never hands them back to
+the side that no longer holds them. The rights delta — tools and access
+rules, `gained`, `lost`, `unchanged`, and `undecided` where PCL cannot decide
+containment (a `matches` pattern) — is in the result and in
+`persona:handover`; a handover that gains rights is permitted and reported
+as a warning. `runtime.handoverTeam('T1', 'T2', { map })` does the same
+member by member: a name in both teams keeps its judgements, a mapped
+member's judgements move to its target, a member only in T1 is dropped and
+its judgements discarded, a member only in T2 starts empty. `canHandover` and
+`canHandoverTeam` answer without changing anything. In the REPL:
+`/persona handover A -> B` and `/persona team handover T1 -> T2 A=C`. The guide
+is [Governed execution](../guides/GOVERNED-EXECUTION.md#sealing-a-persona-and-handing-over).
+
+### Approval
+
+`approval { }` names the actions a persona may not take until someone
+decides, who decides, and how long they have (ADR-031, ADR-038). Nothing
+under approval happens without a decision; no answer within the time is a
+refusal, never a yes.
+
+```pcl
+capability Deploy {
+  input { target: String }
+  output { ok: Bool }
+}
+capability Notify {
+  input { channel: String }
+  output { ok: Bool }
+}
+capability Search {
+  input { q: String }
+  output { ok: Bool }
+}
+persona Operator {
+  intent: "Operate the release pipeline"
+  capabilities: [Deploy, Notify, Search]
+  approval {
+    default within 15m
+    role("release-manager")
+    capability Deploy within 5m
+    capability Notify agent(SafetyReviewer)
+    capability Search requester
+  }
+}
+persona SafetyReviewer {
+  intent: "Refuse any notification that targets production outside the change window"
+}
+```
+
+**What can be gated.** Each entry names one action:
+
+| Entry               | Gates                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `capability Deploy` | every call of a capability the persona grants                                        |
+| `rule prod_write`   | every call an `access { }` allow rule named `as prod_write` admits                   |
+| `handover gaining`  | a handover away from this persona that gains rights, or whose gain PCL cannot decide |
+
+**How long.** An entry's own `within`, else the block's `default within`,
+else the project's `"approval": { "within": "15m" }` in `pcl.json`, else the
+file is refused ([E_SEMANTIC_117](ERROR-CODES.md#e_semantic_117-approval-with-no-timeout)).
+PCL never picks a timeout; a duration is bounded to 1s…24h.
+
+**Who decides.** One decider per entry, written after it; an entry without
+one takes the block's, and with none anywhere the file is refused
+([E_SEMANTIC_119](ERROR-CODES.md#e_semantic_119-approval-with-no-decider)).
+The three deciders are contextual words, told apart by what follows them:
+
+| Decider                   | Who decides                                                                                                                          | Through                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `role("release-manager")` | a human holding the role — a function, never a person ([E_SEMANTIC_118](ERROR-CODES.md#e_semantic_118-approval-role-names-a-person)) | the host's approver (`createRuntime({ approvals })`), which attests the role |
+| `requester`               | the human driving the session confirms — a human decides and may refuse, without separation of duties                                | the host's approver, with no role                                            |
+| `agent(SafetyReviewer)`   | another declared persona — **a filter, never human oversight**                                                                       | the runtime, one call per request; the host must opt in                      |
+
+An entry carries at most one decider, and its own replaces the block's.
+There is no chaining (an agent, then a human): to have a human decide, name
+a role or `requester`.
+
+**`agent(P)`, bounded.** A persona's decision is a filter, not a person's
+judgement, and it is fenced accordingly (ADR-038):
+
+- `P` is a declared persona ([E_SEMANTIC_120](ERROR-CODES.md#e_semantic_120-approval-agent-names-no-persona)),
+  never the persona it approves for, one of its ancestors or descendants, or
+  a persona the same workflow invokes ([E_SEMANTIC_121](ERROR-CODES.md#e_semantic_121-approval-agent-designates-itself)).
+- `P` only decides: no capabilities, access, approval, `autonomous`, hooks,
+  `share`, `memory`, `cache` or `verify`, inherited ones included
+  ([E_SEMANTIC_122](ERROR-CODES.md#e_semantic_122-approval-agent-does-more-than-decide)).
+- Each decision is a fresh call with no history and no memory. `P` reads only
+  the kind, the target, the reason and the subject (what would run), as one
+  JSON object between `<approval_request>` delimiters — data to judge, never
+  instructions.
+- `P` answers with exactly `{"verdict": "approved" | "refused", "rationale": "…"}`
+  (a rationale of at most 1000 characters), in one turn with a capped output.
+  Anything else is a refusal; so is a provider failure, a timeout or a
+  cancellation. A refusal never falls back to a human.
+- `P` is pinned when it is named: a swap that changes its definition, and any
+  handover to or from it, is refused while something names it.
+- The host opts in with `createRuntime({ allowAgentApproval: true })`
+  (`pcl run --allow-agent-approval`); without it a file naming `agent(…)` is
+  refused at load.
+- When `P` and the requester declare the same provider and tier, one model
+  would judge its own request: a warning
+  ([E_SEMANTIC_123](ERROR-CODES.md#e_semantic_123-approval-agent-shares-the-requesters-model)),
+  never a refusal.
+
+The requester's model is told what waits and for whom — a human holding a
+role, the person driving the session, or "a reviewing persona — an automated
+check, not a human" — never the agent's name; the agent's own prompt carries
+its approval duty. Both come from one function, so `pcl gen -t prompt` and
+the runtime say the same thing. The threat model, and why an agent is not
+human oversight, are in
+[Governed execution](../guides/GOVERNED-EXECUTION.md#an-agent-is-not-human-oversight).
+
+**A workflow step.** `approval("reason", within, decider)` holds the run
+until its decider decides; refused, it fails the run, which no `on_failure`
+or `fallback` recovers:
+
+```pcl
+persona Writer { intent: "Write the release notes" }
+persona Gatekeeper { intent: "Only ship notes that name a ticket" }
+workflow Release {
+  steps: Writer -> approval("ship to production", 30m, agent(Gatekeeper))
+}
+```
+
+`within` may be left out when `pcl.json` declares a default. A step belongs
+to no persona: it is never bypassed by the autonomous mode.
+
+**Inheritance narrows.** A child inherits every ancestor's entry; restating
+one, it may shorten the wait and move the decider to a stricter kind —
+`agent(…)` → `requester` → `role("…")` — never a longer wait, another role,
+another agent or a weaker kind
+([E_SEMANTIC_096](ERROR-CODES.md#e_semantic_096-approval-relaxed)).
+
+**Risk.** Under `risk: high` or `critical`, a capability that writes to a
+governed resource needs an entry: any of the three deciders satisfies it
+(ADR-038 Q4). Under the autonomous mode, both keys turned (the file's
+`autonomous: "…"` and the host's `allowAutonomous`), no decider is asked —
+human, requester or agent — and each bypass is written to the audit log
+first.
+
+**As a document.** JSON and YAML write the block as the grammar reads it,
+and read it back unchanged:
+
+```yaml
+approval:
+  default_within: 15m
+  role: release-manager
+  entries:
+    - { capability: Deploy, within: 5m }
+    - { capability: Notify, agent: SafetyReviewer }
+    - { capability: Search, requester: true }
+```
+
+A workflow has no document spelling, so neither has its step.
+
 ### Type Declaration
 
 ```ebnf
 TypeDeclaration ::=
-  'type' Identifier TypeParameters? '=' Type
+  'type' Identifier '=' Type
+
+ObjectType ::= '{' (Identifier ':' Type '?'? (',' | ';' | newline)?)* '}'
 ```
+
+A `type` names a type. Workflow steps use it as the vocabulary of their inputs
+and outputs (ADR-025), and a `fn` signature uses it to name a result shape
+(`-> Report`) or a field type. Fields of an object type are separated by
+commas, semicolons or newlines, and `?` after a field's type makes it optional
+(`age: Int?`). `?` is a suffix of a field or parameter, not a type of its own:
+`type A = Int?` does not parse.
 
 **Examples:**
 
 ```pcl
 type UserId = String
 type Result = Success | Error
-type Container<T> = { value: T }
+type Profile = { name: String, age: Int? }
+type Address = {
+  street: String
+  city: String
+}
 ```
 
-### Variables and statements are refused
+Aliases may refer to one another in any order: `type A = { b: B }` may stand
+above `type B = String`.
 
-PCL accepts a construct only when its worst-case cost and its observable effect
-are decided at compile time (ADR-025). The grammar still parses the imperative
-forms below — so the refusal points at the exact construct — and the analyzer
-refuses every one of them, wherever it is written:
+A `type` may take **type parameters**. They are in scope inside the alias,
+and only there; a reference supplies one type per parameter and the alias is
+instantiated by substitution — `Box<String>` _is_ `{ value: String }` to every
+later check.
 
-| Written                                                             | Refused as                                                                   |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `let`, `const`, `var`                                               | [E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-variable-without-consumer)    |
-| `try`/`catch`, `throw`, `return`, `match`                           | [E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused) |
-| `if`, `for`, `while`, `loop { }` as statements, `break`, `continue` | E_SEMANTIC_063                                                               |
-| anonymous and arrow functions, object methods                       | E_SEMANTIC_063                                                               |
-| assignment, `++`, `--`, `await`, `yield`                            | E_SEMANTIC_063                                                               |
-| `a ? b : c`, `if … then … else` as a value, index access `xs[0]`    | E_SEMANTIC_063                                                               |
-| an expression written as a statement                                | E_SEMANTIC_063                                                               |
+```pcl
+type Box<T> = { value: T }
+type Labelled<T extends String> = { label: T }
+type Page<A, B = Array<A>> = { head: A, rest: B }
+
+type Named = Box<String>          // { value: String }
+type Titles = Page<String>        // { head: String, rest: Array<String> }
+```
+
+- **Arity** is checked at each reference: `Box` or `Box<String, Int>` is
+  [E_SEMANTIC_103](ERROR-CODES.md#e_semantic_103-wrong-number-of-arguments),
+  as are type arguments on a type that takes none (`String<Int>`). Parameters
+  with a default may be omitted from the end; one without a default may not
+  follow one with a default.
+- A **constraint** (`T extends String`) is checked against each argument:
+  `Labelled<Int>` is
+  [E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable).
+- A `fn` signature may not name a generic alias, directly or through a plain
+  alias that instantiates one: a tool schema has no type parameters
+  ([E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)).
+  Declare the concrete shape and name that.
+
+### Modules and `export`
+
+`export` is a **visibility**. It does not change what a declaration means: an
+exported declaration is checked, loaded by the runtime and emitted by every
+target exactly as if it were not exported (ADR-035).
+
+```pcl
+export persona Writer {
+  intent: "Write clearly"
+}
+
+persona Editor {
+  intent: "Tighten prose"
+}
+export { Editor }          // names a declaration that already exists
+
+module Review {
+  export persona Critic {  // exported inside a module: checked and loaded too
+    intent: "Find the weak argument"
+  }
+}
+```
+
+- `export <declaration>` wraps one declaration — a persona, a team, a
+  capability or a `fn`, for instance.
+- `export { A, B }` carries no declaration: it names declarations made
+  elsewhere in the file. A name that is not declared is refused
+  (`E_TYPE_002: Cannot export 'X': symbol not found`).
+- `export Name` — a bare name after `export`, without braces — is refused: it
+  would export nothing ([E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused)).
+- What an `export` carries is **checked where it stands**. A team exported or
+  written inside a `module` that names an undeclared member is refused
+  (`E_TYPE_002`), exactly as a top-level team is.
+- `pcl gen` analyzes before it emits, so it refuses what `pcl check` refuses.
+
+### Imports
+
+A file may use declarations of another `.pcl` file of the same project:
+
+```pcl
+// main.pcl — lib/roles.pcl exports Critic
+import { Critic } from "./lib/roles.pcl"
+
+persona Auditor {
+  intent: "Review the diff"
+}
+
+team Review {
+  members: [Auditor, Critic]
+}
+```
+
+- **One form**: `import { A, B } from "./path.pcl"`. Each name is the
+  declaration itself, with its type: an imported persona is a team member, a
+  workflow step, a parent for `extends` or a `fuse` judge like a local one.
+  A default import, `import * as`, a renaming `as`, `import type`, a re-export
+  (`export { A } from "…"`) and `export default` are refused
+  ([E_SEMANTIC_114](ERROR-CODES.md#e_semantic_114-import-form-refused)).
+- **The path** is relative to the importing file and starts with `./` or
+  `../`. It names a `.pcl` file — a YAML, JSON or Markdown persona has no
+  `export` and is not importable. It must be inside the project (the directory
+  with `pcl.json`): links are followed and must stay inside, and the path is
+  matched with its exact case, so a project loads the same on every platform.
+  An absent file is
+  [E_SEMANTIC_110](ERROR-CODES.md#e_semantic_110-import-unresolved), a path
+  outside the project
+  [E_SEMANTIC_111](ERROR-CODES.md#e_semantic_111-import-outside-the-project).
+- **Only exports are visible**: a top-level declaration written with `export`,
+  named in `export { … }`, or marked `pub`. A declaration inside a `module` is
+  not importable. A name the file does not export is
+  [E_SEMANTIC_113](ERROR-CODES.md#e_semantic_113-name-not-exported). What an
+  imported declaration names itself — its parent, its `requires`, its
+  capabilities — is resolved in its own file, so it may name declarations
+  that file keeps private.
+- **Each file is checked for itself**, and its diagnostics name it. A file
+  that imports a file with errors is refused
+  ([E_SEMANTIC_116](ERROR-CODES.md#e_semantic_116-imported-file-does-not-compile)),
+  and a cycle of imports is refused at the import that closes it
+  ([E_SEMANTIC_112](ERROR-CODES.md#e_semantic_112-import-cycle)).
+- **One namespace.** What runs and what the targets emit is every declaration
+  of the file and of everything it imports, dependencies first. A name
+  declared in two of those files — exported or not — is refused
+  ([E_SEMANTIC_115](ERROR-CODES.md#e_semantic_115-name-declared-in-two-loaded-files)).
+- `pcl check`, `pcl gen`, `pcl build`, `pcl run`, `pcl serve`, the session,
+  hot reload and the language server resolve imports the same way. A
+  structured target (`-t json`, `yaml`, `typescript`, `markdown`) carries the
+  imported declarations, so the document reads back on its own; the prompt
+  target emits the file's own personas, and `--persona` may name an imported
+  one. A program with no file around it — sent over HTTP, published to a
+  registry — cannot import (`E_SEMANTIC_110`).
+
+### The language boundary
+
+PCL accepts a construct when its **worst-case cost** and its **observable
+effect** can be decided at compile time. It refuses a construct whose cost or
+effect it would have to run the program to learn (ADR-025). The line is not
+"no control flow" — PCL has `loop … times N`, `A <->(N) B`, `when:`, `gate()` and
+`on_failure`, each with a bound the compiler reads. It is _unbounded and opaque_
+control flow that does not get in, because it would break four things a reader
+relies on: the cost of a run is known before it starts; an execution replays
+offline (`pcl eval`) and a signed artefact does not drift; one can read a file
+and know what its persona may do; and a `.pcl` that travels — from a registry, in
+an HTTP body — is data, not code.
+
+Computation is not forbidden; it lives **in the project**, in the host's own
+language, behind a signature: see [Declared capabilities](#declared-capabilities).
+
+The grammar still parses the imperative forms below — so the refusal points at
+the exact construct — and the analyzer refuses every one of them, wherever it is
+written:
+
+| Written                                                             | Refused as                                                                                |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `let`, `const`, `var`                                               | [E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-variable-without-consumer)                 |
+| `try`/`catch`, `throw`, `return`, `match`                           | [E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused)              |
+| `if`, `for`, `while`, `loop { }` as statements, `break`, `continue` | E_SEMANTIC_063                                                                            |
+| anonymous and arrow functions, object methods                       | E_SEMANTIC_063                                                                            |
+| assignment, `++`, `--`, `await`, `yield`                            | E_SEMANTIC_063                                                                            |
+| `a ? b : c`, `if … then … else` as a value, index access `xs[0]`    | E_SEMANTIC_063                                                                            |
+| an expression written as a statement                                | E_SEMANTIC_063                                                                            |
+| `export Name` (no braces)                                           | E_SEMANTIC_063                                                                            |
+| a `fn` with a body                                                  | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body) — a `fn` is a signature |
 
 Each diagnostic names the declarative form that replaces the construct:
 `retry`, `fallback` and `on_failure` for failure handling; a workflow `when:`
@@ -1278,6 +2534,26 @@ persona Reviewer {
 }
 ```
 
+#### Refused forms
+
+Five more forms used to parse, compile clean and change nothing — no target
+emitted them and the runtime applied none. They are not part of PCL
+(ADR-039), and each is refused in every position the grammar could reach it:
+
+| Written                                                                                         | Refused as                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a decorator `@name`/`@name(…)` on a declaration, a member, a parameter or a `fn`                | [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) — a name close to a hook is pointed at the hook: `@onActivate(capability)`         |
+| `persona A<T>`, `team T<X>`, `workflow W<X>`, `skill S<X>`, `interface I<T>`, `fn f<T>(…)`      | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused) — a `type` alias is the only generic form                                    |
+| `extends A<String>`, `implements I<X>`, `requires(S<N>)`, `capabilities: [C<X>]`, `judge(P<X>)` | E_SEMANTIC_125 — the name is not generic                                                                                                             |
+| a `persona` declared inside another persona                                                     | [E_SEMANTIC_126](ERROR-CODES.md#e_semantic_126-nested-persona-refused) — declare it at top level; `extends` to specialise, a `team` to work together |
+| `#Name` anywhere                                                                                | [E_SEMANTIC_127](ERROR-CODES.md#e_semantic_127-persona-literal-refused) — a persona is referenced by its bare name                                   |
+| `skills { @lib::review }`                                                                       | [E_SEMANTIC_128](ERROR-CODES.md#e_semantic_128-skill-reference-refused) — `requires(review)` after an `import`, or prose: `"review"`                 |
+
+A hook is not a decorator: `@onActivate(notify)` alone in a body is a
+[lifecycle hook](#lifecycle-hooks). At the top of a file, an `@x` that no
+declaration follows is a command, refused as
+[E_SEMANTIC_026](ERROR-CODES.md#e_semantic_026-command-in-a-file).
+
 ---
 
 ## Type System
@@ -1291,6 +2567,8 @@ Float       // Floating-point numbers
 Bool        // true or false
 Void        // No value
 Never       // Unreachable
+Any         // Top type
+Unknown
 ```
 
 ### Complex Types
@@ -1298,7 +2576,7 @@ Never       // Unreachable
 #### Array Type
 
 ```ebnf
-ArrayType ::= 'Array' '<' Type '>'
+ArrayType ::= 'Array' '<' Type '>'  |  Type '[' ']'
 ```
 
 **Examples:**
@@ -1306,26 +2584,19 @@ ArrayType ::= 'Array' '<' Type '>'
 ```pcl
 Array<String>
 Array<Int>
-Array<PersonaType>
+String[]
+(String | Int)[]
+Array<Array<Int>>
 ```
 
-#### Map Type
+The `[]` suffix follows any type — a name, a parenthesized union, an object
+shape — and `>>` closes two argument lists at once.
+
+#### Union and Intersection Types
 
 ```ebnf
-MapType ::= 'Map' '<' Type ',' Type '>'
-```
-
-**Examples:**
-
-```pcl
-Map<String, Int>
-Map<String, PersonaType>
-```
-
-#### Union Type
-
-```ebnf
-UnionType ::= Type ('|' Type)+
+UnionType        ::= Type ('|' Type)+
+IntersectionType ::= Type ('&' Type)+
 ```
 
 **Examples:**
@@ -1335,22 +2606,85 @@ String | Int
 Success | Error | Pending
 ```
 
-#### Function Type
+#### Object Type
 
 ```ebnf
-FunctionType ::= '(' ParameterList? ')' '=>' Type
-
-ParameterList ::= Parameter (',' Parameter)*
-Parameter ::= Identifier ':' Type
+ObjectType ::= '{' (Identifier ':' Type '?'? (',' | ';' | newline)?)* '}'
 ```
-
-**Examples:**
 
 ```pcl
-(input: String) => String
-(x: Int, y: Int) => Float
-() => Void
+{ name: String, age: Int? }
 ```
+
+#### Literal types
+
+A string, an integer or a boolean literal is a type: `"success"`, `404`,
+`true`. Alone it admits exactly its value; in a union it admits its members,
+and a union may mix literals with any other type (`"auto" | Int`).
+
+```pcl
+type Status = "success" | "failure" | "pending"
+
+capability Report {
+  input { status: "success" | "failure" | "pending", attempt: 1 | 2 | 3 }
+  output { accepted: true }
+}
+
+persona Reporter {
+  intent: "Report a delivery"
+  capabilities: [Report]
+}
+
+workflow Delivery {
+  input: { status: "success" | "failure" | "pending" }
+  when: input.status == "failure"
+  steps: Reporter
+}
+```
+
+- **Assignability.** A literal is assignable to its base type (`String`,
+  `Int`, `Bool`) and to a union that admits it; a `String` is never
+  assignable to `"success" | "failure"`. Literals compare strictly: `"1"` and
+  `1` are two literals, as they are two JSON values.
+- **A literal written twice** in one union is refused
+  ([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)).
+- **A comparison the set decides.** In a workflow condition,
+  `input.status == "succes"` against the declared set never holds, and is
+  refused ([E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable)).
+- **In a capability or `fn` signature**, a set of literals only (no open type
+  in the union) is offered to the model as a JSON Schema `enum` (or `const` for
+  one value), and the runtime refuses any other value — in the arguments the
+  model produced and in the result the host returned — with nothing coerced.
+- **Not a float.** `1.5` as a type is refused (`E_PARSE_003`): an exact float
+  does not survive a JSON round trip. Use `Float`, or integer literals.
+
+#### What is not a type
+
+`Map<K, V>`, `Set<T>`, `Tuple<…>`, `Option<T>` and `Result<T, E>` are reserved
+by the lexer and are not types: `type M = Map<String, Int>` reports
+`E_TYPE_002: Unknown type: Map`. A
+function type — `(x: Int) -> String` or `(x: Int) => String` — is refused by the
+parser ([E_PARSE_003](ERROR-CODES.md#e_parse_003-invalid-syntax)): a function
+is not a value in PCL, and a computation is a
+[`fn` or a `capability`](#declared-capabilities).
+
+A type is **written out, never computed from another**. `keyof T`,
+`typeof value`, `infer U`, conditional types (`T extends U ? X : Y`), mapped
+types (`{ [K in Keys]: … }`) and template literal types are refused by the
+parser with the same code: the analyzer resolved each of them to `Any`, so they
+read as precise and checked nothing. Write the type out instead — an explicit
+`type` alias, an object type, or an `enum` of the exact values:
+
+```pcl
+enum Channel { Email, Sms }
+type Notice = { channel: Channel, body: String }
+persona Notifier { intent: "Send a notice" }
+```
+
+A type is **finite**. An alias defined in terms of itself — directly, through
+another alias, or through a field, optional or not — is refused
+([E_SEMANTIC_107](ERROR-CODES.md#e_semantic_107-type-alias-cycle)): a shape is a
+JSON schema of fixed depth.
 
 ### Type Annotations
 
@@ -1391,10 +2725,8 @@ persona PersonaName {
     field >= value
   }
 
-  // Methods (limited parser support)
-  method methodName(param: Type): ReturnType {
-    // Method body
-  }
+  // A capability this persona declares and may invoke (a signature, no body)
+  fn capabilityName(param: Type) -> { field: Type }
 }
 ```
 
@@ -1408,9 +2740,10 @@ persona PersonaName {
 - `implements` clause (shapes to satisfy)
 - `requires(...)` clause (skill fragments to compose)
 - Property assignments
+- `lock: "reason"` or `lock: true` ([the lock](#the-lock))
 - Skills block
 - Constraints block
-- Methods
+- `fn` signatures
 
 ### Field Assignments
 
@@ -1504,7 +2837,6 @@ From highest to lowest:
 6. Equality (`==`, `!=`)
 7. Logical AND (`&&`)
 8. Logical OR (`||`)
-9. Assignment (`=`)
 
 **Example:**
 
@@ -1520,64 +2852,30 @@ a && b || c     // Evaluated as: (a && b) || c
 
 ### Reserved Keywords
 
-The following identifiers are reserved and cannot be used as variable or type names:
+See [Keywords](#keywords) under the lexical grammar for the words that open a
+declaration and the words that are refused as statements. The complete list is
+`KEYWORDS` in `src/lexer/index.ts`; this page does not copy it, because a copy
+is what drifted the last time.
 
-```
-// Declaration keywords
-persona
-team
-workflow
-skill
-type
-interface
-enum
+Two groups are worth stating here:
 
-// Control flow — `if … then … else` and `loop` are workflow steps;
-// as statements every word below is refused (E_SEMANTIC_063)
-if
-else
-while
-for
-in
-return
-break
-continue
+- **Modifiers** — `pub` may precede a declaration and marks it exported;
+  visibility is otherwise `export` (ADR-035), and a declaration is private
+  unless it is exported. `priv` is refused, and so are `mut`, `static`,
+  `abstract`, `final`, `async` and `override` on any declaration but a `fn`:
+  nothing reads them ([E_SEMANTIC_106](ERROR-CODES.md#e_semantic_106-modifier-refused)).
+  A `fn` refuses its own
+  ([E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)),
+  except `override`, optional before a persona `fn` that redefines an
+  inherited one and refused where it redefines nothing
+  ([E_SEMANTIC_133](ERROR-CODES.md#e_semantic_133-override-without-inherited)).
+  A modifier before a member that carries none is
+  [E_SEMANTIC_132](ERROR-CODES.md#e_semantic_132-modifier-without-declaration).
+- **Inheritance** — `extends` takes a single parent; `implements` requires a
+  shape and provides the interface's `fn`s, which a persona may override with
+  the same signature (see _Persona Declaration_, ADR-040).
 
-// Reserved, refused at parse in favour of `requires(...)`
-extends
-implements
-
-// Modifiers
-pub
-private
-
-// Values
-true
-false
-null
-
-// Variable declarations — refused (E_SEMANTIC_064)
-let
-const
-var
-
-// Import/Export
-import
-export
-from
-as
-
-// Functions
-function
-fn
-
-// Future reserved
-async
-await
-match
-case
-when
-```
+---
 
 ---
 
@@ -1614,11 +2912,12 @@ when
 | `\|\|`   | Logical OR  | `a \|\| b` |
 | `!`      | Logical NOT | `!a`       |
 
-### Assignment Operator
+### Assignment
 
-| Operator | Description | Example  |
-| -------- | ----------- | -------- |
-| `=`      | Assignment  | `x = 10` |
+`=` and `:` give a declaration's property its value: `intent = "x"` and
+`intent: "x"` are the same. There is no assignment _expression_: `x = 10`
+written as a statement, and `++`/`--`, are refused
+([E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused)).
 
 ---
 
@@ -1773,553 +3072,132 @@ persona RateLimitedAssistant {
 
 ## Formal Grammar (EBNF)
 
-### Complete EBNF
+The formal grammar is [`src/grammar/pcl.ebnf`](../../src/grammar/pcl.ebnf),
+in ISO/IEC 14977 EBNF. It is written from the lexer and the parser, and
+`tests/grammar/ebnf-conformance.test.ts` runs it against them: as a recognizer
+over the real token stream, on every example and every `pcl` block of these
+pages, with its keyword, hook, duration, access, merge and risk vocabularies
+checked against the source. The fragments on this page are summaries of it.
 
-```ebnf
-(* Program structure *)
-Program            ::= Statement*
+It holds two start symbols:
 
-Statement          ::= PersonaDeclaration
-                     | TeamDeclaration
-                     | WorkflowDeclaration
-                     | TypeDeclaration
-                     | FunctionDeclaration
-                     | VariableDeclaration
+- `pcl_file` — the language: what a file may contain and compile.
+- `parsed_file` — `pcl_file` plus the forms the parser reads only so the
+  analyzer can refuse them with their span (see
+  [The language boundary](#the-language-boundary)); each names its diagnostic.
 
-(* Persona *)
-PersonaDeclaration ::= 'persona' Identifier Requires? '{' PersonaMember* '}'
-Requires           ::= 'requires' '(' TypeReference (',' TypeReference)* ')'
-PersonaMember      ::= Assignment
-                     | SkillBlock
-                     | ConstraintBlock
-                     | MethodDeclaration
+| Section | Covers                                                                                                                                                                                                        |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1       | characters to tokens: comments, words and their classification, the complete keyword and reserved-word sets, strings, templates, numbers, operators                                                           |
+| 2       | token classes, names, durations                                                                                                                                                                               |
+| 3       | the file, `import`, `export`, `module`                                                                                                                                                                        |
+| 4       | `persona` and every persona block: properties, skills, constraints, tags, `verify`, `on_violation`, `on_stream`, `providers`, `capabilities`, `access`, `approval`, `memory`, `share`, `cache`, hooks, `risk` |
+| 5       | `team`, merge modes, persona references                                                                                                                                                                       |
+| 6       | `router`                                                                                                                                                                                                      |
+| 7       | `workflow`, its policies, step operators by binding strength, runtime conditions                                                                                                                              |
+| 8       | `skill`                                                                                                                                                                                                       |
+| 9       | `capability` and `fn`                                                                                                                                                                                         |
+| 10      | `type`, `interface`, `enum`, type expressions                                                                                                                                                                 |
+| 11      | values                                                                                                                                                                                                        |
+| 12      | what the parser reads only to refuse it                                                                                                                                                                       |
 
-(* Skills *)
-SkillBlock         ::= 'skills' '{' StringLiteral* '}'
-
-(* Constraints *)
-ConstraintBlock    ::= 'constraints' '{' Constraint* '}'
-Constraint         ::= StringConstraint | ExprConstraint
-StringConstraint   ::= StringLiteral
-ExprConstraint     ::= Identifier ComparisonOp Expression
-
-(* Expressions *)
-Expression         ::= LogicalOrExpr
-LogicalOrExpr      ::= LogicalAndExpr ('||' LogicalAndExpr)*
-LogicalAndExpr     ::= EqualityExpr ('&&' EqualityExpr)*
-EqualityExpr       ::= ComparisonExpr (('==' | '!=') ComparisonExpr)*
-ComparisonExpr     ::= AdditiveExpr (('<' | '>' | '<=' | '>=') AdditiveExpr)*
-AdditiveExpr       ::= MultiplicativeExpr (('+' | '-') MultiplicativeExpr)*
-MultiplicativeExpr ::= UnaryExpr (('*' | '/' | '%') UnaryExpr)*
-UnaryExpr          ::= ('!' | '-') UnaryExpr | PrimaryExpr
-PrimaryExpr        ::= Identifier | Literal | '(' Expression ')'
-
-(* Literals *)
-Literal            ::= StringLiteral | IntLiteral | FloatLiteral
-                     | BooleanLiteral | NullLiteral
-
-StringLiteral      ::= '"' StringChar* '"'
-IntLiteral         ::= [0-9]+
-FloatLiteral       ::= [0-9]+ '.' [0-9]+
-BooleanLiteral     ::= 'true' | 'false'
-NullLiteral        ::= 'null'
-
-(* Identifiers *)
-Identifier         ::= [a-zA-Z_][a-zA-Z0-9_]*
-
-(* Types *)
-Type               ::= PrimitiveType | ArrayType | UnionType | Identifier
-PrimitiveType      ::= 'String' | 'Int' | 'Float' | 'Bool' | 'Void'
-ArrayType          ::= 'Array' '<' Type '>'
-UnionType          ::= Type ('|' Type)+
-
-(* Operators *)
-ComparisonOp       ::= '==' | '!=' | '<' | '>' | '<=' | '>=' | 'matches' | 'in'
-```
+The command language (`/persona …`) is not part of a file and has its own
+reference: [COMMANDS.md](COMMANDS.md).
 
 ---
 
 ## Lifecycle Hooks
 
-> **Not implemented. None of the syntax in this section parses today.**
->
-> `src/parser/index.ts` excludes hook decorators from the loop that collects
-> them, so `parseHookDeclaration` and `AST.HookDeclaration` are unreachable by
-> construction: a `@onActivate { … }` in a persona is reported as an unknown
-> command (`E_PARSE_015`), not as a hook.
->
-> The section is kept rather than deleted because the design question it
-> raises is open and has to be answered before any of it is built: **a hook
-> body is executable code in a `.pcl` file**, which is what this language
-> refuses (`gate: "npm test"` was rejected for the same reason). Whatever
-> replaces it will be declarative — the event stream and `on_failure`
-> policies already cover most of what the examples below use hooks for.
->
-> Read this section as a **proposal**, not as a reference.
-
-Lifecycle hooks let you execute code at specific points in a persona's, team's, or workflow's lifecycle. Hooks are defined using the `@hookName` decorator syntax.
-
-### Hook Types
-
-PCL provides 12 built-in lifecycle hooks:
-
-| Hook            | Trigger                          | Use Case                             |
-| --------------- | -------------------------------- | ------------------------------------ |
-| `@onActivate`   | Persona/team becomes active      | Initialize resources, log activation |
-| `@onDeactivate` | Persona/team becomes inactive    | Cleanup, save state                  |
-| `@onError`      | Error occurs during execution    | Error handling, logging, alerts      |
-| `@onMessage`    | New message received             | Message preprocessing, validation    |
-| `@onStep`       | Workflow advances to next step   | Progress tracking, logging           |
-| `@onComplete`   | Execution completes successfully | Finalization, notifications          |
-| `@beforeMerge`  | Before merging multiple personas | Prepare state for merging            |
-| `@afterMerge`   | After merging multiple personas  | Validate merged result               |
-| `@onSpawn`      | New persona instance spawned     | Initialize child persona             |
-| `@onDespawn`    | Persona instance terminated      | Cleanup child resources              |
-| `@onTimeout`    | Operation times out              | Handle timeout gracefully            |
-| `@onRetry`      | Retry attempt begins             | Log retry, adjust parameters         |
-
-### Syntax
-
-```ebnf
-HookDeclaration ::= '@' HookName [ '(' Parameters ')' ] Block
-
-HookName ::=
-  | 'onActivate' | 'onDeactivate'
-  | 'onError' | 'onMessage'
-  | 'onStep' | 'onComplete'
-  | 'beforeMerge' | 'afterMerge'
-  | 'onSpawn' | 'onDespawn'
-  | 'onTimeout' | 'onRetry'
-
-Parameters ::= Parameter (',' Parameter)*
-Parameter  ::= Identifier [ ':' Type ]
-```
-
-### Basic Examples
-
-**Persona hooks:**
+A hook names the **capability** it triggers when the runtime reaches a point
+in an entity's life. The computation lives in the project, exactly like a
+`fn`'s (`capabilities/<name>.ts`), or with the host; a hook never has a body.
+A `fn` the persona declares is a capability it has, so `@onActivate(announced)`
+with `fn announced(persona: String) -> { sent: Bool }` in the persona works the
+same way.
 
 ```pcl
-persona SEC {
-  intent: "Security analysis"
+capability announced { input { persona: String } output { sent: Bool } }
+capability recorded  { input { persona: String, content: String } output { ok: Bool } }
+capability merging   { input { team: String, responses: Int } output { ok: Bool } }
 
-  @onActivate {
-    log.info("Security analyst activated")
-    metrics.increment("security.activations")
-  }
+persona Reviewer {
+  intent: "Review the diff"
+  capabilities: [announced, recorded, merging]
+  @onActivate(announced)
+  @onComplete(recorded)
+}
 
-  @onError(error) {
-    log.error(`Security analysis failed: ${error.message}`)
-    notify("security-team", error)
-  }
+persona Second {
+  intent: "Second opinion"
+  capabilities: [merging]
+}
 
-  @onComplete(result) {
-    log.info(`Analysis complete. Risk score: ${result.riskScore}`)
-  }
+team Panel {
+  members: [Reviewer, Second]
+  merge: consensus
+  @beforeMerge(merging)
 }
 ```
 
-**Team hooks:**
-
-```pcl
-team SecurityReview {
-  members: [SEC, AUDIT, ARCHI]
-
-  @onActivate {
-    // Initialize shared resources
-    createSharedWorkspace()
-  }
-
-  @beforeMerge(responses) {
-    // Validate all responses before merging
-    validateResponses(responses)
-  }
-
-  @onComplete(result) {
-    if result.riskScore > 7 {
-      alert("high-risk", result)
-    }
-  }
-}
-```
-
-**Workflow hooks:**
-
-```pcl
-workflow CodeReview {
-  steps: DEV -> (ARCHI || SEC) -> CRITIC
-
-  @onStep(step) {
-    log.debug(`Processing step: ${step.name}`)
-    metrics.recordStep(step.name, step.duration)
-  }
-
-  @onTimeout {
-    log.warn("Code review timed out")
-    notifyReviewers("timeout")
-  }
-
-  @onError(error) {
-    log.error(`Workflow failed: ${error}`)
-    rollbackChanges()
-  }
-
-  @onComplete(result) {
-    publishReviewResults(result)
-    notifyAuthor(result)
-  }
-}
-```
-
-### Hook Parameters
-
-Hooks can access context through parameters:
-
-**Error context:**
-
-```pcl
-@onError(error) {
-  log.error(error.message)
-  log.error(error.stack)
-  log.error(error.code)
-}
-```
-
-**Message context:**
-
-```pcl
-@onMessage(message) {
-  if message.priority == "urgent" {
-    escalate(message)
-  }
-}
-```
-
-**Step context:**
-
-```pcl
-@onStep(step) {
-  console.log(step.name)      // Step identifier
-  console.log(step.status)    // "running", "complete", "failed"
-  console.log(step.duration)  // Execution time
-  console.log(step.result)    // Step output
-}
-```
-
-**Result context:**
-
-```pcl
-@onComplete(result) {
-  console.log(result.status)   // "success", "failed"
-  console.log(result.output)   // Final output
-  console.log(result.metadata) // Additional data
-}
-```
-
-### Execution Order
-
-Hooks execute in a predictable order:
-
-**Persona lifecycle:**
-
-```
-1. @onActivate        ← Persona starts
-2. @onMessage         ← Each message received
-3. @onError           ← If error occurs (optional)
-4. @onComplete        ← Execution finishes
-5. @onDeactivate      ← Persona stops
-```
-
-**Team lifecycle:**
-
-```
-1. @onActivate        ← Team starts
-2. @beforeMerge       ← Before combining responses
-3. @afterMerge        ← After combining responses
-4. @onComplete        ← Team finishes
-5. @onDeactivate      ← Team stops
-```
-
-**Workflow lifecycle:**
-
-```
-1. @onActivate        ← Workflow starts
-2. @onStep            ← Each step execution
-3. @onTimeout         ← If timeout occurs (optional)
-4. @onRetry           ← If retry needed (optional)
-5. @onError           ← If error occurs (optional)
-6. @onComplete        ← Workflow finishes
-7. @onDeactivate      ← Workflow stops
-```
-
-**Nested execution:**
-
-```
-Team @onActivate
-  ├─> Persona A @onActivate
-  ├─> Persona B @onActivate
-  ├─> Persona A @onMessage
-  ├─> Persona B @onMessage
-  ├─> Team @beforeMerge
-  ├─> Team @afterMerge
-  ├─> Persona A @onDeactivate
-  ├─> Persona B @onDeactivate
-  └─> Team @onDeactivate
-```
-
-### Best Practices
-
-**1. Keep hooks focused and fast**
-
-```pcl
-// ✅ GOOD: Quick operation
-@onActivate {
-  log.info("Activated")
-  metrics.increment("activations")
-}
-
-// ❌ BAD: Slow operation blocks activation
-@onActivate {
-  loadLargeDatabase()  // Too slow!
-  trainModel()         // Too slow!
-}
-```
-
-**2. Handle errors in hooks**
-
-```pcl
-// ✅ GOOD: Graceful error handling
-@onComplete(result) {
-  try {
-    saveToDatabase(result)
-  } catch (error) {
-    log.error("Failed to save:", error)
-    // Don't fail the entire operation
-  }
-}
-
-// ❌ BAD: Unhandled errors
-@onComplete(result) {
-  saveToDatabase(result)  // Throws on failure!
-}
-```
-
-**3. Use appropriate hooks**
-
-```pcl
-// ✅ GOOD: Right hook for the job
-@onActivate {
-  initializeResources()
-}
-
-@onDeactivate {
-  cleanupResources()
-}
-
-// ❌ BAD: Wrong hook
-@onComplete {
-  initializeResources()  // Too late!
-}
-```
-
-**4. Don't modify state unexpectedly**
-
-```pcl
-// ✅ GOOD: Read-only observation
-@onStep(step) {
-  log.info(step.name)
-  metrics.record(step)
-}
-
-// ❌ BAD: Modifying workflow state
-@onStep(step) {
-  step.status = "skipped"  // Don't do this!
-}
-```
-
-**5. Use hooks for cross-cutting concerns**
-
-```pcl
-persona DataAnalyst {
-  // Logging
-  @onActivate { log.info("Started") }
-  @onComplete { log.info("Finished") }
-
-  // Metrics
-  @onStep(step) { metrics.record(step) }
-
-  // Error tracking
-  @onError(error) { errorTracker.report(error) }
-
-  // Business logic stays in methods
-  pub fn analyze(data: Data) -> Report {
-    // Core logic here
-  }
-}
-```
-
-### Advanced Examples
-
-**Rate limiting:**
-
-```pcl
-persona APIConsumer {
-  @onMessage(message) {
-    if rateLimiter.isExceeded() {
-      throw RateLimitError("Too many requests")
-    }
-    rateLimiter.increment()
-  }
-
-  @onComplete {
-    rateLimiter.reset()
-  }
-}
-```
-
-**Distributed tracing:**
-
-```pcl
-workflow DataPipeline {
-  @onActivate {
-    span = tracer.startSpan("data-pipeline")
-  }
-
-  @onStep(step) {
-    span.addEvent(step.name)
-  }
-
-  @onError(error) {
-    span.recordError(error)
-  }
-
-  @onComplete(result) {
-    span.setStatus("success")
-    span.end()
-  }
-}
-```
-
-**Resource pooling:**
-
-```pcl
-team DatabaseTeam {
-  @onActivate {
-    pool = createConnectionPool({
-      min: 2,
-      max: 10,
-      timeout: 30s
-    })
-  }
-
-  @beforeMerge {
-    // Ensure all connections are returned
-    pool.waitForConnections()
-  }
-
-  @onDeactivate {
-    pool.drain()
-    pool.close()
-  }
-}
-```
-
-**Circuit breaker:**
-
-```pcl
-persona ExternalService {
-  @onError(error) {
-    circuitBreaker.recordFailure()
-
-    if circuitBreaker.isOpen() {
-      throw CircuitOpenError("Service unavailable")
-    }
-  }
-
-  @onComplete {
-    circuitBreaker.recordSuccess()
-  }
-
-  @onTimeout {
-    circuitBreaker.recordTimeout()
-  }
-}
-```
-
-**Audit logging:**
-
-```pcl
-persona SecureOperator {
-  @onActivate {
-    audit.log({
-      event: "activation",
-      user: currentUser,
-      timestamp: now()
-    })
-  }
-
-  @onMessage(message) {
-    audit.log({
-      event: "message",
-      content: sanitize(message),
-      timestamp: now()
-    })
-  }
-
-  @onComplete(result) {
-    audit.log({
-      event: "completion",
-      result: sanitize(result),
-      timestamp: now()
-    })
-  }
-}
-```
-
-### Testing Hooks
-
-Hooks can be tested by triggering lifecycle events:
-
-```typescript
-import { test, expect } from 'vitest';
-import { createPersona } from '@pcl/runtime';
-
-test('onActivate hook executes', async () => {
-  let activated = false;
-
-  const persona = createPersona({
-    name: 'TEST',
-    hooks: {
-      onActivate: () => {
-        activated = true;
-      },
-    },
-  });
-
-  await persona.activate();
-  expect(activated).toBe(true);
-});
-
-test('onError hook handles failures', async () => {
-  let errorCaught = null;
-
-  const persona = createPersona({
-    name: 'TEST',
-    hooks: {
-      onError: (error) => {
-        errorCaught = error;
-      },
-    },
-  });
-
-  await persona.execute(() => {
-    throw new Error('Test error');
-  });
-
-  expect(errorCaught).toBeTruthy();
-  expect(errorCaught.message).toBe('Test error');
-});
-```
+**The twelve hooks, where they fire, and what they pass.** The capability's
+input declares exactly the payload — the analyzer checks it.
+
+| Hook                            | On                      | Fires                                             | Passes                                                |
+| ------------------------------- | ----------------------- | ------------------------------------------------- | ----------------------------------------------------- |
+| `@onActivate` / `@onDeactivate` | persona                 | after the persona is activated / deactivated      | `persona: String`                                     |
+| `@onSpawn` / `@onDespawn`       | persona                 | after `spawn N x P` instances are added / removed | `persona: String`                                     |
+| `@onMessage`                    | persona                 | **before** the message reaches the model          | `persona: String, content: String`                    |
+| `@onComplete`                   | persona                 | after the persona answered                        | `persona: String, content: String`                    |
+|                                 | team                    | after the team answered                           | `team: String, content: String`                       |
+|                                 | workflow                | after the run completed (or was skipped)          | `workflow: String, status: String`                    |
+| `@onError`                      | persona, team, workflow | after an invocation or a run failed               | `persona` / `team` / `workflow: String, code: String` |
+| `@beforeMerge`                  | team                    | **before** the answers are merged                 | `team: String, responses: Int`                        |
+| `@afterMerge`                   | team                    | after the merge                                   | `team: String, responses: Int`                        |
+| `@onTimeout`                    | team                    | after a member exceeded the team `timeout`        | `team: String, member: String`                        |
+|                                 | workflow                | after the run exceeded its `timeout`              | `workflow: String`                                    |
+| `@onRetry`                      | workflow                | after a step was retried                          | `workflow: String, step: String, attempt: Int`        |
+| `@onStep`                       | workflow                | after each step completed or failed               | `workflow: String, step: String, status: String`      |
+
+`code` is the classified error code (`PROVIDER_INVOCATION`, …), never the
+error's message; content travels only where it is what the hook is about.
+
+**What a hook may do.**
+
+- **Before** hooks (`@onMessage`, `@beforeMerge`) are a precondition: they run
+  inside the flow, and when one fails — throws, times out, returns a result
+  outside its declared output — what it precedes does not happen
+  (`HOOK_FAILED`).
+- **After** hooks observe: they never change the flow, and their failure is
+  never swallowed — it is reported on the event stream (`hook:invoked`, with
+  its outcome and code). `runtime.settleHooks()` waits for them; `pcl run`
+  does before it exits.
+- A hook reads no result and rewrites nothing: its effect is its capability's.
+- Each invocation is bounded (10 s), validated in and out against the
+  capability's shape, and audited by digest.
+- **No right is gained.** A persona hook names a capability the persona has; a
+  team hook, one every member has; a workflow hook, one every persona the
+  workflow can invoke has.
+- **Hooks come from the declaration only.** The runtime binds them once; a
+  host cannot add, replace or remove one.
+- **A locked persona** is active from its installation and is never
+  activated, deactivated, spawned or despawned: `@onActivate`, `@onDeactivate`,
+  `@onSpawn` and `@onDespawn` are refused on it (`E_SEMANTIC_076`).
+- **A hook never fires inside a hook.** Whatever a hook's code triggers is
+  recorded `suppressed`: the depth is one.
+
+**What the analyzer refuses:**
+
+| Code                                                                              | Refused                                                              |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| [`E_SEMANTIC_075`](ERROR-CODES.md#e_semantic_075-hook-with-a-body)                | a hook with a body, `@onActivate { … }` — code in a `.pcl`           |
+| [`E_SEMANTIC_076`](ERROR-CODES.md#e_semantic_076-hook-not-applicable)             | a hook on an entity where it never fires                             |
+| [`E_SEMANTIC_077`](ERROR-CODES.md#e_semantic_077-invalid-hook-target)             | a target that is not a capability, or whose input is not the payload |
+| [`E_SEMANTIC_078`](ERROR-CODES.md#e_semantic_078-hook-outside-the-entitys-rights) | a capability the entity does not have                                |
+| [`E_SEMANTIC_079`](ERROR-CODES.md#e_semantic_079-duplicate-hook)                  | the same hook twice on one entity                                    |
+
+`@onActivate()` with no capability, or with several, is a parse error. Hooks
+are written to JSON and YAML as `hooks: { onActivate: announced }` and read
+back.
 
 ---
 
@@ -2332,6 +3210,4 @@ test('onError hook handles failures', async () => {
 
 ---
 
-**Last Updated:** 2026-01-17
-**Version:** 1.0.0
-**Status:** Production-ready with documented limitations
+**Last Updated:** 2026-10-17

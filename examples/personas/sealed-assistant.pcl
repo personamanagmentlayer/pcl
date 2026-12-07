@@ -1,0 +1,106 @@
+// sealed-assistant.pcl — resource authorization, every predicate (ADR-015)
+//
+// A persona may touch exactly what its access block grants, decided before a
+// capability's handler runs: canonicalise → deny → allow → refuse. A kind with
+// no block refuses every argument of that kind.
+//
+// Running it needs a host that registers the three resolvers and the subject
+// verifier this file names (see docs/guides/ACCESS-CONTROL.md); `pcl check`
+// and `pcl explain` need nothing.
+
+capability ReadFile {
+  description: "Read a file of the project"
+  input { path: Path<read> }
+  output { text: String }
+}
+
+capability WriteReport {
+  description: "Write a report into the output folder"
+  input { path: Path<write>, text: String }
+  output { ok: Bool }
+}
+
+capability Fetch {
+  description: "Fetch a public document"
+  input { target: Url }
+  output { body: String }
+}
+
+capability Lookup {
+  description: "Resolve a host name"
+  input { name: Host }
+  output { addresses: Array<String> }
+}
+
+capability Connect {
+  description: "Open a database session"
+  input { endpoint: Endpoint, protocol: Protocol, port: Port? }
+  output { session: String }
+}
+
+capability Ticket {
+  description: "Read a ticket"
+  input { id: Resource<ticket> }
+  output { summary: String }
+}
+
+capability Route {
+  description: "Hand the request to a team"
+  input { topic: Topic }
+  output { accepted: Bool }
+}
+
+// The family's boundary, written once. SealedBase grants no capability itself;
+// its descendants' capabilities consume these blocks. Inside a declared access
+// policy a kind with no block is refused, so the base states every kind the
+// family may touch at all.
+persona SealedBase {
+  intent: "Boundary of every sealed assistant"
+  access {
+    path {
+      platform: posix
+      allow read  under "/srv/project"                                             as project_read
+      allow read  matches "^/srv/project/notes/[a-z0-9-]+\\.md$"                  as notes
+      allow write under "/srv/project/out" resolve_with "fs.realpath-inside-root" as project_write
+      deny        under "/srv/project/.git"                                        as no_git
+      deny        suffix ".pem"                                                    as no_keys
+    }
+    url {
+      allow host ".example.org" scheme ["https"] port [443, 8443] under "/public" as public_docs
+      allow cidr "203.0.113.0/24" scheme ["https"]                                as partner_net
+      deny  private_networks resolve_with "net.resolves-public"                  as no_internal
+    }
+    host     { allow host ".example.org"  deny exact "admin.example.org" }
+    port     { allow range 5432..5433 }
+    protocol { allow one_of ["https", "postgres"] }
+    endpoint { allow host "db.internal" port [5432] scheme ["postgres"] }
+    resource ticket { allow prefix "PROJ-"  deny one_of ["PROJ-0"] }
+    topic {
+      vocabulary ["docs", "code", "billing"]
+      allow one_of ["docs", "code"]
+    }
+    subject: verified_by "scope.project" on_request
+  }
+}
+
+// Narrower than the base: a child may only tighten (E_SEMANTIC_072). Its path
+// rules replace the base's allows — each one inside a base rule, the `matches`
+// one textually identical — and the base's denies still apply. Every other
+// kind, and the request scope, is inherited as declared.
+persona SealedAssistant extends SealedBase {
+  intent: "Answer questions about the project, and nothing outside it"
+  tone: direct
+  capabilities: [ReadFile, WriteReport, Fetch, Lookup, Connect, Ticket, Route]
+  max_capability_rounds: 3
+
+  access {
+    path {
+      platform: posix
+      allow read  under "/srv/project/docs"                                                 as docs
+      allow read  glob "/srv/project/src/**/*.ts"                                           as sources
+      allow read  one_of ["/srv/project/README.md"]                                         as readme
+      allow read  matches "^/srv/project/notes/[a-z0-9-]+\\.md$"                           as notes
+      allow write under "/srv/project/out/reports" resolve_with "fs.realpath-inside-root"  as reports
+    }
+  }
+}

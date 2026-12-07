@@ -70,7 +70,9 @@ export default async function analyze(args: { code: string }) {
 }
 ```
 
-See [Declared capabilities](reference/LANGUAGE.md#declared-capabilities).
+Write a `capability` instead when the application embedding PCL, not the
+project, supplies the code. The two are compared side by side in
+[Declared capabilities](reference/LANGUAGE.md#declared-capabilities).
 
 ---
 
@@ -157,11 +159,16 @@ Execute in order: A, then B, then C
 Execute simultaneously, combine results
 ```
 
-**With Merge:** `(A || B) -> merge(debate) -> C`
+**With Merge:** `(A || B) -> merge(compare) -> C`
 
 ```
-A and B run in parallel, results debated, passed to C
+A and B run in parallel, their answers are set side by side, passed to C
 ```
+
+A `merge(mode)` step merges the block right before it with the rule a team
+uses. It applies `consensus`, `append`, `compare`, `vote` and `random`; a
+debate is rounds of exchange (`A <->(3) B`), and modes that need a primary,
+a confidence or weights belong to a team used as the step.
 
 **Conditional:** `if critical then SEC -> AUDIT else DEV`
 
@@ -312,19 +319,12 @@ persona PythonDev {
 
 **Contexts provide state and memory** for persona execution.
 
-### Context Definition
+### Context is a property, not a declaration
 
-```pcl
-context SessionContext {
-  user_id: String
-  conversation_history: Array<Message>
-  preferences: Map<String, Any>
-
-  fn add_message(msg: Message) {
-    conversation_history.push(msg)
-  }
-}
-```
+There is no `context` block, no state to declare and no method to mutate it: a
+`.pcl` file holds no variables (see
+[The language boundary](reference/LANGUAGE.md#the-language-boundary)). What a
+persona remembers is a setting, `context:`, and the runtime owns the memory.
 
 ### Using Context
 
@@ -408,7 +408,9 @@ the runtime enforces.
 > queue bound). Writing it as a constraint would be the clearest possible case
 > of a guarantee nobody implements.
 >
-> Conditionals are not in the language either — see
+> Nor is a constraint a conditional. Choice between steps is written in a
+> workflow (`when:`, `if <condition> then A else B`); an `if` as a statement is
+> refused — see
 > [SYNTAX.md](reference/SYNTAX.md#what-pcl-deliberately-does-not-have).
 
 ---
@@ -565,12 +567,12 @@ workflow LongRunning {
 
 **Graceful failure and recovery** mechanisms.
 
-### Try-Catch
+### Failure handling
 
 ```pcl
-// Failure handling is declarative. There is no `try`/`catch`, and no method
-// body: a workflow states what happens when a step fails, and the runtime
-// enforces it with compile-time bounds.
+// Failure handling is declarative. There is no `try`/`catch` (E_SEMANTIC_063)
+// and no function body (E_SEMANTIC_060): a workflow states what happens when a
+// step fails, and the runtime enforces it with compile-time bounds.
 persona ResilientAgent {
   intent: "process data and report what it could not process"
 }

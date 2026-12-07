@@ -132,19 +132,42 @@ interface Program {
 
 ### Statement Types
 
-All possible top-level statements:
+All possible top-level statements (`Statement` in `src/ast/index.ts`):
 
 ```typescript
 type Statement =
+  | Declaration
+  | ExpressionStatement
+  | ControlStatement
+  | CommandStatement
+  | BlockStatement;
+
+type Declaration =
   | PersonaDeclaration
   | TeamDeclaration
   | WorkflowDeclaration
   | SkillDeclaration
   | TypeDeclaration
-  | FunctionDeclaration
-  | VariableDeclaration
-  | ExpressionStatement;
+  | InterfaceDeclaration
+  | EnumDeclaration
+  | FunctionDeclaration // `fn name(…) -> …`: a capability, as a signature
+  | VariableDeclaration // parsed so it can be refused: E_SEMANTIC_064
+  | ImportDeclaration
+  | ExportDeclaration // a visibility: wraps a declaration, or names some
+  | ModuleDeclaration
+  | CapabilityDeclaration
+  | RouterDeclaration;
 ```
+
+`VariableDeclaration`, `ExpressionStatement` and `ControlStatement` (`if`,
+`for`, `try`, `return`, …) are in the tree because the parser keeps what it
+reads, so the analyzer can refuse each with its exact span
+([E_SEMANTIC_063](../reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused),
+[E_SEMANTIC_064](../reference/ERROR-CODES.md#e_semantic_064-variable-without-consumer)).
+No file that passes analysis contains one. A `FunctionDeclaration` that passes
+analysis is rewritten into a `CapabilityDeclaration` before the runtime and the
+generation targets see it (`programAsLoaded`, `src/compose/loaded-program.ts`),
+which also unwraps `export`.
 
 ### PersonaDeclaration
 
@@ -163,8 +186,13 @@ type PersonaMember =
   | AssignmentExpression // intent = "..."
   | SkillBlock // skills { ... }
   | ConstraintBlock // constraints { ... }
-  | MethodDeclaration; // Custom methods (limited support)
+  | MethodDeclaration; // `fn name(…) -> …` inside a persona: declares and grants a capability
 ```
+
+`PersonaMember` has further members (tags, `verify`, providers, capabilities,
+hooks); this page lists the ones it describes. A persona is never a member:
+one declared in a body is refused at parse (`E_SEMANTIC_126`, ADR-039). The full union is in
+`src/ast/index.ts`.
 
 **Example AST:**
 
@@ -479,14 +507,19 @@ skill ThreatModeling {
 ```pcl
 // ⛔ Not supported, and not planned. A method body is executable code in a
 // `.pcl` file, which is what this language refuses: PCL declares and governs,
-// the host executes. The declarative equivalent is a capability — declared
-// here, implemented by the host (ADR-013).
+// and the computation lives outside the file. `method` does not parse, and a
+// `fn` with a body is E_SEMANTIC_060.
 persona AdvancedPersona {
   method analyze(input: String): String {
     return "Analysis: " + input
   }
 }
 ```
+
+The declarative equivalent is a signature inside the persona,
+`fn analyze(input: String) -> { result: String }`, whose code is a file in the
+project's `capabilities/` folder — or a `capability` implemented by the host. See
+[Declared capabilities](../reference/LANGUAGE.md#declared-capabilities).
 
 **Corrected 2026-10-16.** Two of the three blocks above said _"awaiting
 parser enhancement"_ about features that are finished: teams and workflows

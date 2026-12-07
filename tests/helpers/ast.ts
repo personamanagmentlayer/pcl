@@ -20,9 +20,26 @@ import type { ParseResult } from '../../src/parser';
 import type { Result, Span } from '../../src/types';
 import { expectOk } from './result';
 
-/** The program of a successful parse. */
+/**
+ * The program of a successful parse — one that reported no error.
+ *
+ * `parse()` returns `Ok` with its errors, so checking `ok` alone accepted a
+ * program the parser had refused, and every structural assertion that
+ * followed ran on whatever error recovery left behind. The errors are
+ * compared whole, so a failure shows the code, position and message.
+ */
 export function programOf(result: Result<ParseResult, unknown>): AST.Program {
-  return expectOk(result as Result<ParseResult, never>, 'parse').program;
+  const value = expectOk(result as Result<ParseResult, never>, 'parse');
+  expect(
+    value.errors.map((error) => ({
+      code: error.code,
+      at: error.span
+        ? `${error.span.start.line}:${error.span.start.column}`
+        : '?',
+      message: error.message.split('\n')[0],
+    }))
+  ).toEqual([]);
+  return value.program;
 }
 
 /**

@@ -15,6 +15,7 @@ import type {
   Message,
   TokenUsage,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * OpenAI API configuration
@@ -227,7 +228,7 @@ const OPENAI_MODELS: ModelInfo[] = [
 export class OpenAIProvider extends BaseProvider {
   readonly name = 'openai';
   readonly displayName = 'OpenAI';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private apiKey: string = '';
   private organization?: string;

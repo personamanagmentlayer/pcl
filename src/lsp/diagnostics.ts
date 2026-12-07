@@ -57,8 +57,24 @@ export class DiagnosticsProvider {
       const docInfo = this.documentManager.getDocumentInfo(uri);
 
       if (!docInfo) {
-        // Document not found, clear diagnostics
-        this.connection.sendDiagnostics({ uri, diagnostics: [] });
+        // Not open: a file an open document imports carries the diagnostics
+        // its own analysis found (ADR-037 D9); anything else is cleared.
+        const imported = this.documentManager.getImportedDiagnostics(uri);
+        this.connection.sendDiagnostics({
+          uri,
+          diagnostics: imported
+            ? [
+                ...convertErrorsToDiagnostics(
+                  imported.errors,
+                  DiagnosticSeverity.Error
+                ),
+                ...convertErrorsToDiagnostics(
+                  imported.warnings,
+                  DiagnosticSeverity.Warning
+                ),
+              ]
+            : [],
+        });
         return;
       }
 

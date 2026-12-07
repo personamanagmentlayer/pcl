@@ -29,13 +29,20 @@ export {
 } from './errors';
 export {
   implementationsFrom,
+  projectAnalysisOptions,
   type AnalysisImplementations,
 } from './analysis-resolver';
-export { declaredCapabilityNames } from './declared-names';
+export {
+  declaredCapabilityNames,
+  declaredMergeStrategyNames,
+  declaredResolverIds,
+} from './declared-names';
 export { loadEsmCapability } from './esm-loader';
 export {
   loadProjectCapabilities,
+  loadProjectResolvers,
   unionCapabilities,
+  type ProjectResolverLoad,
   type CapabilityLoadFailure,
   type ProjectCapabilityLoad,
 } from './load';
@@ -44,6 +51,7 @@ export {
   implementationKindOf,
   ProjectCapabilityResolver,
   resolveImplementationDir,
+  RESOLVER_FILE_INFIX,
   ESM_IMPLEMENTATION_EXTENSIONS,
   SUBPROCESS_DESCRIPTOR_SUFFIX,
   type ImplementationKind,

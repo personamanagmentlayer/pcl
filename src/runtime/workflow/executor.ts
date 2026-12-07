@@ -22,7 +22,15 @@
  */
 
 import type * as AST from '../../ast';
-import { Err, Ok, type Result, WORKFLOW_ITERATION_LIMITS } from '../../types';
+import type { SessionConversation } from '../session/conversation';
+import {
+  durationToMs,
+  Err,
+  Ok,
+  type Result,
+  WORKFLOW_ITERATION_LIMITS,
+  WORKFLOW_STEP_MERGE_MODES,
+} from '../../types';
 import type {
   Message,
   PersonaInstance,
@@ -37,6 +45,15 @@ import { dispatchRuntimeEvent } from '../events/dispatch';
 import { runVerifier, type VerifierRegistry } from '../gates';
 import { computeBackoffDelay } from './backoff';
 import {
+  approvalSubjectDigest,
+  newApprovalId,
+  obtainApproval,
+  type AgentDecider,
+  type ApprovalAudit,
+  type Approver,
+} from '../approval';
+import {
+  ApprovalRefusedError,
   GateFailedError,
   isEscalatable,
   isFallbackEligible,
@@ -50,7 +67,23 @@ import {
 import { ExpressionEvaluator } from './expression-evaluator';
 import { buildFailureReport } from './failure-report';
 import {
+  overlayRequestMetadata,
+  type RequestMetadata,
+  selectRoute,
+  validateRequestMetadata,
+} from '../router';
+import type { RoutingDecision } from '../index';
+import {
+  appendText,
+  compareText,
+  consensusText,
+  deterministicDraw,
+  type MergeCandidate,
+  voteTally,
+} from '../merge';
+import {
   collectGateReferences,
+  collectRouteReferences,
   personaReferenceName,
   qualifiedCompositionParts,
   resolveWorkflowPolicies,
@@ -70,6 +103,21 @@ export interface WorkflowExecutorOptions {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Clock in milliseconds (injectable for tests). */
   readonly now?: () => number;
+  /**
+   * Who decides an `approval(...)` step, where the decision is written, and
+   * the project's default timeout (ADR-031). Absent: an approval step is
+   * refused — the runtime refuses such a workflow at load already.
+   */
+  readonly approvals?: {
+    readonly approver: Approver | null;
+    /**
+     * The persona `agent(P)` names in a step of `workflow`, as the runtime
+     * pinned it at load (ADR-038 G5), or null — which refuses the step.
+     */
+    readonly agentFor: (workflow: string, written: string) => AgentDecider | null;
+    readonly audit: ApprovalAudit | null;
+    readonly defaultWithinMs: number | null;
+  };
 }
 
 export interface WorkflowRunOptions {
@@ -79,9 +127,30 @@ export interface WorkflowRunOptions {
   readonly workspace?: string;
   /** Workflows that `::` can compose by name. */
   readonly workflows?: ReadonlyMap<string, AST.WorkflowDeclaration>;
+  /** Routers that `route(R)` steps dispatch through (ADR-019 D3). */
+  readonly routers?: ReadonlyMap<string, AST.RouterDeclaration>;
+  /**
+   * The caller's request metadata (ADR-019 D1). Overlaid field by field on
+   * the workflow's `request { }` defaults — the caller wins where it speaks —
+   * and frozen for the whole run. Validated before the first step: an unknown
+   * key, a wrong type or a priority outside the vocabulary is an `Err` with
+   * nothing executed. Typed loosely on purpose: it is checked, not trusted.
+   */
+  readonly request?: RequestMetadata;
+  /**
+   * The session journal (ADR-020 D1). Given, `A || B` runs each branch in its
+   * own context and journals the branches in branch order, so two runs of
+   * the same file record the same conversation whatever finished first.
+   */
+  readonly session?: SessionConversation;
 }
 
-type StepKind = 'persona' | 'team' | 'gate';
+/**
+ * What a recorded step is. Exported so a consumer that branches on it is
+ * checked for exhaustiveness: `route` was added by ADR-019, and an unhandled
+ * arm is exactly the defect that hid six `skill` body branches.
+ */
+export type StepKind = 'persona' | 'team' | 'gate' | 'route' | 'approval';
 
 /** Why a run is held at a step boundary. */
 export type PauseReason = 'pause' | 'breakpoint' | 'step';
@@ -119,10 +188,21 @@ export class WorkflowExecutor {
   private personas: Map<string, PersonaInstance> = new Map();
   private teams: Map<string, TeamInstance> = new Map();
   private workspace: string | undefined;
+  /** The session journal, when the run was given one (ADR-020 D1). */
+  private session: SessionConversation | null = null;
   private stepSequence = 0;
   private workflows: ReadonlyMap<string, AST.WorkflowDeclaration> = new Map();
+  private routers: ReadonlyMap<string, AST.RouterDeclaration> = new Map();
   /** Names of the workflows being executed, outermost first. */
   private workflowStack: string[] = [];
+  /**
+   * The request metadata in force, one entry per workflow on the stack
+   * (ADR-019 D1, D2). Each is resolved once, when its workflow is entered and
+   * before its first step, and frozen; nothing a step does can write it. A
+   * workflow composed with `::` runs under the enclosing run's metadata, with
+   * its own `request { }` filling only the fields nobody nearer declared.
+   */
+  private requestStack: RequestMetadata[] = [];
   /**
    * Cancellation scopes, outermost first: the run, then one per composed
    * workflow (its timeout aborts only its own scope).
@@ -134,7 +214,11 @@ export class WorkflowExecutor {
     this.random = options.random ?? Math.random;
     this.sleepFn = options.sleep ?? abortableSleep;
     this.now = options.now ?? Date.now;
+    this.approvals = options.approvals;
   }
+
+  /** See {@link WorkflowExecutorOptions.approvals}. */
+  private readonly approvals: WorkflowExecutorOptions['approvals'];
 
   /**
    * Execute a workflow. Always resolves: failures are returned as `Err` with
@@ -162,13 +246,16 @@ export class WorkflowExecutor {
     };
     this.personas = personas;
     this.teams = teams;
+    this.session = options.session ?? null;
     this.workspace = options.workspace;
     this.stepSequence = 0;
     this.paused = null;
     this.stepping = false;
     this.policies = null;
     this.workflows = options.workflows ?? new Map();
+    this.routers = options.routers ?? new Map();
     this.workflowStack = [workflow.id.name];
+    this.requestStack = [];
 
     const controller = new AbortController();
     this.abortController = controller;
@@ -187,6 +274,20 @@ export class WorkflowExecutor {
       this.throwIfAborted();
       const policies = resolveWorkflowPolicies(workflow);
       this.policies = policies;
+
+      // ADR-019 D1/D2: the caller's metadata are checked, overlaid on the
+      // file's defaults and frozen **before** anything runs. A bad value is
+      // refused here, with no step recorded — never coerced, never dropped.
+      const request = overlayRequestMetadata(
+        validateRequestMetadata(
+          options.request,
+          `Workflow ${workflow.id.name}`
+        ),
+        policies.request
+      );
+      this.requestStack = [request];
+      this.state = { ...this.state, request };
+
       this.preflight(workflow.id.name, policies, new Set([workflow.id.name]));
 
       this.updateStatus('running');
@@ -420,6 +521,23 @@ export class WorkflowExecutor {
       );
     }
 
+    // Routers, like gates, are refused before the first step: a `route(R)`
+    // through a table this run does not have would fail mid-run, after
+    // earlier steps were paid for.
+    for (const router of new Set(collectRouteReferences(policies.steps))) {
+      const declaration = this.routers.get(router);
+      if (declaration === undefined) {
+        throw new WorkflowConfigurationError(
+          `Workflow ${workflow}: route(${router}): "${router}" is not a loaded router (E_SEMANTIC_053)`
+        );
+      }
+      if (declaration.fallback === null) {
+        throw new WorkflowConfigurationError(
+          `Router "${router}" declares no fallback, so a request matching no rule would reach nobody (E_SEMANTIC_047)`
+        );
+      }
+    }
+
     for (const gate of new Set(collectGateReferences(policies.steps))) {
       const verifier = policies.gates.get(gate);
       if (verifier === undefined) {
@@ -463,16 +581,29 @@ export class WorkflowExecutor {
     switch (expr.kind) {
       case 'WorkflowSequenceExpr': {
         let current = input;
+        let previous: AST.WorkflowExpression | null = null;
         for (const step of expr.steps) {
-          current = await this.executeExpression(step, current);
+          current =
+            step.kind === 'WorkflowMergeExpr'
+              ? this.executeMerge(step, previous, current)
+              : await this.executeExpression(step, current);
+          previous = step;
         }
         return current;
       }
 
       case 'WorkflowParallelExpr':
-        return Promise.all(
-          expr.branches.map((branch) => this.executeExpression(branch, input))
-        );
+        return this.session
+          ? this.session.parallel(
+              expr.branches.map(
+                (branch) => () => this.executeExpression(branch, input)
+              )
+            )
+          : Promise.all(
+              expr.branches.map((branch) =>
+                this.executeExpression(branch, input)
+              )
+            );
 
       case 'WorkflowChoiceExpr':
         return this.executeChoice(expr, input);
@@ -497,9 +628,17 @@ export class WorkflowExecutor {
       case 'WorkflowGateExpr':
         return this.executeGate(expr, input);
 
+      case 'WorkflowRouteExpr':
+        return this.executeRoute(expr, input);
+
+      case 'WorkflowApprovalExpr':
+        return this.executeApproval(expr, input);
+
       case 'WorkflowMergeExpr':
-        // Merge modes are applied by teams; as a step it is a pass-through.
-        return input;
+        // Reached only when the step does not follow a block in a sequence:
+        // there is nothing to merge. It used to be a silent pass-through, so
+        // `merge(consensus)` anywhere returned its input unchanged.
+        return this.executeMerge(expr, null, input);
 
       case 'WorkflowGroupExpr':
         return this.executeExpression(expr.expr, input);
@@ -729,6 +868,12 @@ export class WorkflowExecutor {
     this.workflowStack.push(name);
     this.controllers.push(scope);
     this.policies = policies;
+    // Resolved once on entry, before the nested workflow's first step: the
+    // enclosing metadata (the caller's values included) win field by field,
+    // and this workflow's own defaults fill what nobody nearer declared.
+    this.requestStack.push(
+      overlayRequestMetadata(this.currentRequest(), policies.request)
+    );
 
     try {
       if (
@@ -778,6 +923,7 @@ export class WorkflowExecutor {
       parent.removeEventListener('abort', onParentAbort);
       this.controllers.pop();
       this.workflowStack.pop();
+      this.requestStack.pop();
       this.policies = outerPolicies;
     }
   }
@@ -891,6 +1037,85 @@ export class WorkflowExecutor {
     );
   }
 
+  /**
+   * `approval("reason", 30m, role("x") | agent(P) | requester)` (ADR-031,
+   * ADR-038): the run holds until its decider decides, through the one
+   * decision point every approval uses. Approved, the input passes through
+   * unchanged, like a gate. Refused, timed out, answered without the role,
+   * malformed, or with no decider reachable: the step fails with
+   * {@link ApprovalRefusedError}, which no policy retries, escalates or falls
+   * back from (D31) — an agent's refusal never falls back to a human (G6).
+   */
+  private executeApproval(
+    expr: AST.WorkflowApprovalExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const label = `approval("${expr.reason.value}")`;
+    return this.runStep('approval', label, input, async (current) => {
+      const setup = this.approvals;
+      const withinMs =
+        expr.within !== null && expr.within.unit !== null
+          ? durationToMs({ value: expr.within.value, unit: expr.within.unit })
+          : (setup?.defaultWithinMs ?? null);
+      const decider = expr.decider;
+      const agent =
+        setup !== undefined && decider?.kind === 'ApprovalAgent'
+          ? setup.agentFor(this.state!.name, decider.persona.name)
+          : null;
+      const reachable =
+        decider?.kind === 'ApprovalAgent' ? agent !== null : setup?.approver != null;
+      if (setup === undefined || decider === null || withinMs === null || !reachable) {
+        throw new ApprovalRefusedError(
+          label,
+          'no-approver',
+          'no decider, timeout or approver is available for this step, so nothing can decide (ADR-031, ADR-038)'
+        );
+      }
+      const subject = {
+        workflow: this.state!.name,
+        reason: expr.reason.value,
+        input: current,
+      };
+      const outcome = await obtainApproval(
+        {
+          approver: setup.approver,
+          agent,
+          audit: setup.audit,
+          // A step belongs to the workflow, not to a persona, and autonomy is
+          // a persona's own key (ADR-030 D24): a step is always decided by
+          // its decider.
+          autonomy: null,
+          emit: (event) => this.emit(event),
+          signal: this.signal(),
+        },
+        {
+          id: newApprovalId(),
+          persona: null,
+          workflow: this.state!.name,
+          kind: 'step',
+          target: expr.reason.value,
+          decider:
+            decider.kind === 'ApprovalAgent'
+              ? 'agent'
+              : decider.kind === 'ApprovalRequester'
+                ? 'requester'
+                : 'human',
+          role: decider.kind === 'ApprovalRole' ? decider.value.value : null,
+          agent: agent?.persona ?? null,
+          withinMs,
+          reason: expr.reason.value,
+          subject,
+          subjectDigest: approvalSubjectDigest(subject),
+          requestedAt: new Date(this.now()),
+        }
+      );
+      if (!outcome.approved) {
+        throw new ApprovalRefusedError(label, outcome.outcome, outcome.reason);
+      }
+      return current;
+    });
+  }
+
   private executeGate(
     expr: AST.WorkflowGateExpr,
     input: unknown
@@ -956,6 +1181,139 @@ export class WorkflowExecutor {
     );
   }
 
+  /**
+   * `route(R)` (ADR-019 D3, D4): the router selects a target from the run's
+   * frozen request metadata, and the step then behaves exactly as if that
+   * target had been written in its place.
+   *
+   * Selection happens **once per step occurrence, before the first attempt**.
+   * Retry replays the chosen target and escalation re-runs it with the
+   * diagnosis as input: neither goes back to the router. A transient failure
+   * must never become a way to reach a persona the classification did not
+   * select — that would be a dispatch mechanism built out of a retry policy.
+   *
+   * A selected target that is not loaded is refused, never substituted
+   * (ADR-018 D8).
+   */
+  private executeRoute(
+    expr: AST.WorkflowRouteExpr,
+    input: unknown
+  ): Promise<unknown> {
+    const router = expr.router.name;
+    const declaration = this.routers.get(router);
+    if (!declaration) {
+      // Unreachable after preflight; kept so the invariant is enforced here.
+      return Promise.reject(
+        new WorkflowConfigurationError(
+          `route(${router}): "${router}" is not a loaded router (E_SEMANTIC_053)`
+        )
+      );
+    }
+
+    let decision: RoutingDecision;
+    try {
+      decision = selectRoute(router, declaration, this.currentRequest(), (n) =>
+        this.teams.has(n)
+      );
+    } catch (error) {
+      return Promise.reject(error);
+    }
+
+    const target = decision.target;
+    if (!this.personas.has(target) && !this.teams.has(target)) {
+      return Promise.reject(
+        new WorkflowConfigurationError(
+          `Router "${router}" selected '${target}', which is not a loaded persona or team`
+        )
+      );
+    }
+
+    return this.runStep(
+      'route',
+      target,
+      input,
+      (current, stepId) => this.invoke(target, current, stepId),
+      { escalate: true, route: decision }
+    );
+  }
+
+  /**
+   * `A || B -> merge(mode)`: merges the outputs of the block right before it,
+   * with the rule a team applies to its members' answers (`../merge`).
+   *
+   * Only the modes whose rule reads the answers alone apply
+   * (`WORKFLOW_STEP_MERGE_MODES`); a step output has no confidence, no
+   * primary, no conflict order and no request counter, and a mode that needs
+   * one is refused rather than degraded to "take the first branch". Refused
+   * at compile time too; checked here for an AST that skipped analysis.
+   *
+   * Deterministic: labels and order are the block's textual order, and the
+   * `random` draw is keyed by the answers themselves.
+   */
+  private executeMerge(
+    expr: AST.WorkflowMergeExpr,
+    previous: AST.WorkflowExpression | null,
+    outputs: unknown
+  ): string {
+    const mode = expr.mode.kind === 'SimpleMergeMode' ? expr.mode.mode : null;
+    if (mode === null || !WORKFLOW_STEP_MERGE_MODES.includes(mode)) {
+      throw new WorkflowConfigurationError(
+        `merge(${mode ?? expr.mode.kind}) cannot merge step outputs: a workflow step applies ${WORKFLOW_STEP_MERGE_MODES.join(', ')}`
+      );
+    }
+    const branches =
+      previous?.kind === 'WorkflowParallelExpr'
+        ? previous.branches
+        : previous?.kind === 'WorkflowAccumulateExpr'
+          ? previous.steps
+          : null;
+    if (
+      branches === null ||
+      !Array.isArray(outputs) ||
+      outputs.length !== branches.length
+    ) {
+      throw new WorkflowConfigurationError(
+        `merge(${mode}) has nothing to merge: it must follow a parallel (A || B) or accumulate (A >>> B) block in a sequence`
+      );
+    }
+
+    const candidates: MergeCandidate[] = branches.map((branch, index) => ({
+      label: branchLabel(branch, index),
+      content: toText(outputs[index]),
+      confidence: null,
+    }));
+
+    switch (mode) {
+      case 'consensus':
+        return consensusText(candidates.map((c) => c.content));
+      case 'append':
+        return appendText(candidates);
+      case 'compare':
+        return compareText(candidates);
+      case 'vote': {
+        // A tie goes to the earliest option in the block's textual order:
+        // the order the author wrote is the only order a step output has.
+        const { options, best } = voteTally(candidates);
+        return options.find((bucket) => bucket.length === best)![0]!.content;
+      }
+      case 'random':
+        return deterministicDraw(
+          `workflow:${this.workflowStack[this.workflowStack.length - 1]}`,
+          candidates
+        ).content;
+      default:
+        // Unreachable: the vocabulary check above admits only the five.
+        throw new WorkflowConfigurationError(
+          `merge(${mode}) cannot merge step outputs`
+        );
+    }
+  }
+
+  /** The request metadata in force for the innermost running workflow. */
+  private currentRequest(): RequestMetadata {
+    return this.requestStack[this.requestStack.length - 1] ?? {};
+  }
+
   // ─────────────────────────────────────────────────────────────────────────────
   //                              STEPS & POLICIES
   // ─────────────────────────────────────────────────────────────────────────────
@@ -970,8 +1328,11 @@ export class WorkflowExecutor {
     name: string,
     input: unknown,
     attempt: (input: unknown, stepId: string) => Promise<unknown>,
-    options: { escalate: boolean } = { escalate: true }
+    options: { escalate: boolean; route?: RoutingDecision } = {
+      escalate: true,
+    }
   ): Promise<unknown> {
+    const route = options.route;
     // A pause holds the run at a step boundary, never inside a step: stopping
     // mid-invocation would leave a provider call in flight with nothing
     // waiting for it, and its cost paid for an answer nobody reads.
@@ -982,7 +1343,10 @@ export class WorkflowExecutor {
     if (this.stepping) {
       this.stepping = false;
       this.hold('step');
-    } else if (this.breakpoints.has(name)) {
+    } else if (
+      this.breakpoints.has(name) ||
+      (route !== undefined && this.breakpoints.has(route.router))
+    ) {
       this.hold('breakpoint');
     }
     if (this.paused !== null) {
@@ -997,11 +1361,22 @@ export class WorkflowExecutor {
     const index = ++this.stepSequence;
     const stepId = `${this.state!.id}:${index}`;
     const startTime = new Date(this.now());
+    // One decision per step occurrence, announced once, before attempt 1
+    // (ADR-019 D4, D7): the same event `sendVia` emits, with the run and step.
+    if (route !== undefined) {
+      this.emit({
+        type: 'router:selected',
+        ...route,
+        runId: this.state!.id,
+        stepId,
+      });
+    }
     this.recordStep({
       id: stepId,
       index,
       name,
       type: kind,
+      route,
       status: 'running',
       error: null,
       startTime,
@@ -1023,6 +1398,7 @@ export class WorkflowExecutor {
           index,
           name,
           type: kind,
+          route,
           status: 'completed',
           error: null,
           startTime,
@@ -1070,6 +1446,7 @@ export class WorkflowExecutor {
               index,
               name,
               type: kind,
+              route,
               status: 'failed',
               error: errorCode(escalationError),
               startTime,
@@ -1085,6 +1462,7 @@ export class WorkflowExecutor {
           index,
           name,
           type: kind,
+          route,
           status: 'failed',
           error: errorCode(error),
           startTime,
@@ -1141,7 +1519,10 @@ export class WorkflowExecutor {
       from: 'workflow',
       to: name,
       content: toText(input),
-      metadata: {},
+      // The run's request metadata, frozen (ADR-019 D2). This used to be a
+      // literal `{}`: a persona or team step never saw the run's topic, tags
+      // or priority, so a team's `delegate { }` could not fire in a workflow.
+      metadata: this.currentRequest(),
       timestamp: new Date(this.now()),
     };
     const invocation = {
@@ -1256,6 +1637,7 @@ export class WorkflowExecutor {
     index: number;
     name: string;
     type: StepKind;
+    route?: RoutingDecision;
     status: WorkflowStatus;
     error: string | null;
     startTime: Date;
@@ -1263,7 +1645,20 @@ export class WorkflowExecutor {
   }): void {
     // Step records carry no input or output (data minimization): content is
     // available to handlers through persona events when they need it.
-    const record: WorkflowStepState = { ...step, input: null, output: null };
+    const { route, ...rest } = step;
+    const record: WorkflowStepState = {
+      ...rest,
+      ...(route !== undefined && {
+        route: {
+          router: route.router,
+          target: route.target,
+          targetKind: route.targetKind,
+          rule: route.rule,
+        },
+      }),
+      input: null,
+      output: null,
+    };
     const steps = this.state!.steps.filter(
       (existing) => existing.id !== step.id
     );
@@ -1397,6 +1792,18 @@ function collectComposedNames(
       break;
   }
   return into;
+}
+
+/**
+ * Who produced a branch's output, as a merge labels it: the persona or team a
+ * plain step names, the router a routed step goes through, else its position.
+ */
+function branchLabel(branch: AST.WorkflowExpression, index: number): string {
+  if (branch.kind === 'WorkflowPersonaRef') {
+    return personaReferenceName(branch.ref);
+  }
+  if (branch.kind === 'WorkflowRouteExpr') return `route(${branch.router.name})`;
+  return `branch ${index + 1}`;
 }
 
 function toText(value: unknown): string {

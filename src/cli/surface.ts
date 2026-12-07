@@ -1,0 +1,1349 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — The shell surface of `pcl`
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Every command, sub-command, positional argument and option `pcl` accepts, and
+ * the one function that reads an argument vector against them.
+ *
+ * The parser this replaces was a flat loop over every option of every command:
+ * an option a command does not read, or one that does not exist, was dropped
+ * without a word (`pcl run --persona X`, advertised by `pcl run --help`, did
+ * nothing), a second file was ignored (`pcl check a.pcl b.pcl` checked one),
+ * and `pcl cmd -Auditor` lost its `-Auditor`. Here an argument is either read
+ * by the command it is given to or refused with exit 2.
+ *
+ * `src/grammar/commands.ebnf` is the written form of this table, and
+ * `tests/grammar/commands-ebnf-conformance.test.ts` runs it against
+ * `parseArgv` over the documented invocations and a generated probe set.
+ *
+ * Only `import type` here: this module is loaded by every `pcl` invocation,
+ * `pcl version` included, so it must not pull in the compiler or the registry.
+ */
+
+import type { BuildTarget } from '../build/package-format.js';
+import type { GeneratorTarget, PromptProvider } from '../codegen/index.js';
+import type {
+  ArtifactType,
+  QuerySort,
+  SearchCriteria,
+} from '../registry/interfaces.js';
+import type {
+  SkillCategory,
+  SkillComplexity,
+} from '../registry/skill-metadata.js';
+import type { SkillFormat } from '../skills/skill-formats.js';
+import type { CompletionOptions } from './commands/completion.js';
+import type { InitOptions as RegistryInitOptions } from './commands/registry/init.js';
+import type { ProviderName } from './commands/run.js';
+import type { SkillCreateOptions } from './commands/skills/create.js';
+import type { BackendConfig } from './config/registry.js';
+import type { CliOutputFormat } from './utils/output.js';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Closed value sets, each checked against the type its consumer reads
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `values` must list every member of `T`, and nothing else: a compile error otherwise. */
+function every<T extends string>() {
+  return <const V extends readonly T[]>(
+    values: V & ([Exclude<T, V[number]>] extends [never] ? unknown : never)
+  ): V => values;
+}
+
+const GEN_TARGETS = every<GeneratorTarget>()([
+  'prompt',
+  'typescript',
+  'javascript',
+  'json',
+  'yaml',
+  'markdown',
+]);
+const BUILD_TARGETS = every<BuildTarget>()([
+  'prompt',
+  'json',
+  'yaml',
+  'typescript',
+  'markdown',
+]);
+const PROMPT_STYLES = every<PromptProvider>()([
+  'generic',
+  'claude',
+  'openai',
+  'gemini',
+]);
+const PROVIDERS = every<ProviderName>()(['anthropic', 'openai']);
+const RENDERINGS = every<CliOutputFormat>()([
+  'json',
+  'yaml',
+  'table',
+  'list',
+  'pretty',
+]);
+const AST_RENDERINGS = ['json', 'pretty'] as const;
+const BACKEND_TYPES = every<BackendConfig['type']>()([
+  'memory',
+  'json-file',
+  'sqlite',
+  'postgres',
+]);
+const CONFIG_SCOPES = every<NonNullable<RegistryInitOptions['scope']>>()([
+  'global',
+  'local',
+]);
+const ARTIFACT_TYPES = every<`${ArtifactType}`>()([
+  'persona',
+  'team',
+  'workflow',
+  'skill',
+]);
+const SHELLS = every<NonNullable<CompletionOptions['shell']>>()([
+  'bash',
+  'zsh',
+  'fish',
+  'powershell',
+]);
+const SKILL_TEMPLATES = every<NonNullable<SkillCreateOptions['template']>>()([
+  'basic',
+  'language',
+  'framework',
+  'tool',
+  'domain',
+]);
+const SKILL_COMPLEXITIES = every<`${SkillComplexity}`>()([
+  'beginner',
+  'intermediate',
+  'advanced',
+  'expert',
+]);
+const SKILL_CATEGORIES = every<`${SkillCategory}`>()([
+  'language',
+  'framework',
+  'devops',
+  'domain',
+  'data',
+  'security',
+  'qa',
+  'api',
+  'cloud',
+  'ai',
+  'professional',
+  'scientific',
+  'tools',
+  'design',
+]);
+const SKILL_SPECS = ['agentskills', 'claude-code'] as const;
+const SKILL_FORMATS = every<SkillFormat>()(['claude-code', 'agentskills', 'pcl']);
+const SORT_FIELDS = every<QuerySort['field']>()([
+  'name',
+  'createdAt',
+  'updatedAt',
+  'downloads',
+  'stars',
+  'views',
+]);
+const SORT_ORDERS = every<QuerySort['order']>()(['asc', 'desc']);
+const SEARCH_FIELDS = every<NonNullable<SearchCriteria['fields']>[number]>()([
+  'name',
+  'description',
+  'tags',
+  'skills',
+  'source',
+]);
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  What a parsed invocation carries
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface CommandOptions {
+  output?: string;
+  format?: string;
+  target?: string;
+  persona?: string;
+  promptStyle?: string;
+  quiet?: boolean;
+  verbose?: boolean;
+  strict?: boolean;
+  json?: boolean;
+  // Signing (ADR-012) and the sealed audit log (ADR-029).
+  keyEd25519?: string;
+  keyMlDsa?: string;
+  signer?: string;
+  out?: string;
+  signature?: string;
+  requireHybrid?: boolean;
+  requireSealed?: boolean;
+  migrate?: boolean;
+  // pcl run, and the session and MCP surfaces that share its flags.
+  workflow?: string;
+  input?: string;
+  inputFile?: string;
+  provider?: string;
+  model?: string;
+  tiers?: string[];
+  request?: string[];
+  verifiers?: string;
+  workspace?: string;
+  allowAutonomous?: boolean;
+  allowAgentApproval?: boolean;
+  approverRoles?: string[];
+  audit?: string;
+  file?: string;
+  watch?: boolean;
+  // Registry.
+  backend?: string;
+  scope?: string;
+  db?: string;
+  host?: string;
+  port?: string;
+  database?: string;
+  user?: string;
+  publish?: boolean;
+  force?: boolean;
+  purge?: boolean;
+  dryRun?: boolean;
+  type?: string;
+  published?: boolean;
+  showSource?: boolean;
+  includeVersions?: boolean;
+  includeDeleted?: boolean;
+  compress?: boolean;
+  pretty?: boolean;
+  merge?: boolean;
+  skipDuplicates?: boolean;
+  compressed?: boolean;
+  // Skills and project metadata.
+  spec?: string;
+  template?: string;
+  description?: string;
+  category?: string;
+  tools?: string;
+  complexity?: string;
+  author?: string;
+  license?: string;
+  tags?: string;
+  public?: boolean;
+  directory?: string;
+  limit?: number;
+  offset?: number;
+  aggressive?: boolean;
+  example?: number;
+  composition?: boolean;
+  benchmark?: boolean;
+  // Project.
+  config?: string;
+  save?: boolean;
+  saveDev?: boolean;
+  production?: boolean;
+  shell?: string;
+  // Registry queries and setup.
+  sort?: string;
+  order?: string;
+  fields?: string[];
+  artifactVersion?: string;
+  poolSize?: number;
+}
+
+/** What an option's value is, at the command line. */
+export type ValueKind =
+  /** No value: the option's presence is the information. */
+  | 'none'
+  /** Any argument, taken as it is. */
+  | 'text'
+  /** A file or directory; resolved by the command that reads it. */
+  | 'path'
+  /** A non-negative whole number. */
+  | 'count'
+  /** A TCP port, 0 to 65535. */
+  | 'port'
+  /** A whole number from 1 up. */
+  | 'size'
+  /** One of a closed list, which each command gives. */
+  | 'choice';
+
+export interface OptionSpec {
+  readonly long: `--${string}`;
+  readonly short?: `-${string}`;
+  readonly key: keyof CommandOptions;
+  readonly value: ValueKind;
+  /** May be given more than once; every value is kept, in order. */
+  readonly repeatable?: boolean;
+}
+
+const option = (
+  long: `--${string}`,
+  key: keyof CommandOptions,
+  value: ValueKind,
+  extra: { short?: `-${string}`; repeatable?: boolean } = {}
+): OptionSpec => ({ long, key, value, ...extra });
+
+/** Every option spelling `pcl` knows, by its long form. */
+export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
+  [
+    option('--output', 'output', 'path', { short: '-o' }),
+    option('--format', 'format', 'choice', { short: '-f' }),
+    option('--target', 'target', 'choice', { short: '-t' }),
+    option('--persona', 'persona', 'text'),
+    option('--prompt-style', 'promptStyle', 'choice'),
+    option('--quiet', 'quiet', 'none', { short: '-q' }),
+    option('--verbose', 'verbose', 'none', { short: '-v' }),
+    option('--strict', 'strict', 'none'),
+    option('--json', 'json', 'none'),
+    option('--key-ed25519', 'keyEd25519', 'path'),
+    option('--key-ml-dsa-65', 'keyMlDsa', 'path'),
+    option('--signer', 'signer', 'text'),
+    option('--out', 'out', 'path'),
+    option('--signature', 'signature', 'path'),
+    option('--require-hybrid', 'requireHybrid', 'none'),
+    option('--migrate', 'migrate', 'none'),
+    option('--require-sealed', 'requireSealed', 'none'),
+    option('--workflow', 'workflow', 'text'),
+    option('--input', 'input', 'text'),
+    option('--input-file', 'inputFile', 'path'),
+    option('--provider', 'provider', 'choice'),
+    option('--model', 'model', 'text'),
+    option('--tier', 'tiers', 'text', { repeatable: true }),
+    option('--request', 'request', 'text', { repeatable: true }),
+    option('--verifiers', 'verifiers', 'path'),
+    option('--workspace', 'workspace', 'path'),
+    option('--allow-autonomous', 'allowAutonomous', 'none'),
+    option('--allow-agent-approval', 'allowAgentApproval', 'none'),
+    option('--approver-role', 'approverRoles', 'text', { repeatable: true }),
+    option('--audit', 'audit', 'path'),
+    option('--file', 'file', 'path'),
+    option('--watch', 'watch', 'none'),
+    option('--backend', 'backend', 'text'),
+    option('--scope', 'scope', 'choice'),
+    option('--db', 'db', 'path'),
+    option('--host', 'host', 'text'),
+    option('--port', 'port', 'port'),
+    option('--pool-size', 'poolSize', 'size'),
+    option('--sort', 'sort', 'choice'),
+    option('--order', 'order', 'choice'),
+    option('--field', 'fields', 'choice', { repeatable: true }),
+    option('--artifact-version', 'artifactVersion', 'text'),
+    option('--database', 'database', 'text'),
+    option('--user', 'user', 'text'),
+    option('--publish', 'publish', 'none'),
+    option('--force', 'force', 'none'),
+    option('--purge', 'purge', 'none'),
+    option('--dry-run', 'dryRun', 'none'),
+    option('--type', 'type', 'choice'),
+    option('--published', 'published', 'none'),
+    option('--show-source', 'showSource', 'none'),
+    option('--include-versions', 'includeVersions', 'none'),
+    option('--include-deleted', 'includeDeleted', 'none'),
+    option('--compress', 'compress', 'none'),
+    option('--pretty', 'pretty', 'none'),
+    option('--merge', 'merge', 'none'),
+    option('--skip-duplicates', 'skipDuplicates', 'none'),
+    option('--compressed', 'compressed', 'none'),
+    option('--spec', 'spec', 'choice'),
+    option('--template', 'template', 'choice'),
+    option('--description', 'description', 'text'),
+    option('--category', 'category', 'text'),
+    option('--tools', 'tools', 'text'),
+    option('--complexity', 'complexity', 'choice'),
+    option('--author', 'author', 'text'),
+    option('--license', 'license', 'text'),
+    option('--tags', 'tags', 'text'),
+    option('--public', 'public', 'none'),
+    option('--directory', 'directory', 'path'),
+    option('--limit', 'limit', 'count'),
+    option('--offset', 'offset', 'count'),
+    option('--aggressive', 'aggressive', 'none'),
+    option('--example', 'example', 'count'),
+    option('--composition', 'composition', 'none'),
+    option('--benchmark', 'benchmark', 'none'),
+    option('--config', 'config', 'path'),
+    option('--save', 'save', 'none'),
+    option('--save-dev', 'saveDev', 'none'),
+    option('--production', 'production', 'none'),
+    option('--shell', 'shell', 'choice'),
+  ].map((spec) => [spec.long, spec])
+);
+
+/**
+ * Spellings every invocation accepts, anywhere, outside any command's table.
+ * `--help` asks and never runs; `--version` stands alone; `--no-color` only
+ * changes how the rest is printed.
+ */
+export const GLOBAL_SPELLINGS = {
+  help: ['-h', '--help'],
+  version: '--version',
+  noColor: '--no-color',
+} as const;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Commands
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** An option a command reads; a `choice` option names its values here. */
+export type OptionUse =
+  | `--${string}`
+  | readonly [`--${string}`, readonly string[]];
+
+export interface PositionalSpec {
+  readonly name: string;
+  readonly required: boolean;
+  /** Takes every remaining positional argument. */
+  readonly variadic?: boolean;
+  /** What is printed when a required one is missing. */
+  readonly missing?: string;
+}
+
+export interface CommandSpec {
+  readonly positionals: readonly PositionalSpec[];
+  readonly options: readonly OptionUse[];
+  /** Options the command cannot run without. */
+  readonly required?: readonly `--${string}`[];
+  /** A usage line printed under a refusal. */
+  readonly usage?: string;
+  /**
+   * A session command line (`pcl cmd`, `pcl /persona …`): an argument that
+   * starts with one `-` and is none of this command's options is a word of
+   * the line (`-Auditor` deactivates), not an option.
+   */
+  readonly sessionLine?: boolean;
+  /** Relations between arguments the table cannot state. */
+  readonly validate?: (parsed: ParsedCommand) => ArgvError | undefined;
+}
+
+export interface CommandGroup {
+  readonly subcommands: Readonly<Record<string, CommandSpec>>;
+}
+
+const file = (missing = 'No file specified'): PositionalSpec => ({
+  name: 'file',
+  required: true,
+  missing,
+});
+
+const SESSION_OPTIONS: readonly OptionUse[] = [
+  '--file',
+  '--verifiers',
+  '--tier',
+  ['--provider', PROVIDERS],
+  '--model',
+  '--quiet',
+  '--approver-role',
+  '--allow-agent-approval',
+  '--audit',
+];
+
+const SIGNING_KEYS: readonly OptionUse[] = [
+  '--signer',
+  '--key-ed25519',
+  '--key-ml-dsa-65',
+  '--json',
+];
+
+/** The `registry init` options each backend type reads; the rest it ignores. */
+const BACKEND_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  '--db': ['json-file', 'sqlite'],
+  '--host': ['postgres'],
+  '--port': ['postgres'],
+  '--database': ['postgres'],
+  '--user': ['postgres'],
+  '--pool-size': ['postgres'],
+};
+
+/** An option given to `registry init` for a backend that does not read it. */
+function backendOptions(parsed: ParsedCommand): ArgvError | undefined {
+  const backend = parsed.options.backend;
+  for (const [long, backends] of Object.entries(BACKEND_OPTIONS)) {
+    if (
+      parsed.options[OPTIONS[long]!.key] !== undefined &&
+      backend !== undefined &&
+      !backends.includes(backend)
+    ) {
+      return refusal(
+        'conflicting-options',
+        `${long} configures a ${backends.join(' or ')} backend, and the backend is ${backend}`,
+        `Drop ${long}, or choose --backend ${backends[0]}.`
+      );
+    }
+  }
+  return undefined;
+}
+
+/** `registry export` and `import` read one file: named by --db, or by --backend. */
+function oneRegistryFile(parsed: ParsedCommand): ArgvError | undefined {
+  return parsed.options.db !== undefined && parsed.options.backend !== undefined
+    ? refusal(
+        'conflicting-options',
+        '--db and --backend both name the registry file',
+        'Give one: --db <path>, or --backend <name> of a JSON-file backend.'
+      )
+    : undefined;
+}
+
+const REGISTRY_ID: PositionalSpec = {
+  name: 'id',
+  required: true,
+  missing: 'No artifact ID or slug specified',
+};
+
+const skillArgument = (
+  name: string,
+  missing: string,
+  usage: string
+): Pick<CommandSpec, 'positionals' | 'usage'> => ({
+  positionals: [{ name, required: true, missing }],
+  usage,
+});
+
+const SESSION_LINE: CommandSpec = {
+  positionals: [
+    {
+      name: 'command',
+      required: true,
+      variadic: true,
+      missing: 'pcl cmd needs a command, e.g. pcl cmd "/persona status"',
+    },
+  ],
+  options: [...SESSION_OPTIONS, '--json'],
+  sessionLine: true,
+};
+
+export const COMMANDS = {
+  parse: {
+    positionals: [file()],
+    options: ['--output', ['--format', AST_RENDERINGS], '--quiet'],
+  },
+  lex: {
+    positionals: [file()],
+    options: [['--format', AST_RENDERINGS], '--quiet'],
+  },
+  check: {
+    positionals: [{ ...file(), variadic: true }],
+    options: ['--strict'],
+  },
+  fmt: { positionals: [file()], options: ['--output', '--quiet'] },
+  gen: {
+    positionals: [file()],
+    options: [
+      ['--target', GEN_TARGETS],
+      '--output',
+      '--persona',
+      ['--prompt-style', PROMPT_STYLES],
+    ],
+    validate: (parsed) => {
+      const target = parsed.options.target ?? 'prompt';
+      if (target === 'prompt') return undefined;
+      const promptOnly = (['--persona', '--prompt-style'] as const).find(
+        (long) => parsed.options[OPTIONS[long]!.key] !== undefined
+      );
+      return promptOnly === undefined
+        ? undefined
+        : refusal(
+            'conflicting-options',
+            `${promptOnly} applies to --target prompt only, and the target is ${target}`,
+            `Drop ${promptOnly}, or generate with -t prompt.`
+          );
+    },
+  },
+  run: {
+    positionals: [file()],
+    options: [
+      '--workflow',
+      '--input',
+      '--input-file',
+      ['--provider', PROVIDERS],
+      '--model',
+      '--tier',
+      '--request',
+      '--verifiers',
+      '--workspace',
+      '--json',
+      '--quiet',
+      '--strict',
+      '--allow-autonomous',
+      '--allow-agent-approval',
+      '--approver-role',
+      '--audit',
+    ],
+  },
+  eval: {
+    positionals: [file('No evaluation suite specified')],
+    options: ['--json'],
+  },
+  audit: {
+    subcommands: {
+      verify: {
+        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        options: [...SIGNING_KEYS, '--require-sealed'],
+      },
+      seal: {
+        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        options: SIGNING_KEYS,
+      },
+      purge: {
+        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        options: SIGNING_KEYS,
+      },
+    },
+  },
+  keygen: {
+    positionals: [{ name: 'prefix', required: false }],
+    options: ['--json'],
+  },
+  sign: {
+    positionals: [file()],
+    options: [...SIGNING_KEYS, '--out', '--migrate', '--signature'],
+    required: ['--signer'],
+    usage:
+      '--signer is the label a verifier matches against a trusted key. With --migrate it must be the label the signature records, and the keys the ones that made it.',
+  },
+  verify: {
+    positionals: [file()],
+    options: [...SIGNING_KEYS, '--signature', '--require-hybrid'],
+    required: ['--signer'],
+    usage: '--signer names whose key the signature must match.',
+  },
+  repl: {
+    positionals: [{ name: 'file', required: false }],
+    options: [...SESSION_OPTIONS, '--watch'],
+    validate: (parsed) => {
+      const positional = parsed.positionals[0];
+      if (positional !== undefined && parsed.options.file !== undefined) {
+        return refusal(
+          'conflicting-options',
+          `the program is given twice: ${positional} and --file ${parsed.options.file}`,
+          'Give it once: pcl repl <file>.'
+        );
+      }
+      if (
+        parsed.options.watch &&
+        positional === undefined &&
+        parsed.options.file === undefined
+      ) {
+        return refusal(
+          'missing-option',
+          '--watch reloads a file, and no file is given',
+          'pcl repl <file> --watch'
+        );
+      }
+      return undefined;
+    },
+  },
+  cmd: SESSION_LINE,
+  init: {
+    positionals: [{ name: 'name', required: false }],
+    options: ['--force', '--description', '--author', '--license'],
+  },
+  build: {
+    positionals: [],
+    options: ['--config', '--watch', '--verbose', ['--target', BUILD_TARGETS]],
+  },
+  install: {
+    positionals: [{ name: 'package', required: false, variadic: true }],
+    options: ['--config', '--save', '--save-dev', '--production', '--verbose'],
+  },
+  registry: {
+    subcommands: {
+      init: {
+        positionals: [],
+        options: [
+          ['--backend', BACKEND_TYPES],
+          ['--scope', CONFIG_SCOPES],
+          '--db',
+          '--host',
+          '--port',
+          '--database',
+          '--user',
+          '--pool-size',
+          '--force',
+        ],
+        required: ['--backend'],
+        usage: `--backend is one of: ${BACKEND_TYPES.join(', ')}`,
+        validate: backendOptions,
+      },
+      create: {
+        positionals: [file()],
+        options: ['--backend', '--publish', '--dry-run', '--force'],
+      },
+      search: {
+        positionals: [{ name: 'query', required: false }],
+        options: [
+          '--backend',
+          ['--type', ARTIFACT_TYPES],
+          '--tags',
+          '--author',
+          ['--field', SEARCH_FIELDS],
+          '--published',
+          '--limit',
+          '--offset',
+          ['--format', RENDERINGS],
+        ],
+      },
+      list: {
+        positionals: [],
+        options: [
+          '--backend',
+          ['--type', ARTIFACT_TYPES],
+          '--published',
+          ['--sort', SORT_FIELDS],
+          ['--order', SORT_ORDERS],
+          '--limit',
+          '--offset',
+          ['--format', RENDERINGS],
+        ],
+      },
+      info: {
+        positionals: [REGISTRY_ID],
+        options: [
+          '--backend',
+          '--artifact-version',
+          '--show-source',
+          ['--format', RENDERINGS],
+        ],
+      },
+      publish: {
+        positionals: [REGISTRY_ID],
+        options: ['--backend', '--force'],
+      },
+      delete: {
+        positionals: [REGISTRY_ID],
+        options: ['--backend', '--purge', '--force'],
+      },
+      export: {
+        positionals: [file('No output file specified')],
+        validate: oneRegistryFile,
+        options: [
+          '--backend',
+          '--db',
+          '--include-versions',
+          '--include-deleted',
+          '--compress',
+          '--pretty',
+        ],
+      },
+      import: {
+        positionals: [file('No input file specified')],
+        validate: oneRegistryFile,
+        options: [
+          '--backend',
+          '--db',
+          '--merge',
+          '--skip-duplicates',
+          '--compressed',
+        ],
+      },
+    },
+  },
+  skill: {
+    subcommands: {
+      create: {
+        ...skillArgument(
+          'name',
+          'No skill name specified',
+          'Usage: pcl skill create <name> [--template <type>]'
+        ),
+        options: [
+          ['--template', SKILL_TEMPLATES],
+          '--description',
+          '--category',
+          '--tools',
+          ['--complexity', SKILL_COMPLEXITIES],
+          '--author',
+          '--output',
+        ],
+      },
+      wizard: { positionals: [], options: [] },
+      import: {
+        ...skillArgument('source', 'No source specified', 'Usage: pcl skill import <source> [-o <dir>]'),
+        options: ['--output', '--verbose'],
+      },
+      export: {
+        ...skillArgument('source', 'No source specified', 'Usage: pcl skill export <source> [-o <path>]'),
+        options: ['--output', ['--format', SKILL_FORMATS]],
+      },
+      validate: {
+        ...skillArgument('source', 'No source specified', 'Usage: pcl skill validate <source> [--spec <spec>]'),
+        options: [['--spec', SKILL_SPECS], '--verbose'],
+      },
+      lint: {
+        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill lint <file> [--strict]'),
+        options: ['--strict'],
+      },
+      compile: {
+        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill compile <file> [-o <file>]'),
+        options: ['--output', ['--format', RENDERINGS], '--verbose'],
+      },
+      optimize: {
+        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill optimize <file> [--dry-run]'),
+        options: ['--output', '--aggressive', '--dry-run'],
+      },
+      test: {
+        ...skillArgument(
+          'file',
+          'No skill file specified',
+          'Usage: pcl skill test <file> [--example <n>] [--composition] [--benchmark]'
+        ),
+        options: [
+          '--example',
+          '--verbose',
+          '--composition',
+          '--benchmark',
+          '--directory',
+        ],
+      },
+      list: { positionals: [], options: ['--verbose'] },
+      info: {
+        ...skillArgument('name', 'No skill name or path specified', 'Usage: pcl skill info <name|path>'),
+        options: ['--verbose'],
+      },
+      install: {
+        ...skillArgument(
+          'ref',
+          'No skill reference specified',
+          'Usage: pcl skill install <name|@org/pkg/skill|path>'
+        ),
+        options: ['--backend', '--directory', '--force'],
+      },
+      publish: {
+        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill publish <file> [--public]'),
+        options: ['--backend', '--public', '--tags', '--author', '--license'],
+      },
+      search: {
+        positionals: [{ name: 'query', required: false }],
+        options: [
+          '--backend',
+          ['--category', SKILL_CATEGORIES],
+          '--tools',
+          ['--complexity', SKILL_COMPLEXITIES],
+          '--tags',
+          '--limit',
+          '--offset',
+          ['--format', RENDERINGS],
+        ],
+      },
+    },
+  },
+  serve: {
+    subcommands: {
+      mcp: {
+        positionals: [file('pcl serve mcp needs a PCL file to serve')],
+        options: [
+          ['--provider', PROVIDERS],
+          '--model',
+          '--tier',
+          '--verifiers',
+          '--workspace',
+          '--strict',
+        ],
+      },
+      http: { positionals: [], options: ['--host', '--port'] },
+    },
+  },
+  completion: {
+    positionals: [],
+    options: [['--shell', SHELLS], '--verbose'],
+  },
+  version: { positionals: [], options: [] },
+  help: { positionals: [], options: [] },
+} satisfies Readonly<Record<string, CommandSpec | CommandGroup>>;
+
+export type CommandName = keyof typeof COMMANDS;
+
+const COMMAND_TABLE: Readonly<
+  Record<string, CommandSpec | CommandGroup | undefined>
+> = COMMANDS;
+
+/** `tokenize` is `lex`, `generate` is `gen`, `format` is `fmt`. */
+export const COMMAND_ALIASES: Readonly<Record<string, CommandName>> = {
+  tokenize: 'lex',
+  generate: 'gen',
+  format: 'fmt',
+};
+
+/** The first argument of a session line written as the command itself. */
+const SESSION_LINE_START = /^(?:[/@+]|-[^-])/;
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  The parser
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Why an argument vector is refused. Every refusal exits 2. */
+export type ArgvErrorCode =
+  | 'unknown-command'
+  | 'missing-subcommand'
+  | 'unknown-subcommand'
+  | 'unknown-option'
+  | 'inapplicable-option'
+  | 'misplaced-option'
+  | 'missing-value'
+  | 'invalid-value'
+  | 'missing-argument'
+  | 'extra-argument'
+  | 'secret-argument'
+  // The three below are relations commands.ebnf does not carry: a well-formed
+  // invocation may still receive one.
+  | 'duplicate-option'
+  | 'missing-option'
+  | 'conflicting-options';
+
+export interface ArgvError {
+  readonly kind: 'error';
+  readonly code: ArgvErrorCode;
+  readonly message: string;
+  /** What to do instead. */
+  readonly hint?: string;
+}
+
+export interface ParsedCommand {
+  readonly kind: 'command';
+  /** The command's own name, after aliases: `lex` for `tokenize`. */
+  readonly command: CommandName;
+  readonly subcommand?: string;
+  readonly positionals: readonly string[];
+  readonly options: CommandOptions;
+  /** `pcl /persona status`: the session line written as the command. */
+  readonly direct?: boolean;
+}
+
+export type ParsedArgv = Reading & { readonly noColor: boolean };
+
+export const ARGV_EXIT_USAGE = 2;
+
+function refusal(
+  code: ArgvErrorCode,
+  message: string,
+  hint?: string
+): ArgvError {
+  return { kind: 'error', code, message, ...(hint ? { hint } : {}) };
+}
+
+const SPELLINGS: ReadonlyMap<string, OptionSpec> = new Map(
+  Object.values(OPTIONS).flatMap((spec) =>
+    spec.short ? [[spec.long, spec] as const, [spec.short, spec] as const] : [[spec.long, spec] as const]
+  )
+);
+
+/** The option uses of a command, by long spelling, with their values. */
+export function optionUses(
+  spec: CommandSpec
+): ReadonlyMap<string, readonly string[] | undefined> {
+  return new Map(
+    spec.options.map((use) =>
+      typeof use === 'string' ? [use, undefined] : [use[0], use[1]]
+    )
+  );
+}
+
+export function isGroup(
+  spec: CommandSpec | CommandGroup
+): spec is CommandGroup {
+  return 'subcommands' in spec;
+}
+
+/** `pcl registry list` for the error messages. */
+function commandPath(command: string, subcommand?: string): string {
+  return subcommand ? `pcl ${command} ${subcommand}` : `pcl ${command}`;
+}
+
+function closest(word: string, candidates: readonly string[]): string | undefined {
+  let best: string | undefined;
+  let bestDistance = 3;
+  for (const candidate of candidates) {
+    const distance = editDistance(word, candidate);
+    if (distance < bestDistance) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(
+        previous[j]! + 1,
+        current[j - 1]! + 1,
+        previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length]!;
+}
+
+function didYouMean(word: string, candidates: readonly string[]): string | undefined {
+  const match = closest(word, candidates);
+  return match ? `Did you mean ${match}?` : undefined;
+}
+
+function checkValue(
+  spelling: string,
+  spec: OptionSpec,
+  values: readonly string[] | undefined,
+  raw: string,
+  path: string
+): ArgvError | number | string {
+  if (values !== undefined) {
+    return values.includes(raw)
+      ? raw
+      : refusal(
+          'invalid-value',
+          `${path} does not accept ${JSON.stringify(raw)} for ${spec.long}`,
+          `One of: ${values.join(', ')}`
+        );
+  }
+  switch (spec.value) {
+    case 'count': {
+      if (!/^\d+$/.test(raw)) {
+        return refusal(
+          'invalid-value',
+          `${spelling} requires a non-negative whole number (got ${raw === '' ? '(nothing)' : raw})`
+        );
+      }
+      return Number(raw);
+    }
+    case 'size': {
+      if (!/^[1-9]\d*$/.test(raw)) {
+        return refusal(
+          'invalid-value',
+          `${spelling} requires a whole number from 1 (got ${raw === '' ? '(nothing)' : raw})`
+        );
+      }
+      return Number(raw);
+    }
+    case 'port': {
+      if (!/^\d+$/.test(raw) || Number(raw) > 65535) {
+        return refusal(
+          'invalid-value',
+          `--port must be a whole number from 0 to 65535 (got ${raw === '' ? '(nothing)' : raw})`
+        );
+      }
+      return raw;
+    }
+    default:
+      return raw;
+  }
+}
+
+interface Cursor {
+  readonly args: readonly string[];
+  i: number;
+}
+
+/** The next argument that is not `--no-color`; skips the ones before it. */
+function peek(cursor: Cursor): string | undefined {
+  while (cursor.args[cursor.i] === GLOBAL_SPELLINGS.noColor) cursor.i++;
+  return cursor.args[cursor.i];
+}
+
+function secretRefusal(arg: string): ArgvError | undefined {
+  // Refused, not read: an argument lands in the shell history and the process
+  // list (CWE-214). The value is never echoed.
+  return arg === '--password' || arg.startsWith('--password=')
+    ? refusal(
+        'secret-argument',
+        '--password is not accepted: a secret on the command line is visible in your shell history and the process list.',
+        'Set PCL_REGISTRY_PASSWORD in the environment instead.'
+      )
+    : undefined;
+}
+
+function resolveCommand(
+  cursor: Cursor
+): { command: CommandName; subcommand?: string; spec: CommandSpec; direct?: boolean } | ArgvError {
+  const head = cursor.args[cursor.i]!;
+  const known = SPELLINGS.get(head);
+  if (head === GLOBAL_SPELLINGS.version) {
+    return refusal(
+      'misplaced-option',
+      '--version stands alone',
+      'pcl --version, or pcl version'
+    );
+  }
+  if (known) {
+    return refusal(
+      'misplaced-option',
+      `${head} comes after the command it is given to`,
+      `pcl <command> ${head}${known.value === 'none' ? '' : ' <value>'}`
+    );
+  }
+  if (SESSION_LINE_START.test(head)) {
+    return { command: 'cmd', spec: SESSION_LINE, direct: true };
+  }
+  if (head.startsWith('-')) {
+    return refusal('unknown-option', `Unknown option ${head}`, 'pcl --help lists the commands and their options.');
+  }
+  cursor.i++;
+  const name = COMMAND_ALIASES[head] ?? head;
+  const spec = COMMAND_TABLE[name];
+  if (spec === undefined) {
+    return refusal(
+      'unknown-command',
+      `Unknown command: ${head}`,
+      didYouMean(head, [...Object.keys(COMMANDS), ...Object.keys(COMMAND_ALIASES)]) ??
+        'pcl --help lists the commands.'
+    );
+  }
+  const command = name as CommandName;
+  if (!isGroup(spec)) return { command, spec };
+
+  const names = Object.keys(spec.subcommands);
+  const word = peek(cursor);
+  if (word === undefined || word.startsWith('-')) {
+    return refusal(
+      'missing-subcommand',
+      `pcl ${command} needs a subcommand`,
+      `Available ${command} commands: ${names.join(', ')}`
+    );
+  }
+  const sub = spec.subcommands[word];
+  if (sub === undefined) {
+    return refusal(
+      'unknown-subcommand',
+      `Unknown ${command} subcommand: ${word}`,
+      `Available ${command} commands: ${names.join(', ')}`
+    );
+  }
+  cursor.i++;
+  return { command, subcommand: word, spec: sub };
+}
+
+/**
+ * Options `pcl` once accepted and silently ignored, with what replaces them:
+ * a script that still passes one is told why it now fails.
+ */
+const RETIRED: Readonly<Record<string, string>> = {
+  '--recursive':
+    'A directory is always searched for SKILL.md files at every depth: drop --recursive.',
+};
+
+interface Collected {
+  readonly positionals: string[];
+  readonly options: CommandOptions;
+  /** The first option given twice that may be given once; refused after the shape. */
+  readonly duplicate?: string;
+}
+
+function collect(
+  cursor: Cursor,
+  spec: CommandSpec,
+  path: string
+): Collected | ArgvError {
+  const uses = optionUses(spec);
+  const positionals: string[] = [];
+  const options: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  let duplicate: string | undefined;
+
+  for (; cursor.i < cursor.args.length; cursor.i++) {
+    const arg = cursor.args[cursor.i]!;
+    if (arg === GLOBAL_SPELLINGS.noColor) continue;
+    const secret = secretRefusal(arg);
+    if (secret) return secret;
+
+    const known = SPELLINGS.get(arg);
+    if (known === undefined || !uses.has(known.long)) {
+      const word = unclaimed(arg, known, spec, uses, path);
+      if (word !== true) return word;
+      positionals.push(arg);
+      continue;
+    }
+
+    if (seen.has(known.long) && !known.repeatable) duplicate ??= known.long;
+    seen.add(known.long);
+
+    const stored = store(cursor, known, uses.get(known.long), path, options);
+    if (stored) return stored;
+  }
+  return {
+    positionals,
+    options: options as CommandOptions,
+    ...(duplicate ? { duplicate } : {}),
+  };
+}
+
+/**
+ * An argument that is none of the command's options: `true` when it is a
+ * positional word, else the refusal.
+ */
+function unclaimed(
+  arg: string,
+  known: OptionSpec | undefined,
+  spec: CommandSpec,
+  uses: ReadonlyMap<string, readonly string[] | undefined>,
+  path: string
+): true | ArgvError {
+  if (spec.sessionLine === true && /^-[^-]/.test(arg)) return true;
+  if (known !== undefined) {
+    return refusal(
+      'inapplicable-option',
+      `${path} does not take ${known.long}`,
+      uses.size > 0
+        ? `Its options: ${[...uses.keys()].join(', ')}`
+        : `${path} takes no option.`
+    );
+  }
+  if (arg === GLOBAL_SPELLINGS.version) {
+    return refusal(
+      'misplaced-option',
+      `--version stands alone: it prints pcl's own version`,
+      uses.has('--artifact-version')
+        ? 'For a version of the artifact: --artifact-version <v>'
+        : 'pcl --version, or pcl version'
+    );
+  }
+  if (arg.startsWith('-')) {
+    return refusal(
+      'unknown-option',
+      `Unknown option ${arg}`,
+      RETIRED[arg] ??
+        didYouMean(arg, [...uses.keys()]) ??
+        `${path} --help lists its options.`
+    );
+  }
+  return true;
+}
+
+/** Store an option the cursor is on, reading its value when it takes one. */
+function store(
+  cursor: Cursor,
+  known: OptionSpec,
+  values: readonly string[] | undefined,
+  path: string,
+  options: Record<string, unknown>
+): ArgvError | undefined {
+  if (known.value === 'none') {
+    options[known.key] = true;
+    return undefined;
+  }
+  const spelling = cursor.args[cursor.i]!;
+  const raw = cursor.args[cursor.i + 1];
+  if (raw === undefined) {
+    return refusal('missing-value', `${spelling} requires a value`);
+  }
+  cursor.i++;
+  const value = checkValue(spelling, known, values, raw, path);
+  if (typeof value === 'object') return value;
+  const previous = (options[known.key] as unknown[] | undefined) ?? [];
+  options[known.key] = known.repeatable ? [...previous, value] : value;
+  return undefined;
+}
+
+function checkArity(
+  spec: CommandSpec,
+  positionals: readonly string[],
+  path: string
+): ArgvError | undefined {
+  const takesRest = spec.positionals.some((p) => p.variadic);
+  const missing = spec.positionals.find(
+    (positional, index) => positional.required && positionals[index] === undefined
+  );
+  if (missing) {
+    return refusal(
+      'missing-argument',
+      missing.missing ?? `${path} needs <${missing.name}>`,
+      spec.usage
+    );
+  }
+  if (!takesRest && positionals.length > spec.positionals.length) {
+    const extra = positionals[spec.positionals.length]!;
+    return refusal(
+      'extra-argument',
+      `${path} takes ${spec.positionals.length === 0 ? 'no argument' : `${spec.positionals.length} argument${spec.positionals.length > 1 ? 's' : ''}`}; unexpected "${extra}"`,
+      spec.usage ?? `${path} --help`
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Read an argument vector (`process.argv.slice(2)`) against the table.
+ *
+ * Pure: it reads nothing, writes nothing and prints nothing. A refusal is
+ * returned, never thrown; every refusal is a usage error (exit 2).
+ */
+export function parseArgv(args: readonly string[]): ParsedArgv {
+  const noColor = args.includes(GLOBAL_SPELLINGS.noColor);
+  return { ...readArgv(args), noColor };
+}
+
+type Reading =
+  | ParsedCommand
+  | { readonly kind: 'help'; readonly topic?: string }
+  | { readonly kind: 'version' }
+  | { readonly kind: 'banner' }
+  | ArgvError;
+
+function readArgv(args: readonly string[]): Reading {
+  // Before anything else: asking what a command does never runs it, and three
+  // commands write files.
+  if (args.some((arg) => (GLOBAL_SPELLINGS.help as readonly string[]).includes(arg))) {
+    const word = args.find((arg) => !arg.startsWith('-'));
+    return {
+      kind: 'help',
+      ...(word !== undefined ? { topic: COMMAND_ALIASES[word] ?? word } : {}),
+    };
+  }
+
+  const cursor: Cursor = { args, i: 0 };
+  const head = peek(cursor);
+  if (head === undefined) return { kind: 'banner' };
+  if (head === GLOBAL_SPELLINGS.version) {
+    cursor.i++;
+    return peek(cursor) === undefined
+      ? { kind: 'version' }
+      : refusal('misplaced-option', '--version stands alone', 'pcl --version, or pcl version');
+  }
+  return secretRefusal(head) ?? readCommand(cursor);
+}
+
+function readCommand(cursor: Cursor): ParsedCommand | ArgvError {
+  const resolved = resolveCommand(cursor);
+  if ('kind' in resolved) return resolved;
+
+  const path = resolved.direct
+    ? 'pcl <command line>'
+    : commandPath(resolved.command, resolved.subcommand);
+  const collected = collect(cursor, resolved.spec, path);
+  if ('kind' in collected) return collected;
+
+  const arity = checkArity(resolved.spec, collected.positionals, path);
+  if (arity) return arity;
+
+  const parsed: ParsedCommand = {
+    kind: 'command',
+    command: resolved.command,
+    ...(resolved.subcommand ? { subcommand: resolved.subcommand } : {}),
+    positionals: collected.positionals,
+    options: collected.options,
+    ...(resolved.direct ? { direct: true } : {}),
+  };
+  return relations(resolved.spec, collected, parsed, path) ?? parsed;
+}
+
+/**
+ * From here on the invocation is in commands.ebnf: what is checked are the
+ * relations a context-free grammar does not carry, the three its header names.
+ */
+function relations(
+  spec: CommandSpec,
+  collected: Collected,
+  parsed: ParsedCommand,
+  path: string
+): ArgvError | undefined {
+  if (collected.duplicate) {
+    return refusal(
+      'duplicate-option',
+      `${collected.duplicate} is given twice`,
+      'Give it once: a second value would silently replace the first.'
+    );
+  }
+  const absent = (spec.required ?? []).find(
+    (long) => collected.options[OPTIONS[long]!.key] === undefined
+  );
+  if (absent) {
+    return refusal('missing-option', `${path} requires ${absent}`, spec.usage);
+  }
+  return spec.validate?.(parsed);
+}

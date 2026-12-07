@@ -255,21 +255,19 @@ describe('compression', () => {
     expect([...present]).toEqual([added[3]!.id]);
   });
 
-  it('describes the roles and a timespan that runs forwards', () => {
+  it('describes the roles in conversation order, and no timespan', () => {
     const window = summarising();
     fill(window, ['system', 'user', 'user', 'assistant']);
 
     const [summary] = window.getSummaries();
-    expect(summary!.summary).toContain('[Summary of 3 messages');
     // Roles counted in conversation order: the system turn opened it.
-    expect(summary!.summary).toContain('1 system message, 2 user messages');
-    // Earliest first. This read `12:02:00 to 12:00:00` - a span running
-    // backwards, from a summary describing a conversation it had reversed.
-    expect(summary!.summary).toContain(
-      `timespan: ${new Date(T0).toISOString()} to ${new Date(
-        T0 + 2 * 60_000
-      ).toISOString()}`
+    expect(summary!.summary).toMatch(
+      /^\[Summary of 3 messages \(1 system message, 2 user messages\), avg length: \d+ chars\]$/
     );
+    // No timespan (ADR-020 D14): `addMessage` stamps when a message entered
+    // the window, not when anyone said it, so a span described nothing that
+    // happened.
+    expect(summary!.summary).not.toContain('timespan');
   });
 
   it('keeps the most important message even when it is the oldest', () => {

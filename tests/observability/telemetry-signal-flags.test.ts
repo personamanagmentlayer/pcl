@@ -31,7 +31,8 @@ describe('initTelemetry signal flags', () => {
     });
     vi.mocked(PrometheusExporter).mockImplementation(function () {
       return {
-        startServer: vi.fn(),
+        // The real exporter's startServer returns a promise; so must this.
+        startServer: vi.fn().mockResolvedValue(undefined),
         shutdown: vi.fn().mockResolvedValue(undefined),
       } as never;
     });

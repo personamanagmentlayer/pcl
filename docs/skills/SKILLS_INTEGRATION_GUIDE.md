@@ -245,7 +245,7 @@ persona "SecurityArchitect" {
     "stdlib/security/penetration-testing-expert",
     "stdlib/security/cryptography-expert",
 
-    # Compliance
+    # Privacy and audit domains
     "stdlib/security/gdpr-expert",
     "stdlib/security/soc2-expert",
 
@@ -325,31 +325,15 @@ persona "HighRiskOps" {
 | **High**     | Data access, API changes | Detailed logging + approval      |
 | **Critical** | Infrastructure, security | Full audit trail + dual approval |
 
-### Compliance Frameworks
+### Compliance frameworks
 
-Map skills to compliance requirements:
-
-```pcl
-persona "GDPRCompliantDev" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/data/postgresql-expert",
-    "stdlib/security/gdpr-expert"
-  ]
-
-  compliance {
-    frameworks = ["GDPR", "ISO 27001"]
-    data_classification = ["pii", "confidential"]
-    encryption_at_rest = true
-    pii_masking = true
-  }
-
-  governance {
-    track_pii_access = true
-    data_lineage = true
-  }
-}
-```
+Naming a skill such as `stdlib/security/gdpr-expert` gives a persona
+domain knowledge about a framework. It does not make anything compliant, and PCL
+reads a `compliance` section of an ARAL manifest only to carry it, never to enforce it: listing a framework in a persona file would
+enforce nothing. **PCL makes no system compliant; it provides mechanisms whose
+evidence is verifiable** — access rules, the lock, contracts, declared
+capabilities and gates, each listed with its limits under
+[Standards and compliance](../FEATURES.md#standards-and-compliance).
 
 ## Tool Permissions
 
@@ -727,7 +711,7 @@ Warning: Skill A allows 'Write', Skill B prohibits 'Write'
 ## Next Steps
 
 - Read the [Persona Building Guide](../PERSONA_BUILDING_GUIDE.md) for advanced composition strategies
-- Review [Governance Model](../GOVERNANCE_MODEL.md) for compliance integration
+- Review [Governance Model](../GOVERNANCE_MODEL.md) for the governance model
 - Explore [Example Personas](../examples/personas/) for real-world patterns
 - Browse Skill Catalog _(not written)_ for available skills
 

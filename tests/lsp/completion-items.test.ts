@@ -4,6 +4,7 @@
  * Tests keyword, snippet, property, symbol, and enum completions
  */
 
+import { InsertTextFormat } from 'vscode-languageserver/node.js';
 import type {
   CompletionContext,
   SymbolInfo,
@@ -124,7 +125,8 @@ describe('Completion Items Generator', () => {
 
       const labels = items.map((item) => item.label);
       expect(labels).toContain('pub');
-      expect(labels).toContain('priv');
+      // Refused by the analyzer (E_SEMANTIC_106): not offered.
+      expect(labels).not.toContain('priv');
     });
 
     it('should include type keywords', () => {
@@ -378,9 +380,34 @@ describe('Completion Items Generator', () => {
 
       const items = generatePropertyCompletions(context);
 
+      // memory, share and cache are routed by the parser on a brace or a call;
+      // `memory: ` would be a property nothing reads, so they are snippets.
+      const routed = new Set(['memory', 'share', 'cache']);
       items.forEach((item) => {
-        expect(item.insertText).toMatch(/:\s*$/);
+        if (routed.has(item.label)) {
+          expect(item.insertTextFormat).toBe(InsertTextFormat.Snippet);
+          expect(item.insertText).toMatch(
+            item.label === 'cache' ? /^cache: exact\(/ : /^(memory|share) \{\n/
+          );
+        } else {
+          expect(item.insertTextFormat).toBe(InsertTextFormat.PlainText);
+          expect(item.insertText).toMatch(/:\s*$/);
+        }
       });
+      expect(items.filter((item) => routed.has(item.label))).toHaveLength(3);
+    });
+
+    it('inserts every non-persona property as plain `name: `', () => {
+      // The snippets are persona members: a team or workflow has no memory.
+      for (const declarationType of ['team', 'workflow', 'skill']) {
+        for (const item of generatePropertyCompletions({
+          lineText: '  ',
+          declarationType,
+          insideBlock: true,
+        })) {
+          expect(item.insertText).toBe(`${item.label}: `);
+        }
+      }
     });
 
     it('should set property completion kind', () => {

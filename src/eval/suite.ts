@@ -98,6 +98,18 @@ const caseSchema = z
         )
       )
       .optional(),
+    resolvers: z
+      .record(
+        z.array(
+          z
+            .object({
+              verdict: z.enum(['allow', 'deny']).optional(),
+              error: z.string().optional(),
+            })
+            .strict()
+        )
+      )
+      .optional(),
     tierModels: z
       .object(
         Object.fromEntries(

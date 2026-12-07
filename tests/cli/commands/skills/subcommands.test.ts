@@ -107,7 +107,8 @@ describe('pcl skill — help and dispatch', () => {
     async () => {
       const { code, out } = await cli(['skill', 'frobnicate'], ROOT);
 
-      expect(code).toBe(1);
+      // A usage error: refused by the command line, exit 2.
+      expect(code).toBe(2);
       expect(out).toContain('Unknown skill subcommand: frobnicate');
       for (const name of [
         'create',
@@ -136,7 +137,7 @@ describe('pcl skill — help and dispatch', () => {
     async (sub, diagnostic, usage) => {
       const { code, out } = await cli(['skill', sub], ROOT);
 
-      expect(code).toBe(1);
+      expect(code).toBe(2);
       expect(out).toContain(diagnostic);
       expect(out).toContain(usage);
     },
@@ -166,8 +167,8 @@ describe('pcl skill — help and dispatch', () => {
         ROOT
       );
 
-      expect(code).toBe(1);
-      expect(out).toContain('does not render --format agentskills');
+      expect(code).toBe(2);
+      expect(out).toContain('does not accept "agentskills" for --format');
       expect(out).toContain('json, yaml, table, list, pretty');
     },
     TIMEOUT

@@ -1,0 +1,42 @@
+---
+title: Orders — logical data model
+config:
+  look: classic
+  theme: default
+---
+erDiagram
+    accTitle: Orders logical data model
+    accDescr: A customer places many orders; an order has one or more lines; each line references one product; an order has at most one payment.
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ ORDER_LINE : contains
+    PRODUCT ||--o{ ORDER_LINE : "is ordered in"
+    ORDER ||--o| PAYMENT : "is settled by"
+    CUSTOMER {
+        uuid id PK
+        string email UK
+        string name
+    }
+    ORDER {
+        uuid id PK
+        uuid customer_id FK
+        string status "Draft|Placed|Paid|Shipped|Delivered|Cancelled"
+        timestamp placed_at
+    }
+    ORDER_LINE {
+        uuid order_id PK, FK
+        int line_no PK
+        uuid product_id FK
+        int quantity
+        decimal unit_price
+    }
+    PRODUCT {
+        uuid id PK
+        string sku UK
+        string title
+    }
+    PAYMENT {
+        uuid id PK
+        uuid order_id FK
+        string provider_ref
+        decimal amount
+    }

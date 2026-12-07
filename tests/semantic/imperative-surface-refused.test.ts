@@ -23,7 +23,10 @@
  */
 
 import { parse } from '../../src/parser';
-import { desugarCapabilities } from '../../src/compose/capability-desugar';
+import {
+  desugarCapabilities,
+  lookupsFromProgram,
+} from '../../src/compose/capability-desugar';
 import { analyze } from '../../src/semantic';
 import { ErrorCode, type PCLError } from '../../src/types';
 
@@ -195,13 +198,8 @@ const BODY_SITES: readonly Row[] = [
     'return 1',
     "'return'",
   ],
-  [
-    'nested persona body',
-    'persona A { intent: "x"\n persona B { let y = 1 } }',
-    VARIABLE,
-    'let y = 1',
-    "'let'",
-  ],
+  // A nested persona body is no longer a site: the persona is refused at
+  // parse (E_SEMANTIC_126, ADR-039) — see the test after these tables.
   [
     'team body',
     `${PERSONA}team T { members: [A]\n let y = 1 }`,
@@ -273,6 +271,45 @@ const VALUE_SITES: readonly Row[] = [
     `${PERSONA}persona B { handler: async (x) => x }`,
     REFUSED,
     'async (x) => x',
+    "'arrow function'",
+  ],
+  // An unparenthesized parameter was a parse error on `=>`, "Expected
+  // property name", which named nothing the author wrote.
+  [
+    'persona property: bare arrow function',
+    `${PERSONA}persona B { f: x => x * 2 }`,
+    REFUSED,
+    'x => x * 2',
+    "'arrow function'",
+  ],
+  [
+    'persona property: async bare arrow function',
+    `${PERSONA}persona B { f: async x => x }`,
+    REFUSED,
+    'async x => x',
+    "'arrow function'",
+  ],
+  // After a colon a parenthesis group was always read as a type, so these
+  // were refused as "a function type", which is not what was written.
+  [
+    'persona property: arrow function after a colon',
+    `${PERSONA}persona B { f: (x) => x * 2 }`,
+    REFUSED,
+    '(x) => x * 2',
+    "'arrow function'",
+  ],
+  [
+    'persona property: arrow function with a typed parameter',
+    `${PERSONA}persona B { f: (x: Int) => x * 2 }`,
+    REFUSED,
+    '(x: Int) => x * 2',
+    "'arrow function'",
+  ],
+  [
+    'persona property: arrow function with a block body',
+    `${PERSONA}persona B { f: (x) => { return x } }`,
+    REFUSED,
+    '(x) => { return x }',
     "'arrow function'",
   ],
   [
@@ -380,13 +417,9 @@ const VALUE_SITES: readonly Row[] = [
     'a ? 1 : 2',
     "'a ? b : c'",
   ],
-  [
-    'typeof type',
-    'type T = typeof (a ? b : c)',
-    REFUSED,
-    'a ? b : c',
-    "'a ? b : c'",
-  ],
+  // `typeof` in a type position is refused by the parser now (E_PARSE_003,
+  // tests/parser/type-operators-refused.test.ts), so no expression inside it
+  // reaches the analyzer: the row that lived here has no site left.
 ];
 
 /**
@@ -430,14 +463,38 @@ const WORKFLOW_SITES: readonly Row[] = [
     'x = 1',
     "'assignment'",
   ],
+  // A call step is itself refused, so an arrow function passed to one is
+  // reported with it, once, at the outermost construct.
   [
-    'workflow call argument',
+    'workflow call step with an arrow function argument',
     `${PERSONA}workflow W { steps: f((x) => x) }`,
     REFUSED,
-    '(x) => x',
-    "'arrow function'",
+    'f((x) => x)',
+    "'call step Name(…)'",
+  ],
+  [
+    'workflow call step with a bare arrow function argument',
+    `${PERSONA}workflow W { steps: A -> map(x => x * 2) -> A }`,
+    REFUSED,
+    'map(x => x * 2)',
+    "'call step Name(…)'",
   ],
 ];
+
+describe('a nested persona is no longer a site of the imperative surface', () => {
+  it('is refused at parse before its body is reached (E_SEMANTIC_126, ADR-039)', () => {
+    // `let` and a `fn` body inside a nested persona were rows of the tables
+    // here. The nested persona itself is refused now, and dropped whole, so
+    // nothing inside it reaches the analyzer to be refused a second time.
+    const parsed = parse(
+      `persona A { intent: "x"\n persona B { let y = 1\n fn f(x: String) -> { y: String } {${FN_BODY}} } }`
+    );
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors.map((error) => error.code)).toEqual([
+      ErrorCode.SEMANTIC_NESTED_PERSONA_REFUSED,
+    ]);
+  });
+});
 
 describe('ADR-025 D2 — the imperative surface is refused', () => {
   describe.each([
@@ -456,10 +513,19 @@ describe('ADR-025 D2 — the imperative surface is refused', () => {
       // The message carries a replacement, not just a verdict.
       expect(found[0]!.message).toContain('Suggestion:');
 
-      // No cascade out of refused code, and no second report of the same
-      // mistake under the workflow-condition code.
-      // `Unknown identifier` is reported under E_TYPE_001.
-      expect(errors.map((e) => e.code)).not.toContain(ErrorCode.TYPE_MISMATCH);
+      // No cascade out of refused code: nothing else is reported inside the
+      // refused span (an `Unknown identifier` for a name in it, a second
+      // report under the workflow-condition code). A diagnostic about code
+      // outside the span — the callee of `f(a ? b : c)` — is not a cascade.
+      const refused = found[0]!.span!;
+      const inside = errors.filter(
+        (e) =>
+          e !== found[0] &&
+          e.span !== undefined &&
+          e.span.start.offset >= refused.start.offset &&
+          e.span.end.offset <= refused.end.offset
+      );
+      expect(inside.map((e) => e.code)).toEqual([]);
       expect(errors.map((e) => e.code)).not.toContain(
         ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY
       );
@@ -511,10 +577,6 @@ describe('ADR-025 D2 — the imperative surface is refused', () => {
       `persona A { intent: "x"\n fn f(x: String) -> { y: String } {${FN_BODY}} }`,
     ],
     [
-      'in a nested persona',
-      `persona A { intent: "x"\n persona B { intent: "y"\n fn f(x: String) -> { y: String } {${FN_BODY}} } }`,
-    ],
-    [
       'in a module',
       `module m { fn f(x: String) -> { y: String } {${FN_BODY}} }`,
     ],
@@ -527,7 +589,11 @@ describe('ADR-025 D2 — the imperative surface is refused', () => {
       // MethodDeclaration remains anywhere a later pass can reach.
       const parsed = parse(source);
       if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-      const { program } = desugarCapabilities(parsed.value.program);
+      const { program } = desugarCapabilities(
+        parsed.value.program,
+        undefined,
+        lookupsFromProgram(parsed.value.program)
+      );
 
       const survivors: string[] = [];
       const stack: unknown[] = [program];
@@ -554,10 +620,6 @@ describe('ADR-025 D2 — the imperative surface is refused', () => {
     [
       'in a persona',
       `persona A { intent: "x"\n fn f(x: String) -> { y: String } {${FN_BODY}} }`,
-    ],
-    [
-      'in a nested persona',
-      `persona A { intent: "x"\n persona B { intent: "y"\n fn f(x: String) -> { y: String } {${FN_BODY}} } }`,
     ],
     [
       'in a module',
@@ -633,4 +695,58 @@ describe('ADR-025 D2 — what the workflow evaluator consumes stays accepted', (
     );
     expect(refusals(errors)).toEqual([]);
   });
+});
+
+/**
+ * After a property's colon, a parenthesis group is either an arrow function
+ * (a value, refused by the analyzer) or a function type (refused by the
+ * parser). Each must be refused under its own name, and a refusal must not
+ * cost the declarations that follow it.
+ */
+describe('ADR-025 D2 — an arrow function is not mistaken for a function type', () => {
+  const NEXT = '\npersona Q { intent: "y" }';
+
+  it.each([
+    [
+      'a typed parameter and a type result',
+      'f: (x: Int) => String',
+      '(x: Int) =>',
+    ],
+    ['the thin arrow', 'f: (x: Int) -> String', '(x: Int) ->'],
+    ['no parameter', 'f: () => Void', '() =>'],
+    ['a type keyword result', 'f: (x) => String', '(x) =>'],
+  ])('keeps E_PARSE_003 for a function type with %s', (_case, member, text) => {
+    const source = `persona P { intent: "x"\n ${member} }${NEXT}`;
+    const parsed = parse(source);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+
+    const { errors, program } = parsed.value;
+    expect(errors.map((e) => e.code)).toEqual([ErrorCode.PARSE_INVALID_SYNTAX]);
+    expect(errors[0]!.message).toContain('A function type is not a PCL type');
+    expect(spanText(source, errors[0]!)).toBe(text);
+    // Recovery resumes at the next declaration.
+    expect(
+      program.statements.map((s) => (s as { id?: { name: string } }).id?.name)
+    ).toContain('Q');
+  });
+
+  it.each([
+    ['bare', 'f: x => x * 2'],
+    ['parenthesized', 'f: (x) => x * 2'],
+  ])(
+    'refuses a %s arrow function and still analyzes the next declaration',
+    (_case, member) => {
+      const source = `persona P { intent: "x"\n ${member} }${NEXT}`;
+      const { errors } = analysisOf(source);
+
+      expect(errors.map((e) => e.code)).toEqual([REFUSED]);
+      const parsed = parse(source);
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      expect(
+        parsed.value.program.statements.map(
+          (s) => (s as { id?: { name: string } }).id?.name
+        )
+      ).toEqual(['P', 'Q']);
+    }
+  );
 });

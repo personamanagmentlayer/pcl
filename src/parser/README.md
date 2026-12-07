@@ -12,7 +12,7 @@ Second compiler phase: syntactic analysis. Consumes the lexer's token stream, pr
 
 ## Consumed by
 
-`src/loader/index.ts` (`.pcl` branch of `parseSource`), `src/commands/parse.ts:27` (`parseExpression`, `parseWorkflowSteps`), `src/eval/harness.ts`, `src/lsp/{code-actions,document-manager,rename}.ts`, `src/cli/{index.ts,commands/registry/create.ts,commands/sign.ts}`, and `src/index.ts` (re-exports `parse`, `parseProgram`, `parseExpression`, `parseWorkflowSteps`, `parseType`).
+`src/loader/index.ts` (`.pcl` branch of `parseSource`), `src/commands/parse.ts:27` (`parseExpression`, `parseWorkflowSteps`), `src/eval/harness.ts`, `src/lsp/{document-manager,rename}.ts`, `src/cli/{index.ts,commands/registry/create.ts,commands/sign.ts}`, and `src/index.ts` (re-exports `parse`, `parseProgram`, `parseExpression`, `parseWorkflowSteps`, `parseType`).
 
 ## Depends on
 

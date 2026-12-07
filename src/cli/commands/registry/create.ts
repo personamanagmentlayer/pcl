@@ -5,6 +5,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
+import { programAsLoaded } from '../../../compose/loaded-program';
 import { readFileSync, existsSync } from 'fs';
 import { resolve } from 'path';
 import { parse } from '../../../parser';
@@ -13,6 +14,8 @@ import { formatSuccess, formatError, formatWarning } from '../../utils/output';
 import { formatArtifactDetails } from '../../utils/output';
 import { ArtifactType } from '../../../registry/interfaces';
 import type * as AST from '../../../ast';
+import { skillItemName } from '../../../ast';
+import { REGISTRY_METADATA_KEYS } from '../../../types';
 
 export interface CreateOptions {
   backend?: string;
@@ -183,16 +186,12 @@ interface ExtractedMetadata {
   slug?: string;
 }
 
-/** Property names copied straight from a declaration into the metadata */
-const STRING_PROPERTIES = {
-  version: 'version',
-  description: 'description',
-  author: 'author',
-  authorEmail: 'authorEmail',
-  organization: 'organization',
-  license: 'license',
-  slug: 'slug',
-} as const;
+/**
+ * Property names copied straight from a declaration into the metadata — the
+ * one list the analyzer's workflow vocabulary is also built from
+ * (`E_SEMANTIC_105`), so the two cannot drift.
+ */
+const STRING_PROPERTIES: ReadonlySet<string> = new Set(REGISTRY_METADATA_KEYS);
 
 /**
  * Read a string out of a property initializer. Only literals carry a value
@@ -223,17 +222,12 @@ function tagValues(block: AST.TagBlock): string[] {
   );
 }
 
-/** Collect the string values of a `skills { ... }` block */
+/**
+ * The skills a `skills { ... }` block names, as the runtime applies them. An
+ * `@ref` item is applied by nothing, so it is not published as one.
+ */
 function skillValues(block: AST.SkillBlock): string[] {
-  return block.items.map((item) => {
-    if (item.kind === 'StringSkill') {
-      return item.value;
-    }
-    if (item.kind === 'IdentifierSkill') {
-      return item.name.name;
-    }
-    return item.ref.parts.map((part) => part.name).join('::');
-  });
+  return block.items.map(skillItemName);
 }
 
 /**
@@ -260,7 +254,8 @@ function extractMetadata(
     SkillDeclaration: ArtifactType.SKILL,
   };
 
-  for (const statement of program.statements) {
+  // An `export persona` is the persona the artifact publishes (ADR-035).
+  for (const statement of programAsLoaded(program).statements) {
     const artifactType = DECLARATION_TYPES[statement.kind];
     if (!artifactType) {
       continue;
@@ -280,8 +275,8 @@ function extractMetadata(
         const key = property.name.name;
         const value = literalString(property.initializer);
 
-        if (value !== undefined && key in STRING_PROPERTIES) {
-          metadata[key as keyof typeof STRING_PROPERTIES] = value;
+        if (value !== undefined && STRING_PROPERTIES.has(key)) {
+          metadata[key as (typeof REGISTRY_METADATA_KEYS)[number]] = value;
         }
         continue;
       }

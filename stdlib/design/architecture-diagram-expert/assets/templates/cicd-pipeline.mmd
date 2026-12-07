@@ -1,0 +1,25 @@
+---
+title: CI/CD pipeline — trunk to production
+config:
+  look: classic
+  theme: default
+---
+flowchart LR
+    accTitle: CI/CD pipeline
+    accDescr: Commits on main are built, tested, scanned, signed and deployed to staging then production behind gates.
+    dev([Developer push]) --> ci
+    subgraph ci["CI [GitHub Actions]"]
+        direction LR
+        lint[Lint + unit tests] --> build[Build image] --> scan[SCA + SAST + image scan] --> sign["Sign + SBOM<br/>[cosign, SPDX]"]
+    end
+    sign -->|push digest| reg[("Registry<br/>[Harbor]")]
+    reg -->|pull by digest| stg["Deploy staging<br/>[Argo CD]"]
+    stg --> e2e{E2E + smoke OK?}
+    e2e -->|yes| gate[/Change approval<br/>R3+ only/]
+    e2e -->|no| fail([Block + notify])
+    gate --> prod[Deploy production<br/>canary 10% → 100%]
+    prod --> slo{SLO burn OK?}
+    slo -->|no| rb[Auto-rollback] --> fail
+    slo -->|yes| ok([Released])
+    classDef gate fill:#FFFFFF,stroke:#B42318,color:#1F2937,stroke-width:2px
+    class gate,e2e,slo gate

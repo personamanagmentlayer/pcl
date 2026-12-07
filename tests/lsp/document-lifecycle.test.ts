@@ -106,6 +106,17 @@ describe('the document cache', () => {
 });
 
 describe('the diagnostics provider', () => {
+  // The provider debounces with setTimeout. A real wait of a few milliseconds
+  // is a race against the scheduler under load; fake timers make "the debounce
+  // elapsed" an instruction instead of a hope. Negative cases advance past the
+  // debounce and assert nothing was published, which a real sleep cannot prove.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   /** A connection that records what was published, with no transport. */
   function recorder() {
     const published: Array<{ uri: string; codes: unknown[] }> = [];
@@ -143,7 +154,7 @@ describe('the diagnostics provider', () => {
     for (let i = 0; i < 10; i++) {
       await provider.publishDiagnostics('file:///burst.pcl');
     }
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await vi.advanceTimersByTimeAsync(40);
 
     expect(published).toHaveLength(1);
     provider.dispose();
@@ -160,7 +171,7 @@ describe('the diagnostics provider', () => {
 
     await provider.publishDiagnostics('file:///closed.pcl');
     provider.clearDiagnostics('file:///closed.pcl');
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.advanceTimersByTimeAsync(60);
 
     // The explicit clear is published, and the cancelled computation is not:
     // two entries here would mean the timer outlived the document.
@@ -172,13 +183,14 @@ describe('the diagnostics provider', () => {
     const { published, connection } = recorder();
     const manager = {
       getDocumentInfo: () => undefined,
+      getImportedDiagnostics: () => undefined,
       getDocument: () => undefined,
       getAllDocuments: () => [],
     } as never;
     const provider = new DiagnosticsProvider(connection, manager, 1);
 
     await provider.publishDiagnostics('file:///gone.pcl');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(30);
 
     expect(published).toEqual([{ uri: 'file:///gone.pcl', codes: [] }]);
     provider.dispose();
@@ -196,7 +208,7 @@ describe('the diagnostics provider', () => {
     const provider = new DiagnosticsProvider(connection, manager, 1);
 
     await provider.publishDiagnostics('file:///boom.pcl');
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(30);
 
     // Fail closed and visible: the user must learn the server gave up on this
     // file, not see a silently clean document.
@@ -219,7 +231,7 @@ describe('the diagnostics provider', () => {
     const provider = new DiagnosticsProvider(connection, manager, 1);
 
     await provider.refreshAll();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(30);
 
     expect(published.map((entry) => entry.uri).sort()).toEqual([
       'file:///one.pcl',
@@ -240,7 +252,7 @@ describe('the diagnostics provider', () => {
     await provider.publishDiagnostics('file:///a.pcl');
     await provider.publishDiagnostics('file:///b.pcl');
     provider.dispose();
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.advanceTimersByTimeAsync(60);
 
     // A timer surviving dispose is a handle that keeps the process alive after
     // shutdown — which is how a language server becomes a zombie.

@@ -3,7 +3,7 @@
  * Tests project building, compilation, and code generation
  */
 
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, realpathSync } from 'fs';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { join, dirname } from 'path';
 import { glob } from 'glob';
@@ -24,6 +24,20 @@ vi.mock('../../../src/parser');
 vi.mock('../../../src/semantic', () => ({
   analyze: vi.fn(() => ({ ok: true, value: { errors: [], warnings: [] } })),
 }));
+// The analysis is asked what the project implements (ADR-026 D5) through a
+// resolver that reads the disk; with `fs` mocked wholesale it would read the
+// mock. The real resolver is exercised in tests/capabilities and, for
+// `pcl build` end to end, in tests/cli/commands/build-config.test.ts.
+vi.mock('../../../src/capabilities/analysis-resolver', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../../../src/capabilities/analysis-resolver')
+    >();
+  return {
+    ...actual,
+    implementationsFrom: vi.fn(() => ({ ok: true })),
+  };
+});
 vi.mock('../../../src/codegen', () => ({
   // The build passes the program's declarations as the third argument, so a
   // `requires(...)` fragment and an `extends` parent reach the written prompt.
@@ -53,6 +67,10 @@ describe('PCL Build Command', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // The loader resolves the entry's real path (ADR-037): the mocked file
+    // system answers with the path itself.
+    vi.mocked(realpathSync).mockImplementation(((path: string) =>
+      path) as never);
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     processExitSpy = vi.spyOn(process, 'exit').mockImplementation(((
@@ -147,6 +165,7 @@ describe('PCL Build Command', () => {
         value: {
           program: { statements: [] },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -245,10 +264,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -338,10 +359,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -367,6 +390,7 @@ describe('PCL Build Command', () => {
         value: {
           program: { statements: [] },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -399,10 +423,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -438,10 +464,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -474,10 +502,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -547,10 +577,12 @@ describe('PCL Build Command', () => {
                 {
                   kind: 'PersonaDeclaration',
                   id: { name: 'TEST' },
+                  body: { members: [] },
                 },
               ],
             },
             errors: [],
+            warnings: [],
           },
         } as any;
       });
@@ -622,10 +654,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -656,10 +690,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -690,10 +726,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);
@@ -724,10 +762,12 @@ describe('PCL Build Command', () => {
               {
                 kind: 'PersonaDeclaration',
                 id: { name: 'TEST' },
+                body: { members: [] },
               },
             ],
           },
           errors: [],
+          warnings: [],
         },
       } as any);
       vi.mocked(mkdir).mockResolvedValue(undefined);

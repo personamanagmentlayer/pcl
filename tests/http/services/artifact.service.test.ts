@@ -56,7 +56,10 @@ function createValidInput(
     type: 'persona',
     metadata: createValidMetadata(overrides?.metadata),
     source: 'persona TestPersona {\n  description: "A test persona"\n}',
-    published: false,
+    // Published unless a case says otherwise: most cases here are about what
+    // a read does, not about who may read, and an unpublished artifact is
+    // visible to its author only (asserted in its own section below).
+    published: true,
     ...overrides,
   };
 }
@@ -1118,7 +1121,7 @@ describe('listArtifacts', () => {
       const userId = generateUserId();
       const username = generateUsername();
 
-      await createArtifact(
+      const published = await createArtifact(
         createValidInput({ published: true }),
         userId,
         username
@@ -1129,24 +1132,125 @@ describe('listArtifacts', () => {
         username
       );
 
-      const result = await listArtifacts(listQuery({ published: true }));
+      const result = await listArtifacts(
+        listQuery({ published: true, author: username }),
+        userId
+      );
 
+      // Not vacuous: `every` over an empty list is true, so the published one
+      // must be there for the filter to have been exercised.
+      expect(result.artifacts.map((a) => a.id)).toContain(published.id);
       expect(result.artifacts.every((a) => a.published === true)).toBe(true);
     });
 
-    it('should filter unpublished artifacts', async () => {
+    it('should filter unpublished artifacts, for their author', async () => {
       const userId = generateUserId();
       const username = generateUsername();
 
-      await createArtifact(
+      const draft = await createArtifact(
         createValidInput({ published: false }),
         userId,
         username
       );
 
-      const result = await listArtifacts(listQuery({ published: false }));
+      const result = await listArtifacts(
+        listQuery({ published: false, author: username }),
+        userId
+      );
 
+      expect(result.artifacts.map((a) => a.id)).toContain(draft.id);
       expect(result.artifacts.every((a) => a.published === false)).toBe(true);
+    });
+  });
+
+  describe('visibility of unpublished artifacts', () => {
+    it('lists them to their author only, and counts them for nobody else', async () => {
+      const author = generateUserId();
+      const authorName = generateUsername();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        authorName
+      );
+
+      const anonymous = await listArtifacts(listQuery({ author: authorName }));
+      const stranger = await listArtifacts(
+        listQuery({ published: false }),
+        generateUserId()
+      );
+      const own = await listArtifacts(
+        listQuery({ author: authorName }),
+        author
+      );
+      expect(own.artifacts.map((a) => a.id)).toEqual([draft.id]);
+
+      expect(anonymous.artifacts.map((a) => a.id)).not.toContain(draft.id);
+      expect(stranger.artifacts.map((a) => a.id)).not.toContain(draft.id);
+      // Only the caller's own drafts are counted: a stranger owns none.
+      expect(stranger.pagination.total).toBe(0);
+    });
+
+    it('is not found by id for anyone but the author', async () => {
+      const author = generateUserId();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        generateUsername()
+      );
+
+      await expect(getArtifactById(draft.id)).rejects.toMatchObject({
+        statusCode: 404,
+        code: 'ARTIFACT_NOT_FOUND',
+      });
+      await expect(
+        getArtifactById(draft.id, generateUserId())
+      ).rejects.toMatchObject({ statusCode: 404 });
+      await expect(getArtifactById(draft.id, author)).resolves.toMatchObject({
+        id: draft.id,
+      });
+    });
+
+    it.each([
+      ['star', (id: string, user: string) => starArtifact(id, user)],
+      ['unstar', (id: string, user: string) => unstarArtifact(id, user)],
+      [
+        'track a download of',
+        (id: string, user: string) => trackDownload(id, user),
+      ],
+      [
+        'update',
+        (id: string, user: string) =>
+          updateArtifact(id, { published: true }, user),
+      ],
+      ['delete', (id: string, user: string) => deleteArtifact(id, user)],
+    ])(
+      'answers 404, not 403, to a stranger trying to %s it',
+      async (_verb, act) => {
+        const draft = await createArtifact(
+          createValidInput({ published: false }),
+          generateUserId(),
+          generateUsername()
+        );
+
+        await expect(act(draft.id, generateUserId())).rejects.toMatchObject({
+          statusCode: 404,
+          code: 'ARTIFACT_NOT_FOUND',
+        });
+      }
+    );
+
+    it('does not count a view when the read is refused', async () => {
+      const author = generateUserId();
+      const draft = await createArtifact(
+        createValidInput({ published: false }),
+        author,
+        generateUsername()
+      );
+
+      await expect(getArtifactById(draft.id)).rejects.toThrow(APIException);
+
+      const own = await getArtifactById(draft.id, author);
+      expect(own.stats.views).toBe(1);
     });
   });
 

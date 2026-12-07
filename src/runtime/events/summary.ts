@@ -218,6 +218,9 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           target: event.target,
           targetKind: event.targetKind,
           rule: event.rule,
+          // A workflow's `route(R)` step (ADR-019 D7): which run, which step.
+          ...(event.runId !== undefined && { runId: event.runId }),
+          ...(event.stepId !== undefined && { stepId: event.stepId }),
         }
       );
 
@@ -230,6 +233,97 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           team: event.team.name,
           mergeMode: event.team.config.mergeMode,
           responses: event.responses.length,
+        }
+      );
+
+    case 'team:debate-round':
+      return summary(
+        'info',
+        `Team "${event.team}" debate round ${event.round}/${event.rounds}: ${event.responses} answered, agreement ${event.agreement.toFixed(2)}` +
+          (event.consensusReached ? ' (consensus reached)' : ''),
+        {
+          team: event.team,
+          round: event.round,
+          rounds: event.rounds,
+          responses: event.responses,
+          agreement: event.agreement,
+          consensusReached: event.consensusReached,
+        }
+      );
+
+    case 'persona:memory-view':
+      return summary(
+        // A layer changed what the model sees: worth a reader's attention, and
+        // never an error — it was declared.
+        event.layer === 'shared' ? 'info' : 'warn',
+        event.layer === 'shared'
+          ? `Persona "${event.persona}" received ${event.added} shared entr${event.added === 1 ? 'y' : 'ies'}`
+          : `Persona "${event.persona}" memory ${event.layer}: ${event.dropped} message(s) left out` +
+              (event.added > 0 ? `, ${event.added} fabricated summary added` : ''),
+        {
+          persona: event.persona,
+          layer: event.layer,
+          dropped: event.dropped,
+          added: event.added,
+        }
+      );
+
+    case 'persona:cache-hit':
+      return summary(
+        'info',
+        `Persona "${event.persona}" answered from its cache (${event.ageMs}ms old), no model call`,
+        { persona: event.persona, key: event.key, ageMs: event.ageMs }
+      );
+
+    case 'knowledge:shared':
+      return summary(
+        'info',
+        `Persona "${event.persona}" shared to "${event.topic}" (${event.source})`,
+        {
+          persona: event.persona,
+          topic: event.topic,
+          source: event.source,
+          id: event.id,
+        }
+      );
+
+    case 'session:forgotten':
+      return summary(
+        'warn',
+        event.scope === 'session'
+          ? 'Session memory erased'
+          : `Persona "${event.persona}" memory erased`,
+        {
+          scope: event.scope,
+          persona: event.persona ?? undefined,
+          conversation: event.conversation,
+          judgements: event.judgements,
+          sessionEntries: event.sessionEntries,
+          sharedEntries: event.sharedEntries,
+          cachedResponses: event.cachedResponses,
+        }
+      );
+
+    case 'team:custom-merge':
+      return summary(
+        // A failed strategy fails the team step: an error, never a warning.
+        event.outcome === 'merged'
+          ? 'info'
+          : event.outcome === 'cancelled'
+            ? 'warn'
+            : 'error',
+        `Team "${event.team}" merge strategy "${event.strategy}": ${event.outcome} (${event.responses} responses, ${event.durationMs}ms)`,
+        {
+          team: event.team,
+          strategy: event.strategy,
+          outcome: event.outcome,
+          responses: event.responses,
+          absent: event.absent,
+          // Digests, never the values: both carry the members' answers.
+          inputDigest: event.inputDigest,
+          resultDigest: event.resultDigest ?? undefined,
+          attribution: [...event.attribution],
+          durationMs: event.durationMs,
         }
       );
 
@@ -402,6 +496,34 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         })
       );
 
+    case 'persona:access':
+      return summary(
+        // A refusal is a warning: something asked for a resource — or a scope —
+        // the file does not grant, and an operator scanning warnings is who
+        // needs to see it (ADR-015 D9).
+        event.outcome === 'allowed' ? 'info' : 'warn',
+        `Persona "${event.persona}" ${
+          event.kind === 'subject'
+            ? 'request scope'
+            : `${event.capability}.${event.argument} (${event.kind})`
+        }: ${event.outcome}${event.rule !== null ? ` by "${event.rule}"` : ''} (${event.durationMs}ms)`,
+        {
+          persona: event.persona,
+          capability: event.capability || undefined,
+          argument: event.argument,
+          kind: event.kind,
+          rule: event.rule ?? undefined,
+          outcome: event.outcome,
+          // The digest only. The value is on the event itself when the file
+          // declares `audit_values: true`, and never copied into a summary,
+          // which flows to external log stores.
+          valueDigest: event.valueDigest,
+          resolver: event.resolver ?? undefined,
+          evidenceDigest: event.evidenceDigest ?? undefined,
+          durationMs: event.durationMs,
+        }
+      );
+
     case 'persona:capability':
       return summary(
         // A refusal is a warning: the model asked for something it did not get,
@@ -411,10 +533,129 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         {
           persona: event.persona,
           capability: event.capability,
+          implementation: event.implementation ?? undefined,
           outcome: event.outcome,
           // Digests, never the values: both may carry personal data.
           argumentsDigest: event.argumentsDigest,
           resultDigest: event.resultDigest ?? undefined,
+          durationMs: event.durationMs,
+        }
+      );
+
+    case 'approval:requested':
+      return summary(
+        'info',
+        `Approval of ${event.kind} ${event.target}${event.persona !== null ? ` for "${event.persona}"` : ''}${event.workflow !== null ? ` in workflow "${event.workflow}"` : ''} requested from ${
+          event.decider === 'agent'
+            ? `agent "${event.agent}" (a persona — not a human)`
+            : event.decider === 'requester'
+              ? 'the person driving the session'
+              : `role "${event.role}"`
+        } (${Math.round(event.withinMs / 1000)}s)`,
+        compact({
+          id: event.id,
+          persona: event.persona ?? undefined,
+          workflow: event.workflow ?? undefined,
+          kind: event.kind,
+          target: event.target,
+          decider: event.decider,
+          role: event.role ?? undefined,
+          agent: event.agent ?? undefined,
+          withinMs: event.withinMs,
+          subjectDigest: event.subjectDigest,
+        })
+      );
+
+    case 'approval:decided':
+      return summary(
+        // Anything but a human's yes is a warning — a refusal, a timeout, a
+        // failure — and so is a bypass: autonomous mode ran it with no human
+        // at all (ADR-031 D24), which an operator must see.
+        event.outcome === 'approved' ? 'info' : 'warn',
+        `Approval of ${event.kind} ${event.target}${event.persona !== null ? ` for "${event.persona}"` : ''}: ${event.outcome}${event.decider === 'agent' ? ` by agent "${event.agent}"` : ''} (${event.durationMs}ms)`,
+        compact({
+          id: event.id,
+          persona: event.persona ?? undefined,
+          workflow: event.workflow ?? undefined,
+          kind: event.kind,
+          target: event.target,
+          decider: event.decider,
+          role: event.role ?? undefined,
+          agent: event.agent ?? undefined,
+          outcome: event.outcome,
+          // The pseudonym, never the identity (ADR-029 D20).
+          approver: event.approver ?? undefined,
+          attestation: event.attestation ?? undefined,
+          // An agent's rationale as a digest, never its text (ADR-038 G7).
+          rationaleDigest: event.rationaleDigest ?? undefined,
+          durationMs: event.durationMs,
+        })
+      );
+
+    case 'persona:lock-refused':
+      return summary(
+        // A warning: something tried to change a sealed persona, and the
+        // operator who sealed it is who needs to know (ADR-016 D2). The reason
+        // is the file's own words, so the alert names the decision.
+        'warn',
+        `Persona "${event.persona}" is locked: ${event.path}${event.team !== null ? ` on team "${event.team}"` : ''} refused` +
+          (event.reason !== null ? ` (${truncate(event.reason)})` : ''),
+        compact({
+          persona: event.persona,
+          path: event.path,
+          team: event.team ?? undefined,
+          reason: event.reason !== null ? truncate(event.reason) : undefined,
+        })
+      );
+
+    case 'persona:handover':
+      return summary(
+        // Permitted in both directions by decision, and never silent (ADR-016
+        // D6): a handover that gains rights — or whose delta PCL cannot
+        // decide — is a warning, so an escalation is what an operator sees.
+        event.rights.gained.length > 0 || event.rights.undecided.length > 0
+          ? 'warn'
+          : 'info',
+        `Persona "${event.from}" handed over to "${event.to}": ${event.contextKeys} context key(s), ${event.factKeys} fact(s) moved; the conversation stays the session's` +
+          `; rights gained ${event.rights.gained.length}, lost ${event.rights.lost.length}` +
+          (event.rights.undecided.length > 0
+            ? `, undecided ${event.rights.undecided.length}`
+            : ''),
+        {
+          handoverId: event.handoverId,
+          from: event.from,
+          to: event.to,
+          memoryMessages: event.memoryMessages,
+          droppedMessages: event.droppedMessages,
+          contextKeys: event.contextKeys,
+          factKeys: event.factKeys,
+          // The rights an escalation added, by name: what an operator acting
+          // on the warning needs. The rest as counts.
+          gained: event.rights.gained,
+          undecided: event.rights.undecided,
+          lost: event.rights.lost.length,
+          unchanged: event.rights.unchanged.length,
+          durationMs: event.durationMs,
+        }
+      );
+
+    case 'team:handover':
+      return summary(
+        event.moved.some(
+          (member) =>
+            member.rights.gained.length > 0 || member.rights.undecided.length > 0
+        )
+          ? 'warn'
+          : 'info',
+        `Team "${event.from}" handed over to "${event.to}": ${event.kept.length} kept, ${event.moved.length} moved, ${event.dropped.length} dropped, ${event.started.length} started empty`,
+        {
+          handoverId: event.handoverId,
+          from: event.from,
+          to: event.to,
+          kept: event.kept,
+          moved: event.moved.map((member) => `${member.from}→${member.to}`),
+          dropped: event.dropped,
+          started: event.started,
           durationMs: event.durationMs,
         }
       );
@@ -432,6 +673,52 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           kept: event.kept,
           estimatedTokens: event.estimatedTokens,
           window: event.window,
+        }
+      );
+
+    case 'persona:autonomous':
+      // Always a warning: controls the level requires are waived (ADR-030 D24).
+      return summary(
+        'warn',
+        `Persona "${event.persona}" is autonomous at risk ${event.level}: waives ${event.waived.length > 0 ? event.waived.join(', ') : 'approval at run time'}`,
+        {
+          persona: event.persona,
+          level: event.level,
+          written: event.written,
+          waived: event.waived,
+        }
+      );
+
+    case 'persona:requirement-bypassed':
+      return summary(
+        'warn',
+        `Persona "${event.persona}" runs without ${event.requirement}` +
+          (event.capability !== null ? ` for "${event.capability}"` : '') +
+          ` (risk ${event.level}, autonomous)`,
+        {
+          persona: event.persona,
+          level: event.level,
+          requirement: event.requirement,
+          capability: event.capability ?? undefined,
+        }
+      );
+
+    case 'hook:invoked':
+      // A hook that did not serve is a warning: the effect it declares did
+      // not happen (ADR-027 D5). Digests only, like a capability.
+      return summary(
+        event.outcome === 'served' ? 'info' : 'warn',
+        `@${event.hook}(${event.capability}) on ${event.entityKind} "${event.entity}": ${event.outcome}` +
+          (event.errorCode ? ` (${event.errorCode})` : ''),
+        {
+          entityKind: event.entityKind,
+          entity: event.entity,
+          hook: event.hook,
+          capability: event.capability,
+          timing: event.timing,
+          outcome: event.outcome,
+          errorCode: event.errorCode,
+          durationMs: event.durationMs,
         }
       );
 

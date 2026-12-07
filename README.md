@@ -22,11 +22,9 @@
 [![Tests](<https://img.shields.io/badge/Tests-5720%20(96.3%25)-success.svg>)](docs/testing/TESTING_STATUS.md)
 [![Coverage](https://img.shields.io/badge/Coverage-50.66%25+-yellow.svg)](docs/testing/COVERAGE_ROADMAP.md)
 
-**Standards Compliance**:
-[![ISO 27001](https://img.shields.io/badge/ISO_27001-Aligned-green.svg)](GOVERNANCE/PCL_SECURITY_MODEL.md)
-[![ISO 42001](https://img.shields.io/badge/ISO_42001-Aligned-green.svg)](GOVERNANCE/PCL_GOVERNANCE.md)
-[![OWASP LLM](https://img.shields.io/badge/OWASP_LLM-Top_10_Mitigated-green.svg)](GOVERNANCE/PCL_SECURITY_MODEL.md)
-[![EU AI Act](https://img.shields.io/badge/EU_AI_Act-Ready-green.svg)](SPEC/PCL_SPEC_v1.md)
+**Standards**: PCL holds no certification and claims no conformance. It provides
+mechanisms whose evidence is verifiable — see
+[Standards and compliance](docs/FEATURES.md#standards-and-compliance).
 
 </div>
 
@@ -40,12 +38,22 @@
 
 PCL enables enterprises and developers to:
 
-- **Define** personas with explicit capabilities, constraints, and risk classifications (ISO 42001)
-- **Govern** AI behavior through auditable policies and access controls (ISO 27001)
+- **Define** personas with explicit capabilities, constraints and verifiable contracts
+- **Govern** AI behavior through declared policies: tool policy, resource access rules and a lock, each enforced by the runtime
 - **Orchestrate** complex multi-agent workflows with human oversight
 - **Deploy** consistently across Claude, GPT, Gemini, Azure, and open-source LLMs
-- **Audit** every action with immutable logs aligned to compliance frameworks
-- **Comply** with EU AI Act, GDPR, OWASP LLM Top 10, and Zero Trust principles
+- **Observe** a run through a content-free event stream and per-run records
+- **Evidence**, not claims: PCL makes no system compliant with any standard or regulation; it provides mechanisms whose evidence is verifiable
+
+A `.pcl` file declares; it never contains code. There are no variables, `if`
+statements, loops or function bodies in it, because PCL accepts only constructs
+whose cost and effect are decided at compile time. A computation a persona may call
+is declared as a signature — `fn`, implemented by a file in your project's
+`capabilities/` folder in the language of your choice, or `capability`,
+implemented by the application that embeds PCL — and PCL validates its arguments
+and result on every call. See
+[The language boundary](docs/reference/LANGUAGE.md#the-language-boundary) and
+[Declared capabilities](docs/reference/LANGUAGE.md#declared-capabilities).
 
 ---
 
@@ -121,15 +129,15 @@ node dist/cli/index.js --version
 
 - **[Getting Started Tutorial](docs/guides/GETTING-STARTED-CURRENT.md)** - Practical working introduction
 - **[VS Code Setup](docs/guides/VSCODE-SETUP.md)** - IDE configuration
+- **[Editor Support](docs/guides/EDITORS.md)** - VS Code, Neovim, Emacs, JetBrains and tree-sitter, all driven by `pcl-lsp`
 - **[Testing Guide](docs/testing/TESTING_STATUS.md)** - Test coverage and benchmarks
 - **[API Reference](docs/api/)** - Parser, Semantic Analysis, Code Generation
 
 ### Specifications & Standards
 
-- **[PCL Specification v1.0](SPEC/PCL_SPEC_v1.md)** - RFC-style formal specification
-- **[Governance Framework](GOVERNANCE/PCL_GOVERNANCE.md)** - ISO 38500-aligned governance
-- **[Security Model](GOVERNANCE/PCL_SECURITY_MODEL.md)** - ISO 27001/42001 security architecture
-- **[Standards Overview](GOVERNANCE/STANDARDS_OVERVIEW.md)** - Complete standards alignment
+- **[Language Reference](docs/reference/LANGUAGE.md)** - the specification, with the grammar
+- **[Governance Model](docs/GOVERNANCE_MODEL.md)** - how personas are governed, and what is not built
+- **[Standards and compliance](docs/STANDARDS-COMPLIANCE.md)** - the practices PCL implements, with no certification
 
 ### Complete Documentation Index
 
@@ -158,7 +166,8 @@ Anthropic Claude • OpenAI GPT • Google Gemini • DeepSeek • Ollama • Az
 
 - ✅ **Language Server Protocol (LSP)** - Full IDE support with IntelliSense, diagnostics, navigation
 - ✅ **Skills Ecosystem** - 100% compatible with agentskills.io and Claude Code
-- ✅ **Model Context Protocol (MCP)** - Expose personas as standardized AI services
+- ✅ **Model Context Protocol (MCP)** - `pcl serve mcp team.pcl` serves a file's personas, teams and workflows to an MCP client over stdio ([guide](docs/mcp/README.md))
+- ✅ **HTTP registry** - `pcl serve http` starts the artifact registry on 127.0.0.1:3000, authorized per object and per function
 - ✅ **Registry System** - 4 backends (Memory, JSON, SQLite, PostgreSQL)
 - ✅ **Observability** - Metrics, SLO tracking, tracing, telemetry, health checks
 - ✅ **Code Generation** - Six targets: system prompt, TypeScript, JavaScript, JSON, YAML, Markdown

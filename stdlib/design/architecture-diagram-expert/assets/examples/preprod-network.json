@@ -1,0 +1,356 @@
+{
+  "title": "Staging — topologie réseau (hôte bare-metal / KVM)",
+  "question": "Où tourne chaque composant du staging, par quels chemins réseau entre-t-on et sort-on, et quels flux traversent quelles frontières ?",
+  "audience": "Ops, sécurité",
+  "level": "network",
+  "direction": "TB",
+  "owner": "platform-team",
+  "version": "1.0",
+  "updated": "2026-10-18",
+  "status": "current",
+  "elements": [
+    {
+      "id": "internet",
+      "kind": "region",
+      "name": "Internet"
+    },
+    {
+      "id": "oncall",
+      "kind": "person",
+      "name": "Ops d'astreinte",
+      "description": "Équipe plateforme",
+      "parent": "internet"
+    },
+    {
+      "id": "testers",
+      "kind": "person",
+      "name": "Testeurs métier",
+      "parent": "internet",
+      "description": "Recette fonctionnelle"
+    },
+    {
+      "id": "ztna",
+      "kind": "gateway",
+      "name": "Fournisseur de tunnel zero-trust",
+      "technology": "Tunnel stg-lumen",
+      "external": true,
+      "parent": "internet"
+    },
+    {
+      "id": "host",
+      "kind": "region",
+      "name": "Hôte staging — fournisseur bare-metal A",
+      "technology": "KVM / libvirt",
+      "ip": "203.0.113.10"
+    },
+    {
+      "id": "brstg",
+      "kind": "network",
+      "name": "br-stg — NAT",
+      "cidr": "172.20.8.0/24",
+      "parent": "host"
+    },
+    {
+      "id": "jump",
+      "kind": "vm",
+      "name": "jump-01",
+      "technology": "OpenSSH + MFA",
+      "ip": "172.20.8.10",
+      "parent": "brstg"
+    },
+    {
+      "id": "gateway",
+      "kind": "vm",
+      "name": "edge-01",
+      "technology": "agent de tunnel · Traefik",
+      "ip": "172.20.8.11",
+      "parent": "brstg"
+    },
+    {
+      "id": "vault",
+      "kind": "vm",
+      "name": "vault-01",
+      "technology": "HashiCorp Vault",
+      "ip": "172.20.8.40",
+      "parent": "brstg"
+    },
+    {
+      "id": "db",
+      "kind": "database",
+      "name": "db-01 — MariaDB",
+      "technology": "MariaDB + Mariabackup",
+      "ip": "172.20.8.50",
+      "parent": "brstg"
+    },
+    {
+      "id": "apps",
+      "kind": "vm",
+      "name": "apps-01",
+      "technology": "Podman + Quadlet",
+      "ip": "172.20.8.60",
+      "parent": "brstg"
+    },
+    {
+      "id": "k3s",
+      "kind": "cluster",
+      "name": "Cluster K3s",
+      "technology": "Argo CD · Keycloak · External Secrets",
+      "parent": "brstg"
+    },
+    {
+      "id": "lb",
+      "kind": "loadbalancer",
+      "name": "MetalLB",
+      "description": "API .200 · ingress .201 · SMTP .202",
+      "parent": "k3s"
+    },
+    {
+      "id": "cp1",
+      "kind": "vm",
+      "name": "cp-1",
+      "ip": "172.20.8.21",
+      "parent": "k3s"
+    },
+    {
+      "id": "cp2",
+      "kind": "vm",
+      "name": "cp-2",
+      "ip": "172.20.8.22",
+      "parent": "k3s"
+    },
+    {
+      "id": "cp3",
+      "kind": "vm",
+      "name": "cp-3",
+      "ip": "172.20.8.23",
+      "parent": "k3s"
+    },
+    {
+      "id": "worker1",
+      "kind": "vm",
+      "name": "worker-1",
+      "ip": "172.20.8.31",
+      "parent": "k3s"
+    },
+    {
+      "id": "worker2",
+      "kind": "vm",
+      "name": "worker-2",
+      "ip": "172.20.8.32",
+      "parent": "k3s"
+    },
+    {
+      "id": "wgdev",
+      "kind": "vpn",
+      "name": "wg-dev",
+      "technology": "WireGuard",
+      "ip": "172.31.255.2",
+      "parent": "host"
+    },
+    {
+      "id": "objstore",
+      "kind": "region",
+      "name": "Stockage objet — région UE",
+      "technology": "S3, chiffré côté client"
+    },
+    {
+      "id": "bkt_db",
+      "kind": "storage",
+      "name": "lumen-stg-db-backups",
+      "technology": "S3 bucket",
+      "description": "Sauvegardes complètes et binlogs MariaDB",
+      "parent": "objstore"
+    },
+    {
+      "id": "bkt_vault",
+      "kind": "storage",
+      "name": "lumen-stg-vault-snapshots",
+      "technology": "S3 bucket",
+      "description": "Instantanés Raft de Vault (chiffrés)",
+      "parent": "objstore"
+    },
+    {
+      "id": "dev",
+      "kind": "region",
+      "name": "DEV — fournisseur cloud B",
+      "ip": "198.51.100.20",
+      "technology": "WireGuard filtré côté DEV"
+    },
+    {
+      "id": "registry",
+      "kind": "server",
+      "name": "Zot",
+      "technology": "Registre OCI",
+      "ip": "10.50.0.20",
+      "parent": "dev"
+    },
+    {
+      "id": "forge",
+      "kind": "server",
+      "name": "Forgejo",
+      "technology": "Git",
+      "ip": "10.50.0.30",
+      "parent": "dev"
+    },
+    {
+      "id": "monitoring",
+      "kind": "vm",
+      "name": "mon-01",
+      "technology": "VictoriaMetrics · Grafana · Alertmanager",
+      "ip": "10.50.0.40",
+      "parent": "dev"
+    }
+  ],
+  "relations": [
+    {
+      "from": "oncall",
+      "to": "jump",
+      "label": "Administre",
+      "technology": "SSH",
+      "port": "22",
+      "encrypted": true,
+      "category": "admin"
+    },
+    {
+      "from": "testers",
+      "to": "ztna",
+      "label": "Accèdent à la recette",
+      "technology": "HTTPS",
+      "port": "443",
+      "category": "ingress"
+    },
+    {
+      "from": "gateway",
+      "to": "ztna",
+      "label": "Ouvre le tunnel sortant, reçoit le trafic recette",
+      "technology": "agent de tunnel (QUIC)",
+      "encrypted": true,
+      "category": "ingress",
+      "port": "8443"
+    },
+    {
+      "from": "ztna",
+      "to": "gateway",
+      "label": "Secours : DNS A → hôte, pare-feu + DNAT",
+      "technology": "HTTPS",
+      "port": "443",
+      "interaction": "dependency",
+      "category": "ingress"
+    },
+    {
+      "from": "gateway",
+      "to": "lb",
+      "label": "Ingress",
+      "technology": "HTTP",
+      "port": "ingress .201",
+      "category": "ingress"
+    },
+    {
+      "from": "gateway",
+      "to": "apps",
+      "label": "Publie les services Podman",
+      "technology": "HTTP",
+      "port": "19000-19999",
+      "category": "ingress"
+    },
+    {
+      "from": "apps",
+      "to": "db",
+      "label": "Lit et écrit",
+      "technology": "MariaDB",
+      "port": "3306",
+      "category": "SQL"
+    },
+    {
+      "from": "k3s",
+      "to": "db",
+      "label": "Lit et écrit",
+      "technology": "MariaDB",
+      "port": "3306",
+      "category": "SQL"
+    },
+    {
+      "from": "apps",
+      "to": "lb",
+      "label": "Envoie les e-mails",
+      "technology": "SMTP",
+      "port": "SMTP .202",
+      "category": "SMTP"
+    },
+    {
+      "from": "apps",
+      "to": "vault",
+      "label": "Récupère ses secrets (Vault Agent)",
+      "technology": "HTTPS",
+      "port": "8200",
+      "category": "secrets"
+    },
+    {
+      "from": "k3s",
+      "to": "vault",
+      "label": "Synchronise les secrets (External Secrets)",
+      "technology": "HTTPS",
+      "port": "8200",
+      "category": "secrets"
+    },
+    {
+      "from": "k3s",
+      "to": "wgdev",
+      "label": "Pull par digest, métriques (remote_write)",
+      "technology": "WireGuard",
+      "encrypted": true,
+      "category": "DEV link"
+    },
+    {
+      "from": "apps",
+      "to": "wgdev",
+      "label": "Pull par digest, métriques",
+      "technology": "WireGuard",
+      "encrypted": true,
+      "category": "DEV link"
+    },
+    {
+      "from": "wgdev",
+      "to": "registry",
+      "label": "Tire les images",
+      "technology": "HTTPS",
+      "port": "443",
+      "category": "DEV link"
+    },
+    {
+      "from": "wgdev",
+      "to": "forge",
+      "label": "Clone les dépôts",
+      "technology": "HTTPS",
+      "port": "443",
+      "category": "DEV link"
+    },
+    {
+      "from": "wgdev",
+      "to": "monitoring",
+      "label": "Pousse les métriques",
+      "technology": "HTTPS",
+      "port": "8428",
+      "category": "DEV link"
+    },
+    {
+      "from": "db",
+      "to": "bkt_db",
+      "label": "Sauvegardes, binlogs",
+      "technology": "HTTPS",
+      "port": "443",
+      "encrypted": true,
+      "category": "backup"
+    },
+    {
+      "from": "vault",
+      "to": "bkt_vault",
+      "label": "Instantanés Raft",
+      "technology": "HTTPS",
+      "port": "443",
+      "encrypted": true,
+      "category": "backup"
+    }
+  ],
+  "notes": "Exemple fictif (noms, adresses et fournisseurs inventés ; IP publiques dans les plages de documentation RFC 5737). Le tunnel zero-trust est initié par edge-01 (sortant, 8443) : aucun port entrant n'est ouvert pour le chemin nominal. Le chemin de secours (DNS A → 203.0.113.10:443, pare-feu + DNAT → edge-01) est le seul flux entrant exposé."
+}

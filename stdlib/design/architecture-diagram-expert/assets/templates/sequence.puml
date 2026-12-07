@@ -1,0 +1,28 @@
+@startuml
+title Checkout — place an order (runtime view)
+autonumber
+skinparam responseMessageBelowArrow true
+actor "Customer" as C
+participant "Web App\n[Next.js]" as W
+participant "Orders API\n[Go]" as A
+participant "Payment provider\n[external]" as P
+database "Orders DB\n[PostgreSQL]" as D
+queue "order-events\n[Kafka]" as Q
+C -> W : Submit cart [HTTPS]
+W -> A : POST /orders [HTTPS/JSON]
+A -> P : Authorise payment [HTTPS :443]
+alt authorised
+  P --> A : 201 Authorised
+  A -> D : INSERT order [SQL/TLS :5432]
+  A ->> Q : Publish OrderPlaced [Kafka/TLS]
+  A --> W : 201 Created
+else declined
+  P --> A : 402 Declined
+  A --> W : 402 Payment required
+end
+legend right
+  -> synchronous call
+  --> reply
+  ->> asynchronous message
+endlegend
+@enduml

@@ -208,4 +208,69 @@ describe('what signing refuses to do', () => {
       SIGN_EXIT.USAGE
     );
   });
+
+  describe('keys and signature files that do not load', () => {
+    let printed: string[];
+    beforeEach(() => {
+      printed = [];
+      vi.spyOn(console, 'log').mockImplementation((line: unknown) => {
+        printed.push(String(line));
+      });
+    });
+    afterEach(() => vi.restoreAllMocks());
+    const lastError = (): string =>
+      (JSON.parse(printed[printed.length - 1]!) as { error: string }).error;
+
+    it('refuses a key file that cannot be read, instead of throwing', () => {
+      expect(
+        signCommand(file, {
+          keys: { ed25519: join(workspace, 'absent.key') },
+          signer: 'release',
+          json: true,
+        })
+      ).toBe(SIGN_EXIT.FAILED);
+      expect(lastError()).toContain('cannot load the ed25519 private key');
+    });
+
+    it.runIf(HAS_ML_DSA)('refuses a key of another algorithm than its flag names', () => {
+      expect(
+        signCommand(file, {
+          keys: { 'ml-dsa-65': `${prefix}.ed25519.key` },
+          signer: 'release',
+          json: true,
+        })
+      ).toBe(SIGN_EXIT.FAILED);
+      expect(lastError()).toContain(
+        'is a ed25519 key, and --key-ml-dsa-65 takes a ml-dsa-65 key'
+      );
+    });
+
+    it('refuses --signature on a plain sign, which writes to --out', () => {
+      expect(
+        signCommand(file, {
+          keys: keys(),
+          signer: 'release',
+          signature: `${file}.sig`,
+          json: true,
+        })
+      ).toBe(SIGN_EXIT.USAGE);
+    });
+
+    it('refuses a malformed signature entry at verification', () => {
+      signCommand(file, { keys: keys(), signer: 'release', json: true });
+      const stored = JSON.parse(readFileSync(`${file}.sig`, 'utf8'));
+      stored.Auditor = { signer: 'release' };
+      writeFileSync(`${file}.sig`, JSON.stringify(stored));
+
+      expect(
+        verifyCommand(file, { keys: publicKeys(), signer: 'release', json: true })
+      ).toBe(SIGN_EXIT.FAILED);
+      const report = JSON.parse(printed[printed.length - 1]!) as {
+        personas: Record<string, { reasons: string[] }>;
+      };
+      expect(report.personas.Auditor!.reasons).toEqual([
+        'the signature entry is not a pcl.signature.v1 detached signature',
+      ]);
+    });
+  });
 });

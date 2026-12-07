@@ -182,7 +182,7 @@ describe('Shell Completion Command', () => {
 
       expect(output).toContain('Parse a PCL file and show AST');
       expect(output).toContain('Tokenize a PCL file');
-      expect(output).toContain('Type check a PCL file');
+      expect(output).toContain('Type check PCL files');
       expect(output).toContain('Format a PCL file');
     });
 
@@ -302,7 +302,7 @@ describe('Shell Completion Command', () => {
 
       const output = consoleLogSpy.mock.calls[0][0];
 
-      expect(output).toContain('-xa "json yaml table pretty list"');
+      expect(output).toContain('-xa "json yaml table list pretty"');
     });
 
     test('includes backend options in fish script', async () => {
@@ -364,7 +364,7 @@ describe('Shell Completion Command', () => {
 
       expect(output).toContain('$registryCommands');
       expect(output).toContain("Name = 'init'");
-      expect(output).toContain("Description = 'Initialize registry'");
+      expect(output).toContain("Description = 'Initialize a new registry database'");
     });
 
     test('includes skill subcommands in powershell script', async () => {

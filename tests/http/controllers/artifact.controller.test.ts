@@ -865,7 +865,8 @@ describe('Artifact Controller', () => {
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -889,7 +890,8 @@ describe('Artifact Controller', () => {
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
     });
 
@@ -907,7 +909,8 @@ describe('Artifact Controller', () => {
       );
 
       expect(artifactService.trackDownload).toHaveBeenCalledWith(
-        'artifact_123'
+        'artifact_123',
+        undefined
       );
     });
 

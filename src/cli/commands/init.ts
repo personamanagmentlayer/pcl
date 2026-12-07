@@ -21,12 +21,10 @@ import { color } from '../utils/colors.js';
 
 interface InitOptions {
   name?: string;
-  version?: string;
   description?: string;
   author?: string;
   license?: string;
   force?: boolean;
-  interactive?: boolean;
 }
 
 /**
@@ -46,20 +44,10 @@ export async function initCommand(options: InitOptions = {}): Promise<void> {
 
   console.log(color('cyan', 'Initializing PCL project...\n'));
 
-  // Interactive mode (future enhancement)
-  if (options.interactive) {
-    console.log(
-      color('yellow', 'Interactive mode not yet implemented. Using defaults.')
-    );
-  }
-
-  // Create package object
-  // Defaults first: spreading them last would let DEFAULT_PACKAGE.version
-  // silently override an explicit --version.
   const pkg: PCLPackage = {
     ...DEFAULT_PACKAGE,
     name: options.name || inferPackageName(cwd),
-    version: options.version || DEFAULT_PACKAGE.version || '1.0.0',
+    version: DEFAULT_PACKAGE.version || '1.0.0',
     description: options.description || '',
     license: options.license || 'MIT',
     author: options.author || '',

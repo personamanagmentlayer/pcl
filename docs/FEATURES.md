@@ -21,6 +21,22 @@
 - ✅ State management
 - ✅ Snapshot and restore
 
+### Capabilities
+
+A persona may ask for a computation the `.pcl` file never contains. The file
+declares the **shape**; PCL validates the arguments before the call and the
+result after it, applies the persona's tool policy, and bounds the rounds.
+
+- `capability` — the embedding host registers the handler; a missing handler is
+  refused at load
+- `fn` — the same declaration written as a signature; the code is a file in the
+  project's `capabilities/` folder (a TypeScript or JavaScript module, or a
+  process in any language speaking JSON on stdin and stdout); a missing file is
+  refused at compile time
+
+Both are specified in [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
+(ADR-013, ADR-026).
+
 ### AI Provider Support
 
 - ✅ **8 LLM providers** supported:
@@ -67,7 +83,7 @@
 - ✅ Find all references
 - ✅ Document outline/symbols
 - ✅ Auto-formatting
-- ✅ Code actions and quick fixes
+- ✅ Quick fixes for an unknown persona (`E_TYPE_002`) and for an unbounded feedback loop, loop or escalation (`E_SEMANTIC_011`); no refactorings
 - ✅ Symbol renaming
 
 ### VSCode Extension
@@ -102,31 +118,23 @@
 
 ### MCP Integration
 
-- ✅ **Full MCP implementation** - Expose personas as standardized AI services
-- ✅ **Claude Code integration** - Zero-config persona discovery
-- ✅ **5 built-in tools**:
-  - persona/execute
-  - persona/list
-  - persona/info
-  - team/execute
-  - workflow/execute
+- ✅ **`pcl serve mcp <file.pcl>`** - compiles a file and serves it to an MCP client over stdio
+- ✅ **Tools** - `persona_list`, `persona_get`, `team_list`, `team_get`, `workflow_list` always;
+  `persona_execute`, `team_execute`, `workflow_run` only when a provider API key
+  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) is in the environment
+- ✅ **Arguments validated** before anything runs (required, no coercion, bounded sizes, undeclared arguments refused)
 
-### Transport Layers
+### Transport
 
-- ✅ **Stdio transport** - CLI tool compatibility
-- ✅ **HTTP/SSE transport** - Web application support
+- ✅ **stdio** is the only server transport. Remote MCP over HTTP is not provided.
+- A client-side `StreamableHttpTransport` exists in `@pcl/sdk/mcp` to connect `PclMcpClient` to a remote MCP server.
 
-### Resource Access
+### Resources
 
-- ✅ `persona://` - Persona definitions
-- ✅ `team://` - Team configurations
-- ✅ `workflow://` - Workflow definitions
+- ✅ `pcl://persona/<name>` and `pcl://team/<name>` - one per loaded persona and team
+- No prompts, no logging capability, no subscriptions.
 
-### Type Safety
-
-- ✅ Complete JSON-RPC 2.0 + MCP types
-- ✅ Production-ready error handling
-- ✅ Graceful shutdown
+See the [MCP Integration Guide](MCP_INTEGRATION_GUIDE.md).
 
 ---
 
@@ -183,7 +191,7 @@ pcl gen <file>       # Code generation
 ### Registry Commands
 
 ```bash
-pcl registry init                # Initialize registry
+pcl registry init --backend json-file  # Initialize registry
 pcl registry create <file>       # Add persona
 pcl registry search <query>      # Search personas
 pcl registry list                # List all personas
@@ -267,28 +275,28 @@ pcl build <file> --target json        # Generate JSON schema
 
 ## Type System
 
-### Primitive Types
+### Built-in types
 
-- String, Int, Float, Bool, Void, Never
+- `String`, `Int`, `Float`, `Bool`, `Void`, `Never`, `Any`, `Unknown`
 
-### Collection Types
+### Composite types
 
-- Array<T>, Map<K, V>, Set<T>, Tuple<...T>
-
-### Result Types (Rust-inspired)
-
-- Option<T>, Result<T, E>
-
-### PCL-Specific Types
-
-- Persona, Team, Workflow<I, O>, Skill, Constraint
-
-### Advanced Types
-
+- `Array<T>` and `T[]`
 - Union types: `T1 | T2`
 - Intersection types: `T1 & T2`
-- Generics with constraints: `T: Serializable`
-- Literal types: `"hello"`, `42`, `true`
+- Object shapes: `{ name: String, age: Int? }`
+- Named types: `type Id = String`; a declared persona can be named as a type
+
+### Capability shapes
+
+- A `capability` or `fn` carries `String`, `Int`, `Float`, `Bool` and `Array<T>`
+  of those, each optional with `?` — the vocabulary a tool schema can express
+
+### Not types
+
+`Map`, `Set`, `Tuple`, `Option` and `Result` are reserved words, not types.
+Literal types do not parse, function types are refused (`E_PARSE_003`), and a `type` with type parameters
+does not resolve them. See the [Language Reference](reference/LANGUAGE.md#type-system).
 
 ---
 
@@ -324,21 +332,29 @@ pcl build <file> --target json        # Generate JSON schema
 
 ### Test Suite
 
-- **5,720 total tests** (96.3% pass rate)
-- **153 test files** covering all major modules
-- **50.66%+ code coverage** (targeting 90%)
+Counts and coverage are not quoted here: a number without its date and the
+command that produced it cannot be checked, and these drifted (this page said
+5,720 tests while the suite had grown past 8,000). Measure them on your
+checkout:
+
+```bash
+npx vitest run                  # the whole suite
+npx vitest run --coverage       # coverage, with the enforced thresholds
+```
 
 ### Module Coverage
 
-- ✅ LSP: 1,055 tests
-- ✅ Observability: 600+ tests
-- ✅ MCP: 427 tests
-- ✅ Registry: 470+ tests
-- ✅ AI Providers: 427 tests
-- ✅ CLI: 527 tests
-- ✅ Code Generation: 120+ tests
-- ✅ Parser & Compiler: 241+ tests
-- ✅ E2E Integration: 64 tests
+Each module has its own test directory; run one with `npx vitest run tests/<dir>`:
+
+- LSP (`tests/lsp`)
+- Observability (`tests/observability`)
+- Registry (`tests/registry`)
+- AI providers (`tests/providers`, `tests/runtime/providers`)
+- CLI (`tests/cli`)
+- HTTP registry server (`tests/http`)
+- MCP (`tests/mcp`)
+- Code generation (`tests/codegen`)
+- Parser and compiler (`tests/parser`, `tests/semantic`)
 
 ### Testing Tools
 
@@ -350,27 +366,30 @@ pcl build <file> --target json        # Generate JSON schema
 
 ---
 
-## Standards Compliance ✅
+## Standards and compliance
 
-### Security Standards
+**PCL makes no system compliant; it provides mechanisms whose evidence is
+verifiable.** It holds no certification and claims conformance to no standard or
+regulation — no ISO/IEC 27001, 42001 or 23894, no EU AI Act, no OWASP list, no
+NIST publication, and no ARAL conformance profile. A standard names outcomes for
+an organisation; a language can only offer controls an assessor can inspect.
 
-- ✅ **ISO/IEC 27001** - Information Security Management
-- ✅ **ISO/IEC 27002** - Security Controls
-- ✅ **OWASP LLM Top 10** - All 10 threats mitigated
-- ✅ **NIST SP 800-207** - Zero Trust Architecture
+The controls that exist, each with the document that states exactly what it does
+and what it does not:
 
-### AI Governance Standards
+| Mechanism                               | What it gives an assessor                                                                                                                             | Where it is specified                                                                                          |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Access rules (`access { }`)             | a resource argument of a capability call is decided by rule before the host's handler runs; every decision is an event carrying a digest of the value | [Access control](guides/ACCESS-CONTROL.md)                                                                     |
+| The lock                                | a sealed persona refuses reconfiguration, and each refusal is an event                                                                                | [The lock](reference/LANGUAGE.md#the-lock)                                                                     |
+| Contracts (`verify`, bound constraints) | a generation is checked by a verifier the host registered; a violation is a `persona:contract-failed` event, never silent                             | [Constraint Block](reference/LANGUAGE.md#constraint-block), [Governed execution](guides/GOVERNED-EXECUTION.md) |
+| Declared capabilities and tool policy   | arguments and results validated against declared shapes, a tool outside the policy never offered, a bound on rounds                                   | [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)                                           |
+| Deterministic gates and run records     | a workflow step passes only on a verifier's evidence; `createRunRecorder` writes one content-free record per finished run                             | [Governed execution](guides/GOVERNED-EXECUTION.md)                                                             |
+| The event stream                        | every decision above is a typed event; summaries carry identifiers and digests, not content                                                           | [Events](api/EVENTS.md)                                                                                        |
 
-- ✅ **ISO/IEC 42001** - AI Management System
-- ✅ **ISO/IEC 23894** - AI Risk Management
-- ✅ **EU AI Act** - High-Risk AI Regulation
-- ✅ **IEEE 7000 series** - Ethical AI
-
-### Interoperability Standards
-
-- ✅ **RFC 2119** - Requirement Levels
-- ✅ **JSON Schema** - Data Validation
-- ✅ **ISO 38500** - IT Governance
+What the codebase implements of common engineering practice (RFC 7807 errors,
+OpenTelemetry, SLO tracking) is described, with its caveats, in
+[Standards compliance](STANDARDS-COMPLIANCE.md). None of it is certified, and no
+conformance suite from any standard body has been run against it.
 
 ---
 
@@ -404,7 +423,6 @@ pcl build <file> --target json        # Generate JSON schema
 - AI-native features
 - Visual programming
 - Marketplace
-- ISO standardization
 
 ---
 

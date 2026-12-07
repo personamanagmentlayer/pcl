@@ -3,6 +3,7 @@
  */
 
 import type { NextFunction, Request, Response } from 'express';
+import { findAuthenticatedUser } from '../services/auth.service.js';
 import { verifyToken, type JWTPayload } from '../utils/jwt.js';
 import { sendForbidden, sendUnauthorized } from '../utils/response.js';
 
@@ -34,14 +35,54 @@ function extractBearerToken(authHeader: string | undefined): string | null {
   return parts[1];
 }
 
+/** Why a presented credential was refused, in the words the client sees. */
+type Refusal = string;
+
+/**
+ * Resolve a presented access token to the account it names, now.
+ *
+ * The token proves who signed in; the store says who that is today. Roles,
+ * username and email are taken from the store, so a token signed before a role
+ * changed — or before a restart emptied the store — authorizes nothing it no
+ * longer should.
+ */
+async function resolve(token: string): Promise<JWTPayload | Refusal> {
+  let payload: JWTPayload;
+  try {
+    payload = verifyToken(token, 'access');
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message === 'Token expired') {
+        return 'Authentication token expired';
+      }
+      if (error.message === 'Invalid token') {
+        return 'Invalid authentication token';
+      }
+    }
+    return 'Authentication failed';
+  }
+
+  const account = await findAuthenticatedUser(payload.sub);
+  if (account === null) {
+    return 'Invalid authentication token';
+  }
+
+  return {
+    ...payload,
+    username: account.username,
+    email: account.email,
+    roles: [...account.roles],
+  };
+}
+
 /**
  * Middleware to authenticate requests using JWT
  */
-export function authenticate(
+export async function authenticate(
   req: Request,
   res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   const token = extractBearerToken(req.headers.authorization);
 
   if (!token) {
@@ -49,27 +90,20 @@ export function authenticate(
     return;
   }
 
-  try {
-    const payload = verifyToken(token);
-    req.user = payload;
-    next();
-  } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Token expired') {
-        sendUnauthorized(res, 'Authentication token expired');
-        return;
-      }
-      if (error.message === 'Invalid token') {
-        sendUnauthorized(res, 'Invalid authentication token');
-        return;
-      }
-    }
-    sendUnauthorized(res, 'Authentication failed');
+  const resolved = await resolve(token);
+  if (typeof resolved === 'string') {
+    sendUnauthorized(res, resolved);
+    return;
   }
+
+  req.user = resolved;
+  next();
 }
 
 /**
  * Middleware to check if user has required role(s)
+ *
+ * Mounted after `authenticate`, which reads the roles from the store.
  */
 export function requireRole(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -89,48 +123,33 @@ export function requireRole(...roles: string[]) {
 }
 
 /**
- * Middleware to check if user has ALL required roles
+ * Identify the caller when a token is presented, without requiring one.
+ *
+ * For the read routes, where an anonymous caller sees what is published and
+ * an owner also sees their own unpublished work. A token that **is** presented
+ * and does not verify is refused with 401 rather than read as anonymous: the
+ * client believes it is signed in, and silently showing it less — an owner
+ * receiving 404 for their own artifact — would be a failure it cannot
+ * diagnose.
  */
-export function requireAllRoles(...roles: string[]) {
-  return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.user) {
-      sendUnauthorized(res, 'Authentication required');
-      return;
-    }
-
-    const hasAllRoles = roles.every((role) => req.user!.roles.includes(role));
-    if (!hasAllRoles) {
-      sendForbidden(res, 'Insufficient permissions');
-      return;
-    }
-
-    next();
-  };
-}
-
-/**
- * Optional authentication middleware (doesn't fail if no token)
- * Useful for endpoints that work differently for authenticated users
- */
-export function optionalAuthenticate(
+export async function optionalAuthenticate(
   req: Request,
   res: Response,
   next: NextFunction
-): void {
+): Promise<void> {
   const token = extractBearerToken(req.headers.authorization);
 
   if (!token) {
-    // No token provided, continue without user
     next();
     return;
   }
 
-  try {
-    const payload = verifyToken(token);
-    req.user = payload;
-    next();
-  } catch (error) {
-    // Invalid token, continue without user
-    next();
+  const resolved = await resolve(token);
+  if (typeof resolved === 'string') {
+    sendUnauthorized(res, resolved);
+    return;
   }
+
+  req.user = resolved;
+  next();
 }

@@ -13,6 +13,7 @@ import type {
   CompletionResponse,
   StreamChunk,
 } from './provider-interface';
+import { packageVersion } from '../package-version.js';
 
 /**
  * Ollama API configuration
@@ -28,7 +29,7 @@ interface OllamaConfig extends ProviderConfig {
 export class OllamaProvider extends BaseProvider {
   readonly name = 'ollama';
   readonly displayName = 'Ollama';
-  readonly version = '1.0.0';
+  readonly version = packageVersion();
 
   private baseUrl: string = 'http://localhost:11434';
   private availableModels: ModelInfo[] = [];

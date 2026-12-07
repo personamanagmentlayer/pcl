@@ -12,6 +12,7 @@
 import { parse } from '../src/parser';
 import { analyze } from '../src/semantic';
 import { Err, Ok } from '../src/types';
+import { diagnosticsOf } from './helpers/diagnostics';
 
 // Minimal compile function that doesn't load heavy modules
 function compile(source: string) {
@@ -50,7 +51,7 @@ describe('PCL Minimal Sanity Checks', () => {
 
       const result = parse(source);
 
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (!result.ok) return;
 
       expect(result.value.program.statements).toHaveLength(1);
@@ -71,7 +72,7 @@ describe('PCL Minimal Sanity Checks', () => {
       `;
 
       const result = parse(source);
-      expect(result.ok).toBe(true);
+      expect(diagnosticsOf(result)).toEqual([]);
       if (!result.ok) return;
 
       const stmt = result.value.program.statements[0];

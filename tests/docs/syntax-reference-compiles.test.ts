@@ -76,13 +76,10 @@ function snippets(markdown: string): Snippet[] {
     out.push({
       line: start + 1,
       code,
-      // `⛔` marks a block that deliberately shows a refused form.
-      // A hook decorator marks the "Lifecycle Hooks" section, which the page
-      // itself now opens by saying that none of it parses: hooks are
-      // unreachable by construction and the design question behind them is
-      // open. Delete this clause the day they are implemented — the test
-      // will then insist the examples work.
-      negative: code.includes('⛔') || /@(on|before|after)[A-Z]/.test(code),
+      // `⛔` marks a block that deliberately shows a refused form. Hooks are
+      // implemented (ADR-027), so a block with a hook is held to compiling
+      // like any other — the clause that excused them is gone.
+      negative: code.includes('⛔'),
     });
     i = end;
   }
@@ -138,7 +135,12 @@ describe.each(PAGES)('%s', (relative) => {
       (e) =>
         !/^Unknown (persona|type|parent persona|skill|interface):/.test(
           e.message
-        ) && !/^Cannot export /.test(e.message)
+        ) &&
+        !/^Cannot export /.test(e.message) &&
+        // An `import` excerpt is a file of a project, quoted without it: the
+        // block has no file to resolve the path from (ADR-037). What the
+        // import resolves to is pinned in tests/loader/program-loader.test.ts.
+        !/^'import' needs a file to resolve /.test(e.message)
     );
     expect(
       real.map((e) => `${e.code}: ${e.message}`),

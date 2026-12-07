@@ -4,13 +4,13 @@
 
 ```bash
 # Import skills
-pcl skill import <source> [-o <output>] [--recursive] [-v]
+pcl skill import <source> [-o <output>] [-v]
 
 # Export skills
-pcl skill export <source> [-o <output>] [--format <fmt>] [-v]
+pcl skill export <source> [-o <output>] [--format claude-code|agentskills|pcl]
 
 # Validate skills
-pcl skill validate <source> [--spec <spec>] [--recursive] [-v]
+pcl skill validate <source> [--spec <spec>] [-v]
 
 # List all skills
 pcl skill list [-v]
@@ -67,17 +67,17 @@ pcl skill search [query] [--category <name>] [--complexity <level>]
 ### Import from Claude Code
 
 ```bash
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
 ```
 
 ### Validate Skills
 
 ```bash
 # Agent Skills spec (default)
-pcl skill validate ./skills/ --recursive
+pcl skill validate ./skills/
 
 # Claude Code spec
-pcl skill validate ./skills/ --spec claude-code --recursive
+pcl skill validate ./skills/ --spec claude-code
 ```
 
 ### List Available Skills
@@ -95,9 +95,13 @@ pcl skill info python-expert
 ## Options
 
 - `-o, --output <dir>` - Output directory/file
-- `--recursive` - Scan directories recursively
 - `--spec <spec>` - Specification: `agentskills` (default) or `claude-code`
-- `--format <fmt>` - Format: `claude-code` (default), `agentskills`, or `pcl`
+- `--format <fmt>` - compile, search: `json`, `yaml`, `table`, `list` or `pretty`;
+  export: `claude-code` (default), `agentskills` or `pcl`
+
+A directory given to `import` or `validate` is searched for SKILL.md files
+at every depth.
+
 - `-v, --verbose` - Show detailed output
 
 ## Auto-Discovery Locations
@@ -141,10 +145,10 @@ frontmatter.
 
 ```bash
 # Import all Claude Code skills
-pcl skill import ~/.claude/skills/ -o ./skills/ --recursive
+pcl skill import ~/.claude/skills/ -o ./skills/
 
 # Validate all skills
-pcl skill validate ./skills/ --spec agentskills --recursive
+pcl skill validate ./skills/ --spec agentskills
 
 # Export for sharing
 pcl skill export ./skills/my-skill/SKILL.md -o ~/shared/

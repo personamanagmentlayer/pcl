@@ -1,0 +1,462 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — Five forms the grammar once accepted and nothing consumed (ADR-039)
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Decorators, type parameters on anything but a `type` alias, a persona
+ * declared inside a persona, the `#Name` persona literal and the
+ * `skills { @lib::x }` reference each parsed, compiled clean, and changed
+ * nothing: no target emitted them, the runtime applied none of them, and a
+ * misspelt hook placed before a member vanished as a "decorator".
+ *
+ * One rule set, three consumers. The parser refuses what it alone can see (a
+ * nested persona, `#Name`, `@lib::x` and a decorator with nothing to carry it)
+ * with the messages below; the analyzer reports everything this walker finds;
+ * and `Runtime.load` and every target ask the same walker before doing
+ * anything, so an AST built by hand, or one that skipped `analyze()`, fails
+ * closed rather than being emitted or run with the form silently dropped.
+ *
+ * The walk is structural, like the imperative-surface search: a decorator is a
+ * `Decorator` node wherever the grammar lets one be written — a declaration, a
+ * member, a parameter, a `fn` — so no list of sites can fall behind it.
+ *
+ * @module pcl/compose/refused-forms
+ */
+
+import { ErrorCode, HOOK_TYPES, type Span } from '../types';
+import { nearestName } from '../utils/nearest-name';
+
+export type RefusedFormKind =
+  | 'decorator'
+  | 'type-parameters'
+  | 'type-arguments'
+  | 'nested-persona'
+  | 'persona-literal'
+  | 'skill-reference'
+  | 'interface-member';
+
+/** One refused form: a diagnostic's code, words and place. */
+export interface RefusedForm {
+  readonly kind: RefusedFormKind;
+  readonly code: (typeof ErrorCode)[keyof typeof ErrorCode];
+  readonly message: string;
+  readonly suggestion: string;
+  readonly span: Span;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//                              The five refusals
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** `@name` — E_SEMANTIC_124. A name near a hook is pointed at the hook. */
+export function decoratorRefusal(name: string, span: Span): RefusedForm {
+  const hook = nearestName(name, HOOK_TYPES);
+  let suggestion: string;
+  if (hook === name) {
+    suggestion =
+      `@${hook}(...) is a hook, and a hook is a member of its own — write it alone ` +
+      `inside a persona, team or workflow body: @${hook}(capability). It never annotates a declaration`;
+  } else if (hook !== null) {
+    suggestion = `did you mean @${hook}(...)? A hook is a member of its own: @${hook}(capability)`;
+  } else {
+    suggestion =
+      `Remove @${name}. What it would say belongs in a property the runtime reads, ` +
+      'or in a // comment if it is for the reader';
+  }
+  return {
+    kind: 'decorator',
+    code: ErrorCode.SEMANTIC_DECORATOR_REFUSED,
+    message: `\`@${name}\` is not part of PCL: a declaration carries no annotations`,
+    suggestion,
+    span,
+  };
+}
+
+/** `persona A<T>` — E_SEMANTIC_125. `what` names the declaration kind. */
+export function typeParametersRefusal(
+  what: string,
+  parameters: readonly string[],
+  span: Span
+): RefusedForm {
+  return {
+    kind: 'type-parameters',
+    code: ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED,
+    message: `${/^[aeiou]/.test(what) ? 'an' : 'a'} ${what} has no type parameters: nothing instantiates them`,
+    suggestion:
+      `Remove <${parameters.join(', ')}>. A \`type\` alias is the only generic form ` +
+      'in PCL: type Box<T> = { item: T }',
+    span,
+  };
+}
+
+/** `extends A<String>` — E_SEMANTIC_125, the same condition seen from the use. */
+export function typeArgumentsRefusal(
+  name: string,
+  written: string,
+  span: Span
+): RefusedForm {
+  return {
+    kind: 'type-arguments',
+    code: ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED,
+    message: `'${name}' is not generic — remove <${written}>`,
+    suggestion:
+      `Write ${name} alone. A persona, a skill, an interface and a capability take ` +
+      'no type arguments; only a `type` alias does',
+    span,
+  };
+}
+
+/** `persona Outer { persona Inner { } }` — E_SEMANTIC_126. */
+export function nestedPersonaRefusal(
+  inner: string,
+  outer: string | null,
+  span: Span
+): RefusedForm {
+  const where =
+    outer === null ? '' : ` (persona ${inner} inside persona ${outer})`;
+  return {
+    kind: 'nested-persona',
+    code: ErrorCode.SEMANTIC_NESTED_PERSONA_REFUSED,
+    message: `a persona cannot be declared inside another persona${where}`,
+    suggestion: `declare it at top level; \`extends ${outer ?? 'Outer'}\` to specialise, a \`team\` to work together`,
+    span,
+  };
+}
+
+/** `#A` — E_SEMANTIC_127, one message in every position. */
+export function personaLiteralRefusal(name: string, span: Span): RefusedForm {
+  return {
+    kind: 'persona-literal',
+    code: ErrorCode.SEMANTIC_PERSONA_LITERAL_REFUSED,
+    message: `\`#${name}\`: a persona is referenced by its bare name — write ${name}`,
+    suggestion: `Write ${name}`,
+    span,
+  };
+}
+
+/** `skills { @lib::review }` — E_SEMANTIC_128. */
+export function skillReferenceRefusal(
+  parts: readonly string[],
+  span: Span
+): RefusedForm {
+  const name = parts[parts.length - 1] ?? 'skill';
+  return {
+    kind: 'skill-reference',
+    code: ErrorCode.SEMANTIC_SKILL_REFERENCE_REFUSED,
+    message: `\`@${parts.join('::')}\` names a skill nothing resolves`,
+    suggestion: `import { ${name} } from "./${name}.pcl" then requires(${name}); or write it as prose: "${name}"`,
+    span,
+  };
+}
+
+/**
+ * An interface member with no consumer — E_SEMANTIC_131 (ADR-040 D5). An
+ * interface requires properties and contracts and provides `fn`s; an index
+ * signature, a bare method and `readonly` are each refused by name, with the
+ * form that says what was meant.
+ */
+export function interfaceMemberRefusal(
+  form: 'index-signature' | 'bare-method' | 'readonly',
+  iface: string,
+  member: string,
+  span: Span
+): RefusedForm {
+  const base = {
+    kind: 'interface-member' as const,
+    code: ErrorCode.SEMANTIC_INTERFACE_MEMBER_REFUSED,
+    span,
+  };
+  switch (form) {
+    case 'index-signature':
+      return {
+        ...base,
+        message: `an index signature in interface ${iface} requires nothing a persona can declare`,
+        suggestion:
+          'Name each property the interface requires — `tone: String` — or, for a capability, `fn name(arg: Type) -> { field: Type }`',
+      };
+    case 'bare-method':
+      return {
+        ...base,
+        message: `\`${member}(…)\` in interface ${iface} is a method signature, and PCL has no methods`,
+        suggestion: `Write it as \`fn ${member}(arg: Type) -> { field: Type }\`: a capability every implementer inherits, implemented in capabilities/${iface}/${member}.ts`,
+      };
+    case 'readonly':
+      return {
+        ...base,
+        message: `\`readonly ${member}\` in interface ${iface}: a persona property is never reassigned, so readonly says nothing`,
+        suggestion: `Remove readonly: \`${member}: …\` requires the property as it is`,
+      };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//                              The walk
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** The declarations that cannot be generic, and the word a diagnostic uses. */
+const NOT_GENERIC: Readonly<Record<string, string>> = {
+  PersonaDeclaration: 'persona',
+  TeamDeclaration: 'team',
+  WorkflowDeclaration: 'workflow',
+  SkillDeclaration: 'skill',
+  InterfaceDeclaration: 'interface',
+  FunctionDeclaration: 'fn',
+  MethodDeclaration: 'fn',
+};
+
+/**
+ * A persona whose parent node is a persona body is nested. Only that position:
+ * a persona inside a `{ }` block statement is refused whole with its block
+ * (E_SEMANTIC_063), and reporting it again here would be a cascade.
+ */
+const PERSONA_BODY = 'PersonaBody';
+
+interface Node {
+  readonly kind: string;
+  readonly span: Span;
+  readonly [key: string]: unknown;
+}
+
+function isNode(value: unknown): value is Node {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { kind?: unknown }).kind === 'string'
+  );
+}
+
+/** `QualifiedIdentifier` or `Identifier` as written. */
+function nameOf(value: unknown): readonly string[] {
+  if (!isNode(value)) return [];
+  if (value.kind === 'Identifier') return [String(value.name)];
+  if (value.kind === 'QualifiedIdentifier' && Array.isArray(value.parts)) {
+    return value.parts.flatMap(nameOf);
+  }
+  return [];
+}
+
+/** A type argument as an author would have written it, for the message. */
+function typeText(type: unknown): string {
+  if (!isNode(type)) return '…';
+  if (type.kind === 'TypeReference') {
+    const name = nameOf(type.typeName).join('::');
+    const args = Array.isArray(type.typeArguments) ? type.typeArguments : [];
+    return args.length === 0
+      ? name
+      : `${name}<${args.map(typeText).join(', ')}>`;
+  }
+  return '…';
+}
+
+/** The type references whose arguments ADR-039 D2 refuses, per node kind. */
+function namedReferences(node: Node): readonly unknown[] {
+  switch (node.kind) {
+    case 'PersonaDeclaration':
+      return [
+        node.extends,
+        ...asArray(node.implements),
+        ...asArray(node.requires),
+      ];
+    case 'InterfaceDeclaration':
+      return asArray(node.extends);
+    case 'PersonaCapabilitiesDeclaration':
+      return asArray(node.capabilities);
+    case 'PersonaFusionJudge':
+      return [node.judge];
+    default:
+      return [];
+  }
+}
+
+function asArray(value: unknown): readonly unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function spanFrom(first: Span, last: Span): Span {
+  return { ...first, end: last.end };
+}
+
+/** A member of an interface body, refused by form (ADR-040 D5), or none. */
+function interfaceMemberRefusalOf(node: Node, iface: string): RefusedForm | null {
+  const member = nameOf(node.name).join('::');
+  if (node.kind === 'IndexSignature') {
+    return interfaceMemberRefusal('index-signature', iface, '', node.span);
+  }
+  if (node.kind === 'MethodSignature') {
+    return interfaceMemberRefusal('bare-method', iface, member, node.span);
+  }
+  if (node.kind === 'PropertySignature' && node.readonly === true) {
+    const name = isNode(node.name) && node.name.kind === 'StringLiteral'
+      ? String(node.name.value)
+      : member;
+    return interfaceMemberRefusal('readonly', iface, name, node.span);
+  }
+  return null;
+}
+
+/** The refusals one node carries by itself, before its children are visited. */
+function refusalsOf(
+  node: Node,
+  parent: string,
+  persona: string | null,
+  iface: string | null
+): RefusedForm[] {
+  const found: RefusedForm[] = [];
+
+  // Only a member of an interface **body**: the same nodes in an object type
+  // (`{ a: String }`) are a type, checked by the type rules.
+  if (parent === 'InterfaceDeclaration' && iface !== null) {
+    const refused = interfaceMemberRefusalOf(node, iface);
+    if (refused !== null) found.push(refused);
+  }
+
+  if (node.kind === 'Decorator') {
+    found.push(decoratorRefusal(nameOf(node.name).join('::'), node.span));
+  } else if (node.kind === 'PersonaLiteralExpression') {
+    found.push(personaLiteralRefusal(nameOf(node.id).join('::'), node.span));
+  } else if (node.kind === 'RefSkill') {
+    found.push(skillReferenceRefusal(nameOf(node.ref), node.span));
+  } else if (node.kind === 'PersonaDeclaration' && parent === PERSONA_BODY) {
+    found.push(
+      nestedPersonaRefusal(nameOf(node.id).join('::'), persona, node.span)
+    );
+  }
+
+  const what = NOT_GENERIC[node.kind];
+  const parameters = asArray(node.typeParameters).filter(isNode);
+  if (what !== undefined && parameters.length > 0) {
+    found.push(
+      typeParametersRefusal(
+        what,
+        parameters.map((parameter) => nameOf(parameter.name).join('')),
+        spanFrom(parameters[0]!.span, parameters[parameters.length - 1]!.span)
+      )
+    );
+  }
+
+  for (const reference of namedReferences(node)) {
+    if (!isNode(reference) || reference.kind !== 'TypeReference') continue;
+    const args = asArray(reference.typeArguments).filter(isNode);
+    if (args.length === 0) continue;
+    found.push(
+      typeArgumentsRefusal(
+        nameOf(reference.typeName).join('::'),
+        args.map(typeText).join(', '),
+        reference.span
+      )
+    );
+  }
+
+  return found;
+}
+
+/**
+ * Every refused form under `root`, in source order of discovery.
+ *
+ * `root` is typed `unknown` on purpose: the point of the walk is to catch a
+ * form in an AST the type system no longer admits — one built by hand, or
+ * read past the parser — so it trusts nothing but `kind` and the shape.
+ */
+export function findRefusedForms(root: unknown): RefusedForm[] {
+  const found: RefusedForm[] = [];
+  // A node is judged at every *position* it occupies, not once: one object
+  // shared as a top-level persona and as another persona's member is legal
+  // at the first and nested at the second. A position is the parent kind and
+  // the enclosing persona — all `refusalsOf` reads — so a node is visited at
+  // most once per distinct position, which also ends a cycle.
+  const visited = new WeakMap<object, Set<string>>();
+
+  const firstVisit = (value: object, position: string): boolean => {
+    const positions = visited.get(value) ?? new Set<string>();
+    if (positions.has(position)) return false;
+    positions.add(position);
+    visited.set(value, positions);
+    return true;
+  };
+
+  const visit = (
+    value: unknown,
+    parent: string,
+    persona: string | null,
+    iface: string | null
+  ): void => {
+    if (typeof value !== 'object' || value === null) return;
+    const position = `${parent}\u0000${persona ?? ''}\u0000${iface ?? ''}`;
+    if (!firstVisit(value, position)) return;
+
+    if (Array.isArray(value)) {
+      // By index, not by iterator: an iterator can be replaced on an array
+      // built by hand, and would then hide its elements.
+      for (let index = 0; index < value.length; index += 1) {
+        visit(value[index], parent, persona, iface);
+      }
+      return;
+    }
+    if (!isNode(value)) return;
+
+    found.push(...refusalsOf(value, parent, persona, iface));
+
+    const enclosing =
+      value.kind === 'PersonaDeclaration'
+        ? nameOf(value.id).join('::')
+        : persona;
+    const enclosingInterface =
+      value.kind === 'InterfaceDeclaration'
+        ? nameOf(value.id).join('::')
+        : iface;
+    // Every own string key, enumerable or not: `Object.entries` skips a
+    // non-enumerable `decorators` or `members`, which a consumer reading the
+    // property by name would still see. The parent passed down is the node
+    // kind holding the child, so a member of `body.members` is seen with
+    // `PersonaBody` as its parent.
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || key === 'span' || key === 'comments') {
+        continue;
+      }
+      // An interface's members are seen with the interface as their parent;
+      // its `extends` and `typeParameters` are clauses, not members (ADR-040).
+      const holder =
+        value.kind === 'InterfaceDeclaration' && key !== 'members'
+          ? 'InterfaceClause'
+          : value.kind;
+      visit(
+        (value as Record<string, unknown>)[key],
+        holder,
+        enclosing,
+        enclosingInterface
+      );
+    }
+  };
+
+  visit(root, '', null, null);
+  return found;
+}
+
+/**
+ * The refusal a consumer past the analyzer throws: each form with its code
+ * and place, and where the full diagnostics are.
+ */
+export function refusedFormsMessage(
+  consumer: string,
+  forms: readonly RefusedForm[]
+): string {
+  const lines = forms.map(
+    (form) =>
+      `${form.code} at ${form.span.start.line}:${form.span.start.column} — ${form.message}`
+  );
+  return (
+    `${consumer} refuses a program carrying ${forms.length === 1 ? 'a form' : `${forms.length} forms`} ` +
+    `PCL does not accept, which analyze() reports (ADR-039):\n  ${lines.join('\n  ')}\n` +
+    'Run `pcl check` on the file for the full diagnostics.'
+  );
+}
+
+/** Throws `refusedFormsMessage` when `root` carries a refused form. */
+export function assertNoRefusedForms(
+  root: unknown,
+  consumer: string,
+  fail: (message: string) => Error = (message) => new Error(message)
+): void {
+  const forms = findRefusedForms(root);
+  if (forms.length > 0) throw fail(refusedFormsMessage(consumer, forms));
+}

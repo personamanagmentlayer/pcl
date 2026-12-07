@@ -34,6 +34,7 @@ import {
   resolveHardenedCorsOrigin,
 } from './cors-origin.js';
 import { deploymentPosture, isHardened } from './environment.js';
+import { OPERATOR_ENV, readOperatorConfiguration } from './operator.js';
 
 /** One reason this server will not start, and what to do about it. */
 export interface StartupProblem {
@@ -51,6 +52,17 @@ export interface StartupProblem {
    * they will retype wrongly. Prose wraps.
    */
   readonly fix: { readonly kind: 'command' | 'prose'; readonly text: string };
+  /**
+   * Checked in every environment, not only a hardened one.
+   *
+   * The hardening checks guard against an **absence** (no secret, no origin)
+   * and a declared development run may live with that absence. A problem
+   * marked `always` is an expressed intent the server cannot honour - an
+   * operator account half-configured - and no environment makes dropping it
+   * safe: the operator surfaces would silently stay closed, or worse, the
+   * operator would believe they were configured.
+   */
+  readonly always?: true;
 }
 
 /** The secret this repository ships, and therefore a public one. */
@@ -62,16 +74,56 @@ const GENERATE_SECRET =
 /**
  * Everything that must be fixed before this server may listen.
  *
- * Empty in a relaxed posture, always: `development` and `test` are never
- * hardened, so a local run is never blocked by anything here.
+ * The hardening checks are skipped in a relaxed posture: `development` and
+ * `test` are never hardened, so a local run with **no** configuration is never
+ * blocked. A configuration that was written and is wrong is reported in every
+ * posture (`always`).
  */
 export function collectStartupProblems(
   cors: CorsOptions,
   env: NodeJS.ProcessEnv = process.env
 ): readonly StartupProblem[] {
-  if (!isHardened(env)) return [];
-
   const problems: StartupProblem[] = [];
+
+  // ── The operator account ────────────────────────────────────────────────────
+  //
+  // Absent is fine - the operator surfaces then answer 403 to everyone, and the
+  // banner says so. Half-written is not: three variables, all or none.
+  const operator = readOperatorConfiguration(env);
+  if (operator.kind === 'invalid') {
+    problems.push({
+      setting: 'the operator account',
+      problem: operator.problem,
+      why: 'the profiler, cost and SLO routes would stay closed while the configuration reads as if they were open to the operator',
+      fix: {
+        kind: 'prose',
+        text: `Set all three of ${OPERATOR_ENV.username}, ${OPERATOR_ENV.email} and ${OPERATOR_ENV.password} (the password follows the registration policy), or none of them.`,
+      },
+      always: true,
+    });
+  }
+
+  // ── Token lifetimes ─────────────────────────────────────────────────────────
+  //
+  // The lifetime is reported to clients (`expiresIn`) and sets how long a
+  // refresh record lives, so it must be a value this server can read as well
+  // as one the signing library accepts. `7 days` satisfies the library and
+  // not the reader: every sign-in would fail. Refused here, not on the first
+  // request.
+  for (const setting of ['JWT_EXPIRES_IN', 'JWT_REFRESH_EXPIRES_IN'] as const) {
+    const value = env[setting];
+    if (value !== undefined && value !== '' && !/^\d+[smhd]$/.test(value)) {
+      problems.push({
+        setting,
+        problem: 'is not a duration of the form <number><s|m|h|d>',
+        why: 'every sign-in and token refresh would fail with an internal error',
+        fix: { kind: 'prose', text: `Write it as e.g. 15m, 24h or 30d.` },
+        always: true,
+      });
+    }
+  }
+
+  if (!isHardened(env)) return problems;
 
   // ── The signing secret ──────────────────────────────────────────────────────
   //
@@ -198,12 +250,22 @@ export function formatStartupRefusal(
     lines.push('');
   });
 
-  lines.push(
-    '  Running this locally? NODE_ENV=development relaxes every check above.',
-    '  An unset NODE_ENV is deliberately NOT read as development: that is the',
-    '  defect this replaces — it accepted the public secret in silence.',
-    ''
-  );
+  // The escape is offered only for what it actually relaxes.
+  if (problems.some((problem) => problem.always !== true)) {
+    lines.push(
+      problems.some((problem) => problem.always === true)
+        ? '  Running this locally? NODE_ENV=development relaxes the hardening checks'
+        : '  Running this locally? NODE_ENV=development relaxes every check above.',
+      ...(problems.some((problem) => problem.always === true)
+        ? [
+            '  above, but not the operator account, which is checked everywhere.',
+          ]
+        : []),
+      '  An unset NODE_ENV is deliberately NOT read as development: that is the',
+      '  defect this replaces — it accepted the public secret in silence.',
+      ''
+    );
+  }
 
   return lines.join('\n');
 }
@@ -212,8 +274,11 @@ export function formatStartupRefusal(
 export function summarizeStartupRefusal(
   problems: readonly StartupProblem[]
 ): string {
+  const relaxable = problems.some((problem) => problem.always !== true);
   return (
     `This server will not start: ${problems.map((problem) => `${problem.setting} ${problem.problem}`).join('; ')}. ` +
-    'See the block printed above for what to change, or set NODE_ENV=development for a local run.'
+    (relaxable
+      ? 'See the block printed above for what to change, or set NODE_ENV=development for a local run.'
+      : 'See the block printed above for what to change.')
   );
 }

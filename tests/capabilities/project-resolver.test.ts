@@ -150,8 +150,8 @@ describe('a name that is not an identifier never reaches the filesystem', () => 
       expect(error.reason).toBe('invalid-name');
       expect(error.capability).toBe(name);
       expect(error.message).toBe(
-        `"${name}" is not a simple identifier, so it is not resolved to a file at all — ` +
-          'a capability is found by its declared name, never by a path'
+        `"${name}" is not a capability key — an identifier, or Owner::name, none of them a Windows device name — ` +
+          'so it is not resolved to a file at all: a capability is found by its declared name, never by a path'
       );
     }
   });

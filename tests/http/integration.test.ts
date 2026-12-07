@@ -47,7 +47,9 @@ describe('HTTP Registry Integration Tests', () => {
       expect(response.body.success).toBe(true);
       expect(response.body.data).toHaveProperty('apiVersion');
       expect(response.body.data).toHaveProperty('serverVersion');
-      expect(response.body.data).toHaveProperty('node');
+      // The runtime version is not reported: an anonymous route naming the
+      // exact Node.js release hands a scanner its exploit list.
+      expect(response.body.data).not.toHaveProperty('node');
     });
 
     it('should return API root info', async () => {

@@ -52,6 +52,14 @@ export function convertErrorToDiagnostic(
     diagnostic.code = error.code;
   }
 
+  // The structured facts the compiler attached (`kind`, `name`, the origin).
+  // LSP clients hand `data` back unchanged in a code-action request, which is
+  // how a quick fix learns what the diagnostic is about without reading its
+  // sentence.
+  if (error.details) {
+    diagnostic.data = { ...error.details };
+  }
+
   return diagnostic;
 }
 

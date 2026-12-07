@@ -5,4 +5,4 @@
  */
 
 export * from './stdio.js';
-export * from './http-sse.js';
+export * from './streamable-http.js';

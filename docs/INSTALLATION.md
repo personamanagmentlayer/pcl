@@ -125,10 +125,11 @@ pcl completion --shell powershell | Out-String | Invoke-Expression
 pcl registry init --backend json-file
 
 # Or with SQLite backend
-pcl registry init --backend sqlite --db-path ~/.pcl/registry.db
+pcl registry init --backend sqlite --db ~/.pcl/registry.db
 
-# Or with PostgreSQL backend (requires server)
-pcl registry init --backend postgresql --connection-string "postgresql://localhost/pcl"
+# Or with PostgreSQL backend (requires a server; the password is read
+# from PCL_REGISTRY_PASSWORD, never from the command line)
+pcl registry init --backend postgres --host localhost --database pcl --user pcl_user
 ```
 
 ### 3. Configure Environment

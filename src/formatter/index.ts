@@ -102,17 +102,67 @@ export function format(source: string, options: FormatOptions = {}): string {
 }
 
 /**
- * Format a single line
+ * Splits a line into code and the literal text the formatter must never touch:
+ * string literals (`"…"`, `'…'`, `` `…` ``, escapes honoured) and a trailing
+ * `//` comment.
+ *
+ * The spacing rules below used to run over the whole line, string contents
+ * included: `"https://acme.com"` became `"https: //acme.com"`, `"C:\\Data"`
+ * became `"C: \\Data"`, and `"fc00::/7"` became `"fc00: : /7"`. In a persona's
+ * `access { }` rules each of those is a different resource — or one that no
+ * longer canonicalises — so `pcl fmt` would rewrite what a persona may touch.
+ */
+function splitLiterals(
+  line: string
+): readonly { readonly code: boolean; readonly text: string }[] {
+  const parts: { code: boolean; text: string }[] = [];
+  let code = '';
+  let i = 0;
+  while (i < line.length) {
+    const char = line[i]!;
+    if (char === '/' && line[i + 1] === '/') {
+      break;
+    }
+    if (char === '"' || char === "'" || char === '`') {
+      if (code !== '') parts.push({ code: true, text: code });
+      code = '';
+      let j = i + 1;
+      while (j < line.length && line[j] !== char) {
+        j += line[j] === '\\' ? 2 : 1;
+      }
+      parts.push({ code: false, text: line.slice(i, Math.min(j + 1, line.length)) });
+      i = j + 1;
+      continue;
+    }
+    code += char;
+    i++;
+  }
+  if (code !== '') parts.push({ code: true, text: code });
+  if (i < line.length) parts.push({ code: false, text: line.slice(i) });
+  return parts;
+}
+
+/**
+ * Format a single line: the spacing rules apply to code only, never inside a
+ * string literal or a comment.
  */
 function formatLine(line: string, options: Required<FormatOptions>): string {
-  let formatted = line;
+  return splitLiterals(line)
+    .map((part) => (part.code ? formatCode(part.text, options) : part.text))
+    .join('');
+}
+
+function formatCode(code: string, options: Required<FormatOptions>): string {
+  let formatted = code;
 
   // Add space before opening brace if missing
   formatted = formatted.replace(/(\w)\{/g, '$1 {');
 
   // Add space after colon in property definitions
   if (options.spaceAfterColon) {
-    formatted = formatted.replace(/:\s*/g, ': ');
+    // A single colon only: `Module::Name` is one qualified name, and spacing it
+    // out produced `Module: : Name`, which does not parse.
+    formatted = formatted.replace(/(?<!:):(?!:)\s*/g, ': ');
   }
 
   // Normalize spacing around operators

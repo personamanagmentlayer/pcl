@@ -366,44 +366,6 @@ describe('AST Node Creation', () => {
       expect(tupleType.kind).toBe('TupleType');
       expect(tupleType.elements).toHaveLength(2);
     });
-
-    it('should create FunctionType', () => {
-      const funcType: AST.FunctionType = {
-        kind: 'FunctionType',
-        typeParameters: [],
-        parameters: [
-          {
-            kind: 'ParameterType',
-            name: AST.AST.identifier('x', makeSpan()),
-            type: {
-              kind: 'TypeReference',
-              typeName: {
-                kind: 'QualifiedIdentifier',
-                parts: [AST.AST.identifier('String', makeSpan())],
-                span: makeSpan(),
-              },
-              typeArguments: [],
-              span: makeSpan(),
-            },
-            span: makeSpan(),
-          },
-        ],
-        returnType: {
-          kind: 'TypeReference',
-          typeName: {
-            kind: 'QualifiedIdentifier',
-            parts: [AST.AST.identifier('Int', makeSpan())],
-            span: makeSpan(),
-          },
-          typeArguments: [],
-          span: makeSpan(),
-        },
-        span: makeSpan(),
-      };
-
-      expect(funcType.kind).toBe('FunctionType');
-      expect(funcType.parameters).toHaveLength(1);
-    });
   });
 
   describe('Expression Nodes', () => {

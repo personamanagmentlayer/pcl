@@ -3,6 +3,13 @@
  * PCL HTTP Registry Server
  * Phase 3.4: REST API for remote PCL artifact registry
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * Launched by `pcl serve http` (ADR-033), which calls {@link serveHttp}. There
+ * is no second launcher: this file used to start itself when run directly,
+ * behind `import.meta.url === \`file://${process.argv[1]}\``, a comparison that
+ * is never true on Windows (`file:///C:/…` against `file://C:\…`) and that a
+ * bundler moving the module into a shared chunk breaks everywhere. Run directly,
+ * the built file printed nothing, listened on nothing, and did not exit.
  */
 
 import compression from 'compression';
@@ -10,29 +17,66 @@ import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { createServer, type Server } from 'http';
+import type { AddressInfo } from 'net';
 import swaggerUi from 'swagger-ui-express';
 import {
   initTelemetry,
   isInitialized_ as isTelemetryInitialized,
+  metricsExporterStatus,
 } from '../observability/telemetry.js';
 import { openApiSpec } from './docs/openapi.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { requestLogger } from './middleware/logger.js';
 import { apiLimiter } from './middleware/rate-limit.js';
+import { packageVersion } from '../package-version.js';
 import { createRoutes } from './routes/index.js';
+import { seedOperatorAccount } from './services/auth.service.js';
 import type { RegistryConfig } from './types/config.js';
 import { resolveHardenedCorsOrigin } from './utils/cors-origin.js';
-import {
-  collectStartupProblems,
-  formatStartupRefusal,
-  summarizeStartupRefusal,
-} from './utils/preflight.js';
 import {
   deploymentPosture,
   hardenedBecause,
   isHardened,
   isTestEnvironment,
 } from './utils/environment.js';
+import { OPERATOR_ENV, readOperatorConfiguration } from './utils/operator.js';
+import {
+  collectStartupProblems,
+  formatStartupRefusal,
+  summarizeStartupRefusal,
+} from './utils/preflight.js';
+
+/**
+ * The address a server binds when none is given: this machine only.
+ *
+ * It was `0.0.0.0`, every interface, so a server started to try something on
+ * a laptop was reachable from the café network it sat on. Listening beyond
+ * loopback is a deployment decision, and it is made by naming the host.
+ */
+export const DEFAULT_HOST = '127.0.0.1';
+
+/** The port a server binds when none is given. */
+export const DEFAULT_PORT = 3000;
+
+/**
+ * How long `stop()` lets requests in flight finish before closing their
+ * connections, in milliseconds. A client holding a request open must not keep
+ * a stopping server alive forever.
+ */
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+
+/**
+ * The start was refused by the preflight: configuration, not a fault.
+ *
+ * Its own class so a launcher can tell "fix your settings" (exit 2) from "the
+ * port is taken" (exit 1) without reading a message.
+ */
+export class StartupRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StartupRefusedError';
+  }
+}
 
 /**
  * HTTP Registry Server
@@ -52,12 +96,14 @@ export class HTTPRegistryServer {
 
   constructor(config: Partial<RegistryConfig> = {}) {
     this.config = {
-      port: config.port ?? 3000,
-      host: config.host ?? '0.0.0.0',
+      port: config.port ?? DEFAULT_PORT,
+      host: config.host ?? DEFAULT_HOST,
       cors: config.cors ?? {
         origin: '*',
         credentials: true,
       },
+      shutdownTimeoutMs:
+        config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
       ...config,
     };
 
@@ -85,6 +131,13 @@ export class HTTPRegistryServer {
     }
 
     if (telemetryEnabled) {
+      // The scrape endpoint is a second, unauthenticated listener. It stays on
+      // loopback (the telemetry default) unless METRICS_HOST names another
+      // host: exposing the API does not imply exposing its metrics. And
+      // METRICS_PORT was passed as `metrics.port`, which the exporter does not
+      // read — it always took 9464.
+      const metricsHost = process.env.METRICS_HOST || '127.0.0.1';
+      const metricsPort = parseInt(process.env.METRICS_PORT || '9464', 10);
       initTelemetry({
         serviceName: process.env.SERVICE_NAME || 'pcl-http-server',
         // Not `|| 'development'`. An unset variable labelled every span and
@@ -94,7 +147,13 @@ export class HTTPRegistryServer {
         environment: process.env.NODE_ENV?.trim() || 'unspecified',
         metrics: {
           enabled: process.env.METRICS_ENABLED !== 'false',
-          port: parseInt(process.env.METRICS_PORT || '9464', 10),
+        },
+        exporters: {
+          prometheus: {
+            host: metricsHost,
+            port: metricsPort,
+            endpoint: '/metrics',
+          },
         },
         tracing: {
           enabled: process.env.TRACING_ENABLED === 'true',
@@ -110,11 +169,9 @@ export class HTTPRegistryServer {
       });
 
       console.log('[Observability] Telemetry initialized');
-      if (process.env.METRICS_ENABLED !== 'false') {
-        console.log(
-          `[Observability] Metrics available at http://localhost:${process.env.METRICS_PORT || '9464'}/metrics`
-        );
-      }
+      // No "metrics available" line here: whether the exporter bound its port
+      // is known only once it tried. Telemetry prints that line when it is
+      // true, and `start()` warns when it is not.
       if (process.env.TRACING_ENABLED === 'true') {
         console.log(
           `[Observability] Tracing enabled - exporting to ${process.env.JAEGER_ENDPOINT || 'http://localhost:14268/api/traces'}`
@@ -206,19 +263,19 @@ export class HTTPRegistryServer {
           status: 'healthy',
           timestamp: new Date().toISOString(),
           uptime: process.uptime(),
-          version: process.env.npm_package_version || '1.0.0',
+          version: packageVersion(),
         },
       });
     });
 
-    // API version info
+    // API version info. The Node.js version is not reported: an anonymous
+    // route naming the exact runtime hands a scanner its exploit list.
     this.app.get('/version', (req: Request, res: Response) => {
       res.json({
         success: true,
         data: {
           apiVersion: 'v1',
-          serverVersion: process.env.npm_package_version || '1.0.0',
-          node: process.version,
+          serverVersion: packageVersion(),
         },
       });
     });
@@ -266,114 +323,157 @@ export class HTTPRegistryServer {
 
   /**
    * Start the server
+   *
+   * Rejects with {@link StartupRefusedError} when the configuration is refused,
+   * and with the listen error (`EADDRINUSE`, `EACCES`, …) otherwise.
    */
   async start(): Promise<void> {
-    return new Promise((resolve, reject) => {
+    // Asserted **before** listening, and all of it at once.
+    //
+    // `getJWTConfig` refuses the public development secret while hardened,
+    // which is right — but it was called per request. So a misconfigured
+    // server booted, printed its banner, passed its own `/health` (no token
+    // needed), was marked ready by its orchestrator, and then threw a plain
+    // `Error` on every `/auth/*` route and every `authenticate()` call. That
+    // error is not an `APIException`, so the handler masked it to "An
+    // internal error occurred" and the guidance reached only the log.
+    //
+    // The preflight collects every problem — the secret, the CORS policy, the
+    // operator account — and prints one legible block naming each one, its
+    // consequence and the exact line that fixes it. An operator who fixes one
+    // must not have to boot again to discover the next.
+    const problems = collectStartupProblems(this.config.cors);
+    if (problems.length > 0) {
+      console.error(formatStartupRefusal(problems));
+      throw new StartupRefusedError(summarizeStartupRefusal(problems));
+    }
+
+    // The operator account exists before the first request can, so nobody can
+    // register its name first.
+    const operator = readOperatorConfiguration();
+    if (operator.kind === 'configured') {
       try {
-        // Asserted **before** listening, and all of it at once.
-        //
-        // `getJWTConfig` refuses the public development secret while hardened,
-        // which is right — but it was called per request. So a misconfigured
-        // server booted, printed its banner, passed its own `/health` (no token
-        // needed), was marked ready by its orchestrator, and then threw a plain
-        // `Error` on every `/auth/*` route and every `authenticate()` call. That
-        // error is not an `APIException`, so the handler masked it to "An
-        // internal error occurred" and the guidance reached only the log.
-        //
-        // The preflight collects every problem — the secret, the CORS policy —
-        // and prints one legible block naming each one, its consequence and the
-        // exact line that fixes it. An operator who fixes one must not have to
-        // boot again to discover the next.
-        //
-        // Empty in a relaxed posture, always: `development` and `test` are
-        // never hardened, so a local run is never blocked here.
-        const problems = collectStartupProblems(this.config.cors);
-        if (problems.length > 0) {
-          console.error(formatStartupRefusal(problems));
-          reject(new Error(summarizeStartupRefusal(problems)));
-          return;
-        }
-
-        this.server = createServer(this.app);
-
-        this.server.listen(this.config.port, this.config.host, () => {
-          console.log(`
-╔════════════════════════════════════════════════════════════════╗
-║                                                                ║
-║              PCL HTTP Registry Server Started                  ║
-║                                                                ║
-╠════════════════════════════════════════════════════════════════╣
-║                                                                ║
-║  Server:     http://${this.config.host}:${this.config.port}                        ║
-║  API:        http://${this.config.host}:${this.config.port}/api/v1                ║
-║  Docs:       http://${this.config.host}:${this.config.port}/docs                  ║
-║  Health:     http://${this.config.host}:${this.config.port}/health                ║
-║  Version:    http://${this.config.host}:${this.config.port}/version               ║
-║                                                                ║
-║  Environment: ${process.env.NODE_ENV || '(not set)'}                              ║
-║  Posture:     ${deploymentPosture()}                                 ║
-║  Node.js:    ${process.version}                             ║
-║                                                                ║
-╚════════════════════════════════════════════════════════════════╝
-          `);
-
-          // A silent hardening is the same defect as a silent relaxation: the
-          // operator cannot see which branch they are on. Printed only when the
-          // environment did not say — `production` and `development` are
-          // self-explanatory, an unset or misspelled value is not.
-          const reason = hardenedBecause();
-          if (reason !== null) console.warn(`⚠ ${reason}`);
-          if (this.corsDeniedBecause !== null) {
-            console.warn(`⚠ CORS: ${this.corsDeniedBecause}`);
-          }
-
-          resolve();
-        });
-
-        this.server.on('error', (error: Error) => {
-          reject(error);
-        });
+        await seedOperatorAccount(operator.account);
       } catch (error) {
-        reject(error);
+        throw new StartupRefusedError(
+          `The operator account could not be created: ${error instanceof Error ? error.message : String(error)}`
+        );
       }
+    }
+
+    await new Promise<void>((resolvePromise, reject) => {
+      const server = createServer(this.app);
+      this.server = server;
+
+      server.once('error', reject);
+      server.listen(this.config.port, this.config.host, () => {
+        server.off('error', reject);
+        resolvePromise();
+      });
     });
+
+    const { host, port } = this.getAddress()!;
+    const base = `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
+    console.log(`
+╔════════════════════════════════════════════════════════════════╗
+║              PCL HTTP Registry Server Started                  ║
+╚════════════════════════════════════════════════════════════════╝
+  Server:       ${base}
+  API:          ${base}/api/v1
+  Docs:         ${base}/docs
+  Health:       ${base}/health
+  Version:      ${packageVersion()}
+  Environment:  ${process.env.NODE_ENV || '(not set)'}
+  Posture:      ${deploymentPosture()}
+`);
+
+    // A silent hardening is the same defect as a silent relaxation: the
+    // operator cannot see which branch they are on. Printed only when the
+    // environment did not say — `production` and `development` are
+    // self-explanatory, an unset or misspelled value is not.
+    const reason = hardenedBecause();
+    if (reason !== null) console.warn(`⚠ ${reason}`);
+    if (this.corsDeniedBecause !== null) {
+      console.warn(`⚠ CORS: ${this.corsDeniedBecause}`);
+    }
+    // Metrics are optional: a taken port leaves the server up without them,
+    // and the operator is told — telemetry has already logged the structured
+    // event; this is the line next to the banner.
+    const metrics = await metricsExporterStatus();
+    if (metrics.state === 'unavailable') {
+      console.warn(
+        `⚠ Metrics unavailable: ${metrics.host}:${metrics.port} could not be bound (${metrics.code}). The server runs without metrics. ${metrics.fix}`
+      );
+    }
+    // Closed operator surfaces must not look like open ones.
+    if (operator.kind === 'absent') {
+      console.warn(
+        `⚠ No operator account: /api/v1/profiler, /costs, /slo and /health/status answer 403 to everyone. Set ${OPERATOR_ENV.username}, ${OPERATOR_ENV.email} and ${OPERATOR_ENV.password} to designate one.`
+      );
+    }
+    if (!isLoopback(host)) {
+      console.warn(
+        `⚠ Listening on ${host}, beyond this machine. Put TLS in front of it: this server speaks plain HTTP.`
+      );
+    }
+  }
+
+  /**
+   * The address the server is listening on, or null when it is not.
+   *
+   * With `port: 0` the operating system chooses the port; this is how a
+   * caller learns which one.
+   */
+  getAddress(): { host: string; port: number } | null {
+    const address = this.server?.address();
+    if (!address || typeof address === 'string') return null;
+    return { host: (address as AddressInfo).address, port: address.port };
   }
 
   /**
    * Stop the server
    *
-   * `Server.close` stops accepting connections and waits for requests already
-   * dispatched to a handler to finish, so no drain of our own is needed. A
-   * request whose bytes arrived but which Node has not parsed yet is reset —
-   * that is platform behaviour, not something this method can hold open.
+   * `Server.close` stops accepting connections, closes idle keep-alive ones
+   * and waits for requests already dispatched to a handler to finish. A
+   * request still running after `shutdownTimeoutMs` has its connection closed:
+   * a client holding a request open must not keep a stopping server alive.
    *
    * Idempotent: stopping an already-stopped or never-started server resolves.
    */
   async stop(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      if (!this.server) {
-        resolve();
-        return;
-      }
+    if (!this.server) {
+      return;
+    }
 
-      const server = this.server;
-      this.server = null;
+    const server = this.server;
+    this.server = null;
 
-      server.close((error) => {
-        // A server that was created but never reached the listening state (a
-        // failed start) reports ERR_SERVER_NOT_RUNNING. Stopping is still the
-        // outcome the caller asked for, so do not surface it as a failure.
-        if (
-          error &&
-          (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
-        ) {
-          reject(error);
-          return;
-        }
-        console.log('PCL HTTP Registry Server stopped');
-        resolve();
+    const deadline = setTimeout(() => {
+      server.closeAllConnections();
+    }, this.config.shutdownTimeoutMs);
+    deadline.unref();
+
+    try {
+      await new Promise<void>((resolvePromise, reject) => {
+        server.close((error) => {
+          // A server that was created but never reached the listening state
+          // (a failed start) reports ERR_SERVER_NOT_RUNNING. Stopping is still
+          // the outcome the caller asked for, so do not surface it as a
+          // failure.
+          if (
+            error &&
+            (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING'
+          ) {
+            reject(error);
+            return;
+          }
+          resolvePromise();
+        });
       });
-    });
+    } finally {
+      clearTimeout(deadline);
+    }
+    console.log('PCL HTTP Registry Server stopped');
   }
 
   /**
@@ -384,27 +484,83 @@ export class HTTPRegistryServer {
   }
 }
 
+function isLoopback(host: string): boolean {
+  return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+}
+
+/** What `pcl serve http` hands the server. */
+export interface ServeHttpOptions {
+  readonly port?: number;
+  readonly host?: string;
+  /**
+   * Resolves the returned promise when aborted, after a graceful stop. By
+   * default SIGINT and SIGTERM do.
+   */
+  readonly signal?: AbortSignal;
+}
+
+/** Exit codes of {@link serveHttp}. */
+export const SERVE_HTTP_EXIT = {
+  OK: 0,
+  FAILED: 1,
+  CONFIGURATION: 2,
+} as const;
+
 /**
- * Start server if running directly
+ * Start the registry server and run it until it is told to stop.
+ *
+ * The one launcher (`pcl serve http`). Resolves with an exit code: `0` after
+ * a graceful stop, `2` when the configuration was refused (the refusal block
+ * is already printed), `1` when the server could not listen.
  */
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const server = new HTTPRegistryServer();
-
-  server.start().catch((error) => {
-    console.error('Failed to start server:', error);
-    process.exit(1);
+export async function serveHttp(
+  options: ServeHttpOptions = {}
+): Promise<number> {
+  const server = new HTTPRegistryServer({
+    ...(options.port !== undefined ? { port: options.port } : {}),
+    ...(options.host !== undefined ? { host: options.host } : {}),
   });
 
-  // Graceful shutdown
-  process.on('SIGTERM', async () => {
-    console.log('SIGTERM received, shutting down gracefully...');
+  try {
+    await server.start();
+  } catch (error) {
     await server.stop();
-    process.exit(0);
+    if (error instanceof StartupRefusedError) {
+      console.error(error.message);
+      return SERVE_HTTP_EXIT.CONFIGURATION;
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    console.error(
+      code === 'EADDRINUSE'
+        ? `The server could not listen: ${options.host ?? DEFAULT_HOST}:${options.port ?? DEFAULT_PORT} is already in use.`
+        : code === 'EACCES'
+          ? `The server could not listen: binding ${options.host ?? DEFAULT_HOST}:${options.port ?? DEFAULT_PORT} is not permitted.`
+          : `The server could not start: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return SERVE_HTTP_EXIT.FAILED;
+  }
+
+  await new Promise<void>((resolvePromise) => {
+    if (options.signal) {
+      if (options.signal.aborted) resolvePromise();
+      else
+        options.signal.addEventListener('abort', () => resolvePromise(), {
+          once: true,
+        });
+      return;
+    }
+    const onSignal = (name: string) => () => {
+      console.log(`${name} received, shutting down gracefully...`);
+      process.off('SIGINT', onInterrupt);
+      process.off('SIGTERM', onTerminate);
+      resolvePromise();
+    };
+    const onInterrupt = onSignal('SIGINT');
+    const onTerminate = onSignal('SIGTERM');
+    process.once('SIGINT', onInterrupt);
+    process.once('SIGTERM', onTerminate);
   });
 
-  process.on('SIGINT', async () => {
-    console.log('SIGINT received, shutting down gracefully...');
-    await server.stop();
-    process.exit(0);
-  });
+  await server.stop();
+  return SERVE_HTTP_EXIT.OK;
 }

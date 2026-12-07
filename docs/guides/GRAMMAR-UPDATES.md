@@ -1,9 +1,21 @@
 # Grammar Update Guide for PCL Contributors
 
-> **Last Updated**: 2026-01-17
+> **Last Updated**: 2026-12-07
 > **Target Audience**: PCL Contributors, Language Designers, Compiler Developers
 
 This guide explains when and how to update the PCL grammar when adding new language features.
+
+> **Every example below is hypothetical.** They show the _kind_ of change a
+> grammar update makes, and none of the syntax they use is in the language. The
+> running example, `async persona`, is refused today: a modifier that has no
+> meaning on a persona is
+> [E_SEMANTIC_106](../reference/ERROR-CODES.md#e_semantic_106-modifier-refused),
+> and `priv`, `mut`, `static`, `abstract` and `final` are refused the same way.
+> A grammar change also has to answer ADR-025's two questions — what is its
+> worst case and who computes it at compile time, and who consumes it — before
+> it enters; see
+> [The language boundary](../reference/LANGUAGE.md#the-language-boundary).
+> Blocks that would not compile are marked `⛔`.
 
 ---
 
@@ -28,6 +40,7 @@ Update the grammar when adding **syntax** that appears in `.pcl` source files:
 **1. New Keywords**
 
 ```pcl
+// ⛔ Hypothetical: refused today (E_SEMANTIC_106)
 // Adding 'async' keyword
 async persona ASYNC_ARCHI {
   intent: "Asynchronous architecture design"
@@ -37,6 +50,7 @@ async persona ASYNC_ARCHI {
 **2. New Declaration Types**
 
 ```pcl
+// ⛔ Hypothetical: a dotted module name and `export persona X;` do not parse
 // Adding 'module' declarations
 module myapp.auth {
   export persona AUTH_GUARD;
@@ -46,6 +60,7 @@ module myapp.auth {
 **3. New Operators**
 
 ```pcl
+// ⛔ Hypothetical: neither operator exists
 // Adding new workflow operators
 ARCHI ~> SEC    // Async pipe operator
 ARCHI ?? DEV    // Null-coalescing operator
@@ -54,14 +69,19 @@ ARCHI ?? DEV    // Null-coalescing operator
 **4. New Expressions**
 
 ```pcl
+// ⛔ Hypothetical, and refused on principle: E_SEMANTIC_063
 // Adding ternary expressions
 result = condition ? ARCHI : SEC
 ```
 
 **5. New Decorators/Annotations**
 
-```pcl
-// Adding metadata decorators
+Decorators are **refused** (`E_SEMANTIC_124`, ADR-039): they parsed, compiled
+clean and were read by nothing. Metadata a consumer reads is a property;
+adding a decorator back would mean giving it a consumer first.
+
+```text
+// ⛔ Refused: E_SEMANTIC_124 — `@deprecated` is not part of PCL
 @deprecated("Use ARCHI_V2 instead")
 persona ARCHI_V1 { }
 ```
@@ -145,37 +165,47 @@ provideDiagnostics();
 
 **Purpose**: Define the formal syntax specification
 
-**Example: Adding async personas**
+The file is ISO/IEC 14977 EBNF and holds two start symbols: `pcl_file`, the
+language a file may contain and compile, and `parsed_file`, which adds the
+forms the parser reads only so the analyzer can refuse them (ADR-025 D2). A new
+construct goes into `pcl_file`; a form you parse in order to refuse it goes
+into section 12, with the diagnostic it receives.
+
+**Example: adding async personas** (hypothetical, like the rest of this guide)
 
 ```ebnf
 (* Before *)
-persona_decl = { decorator } , { modifier } ,
-               "persona" , identifier ,
-               [ inheritance_clause ] , persona_body ;
+entity_declaration   = [ "pub" ] ,
+                       ( persona_declaration
+                       | team_declaration
+                       (* ... *) ) ;
 
-(* After *)
-persona_decl = { decorator } , { modifier } ,
-               [ "async" ] ,              (* ← Add optional async keyword *)
-               "persona" , identifier ,
-               [ inheritance_clause ] , persona_body ;
+(* After: "async" moves from section 12, where it is refused as a         *)
+(* modifier (E_SEMANTIC_106), into the language.                          *)
+entity_declaration   = [ "pub" ] ,
+                       ( [ "async" ] , persona_declaration
+                       | team_declaration
+                       (* ... *) ) ;
 ```
+
+A real change of this kind is the `route(R)` workflow step (ADR-019): one
+alternative added to `workflow_step`, one rule `route_step` with the diagnostic
+that refuses a name that is not a router (E_SEMANTIC_053), in section 7 of the
+file.
 
 **Best Practices**:
 
-- Use descriptive rule names (`async_modifier` not `am`)
-- Add comments explaining complex rules
-- Follow existing indentation style
-- Group related productions together
-
-**Example: Adding a new operator**
-
-```ebnf
-(* Before *)
-pipeline_operator = "->" | "||" | "|" ;
-
-(* After *)
-pipeline_operator = "->" | "||" | "|" | "~>" ;  (* ← Add async pipe *)
-```
+- Write the rule from the parser you are about to change, not from memory: the
+  parser is the ground truth and the grammar describes it.
+- Say in a comment whether a word is a reserved keyword (in the lexer's
+  `KEYWORDS`) or contextual, and what disambiguates it (`"route" "("`).
+- Name the diagnostic of every refusal and the ADR that decided the construct.
+- Run `npx vitest run tests/grammar/ebnf-conformance.test.ts`. It runs the
+  grammar as a recognizer over the real token stream, against the examples,
+  every ` ```pcl ` block of `docs/` and a probe set, and checks the
+  keyword, hook, duration, access, merge and risk vocabularies against the
+  source. Add an accepted probe for the new form, and a refused or unparsed
+  probe for each form it must not admit.
 
 ---
 
@@ -237,9 +267,6 @@ case '~':
 ```typescript
 function parsePersonaDeclaration(): PersonaDeclaration {
   const startPos = current().position;
-
-  // Parse decorators
-  const decorators = parseDecorators();
 
   // Parse optional 'async' modifier
   const isAsync = match(TokenType.ASYNC); // ← Add async parsing
@@ -321,7 +348,6 @@ export interface PersonaDeclaration extends ASTNode {
   skills: Skill[];
   inheritance?: InheritanceClause;
   body: PersonaBody;
-  decorators?: Decorator[];
   position: SourcePosition;
 }
 ```
@@ -495,6 +521,7 @@ function generateAsyncPipe(node: AsyncPipeExpression): string {
    Personas can be declared as `async` to enable streaming responses:
 
    ```pcl
+   // ⛔ Hypothetical: refused today (E_SEMANTIC_106)
    async persona STREAMING_ARCHI {
      intent: "Real-time architecture design"
      skills: [async_capable, streaming]
@@ -613,101 +640,87 @@ describe('Integration - Async Personas', () => {
 
 ## Real Examples
 
-### Example 1: Lifecycle Hooks (Actual PCL Feature)
+### Example 1: Lifecycle Hooks (ADR-027)
 
-**Problem**: Need to execute code at specific lifecycle points
+**Problem**: a persona, a team or a workflow must trigger something at a point
+of its life — when it is activated, before a team merges, after each step.
 
-**Solution**: Add decorator-style hooks to personas
+**Solution**: a hook **names the capability it triggers**. It never carries a
+body: a body is code in a `.pcl`, which the language refuses (ADR-025). The
+computation lives in the project, like a `fn`'s.
 
 #### Step 1: Grammar
 
 ```ebnf
-(* src/grammar/pcl.ebnf lines 244-248 *)
-hook_decl  = "@" , hook_name , [ "(" , [ parameters ] , ")" ] , block ;
-hook_name  = "onActivate" | "onDeactivate" | "onError" | "onMessage"
-           | "onStep" | "onComplete" | "beforeMerge" | "afterMerge"
-           | "onSpawn" | "onDespawn" | "onTimeout" | "onRetry" ;
+(* src/grammar/pcl.ebnf, 4.9 Lifecycle hooks *)
+hook_declaration     = "@" , hook_name , "(" , name , ")" , [ ";" ] ;
+hook_name            = "onActivate" | "onDeactivate" | "onError" | "onMessage"
+                     | "onStep" | "onComplete" | "beforeMerge" | "afterMerge"
+                     | "onSpawn" | "onDespawn" | "onTimeout" | "onRetry" ;
+
+(* 12.4: the body form, read only so the analyzer can refuse it *)
+refused_member       = "@" , hook_name , [ parameter_list ] , block_statement
+                     | (* ... *) ;
 ```
+
+`tests/grammar/ebnf-conformance.test.ts` checks `hook_name` against
+`HOOK_TYPES`, so the list cannot drift from the parser's.
 
 #### Step 2: Lexer
 
-```typescript
-// No new tokens needed - uses existing @ symbol and identifiers
-```
+No new token: `@` and an identifier. The twelve names are **not** reserved
+words — they are recognised only after `@` inside a persona, team or workflow
+body, from the closed list `HOOK_TYPES` in `src/types/index.ts`.
 
 #### Step 3: Parser
 
-```typescript
-function parseHook(): HookDeclaration {
-  expect(TokenType.AT);
-  const hookName = expect(TokenType.IDENTIFIER).value;
-
-  // Validate hook name
-  const validHooks = ['onActivate', 'onDeactivate', 'onError' /* ... */];
-  if (!validHooks.includes(hookName)) {
-    throw error(`Unknown hook: @${hookName}`);
-  }
-
-  // Parse optional parameters
-  const params = match(TokenType.LPAREN) ? parseParameters() : [];
-
-  // Parse block
-  const block = parseBlock();
-
-  return {
-    type: 'HookDeclaration',
-    hookName,
-    parameters: params,
-    block,
-    position: {
-      /* ... */
-    },
-  };
-}
-```
+The member parsers test `isHookAt()` **before** `parseDecorators()`. In the
+other order, `parseDecorators` stops at the hook name and every hook falls
+through to `E_PARSE_001 Expected property name` — which is exactly what
+happened for as long as hooks were documented and never parsed. Decorators are
+still read after that test, but only to be refused (`E_SEMANTIC_124`,
+ADR-039): a misspelt hook (`@onActivte(notify)`) is a decorator, and its
+refusal suggests the hook it was a typo of.
+`parseHookDeclaration()` reads `@name(capability)`; it also reads the refused
+body form (`@onActivate { … }`), so that the analyzer can name it with
+`E_SEMANTIC_075` instead of the parser failing on a brace.
 
 #### Step 4: AST
 
 ```typescript
 export interface HookDeclaration extends ASTNode {
-  type: 'HookDeclaration';
-  hookName: string;
-  parameters: Parameter[];
-  block: BlockStatement;
-  position: SourcePosition;
+  readonly kind: 'HookDeclaration';
+  readonly hookType: HookType;
+  readonly capability: Identifier | null; // null only for the refused body form
+  readonly body: BlockStatement | null; // set only for the refused body form
 }
 ```
 
 #### Step 5: Semantic Analysis
 
-```typescript
-function validateHook(node: HookDeclaration): ValidationResult {
-  // Validate parameters match hook signature
-  if (node.hookName === 'onError' && node.parameters.length !== 1) {
-    return error('onError hook requires exactly 1 parameter (error)');
-  }
+`checkHooks` in `src/semantic/index.ts` refuses, in this order: a body
+(`E_SEMANTIC_075`), a hook on an entity where it never fires (`076`), the same
+hook twice (`079`), a target that is not a capability or `fn` or whose input is
+not exactly the hook's payload (`077`), a capability the entity does not have
+(`078`). The payload check is `hookPayloadMismatch` in `src/compose/hooks.ts`,
+shared with the runtime so that both sides refuse the same thing.
 
-  // Validate block doesn't violate constraints
-  // ...
-}
-```
+#### Step 6: Runtime and targets
 
-#### Step 6: Codegen
+The runtime binds each hook at `load()` (`src/runtime/hooks.ts`) and repeats
+the checks for a program that was never analysed. Post hooks are triggered from
+the runtime's own events; the two pre hooks (`@onMessage`, `@beforeMerge`) are
+awaited inside the flow and fail closed. JSON and YAML write
+`hooks: { onActivate: announced }` and read it back; TypeScript and Markdown
+carry it; the prompt does not — a hook is not an instruction to a model.
 
-```typescript
-function generateHook(node: HookDeclaration): string {
-  return `
-runtime.on('persona:${camelToSnake(node.hookName)}', (${node.parameters.join(', ')}) => {
-  ${generate(node.block)}
-});`;
-}
-```
+#### Step 7: Documentation and proofs
 
-#### Step 7: Documentation
-
-- Added to [`docs/reference/LANGUAGE.md`](../reference/LANGUAGE.md) Section 6: Lifecycle Hooks
-- Examples in `examples/showcase.pcl` _(not written)_
-- Tests in `tests/integration.test.ts`
+- [`docs/reference/LANGUAGE.md`](../reference/LANGUAGE.md#lifecycle-hooks) and
+  [`ERROR-CODES.md`](../reference/ERROR-CODES.md#e_semantic_075-hook-with-a-body)
+- `tests/semantic/hooks.test.ts` — reachability and the five refusals with their spans
+- `tests/runtime/hooks.test.ts` — each of the twelve hooks triggered by its runtime path
+- `tests/codegen/hooks-targets.test.ts` — the five targets and the JSON/YAML fixed point
 
 ---
 
@@ -720,18 +733,16 @@ runtime.on('persona:${camelToSnake(node.hookName)}', (${node.parameters.join(', 
 #### Step 1: Grammar
 
 ```ebnf
-team_decl = { decorator } , { modifier } , "team" , identifier ,
-            [ type_parameters ] , team_body ;
-
-team_body = "{" ,
-            [ members_clause ] ,
-            [ primary_clause ] ,
-            [ merge_clause ] ,
-            [ quorum_clause ] ,
-            [ conflict_clause ] ,
-            "}" ;
-
-members_clause = "members" , ":" , "[" , persona_list , "]" ;
+(* src/grammar/pcl.ebnf, 5. Team - members in any order *)
+team_declaration     = "team" , name , "{" , { team_member } , "}" ;
+team_member          = hook_declaration
+                     | risk_declaration
+                     | ( "members" , ":" , "[" , [ persona_reference , { "," , persona_reference } , [ "," ] ] , "]" , [ ";" ]
+                       | "primary" , ":" , persona_reference , [ ";" ]
+                       | "merge" , ":" , merge_mode , [ ";" ]
+                       | "quorum" , ":" , number_literal , "/" , number_literal , [ ";" ]
+                       (* ... topic, timeout, conflict, delegate, weights *)
+                       | ( name - team_word ) , property_tail ) ;
 ```
 
 #### Remaining Steps
@@ -754,7 +765,7 @@ Follow same pattern as lifecycle hooks example:
 
 | Feature                                   | Grammar Update? | Why                                              |
 | ----------------------------------------- | --------------- | ------------------------------------------------ |
-| **Lifecycle Hooks** (`@onActivate`)       | ✅ Yes          | PCL decorator syntax in `.pcl` files             |
+| **Lifecycle Hooks** (`@onActivate(cap)`)  | ✅ Yes          | `@hook(capability)` members in `.pcl` bodies     |
 | **Event System** (`runtime.on()`)         | ❌ No           | JavaScript API, not PCL syntax                   |
 | **Team Declarations**                     | ✅ Yes          | New `team` keyword and syntax                    |
 | **Workflow Operators** (`->`, `\|\|`)     | ✅ Yes          | New operators in expressions                     |
@@ -956,7 +967,7 @@ describe('Async Personas', () => {
 
 **2. Follow Existing Patterns**
 
-- Study similar features (e.g., lifecycle hooks for decorators)
+- Study similar features (e.g., lifecycle hooks, a member of their own)
 - Use consistent naming (declarations, expressions, statements)
 - Match existing code style
 
@@ -1062,16 +1073,16 @@ graph TD
 
 ### Files to Modify
 
-| Step | File(s)                      | Purpose                               |
-| ---- | ---------------------------- | ------------------------------------- |
-| 1    | `src/grammar/pcl.ebnf`       | Formal grammar specification          |
-| 2    | `src/lexer/index.ts`         | Token recognition                     |
-| 3    | `src/parser/index.ts`        | AST generation                        |
-| 4    | `src/ast/index.ts`           | AST type definitions                  |
-| 5    | `src/semantic/index.ts`      | Validation rules                      |
-| 6    | `src/codegen/*.ts`           | Code generation (all targets)         |
-| 7a   | `docs/reference/LANGUAGE.md` | Language reference                    |
-| 7b   | `tests/*.test.ts`            | Tests (parser, semantic, integration) |
+| Step | File(s)                      | Purpose                                                                                |
+| ---- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| 1    | `src/grammar/pcl.ebnf`       | Formal grammar, checked against the parser by `tests/grammar/ebnf-conformance.test.ts` |
+| 2    | `src/lexer/index.ts`         | Token recognition                                                                      |
+| 3    | `src/parser/index.ts`        | AST generation                                                                         |
+| 4    | `src/ast/index.ts`           | AST type definitions                                                                   |
+| 5    | `src/semantic/index.ts`      | Validation rules                                                                       |
+| 6    | `src/codegen/*.ts`           | Code generation (all targets)                                                          |
+| 7a   | `docs/reference/LANGUAGE.md` | Language reference                                                                     |
+| 7b   | `tests/*.test.ts`            | Tests (parser, semantic, integration)                                                  |
 
 ### Commands
 

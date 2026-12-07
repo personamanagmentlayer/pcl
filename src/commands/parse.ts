@@ -25,7 +25,8 @@
 import type * as AST from '../ast';
 import { TokenType, type Token } from '../lexer';
 import { parseExpression, parseWorkflowSteps } from '../parser';
-import type { ComparisonOp, PCLError, Span } from '../types';
+import { parsePQL as parsePQLTokens } from './pql/parse';
+import type { PCLError, Span } from '../types';
 import { ErrorCode } from '../types';
 
 /** Families this module parses, each with an executor behind it. */
@@ -55,6 +56,7 @@ const ACTIVATION_WORDS = new Set([
   'isolate',
   'activate',
   'deactivate',
+  'handover',
 ]);
 
 const COGNITIVE_WORDS = new Set([
@@ -109,6 +111,7 @@ const TEAM_WORDS = new Set([
   'create',
   'edit',
   'delete',
+  'handover',
 ]);
 
 const WORKFLOW_WORDS = new Set([
@@ -185,15 +188,17 @@ const TEST_WORDS = new Set([
   'watch',
 ]);
 
-const QUERY_WORDS = new Set(['select', 'save', 'run', 'list', 'explain']);
-
-const PQL_TABLES = new Set([
-  'personas',
-  'teams',
-  'workflows',
-  'skills',
-  'registries',
+const QUERY_WORDS = new Set([
+  'select',
+  'with',
+  'save',
+  'run',
+  'list',
+  'explain',
 ]);
+
+/** The words a PQL query starts with. */
+const PQL_STARTS = new Set(['select', 'with']);
 
 export interface CommandParseResult {
   readonly body: AST.CommandBody | null;
@@ -306,10 +311,10 @@ class CommandParser {
       this.advance();
       return this.parseQuery(startSpan);
     }
-    // `select …` with no family word: PQL reads like itself, and a query is
-    // the one command an operator is likely to paste from elsewhere. Case is
-    // ignored for PQL alone, because `SELECT` is how a query is written.
-    if (word.toLowerCase() === 'select') {
+    // `select …` / `with …` with no family word: PQL reads like itself, and a
+    // query is the one command an operator is likely to paste from elsewhere.
+    // Case is ignored for PQL alone, because `SELECT` is how a query is written.
+    if (PQL_STARTS.has(word.toLowerCase())) {
       return this.parseQuerySelect(startSpan);
     }
     // `status` belongs to state, `trace`/`audit`/… to observability. Checked
@@ -384,6 +389,7 @@ class CommandParser {
     }
 
     if (word === 'spawn') return this.parseSpawn(startSpan);
+    if (word === 'handover') return this.parseHandover(startSpan);
 
     // `activate X`, `deactivate X`, `isolate X`
     const targets: AST.PersonaReference[] = [];
@@ -406,6 +412,35 @@ class CommandParser {
       kind: 'ActivationCommand',
       subKind: word as 'activate' | 'deactivate' | 'isolate',
       targets,
+      options: [],
+      count: null,
+      span: this.spanFrom(startSpan),
+    };
+  }
+
+  /**
+   * `handover Assistant -> Privileged` (ADR-016 D4). The arrow is required:
+   * a handover has a direction, and two bare names would leave a reader to
+   * guess it.
+   */
+  private parseHandover(startSpan: Span): AST.CommandBody | null {
+    const from = this.personaReference();
+    if (from === null) return null;
+    if (!this.match(TokenType.ARROW)) {
+      this.error(
+        'Expected "->" between the two personas of a handover',
+        this.peek().span,
+        'e.g. /persona handover Assistant -> Privileged'
+      );
+      return null;
+    }
+    const to = this.personaReference();
+    if (to === null) return null;
+
+    return {
+      kind: 'ActivationCommand',
+      subKind: 'handover',
+      targets: [from, to],
       options: [],
       count: null,
       span: this.spanFrom(startSpan),
@@ -897,11 +932,45 @@ class CommandParser {
       if (body === null) return null;
     }
 
+    // `team handover Review -> Audit Auditor=Reviewer` (ADR-016 D7): the
+    // destination is the one option with no value, and each `member=member`
+    // pair after it is the stated mapping — the only one a handover applies.
+    let options: AST.CommandOption[] = [];
+    if (word === 'handover') {
+      if (!this.match(TokenType.ARROW)) {
+        this.error(
+          'Expected "->" between the two teams of a handover',
+          this.peek().span,
+          'e.g. /persona team handover Review -> Audit'
+        );
+        return null;
+      }
+      const toToken = this.peek();
+      const to = this.nameRun();
+      if (to === null) {
+        this.error(
+          '"team handover" needs the team it hands over to',
+          this.peek().span,
+          'e.g. /persona team handover Review -> Audit'
+        );
+        return null;
+      }
+      options = [
+        {
+          kind: 'CommandOption',
+          name: { kind: 'Identifier', name: to, span: toToken.span },
+          value: null,
+          span: toToken.span,
+        },
+        ...this.parseOptions(),
+      ];
+    }
+
     return {
       kind: 'TeamCommand',
       subKind: word as AST.TeamCommand['subKind'],
       target,
-      options: [],
+      options,
       body,
       span: this.spanFrom(startSpan),
     };
@@ -988,7 +1057,13 @@ class CommandParser {
           kind: 'TeamMergeDeclaration',
           mode: {
             kind: 'SimpleMergeMode',
-            mode: mode as AST.TeamMergeDeclaration['mode']['mode'],
+            // A bare word only: `custom(Name)` selects code to run, and a
+            // command never does (ADR-028 D9) — the word `custom` alone is
+            // refused when the team is built, for naming no strategy.
+            mode: mode as Extract<
+              AST.MergeModeNode,
+              { kind: 'SimpleMergeMode' }
+            >['mode'],
             span: token.span,
           },
           span: this.spanFrom(keySpan),
@@ -1865,21 +1940,35 @@ class CommandParser {
       return null;
     }
 
-    if (word === 'select') return this.parseQuerySelect(startSpan);
+    if (PQL_STARTS.has(word)) return this.parseQuerySelect(startSpan);
     this.advance();
 
     let name: AST.Identifier | null = null;
     const token = this.peek();
-    if (this.isWordStart() && this.word()?.toLowerCase() !== 'select') {
+    if (this.isWordStart() && !PQL_STARTS.has(this.word()!.toLowerCase())) {
       const identifier = this.nameRun();
       if (identifier !== null) {
         name = { kind: 'Identifier', name: identifier, span: token.span };
       }
     }
 
-    // `query save NAME select …` and `query explain select …` both carry one.
+    // `query save NAME select …` and `query explain select …` carry a query;
+    // `run` and `list` do not, and one written after them would be read and
+    // then ignored — so it is refused.
     let query: AST.PQLStatement | null = null;
-    if (this.word()?.toLowerCase() === 'select') {
+    const queryToken = this.peek();
+    if (PQL_STARTS.has(this.word()?.toLowerCase() ?? '')) {
+      if (word === 'run' || word === 'list') {
+        this.error(
+          `"query ${word}" takes no query`,
+          queryToken.span,
+          word === 'run'
+            ? 'Run a saved query by its name alone, or run this one directly: /persona SELECT …'
+            : 'query list shows the saved queries; run this one directly: /persona SELECT …'
+        );
+        this.skipToEnd();
+        return null;
+      }
       const parsed = this.parsePQL();
       if (parsed === null) return null;
       query = parsed;
@@ -1890,6 +1979,22 @@ class CommandParser {
         `"query ${word}" needs a name`,
         this.peek().span,
         `e.g. /persona query ${word} idle-personas`
+      );
+      return null;
+    }
+    if (word === 'list' && name !== null) {
+      this.error(
+        '"query list" takes no name',
+        token.span,
+        'Run a saved query with /persona query run <name>'
+      );
+      return null;
+    }
+    if (word === 'explain' && name !== null && query !== null) {
+      this.error(
+        'query explain takes a saved name or a query, not both',
+        queryToken.span,
+        'e.g. /persona query explain idle, or /persona query explain SELECT …'
       );
       return null;
     }
@@ -1923,265 +2028,15 @@ class CommandParser {
     };
   }
 
-  /** `SELECT a, b FROM personas WHERE x == 1 AND y > 2 ORDER BY a DESC LIMIT 10 OFFSET 5`. */
+  /**
+   * One PQL query, `SELECT …` or `WITH … SELECT …`, read by the PQL grammar
+   * (`pql/parse.ts`) from the same token stream.
+   */
   private parsePQL(): AST.PQLStatement | null {
-    const start = this.peek().span;
-    if (this.word()?.toLowerCase() !== 'select') {
-      this.error('A query starts with SELECT', this.peek().span);
-      return null;
-    }
-    this.advance();
-
-    let columns: readonly AST.Identifier[] | '*';
-    if (this.match(TokenType.STAR)) {
-      columns = '*';
-    } else {
-      const list: AST.Identifier[] = [];
-      do {
-        const token = this.peek();
-        const name = this.consumeWord();
-        if (name === null) {
-          this.error('SELECT needs column names, or *', token.span);
-          return null;
-        }
-        list.push({ kind: 'Identifier', name, span: token.span });
-      } while (this.match(TokenType.COMMA));
-      columns = list;
-    }
-
-    if (this.word()?.toLowerCase() !== 'from') {
-      this.error(
-        'A query needs FROM',
-        this.peek().span,
-        `e.g. SELECT * FROM personas — tables: ${[...PQL_TABLES].join(', ')}`
-      );
-      return null;
-    }
-    this.advance();
-
-    const tableToken = this.peek();
-    const table = this.consumeWord()?.toLowerCase() ?? null;
-    if (table === null || !PQL_TABLES.has(table)) {
-      this.error(
-        `Unknown table "${table ?? ''}"`,
-        tableToken.span,
-        `One of: ${[...PQL_TABLES].join(', ')}`
-      );
-      return null;
-    }
-
-    let where: AST.PQLCondition | null = null;
-    if (this.word()?.toLowerCase() === 'where') {
-      this.advance();
-      where = this.parsePQLCondition();
-      if (where === null) return null;
-    }
-
-    const orderBy: AST.PQLOrderBy[] = [];
-    if (this.word()?.toLowerCase() === 'order') {
-      this.advance();
-      if (this.word()?.toLowerCase() !== 'by') {
-        this.error('ORDER needs BY', this.peek().span);
-        return null;
-      }
-      this.advance();
-      do {
-        const token = this.peek();
-        const column = this.consumeWord();
-        if (column === null) {
-          this.error('ORDER BY needs a column', token.span);
-          return null;
-        }
-        let direction: 'ASC' | 'DESC' = 'ASC';
-        const next = this.word()?.toLowerCase();
-        if (next === 'asc' || next === 'desc') {
-          this.advance();
-          direction = next.toUpperCase() as 'ASC' | 'DESC';
-        }
-        orderBy.push({
-          kind: 'PQLOrderBy',
-          column: { kind: 'Identifier', name: column, span: token.span },
-          direction,
-          span: this.spanFrom(token.span),
-        });
-      } while (this.match(TokenType.COMMA));
-    }
-
-    const limit = this.parsePQLBound('limit');
-    if (limit === undefined) return null;
-    const offset = this.parsePQLBound('offset');
-    if (offset === undefined) return null;
-
-    return {
-      kind: 'PQLStatement',
-      columns,
-      table: table as AST.PQLStatement['table'],
-      where,
-      orderBy,
-      limit,
-      offset,
-      span: this.spanFrom(start),
-    };
-  }
-
-  /** `LIMIT 10` / `OFFSET 5`; `undefined` signals a diagnostic was raised. */
-  private parsePQLBound(
-    keyword: 'limit' | 'offset'
-  ): AST.NumberLiteral | null | undefined {
-    if (this.word()?.toLowerCase() !== keyword) return null;
-    this.advance();
-
-    const token = this.peek();
-    if (token.type !== TokenType.NUMBER_INT) {
-      this.error(`${keyword.toUpperCase()} needs a whole number`, token.span);
-      return undefined;
-    }
-    this.advance();
-    return {
-      kind: 'NumberLiteral',
-      value: Number(token.value),
-      raw: token.value,
-      span: token.span,
-    };
-  }
-
-  private parsePQLCondition(): AST.PQLCondition | null {
-    const start = this.peek().span;
-    const leftToken = this.peek();
-    const left = this.consumeWord();
-    if (left === null) {
-      this.error('WHERE needs a column', leftToken.span);
-      return null;
-    }
-
-    const op = this.comparisonOperator();
-    if (op === null) {
-      this.error(
-        'WHERE needs a comparison',
-        this.peek().span,
-        'One of: ==, !=, <, <=, >, >=, in, matches'
-      );
-      return null;
-    }
-
-    const right = this.pqlValue();
-    if (right === null) return null;
-
-    let next: AST.PQLCondition['next'] = null;
-    const logic = this.word()?.toUpperCase();
-    if (logic === 'AND' || logic === 'OR') {
-      this.advance();
-      const condition = this.parsePQLCondition();
-      if (condition === null) return null;
-      next = { logic, condition };
-    }
-
-    return {
-      kind: 'PQLCondition',
-      left: { kind: 'Identifier', name: left, span: leftToken.span },
-      op,
-      right,
-      next,
-      span: this.spanFrom(start),
-    };
-  }
-
-  private comparisonOperator(): ComparisonOp | null {
-    const word = this.word()?.toLowerCase();
-    if (word === 'in' || word === 'matches') {
-      this.advance();
-      return word;
-    }
-
-    const map: Partial<Record<TokenType, ComparisonOp>> = {
-      [TokenType.EQ_EQ]: '==',
-      [TokenType.EQ_EQ_EQ]: '==',
-      [TokenType.BANG_EQ]: '!=',
-      [TokenType.BANG_EQ_EQ]: '!=',
-      [TokenType.LT]: '<',
-      [TokenType.LT_EQ]: '<=',
-      [TokenType.GT]: '>',
-      [TokenType.GT_EQ]: '>=',
-      // A single `=` in a query is a typo for `==` often enough that refusing
-      // it with the right spelling beats reading it as an assignment.
-      [TokenType.EQ]: '==',
-    };
-
-    const operator = map[this.peek().type];
-    if (operator === undefined) return null;
-    this.advance();
-    return operator;
-  }
-
-  private pqlValue(): AST.Expression | null {
-    const token = this.peek();
-
-    switch (token.type) {
-      case TokenType.STRING:
-        this.advance();
-        return {
-          kind: 'StringLiteral',
-          value: token.value,
-          raw: JSON.stringify(token.value),
-          span: token.span,
-        };
-
-      case TokenType.NUMBER_INT:
-      case TokenType.NUMBER_FLOAT:
-        this.advance();
-        return {
-          kind: 'NumberLiteral',
-          value: Number(token.value),
-          raw: token.value,
-          span: token.span,
-        };
-
-      case TokenType.LBRACKET: {
-        // `tags in ["a", "b"]`
-        this.advance();
-        const elements: AST.Expression[] = [];
-        if (!this.check(TokenType.RBRACKET)) {
-          do {
-            const element = this.pqlValue();
-            if (element === null) return null;
-            elements.push(element);
-          } while (this.match(TokenType.COMMA));
-        }
-        if (!this.match(TokenType.RBRACKET)) {
-          this.error('Expected "]"', this.peek().span);
-          return null;
-        }
-        return {
-          kind: 'ArrayExpression',
-          elements,
-          span: this.spanFrom(token.span),
-        };
-      }
-
-      default: {
-        const word = this.consumeWord();
-        if (word === null) {
-          this.error('WHERE needs a value', token.span);
-          return null;
-        }
-        if (word === 'true' || word === 'false') {
-          return {
-            kind: 'BooleanLiteral',
-            value: word === 'true',
-            span: token.span,
-          };
-        }
-        if (word === 'null') {
-          return { kind: 'NullLiteral', span: token.span };
-        }
-        return {
-          kind: 'StringLiteral',
-          value: word,
-          raw: JSON.stringify(word),
-          span: token.span,
-        };
-      }
-    }
+    const result = parsePQLTokens(this.tokens, this.current);
+    this.current = result.next;
+    this.errors.push(...result.errors);
+    return result.statement;
   }
 
   // ── help ─────────────────────────────────────────────────────────────────

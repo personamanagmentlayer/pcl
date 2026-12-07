@@ -13,8 +13,14 @@ import {
 
 import { DocumentManager } from './document-manager';
 import { PCL_KEYWORDS } from './keywords';
-import { getPropertyDocumentation, getTypeDocumentation } from './hover-docs';
+import {
+  getHookDocumentation,
+  getPropertyDocumentation,
+  getTypeDocumentation,
+} from './hover-docs';
 import { findSymbol } from './symbol-index';
+import { accessHover } from './access-assist';
+import { capabilityHover } from './capability-assist';
 
 /**
  * Hover provider handles textDocument/hover requests
@@ -49,6 +55,48 @@ export class HoverProvider {
       }
 
       const { word, range } = wordInfo;
+
+      // A word of an `access { }` block first: `host` and `port` mean other
+      // things elsewhere, and the rule they state is enforced (ADR-015).
+      const lines = document.getText().split('\n');
+      const textBeforeWord =
+        lines.slice(0, position.line).join('\n') +
+        (position.line > 0 ? '\n' : '') +
+        (lines[position.line] ?? '').slice(0, range.start.character);
+      const accessDoc = accessHover(
+        textBeforeWord,
+        word,
+        lines[position.line] ?? ''
+      );
+      if (accessDoc) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: accessDoc },
+          range,
+        };
+      }
+
+      // The name of a `fn`: what it overrides, or what an interface's `fn`
+      // provides (ADR-040) — an override carries no marker, so the editor
+      // says it where the author looks.
+      if (/\bfn\s+$/.test(textBeforeWord) && docInfo?.ast) {
+        const fnDoc = capabilityHover(
+          docInfo.ast,
+          docInfo.program,
+          word,
+          document.offsetAt(range.start)
+        );
+        if (fnDoc) {
+          return { contents: { kind: MarkupKind.Markdown, value: fnDoc }, range };
+        }
+      }
+
+      // `@onActivate`: a hook is a name only after `@` (ADR-027).
+      const hookDoc = textBeforeWord.endsWith('@')
+        ? getHookDocumentation(word)
+        : null;
+      if (hookDoc) {
+        return { contents: { kind: MarkupKind.Markdown, value: hookDoc }, range };
+      }
 
       // Check if it's a keyword
       const keyword = PCL_KEYWORDS.find((kw) => kw.keyword === word);
@@ -238,6 +286,17 @@ export class HoverProvider {
   private formatType(type: any): string {
     if (typeof type === 'string') {
       return type;
+    }
+
+    // An analyzer type prints itself — `"success" | "failure"`, not the word
+    // `union` the switch below fell back to for a member list it read under
+    // the wrong field name (`types`; the analyzer's is `members`).
+    if (
+      type &&
+      typeof type.toString === 'function' &&
+      type.toString !== Object.prototype.toString
+    ) {
+      return String(type.toString());
     }
 
     if (type.kind) {

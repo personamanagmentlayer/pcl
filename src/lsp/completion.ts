@@ -6,9 +6,15 @@
 
 import {
   CompletionItem,
+  CompletionItemKind,
   CompletionParams,
   Connection,
+  InsertTextFormat,
+  MarkupKind,
 } from 'vscode-languageserver/node.js';
+
+import { HOOK_ENTITIES, HOOK_TIMING, HOOK_TYPES } from '../types';
+import { getHookDocumentation } from './hover-docs';
 
 import {
   generateKeywordCompletions,
@@ -18,9 +24,49 @@ import {
   getPropertyValueCompletions,
 } from './completion-items';
 import { CompletionContext, SymbolInfo } from './completion-types';
+import { accessCompletions } from './access-assist';
+import { inheritedFnCompletions } from './capability-assist';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { implementationsFrom } from '../capabilities/analysis-resolver';
+
 import { DocumentManager } from './document-manager';
 import { DocumentInfo } from './types';
 import { indexSymbols } from './symbol-index';
+
+/** The resolver ids the project around `uri` implements; none outside one. */
+function projectResolverIdsFor(uri: string): readonly string[] {
+  if (!uri.startsWith('file:')) return [];
+  let directory: string;
+  try {
+    directory = dirname(fileURLToPath(uri));
+  } catch {
+    return [];
+  }
+  const implementations = implementationsFrom(directory);
+  if (!implementations.ok) return [];
+  return implementations.resolver?.resolverIds?.() ?? [];
+}
+
+/** The hooks that fire on `entity`, as `@name(capability)`; null elsewhere. */
+function hookCompletions(entity: string | undefined): CompletionItem[] | null {
+  if (entity !== 'persona' && entity !== 'team' && entity !== 'workflow') {
+    return null;
+  }
+  return HOOK_TYPES.filter((hook) => HOOK_ENTITIES[hook].includes(entity)).map(
+    (hook) => ({
+      label: hook,
+      kind: CompletionItemKind.Event,
+      detail: `@${hook}(capability) — ${HOOK_TIMING[hook] === 'pre' ? 'before' : 'after'}`,
+      documentation: {
+        kind: MarkupKind.Markdown,
+        value: getHookDocumentation(hook) ?? '',
+      },
+      insertText: `${hook}($1)`,
+      insertTextFormat: InsertTextFormat.Snippet,
+    })
+  );
+}
 
 /**
  * Completion provider handles textDocument/completion requests
@@ -62,6 +108,26 @@ export class CompletionProvider {
         return [];
       }
 
+      // Inside `access { }` the vocabulary is the access block's own, read
+      // from `src/access/vocabulary.ts`: the persona properties and the
+      // keyword catalogue would only propose what the analyzer refuses there.
+      const text = document.getText();
+      const access = accessCompletions(
+        text.slice(0, document.offsetAt(position)),
+        text,
+        // Read only when the cursor follows `resolve_with`: the project's
+        // resolver files, through the resolver `pcl check` asks (A17).
+        () => projectResolverIdsFor(uri)
+      );
+      if (access !== null) return access;
+
+      // After `@` in a persona, team or workflow body: the hooks that fire
+      // on that entity, and only those (ADR-027 — the rest is E_SEMANTIC_076).
+      if (/@\w*$/.test(context.lineText.slice(0, position.character))) {
+        const hooks = hookCompletions(context.declarationType);
+        if (hooks !== null) return hooks;
+      }
+
       // Collect completion items
       const items: CompletionItem[] = [];
 
@@ -74,6 +140,25 @@ export class CompletionProvider {
       // 3. Properties (if inside a block)
       if (context.insideBlock && context.declarationType) {
         items.push(...generatePropertyCompletions(context));
+      }
+
+      // 3b. Inside an implementer: each inherited capability as the `fn`
+      // that would redefine it, verbatim — a redefinition keeps the
+      // signature (ADR-040 D3).
+      if (context.insideBlock && docInfo?.ast) {
+        for (const inherited of inheritedFnCompletions(
+          docInfo.ast,
+          docInfo.program,
+          document.offsetAt(position)
+        )) {
+          items.push({
+            label: inherited.label,
+            kind: CompletionItemKind.Function,
+            detail: inherited.detail,
+            insertText: inherited.insertText,
+            insertTextFormat: InsertTextFormat.PlainText,
+          });
+        }
       }
 
       // 4. Property values (if after colon). Requiring a non-empty
@@ -139,7 +224,8 @@ export class CompletionProvider {
         this.getOffset(lines, position)
       );
       const declarationMatch = textBeforeCursor.match(
-        /\b(persona|team|workflow|skill|config|metadata)\s+\w+\s*{[^}]*$/
+        // `[^{}]*` admits a header clause: `persona Child extends Base {`.
+        /\b(persona|team|workflow|skill|config|metadata)\s+\w+[^{}]*{[^}]*$/
       );
       if (declarationMatch) {
         declarationType = declarationMatch[1];

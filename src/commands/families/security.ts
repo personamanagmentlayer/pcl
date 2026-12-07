@@ -60,7 +60,7 @@ export function executeSecurity(
       return failed(
         '"security sign" is refused: a session holds no private key',
         'Signing reads a private key, which the runtime deliberately never has (ADR-012 D8) — a session that could sign could mint its own approval. ' +
-          'Use `pcl sign <file> --key <private key>` at the CLI, then `security verify <Persona>` here'
+          'Use `pcl sign <file> --signer <label> --key-ed25519 <private key>` at the CLI, then `security verify <Persona>` here'
       );
   }
 }

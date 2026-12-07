@@ -32,7 +32,7 @@ export {
 } from './executor';
 
 export { CommandSession, SESSION_LIMITS } from './session';
-export { MAX_ROWS } from './families/query';
+export { MAX_ROWS, MAX_WORKING_ROWS } from './families/query';
 
 /**
  * Parses one command line.

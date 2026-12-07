@@ -8,8 +8,10 @@
  * happens on the way out: summarising, deleting, clearing, merging, splitting,
  * the statistics, and the housekeeping timer.
  *
- * The timer is the reason this file exists. `autoSummarize` is on by **default**,
- * so every `new ThreadManager()` opened a five-minute `setInterval` whose handle
+ * The timer is the reason this file exists. `autoSummarize` used to be on by
+ * **default** (it is off since ADR-020, decision of 2026-10-11, and the timer
+ * tests below ask for it), so every `new ThreadManager()` opened a five-minute
+ * `setInterval` whose handle
  * was thrown away — nothing could stop it, it held the manager and every message
  * in it reachable for the life of the process, and it kept the Node event loop
  * open so a CLI run would not exit. Confirmed by probe: one `setInterval` call
@@ -22,9 +24,10 @@
  */
 
 import { ThreadManager } from '../../../src/runtime/context/threading';
-import type {
-  ContextMessage,
-  ThreadConfig,
+import {
+  DEFAULT_THREAD_CONFIG,
+  type ContextMessage,
+  type ThreadConfig,
 } from '../../../src/runtime/memory/types';
 
 const T0 = Date.UTC(2026, 9, 10, 12, 0, 0);
@@ -66,7 +69,7 @@ describe('the housekeeping timer', () => {
   it('is opened once when autoSummarize is set', () => {
     expect(vi.getTimerCount()).toBe(0);
 
-    manage();
+    manage({ autoSummarize: true });
 
     // One timer, not one per thread and not none.
     expect(vi.getTimerCount()).toBe(1);
@@ -78,8 +81,15 @@ describe('the housekeeping timer', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('is not opened by default: a timer that writes fabricated summaries is opt-in', () => {
+    manage();
+
+    expect(DEFAULT_THREAD_CONFIG.autoSummarize).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('is stopped by dispose', () => {
-    const threads = manage();
+    const threads = manage({ autoSummarize: true });
     expect(vi.getTimerCount()).toBe(1);
 
     threads.dispose();
@@ -89,7 +99,7 @@ describe('the housekeeping timer', () => {
   });
 
   it('can be disposed twice', () => {
-    const threads = manage();
+    const threads = manage({ autoSummarize: true });
     threads.dispose();
 
     expect(() => threads.dispose()).not.toThrow();
@@ -97,7 +107,7 @@ describe('the housekeeping timer', () => {
   });
 
   it('releases the threads it was holding', () => {
-    const threads = manage();
+    const threads = manage({ autoSummarize: true });
     threads.createThread('Analyst');
 
     threads.dispose();
@@ -110,7 +120,7 @@ describe('the housekeeping timer', () => {
   });
 
   it('summarises an inactive thread when it fires, and nothing else', () => {
-    const threads = manage({ inactivityThreshold: 1_000 });
+    const threads = manage({ autoSummarize: true, inactivityThreshold: 1_000 });
     const idle = threads.createThread('Analyst');
     threads.addMessage(idle.id, message());
 
@@ -132,7 +142,7 @@ describe('the housekeeping timer', () => {
   });
 
   it('leaves an existing summary alone when it fires again', () => {
-    const threads = manage({ inactivityThreshold: 0 });
+    const threads = manage({ autoSummarize: true, inactivityThreshold: 0 });
     const thread = threads.createThread('Analyst');
     threads.addMessage(thread.id, message());
     const first = threads.summarizeThread(thread.id);

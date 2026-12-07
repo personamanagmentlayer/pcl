@@ -187,7 +187,7 @@ workflow DEVELOPMENT {
 ## Known Issues
 
 - Workspace symbols (global symbol search) is simplified
-- Code actions (quick fixes) are not yet implemented
+- Quick fixes exist for two diagnostics only (an unknown persona, an unbounded iteration); there are no refactorings
 - Rename refactoring is not yet implemented
 
 ## Release Notes

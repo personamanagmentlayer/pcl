@@ -138,28 +138,36 @@ node dist/cli/index.js check hello-persona.pcl
 
 ## Step 7: Try the REPL
 
-**Launch the interactive REPL** to experiment with PCL expressions:
+**Launch the interactive REPL** on the file you just wrote:
 
 ```bash
-npm run repl
-```
-
-or:
-
-```bash
-node dist/cli/index.js repl
+node dist/cli/index.js repl hello-persona.pcl
 ```
 
 **Try these commands**:
 
 ```
-pcl> let name = "Alice"
-pcl> let age = 30
-pcl> name
-"Alice"
-pcl> age + 10
-40
+pcl> /persona explain HELPER
+= HELPER — Provide helpful and friendly assistance
+  active:      false
+  tone/depth:  friendly / standard, verbosity normal
+  output:      prose
+  context:     standard, 0 message(s) held
+  model:       (provider default)
+  verified:    (nothing — this persona has no contract)
+  on violation: fail
+  constraints that are only instructions to the model:
+    · Be concise and respectful
+    · Ask clarifying questions
+pcl> persona Quick { intent: "Answer briefly" }
+✓ loaded
+pcl> /persona help
 ```
+
+A line starting with `/` is a command; anything else is PCL source, parsed and
+loaded into the session. There are no variables to set: `let name = "Alice"` is
+refused (`E_SEMANTIC_064`), because a `.pcl` file declares and holds no state.
+`.help` lists the REPL's own commands.
 
 Type `.exit` or press `Ctrl+C` twice to quit.
 
@@ -308,7 +316,7 @@ pcl-lite/
 
 ### 🔧 Language Reference
 
-- **Grammar**: `src/grammar/pcl.ebnf` - EBNF grammar specification
+- **Grammar**: `src/grammar/pcl.ebnf` - formal grammar (ISO EBNF), checked against the parser by `tests/grammar/ebnf-conformance.test.ts`
 - **AST**: `src/ast/index.ts` - AST node definitions
 - **Type System**: `src/types/index.ts` - Type definitions
 - **Semantic Rules**: `src/semantic/index.ts` - Type checking logic

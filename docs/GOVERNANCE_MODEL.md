@@ -2,14 +2,14 @@
 
 **PCL Standard Library v2.0.0**
 
-Comprehensive governance framework for AI personas using the PCL Standard Library, ensuring security, compliance, and auditability.
+A governance model for AI personas using the PCL Standard Library. It describes the controls PCL enforces today and the intent behind the rest; it ensures no compliance outcome.
 
 ## Table of Contents
 
 1. [Governance Overview](#governance-overview)
 2. [Risk Classification Framework](#risk-classification-framework)
 3. [Governance Levels](#governance-levels)
-4. [Compliance Integration](#compliance-integration)
+4. [Compliance and evidence](#compliance-and-evidence)
 5. [Tool Permission Model](#tool-permission-model)
 6. [Audit and Monitoring](#audit-and-monitoring)
 7. [Data Governance](#data-governance)
@@ -79,8 +79,8 @@ Comprehensive governance framework for AI personas using the PCL Standard Librar
 AI personas with expert capabilities require robust governance to:
 
 - **Prevent unauthorized actions** - Ensure personas only perform permitted operations
-- **Meet compliance requirements** - Align with ISO 42001, GDPR, SOC 2, HIPAA, etc.
-- **Enable audit trails** - Track all persona actions for security and compliance
+- **Produce evidence** - Provide controls and records an assessor can inspect (PCL makes no system compliant with any standard or regulation)
+- **Enable audit trails** - Record decisions as content-free events (see [the event stream](api/EVENTS.md))
 - **Manage risk** - Classify and control based on potential impact
 - **Enforce separation of duties** - Prevent single-persona execution of critical workflows
 
@@ -107,7 +107,7 @@ AI personas with expert capabilities require robust governance to:
 │              Pre-Execution Validation                    │
 │  1. Check risk classification                            │
 │  2. Verify tool permissions                              │
-│  3. Validate compliance requirements                     │
+│  3. Validate declared policy rules                          │
 │  4. Check approval status (if required)                  │
 └────────────────────┬────────────────────────────────────┘
                      │
@@ -125,7 +125,7 @@ AI personas with expert capabilities require robust governance to:
 │              Post-Execution Audit                        │
 │  - Record outcomes                                       │
 │  - Generate audit trail                                  │
-│  - Update compliance logs                                │
+│  - Update audit records                                    │
 │  - Notify stakeholders (if required)                     │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -301,14 +301,12 @@ persona "ProductionInfrastructureOps" {
 - Detailed activity logging
 - Manager approval required
 - Daily audit reviews
-- Compliance reporting
 
 **Critical Governance:**
 
 - Full audit trail (every action)
 - Dual authorization required
 - Real-time monitoring
-- Immediate compliance reporting
 - Separation of duties enforced
 
 ### Governance Level Configuration
@@ -336,171 +334,36 @@ persona "HighGovernanceDev" {
       alert_on_errors = true
       alert_recipients = ["security@company.com"]
     }
-
-    compliance {
-      frameworks = ["SOC 2", "ISO 27001"]
-      report_frequency = "daily"
-    }
   }
 }
 ```
 
-## Compliance Integration
+## Compliance and evidence
 
-### Supported Frameworks
+**PCL makes no system compliant; it provides mechanisms whose evidence is
+verifiable.** It holds no certification and claims conformance to no standard or
+regulation — not ISO/IEC 27001, 42001 or 23894, not SOC 2, not HIPAA, not the
+GDPR, not the EU AI Act, not an OWASP list, and no ARAL conformance profile. A
+framework names outcomes for an organisation and its processes; a language can
+only supply controls that an assessor can inspect and test.
 
-- **ISO 42001**: AI Management System
-- **ISO 27001**: Information Security
-- **GDPR**: EU Data Protection
-- **SOC 2**: Service Organization Controls
-- **HIPAA**: Healthcare Privacy
-- **PCI DSS**: Payment Card Security
-- **NIST CSF**: Cybersecurity Framework
-- **CCPA**: California Consumer Privacy
+An earlier version of this section listed those frameworks and showed
+`compliance { frameworks = [...] }` blocks. That syntax was never accepted by the
+parser, and listing a framework in a persona's file would have enforced nothing:
+a declaration that sounds like conformance and checks nothing is the failure this
+repository removed.
 
-### Compliance Mapping
+The mechanisms that exist, and the document that states each one's limits:
 
-**GDPR Compliance:**
+- **Resource access rules** — [Access control](guides/ACCESS-CONTROL.md)
+- **The lock** — [The lock](reference/LANGUAGE.md#the-lock)
+- **Contracts and constraints** — [Constraint Block](reference/LANGUAGE.md#constraint-block)
+- **Declared capabilities and tool policy** — [Declared capabilities](reference/LANGUAGE.md#declared-capabilities)
+- **Deterministic gates and run records** — [Governed execution](guides/GOVERNED-EXECUTION.md)
+- **The event stream** — [Events](api/EVENTS.md)
 
-```pcl
-persona "GDPRCompliantDataProcessor" {
-  skills = [
-    "stdlib/languages/python-expert",
-    "stdlib/data/postgresql-expert",
-    "stdlib/security/gdpr-expert"
-  ]
-
-  compliance {
-    frameworks = ["GDPR", "ISO 27001"]
-
-    data_protection {
-      data_classification = ["pii", "sensitive", "confidential"]
-      encryption_at_rest = true
-      encryption_in_transit = true
-      pseudonymization = true
-      anonymization = true
-    }
-
-    privacy {
-      right_to_access = true
-      right_to_erasure = true
-      right_to_portability = true
-      consent_management = true
-    }
-
-    security {
-      data_breach_notification = true
-      data_protection_impact_assessment = true
-      data_protection_officer = "dpo@company.com"
-    }
-  }
-
-  governance {
-    track_pii_access = true
-    pii_access_log = "s3://compliance-logs/pii-access/"
-    data_lineage = true
-  }
-}
-```
-
-**SOC 2 Compliance:**
-
-```pcl
-persona "SOC2CompliantDev" {
-  skills = [
-    "stdlib/cloud/aws-expert",
-    "stdlib/devops/kubernetes-expert",
-    "stdlib/security/soc2-expert"
-  ]
-
-  compliance {
-    frameworks = ["SOC 2 Type II"]
-
-    trust_services_criteria {
-      security = {
-        logical_access_controls = true
-        multi_factor_authentication = true
-        encryption = true
-      }
-
-      availability = {
-        monitoring = true
-        incident_response = true
-        disaster_recovery = true
-      }
-
-      confidentiality = {
-        data_classification = true
-        access_controls = true
-        encryption = true
-      }
-
-      processing_integrity = {
-        data_validation = true
-        error_handling = true
-        quality_monitoring = true
-      }
-    }
-  }
-
-  governance {
-    audit_required = true
-    audit_format = "soc2"
-    change_management = true
-    risk_assessment = true
-  }
-}
-```
-
-**HIPAA Compliance:**
-
-```pcl
-persona "HIPAACompliantHealthcareApp" {
-  skills = [
-    "stdlib/domains/healthcare-expert",
-    "stdlib/security/hipaa-expert",
-    "stdlib/data/postgresql-expert"
-  ]
-
-  compliance {
-    frameworks = ["HIPAA", "HITECH"]
-
-    administrative_safeguards = {
-      security_management_process = true
-      workforce_security = true
-      information_access_management = true
-      security_awareness_training = true
-    }
-
-    physical_safeguards = {
-      facility_access_controls = true
-      workstation_security = true
-      device_controls = true
-    }
-
-    technical_safeguards = {
-      access_control = true
-      audit_controls = true
-      integrity_controls = true
-      transmission_security = true
-    }
-
-    phi_protection = {
-      encryption = true
-      minimum_necessary = true
-      de_identification = true
-      business_associate_agreements = true
-    }
-  }
-
-  governance {
-    risk_classification = "critical"
-    track_phi_access = true
-    breach_notification = true
-    audit_retention_years = 6
-  }
-}
-```
+The same list, with what each gives an assessor, is in
+[Standards and compliance](FEATURES.md#standards-and-compliance).
 
 ## Tool Permission Model
 
@@ -636,32 +499,33 @@ class PermissionEnforcer:
 
 ## Audit and Monitoring
 
-### Audit Trail Requirements
+### The sealed audit log
 
-**Standard Audit:**
+What exists, and is applied: a hash-chained audit log the runtime writes
+**before** each governed effect, sealed by `pcl audit seal` with the persona
+signing keys and checked by `pcl audit verify`. A persona declares what it
+needs journalled with the ARAL section
+`audit: { auditability: { audit_level, record_tool_calls } }`:
 
-- Tool invocations
-- File access (read/write)
-- API calls
-- Errors and exceptions
+| `audit_level` | Journalled                                                                                                                                                           |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"none"`      | nothing the persona asks for itself (the host's floor still applies)                                                                                                 |
+| `"standard"`  | capability calls, access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, lifecycle, workflow ends |
+| `"full"`      | every event but `error`, model calls and messages included — as digests                                                                                              |
 
-**Enhanced Audit:**
+An entry never carries a prompt, a response, a capability's arguments or
+result, or a user id in clear (a user is a keyed pseudonym). When an entry
+cannot be written, the effect does not happen. The full description — fail
+closed, what the seal guarantees and what it does not, retention — is the
+[audit log guide](guides/AUDIT-LOG.md).
 
-- All of standard audit
-- Data accessed (what, when, why)
-- User interactions
-- Performance metrics
-- Resource usage
+The tiers below (standard / enhanced / full with file, API and input/output
+logs) and the format that follows are **not** what PCL records: they describe
+a design that was never built, and the format shows arguments and a user id in
+clear, which the log refuses to hold. They are kept as the record of that
+design, not as a specification.
 
-**Full Audit:**
-
-- All of enhanced audit
-- Complete input/output logs
-- Execution traces
-- Model decisions
-- Real-time streaming
-
-### Audit Log Format
+### Audit Log Format (historical design, not implemented)
 
 ```json
 {
@@ -680,8 +544,7 @@ class PermissionEnforcer:
   "risk_level": "medium",
   "governance_checks": {
     "permission_verified": true,
-    "approval_status": "approved",
-    "compliance_validated": true
+    "approval_status": "approved"
   },
   "metadata": {
     "git_branch": "feature/new-feature",
@@ -714,7 +577,7 @@ persona "MonitoredDev" {
         {
           condition = "pii_access"
           severity = "medium"
-          notify = ["compliance@company.com"]
+          notify = ["privacy@company.com"]
           log = "pii-access-log"
         }
       ]
@@ -748,7 +611,7 @@ persona "DataGovernedDev" {
       "public" = "all"
       "internal" = "employees"
       "confidential" = "need_to_know"
-      "pii" = "gdpr_compliant_only"
+      "pii" = "need_to_know_with_justification"
       "sensitive" = "dual_authorization"
       "restricted" = "security_clearance"
     }
@@ -789,11 +652,6 @@ persona "PIIAwareDev" {
       require_justification = true
       mask_in_logs = true
       encrypt_storage = true
-    }
-
-    compliance = {
-      gdpr_article_32 = true
-      ccpa_section_1798_100 = true
     }
   }
 }
@@ -894,11 +752,6 @@ environments:
     risk_classification: 'critical'
     governance_level: 'critical'
     dual_authorization: true
-
-compliance_frameworks:
-  - 'ISO 27001'
-  - 'SOC 2 Type II'
-  - 'GDPR'
 ```
 
 ### Step 2: Implement Governance Checks
@@ -957,11 +810,9 @@ monitoring_config = {
 - Review [Skills Integration Guide](skills/SKILLS_INTEGRATION_GUIDE.md) for skill loading
 - Read [Persona Building Guide](PERSONA_BUILDING_GUIDE.md) for composition patterns
 - Study [Example Personas](../examples/personas/) for governance implementations
-- Compliance templates are **not shipped**: `templates/compliance/` does not exist. The compliance blocks they would fill belong to phase 4.3, dated 2027
 
 ## Support
 
 - Issues: <https://github.com/your-org/pcl/issues>
 - Security: <security@your-org.com>
-- Compliance: <compliance@your-org.com>
 - Documentation: <https://pcl.dev/docs/governance>

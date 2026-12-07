@@ -73,19 +73,20 @@ npm run gen examples/personas/simple-assistant.pcl --target json
 Start the PCL HTTP server to use personas via REST API:
 
 ```bash
-# Start server (default port 3000)
-node dist/http/server.js
+# Start the registry server (binds 127.0.0.1:3000; set JWT_SECRET, or NODE_ENV=development to relax that)
+pcl serve http
 
-# Or specify custom port
-PORT=8080 node dist/http/server.js
+# Or specify a custom port
+pcl serve http --port 8080
 ```
 
-Then make requests:
+Then make requests (stores are in memory: users, artifacts and versions vanish when the server stops):
 
 ```bash
-curl -X POST http://localhost:3000/api/personas/Helper/process \
-  -H "Content-Type: application/json" \
-  -d '{"message": "Hello, how are you?"}'
+# Published artifacts are readable anonymously
+curl http://localhost:3000/api/v1/artifacts
+
+# Interactive API documentation: http://localhost:3000/docs
 ```
 
 ### Option 5: Use the Node.js SDK

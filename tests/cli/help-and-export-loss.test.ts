@@ -22,7 +22,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
@@ -166,8 +166,9 @@ describe('pcl gen -t prompt --prompt-style', () => {
         '--prompt-style',
         'bogus'
       );
-      expect(run.code).toBe(1);
-      expect(run.stderr).toContain('Unknown --prompt-style');
+      // A usage error, refused by the command line before the file is read.
+      expect(run.code).toBe(2);
+      expect(run.stderr).toContain('does not accept "bogus" for --prompt-style');
       expect(run.stderr).toContain('generic, claude, openai, gemini');
     },
     TIMEOUT
@@ -175,11 +176,13 @@ describe('pcl gen -t prompt --prompt-style', () => {
 });
 
 describe('pcl gen to a document target', () => {
+  // A property the document schema has no key for is still unwritable. (A
+  // `fn` was the example once — it is a capability now, carried by every
+  // document target — and then a nested persona, which no longer compiles:
+  // E_SEMANTIC_126, see the test below.)
   const WITH_METHOD = `persona Assistant {
   intent: "help"
-  fn assist(input: String) -> String {
-    return input
-  }
+  favourite_colour: "blue"
 }
 `;
 
@@ -204,10 +207,59 @@ describe('pcl gen to a document target', () => {
       );
 
       expect(run.code).toBe(0);
-      expect(run.stderr).toContain('fn assist');
+      expect(run.stderr).toContain('property favourite_colour');
       expect(run.stderr).toContain(`${label} has no spelling for`);
       // On stderr, never stdout: the output is piped into files and tools.
       expect(run.stdout).not.toContain('warning');
+    },
+    TIMEOUT
+  );
+
+  it(
+    'refuses a nested persona rather than exporting the outer one without it (E_SEMANTIC_126)',
+    async () => {
+      // It used to export with a "nested persona Helper" warning: the export
+      // was honest, but the source compiled clean and `Helper` existed nowhere
+      // — not in the runtime, not in any target. It no longer compiles.
+      const run = await cli(
+        withSource(
+          'persona Assistant {\n  intent: "help"\n  persona Helper {\n    intent: "assist"\n  }\n}\n'
+        ),
+        'gen',
+        'p.pcl',
+        '-t',
+        'yaml'
+      );
+      expect(run.code).toBe(1);
+      expect(run.stderr + run.stdout).toContain('E_SEMANTIC_126');
+      expect(run.stderr + run.stdout).toContain(
+        'a persona cannot be declared inside another persona'
+      );
+      expect(run.stdout).not.toContain('Assistant:');
+    },
+    TIMEOUT
+  );
+
+  it(
+    'carries a fn as a capability and its grant, without a warning',
+    async () => {
+      const dir = withSource(
+        'persona Assistant {\n  intent: "help"\n  fn assist(input: String) -> { out: String }\n}\n'
+      );
+      writeFileSync(join(dir, 'pcl.json'), '{"name":"p","version":"1.0.0"}');
+      mkdirSync(join(dir, 'capabilities'));
+      writeFileSync(
+        join(dir, 'capabilities', 'assist.mjs'),
+        'export default async () => ({ out: "x" });\n'
+      );
+
+      const run = await cli(dir, 'gen', 'p.pcl', '-t', 'yaml');
+      expect(run.code).toBe(0);
+      expect(run.stderr).not.toContain('warning');
+      expect(run.stdout).toContain('capabilities:\n      - assist');
+      expect(run.stdout).toContain(
+        '  assist:\n    spelling: fn\n    owner: Assistant\n    input:\n      input: String'
+      );
     },
     TIMEOUT
   );

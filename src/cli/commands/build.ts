@@ -3,10 +3,10 @@
  * Build PCL projects according to pcl.json configuration
  */
 
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, watch as watchDirectory } from 'fs';
 import { mkdir, readFile, writeFile } from 'fs/promises';
 import { glob } from 'glob';
-import { basename, dirname, join, relative } from 'path';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 import type { PersonaDeclaration } from '../../ast';
 import type { BuildTarget, PCLPackage } from '../../build/package-format.js';
 import { validatePackage } from '../../build/package-format.js';
@@ -17,9 +17,9 @@ import {
   generatePrompt,
   generateTypeScript,
 } from '../../codegen';
-import { parseSource } from '../../loader';
-import { analyze } from '../../semantic';
-import { implementationsFrom } from '../../capabilities/analysis-resolver';
+import { programAsLoaded } from '../../compose/loaded-program';
+import { loadProgramFile } from '../../loader/program-loader';
+import { ErrorCode } from '../../types';
 import {
   findProjectManifest,
   findProjectRoot,
@@ -41,10 +41,95 @@ interface BuildOptions {
   minify?: boolean;
 }
 
+/** What one build did, and where a watch looks. */
+interface BuildRun {
+  readonly failed: number;
+  /** The project's source directory, absolute. */
+  readonly source: string;
+  /** The project's output directory, absolute. */
+  readonly output: string;
+}
+
 /**
- * Build PCL project
+ * Build PCL project. With `watch`, build once, then again after every change
+ * under the source directory, until the process is interrupted.
+ *
+ * `--watch` was accepted and documented, and the command exited after its
+ * first build: the option did nothing.
  */
 export async function buildCommand(options: BuildOptions = {}): Promise<void> {
+  const run = await buildOnce(options);
+  if (!options.watch) {
+    if (run.failed > 0) process.exit(1);
+    return;
+  }
+  await rebuildOnChange(run, options);
+}
+
+/** Milliseconds of quiet before a rebuild: an editor's save is several events. */
+const WATCH_SETTLE_MS = 150;
+
+async function rebuildOnChange(
+  first: BuildRun,
+  options: BuildOptions
+): Promise<void> {
+  console.log(color('dim', `\nWatching ${first.source} — Ctrl+C to stop`));
+
+  let timer: NodeJS.Timeout | undefined;
+  let running = false;
+  let again = false;
+
+  // One build at a time: a change during a build queues one more, never a
+  // second build writing the same files concurrently.
+  const rebuild = async (): Promise<void> => {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        again = false;
+        console.log(color('dim', '\nChange detected, rebuilding...'));
+        await buildOnce(options);
+      } while (again);
+    } catch (error) {
+      console.error(
+        color(
+          'red',
+          `Rebuild failed: ${error instanceof Error ? error.message : String(error)}`
+        )
+      );
+    } finally {
+      running = false;
+    }
+  };
+
+  const outputPrefix = first.output + sep;
+  const watcher = watchDirectory(
+    first.source,
+    { recursive: true },
+    (_event, name) => {
+      // An output directory inside the source one would rebuild on its own
+      // writes, forever.
+      if (name !== null && resolve(first.source, name).startsWith(outputPrefix)) {
+        return;
+      }
+      clearTimeout(timer);
+      timer = setTimeout(() => void rebuild(), WATCH_SETTLE_MS);
+    }
+  );
+
+  await new Promise<void>((stop) => {
+    process.once('SIGINT', () => {
+      clearTimeout(timer);
+      watcher.close();
+      stop();
+    });
+  });
+}
+
+async function buildOnce(options: BuildOptions): Promise<BuildRun> {
   // Found by walking up, like `git` and `npm`: building from a subdirectory
   // of a project used to report `pcl.json not found`, and the source and
   // output directories are relative to the **project root**, not to wherever
@@ -108,6 +193,7 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
 
   const srcDir = pkg.build?.srcDir || 'src';
   const outDir = pkg.build?.outDir || 'dist';
+  const roots = { source: resolve(cwd, srcDir), output: resolve(cwd, outDir) };
   const minify = pkg.build?.minify === true;
   const skipTypeCheck = pkg.build?.skipTypeCheck === true;
   const strict = pkg.build?.strict === true;
@@ -143,7 +229,7 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
 
   if (files.length === 0) {
     console.log(color('yellow', 'No PCL files found in src/'));
-    return;
+    return { failed: 0, ...roots };
   }
 
   console.log(color('dim', `Found ${files.length} file(s) to build`));
@@ -161,77 +247,97 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
     }
 
     try {
-      // Parse file
+      // Parse, resolve imports and analyse — `pcl check`'s loader, so a file
+      // builds exactly when it checks (ADR-037 D8). Every file of the build
+      // is an entry: a library file builds its own artefacts.
       const source = await readFile(inputPath, 'utf-8');
-      const parseResult = parseSource(source, { file: relativePath });
+      const loaded = loadProgramFile(inputPath, source, {
+        display: relativePath,
+      });
 
-      if (!parseResult.ok) {
+      const unreadable = loaded.files.filter((loadedFile) => !loadedFile.analysed);
+      if (unreadable.length > 0) {
         console.error(color('red', `✗ ${relativePath}: Parse error`));
-        for (const error of parseResult.error) {
-          console.error(color('red', `    ${error.message}`));
+        for (const loadedFile of unreadable) {
+          for (const error of loadedFile.errors) {
+            console.error(
+              color('red', `    ${loadedFile.display}: ${error.message}`)
+            );
+          }
         }
         errorCount++;
         continue;
       }
 
-      const program = parseResult.value.program;
-
       // `pcl build` parsed and generated without ever analysing: it shipped
       // artefacts from a program `pcl check` would have refused. That is also
       // what made `strict` and `skipTypeCheck` inert — there was no type check
-      // for them to configure.
+      // for them to configure. `skipTypeCheck` never skips an import that did
+      // not resolve: the program would be missing what it names.
+      const errors = loaded.files.flatMap((loadedFile) =>
+        loadedFile.errors.map((error) => ({ file: loadedFile.display, error }))
+      );
+      const warnings = loaded.files.flatMap((loadedFile) =>
+        loadedFile.warnings.map((warning) => ({
+          file: loadedFile.display,
+          warning,
+        }))
+      );
+      const blocking = skipTypeCheck
+        ? errors.filter(({ error }) => isImportFailure(error.code))
+        : errors;
       if (!skipTypeCheck) {
-        // Every file of one build sits in one project, but each is asked from
-        // its own directory, as `pcl check` asks it: the two must agree.
-        const implementations = implementationsFrom(dirname(inputPath));
-        if (!implementations.ok) {
-          console.error(
-            color('red', `✗ ${relativePath}: ${implementations.error}`)
-          );
-          errorCount++;
-          continue;
-        }
-        const analysis = analyze(program, {
-          source: relativePath,
-          capabilityImplementations: implementations.resolver,
-        });
-        const diagnostics = analysis.ok
-          ? analysis.value
-          : { errors: analysis.error, warnings: [] };
-
-        for (const warning of diagnostics.warnings) {
-          console.error(
-            color('yellow', `  ${relativePath}: ${warning.message}`)
-          );
-        }
-        for (const error of diagnostics.errors) {
-          console.error(color('red', `  ${relativePath}: ${error.message}`));
-        }
-
-        const refused =
-          diagnostics.errors.length > 0 ||
-          (strict && diagnostics.warnings.length > 0);
-        if (refused) {
-          console.error(
-            color(
-              'red',
-              `✗ ${relativePath}: ${diagnostics.errors.length} error(s)` +
-                (strict
-                  ? `, ${diagnostics.warnings.length} warning(s) under strict`
-                  : '')
-            )
-          );
-          errorCount++;
-          continue;
+        for (const { file: from, warning } of warnings) {
+          console.error(color('yellow', `  ${from}: ${warning.message}`));
         }
       }
+      for (const { file: from, error } of blocking) {
+        console.error(color('red', `  ${from}: ${error.message}`));
+      }
+      const refused =
+        blocking.length > 0 ||
+        (!skipTypeCheck && strict && warnings.length > 0);
+      if (refused) {
+        console.error(
+          color(
+            'red',
+            `✗ ${relativePath}: ${blocking.length} error(s)` +
+              (strict && !skipTypeCheck
+                ? `, ${warnings.length} warning(s) under strict`
+                : '')
+          )
+        );
+        errorCount++;
+        continue;
+      }
+
+      // The prompt target writes the entry's own personas (ADR-037 D8).
+      const own = new Set(
+        loaded.entry.program
+          ? programAsLoaded(loaded.entry.program)
+              .statements.filter(
+                (statement): statement is PersonaDeclaration =>
+                  statement.kind === 'PersonaDeclaration'
+              )
+              .map((persona) => persona.id.name)
+          : []
+      );
 
       // Build for each target
       for (const target of targets) {
-        await buildTarget(program, relativePath, target, cwd, srcDir, outDir, {
-          ...options,
-          minify,
-        });
+        await buildTarget(
+          loaded.program,
+          relativePath,
+          target,
+          cwd,
+          srcDir,
+          outDir,
+          {
+            ...options,
+            minify,
+          },
+          own
+        );
       }
 
       console.log(color('green', `✓ ${relativePath}`));
@@ -255,9 +361,22 @@ export async function buildCommand(options: BuildOptions = {}): Promise<void> {
     )
   );
 
-  if (errorCount > 0) {
-    process.exit(1);
-  }
+  return { failed: errorCount, ...roots };
+}
+
+/** A code that says an `import` did not resolve (ADR-037). */
+function isImportFailure(code: string): boolean {
+  return (
+    [
+      ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
+      ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
+      ErrorCode.SEMANTIC_IMPORT_CYCLE,
+      ErrorCode.SEMANTIC_IMPORT_NOT_EXPORTED,
+      ErrorCode.SEMANTIC_IMPORT_FORM_REFUSED,
+      ErrorCode.SEMANTIC_IMPORT_NAME_COLLISION,
+      ErrorCode.SEMANTIC_IMPORT_FAILED,
+    ] as readonly string[]
+  ).includes(code);
 }
 
 /**
@@ -270,7 +389,8 @@ async function buildTarget(
   cwd: string,
   srcDir: string,
   outDir: string,
-  options: BuildOptions
+  options: BuildOptions,
+  own: ReadonlySet<string>
 ): Promise<void> {
   const baseName = basename(relativePath, '.pcl');
   const dirName = dirname(relativePath);
@@ -282,7 +402,7 @@ async function buildTarget(
     case 'prompt': {
       // Generate prompt for each persona
       const personas = program.statements.filter(
-        (s: any) => s.kind === 'PersonaDeclaration'
+        (s: any) => s.kind === 'PersonaDeclaration' && own.has(s.id.name)
       );
 
       if (personas.length === 0) {

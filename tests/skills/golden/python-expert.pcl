@@ -1,0 +1,11 @@
+skill python_expert {
+  description: "Python help: review, refactor and explain \"idiomatic\" code"
+  instructions: "# Python expert\n\nReview code for `correctness`, then style. Quote \"names\" as written;\na template such as ${name} is text, and so is C:\\path — façade, ✓.\n\n### Format a list\n\n```\nprint(sorted(items))\n```"
+  category: "language"
+  tools: ["Read", "Grep", "Bash(git add:*)"]
+  dependencies: ["code-review", "testing"]
+  examples: [
+    { description: "Format a list", code: "print(sorted(items))" },
+    { description: "Read a file", code: "with open(path) as f:\n    data = f.read()" },
+  ]
+}

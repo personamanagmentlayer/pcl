@@ -1,0 +1,23 @@
+---
+title: Deployment approval flow (activity view)
+config:
+  look: classic
+  theme: default
+---
+flowchart TB
+    accTitle: Deployment approval flow
+    accDescr: A change is built and tested; risky changes need manual approval before production; failures roll back.
+    start([Change merged]) --> build[Build and sign artefact]
+    build --> tests{Tests pass?}
+    tests -->|no| fix[Open fix ticket] --> stop([Stop])
+    tests -->|yes| risk{Risk class R3+?}
+    risk -->|yes| approve[/Manual approval by owner/]
+    risk -->|no| deploy
+    approve --> deploy[Deploy to production]
+    deploy --> health{Health checks green\nfor 10 min?}
+    health -->|yes| done([Done])
+    health -->|no| rollback[Automatic rollback] --> stop
+    subgraph legend["Legend"]
+        direction LR
+        l1([Start / end]) ~~~ l2[Action] ~~~ l3{Decision} ~~~ l4[/Manual step/]
+    end

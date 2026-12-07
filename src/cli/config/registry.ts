@@ -31,9 +31,26 @@ export interface BackendConfig {
   port?: number;
   database?: string;
   user?: string;
+  /**
+   * Never honoured: a configuration that carries a password is refused.
+   *
+   * Declared only so a file written by an earlier `pcl registry init` — which
+   * stored the password here in clear text, and printed it — is recognised
+   * and refused rather than silently used. The password comes from
+   * {@link REGISTRY_PASSWORD_ENV}.
+   */
   password?: string;
   max?: number;
 }
+
+/**
+ * The environment variable the PostgreSQL password is read from.
+ *
+ * Never an argument (it lands in the shell history and the process list,
+ * CWE-214) and never the configuration file (it is plain JSON in the home or
+ * project directory, and `pcl registry init` printed it).
+ */
+export const REGISTRY_PASSWORD_ENV = 'PCL_REGISTRY_PASSWORD';
 
 export interface CLIRegistryConfig {
   default?: string;
@@ -232,6 +249,16 @@ export async function createBackend(backendName?: string): Promise<IBackend> {
     );
   }
 
+  return createBackendFromConfig(config);
+}
+
+/**
+ * A backend from its configuration, whether or not it is saved yet:
+ * `pcl registry init` tests the backend it is about to save with this.
+ */
+export async function createBackendFromConfig(
+  config: BackendConfig
+): Promise<IBackend> {
   switch (config.type) {
     case 'memory':
       return new MemoryBackend();
@@ -269,13 +296,18 @@ export async function createBackend(backendName?: string): Promise<IBackend> {
       if (!config.host || !config.database) {
         throw new Error('PostgreSQL backend requires host and database');
       }
+      if (config.password !== undefined) {
+        throw new Error(
+          `The registry configuration stores a database password in plain text. Remove "password" from it and set ${REGISTRY_PASSWORD_ENV} instead.`
+        );
+      }
 
       return new PostgreSQLBackend({
         host: config.host,
         port: config.port || 5432,
         database: config.database,
         user: config.user || 'pcl_user',
-        password: config.password || '',
+        password: process.env[REGISTRY_PASSWORD_ENV] ?? '',
         max: config.max || 20,
       });
     }

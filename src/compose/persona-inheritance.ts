@@ -14,19 +14,83 @@
  */
 
 import type * as AST from '../ast';
+import { accessPolicyFromDeclaration } from '../access/from-ast';
+import { narrowAccessPolicy, type WidenedAccess } from '../access/narrow';
+import type { AccessPolicy } from '../access/policy';
+import { atLeast, strictest } from '../audit/policy';
 import {
   extractAralEnforcement,
   type AralConstraint,
   type AralEnforcement,
   type AralToolPolicy,
 } from '../semantic/aral-persona';
-import type { Span } from '../types';
+import { ErrorCode, type ErrorCodeType, type RiskLevel, type Span } from '../types';
+import { ownRisk, riskRank, type DeclaredRisk } from './risk';
+import {
+  narrowApproval,
+  ownApproval,
+  type ApprovalPolicy,
+  type RelaxedApproval,
+} from './approval';
+import {
+  describeSignature,
+  implementationKey,
+  shapeDifference,
+  toolNameOf,
+  type CapabilityLookups,
+  type ShapeDifference,
+} from './capability-identity';
 
-/** Resolves a persona name to its declaration, or null when none is declared. */
-export type PersonaLookup = (name: string) => AST.PersonaDeclaration | null;
+/**
+ * Resolves a persona name to its declaration, or null when none is declared.
+ *
+ * `from` is the declaration whose `extends` names it. A loaded program has one
+ * namespace, so the runtime and the targets ignore it; the analyzer needs it,
+ * because a declaration that came in through an `import` names things of its
+ * own file, which the importing file cannot see (ADR-037 D6).
+ */
+export type PersonaLookup = (
+  name: string,
+  from: AST.PersonaDeclaration
+) => AST.PersonaDeclaration | null;
 
-/** Resolves an interface name to its declaration (ADR-010 D6). */
-export type InterfaceLookup = (name: string) => AST.InterfaceDeclaration | null;
+/**
+ * Resolves an interface name to its declaration (ADR-010 D6). `from` is the
+ * persona whose `implements`, or the interface whose `extends`, names it — the
+ * same reason `PersonaLookup` carries one (ADR-037 D6).
+ */
+export type InterfaceLookup = (
+  name: string,
+  from: AST.PersonaDeclaration | AST.InterfaceDeclaration
+) => AST.InterfaceDeclaration | null;
+
+/** Where an effective capability came from (ADR-040). */
+export interface CapabilitySource {
+  readonly kind: 'own' | 'parent' | 'interface';
+  /** The persona itself, its parent, or the interface it names. */
+  readonly name: string;
+}
+
+/**
+ * One capability a persona may invoke, after inheritance (ADR-040).
+ *
+ * `tool` is what the model, the tool policy, `access`, `approval` and the audit
+ * read; `key` is which implementation runs — they differ exactly when an
+ * interface declares the capability or the persona overrides one.
+ */
+export interface EffectiveCapability {
+  readonly tool: string;
+  readonly key: string;
+  /** The `capabilities: [...]` entry that granted it, or null for an interface's `fn`. */
+  readonly reference: AST.TypeReference | null;
+  /** The declaration it resolves to, or null when nothing declares it. */
+  readonly declaration: AST.CapabilityDeclaration | null;
+  readonly from: CapabilitySource;
+  /** The persona's own `fn` replacing one it inherits. */
+  readonly redefines: boolean;
+  /** The keys it replaces, when it redefines — for `explain` and hover. */
+  readonly replaces: readonly string[];
+}
 
 /**
  * A member of the effective persona, with where it came from.
@@ -85,6 +149,107 @@ export type InheritanceProblem =
       readonly key: string;
       readonly parent: string;
       readonly span: Span;
+    }
+  /**
+   * The child declares a weaker audit than an ancestor (ADR-029 D6,
+   * `E_SEMANTIC_089`). Refused, never strengthened in silence: the file would
+   * read as journalling less than it does.
+   */
+  | {
+      readonly kind: 'relaxed-audit';
+      readonly parent: string;
+      readonly detail: string;
+      readonly span: Span;
+    }
+  /**
+   * A child's access rule reaches beyond its ancestor's (ADR-015 D8,
+   * `E_SEMANTIC_072`). Refused, never intersected, for the reason a widened
+   * tool policy is.
+   */
+  /**
+   * The child declares a lower risk level than an ancestor (ADR-030,
+   * `E_SEMANTIC_092`): a level composes upward only.
+   */
+  | {
+      readonly kind: 'lowered-risk';
+      readonly parent: string;
+      readonly parentLevel: RiskLevel;
+      readonly level: RiskLevel;
+      readonly span: Span;
+    }
+  | {
+      /**
+       * A child relaxing an inherited approval (ADR-031, `E_SEMANTIC_096`): a
+       * longer wait or another role. Refused, never obeyed.
+       */
+      readonly kind: 'relaxed-approval';
+      readonly relaxed: RelaxedApproval;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'relaxed-lock';
+      /** The ancestor whose `lock` the persona declares away. */
+      readonly parent: string;
+      readonly span: Span;
+    }
+  | {
+      readonly kind: 'widened-access-rule';
+      readonly widened: WidenedAccess;
+      readonly span: Span;
+    }
+  /**
+   * Two implementations reach one tool name and nothing chooses between them
+   * (ADR-040 D4, `E_SEMANTIC_129`). `owner` is the persona or interface
+   * that inherits both.
+   */
+  | {
+      readonly kind: 'capability-conflict';
+      readonly owner: string;
+      readonly tool: string;
+      readonly sources: readonly { readonly via: string; readonly key: string }[];
+      readonly span: Span;
+    }
+  /**
+   * A `fn` redefining an inherited one with another shape (ADR-040 D3,
+   * `E_SEMANTIC_130`) — the one thing that tells an override from a clash,
+   * since an override carries no marker.
+   */
+  | {
+      readonly kind: 'redefinition-shape';
+      readonly owner: string;
+      readonly tool: string;
+      readonly inheritedKey: string;
+      readonly via: string;
+      readonly own: string;
+      readonly inherited: string;
+      readonly difference: ShapeDifference;
+      readonly span: Span;
+    }
+  /** `implements X` or `interface I extends X` naming no interface (`E_SEMANTIC_036`). */
+  | {
+      readonly kind: 'unknown-interface';
+      readonly owner: string;
+      readonly name: string;
+      readonly span: Span;
+    }
+  /** `interface A extends B` / `B extends A` (`E_SEMANTIC_032`). */
+  | {
+      readonly kind: 'interface-cycle';
+      readonly owner: string;
+      readonly chain: readonly string[];
+      readonly span: Span;
+    }
+  /**
+   * `capabilities: [Searchable::search]` written by a persona that does not
+   * inherit that key (`E_SEMANTIC_042`): an owned key is granted by
+   * `implements` or `extends`, never by naming it.
+   */
+  | {
+      readonly kind: 'unowned-capability';
+      readonly owner: string;
+      readonly key: string;
+      readonly declaredBy: string;
+      readonly span: Span;
     };
 
 /** What a persona is, after inheritance. Contracts are never inherited (D2). */
@@ -104,6 +269,41 @@ export interface EffectivePersona {
   readonly inheritedContracts: readonly InheritedContract[];
   /** ARAL enforcement, merged so that an inherited boundary narrows (D5). */
   readonly enforcement: AralEnforcement;
+  /**
+   * The access policy the persona runs under, narrowed across its ancestry
+   * (ADR-015 D8), or null when nothing in the chain declares `access { }`.
+   *
+   * The `access { }` member itself is **not** among `members` for an
+   * ancestor: it is not unioned or overridden like a block, it is narrowed,
+   * and this field is that narrowing. Every consumer reads it here.
+   */
+  readonly access: AccessPolicy | null;
+  /**
+   * The seal the persona runs under (ADR-016 D1, D3), or null. A lock anywhere
+   * in the ancestry seals every descendant: the seal is part of the frame, and
+   * a boundary only narrows. `from` names the persona that declared it.
+   */
+  readonly lock: PersonaLock | null;
+  /**
+   * The risk level the persona runs under (ADR-030), its own or the nearest
+   * ancestor's, or null when the chain declares none (no requirement, D25).
+   */
+  readonly risk: DeclaredRisk | null;
+  /**
+   * What the persona may not do without a human's decision (ADR-031), its own
+   * and its ancestors', narrowed — or null when nothing in the chain declares
+   * `approval { }`. Like `access`, the block reaches a child through this
+   * field and never as an inherited member.
+   */
+  readonly approvals: ApprovalPolicy | null;
+  /**
+   * What the persona may invoke (ADR-040): its own grants in declaration
+   * order, then its parent's, then each interface's in clause order — the
+   * order the model is offered tools in, stable across runs. The
+   * `capabilities: [...]` member is not among `members`: this is its one
+   * reading, so no consumer can count a grant twice or miss an inherited one.
+   */
+  readonly capabilities: readonly EffectiveCapability[];
   readonly problems: readonly InheritanceProblem[];
 }
 
@@ -117,7 +317,93 @@ const CONTRACT_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
   'PersonaVerifyDeclaration',
   'PersonaOnViolationDeclaration',
   'PersonaOnStreamDeclaration',
+  // Not a contract, but not inherited as a member either: an ancestor's access
+  // reaches the child through `narrowAccessPolicy`, as `EffectivePersona.access`.
+  'PersonaAccessDeclaration',
+  // The same for approval (ADR-031): through `narrowApproval`, as
+  // `EffectivePersona.approvals`.
+  'PersonaApprovalDeclaration',
 ]);
+
+/**
+ * Members read through a field of their own rather than as members, the
+ * persona's own included: `capabilities: [...]` becomes
+ * `EffectivePersona.capabilities` (ADR-040).
+ */
+const RESOLVED_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
+  'PersonaCapabilitiesDeclaration',
+]);
+
+/** `autonomous: …` — a member never inherited (ADR-030 D24). */
+function isAutonomyMember(member: AST.PersonaMember): boolean {
+  return (
+    member.kind === 'PropertyDeclaration' &&
+    (member as AST.PropertyDeclaration).name.name === 'autonomous'
+  );
+}
+
+/** A persona's seal: the declared reason, and who declared it (ADR-016). */
+export interface PersonaLock {
+  /** `lock: "…"`, or null for a bare `lock: true`. */
+  readonly reason: string | null;
+  /** The ancestor that declared it, or null for the persona's own. */
+  readonly from: string | null;
+}
+
+/**
+ * What one persona's own `lock` property says: sealed with a reason (or none),
+ * explicitly unsealed (`lock: false`), a value that means nothing, or absent.
+ *
+ * `malformed` is the analyzer's to report (`E_SEMANTIC_073`); for an AST that
+ * skipped it, the runtime reads a malformed lock as **sealed** — the
+ * fail-closed reading of a lock nobody can parse.
+ */
+export function ownLock(
+  decl: AST.PersonaDeclaration
+):
+  | { readonly state: 'locked'; readonly reason: string | null }
+  | { readonly state: 'unlocked' }
+  | { readonly state: 'malformed' }
+  | null {
+  const declared = decl.body.members.filter(
+    (member): member is AST.PropertyDeclaration =>
+      member.kind === 'PropertyDeclaration' &&
+      (member as AST.PropertyDeclaration).name.name === 'lock'
+  );
+  if (declared.length === 0) return null;
+  if (declared.length > 1) return { state: 'malformed' };
+  const value = declared[0]!.initializer;
+  if (value?.kind === 'StringLiteral') {
+    const reason = (value as AST.StringLiteral).value.trim();
+    return reason === '' ? { state: 'malformed' } : { state: 'locked', reason };
+  }
+  if (value?.kind === 'BooleanLiteral') {
+    return (value as AST.BooleanLiteral).value
+      ? { state: 'locked', reason: null }
+      : { state: 'unlocked' };
+  }
+  return { state: 'malformed' };
+}
+
+/**
+ * The access policy one persona declares itself, or null.
+ *
+ * Problems in the declaration are the analyzer's to report with spans; here
+ * only the policy is read, so a malformed rule is simply absent from what
+ * narrowing compares (and the runtime refuses the persona at load).
+ */
+export function ownAccessPolicy(
+  decl: AST.PersonaDeclaration,
+  from: string | null = null
+): AccessPolicy | null {
+  const member = decl.body.members.find(
+    (entry) => entry.kind === 'PersonaAccessDeclaration'
+  );
+  return member
+    ? accessPolicyFromDeclaration(member as AST.PersonaAccessDeclaration, from)
+        .policy
+    : null;
+}
 
 function referenceName(reference: AST.TypeReference): string {
   return reference.typeName.parts.map((part) => part.name).join('::');
@@ -131,6 +417,10 @@ function memberKey(member: AST.PersonaMember): string | null {
       return `method:${(member as AST.MethodDeclaration).name.name}`;
     case 'HookDeclaration':
       return `hook:${(member as AST.HookDeclaration).hookType}`;
+    case 'RiskDeclaration':
+      // One level per persona: the nearest declaration wins whole, and a
+      // child below its ancestor is refused (ADR-030, `E_SEMANTIC_092`).
+      return 'risk';
     case 'PersonaProvidersDeclaration':
       // A `providers { }` block **overrides**, like a scalar, and never unions
       // (ADR-011 with ADR-010 D3). A persona has one set of providers: two
@@ -139,6 +429,14 @@ function memberKey(member: AST.PersonaMember): string | null {
       // would mean merging weights and modes, which describes nothing. Keyed on
       // a constant, so the nearest declaration wins whole.
       return 'providers';
+    case 'PersonaMemoryDeclaration':
+    case 'PersonaShareDeclaration':
+    case 'PersonaCacheDeclaration':
+      // One view, one sharing scope, one cache per persona (ADR-020): the
+      // nearest declaration wins whole, and the analyzer refuses a child
+      // whose declaration **widens** its parent's (`E_SEMANTIC_082`/`083`) —
+      // a boundary only narrows (ADR-010 D5).
+      return member.kind;
     default:
       // Blocks (`skills`, `tags`, `constraints`) are unioned, not replaced, so
       // they have no identity to override (D3).
@@ -307,7 +605,7 @@ function resolveAncestry(
       break;
     }
 
-    const parent = lookup(name);
+    const parent = lookup(name, current);
     if (!parent) {
       problems.push({
         kind: 'unknown-parent',
@@ -416,7 +714,30 @@ function narrowEnforcement(
     });
   }
 
+  // An audit only tightens down the chain (ADR-029 D6). A child silent on it
+  // inherits the ancestor's; one that declares less is refused.
+  if (
+    child.audit !== null &&
+    parent.audit !== null &&
+    !atLeast(child.audit, parent.audit)
+  ) {
+    problems.push({
+      kind: 'relaxed-audit',
+      parent: parentName,
+      detail:
+        `audit_level "${child.audit.level}"${child.audit.recordToolCalls ? '' : ' without tool calls'}` +
+        ` under "${parent.audit.level}"${parent.audit.recordToolCalls ? ' with tool calls' : ''}`,
+      span,
+    });
+  }
+
   return {
+    audit:
+      child.audit === null
+        ? parent.audit
+        : parent.audit === null
+          ? child.audit
+          : strictest(child.audit, parent.audit),
     toolPolicy: narrowToolPolicy(
       child.toolPolicy,
       parent.toolPolicy,
@@ -448,26 +769,43 @@ function narrowEnforcement(
  * - `requires(...)` — union (D4);
  * - ARAL sections — narrowed, never widened (D5);
  * - methods and hooks — union by name, the child's replaces the parent's;
+ * - capabilities — own, parent's, interfaces', a redefinition replacing
+ *   what it redefines (ADR-040), in `capabilities`;
  * - `verify`, `on_violation`, `on_stream` — **the child's own, only** (D2).
+ *
+ * @param lookups the parent, the interfaces and the capabilities the persona
+ *   names. Required: an interface nobody can resolve would silently grant
+ *   nothing, and an override nobody can compare would run unchecked.
  */
 export function resolveEffectivePersona(
   decl: AST.PersonaDeclaration,
-  lookup: PersonaLookup
+  lookups: CapabilityLookups
 ): EffectivePersona {
-  const { chain, problems: ancestryProblems } = resolveAncestry(decl, lookup);
+  const { chain, problems: ancestryProblems } = resolveAncestry(
+    decl,
+    lookups.persona
+  );
   const problems: InheritanceProblem[] = [...ancestryProblems];
+  const capabilities = resolveEffectiveCapabilities(decl, lookups, problems);
 
   if (chain.length === 0) {
     return {
       name: decl.id.name,
       ancestry: [],
-      members: decl.body.members.map((member) => ({ member, from: null })),
+      members: decl.body.members
+        .filter((member) => !RESOLVED_MEMBER_KINDS.has(member.kind))
+        .map((member) => ({ member, from: null })),
       requires: (decl.requires ?? []).map((reference) => ({
         reference,
         from: null,
       })),
       inheritedContracts: [],
       enforcement: extractAralEnforcement(decl),
+      access: ownAccessPolicy(decl),
+      lock: lockOf(ownLock(decl), null),
+      risk: ownRisk(decl.body.members),
+      approvals: ownApproval(decl)?.policy ?? null,
+      capabilities,
       problems,
     };
   }
@@ -492,6 +830,11 @@ export function resolveEffectivePersona(
   const inheritedContracts: InheritedContract[] = [];
 
   let enforcement: AralEnforcement | null = null;
+  let access: AccessPolicy | null = null;
+  let accessSeen = false;
+  let lock: PersonaLock | null = null;
+  let risk: DeclaredRisk | null = null;
+  let approvals: ApprovalPolicy | null = null;
   /** The level whose boundary the next one narrows: the furthest ancestor first. */
   let boundaryOwner = decl.id.name;
 
@@ -499,9 +842,11 @@ export function resolveEffectivePersona(
     const own = level.from === null;
 
     for (const member of level.decl.body.members) {
+      if (RESOLVED_MEMBER_KINDS.has(member.kind)) continue;
       if (!own && CONTRACT_MEMBER_KINDS.has(member.kind)) continue;
-      // A nested persona is its own declaration, not a member to inherit.
-      if (!own && member.kind === 'PersonaDeclaration') continue;
+      // `autonomous` is one of two keys, turned by the persona that runs —
+      // never inherited (ADR-030 D24).
+      if (!own && isAutonomyMember(member)) continue;
 
       const key = memberKey(member);
       if (key === null) {
@@ -542,6 +887,73 @@ export function resolveEffectivePersona(
             decl.extends?.span ?? decl.span,
             problems
           );
+    // Access narrows exactly as the tool policy does, furthest ancestor
+    // first, each level against the merge of everything above it (ADR-015 D8).
+    const levelAccess = ownAccessPolicy(level.decl, level.from);
+    if (!accessSeen) {
+      access = levelAccess;
+      accessSeen = true;
+    } else {
+      const narrowed = narrowAccessPolicy(levelAccess, access, boundaryOwner);
+      for (const widened of narrowed.problems) {
+        problems.push({
+          kind: 'widened-access-rule',
+          widened,
+          span: decl.extends?.span ?? decl.span,
+        });
+      }
+      access = narrowed.policy;
+    }
+
+    // The seal (ADR-016 D3): once an ancestor locks, every level below is
+    // locked, and a level that declares `lock: false` is refused rather than
+    // obeyed. A level may restate the lock with its own reason.
+    const levelLock = ownLock(level.decl);
+    if (levelLock?.state === 'unlocked' && lock !== null) {
+      problems.push({
+        kind: 'relaxed-lock',
+        parent: lock.from ?? boundaryOwner,
+        span: decl.extends?.span ?? decl.span,
+      });
+    } else if (levelLock !== null && levelLock.state !== 'unlocked') {
+      lock = lockOf(levelLock, level.from);
+    }
+
+    // The level composes upward (ADR-030): a level below the accumulated
+    // one is refused, never raised in silence.
+    const levelRisk = ownRisk(level.decl.body.members, level.from);
+    if (
+      levelRisk !== null &&
+      risk !== null &&
+      riskRank(levelRisk.level) < riskRank(risk.level)
+    ) {
+      problems.push({
+        kind: 'lowered-risk',
+        parent: risk.from ?? boundaryOwner,
+        parentLevel: risk.level,
+        level: levelRisk.level,
+        span: decl.extends?.span ?? decl.span,
+      });
+    } else if (levelRisk !== null) {
+      risk = levelRisk;
+    }
+
+    // Approval narrows (ADR-031): the union of every level's entries, a level
+    // restating one only to shorten its wait, never to change who decides.
+    const narrowedApproval = narrowApproval(
+      ownApproval(level.decl)?.policy ?? null,
+      approvals,
+      boundaryOwner
+    );
+    for (const relaxed of narrowedApproval.problems) {
+      problems.push({
+        kind: 'relaxed-approval',
+        relaxed,
+        span: decl.extends?.span ?? decl.span,
+      });
+    }
+    approvals = narrowedApproval.policy;
+
     boundaryOwner = level.from ?? decl.id.name;
   }
 
@@ -567,7 +979,455 @@ export function resolveEffectivePersona(
     requires,
     inheritedContracts,
     enforcement: enforcement ?? extractAralEnforcement(decl),
+    access,
+    lock,
+    risk,
+    approvals,
+    capabilities,
     problems,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//                   Inherited capabilities (ADR-040, phase 2)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A capability one source offers, before the inheritor decides. */
+interface Candidate {
+  readonly capability: EffectiveCapability;
+  /** The parent or interface it reaches the inheritor through. */
+  readonly via: string;
+}
+
+/** Candidates by tool name, insertion-ordered, each list deduplicated by key. */
+class CandidateTable {
+  readonly byTool = new Map<string, Candidate[]>();
+
+  add(candidate: Candidate): void {
+    const tool = candidate.capability.tool;
+    const list = this.byTool.get(tool) ?? [];
+    // A diamond reaches one key twice: the same implementation, not a choice.
+    if (list.some((entry) => entry.capability.key === candidate.capability.key)) {
+      return;
+    }
+    list.push(candidate);
+    this.byTool.set(tool, list);
+  }
+
+  of(tool: string): readonly Candidate[] {
+    return this.byTool.get(tool) ?? [];
+  }
+}
+
+/** Distinct implementation keys among candidates. */
+function distinctKeys(candidates: readonly Candidate[]): number {
+  return new Set(candidates.map((entry) => entry.capability.key)).size;
+}
+
+/**
+ * Checks a redefinition against everything it redefines: one shape, or the
+ * first difference refused (ADR-040 D3).
+ */
+function checkRedefinition(
+  owner: string,
+  own: AST.CapabilityDeclaration | null,
+  candidates: readonly Candidate[],
+  span: Span,
+  problems: InheritanceProblem[]
+): void {
+  if (own === null) return;
+  for (const candidate of candidates) {
+    const inherited = candidate.capability.declaration;
+    if (inherited === null) continue;
+    const difference = shapeDifference(own, inherited);
+    if (difference === null) continue;
+    problems.push({
+      kind: 'redefinition-shape',
+      owner,
+      tool: candidate.capability.tool,
+      inheritedKey: candidate.capability.key,
+      via: candidate.via,
+      own: describeSignature(own),
+      inherited: describeSignature(inherited),
+      difference,
+      span,
+    });
+  }
+}
+
+/**
+ * What every inherited tool resolves to when the inheritor declares nothing
+ * of that name: the one key, or a refused conflict (ADR-040 D4).
+ */
+function settleInherited(
+  owner: string,
+  table: CandidateTable,
+  result: Map<string, EffectiveCapability>,
+  span: Span,
+  problems: InheritanceProblem[]
+): void {
+  for (const [tool, candidates] of table.byTool) {
+    if (result.has(tool)) continue;
+    if (distinctKeys(candidates) > 1) {
+      problems.push({
+        kind: 'capability-conflict',
+        owner,
+        tool,
+        sources: candidates.map((entry) => ({
+          via: entry.via,
+          key: entry.capability.key,
+        })),
+        span,
+      });
+      continue;
+    }
+    result.set(tool, candidates[0]!.capability);
+  }
+}
+
+/**
+ * The capabilities an interface provides: its own `fn`s and those it inherits
+ * through `extends`, resolved once per interface per resolution.
+ */
+function resolveInterfaceFns(
+  decl: AST.InterfaceDeclaration,
+  lookups: CapabilityLookups,
+  sink: InheritanceProblem[],
+  memo: InterfaceMemo,
+  visiting: readonly string[]
+): readonly EffectiveCapability[] {
+  // A cached interface replays its problems: one resolved first for a parent
+  // must still fail its other implementers closed.
+  const cached = memo.get(decl);
+  if (cached) {
+    sink.push(...cached.problems);
+    return cached.capabilities;
+  }
+  const name = decl.id.name;
+  const problems: InheritanceProblem[] = [];
+  // Placed before the walk: a cycle back to this interface reads it as empty
+  // rather than recursing, and the cycle is reported where it closes.
+  memo.set(decl, { capabilities: [], problems: [] });
+
+  const table = new CandidateTable();
+  for (const reference of decl.extends ?? []) {
+    const parentName = referenceName(reference);
+    if (parentName === name || visiting.includes(parentName)) {
+      problems.push({
+        kind: 'interface-cycle',
+        owner: name,
+        chain: [...visiting, name, parentName],
+        span: reference.span,
+      });
+      continue;
+    }
+    const parent = lookups.interface(parentName, decl);
+    if (!parent) {
+      problems.push({
+        kind: 'unknown-interface',
+        owner: name,
+        name: parentName,
+        span: reference.span,
+      });
+      continue;
+    }
+    for (const capability of resolveInterfaceFns(
+      parent,
+      lookups,
+      problems,
+      memo,
+      [...visiting, name]
+    )) {
+      table.add({ capability, via: parent.id.name });
+    }
+  }
+
+  const result = new Map<string, EffectiveCapability>();
+  for (const own of lookups.interfaceCapabilities(decl)) {
+    const tool = own.id.name;
+    const candidates = table.of(tool);
+    checkRedefinition(name, own, candidates, own.span, problems);
+    result.set(tool, {
+      tool,
+      key: implementationKey(own),
+      reference: null,
+      declaration: own,
+      from: { kind: 'interface', name },
+      redefines: candidates.length > 0,
+      replaces: candidates.map((entry) => entry.capability.key),
+    });
+  }
+  settleInherited(name, table, result, decl.span, problems);
+
+  const resolved = [...result.values()];
+  memo.set(decl, { capabilities: resolved, problems });
+  sink.push(...problems);
+  return resolved;
+}
+
+/** Each interface resolved once per resolution, with what was wrong in it. */
+type InterfaceMemo = Map<
+  AST.InterfaceDeclaration,
+  {
+    readonly capabilities: readonly EffectiveCapability[];
+    readonly problems: readonly InheritanceProblem[];
+  }
+>;
+
+/**
+ * Every capability an interface provides, with what is wrong in its
+ * `extends` clause — what the analyzer reports once per interface, whether
+ * or not anything implements it.
+ */
+export function resolveInterfaceCapabilities(
+  decl: AST.InterfaceDeclaration,
+  lookups: CapabilityLookups
+): {
+  readonly capabilities: readonly EffectiveCapability[];
+  readonly problems: readonly InheritanceProblem[];
+} {
+  const problems: InheritanceProblem[] = [];
+  const capabilities = resolveInterfaceFns(
+    decl,
+    lookups,
+    problems,
+    new Map(),
+    []
+  );
+  return { capabilities, problems };
+}
+
+/** The inheritance problems ADR-040 adds, which the three consumers word alike. */
+export type CapabilityInheritanceProblem = Extract<
+  InheritanceProblem,
+  {
+    kind:
+      | 'capability-conflict'
+      | 'redefinition-shape'
+      | 'unknown-interface'
+      | 'interface-cycle'
+      | 'unowned-capability';
+  }
+>;
+
+export function isCapabilityInheritanceProblem(
+  problem: InheritanceProblem
+): problem is CapabilityInheritanceProblem {
+  return (
+    problem.kind === 'capability-conflict' ||
+    problem.kind === 'redefinition-shape' ||
+    problem.kind === 'unknown-interface' ||
+    problem.kind === 'interface-cycle' ||
+    problem.kind === 'unowned-capability'
+  );
+}
+
+const DIFFERENCE_WORDS: Readonly<Record<ShapeDifference['reason'], string>> = {
+  removed: 'drops',
+  added: 'adds',
+  type: 'changes the type of',
+  optionality: 'changes whether it requires',
+};
+
+/**
+ * One ADR-040 problem as a diagnostic: its code, what is wrong and the fix.
+ * The analyzer reports it with its span; the runtime and the targets refuse
+ * with the same words, so a program refused at load says what `pcl check`
+ * says.
+ */
+export function describeCapabilityProblem(
+  problem: CapabilityInheritanceProblem
+): {
+  readonly code: ErrorCodeType;
+  readonly message: string;
+  readonly suggestion: string;
+} {
+  switch (problem.kind) {
+    case 'capability-conflict': {
+      const sources = problem.sources
+        .map((source) =>
+          source.via === problem.owner
+            ? `its own grant (${source.key})`
+            : `${source.via} (${source.key})`
+        )
+        .join(' and from ');
+      return {
+        code: ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT,
+        message: `"${problem.owner}" inherits "${problem.tool}" from ${sources}`,
+        suggestion: `Declare fn ${problem.tool}(...) in ${problem.owner} with the shared signature to provide one implementation, or drop one source. Two implementations of one tool are never chosen between in silence`,
+      };
+    }
+    case 'redefinition-shape':
+      return {
+        code: ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
+        message:
+          `"${problem.tool}" in ${problem.owner} redefines ${problem.inheritedKey} (from ${problem.via}) and ` +
+          `${DIFFERENCE_WORDS[problem.difference.reason]} ${problem.difference.side} field "${problem.difference.field}": ` +
+          `${problem.own} is not ${problem.inherited}`,
+        suggestion:
+          'A fn redefining an inherited one replaces its implementation, never its shape: restate the inherited signature exactly — or rename it if it is a different capability',
+      };
+    case 'unknown-interface':
+      return {
+        code: ErrorCode.SEMANTIC_UNKNOWN_INTERFACE,
+        message: `Unknown interface: ${problem.name}`,
+        suggestion: `'${problem.owner}' names something that is not a declared interface. Declare interface ${problem.name} { … }, import it, or remove it from the clause`,
+      };
+    case 'interface-cycle':
+      return {
+        code: ErrorCode.SEMANTIC_INHERITANCE_CYCLE,
+        message: `Interface cycle: ${problem.chain.join(' extends ')}`,
+        suggestion:
+          'An interface cannot extend itself, directly or through others. Break the cycle: move what both need into a third interface they both extend',
+      };
+    case 'unowned-capability':
+      return {
+        code: ErrorCode.SEMANTIC_UNKNOWN_CAPABILITY,
+        message: `"${problem.owner}" grants ${problem.key}, which it does not inherit`,
+        suggestion: `${problem.key} belongs to ${problem.declaredBy}: implement ${problem.declaredBy} (or extend it) to inherit it — an owned capability is inherited, never granted by naming it`,
+      };
+  }
+}
+
+/** The capabilities a persona effectively has (ADR-040, phase 2). */
+function resolveEffectiveCapabilities(
+  decl: AST.PersonaDeclaration,
+  lookups: CapabilityLookups,
+  problems: InheritanceProblem[]
+): readonly EffectiveCapability[] {
+  return capabilitiesOf(decl, lookups, problems, new Map(), new Set());
+}
+
+function capabilitiesOf(
+  decl: AST.PersonaDeclaration,
+  lookups: CapabilityLookups,
+  problems: InheritanceProblem[],
+  memo: InterfaceMemo,
+  visiting: ReadonlySet<AST.PersonaDeclaration>
+): readonly EffectiveCapability[] {
+  const owner = decl.id.name;
+  // An inheritance cycle is reported by the ancestry walk; here it ends.
+  if (visiting.has(decl)) return [];
+  const inside = new Set(visiting).add(decl);
+
+  const table = new CandidateTable();
+  if (decl.extends != null) {
+    const parent = lookups.persona(referenceName(decl.extends), decl);
+    if (parent) {
+      // A parent's problems are its own, reported where it is declared.
+      for (const capability of capabilitiesOf(parent, lookups, [], memo, inside)) {
+        table.add({
+          capability: {
+            ...capability,
+            from: { kind: 'parent', name: parent.id.name },
+          },
+          via: parent.id.name,
+        });
+      }
+    }
+  }
+  for (const reference of decl.implements ?? []) {
+    const name = referenceName(reference);
+    const found = lookups.interface(name, decl);
+    if (!found) {
+      problems.push({ kind: 'unknown-interface', owner, name, span: reference.span });
+      continue;
+    }
+    for (const capability of resolveInterfaceFns(found, lookups, problems, memo, [])) {
+      table.add({
+        capability: { ...capability, from: { kind: 'interface', name } },
+        via: name,
+      });
+    }
+  }
+
+  const result = new Map<string, EffectiveCapability>();
+  for (const member of decl.body.members) {
+    if (member.kind !== 'PersonaCapabilitiesDeclaration') continue;
+    for (const reference of (member as AST.PersonaCapabilitiesDeclaration)
+      .capabilities) {
+      grantOwn(decl, reference, lookups, table, result, problems);
+    }
+  }
+  settleInherited(owner, table, result, decl.extends?.span ?? decl.id.span, problems);
+  return [...result.values()];
+}
+
+/** One entry of a persona's own `capabilities: [...]`, own `fn`s included. */
+function grantOwn(
+  decl: AST.PersonaDeclaration,
+  reference: AST.TypeReference,
+  lookups: CapabilityLookups,
+  table: CandidateTable,
+  result: Map<string, EffectiveCapability>,
+  problems: InheritanceProblem[]
+): void {
+  const owner = decl.id.name;
+  const written = referenceName(reference);
+  const declaration = lookups.capability(written, decl);
+  const origin = declaration?.origin ?? { kind: 'file' as const };
+  // An owned key — an interface's `fn`, an override — is `Owner::name`; any
+  // other entry keeps the spelling it was granted under, module path included.
+  const ownedKey =
+    declaration !== null && implementationKey(declaration) !== declaration.id.name
+      ? implementationKey(declaration)
+      : null;
+  const key = ownedKey ?? written;
+  const tool = toolNameOf(key);
+  const candidates = table.of(tool);
+  const inheritsKey = candidates.some((entry) => entry.capability.key === key);
+  const ownFn = origin.kind === 'persona' && origin.name.name === owner;
+
+  if (ownFn) {
+    // An own `fn` resolves every inherited one of its name — if it keeps the
+    // shape of each; a conflict it settles is not a conflict.
+    checkRedefinition(owner, declaration, candidates, reference.span, problems);
+  } else if (ownedKey !== null && !inheritsKey && origin.kind !== 'file') {
+    problems.push({
+      kind: 'unowned-capability',
+      owner,
+      key,
+      declaredBy: origin.name.name,
+      span: reference.span,
+    });
+    return;
+  } else if (candidates.length > 0 && !inheritsKey) {
+    problems.push({
+      kind: 'capability-conflict',
+      owner,
+      tool,
+      sources: [
+        { via: owner, key },
+        ...candidates.map((entry) => ({
+          via: entry.via,
+          key: entry.capability.key,
+        })),
+      ],
+      span: reference.span,
+    });
+    return;
+  }
+
+  if (result.has(tool)) return;
+  result.set(tool, {
+    tool,
+    key,
+    reference,
+    declaration,
+    from: { kind: 'own', name: owner },
+    redefines: ownFn && candidates.length > 0,
+    replaces: ownFn ? candidates.map((entry) => entry.capability.key) : [],
+  });
+}
+
+function lockOf(
+  declared: ReturnType<typeof ownLock>,
+  from: string | null
+): PersonaLock | null {
+  if (declared === null || declared.state === 'unlocked') return null;
+  return {
+    reason: declared.state === 'locked' ? declared.reason : null,
+    from,
   };
 }
 
@@ -641,8 +1501,10 @@ function literalMatchesPrimitive(
  * Checks a persona against the interfaces it declares (ADR-010 D6).
  *
  * Run against the **effective** shape, so a property a parent supplies and a
- * contract a fragment binds both satisfy the requirement. `implements` copies
- * nothing: it can only report what is missing.
+ * contract a fragment binds both satisfy the requirement — and against what
+ * every interface it extends requires too. The interfaces' `fn`s are not
+ * requirements: they are provided, through `EffectivePersona.capabilities`
+ * (ADR-040).
  */
 export function checkImplementedInterfaces(
   decl: AST.PersonaDeclaration,
@@ -663,50 +1525,80 @@ export function checkImplementedInterfaces(
 
   for (const reference of decl.implements ?? []) {
     const name = referenceName(reference);
-    const declaration = lookup(name);
+    const declaration = lookup(name, decl);
     if (!declaration) {
       problems.push({ kind: 'unknown-interface', name, span: reference.span });
       continue;
     }
 
-    for (const member of declaration.members) {
-      if (member.kind === 'PropertySignature') {
-        const signature = member as AST.PropertySignature;
-        if (signature.optional) continue;
-        const propertyName =
-          signature.name.kind === 'Identifier'
-            ? (signature.name as AST.Identifier).name
-            : (signature.name as AST.StringLiteral).value;
-        const declared = properties.get(propertyName);
-        if (
-          !declared ||
-          !literalMatchesPrimitive(signature.type, declared.initializer)
-        ) {
-          problems.push({
-            kind: 'missing-property',
-            interfaceName: name,
-            property: propertyName,
-            span: reference.span,
-          });
-        }
-        continue;
-      }
-
-      if (member.kind === 'InterfaceContractDeclaration') {
-        for (const contract of (member as AST.InterfaceContractDeclaration)
-          .contracts) {
-          if (!bound.has(contract.name)) {
-            problems.push({
-              kind: 'missing-contract',
-              interfaceName: name,
-              contract: contract.name,
-              span: reference.span,
-            });
-          }
-        }
-      }
+    // What `I extends J` requires is what J requires too: an implementer
+    // satisfies the whole chain, attributed to the interface that asks.
+    // Unknown names and cycles in the chain are reported at the interface.
+    for (const { owner, member } of requirementsOf(declaration, lookup)) {
+      checkRequirement(owner, member, reference.span, properties, bound, problems);
     }
   }
 
   return problems;
+}
+
+/** Every member an interface and its ancestors require, each with its owner. */
+function requirementsOf(
+  root: AST.InterfaceDeclaration,
+  lookup: InterfaceLookup
+): { readonly owner: string; readonly member: AST.InterfaceMember }[] {
+  const found: { owner: string; member: AST.InterfaceMember }[] = [];
+  const seen = new Set<AST.InterfaceDeclaration>();
+  const pending = [root];
+  while (pending.length > 0) {
+    const next = pending.shift()!;
+    if (seen.has(next)) continue;
+    seen.add(next);
+    for (const member of next.members) {
+      found.push({ owner: next.id.name, member });
+    }
+    for (const reference of next.extends ?? []) {
+      const parent = lookup(referenceName(reference), next);
+      if (parent) pending.push(parent);
+    }
+  }
+  return found;
+}
+
+function checkRequirement(
+  name: string,
+  member: AST.InterfaceMember,
+  span: Span,
+  properties: ReadonlyMap<string, AST.PropertyDeclaration>,
+  bound: ReadonlySet<string>,
+  problems: InterfaceProblem[]
+): void {
+  if (member.kind === 'PropertySignature') {
+    if (member.optional) return;
+    const propertyName =
+      member.name.kind === 'Identifier' ? member.name.name : member.name.value;
+    const declared = properties.get(propertyName);
+    if (!declared || !literalMatchesPrimitive(member.type, declared.initializer)) {
+      problems.push({
+        kind: 'missing-property',
+        interfaceName: name,
+        property: propertyName,
+        span,
+      });
+    }
+    return;
+  }
+
+  if (member.kind === 'InterfaceContractDeclaration') {
+    for (const contract of member.contracts) {
+      if (!bound.has(contract.name)) {
+        problems.push({
+          kind: 'missing-contract',
+          interfaceName: name,
+          contract: contract.name,
+          span,
+        });
+      }
+    }
+  }
 }

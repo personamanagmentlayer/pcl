@@ -10,6 +10,11 @@ import {
   ServerCapabilities,
 } from 'vscode-languageserver/node.js';
 
+import {
+  SEMANTIC_TOKEN_MODIFIERS,
+  SEMANTIC_TOKEN_TYPES,
+} from './semantic-tokens-legend';
+
 /**
  * Get server capabilities configuration
  */
@@ -45,17 +50,10 @@ export function getServerCapabilities(): ServerCapabilities {
     // Workspace symbols (search)
     workspaceSymbolProvider: true,
 
-    // Code actions (quick fixes, refactorings)
+    // Code actions: quick fixes only. The refactoring and source actions this
+    // used to advertise produced empty or non-compiling edits and were removed.
     codeActionProvider: {
-      codeActionKinds: [
-        'quickfix',
-        'refactor',
-        'refactor.extract',
-        'refactor.inline',
-        'refactor.rewrite',
-        'source',
-        'source.organizeImports',
-      ],
+      codeActionKinds: ['quickfix'],
     },
 
     // Rename symbol
@@ -67,49 +65,19 @@ export function getServerCapabilities(): ServerCapabilities {
     documentFormattingProvider: true,
     documentRangeFormattingProvider: true,
 
-    // Semantic tokens (syntax highlighting)
+    // Semantic tokens: contextual classification a TextMate grammar cannot
+    // make (a bare word is a persona name, a risk level or a decider keyword
+    // only in context). Handled in `semantic-tokens.ts`, wired in
+    // `server.ts`; `full.delta` and `range` both have real handlers.
     semanticTokensProvider: {
       legend: {
-        tokenTypes: [
-          'namespace',
-          'class',
-          'enum',
-          'interface',
-          'struct',
-          'typeParameter',
-          'type',
-          'parameter',
-          'variable',
-          'property',
-          'enumMember',
-          'decorator',
-          'event',
-          'function',
-          'method',
-          'macro',
-          'label',
-          'comment',
-          'string',
-          'keyword',
-          'number',
-          'regexp',
-          'operator',
-        ],
-        tokenModifiers: [
-          'declaration',
-          'definition',
-          'readonly',
-          'static',
-          'deprecated',
-          'abstract',
-          'async',
-          'modification',
-          'documentation',
-          'defaultLibrary',
-        ],
+        tokenTypes: [...SEMANTIC_TOKEN_TYPES],
+        tokenModifiers: [...SEMANTIC_TOKEN_MODIFIERS],
       },
-      full: true,
-      range: false,
+      full: {
+        delta: true,
+      },
+      range: true,
     },
 
     // Folding ranges

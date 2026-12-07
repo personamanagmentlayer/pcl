@@ -16,6 +16,7 @@ import {
   generateTeamPrompt,
 } from '../../src/codegen';
 import type * as AST from '../../src/ast';
+import { diagnosticsOf } from '../helpers/diagnostics';
 
 describe('Code Generation Edge Cases', () => {
   describe('String Escaping', () => {
@@ -25,11 +26,11 @@ describe('Code Generation Edge Cases', () => {
         intent: "Handle \\n newlines, \\t tabs, and \\" quotes"
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -47,11 +48,11 @@ describe('Code Generation Edge Cases', () => {
         intent: "Unicode: ★ ♥ ☺ emoji: 🚀 ✨"
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -73,11 +74,11 @@ describe('Code Generation Edge Cases', () => {
         """
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -91,11 +92,11 @@ describe('Code Generation Edge Cases', () => {
     it('should handle template literals', () => {
       const input = 'persona Test { msg: `Hello ${name}!` }';
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -115,11 +116,11 @@ describe('Code Generation Edge Cases', () => {
         result: 100 / 10 - 5
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -131,7 +132,11 @@ describe('Code Generation Edge Cases', () => {
       }
     });
 
-    it('should optimize dead code elimination', () => {
+    // These two cases asserted `ok` on input the compiler refuses, then
+    // generated from the refused program: there is no dead code to eliminate
+    // in a file that carries no code, and no boolean to fold in a constraint
+    // block that only reads `field op value`. They assert the refusal now.
+    it('refuses a fn body, so there is no dead code to eliminate', () => {
       const input = `
       persona Test {
         fn process() {
@@ -142,22 +147,24 @@ describe('Code Generation Edge Cases', () => {
         }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
+      if (!parseResult.ok) return;
 
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
-
-        if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        {
+          code: 'E_SEMANTIC_060',
+          at: '3:22',
+          message: '"process" declares a body, and a PCL file carries no code',
+        },
+        {
+          code: 'E_SEMANTIC_043',
+          at: '3:9',
+          message: '"process" declares no return type',
+        },
+      ]);
     });
 
-    it('should optimize boolean expressions', () => {
+    it('refuses bare boolean expressions in a constraint block', () => {
       const input = `
       persona Test {
         constraints {
@@ -166,20 +173,19 @@ describe('Code Generation Edge Cases', () => {
           !(!value)
         }
       }`;
-      const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
 
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
-
-        if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+      expect(diagnosticsOf(parse(input))).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '4:11',
+          message: 'Unexpected token in constraint block: true at 4:11',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '8:7',
+          message: 'Unexpected token: RBRACE at 8:7',
+        },
+      ]);
     });
   });
 
@@ -191,11 +197,11 @@ describe('Code Generation Edge Cases', () => {
         skills { "typescript", "javascript" }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -220,11 +226,11 @@ describe('Code Generation Edge Cases', () => {
         age: Age
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -242,11 +248,11 @@ describe('Code Generation Edge Cases', () => {
         count: Int
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -259,7 +265,7 @@ describe('Code Generation Edge Cases', () => {
   });
 
   describe('Prompt Enhancement', () => {
-    it('should enhance with format specifiers', () => {
+    it('refuses @onActivate without the capability it triggers', () => {
       const input = `
       persona Test {
         intent: "Test persona"
@@ -269,19 +275,19 @@ describe('Code Generation Edge Cases', () => {
         }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
-
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
-
-        if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+      expect(diagnosticsOf(parseResult)).toEqual([
+        {
+          code: 'E_PARSE_001',
+          at: '5:9',
+          message:
+            '@onActivate names the capability it triggers, e.g. @onActivate(notify) at 5:9',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '8:7',
+          message: 'Unexpected token: RBRACE at 8:7',
+        },
+      ]);
     });
 
     it('should add role clarity', () => {
@@ -291,11 +297,11 @@ describe('Code Generation Edge Cases', () => {
         skills { "analysis", "consulting" }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -307,29 +313,30 @@ describe('Code Generation Edge Cases', () => {
       }
     });
 
-    it('should include constraint explanations', () => {
+    it('lists sentence constraints as guidance, and keeps expression constraints out of the prompt', () => {
+      // The case constrained fields the persona never declared, which the
+      // analyzer refuses (E_TYPE_004), and generated from it anyway. An
+      // expression constraint is checked against the declared value at
+      // compile time; it is not an instruction to the model.
       const input = `
       persona Test {
         intent: "test"
+        max_tokens: Int = 1000
         constraints {
           max_tokens <= 1000
-          temperature >= 0.7
+          "Cite a source for every figure"
         }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
+      if (!parseResult.ok) return;
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([]);
 
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+      const code = generate(parseResult.value.program, { target: 'prompt' });
 
-        if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+      expect(code).toContain('CONSTRAINTS & GUIDELINES');
+      expect(code).toContain('Cite a source for every figure');
+      expect(code).not.toContain('max_tokens');
     });
   });
 
@@ -340,11 +347,11 @@ describe('Code Generation Edge Cases', () => {
         intent: "Test persona"
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -361,11 +368,11 @@ describe('Code Generation Edge Cases', () => {
         intent: "Test persona"
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -383,11 +390,11 @@ describe('Code Generation Edge Cases', () => {
         skills { "skill1", "skill2" }
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -400,29 +407,50 @@ describe('Code Generation Edge Cases', () => {
   });
 
   describe('Complex Structure Generation', () => {
-    it('should generate nested personas', () => {
-      const input = `
-      persona Outer {
-        intent: "outer"
-        persona Inner {
-          intent: "inner"
-        }
-      }`;
-      const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
-
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
-
-        if (semanticResult.ok) {
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+    it('refuses a nested persona at parse (E_SEMANTIC_126)', () => {
+      // It used to parse, analyze clean and generate a prompt for Outer only:
+      // Inner reached no target and no runtime.
+      const parseResult = parse(`persona Outer {
+  intent: "outer"
+  persona Inner {
+    intent: "inner"
+  }
+}`);
+      expect(diagnosticsOf(parseResult)).toEqual([
+        {
+          code: 'E_SEMANTIC_126',
+          at: '3:3',
+          message:
+            'a persona cannot be declared inside another persona (persona Inner inside persona Outer)',
+        },
+      ]);
     });
+
+    it.each(['prompt', 'json', 'yaml', 'typescript', 'markdown'] as const)(
+      'fails closed on a nested persona in an AST that skipped the parser (%s)',
+      (target) => {
+        // The parser can no longer produce one, so it is spliced in by hand:
+        // a target handed such a program must throw, never emit Outer alone.
+        const outer = parse('persona Outer { intent: "outer" }');
+        const inner = parse('persona Inner { intent: "inner" }');
+        if (!outer.ok || !inner.ok) throw new Error('fixture did not parse');
+        const decl = outer.value.program
+          .statements[0] as AST.PersonaDeclaration;
+        const nested = {
+          ...decl,
+          body: {
+            ...decl.body,
+            members: [
+              ...decl.body.members,
+              inner.value.program.statements[0],
+            ] as unknown as AST.PersonaMember[],
+          },
+        };
+        const program = { ...outer.value.program, statements: [nested] };
+
+        expect(() => generate(program, { target })).toThrow(/E_SEMANTIC_126/);
+      }
+    );
 
     it('should generate team configurations', () => {
       const input = `
@@ -434,11 +462,11 @@ describe('Code Generation Edge Cases', () => {
         merge: debate
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           // Two personas, so `generate` refuses to pick one: a prompt is per
@@ -478,11 +506,11 @@ describe('Code Generation Edge Cases', () => {
         steps: A -> B
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           // A workflow is not a persona, so the prompt target has nothing to
@@ -507,11 +535,11 @@ describe('Code Generation Edge Cases', () => {
         intent: "test"
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -531,11 +559,11 @@ describe('Code Generation Edge Cases', () => {
         // Line 5
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -548,36 +576,41 @@ describe('Code Generation Edge Cases', () => {
   });
 
   describe('Error Recovery', () => {
-    it('should handle invalid symbol table gracefully', () => {
+    it('should generate from a program the analyzer refused, without throwing', () => {
+      // The case used `value: undefined_symbol`, which produces no semantic
+      // error at all (it reads as a property typed `undefined_symbol`, and an
+      // unknown property type is not reported): "even with semantic errors"
+      // ran with none. A negated unknown name is reported.
       const input = `
       persona Test {
-        value: undefined_symbol
+        intent: "test"
+        value: -undefined_symbol
       }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
+      if (!parseResult.ok) return;
 
-      if (parseResult.ok) {
-        const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+      expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
+        {
+          code: 'E_TYPE_002',
+          at: '4:17',
+          message: 'Unknown identifier: undefined_symbol',
+        },
+      ]);
 
-        if (semanticResult.ok) {
-          // Should generate code even with semantic errors
-          const code = generate(parseResult.value.program, {
-            target: 'prompt',
-          });
-          expect(code).toBeDefined();
-        }
-      }
+      const code = generate(parseResult.value.program, { target: 'prompt' });
+      expect(code).toContain('PERSONA CONFIGURATION');
+      expect(code).toContain('Name: Test');
     });
 
     it('should handle empty persona', () => {
       const input = `persona Empty { }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -592,11 +625,11 @@ describe('Code Generation Edge Cases', () => {
       const longName = 'a'.repeat(1000);
       const input = `persona ${longName} { intent: "test" }`;
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -618,11 +651,11 @@ describe('Code Generation Edge Cases', () => {
 
       const start = performance.now();
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           const code = generate(parseResult.value.program, {
@@ -644,11 +677,11 @@ describe('Code Generation Edge Cases', () => {
 
       const start = performance.now();
       const parseResult = parse(input);
-      expect(parseResult.ok).toBe(true);
+      expect(diagnosticsOf(parseResult)).toEqual([]);
 
       if (parseResult.ok) {
         const semanticResult = analyze(parseResult.value.program);
-        expect(semanticResult.ok).toBe(true);
+        expect(diagnosticsOf(semanticResult)).toEqual([]);
 
         if (semanticResult.ok) {
           // Every persona, not the first one: measuring `generate` here

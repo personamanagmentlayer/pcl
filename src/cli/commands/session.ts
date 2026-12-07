@@ -15,20 +15,37 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { parseCommand } from '../../commands';
-import { parseFile } from '../../loader';
-import { analyze } from '../../semantic';
-import { createRuntime, type Runtime } from '../../runtime';
-import { color } from '../utils/colors';
-import { openProjectCapabilities } from '../utils/project-capabilities';
+import { userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { implementationsFrom } from '../../capabilities/analysis-resolver';
+import { parseCommand } from '../../commands';
+import { formatOf, SOURCE_EXTENSIONS } from '../../loader';
 import {
+  loadProgramFile,
+  type LoadedProgram,
+} from '../../loader/program-loader';
+import { createRuntime, type Runtime } from '../../runtime';
+import type { AIProvider } from '../../runtime/providers';
+import { openCliAudit, recordApproverDeclaration } from '../utils/cli-audit';
+import { color } from '../utils/colors';
+import {
+  loadDeclaredCapabilities,
+  openProjectCapabilities,
+} from '../utils/project-capabilities';
+import type { CapabilityHandler } from '../../runtime/capabilities';
+import { openSessionStores } from '../utils/session-stores';
+import {
+  APPROVAL_SALT_ENV,
+  terminalApprover,
+} from '../utils/terminal-approver';
+import {
+  askOnTerminal,
   createSdkProvider,
   loadVerifierConfig,
   parseTierModels,
   PROVIDER_API_KEY_ENV,
   selectProvider,
+  type ProviderName,
 } from './run';
 
 export const SESSION_EXIT = {
@@ -57,6 +74,52 @@ export interface SessionOptions {
    * nothing to reload into.
    */
   readonly watch?: boolean;
+  /**
+   * The roles the operator holds for this session (`--approver-role`,
+   * ADR-031 D30): self-attested, declared before anything runs.
+   */
+  readonly approverRoles?: readonly string[];
+  /** Directory of the sealed audit log the session writes (`--audit`, ADR-029). */
+  readonly audit?: string;
+  /**
+   * The host's opt-in to `agent(P)` deciders (ADR-038 G10), as `pcl run
+   * --allow-agent-approval` is: a file naming one is refused at load without
+   * it.
+   */
+  readonly allowAgentApproval?: boolean;
+}
+
+/** What a session reads from its host — injectable, as `pcl run`'s are. */
+export interface SessionDependencies {
+  readonly env?: NodeJS.ProcessEnv;
+  /** Whether a human sits at this terminal; by default stdin and stdout are TTYs. */
+  readonly interactive?: boolean;
+  /** Asks one approval question on the terminal (D28). */
+  readonly ask?: (question: string, signal: AbortSignal) => Promise<string>;
+  readonly createProvider?: (
+    name: ProviderName,
+    config: { readonly apiKey: string; readonly model?: string }
+  ) => AIProvider;
+  /**
+   * The REPL's own input stream and output stream; by default
+   * `process.stdin` and `process.stdout`. Injectable so a test can drive the
+   * REPL's blocking prompt without a real terminal.
+   */
+  readonly stdin?: NodeJS.ReadableStream;
+  readonly stdout?: NodeJS.WritableStream;
+}
+
+interface OpenedSession {
+  readonly runtime: Runtime;
+  readonly projectDir: string;
+  /**
+   * The handler map the runtime reads, live: a file loaded later may declare
+   * an interface's `fn` or an override, implemented in
+   * `capabilities/<Owner>/` (ADR-040), loaded here before the file is.
+   */
+  readonly capabilities: Map<string, CapabilityHandler>;
+  /** Why the session has no approver, said beside a refusal that needs one. */
+  readonly noApprover: string | null;
 }
 
 /**
@@ -67,11 +130,17 @@ export interface SessionOptions {
  * make the whole command language unavailable for want of something it mostly
  * does not need. The commands that do need one fail with the provider's own
  * message.
+ *
+ * The approver is the CLI's terminal one (ADR-031 D28), as `pcl run`'s is:
+ * without a TTY or `PCL_AUDIT_SALT` there is none, and a program declaring an
+ * approval is refused when it is loaded.
  */
 async function openSession(
-  options: SessionOptions
-): Promise<{ runtime: Runtime; projectDir: string } | { error: string }> {
+  options: SessionOptions,
+  deps: SessionDependencies
+): Promise<OpenedSession | { error: string }> {
   const cwd = process.cwd();
+  const env = deps.env ?? process.env;
   // Where the session's implementations come from, and therefore where a line
   // typed at the prompt is checked from: one directory for both, or a line
   // could pass `pcl check` against one project and run against another.
@@ -105,35 +174,96 @@ async function openSession(
     log: (line) => console.error(color('gray', line)),
   });
   if ('error' in opened) return { error: opened.error };
+  const capabilities = new Map(opened.capabilities);
+
+  // ADR-020 D7, D8: a session's files come later, so the stores are offered
+  // and write nothing until a declaring persona acts.
+  const stores = await openSessionStores({
+    from: projectDir,
+    declares: 'any',
+    env,
+  });
+  if ('error' in stores) return { error: stores.error };
+
+  const project = implementationsFrom(projectDir);
+  if (!project.ok) return { error: project.error };
+  const auditOpened =
+    options.audit !== undefined ? openCliAudit(options.audit, cwd) : null;
+  if (auditOpened !== null && 'error' in auditOpened) {
+    return { error: auditOpened.error };
+  }
+  const audit = auditOpened?.audit;
+  const approval = terminalApprover({
+    interactive:
+      deps.interactive ??
+      (process.stdin.isTTY === true && process.stdout.isTTY === true),
+    roles: options.approverRoles ?? [],
+    salt: env[APPROVAL_SALT_ENV],
+    user: userInfo().username,
+    ask: deps.ask ?? askOnTerminal,
+    print: (line) => console.error(line),
+  });
 
   const runtime = createRuntime({
+    ...stores,
+    ...('approver' in approval ? { approvals: approval.approver } : {}),
+    ...(project.approvalWithinMs != null
+      ? { approvalWithinMs: project.approvalWithinMs }
+      : {}),
+    ...(options.allowAgentApproval === true ? { allowAgentApproval: true } : {}),
+    ...(audit !== undefined ? { audit } : {}),
     ...(verifiers ? { verifiers } : {}),
     ...(tierModels ? { tierModels } : {}),
-    ...(opened.capabilities.size > 0
-      ? { capabilities: opened.capabilities }
+    // Always the session's own map, even empty: a file loaded later adds the
+    // owner-keyed implementations it declares (ADR-040).
+    capabilities,
+    // The project's resolvers (ADR-015 A17); the shipped ones the runtime
+    // registers itself, and a collision is refused at createRuntime.
+    ...(opened.resolvers.ids().length > 0
+      ? { projectResolvers: opened.resolvers }
       : {}),
   });
 
-  const provider = await attachProvider(runtime, options);
+  const provider = await attachProvider(runtime, options, env, deps);
   if (provider !== null) return { error: provider };
 
+  const noApprover = 'unavailable' in approval ? approval.unavailable : null;
   if (options.file !== undefined) {
-    const loaded = loadProgram(runtime, resolve(cwd, options.file));
+    const loaded = await loadProgram(
+      runtime,
+      resolve(cwd, options.file),
+      noApprover,
+      capabilities
+    );
     if (loaded !== null) return { error: loaded };
   }
 
-  return { runtime, projectDir };
+  // Before the first decision (ADR-031 D30): who answers this session's
+  // approvals, under which self-attested roles.
+  if (audit !== undefined && 'pseudonym' in approval) {
+    try {
+      recordApproverDeclaration(audit, approval);
+    } catch (error) {
+      return {
+        error: `the audit log could not record who answers this session's approvals, so the session does not start: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  }
+
+  return { runtime, projectDir, noApprover, capabilities };
 }
 
 /** Attaches a provider when one is configured. Returns an error message, or null. */
 async function attachProvider(
   runtime: Runtime,
-  options: SessionOptions
+  options: SessionOptions,
+  env: NodeJS.ProcessEnv,
+  deps: SessionDependencies
 ): Promise<string | null> {
   const explicit = options.provider !== undefined;
-  let name: 'anthropic' | 'openai';
+  let name: ProviderName;
   try {
-    name = selectProvider(options.provider, process.env);
+    name = selectProvider(options.provider, env);
   } catch (error) {
     // Without a key, a session still starts: it simply cannot invoke a model.
     // Asked for one explicitly, the refusal is the caller's to see.
@@ -144,11 +274,11 @@ async function attachProvider(
       : null;
   }
 
-  const apiKey = process.env[PROVIDER_API_KEY_ENV[name]]?.trim();
+  const apiKey = env[PROVIDER_API_KEY_ENV[name]]?.trim();
   if (!apiKey) return null;
 
   runtime.setDefaultProvider(
-    createSdkProvider(name, {
+    (deps.createProvider ?? createSdkProvider)(name, {
       apiKey,
       ...(options.model ? { model: options.model } : {}),
     })
@@ -156,29 +286,60 @@ async function attachProvider(
   return null;
 }
 
+/** The reason a load was refused, with why there is no approver when it needed one. */
+function explainRefusal(message: string, noApprover: string | null): string {
+  return noApprover !== null && message.includes('no approver')
+    ? `${message}\nnote: no approver in this session — ${noApprover}`
+    : message;
+}
+
 /** Parses, checks and loads a program. Returns an error message, or null. */
-function loadProgram(runtime: Runtime, path: string): string | null {
+async function loadProgram(
+  runtime: Runtime,
+  path: string,
+  noApprover: string | null,
+  capabilities: Map<string, CapabilityHandler>
+): Promise<string | null> {
   if (!existsSync(path)) return `File not found: ${path}`;
 
-  const parsed = parseFile(readFileSync(path, 'utf8'), path);
-  if (!parsed.ok) return parsed.error[0]?.message ?? 'The file does not parse';
-  if (parsed.value.errors.length > 0) {
-    return parsed.value.errors[0].message;
+  // A path whose extension PCL does not read is refused before anything is
+  // opened, as it always was.
+  if (formatOf(path) === null) {
+    return `"${path}" is not a persona source.\nPCL reads ${SOURCE_EXTENSIONS.join(', ')}`;
   }
 
-  const implementations = implementationsFrom(dirname(path));
-  if (!implementations.ok) return implementations.error;
-  const analysis = analyze(parsed.value.program, {
-    source: path,
-    capabilityImplementations: implementations.resolver,
+  // `pcl check`'s loader: imports resolved and checked (ADR-037 D8).
+  const loaded = loadProgramFile(path, readFileSync(path, 'utf8'));
+  const first = firstError(loaded);
+  if (first !== null) return first;
+
+  const implementations = await loadDeclaredCapabilities({
+    from: dirname(path),
+    program: loaded.program,
+    into: capabilities,
+    log: (line) => console.error(color('gray', line)),
   });
-  const errors = analysis.ok ? analysis.value.errors : analysis.error;
-  if (errors.length > 0) return errors[0].message;
+  if (implementations !== null) return implementations;
 
   try {
-    runtime.load(parsed.value.program);
+    runtime.load(loaded.program);
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return explainRefusal(
+      error instanceof Error ? error.message : String(error),
+      noApprover
+    );
+  }
+  return null;
+}
+
+/** The first error of a loaded program, named by its file when not the entry. */
+function firstError(loaded: LoadedProgram): string | null {
+  for (const loadedFile of loaded.files) {
+    const error = loadedFile.errors[0];
+    if (!error) continue;
+    return loadedFile === loaded.entry
+      ? error.message
+      : `${loadedFile.display}: ${error.message}`;
   }
   return null;
 }
@@ -198,7 +359,8 @@ export function isCommandLine(line: string): boolean {
  */
 export async function commandCommand(
   line: string,
-  options: SessionOptions = {}
+  options: SessionOptions = {},
+  deps: SessionDependencies = {}
 ): Promise<number> {
   const parsed = parseCommand(line);
   if (!parsed.ok) {
@@ -208,7 +370,7 @@ export async function commandCommand(
     return SESSION_EXIT.USAGE;
   }
 
-  const session = await openSession(options);
+  const session = await openSession(options, deps);
   if ('error' in session) {
     console.error(color('red', session.error));
     return SESSION_EXIT.USAGE;
@@ -241,14 +403,67 @@ list. Anything else is PCL source, parsed and loaded into the session.
 `;
 
 /**
+ * What a refused hot reload prints (`pcl repl --watch`).
+ *
+ * The old persona is still in place, and saying so is the point: a refused
+ * reload that looked like a reload would leave an operator debugging the wrong
+ * version of their file. A sealed persona refuses every save by design
+ * (ADR-016 A7), so that refusal also says how to get the edited file running.
+ */
+export function printRefusedReload(reason: {
+  readonly stage: string;
+  readonly message: string;
+}): void {
+  console.log(
+    color('red', `✗ not reloaded (${reason.stage}): ${reason.message}`)
+  );
+  if (reason.message.includes('is locked')) {
+    console.log(
+      color(
+        'yellow',
+        '  The session keeps the sealed version. Leave it (.exit) and start a new one to load the edited file.'
+      )
+    );
+  }
+}
+
+/**
+ * Said once when a watch starts (ADR-016 D2): a sealed persona refuses every
+ * reload, which is the lock working — an author should not discover it on
+ * save.
+ */
+export function printLockedWatchWarning(runtime: Runtime): void {
+  const locked = runtime
+    .getAllPersonas()
+    .filter((persona) => persona.getLock() !== null)
+    .map((persona) => persona.getState().name);
+  if (locked.length === 0) return;
+  console.log(
+    color(
+      'yellow',
+      `⚠ ${locked.join(', ')} ${locked.length > 1 ? 'are' : 'is'} locked: a locked persona is never re-declared, so every save of a file that declares ${locked.length > 1 ? 'them' : 'it'} is refused. Start a new session to load the edited file.`
+    )
+  );
+}
+
+/**
  * The interactive surface. Everything it does with a command is
  * `Runtime.execute`; everything it does with PCL source is parse, check and
  * load — the same two operations `pcl check` performs, in the same order.
  */
 export async function replCommand(
-  options: SessionOptions = {}
+  options: SessionOptions = {},
+  deps: SessionDependencies = {}
 ): Promise<number> {
-  const session = await openSession(options);
+  // The approval question is asked on the session's own prompt once it
+  // exists: a second reader on stdin would race it for the answer, and the
+  // answer would also arrive as the next line typed at `pcl>`.
+  let ask: (question: string, signal: AbortSignal) => Promise<string> =
+    deps.ask ?? askOnTerminal;
+  const session = await openSession(options, {
+    ...deps,
+    ask: (question, signal) => ask(question, signal),
+  });
   if ('error' in session) {
     console.error(color('red', session.error));
     return SESSION_EXIT.USAGE;
@@ -289,28 +504,36 @@ export async function replCommand(
           )
         );
       },
-      onRefused: (reason) => {
-        // The old persona is still in place, and saying so is the point: a
-        // refused reload that looked like a reload would leave an operator
-        // debugging the wrong version of their file.
-        console.log(
-          color('red', `✗ not reloaded (${reason.stage}): ${reason.message}`)
-        );
-      },
+      onRefused: printRefusedReload,
     });
     if (!options.quiet) {
       console.log(
         color('dim', `Watching ${options.file}; a save reloads what changed.`)
       );
     }
+    printLockedWatchWarning(runtime);
   }
 
   const readline = await import('node:readline');
   const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
+    input: deps.stdin ?? process.stdin,
+    output: deps.stdout ?? process.stdout,
     prompt: color('cyan', 'pcl> '),
   });
+  // A pending `question` takes the next line instead of the iterator below.
+  ask = (question, signal) =>
+    new Promise<string>((resolveAnswer, reject) => {
+      if (signal.aborted) {
+        reject(new Error('the wait for a decision ended'));
+        return;
+      }
+      rl.question(question, { signal }, resolveAnswer);
+      signal.addEventListener(
+        'abort',
+        () => reject(new Error('the wait for a decision ended')),
+        { once: true }
+      );
+    });
 
   const history: string[] = [];
 
@@ -328,7 +551,7 @@ export async function replCommand(
     if (line === '.exit' || line === '.quit' || line === '.q') break;
 
     try {
-      await handle(runtime, line, history, session.projectDir);
+      await handle(runtime, line, history, session);
     } catch (error) {
       console.log(
         color(
@@ -351,7 +574,7 @@ async function handle(
   runtime: Runtime,
   line: string,
   history: readonly string[],
-  projectDir: string
+  session: OpenedSession
 ): Promise<void> {
   if (line === '.help' || line === '.h') {
     console.log(REPL_HELP);
@@ -368,9 +591,11 @@ async function handle(
     return;
   }
   if (line.startsWith('.load ')) {
-    const error = loadProgram(
+    const error = await loadProgram(
       runtime,
-      resolve(process.cwd(), line.slice('.load '.length).trim())
+      resolve(process.cwd(), line.slice('.load '.length).trim()),
+      session.noApprover,
+      session.capabilities
     );
     console.log(
       error === null ? color('green', '✓ loaded') : color('red', `✗ ${error}`)
@@ -394,36 +619,49 @@ async function handle(
   }
 
   // PCL source: checked before it is loaded, exactly as a file is.
-  const error = loadSource(runtime, line, projectDir);
+  const error = await loadSource(
+    runtime,
+    line,
+    session.projectDir,
+    session.noApprover,
+    session.capabilities
+  );
   console.log(
     error === null ? color('green', '✓ loaded') : color('red', `✗ ${error}`)
   );
 }
 
-function loadSource(
+async function loadSource(
   runtime: Runtime,
   source: string,
-  projectDir: string
-): string | null {
-  const parsed = parseFile(source, 'repl.pcl');
-  if (!parsed.ok) return parsed.error[0]?.message ?? 'does not parse';
-  if (parsed.value.errors.length > 0) return parsed.value.errors[0].message;
-
+  projectDir: string,
+  noApprover: string | null,
+  capabilities: Map<string, CapabilityHandler>
+): Promise<string | null> {
   // A line typed at the prompt belongs to the project the session was opened
-  // in, which is where its implementations were loaded from.
-  const implementations = implementationsFrom(projectDir);
-  if (!implementations.ok) return implementations.error;
-  const analysis = analyze(parsed.value.program, {
-    source: 'repl.pcl',
-    capabilityImplementations: implementations.resolver,
+  // in: its implementations are that project's, and an `import` it types
+  // resolves from there (ADR-037).
+  const loaded = loadProgramFile(join(projectDir, 'repl.pcl'), source, {
+    display: 'repl.pcl',
   });
-  const errors = analysis.ok ? analysis.value.errors : analysis.error;
-  if (errors.length > 0) return errors[0].message;
+  const first = firstError(loaded);
+  if (first !== null) return first;
+
+  const implementations = await loadDeclaredCapabilities({
+    from: projectDir,
+    program: loaded.program,
+    into: capabilities,
+    log: (text) => console.error(color('gray', text)),
+  });
+  if (implementations !== null) return implementations;
 
   try {
-    runtime.load(parsed.value.program);
+    runtime.load(loaded.program);
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return explainRefusal(
+      error instanceof Error ? error.message : String(error),
+      noApprover
+    );
   }
   return null;
 }

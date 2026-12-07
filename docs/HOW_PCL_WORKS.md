@@ -208,7 +208,7 @@ Becomes:
 
 1. **Symbol Resolution:** Build symbol table of all declarations
 2. **Type Checking:** Verify type compatibility
-3. **Scope Analysis:** Check variable/function visibility
+3. **Scope Analysis:** Check that every referenced name (persona, team, skill, capability, type) is declared and visible
 4. **Semantic Validation:**
    - Duplicate declarations
    - Undefined references
@@ -655,7 +655,7 @@ Round 2:
 ┌─────────────────────────────────────────────────────────────┐
 │                    Workflow Definition                       │
 │                                                              │
-│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(debate) ──▶ CRITIC     │
+│  ARCHI ──▶ (SEC || AUDIT) ──▶ merge(compare) ──▶ CRITIC    │
 │                                                              │
 └────────────┬────────────────────────────────────────────────┘
              │

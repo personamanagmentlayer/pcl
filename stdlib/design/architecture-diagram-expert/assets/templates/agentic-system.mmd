@@ -1,0 +1,44 @@
+---
+title: Support copilot — agentic system (container view)
+config:
+  look: classic
+  theme: default
+---
+flowchart LR
+    accTitle: Support copilot agentic system
+    accDescr: A user talks to an orchestrator agent that plans, calls tools through MCP servers, retrieves knowledge, and passes every action through guardrails and human approval for risky operations.
+    user(["Support agent<br/>[Person]"])
+    subgraph sys["Support copilot [Software System]"]
+        direction LR
+        ui["Chat UI<br/>[Container: React]"]
+        orch["Orchestrator agent<br/>[Container: Python, LLM]"]
+        guard{{"Guardrails<br/>[policy + PII filter]"}}
+        mem[("Conversation memory<br/>[Postgres + pgvector]")]
+        rag["Retriever<br/>[Container: vector search]"]
+        hitl[/Human approval<br/>refunds over 100 EUR/]
+    end
+    subgraph tools["Tools [MCP servers]"]
+        direction TB
+        crm[CRM MCP server]
+        tick[Ticketing MCP server]
+        pay[Payments MCP server]
+    end
+    llm["LLM API<br/>[External System]"]
+    user -->|"Asks, reviews drafts [HTTPS]"| ui
+    ui -->|"Sends turn [WebSocket]"| orch
+    orch -->|"Plans and generates [HTTPS]"| llm
+    orch -->|"Reads/writes context [SQL]"| mem
+    orch -->|"Retrieves knowledge [gRPC]"| rag
+    orch -->|"Proposes tool call"| guard
+    guard -->|"Allowed calls [MCP]"| crm
+    guard -->|"Allowed calls [MCP]"| tick
+    guard -->|"Risky calls"| hitl
+    hitl -->|"Approved [MCP]"| pay
+    classDef ext fill:#6B6B6B,stroke:#4A4A4A,color:#FFFFFF
+    classDef ctl fill:#FFFFFF,stroke:#B42318,color:#1F2937,stroke-width:2px
+    class llm ext
+    class guard,hitl ctl
+    subgraph legend["Legend"]
+        direction LR
+        lg1[Container] ~~~ lg2{{Policy control}} ~~~ lg3[/Human step/] ~~~ lg4[(Data store)]
+    end
