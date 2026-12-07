@@ -10,7 +10,12 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { contentsOf, createAuditLog, parseEntry, verifyAuditLog } from '../../src/audit';
+import {
+  contentsOf,
+  createAuditLog,
+  parseEntry,
+  verifyAuditLog,
+} from '../../src/audit';
 import { parse } from '../../src/parser';
 import {
   createRuntime,
@@ -72,7 +77,9 @@ function build(options: {
   const events: RuntimeEvent[] = [];
   const runtime = createRuntime({
     capabilities: new Map(Object.entries(options.handlers)),
-    ...(options.audit ? { audit: createAuditLog({ sink, level: 'standard' }) } : {}),
+    ...(options.audit
+      ? { audit: createAuditLog({ sink, level: 'standard' }) }
+      : {}),
   });
   runtime.setDefaultProvider(provider);
   runtime.on((event) => {
@@ -127,7 +134,9 @@ describe('an implementer is offered the interface fn and runs its handler (T1)',
 
     const journal = h.sink
       .segments()
-      .flatMap((segment) => h.sink.read(segment).map((line) => parseEntry(line)!));
+      .flatMap((segment) =>
+        h.sink.read(segment).map((line) => parseEntry(line)!)
+      );
     const intent = journal.find(
       (entry) => entry.kind === 'intent' && entry.type === 'capability'
     )!;
@@ -163,9 +172,9 @@ describe('an implementer is offered the interface fn and runs its handler (T1)',
     });
     await h.runtime.getPersona('Librarian')!.process(message('find'));
     expect(ran).toEqual([]);
-    expect(
-      h.events.find((e) => e.type === 'persona:capability')
-    ).toMatchObject({ outcome: 'invalid-arguments' });
+    expect(h.events.find((e) => e.type === 'persona:capability')).toMatchObject(
+      { outcome: 'invalid-arguments' }
+    );
   });
 
   it('refuses to load an implementer whose interface handler is not registered', () => {
@@ -175,7 +184,9 @@ describe('an implementer is offered the interface fn and runs its handler (T1)',
         script: {},
         handlers: {},
       })
-    ).toThrow(/"Searchable::search", for which the host has registered no handler/);
+    ).toThrow(
+      /"Searchable::search", for which the host has registered no handler/
+    );
   });
 });
 
@@ -187,24 +198,32 @@ describe('an override replaces what it redefines (T3)', () => {
    */
   it('runs Archivist::search for Archivist — never Searchable::search', async () => {
     const { ran, handlers } = recording();
-    const h = build({ source: PROGRAM, script: SEARCH_ONCE('Archivist'), handlers });
+    const h = build({
+      source: PROGRAM,
+      script: SEARCH_ONCE('Archivist'),
+      handlers,
+    });
 
     await h.runtime.getPersona('Archivist')!.process(message('find'));
 
     expect(ran).toEqual(['Archivist::search']);
-    expect(
-      h.events.find((e) => e.type === 'persona:capability')
-    ).toMatchObject({ implementation: 'Archivist::search' });
+    expect(h.events.find((e) => e.type === 'persona:capability')).toMatchObject(
+      { implementation: 'Archivist::search' }
+    );
   });
 
   it('keeps Searchable::search for an implementer that does not redefine it', async () => {
     const { ran, handlers } = recording();
-    const h = build({ source: PROGRAM, script: SEARCH_ONCE('Librarian'), handlers });
+    const h = build({
+      source: PROGRAM,
+      script: SEARCH_ONCE('Librarian'),
+      handlers,
+    });
     await h.runtime.getPersona('Librarian')!.process(message('find'));
     expect(ran).toEqual(['Searchable::search']);
   });
 
-  it('runs a child redefinition through `extends` instead of the parent\'s', async () => {
+  it("runs a child redefinition through `extends` instead of the parent's", async () => {
     const ran: string[] = [];
     const h = build({
       source: `persona P { intent: "p" fn search(q: String) -> { hits: Array<String> } }
@@ -263,7 +282,8 @@ persona A implements Searchable { intent: "x" fn search(path: String) -> { found
   it('refuses an interface member form at load (E_SEMANTIC_131)', () => {
     expect(() =>
       build({
-        source: 'interface I { readonly tone: String }\npersona A implements I { intent: "x" tone: "calm" }',
+        source:
+          'interface I { readonly tone: String }\npersona A implements I { intent: "x" tone: "calm" }',
         script: {},
         handlers: {},
       })
@@ -306,7 +326,9 @@ describe('swaps reach what an override or an interface changes (T20)', () => {
 
     await h.runtime.getPersona('Archivist')!.process(message('1'));
     h.runtime.load(
-      programOf(`${SEARCHABLE}\npersona Archivist implements Searchable { intent: "keep" }`)
+      programOf(
+        `${SEARCHABLE}\npersona Archivist implements Searchable { intent: "keep" }`
+      )
     );
     await h.runtime.getPersona('Archivist')!.process(message('2'));
     h.runtime.load(programOf(PROGRAM));
@@ -379,9 +401,9 @@ describe('the optional `override` marker at run time (ADR-040 addendum)', () => 
     await h.runtime.getPersona('Archivist')!.process(message('find'));
 
     expect(ran).toEqual(['Archivist::search']);
-    expect(
-      h.events.find((e) => e.type === 'persona:capability')
-    ).toMatchObject({ implementation: 'Archivist::search' });
+    expect(h.events.find((e) => e.type === 'persona:capability')).toMatchObject(
+      { implementation: 'Archivist::search' }
+    );
   });
 
   it('refuses at load an override that redefines nothing (E_SEMANTIC_133), unanalyzed', () => {

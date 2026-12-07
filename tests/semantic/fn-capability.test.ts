@@ -166,8 +166,6 @@ describe('E_SEMANTIC_043 / 065 — a signature that is not a shape', () => {
   it('refuses async on a persona fn, where it arrives as a modifier', () => {
     const source =
       'persona P {\n  intent: "x"\n  async fn f(x: String) -> { y: String }\n}';
-    expect(codes(check(source, implementing('f')))).toEqual([
-      'E_SEMANTIC_065',
-    ]);
+    expect(codes(check(source, implementing('f')))).toEqual(['E_SEMANTIC_065']);
   });
 });

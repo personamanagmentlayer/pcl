@@ -12,11 +12,7 @@
  */
 
 import type * as AST from '../ast';
-import {
-  HOOK_PAYLOADS,
-  type HookEntityKind,
-  type HookType,
-} from '../types';
+import { HOOK_PAYLOADS, type HookEntityKind, type HookType } from '../types';
 
 /** `persona: String, content: String` — the inputs a hook passes. */
 export function hookPayloadSignature(

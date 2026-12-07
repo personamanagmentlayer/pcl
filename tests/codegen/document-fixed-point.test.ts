@@ -603,11 +603,7 @@ workflow W { steps: A -> B }
     expect(reread.value.errors).toEqual([]);
 
     expect(reread.value.program.statements.map((s) => s.kind).sort()).toEqual(
-      [
-        'PersonaDeclaration',
-        'PersonaDeclaration',
-        ...SECTIONS,
-      ].sort()
+      ['PersonaDeclaration', 'PersonaDeclaration', ...SECTIONS].sort()
     );
     for (const kind of SECTIONS) {
       const written = program.statements.find((s) => s.kind === kind);

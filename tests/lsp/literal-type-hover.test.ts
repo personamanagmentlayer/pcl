@@ -22,7 +22,12 @@ function fakeConnection() {
     {
       get: (_target, key) => {
         if (key === 'console') {
-          return { log: () => {}, error: () => {}, warn: () => {}, info: () => {} };
+          return {
+            log: () => {},
+            error: () => {},
+            warn: () => {},
+            info: () => {},
+          };
         }
         return (handler: Handler) => {
           handlers.set(String(key), handler);

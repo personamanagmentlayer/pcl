@@ -35,17 +35,17 @@ and both are informative rather than defects:
 
 ## The files
 
-| File                                    | What it is written to teach                                                                                                               |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `simple-assistant.pcl`                  | the smallest useful persona                                                                                                               |
-| `aral-manifest.pcl`                     | a complete `aral.persona.v1` manifest, and `pcl check`'s report of which sections are applied and which are carried                       |
-| `fullstack-developer.pcl`               | a declared `capability` with `max_capability_rounds`, a tool policy that decides what runs, and a `requires(...)` fragment                |
-| `cloud-security-architect.pcl`          | a strict tool policy with a denylist, `hard_constraints` and `prohibited_behaviors`, and a contract bound to both shipped verifiers       |
-| `data-platform-engineer.pcl`            | a host-registered verifier beside a shipped one, and a fragment that contributes its own `verify { }` bindings                            |
-| `devops-sre-engineer.pcl`               | `extends` as a narrowing — a production child that cannot be less governed than its parent — plus a workflow with deterministic `gates`   |
-| `enterprise-integration-specialist.pcl` | where resilience actually lives: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback` and `when` on the **workflow**, plus a team |
+| File                                    | What it is written to teach                                                                                                                             |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `simple-assistant.pcl`                  | the smallest useful persona                                                                                                                             |
+| `aral-manifest.pcl`                     | a complete `aral.persona.v1` manifest, and `pcl check`'s report of which sections are applied and which are carried                                     |
+| `fullstack-developer.pcl`               | a declared `capability` with `max_capability_rounds`, a tool policy that decides what runs, and a `requires(...)` fragment                              |
+| `cloud-security-architect.pcl`          | a strict tool policy with a denylist, `hard_constraints` and `prohibited_behaviors`, and a contract bound to both shipped verifiers                     |
+| `data-platform-engineer.pcl`            | a host-registered verifier beside a shipped one, and a fragment that contributes its own `verify { }` bindings                                          |
+| `devops-sre-engineer.pcl`               | `extends` as a narrowing — a production child that cannot be less governed than its parent — plus a workflow with deterministic `gates`                 |
+| `enterprise-integration-specialist.pcl` | where resilience actually lives: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback` and `when` on the **workflow**, plus a team               |
 | `sealed-assistant.pcl`                  | `access { }` with every predicate and resource type: a family boundary written once, a child that only narrows it, resolvers, a request scope (ADR-015) |
-| `auditor.yaml`, `reviewer.md`           | the same language read from YAML and Markdown (ADR-006): the document formats are inputs, not only outputs                                |
+| `auditor.yaml`, `reviewer.md`           | the same language read from YAML and Markdown (ADR-006): the document formats are inputs, not only outputs                                              |
 
 ## What a governed persona actually declares
 

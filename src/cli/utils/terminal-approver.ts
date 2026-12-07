@@ -64,10 +64,12 @@ export interface TerminalApproverOptions {
 }
 
 /** The terminal approver, or why the CLI has none. */
-export function terminalApprover(
-  options: TerminalApproverOptions
-):
-  | { readonly approver: Approver; readonly pseudonym: string; readonly roles: readonly string[] }
+export function terminalApprover(options: TerminalApproverOptions):
+  | {
+      readonly approver: Approver;
+      readonly pseudonym: string;
+      readonly roles: readonly string[];
+    }
   | { readonly unavailable: string } {
   if (!options.interactive) {
     return {
@@ -76,31 +78,46 @@ export function terminalApprover(
     };
   }
   const salt = options.salt;
-  if (salt === undefined || Buffer.byteLength(salt, 'utf8') < MIN_SUBJECT_SALT_BYTES) {
+  if (
+    salt === undefined ||
+    Buffer.byteLength(salt, 'utf8') < MIN_SUBJECT_SALT_BYTES
+  ) {
     return {
       unavailable: `${APPROVAL_SALT_ENV} is ${salt === undefined ? 'not set' : 'shorter than ' + MIN_SUBJECT_SALT_BYTES + ' bytes'}: the approver is recorded as a keyed pseudonym, never by name, and the key is yours to set`,
     };
   }
-  const invalid = options.roles.filter((role) => !APPROVAL_ROLE_PATTERN.test(role));
+  const invalid = options.roles.filter(
+    (role) => !APPROVAL_ROLE_PATTERN.test(role)
+  );
   if (invalid.length > 0) {
     return {
       unavailable: `--approver-role ${invalid.map((role) => `"${role}"`).join(', ')} is not a role name (lowercase, digits, ".", "_", "-")`,
     };
   }
 
-  const pseudonym = createHmac('sha256', salt).update(options.user).digest('hex');
+  const pseudonym = createHmac('sha256', salt)
+    .update(options.user)
+    .digest('hex');
   const roles = [...new Set(options.roles)];
 
   const approver: Approver = {
-    async decide(request: ApprovalRequest, signal: AbortSignal): Promise<ApprovalDecision> {
+    async decide(
+      request: ApprovalRequest,
+      signal: AbortSignal
+    ): Promise<ApprovalDecision> {
       if (request.decider === 'agent') {
         // Unreachable through `obtainApproval`, which never hands an agent's
         // request to the host; refused rather than answered by a human.
-        throw new Error('this approval is decided by a persona, not at the terminal');
+        throw new Error(
+          'this approval is decided by a persona, not at the terminal'
+        );
       }
       // `requester` (ADR-038 Q2): whoever drives this run confirms, with no
       // role to declare. A human still decides, and may refuse.
-      if (request.decider === 'human' && (request.role === null || !roles.includes(request.role))) {
+      if (
+        request.decider === 'human' &&
+        (request.role === null || !roles.includes(request.role))
+      ) {
         // Refused without a prompt: offering the question to someone who did
         // not declare the role would make the declaration decorative.
         throw new Error(
@@ -114,9 +131,12 @@ export function terminalApprover(
           : `⏸  Approval needed — role "${request.role}" (self-attested), ${Math.round(request.withinMs / 1000)}s to decide`
       );
       options.print(`   ${describeRequest(request)}`);
-      if (request.reason !== null) options.print(`   reason: ${request.reason}`);
+      if (request.reason !== null)
+        options.print(`   reason: ${request.reason}`);
       options.print(`   would run: ${render(request.subject)}`);
-      const answer = (await options.ask('   Approve? [y/N] ', signal)).trim().toLowerCase();
+      const answer = (await options.ask('   Approve? [y/N] ', signal))
+        .trim()
+        .toLowerCase();
       return {
         verdict: answer === 'y' || answer === 'yes' ? 'approved' : 'refused',
         decider: 'human',

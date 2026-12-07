@@ -20,10 +20,17 @@ import {
   generateTypeScript,
   generateYAML,
 } from '../../src/codegen';
-import { ScriptedProvider, type Script } from '../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../src/eval/scripted-provider';
 import { parseSource } from '../../src/loader';
 import { parse } from '../../src/parser';
-import { createRuntime, type Message, type RuntimeEvent } from '../../src/runtime';
+import {
+  createRuntime,
+  type Message,
+  type RuntimeEvent,
+} from '../../src/runtime';
 import {
   type CapabilityHandler,
   describeViolation,
@@ -57,7 +64,9 @@ describe('the tool schema offers the set', () => {
 
   it('as a bare enum when the values have several JSON types', () => {
     const tool = toolFor(
-      capability('capability C {\n  input { v: "a" | 1 }\n  output { ok: Bool }\n}')
+      capability(
+        'capability C {\n  input { v: "a" | 1 }\n  output { ok: Bool }\n}'
+      )
     );
     expect(tool.parameters.properties).toEqual({ v: { enum: ['a', 1] } });
   });
@@ -68,7 +77,9 @@ describe('validateShape holds the set, with no coercion', () => {
 
   it('accepts the declared values', () => {
     expect(validateShape(decl.input, { mode: 'deep', retries: 1 })).toEqual([]);
-    expect(validateShape(decl.output, { label: 'ham', final: true })).toEqual([]);
+    expect(validateShape(decl.output, { label: 'ham', final: true })).toEqual(
+      []
+    );
   });
 
   it('refuses a value outside the set, naming the set and not the value', () => {
@@ -86,9 +97,9 @@ describe('validateShape holds the set, with no coercion', () => {
     expect(validateShape(decl.input, { mode: 'fast', retries: '1' })).toEqual([
       { kind: 'not-in-set', field: 'retries', expected: '0 | 1' },
     ]);
-    expect(validateShape(decl.output, { label: 'spam', final: 'true' })).toEqual([
-      { kind: 'not-in-set', field: 'final', expected: 'true' },
-    ]);
+    expect(
+      validateShape(decl.output, { label: 'spam', final: 'true' })
+    ).toEqual([{ kind: 'not-in-set', field: 'final', expected: 'true' }]);
   });
 });
 
@@ -97,7 +108,14 @@ describe('validateShape holds the set, with no coercion', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 function message(content: string): Message {
-  return { id: 'm1', from: null, to: null, content, metadata: {}, timestamp: new Date() };
+  return {
+    id: 'm1',
+    from: null,
+    to: null,
+    content,
+    metadata: {},
+    timestamp: new Date(),
+  };
 }
 
 async function runFn(script: Script, handler: CapabilityHandler) {
@@ -110,7 +128,9 @@ persona Triage {
   if (!parsed.ok) throw new Error('parse() is expected to return Ok');
   expect(parsed.value.errors).toEqual([]);
   const provider = new ScriptedProvider({ script });
-  const runtime = createRuntime({ capabilities: new Map([['classify', handler]]) });
+  const runtime = createRuntime({
+    capabilities: new Map([['classify', handler]]),
+  });
   runtime.setDefaultProvider(provider);
   const events: RuntimeEvent[] = [];
   runtime.on((event) => {
@@ -130,7 +150,14 @@ describe('a fn with literal types, through the runtime', () => {
     const { audited, response } = await runFn(
       {
         Triage: [
-          { toolCalls: [{ name: 'classify', arguments: { text: 'buy now', mode: 'fast' } }] },
+          {
+            toolCalls: [
+              {
+                name: 'classify',
+                arguments: { text: 'buy now', mode: 'fast' },
+              },
+            ],
+          },
           { content: 'labelled' },
         ],
       },
@@ -144,7 +171,11 @@ describe('a fn with literal types, through the runtime', () => {
     const { audited, provider } = await runFn(
       {
         Triage: [
-          { toolCalls: [{ name: 'classify', arguments: { text: 'hi', mode: 'deep' } }] },
+          {
+            toolCalls: [
+              { name: 'classify', arguments: { text: 'hi', mode: 'deep' } },
+            ],
+          },
           { content: 'answered anyway' },
         ],
       },
@@ -161,7 +192,11 @@ describe('a fn with literal types, through the runtime', () => {
     const { audited } = await runFn(
       {
         Triage: [
-          { toolCalls: [{ name: 'classify', arguments: { text: 'hi', mode: 'turbo' } }] },
+          {
+            toolCalls: [
+              { name: 'classify', arguments: { text: 'hi', mode: 'turbo' } },
+            ],
+          },
           { content: 'answered anyway' },
         ],
       },
@@ -218,29 +253,34 @@ describe('the targets write the set', () => {
     )!;
     // The prompt is the runtime's own builder: it names what may be invoked;
     // the values travel in the tool schema, asserted above.
-    expect(generatePrompt(persona, {}, collectGenerationContext(ast))).toContain(
-      'You can invoke these capabilities: Classify.'
-    );
+    expect(
+      generatePrompt(persona, {}, collectGenerationContext(ast))
+    ).toContain('You can invoke these capabilities: Classify.');
   });
 
   it.each([
     ['json', generateJSON, (text: string) => JSON.parse(text)],
     ['yaml', generateYAML, (text: string) => parseYAML(text)],
-  ] as const)('%s writes it and reads it back as a fixed point', (format, write, read) => {
-    const first = write(program());
-    const document = read(first) as {
-      capabilities: Record<string, { input: Record<string, string> }>;
-      workflows: Record<string, { input: string }>;
-    };
-    expect(document.capabilities.Classify!.input).toEqual({
-      mode: '"fast" | "deep"',
-      retries: '0 | 1',
-    });
-    expect(document.workflows.W!.input).toBe('{ status: "success" | "failure" }');
+  ] as const)(
+    '%s writes it and reads it back as a fixed point',
+    (format, write, read) => {
+      const first = write(program());
+      const document = read(first) as {
+        capabilities: Record<string, { input: Record<string, string> }>;
+        workflows: Record<string, { input: string }>;
+      };
+      expect(document.capabilities.Classify!.input).toEqual({
+        mode: '"fast" | "deep"',
+        retries: '0 | 1',
+      });
+      expect(document.workflows.W!.input).toBe(
+        '{ status: "success" | "failure" }'
+      );
 
-    const reread = parseSource(first, { format });
-    if (!reread.ok) throw new Error('parseSource() is expected to return Ok');
-    expect(reread.value.errors.map((e) => e.message)).toEqual([]);
-    expect(write(reread.value.program)).toBe(first);
-  });
+      const reread = parseSource(first, { format });
+      if (!reread.ok) throw new Error('parseSource() is expected to return Ok');
+      expect(reread.value.errors.map((e) => e.message)).toEqual([]);
+      expect(write(reread.value.program)).toBe(first);
+    }
+  );
 });

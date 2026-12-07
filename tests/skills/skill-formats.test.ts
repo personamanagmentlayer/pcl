@@ -44,11 +44,16 @@ const GOLDEN: Readonly<Record<SkillFormat, string>> = {
 };
 
 const golden = (format: SkillFormat): string =>
-  readFileSync(join(HERE, 'golden', GOLDEN[format]), 'utf8').replace(/\r\n/g, '\n');
+  readFileSync(join(HERE, 'golden', GOLDEN[format]), 'utf8').replace(
+    /\r\n/g,
+    '\n'
+  );
 
 /** A skill, read back from a document of a format. */
 function readBack(text: string, format: SkillFormat): PCLSkill {
-  return format === 'pcl' ? readPclSkill(text, 'skill.pcl').skill : parseSkillMd(text);
+  return format === 'pcl'
+    ? readPclSkill(text, 'skill.pcl').skill
+    : parseSkillMd(text);
 }
 
 /** Plain data, `undefined` members dropped: what a reader can be compared on. */
@@ -61,8 +66,15 @@ function carried(skill: PCLSkill, format: SkillFormat): Partial<PCLSkill> {
     const { config: _config, ...rest } = plain(skill) as PCLSkill;
     return { ...rest, metadata: { ...rest.metadata, user_invocable: true } };
   }
-  const { name, description, instructions, category, tools, dependencies, examples } =
-    skill;
+  const {
+    name,
+    description,
+    instructions,
+    category,
+    tools,
+    dependencies,
+    examples,
+  } = skill;
   return plain({
     name,
     description,
@@ -80,7 +92,9 @@ describe('each format is its own document', () => {
   });
 
   it('the three documents differ', () => {
-    const texts = SKILL_FORMATS.map((format) => writeSkill(FULL_SKILL, format).text);
+    const texts = SKILL_FORMATS.map(
+      (format) => writeSkill(FULL_SKILL, format).text
+    );
     expect(new Set(texts).size).toBe(3);
   });
 
@@ -137,9 +151,13 @@ describe('what each format cannot carry is named, and the rest survives', () => 
     const expected = carried(FULL_SKILL, format);
     const actual = plain(back) as PCLSkill;
     if (format !== 'pcl') {
-      expect(actual.instructions.startsWith(FULL_SKILL.instructions)).toBe(true);
+      expect(actual.instructions.startsWith(FULL_SKILL.instructions)).toBe(
+        true
+      );
       expect(actual.instructions).toContain('## Examples\n\n### Read a file');
-      expect({ ...actual, instructions: FULL_SKILL.instructions }).toEqual(expected);
+      expect({ ...actual, instructions: FULL_SKILL.instructions }).toEqual(
+        expected
+      );
     } else {
       expect(actual).toEqual(expected);
     }
@@ -167,7 +185,9 @@ describe('read → write → read is a fixed point', () => {
     const once = trip(pcl);
     // A SKILL.md body holds its examples: the one the instructions lacked is
     // now part of them, and nothing is lost or repeated after that.
-    expect(readPclSkill(once, 'skill.pcl').skill.examples).toEqual(FULL_SKILL.examples);
+    expect(readPclSkill(once, 'skill.pcl').skill.examples).toEqual(
+      FULL_SKILL.examples
+    );
     expect(trip(once)).toBe(once);
   });
 
@@ -195,8 +215,12 @@ describe('read → write → read is a fixed point', () => {
       } catch (error) {
         // A refusal is legitimate only when the format cannot hold the skill:
         // a name outside the Agent Skills rule, or with no PCL identifier.
-        if (format === 'agentskills' && agentSkillsProblems(skill).length > 0) continue;
-        if (format === 'pcl' && /identifier|keyword|underscore/.test((error as Error).message)) {
+        if (format === 'agentskills' && agentSkillsProblems(skill).length > 0)
+          continue;
+        if (
+          format === 'pcl' &&
+          /identifier|keyword|underscore/.test((error as Error).message)
+        ) {
           continue;
         }
         failures.push(`${file}: refused: ${(error as Error).message}`);
@@ -218,14 +242,42 @@ describe('read → write → read is a fixed point', () => {
 });
 
 describe('a skill a format cannot hold is refused', () => {
-  const skill = (changes: Partial<PCLSkill>): PCLSkill => ({ ...FULL_SKILL, ...changes });
+  const skill = (changes: Partial<PCLSkill>): PCLSkill => ({
+    ...FULL_SKILL,
+    ...changes,
+  });
 
   it.each([
-    ['an uppercase name', 'agentskills', { name: 'Python-Expert' }, /Invalid skill name/],
-    ['a double hyphen', 'agentskills', { name: 'python--expert' }, /Invalid skill name/],
-    ['a long description', 'agentskills', { description: 'x'.repeat(1025) }, /1024/],
-    ['a tool with a bare space', 'agentskills', { tools: ['git status'] }, /space or a comma/],
-    ['an underscore in the name', 'pcl', { name: 'python_expert' }, /underscore/],
+    [
+      'an uppercase name',
+      'agentskills',
+      { name: 'Python-Expert' },
+      /Invalid skill name/,
+    ],
+    [
+      'a double hyphen',
+      'agentskills',
+      { name: 'python--expert' },
+      /Invalid skill name/,
+    ],
+    [
+      'a long description',
+      'agentskills',
+      { description: 'x'.repeat(1025) },
+      /1024/,
+    ],
+    [
+      'a tool with a bare space',
+      'agentskills',
+      { tools: ['git status'] },
+      /space or a comma/,
+    ],
+    [
+      'an underscore in the name',
+      'pcl',
+      { name: 'python_expert' },
+      /underscore/,
+    ],
     ['a keyword as the name', 'pcl', { name: 'persona' }, /keyword/],
     ['a leading digit', 'pcl', { name: '3d-modeling' }, /not a PCL identifier/],
     [
@@ -241,11 +293,17 @@ describe('a skill a format cannot hold is refused', () => {
       /line break/,
     ],
   ] as const)('%s (%s)', (_name, format, changes, message) => {
-    expect(() => writeSkill(skill(changes as Partial<PCLSkill>), format)).toThrow(message);
+    expect(() =>
+      writeSkill(skill(changes as Partial<PCLSkill>), format)
+    ).toThrow(message);
   });
 
   it.each([
-    ['two skills', 'skill a { description: "a"\n instructions: "a" }\nskill b { description: "b"\n instructions: "b" }', /declares 2 skills/],
+    [
+      'two skills',
+      'skill a { description: "a"\n instructions: "a" }\nskill b { description: "b"\n instructions: "b" }',
+      /declares 2 skills/,
+    ],
     ['no skill', 'persona P { intent: "p" }', /declares 0 skills/],
     ['no description', 'skill a { instructions: "a" }', /no description/],
     ['no instructions', 'skill a { description: "a" }', /no instructions/],
@@ -269,7 +327,10 @@ describe('allowed-tools is read in both delimiters', () => {
     ['Read, Grep, Glob', ['Read', 'Grep', 'Glob']],
     ['Read Grep Glob', ['Read', 'Grep', 'Glob']],
     ['Read Bash(git add:*) Grep', ['Read', 'Bash(git add:*)', 'Grep']],
-    ['Bash(npm run test, npm run lint), Read', ['Bash(npm run test, npm run lint)', 'Read']],
+    [
+      'Bash(npm run test, npm run lint), Read',
+      ['Bash(npm run test, npm run lint)', 'Read'],
+    ],
   ])('%j', (value, tools) => {
     expect(splitAllowedTools(value)).toEqual(tools);
   });

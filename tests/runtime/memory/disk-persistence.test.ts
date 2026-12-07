@@ -72,7 +72,11 @@ afterEach(() => {
 });
 
 function open(
-  overrides: Partial<{ key: Buffer | null; plaintext: boolean; directory: string }> = {}
+  overrides: Partial<{
+    key: Buffer | null;
+    plaintext: boolean;
+    directory: string;
+  }> = {}
 ): DiskMemoryPersistence {
   return new DiskMemoryPersistence({
     directory,
@@ -211,7 +215,10 @@ describe('encrypted', () => {
     const body = JSON.parse(readFileSync(fileOf('Analyst'), 'utf8'));
     const data = Buffer.from(body.data, 'base64');
     data[data.length - 1] ^= 1;
-    writeFileSync(fileOf('Analyst'), JSON.stringify({ ...body, data: data.toString('base64') }));
+    writeFileSync(
+      fileOf('Analyst'),
+      JSON.stringify({ ...body, data: data.toString('base64') })
+    );
 
     expect(() => open().load('Analyst')).toThrow('does not decrypt');
   });
@@ -219,7 +226,10 @@ describe('encrypted', () => {
   it('refuses a file renamed to another persona, even with its header rewritten', () => {
     open().save('Analyst', [entry()]);
     const body = JSON.parse(readFileSync(fileOf('Analyst'), 'utf8'));
-    writeFileSync(fileOf('Critic'), JSON.stringify({ ...body, persona: 'Critic' }));
+    writeFileSync(
+      fileOf('Critic'),
+      JSON.stringify({ ...body, persona: 'Critic' })
+    );
 
     // The persona is authenticated data: the header alone cannot move a memory.
     expect(() => open().load('Critic')).toThrow('does not decrypt');
@@ -285,7 +295,12 @@ describe('malformed files', () => {
   it('refuses another format', () => {
     writeFileSync(
       fileOf('Analyst'),
-      JSON.stringify({ format: 'other', persona: 'Analyst', alg: 'none', data: '[]' })
+      JSON.stringify({
+        format: 'other',
+        persona: 'Analyst',
+        alg: 'none',
+        data: '[]',
+      })
     );
 
     expect(() => open({ plaintext: true }).load('Analyst')).toThrow(
@@ -296,7 +311,12 @@ describe('malformed files', () => {
   it('refuses a body that is not a list of entries', () => {
     writeFileSync(
       fileOf('Analyst'),
-      JSON.stringify({ format: 'pcl.memory.v1', persona: 'Analyst', alg: 'none', data: '{}' })
+      JSON.stringify({
+        format: 'pcl.memory.v1',
+        persona: 'Analyst',
+        alg: 'none',
+        data: '{}',
+      })
     );
 
     expect(() => open({ plaintext: true }).load('Analyst')).toThrow(

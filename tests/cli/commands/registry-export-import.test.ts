@@ -156,7 +156,9 @@ describe('pcl registry export / import', () => {
         'default'
       );
       expect(run.code).toBe(2);
-      expect(run.out).toContain('--db and --backend both name the registry file');
+      expect(run.out).toContain(
+        '--db and --backend both name the registry file'
+      );
       expect(existsSync(join(dir, 'backup.json'))).toBe(false);
     },
     TIMEOUT

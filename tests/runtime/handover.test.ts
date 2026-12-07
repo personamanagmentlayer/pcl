@@ -67,7 +67,9 @@ function program(source: string): AST.Program {
 
 function harness(source = PROGRAM, capabilities: readonly string[] = []) {
   const provider = new ScriptedProvider({
-    script: { '*': Array.from({ length: 20 }, (_, i) => ({ content: `answer ${i}` })) },
+    script: {
+      '*': Array.from({ length: 20 }, (_, i) => ({ content: `answer ${i}` })),
+    },
   });
   const handler: CapabilityHandler = async () => ({ ok: true });
   const runtime = createRuntime(
@@ -87,8 +89,13 @@ function harness(source = PROGRAM, capabilities: readonly string[] = []) {
   return { runtime, provider, events };
 }
 
-const of = <T extends RuntimeEvent['type']>(events: readonly RuntimeEvent[], type: T) =>
-  events.filter((event): event is Extract<RuntimeEvent, { type: T }> => event.type === type);
+const of = <T extends RuntimeEvent['type']>(
+  events: readonly RuntimeEvent[],
+  type: T
+) =>
+  events.filter(
+    (event): event is Extract<RuntimeEvent, { type: T }> => event.type === type
+  );
 
 async function converse(runtime: Runtime, persona: string, turns: number) {
   for (let i = 0; i < turns; i++) {
@@ -163,7 +170,7 @@ describe('handover — what moves and what does not (D4, narrowed by ADR-020 D4/
     expect(config.depth).toBe(declared.depth);
   });
 
-  it('a receiver\'s window setting has nothing to trim: no conversation moves regardless', async () => {
+  it("a receiver's window setting has nothing to trim: no conversation moves regardless", async () => {
     const { runtime } = harness();
     await converse(runtime, 'Assistant', 2);
     runtime.getPersona('Small')!.configure({ contextSize: 'minimal' });
@@ -173,11 +180,13 @@ describe('handover — what moves and what does not (D4, narrowed by ADR-020 D4/
     if (!handed.ok) return;
     expect(handed.value.memoryMessages).toBe(0);
     expect(handed.value.droppedMessages).toBe(0);
-    expect(runtime.getPersona('Small')!.getState().memory.shortTerm).toEqual([]);
+    expect(runtime.getPersona('Small')!.getState().memory.shortTerm).toEqual(
+      []
+    );
   });
 });
 
-describe('handover — the conversation stays the journal\'s (ADR-020 D4/D12, decided 2026-12-07)', () => {
+describe("handover — the conversation stays the journal's (ADR-020 D4/D12, decided 2026-12-07)", () => {
   it('never copies a message into the receiver, however it was written', async () => {
     const { runtime } = harness();
     const assistant = runtime.getPersona('Assistant')!;
@@ -187,7 +196,9 @@ describe('handover — the conversation stays the journal\'s (ADR-020 D4/D12, de
     );
     expect((await runtime.handover('Assistant', 'Privileged')).ok).toBe(true);
     expect(assistant.getState().memory.shortTerm).toEqual([]);
-    expect(runtime.getPersona('Privileged')!.getState().memory.shortTerm).toEqual([]);
+    expect(
+      runtime.getPersona('Privileged')!.getState().memory.shortTerm
+    ).toEqual([]);
   });
 
   it('records the handover in the session journal (D1), and nowhere else', async () => {
@@ -218,7 +229,9 @@ describe('handover — the conversation stays the journal\'s (ADR-020 D4/D12, de
       'Privileged->Third',
     ]);
     // No conversation ever moved along the chain.
-    expect(runtime.getPersona('Third')!.getState().memory.shortTerm).toEqual([]);
+    expect(runtime.getPersona('Third')!.getState().memory.shortTerm).toEqual(
+      []
+    );
   });
 
   it('no system prompt notice is added — there is nothing transferred to disclaim', async () => {
@@ -249,11 +262,15 @@ describe('handover — refusals leave everything as it was (D4.1, D9)', () => {
     const sealed = runtime.getPersona('Sealed')!.getState();
     const target = runtime.getPersona('Third')!.getState();
 
-    expect(refusedStep(await runtime.handover('Sealed', 'Third'))).toBe('locked');
+    expect(refusedStep(await runtime.handover('Sealed', 'Third'))).toBe(
+      'locked'
+    );
     expect(runtime.getPersona('Sealed')!.getState()).toBe(sealed);
     expect(runtime.getPersona('Third')!.getState()).toBe(target);
     expect(of(events, 'persona:handover')).toEqual([]);
-    expect(of(events, 'persona:lock-refused').map((e) => e.path)).toEqual(['handover']);
+    expect(of(events, 'persona:lock-refused').map((e) => e.path)).toEqual([
+      'handover',
+    ]);
   });
 
   it('refuses a target that already holds judgements, rather than discard them', async () => {
@@ -286,7 +303,9 @@ describe('handover — refusals leave everything as it was (D4.1, D9)', () => {
   it('refuses a spawned copy as target: it owns no declaration', async () => {
     const { runtime } = harness();
     expect(runtime.spawn('Third', 2).ok).toBe(true);
-    expect(refusedStep(await runtime.handover('Assistant', 'Third#2'))).toBe('unknown');
+    expect(refusedStep(await runtime.handover('Assistant', 'Third#2'))).toBe(
+      'unknown'
+    );
   });
 
   it('canHandover answers exactly what handover does, and changes and emits nothing', async () => {
@@ -303,8 +322,16 @@ describe('handover — refusals leave everything as it was (D4.1, D9)', () => {
 
     const handed = await runtime.handover('Assistant', 'Small');
     if (!plan.ok || !handed.ok) throw new Error('handover');
-    const { from, to, memoryMessages, droppedMessages, contextKeys, factKeys, rights, approval } =
-      handed.value;
+    const {
+      from,
+      to,
+      memoryMessages,
+      droppedMessages,
+      contextKeys,
+      factKeys,
+      rights,
+      approval,
+    } = handed.value;
     expect(plan.value).toEqual({
       from,
       to,
@@ -327,8 +354,13 @@ describe('handover — refusals leave everything as it was (D4.1, D9)', () => {
     await converse(runtime, 'Open', 1);
     runtime.getPersona('Open')!.remember('k', 'v');
     expect((await runtime.handover('Open', 'Vault')).ok).toBe(true);
-    expect(runtime.getPersona('Vault')!.getState().memory.facts.get('k')).toBe('v');
-    expect(runtime.getPersona('Vault')!.getLock()).toEqual({ reason: 'final', from: null });
+    expect(runtime.getPersona('Vault')!.getState().memory.facts.get('k')).toBe(
+      'v'
+    );
+    expect(runtime.getPersona('Vault')!.getLock()).toEqual({
+      reason: 'final',
+      from: null,
+    });
     expect(refusedStep(await runtime.handover('Vault', 'Out'))).toBe('locked');
   });
 });
@@ -349,13 +381,19 @@ persona Wide {
 `;
 
   it('labels an escalation as gained — and permits it', async () => {
-    const { runtime, events } = harness(ACCESS('allow read under "/srv"'), ['Read']);
+    const { runtime, events } = harness(ACCESS('allow read under "/srv"'), [
+      'Read',
+    ]);
     await converse(runtime, 'Narrow', 1);
     const handed = await runtime.handover('Narrow', 'Wide');
     expect(handed.ok).toBe(true);
     if (!handed.ok) return;
-    expect(handed.value.rights.gained).toEqual(['path: allow read under "/srv"']);
-    expect(handed.value.rights.unchanged).toContain('path: allow read under "/srv/project"');
+    expect(handed.value.rights.gained).toEqual([
+      'path: allow read under "/srv"',
+    ]);
+    expect(handed.value.rights.unchanged).toContain(
+      'path: allow read under "/srv/project"'
+    );
     expect(handed.value.rights.lost).toEqual([]);
 
     const [event] = of(events, 'persona:handover');
@@ -366,21 +404,31 @@ persona Wide {
   });
 
   it('labels a narrowing as lost', async () => {
-    const { runtime } = harness(ACCESS('allow read under "/srv/project/docs"'), ['Read']);
+    const { runtime } = harness(
+      ACCESS('allow read under "/srv/project/docs"'),
+      ['Read']
+    );
     await converse(runtime, 'Narrow', 1);
     const handed = await runtime.handover('Narrow', 'Wide');
     if (!handed.ok) throw handed.error;
-    expect(handed.value.rights.lost).toEqual(['path: allow read under "/srv/project"']);
+    expect(handed.value.rights.lost).toEqual([
+      'path: allow read under "/srv/project"',
+    ]);
     expect(handed.value.rights.gained).toEqual([]);
   });
 
   it('reports a matches rule as undecided, never as unchanged', async () => {
-    const { runtime } = harness(ACCESS('allow read matches "^/srv/project/[a-z]+$"'), ['Read']);
+    const { runtime } = harness(
+      ACCESS('allow read matches "^/srv/project/[a-z]+$"'),
+      ['Read']
+    );
     await converse(runtime, 'Narrow', 1);
     const handed = await runtime.handover('Narrow', 'Wide');
     if (!handed.ok) throw handed.error;
     expect(handed.value.rights.undecided).toEqual(
-      expect.arrayContaining(['path: allow read matches "^/srv/project/[a-z]+$"'])
+      expect.arrayContaining([
+        'path: allow read matches "^/srv/project/[a-z]+$"',
+      ])
     );
     expect(handed.value.rights.unchanged).not.toContain(
       'path: allow read matches "^/srv/project/[a-z]+$"'
@@ -394,7 +442,9 @@ persona Wide {
     if (!parsed.ok) throw new Error('parse');
     const result = await runtime.execute(parsed.value);
     expect(result.ok).toBe(true);
-    expect(result.summary).toContain('rights gained: path: allow read under "/srv"');
+    expect(result.summary).toContain(
+      'rights gained: path: allow read under "/srv"'
+    );
     expect(result.summary).toContain('Narrow deactivated');
   });
 });
@@ -418,7 +468,10 @@ describe('rightsDelta — pure', () => {
   });
 
   it('is empty-handed between two identical views', async () => {
-    const same = view({ access: access('allow read under "/srv"'), offered: ['Read'] });
+    const same = view({
+      access: access('allow read under "/srv"'),
+      offered: ['Read'],
+    });
     const delta = rightsDelta(same, same);
     expect(delta.gained).toEqual([]);
     expect(delta.lost).toEqual([]);
@@ -448,19 +501,35 @@ describe('rightsDelta — pure', () => {
   });
 
   it('a kind present on one side only is gained or lost whole; no policy refuses all', async () => {
-    const delta = rightsDelta(view({}), view({ access: access('allow read under "/srv"') }));
-    expect(delta.gained).toEqual(
-      expect.arrayContaining(['path: allow read under "/srv"', 'url: allow host "api.acme.com"'])
+    const delta = rightsDelta(
+      view({}),
+      view({ access: access('allow read under "/srv"') })
     );
-    const back = rightsDelta(view({ access: access('allow read under "/srv"') }), view({}));
+    expect(delta.gained).toEqual(
+      expect.arrayContaining([
+        'path: allow read under "/srv"',
+        'url: allow host "api.acme.com"',
+      ])
+    );
+    const back = rightsDelta(
+      view({ access: access('allow read under "/srv"') }),
+      view({})
+    );
     expect(back.lost).toEqual(
-      expect.arrayContaining(['path: allow read under "/srv"', 'url: allow host "api.acme.com"'])
+      expect.arrayContaining([
+        'path: allow read under "/srv"',
+        'url: allow host "api.acme.com"',
+      ])
     );
   });
 
   it('a resolver the receiver does not apply is not covered', async () => {
     const delta = rightsDelta(
-      view({ access: access('allow read under "/srv" resolve_with "fs.realpath-inside-root"') }),
+      view({
+        access: access(
+          'allow read under "/srv" resolve_with "fs.realpath-inside-root"'
+        ),
+      }),
       view({ access: access('allow read under "/srv"') })
     );
     // The receiver's rule needs no resolver: wider, so gained. The source's
@@ -518,32 +587,52 @@ team Sealed { members: [L, A] merge: vote }
     const { runtime, events } = harness(TEAMS);
     await converse(runtime, 'A', 1);
     runtime.getPersona('A')!.remember('k', 'v');
-    const handed = await runtime.handoverTeam('Review', 'Audit', { map: { A: 'C' } });
+    const handed = await runtime.handoverTeam('Review', 'Audit', {
+      map: { A: 'C' },
+    });
     expect(handed.ok).toBe(true);
     if (!handed.ok) return;
-    expect(handed.value.moved.map((m) => `${m.from}->${m.to}`)).toEqual(['A->C']);
+    expect(handed.value.moved.map((m) => `${m.from}->${m.to}`)).toEqual([
+      'A->C',
+    ]);
     expect(handed.value.dropped).toEqual([]);
     expect(runtime.getPersona('C')!.getState().memory.shortTerm).toEqual([]);
     expect(runtime.getPersona('C')!.getState().memory.facts.get('k')).toBe('v');
-    expect(of(events, 'persona:handover').map((e) => `${e.from}->${e.to}`)).toEqual(['A->C']);
+    expect(
+      of(events, 'persona:handover').map((e) => `${e.from}->${e.to}`)
+    ).toEqual(['A->C']);
   });
 
   it.each([
-    ['a mapping key that is not a member of from', { X: 'C' }, 'unknown-member'],
-    ['a mapping value that is not a member of to', { A: 'X' }, 'unknown-member'],
+    [
+      'a mapping key that is not a member of from',
+      { X: 'C' },
+      'unknown-member',
+    ],
+    [
+      'a mapping value that is not a member of to',
+      { A: 'X' },
+      'unknown-member',
+    ],
     ['two members onto one', { A: 'B' }, 'invalid-mapping'],
   ])('refuses %s, changing nothing', async (_, map, step) => {
     const { runtime } = harness(TEAMS);
     await converse(runtime, 'A', 1);
     const a = runtime.getPersona('A')!.getState();
-    expect(refusedStep(await runtime.handoverTeam('Review', 'Audit', { map }))).toBe(step);
+    expect(
+      refusedStep(await runtime.handoverTeam('Review', 'Audit', { map }))
+    ).toBe(step);
     expect(runtime.getPersona('A')!.getState()).toBe(a);
   });
 
   it('refuses a team a locked member seals (D8), audited', async () => {
     const { runtime, events } = harness(TEAMS);
-    expect(refusedStep(await runtime.handoverTeam('Sealed', 'Pair'))).toBe('team-sealed');
-    expect(of(events, 'persona:lock-refused').map((e) => e.team)).toEqual(['Sealed']);
+    expect(refusedStep(await runtime.handoverTeam('Sealed', 'Pair'))).toBe(
+      'team-sealed'
+    );
+    expect(of(events, 'persona:lock-refused').map((e) => e.team)).toEqual([
+      'Sealed',
+    ]);
   });
 
   it('is atomic: a refused second move leaves the first member untouched', async () => {
@@ -554,9 +643,13 @@ team Sealed { members: [L, A] merge: vote }
     const a = runtime.getPersona('A')!.getState();
     const b = runtime.getPersona('B')!.getState();
     // A → C is fine; B → D is refused because D holds judgements of its own.
-    expect(refusedStep(await runtime.handoverTeam('Review', 'Pair', { map: { A: 'C', B: 'D' } }))).toBe(
-      'target-holds-judgements'
-    );
+    expect(
+      refusedStep(
+        await runtime.handoverTeam('Review', 'Pair', {
+          map: { A: 'C', B: 'D' },
+        })
+      )
+    ).toBe('target-holds-judgements');
     expect(runtime.getPersona('A')!.getState()).toBe(a);
     expect(runtime.getPersona('B')!.getState()).toBe(b);
     expect(runtime.getPersona('C')!.getState().memory.shortTerm).toEqual([]);
@@ -580,7 +673,9 @@ team Sealed { members: [L, A] merge: vote }
     const { runtime, events } = harness(TEAMS);
     await converse(runtime, 'A', 1);
     events.length = 0;
-    const plan = runtime.canHandoverTeam('Review', 'Audit', { map: { A: 'C' } });
+    const plan = runtime.canHandoverTeam('Review', 'Audit', {
+      map: { A: 'C' },
+    });
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.value.moved.map((m) => m.memoryMessages)).toEqual([0]);
@@ -624,9 +719,13 @@ persona Reader {
   function diskHarness() {
     const directory = join(root, '.pcl', 'memory');
     const provider = new ScriptedProvider({
-      script: { '*': Array.from({ length: 5 }, (_, i) => ({ content: `answer ${i}` })) },
+      script: {
+        '*': Array.from({ length: 5 }, (_, i) => ({ content: `answer ${i}` })),
+      },
     });
-    const runtime = createRuntime({ memoryStore: { directory, root, key: null } });
+    const runtime = createRuntime({
+      memoryStore: { directory, root, key: null },
+    });
     runtime.setDefaultProvider(provider);
     runtime.load(program(DISK_PROGRAM));
     for (const persona of runtime.getAllPersonas()) {
@@ -635,15 +734,19 @@ persona Reader {
     return runtime;
   }
 
-  it('writes the moved judgements through to the receiver\'s store, before releasing the source\'s', async () => {
+  it("writes the moved judgements through to the receiver's store, before releasing the source's", async () => {
     const before = diskHarness();
     before.getPersona('Writer')!.remember('owner', 'ops');
     expect((await before.handover('Writer', 'Reader')).ok).toBe(true);
 
     // A fresh runtime over the same directory is what a process restart is.
     const after = diskHarness();
-    expect(after.getPersona('Reader')!.getState().memory.facts.get('owner')).toBe('ops');
-    expect(after.getPersona('Writer')!.getState().memory.facts.has('owner')).toBe(false);
+    expect(
+      after.getPersona('Reader')!.getState().memory.facts.get('owner')
+    ).toBe('ops');
+    expect(
+      after.getPersona('Writer')!.getState().memory.facts.has('owner')
+    ).toBe(false);
   });
 
   it('does not hand the judgements back to the source on restart (the GDPR erasure case)', async () => {
@@ -657,8 +760,12 @@ persona Reader {
     // its judgements back, Reader always has them — the move is durable, not
     // an artifact of one process's in-memory state.
     for (const runtime of [restarted1, restarted2]) {
-      expect(runtime.getPersona('Writer')!.getState().memory.facts.size).toBe(0);
-      expect(runtime.getPersona('Reader')!.getState().memory.facts.get('secret')).toBe('value');
+      expect(runtime.getPersona('Writer')!.getState().memory.facts.size).toBe(
+        0
+      );
+      expect(
+        runtime.getPersona('Reader')!.getState().memory.facts.get('secret')
+      ).toBe('value');
     }
   });
 

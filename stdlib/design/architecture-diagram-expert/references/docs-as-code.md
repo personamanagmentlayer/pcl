@@ -40,7 +40,7 @@ Rules:
   builds diagrams at publish time (MkDocs/Docusaurus with Mermaid).
 - **Editable exports embed their source**: `.drawio.svg` / `.drawio.png` (the `<svg content="…">`
   attribute or PNG `zTXt` chunk carries the `<mxfile>`), `.excalidraw.svg` / `.excalidraw.png`
-  (`exportEmbedScene`). They render in Markdown *and* reopen in the editor — the best format for
+  (`exportEmbedScene`). They render in Markdown _and_ reopen in the editor — the best format for
   GUI-edited diagrams on GitHub.
 - **Naming**: `<scope>-<view>.<ext>` — `shop-container.drawio`, `shop-prod-deployment.puml`,
   `checkout.seq.mmd`. The view type in the name is what makes a directory of 40 diagrams navigable.
@@ -49,15 +49,15 @@ Rules:
 
 ## 2. Formats that review well
 
-| Format | Diffable | Notes for PR review |
-|---|---|---|
-| archdiagram JSON / Structurizr DSL / LikeC4 | Excellent | Review the model; regenerate pictures in CI |
-| Mermaid, D2, PlantUML, DOT | Excellent | Text; layout is computed, so diffs are semantic |
-| draw.io **uncompressed** | Good | XML; ids and geometry visible. draw.io saves uncompressed by default (`Editor.defaultCompressed = false`); never commit `compressed="true"` (audit DIO006) |
-| draw.io compressed | None | deflate+base64 blob; decode with `archdiagram.decode_drawio_diagram` |
-| Excalidraw | Fair | JSON; keep stable `id`, `seed`, `versionNonce` so diffs stay small (archdiagram seeds from the title, deterministic) |
-| tldraw `.tldr` | Fair | JSON records; stable ids and indices; schema block must match the pinned tldraw version |
-| PNG/JPG | None | Artefact only |
+| Format                                      | Diffable  | Notes for PR review                                                                                                                                        |
+| ------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| archdiagram JSON / Structurizr DSL / LikeC4 | Excellent | Review the model; regenerate pictures in CI                                                                                                                |
+| Mermaid, D2, PlantUML, DOT                  | Excellent | Text; layout is computed, so diffs are semantic                                                                                                            |
+| draw.io **uncompressed**                    | Good      | XML; ids and geometry visible. draw.io saves uncompressed by default (`Editor.defaultCompressed = false`); never commit `compressed="true"` (audit DIO006) |
+| draw.io compressed                          | None      | deflate+base64 blob; decode with `archdiagram.decode_drawio_diagram`                                                                                       |
+| Excalidraw                                  | Fair      | JSON; keep stable `id`, `seed`, `versionNonce` so diffs stay small (archdiagram seeds from the title, deterministic)                                       |
+| tldraw `.tldr`                              | Fair      | JSON records; stable ids and indices; schema block must match the pinned tldraw version                                                                    |
+| PNG/JPG                                     | None      | Artefact only                                                                                                                                              |
 
 **Determinism matters**: a generator that randomises ids or seeds produces a 100 % diff for a
 one-label change. archdiagram derives ids from the model and seeds from the title, so re-rendering
@@ -71,19 +71,19 @@ bumped (D9).
 
 ## 3. Pinned renderer versions (verified 2026-10-18)
 
-| Renderer | Pin | Note |
-|---|---|---|
-| mermaid | 12.2.0 (2026-10-13) | v12 changed defaults: ELK layout, `neo` look, `redux-color` theme for ten diagram types — pin `look`/`theme`/`layout` in frontmatter (audit MMD001); https://registry.npmjs.org/mermaid |
-| @mermaid-js/mermaid-cli | 12.0.0 (2026-09-24) | Node ≥ 22.13; `-w/-H` removed, use `--size`; `--iconPacks` for Iconify packs |
-| D2 | v0.9.0 (2026-09-07) | TALA layout now bundled and open source; built-in PNG/PDF/PPTX/GIF; https://d2lang.com/releases/0.9.0 |
-| PlantUML | v1.2026.9 (2026-10-17) | GPL default jar; MIT/Apache/BSD/EPL/LGPL jars also published; https://plantuml.com/download |
-| C4-PlantUML | v2.14.0 | Prefer `!include <C4/…>` (stdlib, offline) or pin a tag; never `master` (audit PUML001) |
-| draw.io desktop | 32.3.0 (2026-10-07) | CLI export; `--normalize` repairs edges without geometry and parenting; https://github.com/jgraph/drawio-desktop/releases |
-| LikeC4 | 1.60.0 (2026-10-15) | `likec4 validate` fails on errors and layout drift |
-| Structurizr | app 2026.09.19 | Single `structurizr` tool (`local`, `server`, `export`, `validate`…); **cloud service shut down 2026-09-30** (audit DSL001) |
-| Graphviz | 16.1.0 | `splines=ortho` drops edge labels in `dot` — use `xlabel` or `polyline` |
-| tldraw | 5.5.2 | `.tldr` schema pinned in archdiagram (`TLDRAW_SCHEMA`); newer files will not open in older tldraw |
-| @excalidraw/excalidraw | 0.18.1 | Emit binding schema v1 `{elementId, focus, gap}`; excalidraw.com master migrates to v2 on load |
+| Renderer                | Pin                    | Note                                                                                                                                                                                    |
+| ----------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| mermaid                 | 12.2.0 (2026-10-13)    | v12 changed defaults: ELK layout, `neo` look, `redux-color` theme for ten diagram types — pin `look`/`theme`/`layout` in frontmatter (audit MMD001); https://registry.npmjs.org/mermaid |
+| @mermaid-js/mermaid-cli | 12.0.0 (2026-09-24)    | Node ≥ 22.13; `-w/-H` removed, use `--size`; `--iconPacks` for Iconify packs                                                                                                            |
+| D2                      | v0.9.0 (2026-09-07)    | TALA layout now bundled and open source; built-in PNG/PDF/PPTX/GIF; https://d2lang.com/releases/0.9.0                                                                                   |
+| PlantUML                | v1.2026.9 (2026-10-17) | GPL default jar; MIT/Apache/BSD/EPL/LGPL jars also published; https://plantuml.com/download                                                                                             |
+| C4-PlantUML             | v2.14.0                | Prefer `!include <C4/…>` (stdlib, offline) or pin a tag; never `master` (audit PUML001)                                                                                                 |
+| draw.io desktop         | 32.3.0 (2026-10-07)    | CLI export; `--normalize` repairs edges without geometry and parenting; https://github.com/jgraph/drawio-desktop/releases                                                               |
+| LikeC4                  | 1.60.0 (2026-10-15)    | `likec4 validate` fails on errors and layout drift                                                                                                                                      |
+| Structurizr             | app 2026.09.19         | Single `structurizr` tool (`local`, `server`, `export`, `validate`…); **cloud service shut down 2026-09-30** (audit DSL001)                                                             |
+| Graphviz                | 16.1.0                 | `splines=ortho` drops edge labels in `dot` — use `xlabel` or `polyline`                                                                                                                 |
+| tldraw                  | 5.5.2                  | `.tldr` schema pinned in archdiagram (`TLDRAW_SCHEMA`); newer files will not open in older tldraw                                                                                       |
+| @excalidraw/excalidraw  | 0.18.1                 | Emit binding schema v1 `{elementId, focus, gap}`; excalidraw.com master migrates to v2 on load                                                                                          |
 
 Pin them in `package.json` / a container image / CI variables, and upgrade deliberately (render the
 whole corpus before and after; review the visual diff).
@@ -101,23 +101,23 @@ render failures and audit errors; surface warnings.
 name: diagrams
 on:
   pull_request:
-    paths: ["docs/architecture/**"]
+    paths: ['docs/architecture/**']
   push:
     branches: [main]
-    paths: ["docs/architecture/**"]
+    paths: ['docs/architecture/**']
 
 jobs:
   diagrams:
     runs-on: ubuntu-24.04
     env:
-      DRAWIO_VERSION: "32.3.0"
-      D2_VERSION: "v0.9.0"
+      DRAWIO_VERSION: '32.3.0'
+      D2_VERSION: 'v0.9.0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: "22.13" }
+        with: { node-version: '22.13' }
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: '3.12' }
 
       - name: Install renderers (pinned)
         run: |
@@ -179,7 +179,7 @@ repository. The audit uses `--fail-on error` in CI; run `--fail-on warn` locally
 diagrams:
   image: node:22-bookworm
   rules:
-    - changes: ["docs/architecture/**/*"]
+    - changes: ['docs/architecture/**/*']
   before_script:
     - apt-get update && apt-get install -y python3 graphviz xvfb default-jre-headless curl
     - npm i -g @mermaid-js/mermaid-cli@12.0.0
@@ -199,7 +199,7 @@ diagrams:
 ### Structurizr and Kroki in CI
 
 - Structurizr (vNext): run the `structurizr` image with `export -workspace workspace.dsl -format
-  mermaid|plantuml/c4plantuml|svg …` (formats per https://docs.structurizr.com/export); `validate`
+mermaid|plantuml/c4plantuml|svg …` (formats per https://docs.structurizr.com/export); `validate`
   and `inspect` exist as commands. Do not `push` to the retired cloud service.
 - Kroki (https://kroki.io/, self-host `docker run -d -p 8000:8000 yuzutech/kroki`) renders PlantUML,
   C4-PlantUML, Structurizr, D2, Mermaid (companion container), Graphviz, BPMN, Excalidraw through one
@@ -210,16 +210,16 @@ diagrams:
 
 ## 5. Embedding where people read
 
-| Destination | What renders natively | Recommendation |
-|---|---|---|
-| **GitHub** Markdown | ```` ```mermaid ```` blocks; SVG/PNG images; `.drawio.svg` as an image | Mermaid for simple views (no custom icon packs — architecture-beta Iconify icons will not resolve); `.drawio.svg` for rich diagrams; check the Mermaid version with an `info` block (GitHub's version is not published) |
-| **GitLab** | Mermaid ("GitLab supports Mermaid version 11", https://docs.gitlab.com/user/markdown/); PlantUML enabled on GitLab.com; Kroki if an admin enables it | Pin frontmatter config so v11 and v12 render alike |
-| **Azure DevOps wiki** | `::: mermaid … :::`; the `flowchart` keyword is **not supported — use `graph`**; no Font Awesome, most HTML tags unsupported; links to/from subgraphs unsupported (https://learn.microsoft.com/azure/devops/project/wiki/markdown-guidance) | Generate Mermaid with `graph`, or embed SVG |
-| **MkDocs Material** | Mermaid via `pymdownx.superfences` custom fence; officially flowchart, sequence, state, class, ER | Render other types to SVG in CI |
-| **Docusaurus** | `@docusaurus/theme-mermaid` 3.10.2 (mermaid ≥ 11.6 → resolves to 12.x) | Pin `look`/`theme` in frontmatter |
-| **Obsidian** | Mermaid blocks; Excalidraw via the plugin (`.excalidraw.md`) | Fine for personal notes, not the record |
-| **Confluence** | No native Mermaid; draw.io for Confluence app (Cloud and Data Center) | draw.io files, or SVG attachments generated in CI |
-| **Slides** | Images | Export SVG/PNG from the same source; never redraw in the slide tool |
+| Destination           | What renders natively                                                                                                                                                                                                                       | Recommendation                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **GitHub** Markdown   | ` ```mermaid ` blocks; SVG/PNG images; `.drawio.svg` as an image                                                                                                                                                                            | Mermaid for simple views (no custom icon packs — architecture-beta Iconify icons will not resolve); `.drawio.svg` for rich diagrams; check the Mermaid version with an `info` block (GitHub's version is not published) |
+| **GitLab**            | Mermaid ("GitLab supports Mermaid version 11", https://docs.gitlab.com/user/markdown/); PlantUML enabled on GitLab.com; Kroki if an admin enables it                                                                                        | Pin frontmatter config so v11 and v12 render alike                                                                                                                                                                      |
+| **Azure DevOps wiki** | `::: mermaid … :::`; the `flowchart` keyword is **not supported — use `graph`**; no Font Awesome, most HTML tags unsupported; links to/from subgraphs unsupported (https://learn.microsoft.com/azure/devops/project/wiki/markdown-guidance) | Generate Mermaid with `graph`, or embed SVG                                                                                                                                                                             |
+| **MkDocs Material**   | Mermaid via `pymdownx.superfences` custom fence; officially flowchart, sequence, state, class, ER                                                                                                                                           | Render other types to SVG in CI                                                                                                                                                                                         |
+| **Docusaurus**        | `@docusaurus/theme-mermaid` 3.10.2 (mermaid ≥ 11.6 → resolves to 12.x)                                                                                                                                                                      | Pin `look`/`theme` in frontmatter                                                                                                                                                                                       |
+| **Obsidian**          | Mermaid blocks; Excalidraw via the plugin (`.excalidraw.md`)                                                                                                                                                                                | Fine for personal notes, not the record                                                                                                                                                                                 |
+| **Confluence**        | No native Mermaid; draw.io for Confluence app (Cloud and Data Center)                                                                                                                                                                       | draw.io files, or SVG attachments generated in CI                                                                                                                                                                       |
+| **Slides**            | Images                                                                                                                                                                                                                                      | Export SVG/PNG from the same source; never redraw in the slide tool                                                                                                                                                     |
 
 Always pair the image with its long description (D10): `archdiagram.py describe model.json > out/x.md`
 and include it under the figure.
@@ -244,13 +244,13 @@ Stale diagrams are worse than none — they are believed.
 
 ## 7. Generating diagrams from code and infrastructure
 
-| Source | Tooling | Produces | Caveat |
-|---|---|---|---|
-| Architecture model | LikeC4 (`gen mermaid|d2|plantuml`, `export png|drawio`), Structurizr export, archdiagram | Consistent views | Model must be maintained — make it the review point |
-| Terraform | `terraform graph` (DOT) | Resource dependency graph | Shows resources, not architecture; filter heavily |
-| Live cloud accounts | Cloud discovery tools (e.g. Cloudcraft, now part of Datadog) | "Live" infrastructure diagrams | Truthful about *what exists*, silent about *why*; never a design record |
-| Kubernetes | Cluster inspection → D2/Mermaid | Topology snapshots | Snapshot drift; label with capture time |
-| Code | IDE / class-diagram generators | C4 level 4 | Generate on demand; do not commit |
+| Source              | Tooling                                                      | Produces                       | Caveat                                                                  |
+| ------------------- | ------------------------------------------------------------ | ------------------------------ | ----------------------------------------------------------------------- | ----------------------------------------- | ---------------- | --------------------------------------------------- |
+| Architecture model  | LikeC4 (`gen mermaid                                         | d2                             | plantuml`, `export png                                                  | drawio`), Structurizr export, archdiagram | Consistent views | Model must be maintained — make it the review point |
+| Terraform           | `terraform graph` (DOT)                                      | Resource dependency graph      | Shows resources, not architecture; filter heavily                       |
+| Live cloud accounts | Cloud discovery tools (e.g. Cloudcraft, now part of Datadog) | "Live" infrastructure diagrams | Truthful about _what exists_, silent about _why_; never a design record |
+| Kubernetes          | Cluster inspection → D2/Mermaid                              | Topology snapshots             | Snapshot drift; label with capture time                                 |
+| Code                | IDE / class-diagram generators                               | C4 level 4                     | Generate on demand; do not commit                                       |
 
 **When "live" beats drawn**: inventory questions ("what is actually deployed?", audits, incident
 response) — generate from the source of truth and stamp the capture time. **When drawn beats live**:

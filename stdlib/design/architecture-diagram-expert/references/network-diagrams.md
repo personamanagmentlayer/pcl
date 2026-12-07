@@ -9,28 +9,28 @@ protocol, port, encryption). The first is a map; the second is a contract the fi
 
 ## 1. Pick the layer before drawing (D2)
 
-| View | Shows | Leave out | Typical tool |
-|---|---|---|---|
-| **L1 physical** | racks, devices, ports, cabling, patch panels | IPs, services | draw.io (`Rack`, `Cisco19`, `Network2` libraries) |
-| **L2** | VLANs, switches, trunks, bridges | routes, apps | draw.io, nwdiag |
-| **L3 logical** | networks/subnets with CIDR, routers, gateways, route tables, firewalls, NAT | cabling, app internals | nwdiag (`render --to nwdiag`), draw.io, D2 |
-| **L4–L7 flows** | services and the flows between them: protocol, port, direction, encryption, authN | cabling | draw.io / D2 / Mermaid from the model + `render --to flows` |
-| **Cloud topology** | account/subscription/project → region → VPC/VNet → AZ → subnet → resources | app logic | draw.io with vendor containers (`references/icons.md`) |
+| View               | Shows                                                                             | Leave out              | Typical tool                                                |
+| ------------------ | --------------------------------------------------------------------------------- | ---------------------- | ----------------------------------------------------------- |
+| **L1 physical**    | racks, devices, ports, cabling, patch panels                                      | IPs, services          | draw.io (`Rack`, `Cisco19`, `Network2` libraries)           |
+| **L2**             | VLANs, switches, trunks, bridges                                                  | routes, apps           | draw.io, nwdiag                                             |
+| **L3 logical**     | networks/subnets with CIDR, routers, gateways, route tables, firewalls, NAT       | cabling, app internals | nwdiag (`render --to nwdiag`), draw.io, D2                  |
+| **L4–L7 flows**    | services and the flows between them: protocol, port, direction, encryption, authN | cabling                | draw.io / D2 / Mermaid from the model + `render --to flows` |
+| **Cloud topology** | account/subscription/project → region → VPC/VNet → AZ → subnet → resources        | app logic              | draw.io with vendor containers (`references/icons.md`)      |
 
 Mixing L2 and L3 on one page is the most common network-diagram defect; mixing topology with an
 exhaustive flow set is the second (split: one topology page + one flow page per trust boundary).
 
 ## 2. Modelling a network with the neutral model
 
-| Concept | Model |
-|---|---|
-| site, data centre, cloud, region, AZ, account | `kind: region` (solid container) — or an official vendor container via `icon: aws/region`, `aws/availability-zone`, `aws/account`, `azure/subscription` |
-| VPC, VNet, subnet, VLAN | `kind: network` + `cidr` (dashed blue container, CIDR in the label) — vendor look via `icon: aws/vpc-group`, `aws/public-subnet`, `aws/private-subnet` |
-| trust boundary, DMZ, security zone | `kind: zone` (dashed red) |
-| Kubernetes cluster / namespace | `kind: cluster` |
-| security group / NSG attached to a subnet | `badges: ["azure/nsg"]` on the network, or a `zone` around the protected members (`icon: aws/security-group`) |
-| router, switch, firewall, LB, gateway, VPN, DNS, CDN, WAF, internet, server, VM, client | `kind:` of the same name + `ip` + optional `icon` |
-| flow | relation with `technology` (protocol), `port`, `encrypted`, `category` (flow family → colour + legend) |
+| Concept                                                                                 | Model                                                                                                                                                   |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| site, data centre, cloud, region, AZ, account                                           | `kind: region` (solid container) — or an official vendor container via `icon: aws/region`, `aws/availability-zone`, `aws/account`, `azure/subscription` |
+| VPC, VNet, subnet, VLAN                                                                 | `kind: network` + `cidr` (dashed blue container, CIDR in the label) — vendor look via `icon: aws/vpc-group`, `aws/public-subnet`, `aws/private-subnet`  |
+| trust boundary, DMZ, security zone                                                      | `kind: zone` (dashed red)                                                                                                                               |
+| Kubernetes cluster / namespace                                                          | `kind: cluster`                                                                                                                                         |
+| security group / NSG attached to a subnet                                               | `badges: ["azure/nsg"]` on the network, or a `zone` around the protected members (`icon: aws/security-group`)                                           |
+| router, switch, firewall, LB, gateway, VPN, DNS, CDN, WAF, internet, server, VM, client | `kind:` of the same name + `ip` + optional `icon`                                                                                                       |
+| flow                                                                                    | relation with `technology` (protocol), `port`, `encrypted`, `category` (flow family → colour + legend)                                                  |
 
 `render --to flows,flows-csv` derives the **flow matrix** (one row per relation: source, source
 address, source zone, destination, destination address, destination zone, protocol, port,
@@ -51,7 +51,7 @@ listener's protocol and port: `HTTPS :443`. It does not show which way data trav
   beside the diagram.
 - **Traps the rule exposes**:
   - **Outbound tunnels.** `cloudflared`, ngrok, Tailscale, SSM agents, reverse SSH: the inside
-    component *opens* the connection to the provider (e.g. cloudflared to Cloudflare on 7844) and
+    component _opens_ the connection to the provider (e.g. cloudflared to Cloudflare on 7844) and
     traffic then flows inward through it. Draw `edge → Cloudflare :7844`, not `Cloudflare → edge`.
     No inbound port is open — which is the whole point, and the diagram must show it.
   - **Pull vs push.** CI runners, GitOps agents (Argo CD, Flux), Prometheus scraping: the puller
@@ -65,8 +65,9 @@ listener's protocol and port: `HTTPS :443`. It does not show which way data trav
 ## 4. Cloud network topologies (verified 2026-10-18)
 
 **AWS VPC** (https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html):
-- Subnet types are defined by routing: *public* has a direct route to an internet gateway; *private*
-  needs a NAT device for outbound; *VPN-only* routes to a virtual private gateway; *isolated* has no
+
+- Subnet types are defined by routing: _public_ has a direct route to an internet gateway; _private_
+  needs a NAT device for outbound; _VPN-only_ routes to a virtual private gateway; _isolated_ has no
   route out of the VPC.
 - "Each subnet must reside entirely within one Availability Zone and cannot span zones" — nest
   subnet inside AZ inside VPC; never draw a subnet across two AZ boxes.
@@ -81,6 +82,7 @@ listener's protocol and port: `HTTPS :443`. It does not show which way data trav
   attachments).
 
 **Azure hub-spoke** (https://learn.microsoft.com/azure/architecture/networking/architecture/hub-spoke):
+
 - Hub = shared services (Azure Firewall, Bastion, VPN/ExpressRoute gateway), one per region; spokes =
   workloads. Peering is **non-transitive**: spoke-to-spoke goes through the hub firewall (UDRs) or
   direct peering.
@@ -145,13 +147,13 @@ session and the encryption status on the edge: private circuits are **not encryp
 
 Drawn diagrams drift; generated ones lag. Use both deliberately:
 
-| Source | Tool (status 2026-10) |
-|---|---|
-| NetBox (IPAM/DCIM) | netbox-topology-views 4.7.0 (Apache-2.0) |
-| Terraform state/HCL | InfraMap (active), Rover (last commit 2025-07), `terraform graph` (raw) |
-| Live cloud accounts | Cloudcraft in Datadog (live read-only, AWS/Azure/GCP/OCI), Lucid Cloud Accelerator, Hava |
-| Design-first → Terraform | Brainboard (AWS, Azure, GCP, OCI, Scaleway) |
-| Python code | mingrammer `diagrams` 0.25.1 (needs Graphviz) |
+| Source                   | Tool (status 2026-10)                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| NetBox (IPAM/DCIM)       | netbox-topology-views 4.7.0 (Apache-2.0)                                                 |
+| Terraform state/HCL      | InfraMap (active), Rover (last commit 2025-07), `terraform graph` (raw)                  |
+| Live cloud accounts      | Cloudcraft in Datadog (live read-only, AWS/Azure/GCP/OCI), Lucid Cloud Accelerator, Hava |
+| Design-first → Terraform | Brainboard (AWS, Azure, GCP, OCI, Scaleway)                                              |
+| Python code              | mingrammer `diagrams` 0.25.1 (needs Graphviz)                                            |
 
 CloudMapper's network visualisation is no longer maintained; Pluralith looks dormant (last commit
 2023). A generated topology is evidence; the curated diagram is the explanation — keep both, and let

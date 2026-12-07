@@ -94,7 +94,12 @@ function deciderOf(
 ): AST.ApprovalDecider | null {
   if (key === 'requester') {
     if (value.kind !== 'scalar' || value.value !== true) {
-      invalid(report, label, 'true — the human driving the session confirms', value);
+      invalid(
+        report,
+        label,
+        'true — the human driving the session confirms',
+        value
+      );
       return null;
     }
     return { kind: 'ApprovalRequester', span: keySpan };
@@ -166,13 +171,24 @@ export function buildApprovalDeclaration(
 
   for (const item of root.entries) {
     if (DECIDER_KEYS.includes(item.key)) {
-      if (secondDecider(report, 'The approval block', decider, item.keySpan)) continue;
-      decider = deciderOf(report, `approval.${item.key}`, item.key, item.value, item.keySpan);
+      if (secondDecider(report, 'The approval block', decider, item.keySpan))
+        continue;
+      decider = deciderOf(
+        report,
+        `approval.${item.key}`,
+        item.key,
+        item.value,
+        item.keySpan
+      );
       continue;
     }
     switch (item.key) {
       case 'default_within':
-        defaultWithin = durationOf(report, 'approval.default_within', item.value);
+        defaultWithin = durationOf(
+          report,
+          'approval.default_within',
+          item.value
+        );
         break;
       case 'entries': {
         if (item.value.kind !== 'seq') {
@@ -206,7 +222,12 @@ export function buildApprovalDeclaration(
 
 function buildEntry(value: DocValue, report: Report): AST.ApprovalEntry | null {
   if (value.kind !== 'map') {
-    invalid(report, 'approval.entries[]', 'a mapping such as { capability: Deploy }', value);
+    invalid(
+      report,
+      'approval.entries[]',
+      'a mapping such as { capability: Deploy }',
+      value
+    );
     return null;
   }
   let target: AST.Identifier | null = null;
@@ -218,7 +239,8 @@ function buildEntry(value: DocValue, report: Report): AST.ApprovalEntry | null {
     if (item.key === 'within') {
       within = durationOf(report, 'approval.entries[].within', item.value);
     } else if (DECIDER_KEYS.includes(item.key)) {
-      if (secondDecider(report, 'An approval entry', decider, item.keySpan)) continue;
+      if (secondDecider(report, 'An approval entry', decider, item.keySpan))
+        continue;
       decider = deciderOf(
         report,
         `approval.entries[].${item.key}`,
@@ -229,7 +251,10 @@ function buildEntry(value: DocValue, report: Report): AST.ApprovalEntry | null {
     } else if (target === null) {
       // The kind is the key, as written: `capability`, `rule`, `handover` — or
       // a misspelling the analyzer refuses with its span (E_SEMANTIC_094).
-      if (item.value.kind !== 'scalar' || typeof item.value.value !== 'string') {
+      if (
+        item.value.kind !== 'scalar' ||
+        typeof item.value.value !== 'string'
+      ) {
         invalid(report, `approval.entries[].${item.key}`, 'a name', item.value);
         return null;
       }
@@ -245,7 +270,12 @@ function buildEntry(value: DocValue, report: Report): AST.ApprovalEntry | null {
     }
   }
   if (target === null || name === null) {
-    invalid(report, 'approval.entries[]', `one of ${ENTRY_KINDS.join(', ')}`, value);
+    invalid(
+      report,
+      'approval.entries[]',
+      `one of ${ENTRY_KINDS.join(', ')}`,
+      value
+    );
     return null;
   }
   return {

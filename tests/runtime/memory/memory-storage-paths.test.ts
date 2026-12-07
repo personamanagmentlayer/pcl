@@ -93,19 +93,22 @@ describe('MemoryStorage persona ids, on disk', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it.each(escaping)('refuses to store a memory under the id %j', (personaId) => {
-    const storage = open();
+  it.each(escaping)(
+    'refuses to store a memory under the id %j',
+    (personaId) => {
+      const storage = open();
 
-    expect(() => storage.store(memory(personaId))).toThrow(
-      'is not a persona name a memory file can be named after'
-    );
+      expect(() => storage.store(memory(personaId))).toThrow(
+        'is not a persona name a memory file can be named after'
+      );
 
-    // Nothing was written anywhere beneath the root — not in the directory,
-    // and not in the two above it that `../..` would reach.
-    expect(readdirSync(directory)).toEqual([]);
-    expect(readdirSync(join(root, 'deeper'))).toEqual(['memories']);
-    expect(readdirSync(root)).toEqual(['deeper']);
-  });
+      // Nothing was written anywhere beneath the root — not in the directory,
+      // and not in the two above it that `../..` would reach.
+      expect(readdirSync(directory)).toEqual([]);
+      expect(readdirSync(join(root, 'deeper'))).toEqual(['memories']);
+      expect(readdirSync(root)).toEqual(['deeper']);
+    }
+  );
 
   it('refuses to read the memories of a traversing id rather than answer empty', () => {
     // An empty answer would let the next write under that id be the escape.
@@ -138,17 +141,21 @@ describe('MemoryStorage persona ids, on disk', () => {
     ]);
   });
 
-  it.each(['researcher', 'Senior-Analyst', 'analyst_2', 'scope.name', 'with#hash', 'x'.repeat(200)])(
-    'accepts the ordinary id %j',
-    (personaId) => {
-      const storage = open();
+  it.each([
+    'researcher',
+    'Senior-Analyst',
+    'analyst_2',
+    'scope.name',
+    'with#hash',
+    'x'.repeat(200),
+  ])('accepts the ordinary id %j', (personaId) => {
+    const storage = open();
 
-      expect(() => storage.store(memory(personaId))).not.toThrow();
-      expect(open().retrieve({ personaId })).toHaveLength(1);
-      expect(() => storage.clearPersona(personaId)).not.toThrow();
-      expect(readdirSync(directory)).toEqual([]);
-    }
-  );
+    expect(() => storage.store(memory(personaId))).not.toThrow();
+    expect(open().retrieve({ personaId })).toHaveLength(1);
+    expect(() => storage.clearPersona(personaId)).not.toThrow();
+    expect(readdirSync(directory)).toEqual([]);
+  });
 
   it('names a module persona’s file with no colon in it', () => {
     open().store(memory('pack::Reviewer'));
@@ -204,7 +211,7 @@ describe('MemoryStorage persona ids, on disk', () => {
 
       if (folded) {
         expect(() => open().store(memory('analyst'))).toThrow(
-          'would be another persona\'s on this filesystem'
+          "would be another persona's on this filesystem"
         );
       } else {
         open().store(memory('analyst'));

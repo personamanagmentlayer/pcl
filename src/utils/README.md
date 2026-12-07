@@ -24,10 +24,10 @@ Nothing — no imports from any other `src/` module.
 
 ## Key files
 
-| file       | lines | what it does                                                                                                                                                                   |
-| ---------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `nearest-name.ts` | 48 | `nearestName` and its two-row Levenshtein distance. |
-| `queue.ts` | 159   | `ConcurrencyQueue`: bounded-concurrency task scheduling with per-task timeout and promise-based resolution; `QueueTask<T>` tracks `addedAt` for diagnosing queue backpressure. |
+| file              | lines | what it does                                                                                                                                                                   |
+| ----------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nearest-name.ts` | 48    | `nearestName` and its two-row Levenshtein distance.                                                                                                                            |
+| `queue.ts`        | 159   | `ConcurrencyQueue`: bounded-concurrency task scheduling with per-task timeout and promise-based resolution; `QueueTask<T>` tracks `addedAt` for diagnosing queue backpressure. |
 
 ## Declared but unconsumed
 

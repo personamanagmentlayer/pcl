@@ -259,7 +259,9 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         event.layer === 'shared'
           ? `Persona "${event.persona}" received ${event.added} shared entr${event.added === 1 ? 'y' : 'ies'}`
           : `Persona "${event.persona}" memory ${event.layer}: ${event.dropped} message(s) left out` +
-              (event.added > 0 ? `, ${event.added} fabricated summary added` : ''),
+              (event.added > 0
+                ? `, ${event.added} fabricated summary added`
+                : ''),
         {
           persona: event.persona,
           layer: event.layer,
@@ -643,7 +645,8 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       return summary(
         event.moved.some(
           (member) =>
-            member.rights.gained.length > 0 || member.rights.undecided.length > 0
+            member.rights.gained.length > 0 ||
+            member.rights.undecided.length > 0
         )
           ? 'warn'
           : 'info',

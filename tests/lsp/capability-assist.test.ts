@@ -13,12 +13,16 @@
 import { startLspSession, type LspSession } from './harness';
 import { ErrorCode } from '../../src/types';
 
-const SEARCHABLE = 'interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}';
+const SEARCHABLE =
+  'interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}';
 
 /** Line and character just inside `needle`'s first occurrence. */
 function at(text: string, needle: string, into = 1) {
   const before = text.slice(0, text.indexOf(needle) + into).split('\n');
-  return { line: before.length - 1, character: before[before.length - 1]!.length };
+  return {
+    line: before.length - 1,
+    character: before[before.length - 1]!.length,
+  };
 }
 
 describe('the language server on interface fns (T21)', () => {
@@ -41,9 +45,15 @@ describe('the language server on interface fns (T21)', () => {
       ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
       `${SEARCHABLE}\npersona A implements Searchable { intent: "x" fn search(path: String) -> { found: Bool } }`,
     ],
-    [ErrorCode.SEMANTIC_INTERFACE_MEMBER_REFUSED, 'interface I {\n  readonly tone: String\n}'],
+    [
+      ErrorCode.SEMANTIC_INTERFACE_MEMBER_REFUSED,
+      'interface I {\n  readonly tone: String\n}',
+    ],
   ])('publishes %s', async (code, text) => {
-    const diagnostics = await session.open(`file:///fixtures/${code}.pcl`, text);
+    const diagnostics = await session.open(
+      `file:///fixtures/${code}.pcl`,
+      text
+    );
     expect(diagnostics.map((diagnostic) => diagnostic.code)).toContain(code);
   });
 
@@ -54,7 +64,11 @@ describe('the language server on interface fns (T21)', () => {
     // The persona's `fn search`, not the interface's.
     const second = text.indexOf('fn search', text.indexOf('persona'));
     const lines = text.slice(0, second + 'fn se'.length).split('\n');
-    const hover = await session.hover(uri, lines.length - 1, lines[lines.length - 1]!.length);
+    const hover = await session.hover(
+      uri,
+      lines.length - 1,
+      lines[lines.length - 1]!.length
+    );
     const value = (hover?.contents as { value: string }).value;
     expect(value).toContain('overrides `Searchable::search`');
     expect(value).toContain('capabilities/Archivist/search.ts');
@@ -78,7 +92,9 @@ describe('the language server on interface fns (T21)', () => {
     const line = lines.findIndex((entry) => entry === '  ');
     const items = await session.completion(uri, line, 2);
     const offered = items.find((item) => item.label === 'fn search');
-    expect(offered?.insertText).toBe('fn search(q: String) -> { hits: Array<String> }');
+    expect(offered?.insertText).toBe(
+      'fn search(q: String) -> { hits: Array<String> }'
+    );
     expect(offered?.detail).toContain('redefine Searchable::search');
   });
 });

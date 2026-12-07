@@ -232,18 +232,21 @@ describe('what signing refuses to do', () => {
       expect(lastError()).toContain('cannot load the ed25519 private key');
     });
 
-    it.runIf(HAS_ML_DSA)('refuses a key of another algorithm than its flag names', () => {
-      expect(
-        signCommand(file, {
-          keys: { 'ml-dsa-65': `${prefix}.ed25519.key` },
-          signer: 'release',
-          json: true,
-        })
-      ).toBe(SIGN_EXIT.FAILED);
-      expect(lastError()).toContain(
-        'is a ed25519 key, and --key-ml-dsa-65 takes a ml-dsa-65 key'
-      );
-    });
+    it.runIf(HAS_ML_DSA)(
+      'refuses a key of another algorithm than its flag names',
+      () => {
+        expect(
+          signCommand(file, {
+            keys: { 'ml-dsa-65': `${prefix}.ed25519.key` },
+            signer: 'release',
+            json: true,
+          })
+        ).toBe(SIGN_EXIT.FAILED);
+        expect(lastError()).toContain(
+          'is a ed25519 key, and --key-ml-dsa-65 takes a ml-dsa-65 key'
+        );
+      }
+    );
 
     it('refuses --signature on a plain sign, which writes to --out', () => {
       expect(
@@ -263,7 +266,11 @@ describe('what signing refuses to do', () => {
       writeFileSync(`${file}.sig`, JSON.stringify(stored));
 
       expect(
-        verifyCommand(file, { keys: publicKeys(), signer: 'release', json: true })
+        verifyCommand(file, {
+          keys: publicKeys(),
+          signer: 'release',
+          json: true,
+        })
       ).toBe(SIGN_EXIT.FAILED);
       const report = JSON.parse(printed[printed.length - 1]!) as {
         personas: Record<string, { reasons: string[] }>;

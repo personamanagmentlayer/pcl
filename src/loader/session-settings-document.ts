@@ -31,11 +31,12 @@ const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
 
 // ── writing ───────────────────────────────────────────────────────────────────
 
-export function settingEntriesToPlain(
-  entries: readonly AST.SettingEntry[]
-): { [key: string]: PlainValue } {
+export function settingEntriesToPlain(entries: readonly AST.SettingEntry[]): {
+  [key: string]: PlainValue;
+} {
   const out: { [key: string]: PlainValue } = {};
-  for (const entry of entries) out[entry.key.name] = settingValueToPlain(entry.value);
+  for (const entry of entries)
+    out[entry.key.name] = settingValueToPlain(entry.value);
   return out;
 }
 
@@ -64,7 +65,9 @@ export function settingValueToPlain(value: AST.SettingValue): PlainValue {
         return { [value.name]: settingValueToPlain(positional[0]!.value) };
       }
       if (named.length === 0) {
-        return { [value.name]: positional.map((a) => settingValueToPlain(a.value)) };
+        return {
+          [value.name]: positional.map((a) => settingValueToPlain(a.value)),
+        };
       }
       const args: { [key: string]: PlainValue } = {};
       for (const arg of value.arguments) {
@@ -113,7 +116,8 @@ export function settingValueFromDocument(
       return { kind: 'SettingNumber', value: value.value, span };
     }
     if (typeof value.value === 'string') {
-      if (stringsAreStrings) return { kind: 'SettingString', value: value.value, span };
+      if (stringsAreStrings)
+        return { kind: 'SettingString', value: value.value, span };
       const duration = DURATION.exec(value.value);
       if (duration) {
         return {
@@ -162,18 +166,33 @@ export function settingValueFromDocument(
       }
       const read = settingValueFromDocument(arg.value, report, false);
       if (read === null) return null;
-      args.push({ kind: 'SettingArgument', name: arg.key, value: read, span: arg.value.span });
+      args.push({
+        kind: 'SettingArgument',
+        name: arg.key,
+        value: read,
+        span: arg.value.span,
+      });
     }
   } else if (inner.kind === 'seq') {
     for (const item of inner.items) {
       const read = settingValueFromDocument(item, report, true);
       if (read === null) return null;
-      args.push({ kind: 'SettingArgument', name: null, value: read, span: item.span });
+      args.push({
+        kind: 'SettingArgument',
+        name: null,
+        value: read,
+        span: item.span,
+      });
     }
   } else {
     const read = settingValueFromDocument(inner, report, false);
     if (read === null) return null;
-    args.push({ kind: 'SettingArgument', name: null, value: read, span: inner.span });
+    args.push({
+      kind: 'SettingArgument',
+      name: null,
+      value: read,
+      span: inner.span,
+    });
   }
   return { kind: 'SettingCall', name: call.key, arguments: args, span };
 }

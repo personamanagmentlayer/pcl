@@ -536,7 +536,9 @@ describe('a model that asks for a tool nothing can serve', () => {
     const harness = build({
       source: 'persona A { intent: "x" }',
       script: {
-        A: [{ toolCalls: [{ name: 'Delete', arguments: { id: 'secret-id' } }] }],
+        A: [
+          { toolCalls: [{ name: 'Delete', arguments: { id: 'secret-id' } }] },
+        ],
       },
     });
     harness.load();
@@ -569,13 +571,21 @@ describe('a model that asks for a tool nothing can serve', () => {
   it('refuses a stream of a persona that declares no capability ending in tool_use', async () => {
     const harness = build({
       source: 'persona A { intent: "x" }',
-      script: { A: [{ toolCalls: [{ name: 'Delete', arguments: { id: '1' } }] }] },
+      script: {
+        A: [{ toolCalls: [{ name: 'Delete', arguments: { id: '1' } }] }],
+      },
     });
     harness.load();
 
     const drain = async () => {
-      const stream = harness.runtime.getPersona('A')!.processStream(message('go'));
-      for (let next = await stream.next(); !next.done; next = await stream.next()) {
+      const stream = harness.runtime
+        .getPersona('A')!
+        .processStream(message('go'));
+      for (
+        let next = await stream.next();
+        !next.done;
+        next = await stream.next()
+      ) {
         // drained
       }
     };
@@ -604,15 +614,19 @@ describe('a model that asks for a tool nothing can serve', () => {
     const stream = harness.runtime
       .getPersona('A')!
       .processStream(message('what is pcl'));
-    for (let next = await stream.next(); !next.done; next = await stream.next()) {
+    for (
+      let next = await stream.next();
+      !next.done;
+      next = await stream.next()
+    ) {
       chunks.push({ chunk: next.value.chunk, done: next.value.done });
     }
 
     expect(chunks).toEqual([{ chunk: 'PCL is a language.', done: true }]);
     expect(harness.provider.requests).toHaveLength(2);
-    expect(capabilityEvents(harness.events).map((event) => event.outcome)).toEqual([
-      'served',
-    ]);
+    expect(
+      capabilityEvents(harness.events).map((event) => event.outcome)
+    ).toEqual(['served']);
     const mode = harness.events.find(
       (event) => event.type === 'persona:stream-mode'
     );

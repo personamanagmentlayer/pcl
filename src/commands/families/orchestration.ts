@@ -144,9 +144,13 @@ async function handoverTeam(
     map[pair.name.name] = (value as AST.StringLiteral).value;
   }
 
-  const handed = await context.runtime.handoverTeam(from, destination!.name.name, {
-    map,
-  });
+  const handed = await context.runtime.handoverTeam(
+    from,
+    destination!.name.name,
+    {
+      map,
+    }
+  );
   if (!handed.ok) return failed(handed.error.message);
 
   const { kept, moved, dropped, started } = handed.value;

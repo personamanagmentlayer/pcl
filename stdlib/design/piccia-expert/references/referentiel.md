@@ -10,42 +10,42 @@ Les deux documents fondateurs numérotent différemment les règles générales.
 **Référentiel consolidé (G1–G13)**, plus récente et plus complète, et porte « critères préalables »
 comme invariant `INV1`. Correspondance :
 
-| Document initiatique v1.0       | Ce skill           |
-| ------------------------------- | ------------------ |
-| G1 Valeur                       | G1                 |
-| G2 Critères préalables          | INV1 (+ P3, P9)    |
-| G3 Périmètre explicite          | G2                 |
-| G4 Proportionnalité             | G3                 |
+| Document initiatique v1.0        | Ce skill          |
+| -------------------------------- | ----------------- |
+| G1 Valeur                        | G1                |
+| G2 Critères préalables           | INV1 (+ P3, P9)   |
+| G3 Périmètre explicite           | G2                |
+| G4 Proportionnalité              | G3                |
 | G5 Plus petite boucle compétente | G4                |
-| G6 Control permanent            | G5                 |
-| G7 Preuve avant statut          | G6                 |
-| G8 Reproductibilité             | G8 (traçabilité)   |
-| G9 Oracle explicite             | G9                 |
-| G10 Recontrôle                  | G7                 |
-| G11 Réversibilité               | G10                |
-| G12 Sortie et arrêt             | G11 + G12          |
-| —                               | G13 (tests verts)  |
+| G6 Control permanent             | G5                |
+| G7 Preuve avant statut           | G6                |
+| G8 Reproductibilité              | G8 (traçabilité)  |
+| G9 Oracle explicite              | G9                |
+| G10 Recontrôle                   | G7                |
+| G11 Réversibilité                | G10               |
+| G12 Sortie et arrêt              | G11 + G12         |
+| —                                | G13 (tests verts) |
 
 Citer « G7 » sans préciser la source est donc ambigu dans une équipe qui lit les deux documents :
 citer le skill, ou l'intitulé.
 
 ## 1. Règles générales
 
-| Règle   | Énoncé                                                                                                                            | Contrôle            |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| **G1**  | **Finalité.** Toute itération DOIT poursuivre un résultat utile et identifiable. L'activité, la couverture ou le nombre d'artefacts NE sont PAS une preuve de valeur. | `ST001`, revue |
-| **G2**  | **Périmètre explicite.** Périmètre et non-périmètre DOIVENT être distingués. Correct et Improve NE DOIVENT PAS introduire de fonctionnalité. | `ST002`, `ST003` |
-| **G3**  | **Proportionnalité.** La profondeur des contrôles et la richesse des artefacts DOIVENT suivre impact, probabilité, détectabilité, réversibilité et incertitude. | `ST007`, `MC001`, `MC002` |
-| **G4**  | **Plus petite boucle compétente.** Tout écart DOIT être traité dans la boucle la plus locale capable de résoudre sa cause. | `LP002`, revue |
-| **G5**  | **Control continu.** Control DOIT pouvoir intervenir avant, pendant et après chaque étape ; les validations finales ne remplacent pas les contrôles continus. | `LP011`, `ST008` |
-| **G6**  | **Preuve avant statut.** Aucun résultat NE DOIT être déclaré contrôlé, corrigé, amélioré ou livrable sans preuve adaptée. | `EV001`, `EV006`, `EV007` |
-| **G7**  | **Recontrôle.** Toute modification du produit, du plan, des tests ou du dispositif de mesure DOIT être suivie d'un contrôle proportionné. | `LP009` |
+| Règle   | Énoncé                                                                                                                                                                                                                 | Contrôle                           |
+| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| **G1**  | **Finalité.** Toute itération DOIT poursuivre un résultat utile et identifiable. L'activité, la couverture ou le nombre d'artefacts NE sont PAS une preuve de valeur.                                                  | `ST001`, revue                     |
+| **G2**  | **Périmètre explicite.** Périmètre et non-périmètre DOIVENT être distingués. Correct et Improve NE DOIVENT PAS introduire de fonctionnalité.                                                                           | `ST002`, `ST003`                   |
+| **G3**  | **Proportionnalité.** La profondeur des contrôles et la richesse des artefacts DOIVENT suivre impact, probabilité, détectabilité, réversibilité et incertitude.                                                        | `ST007`, `MC001`, `MC002`          |
+| **G4**  | **Plus petite boucle compétente.** Tout écart DOIT être traité dans la boucle la plus locale capable de résoudre sa cause.                                                                                             | `LP002`, revue                     |
+| **G5**  | **Control continu.** Control DOIT pouvoir intervenir avant, pendant et après chaque étape ; les validations finales ne remplacent pas les contrôles continus.                                                          | `LP011`, `ST008`                   |
+| **G6**  | **Preuve avant statut.** Aucun résultat NE DOIT être déclaré contrôlé, corrigé, amélioré ou livrable sans preuve adaptée.                                                                                              | `EV001`, `EV006`, `EV007`          |
+| **G7**  | **Recontrôle.** Toute modification du produit, du plan, des tests ou du dispositif de mesure DOIT être suivie d'un contrôle proportionné.                                                                              | `LP009`                            |
 | **G8**  | **Traçabilité et reproductibilité.** Une exigence DOIT pouvoir être reliée à ses critères, contrôles, résultats et décisions ; les preuves importantes DOIVENT préciser version, données, environnement et conditions. | `CR005`, `CR007`, `EV004`, `LP012` |
-| **G9**  | **Oracle explicite.** Un contrôle DOIT définir comment distinguer un résultat correct d'un incorrect, à partir des exigences ou d'une source de vérité, pas du résultat observé. | `CR002`, `EV003` |
-| **G10** | **Réversibilité.** Une baseline correcte DEVRAIT être conservée ou restaurable pour tout changement risqué. | `LP005`, revue |
-| **G11** | **Add facultatif.** Aucune itération N'EST obligée d'ajouter ; livrer, observer, maintenir ou arrêter sont légitimes. | `LP007`, `LP008` |
-| **G12** | **Critères d'arrêt.** Correct et Improve DOIVENT avoir des conditions de sortie (budget, seuil de risque, gain marginal). | `ST006`, revue |
-| **G13** | **Pas d'inférence absolue depuis des tests verts.** Des tests réussis prouvent seulement les comportements contrôlés, dans les conditions exécutées. | `ST005`, `DC003` |
+| **G9**  | **Oracle explicite.** Un contrôle DOIT définir comment distinguer un résultat correct d'un incorrect, à partir des exigences ou d'une source de vérité, pas du résultat observé.                                       | `CR002`, `EV003`                   |
+| **G10** | **Réversibilité.** Une baseline correcte DEVRAIT être conservée ou restaurable pour tout changement risqué.                                                                                                            | `LP005`, revue                     |
+| **G11** | **Add facultatif.** Aucune itération N'EST obligée d'ajouter ; livrer, observer, maintenir ou arrêter sont légitimes.                                                                                                  | `LP007`, `LP008`                   |
+| **G12** | **Critères d'arrêt.** Correct et Improve DOIVENT avoir des conditions de sortie (budget, seuil de risque, gain marginal).                                                                                              | `ST006`, revue                     |
+| **G13** | **Pas d'inférence absolue depuis des tests verts.** Des tests réussis prouvent seulement les comportements contrôlés, dans les conditions exécutées.                                                                   | `ST005`, `DC003`                   |
 
 ## 2. Règles par étape
 
@@ -144,15 +144,15 @@ citer le skill, ou l'intitulé.
 
 ## 3. Statuts — hiérarchie et transitions
 
-| Statut             | Signification                                         | Exige                                   |
-| ------------------ | ----------------------------------------------------- | --------------------------------------- |
-| **prévu**          | Contrôle décidé, pas nécessairement écrit             | Un contrôle et un oracle nommés          |
-| **écrit**          | Artefact créé (test, protocole, checklist), non exécuté | Son emplacement                       |
-| **exécuté**        | Lancé dans un environnement identifié                 | Une trace d'exécution                    |
-| **réussi**         | Résultat conforme à l'oracle                          | La sortie ou la référence du run         |
-| **échoué**         | Écart observé                                         | La sortie et une décision de routage     |
-| **non exécutable** | Bloqué par outil, permission ou environnement         | Cause **et** impact sur la preuve        |
-| **non vérifié**    | Aucun contrôle ne couvre le comportement              | Une ligne dans « Limites et non-vérifié » |
+| Statut             | Signification                                           | Exige                                     |
+| ------------------ | ------------------------------------------------------- | ----------------------------------------- |
+| **prévu**          | Contrôle décidé, pas nécessairement écrit               | Un contrôle et un oracle nommés           |
+| **écrit**          | Artefact créé (test, protocole, checklist), non exécuté | Son emplacement                           |
+| **exécuté**        | Lancé dans un environnement identifié                   | Une trace d'exécution                     |
+| **réussi**         | Résultat conforme à l'oracle                            | La sortie ou la référence du run          |
+| **échoué**         | Écart observé                                           | La sortie et une décision de routage      |
+| **non exécutable** | Bloqué par outil, permission ou environnement           | Cause **et** impact sur la preuve         |
+| **non vérifié**    | Aucun contrôle ne couvre le comportement                | Une ligne dans « Limites et non-vérifié » |
 
 Transitions licites : prévu → écrit → exécuté → réussi | échoué ; prévu → non exécutable ;
 échoué → (Correct) → exécuté. **Interdites** : prévu → réussi (saut d'exécution), échoué → réussi
@@ -160,22 +160,22 @@ sans nouvelle exécution, réussi conservé après modification de l'objet contr
 
 ## 4. Taxonomie des critères
 
-| Catégorie (préfixe)    | Question                                              |
-| ---------------------- | ----------------------------------------------------- |
-| Fonctionnel (F)        | Le comportement attendu est-il produit ?              |
-| Interface (I)          | Le contrat d'entrée / sortie est-il respecté ?        |
-| Données (D)            | Invariants et migrations sont-ils sûrs ?              |
-| Compatibilité (C)      | Les usages existants sont-ils préservés ?             |
-| Sécurité (S)           | Permissions, secrets, abus sont-ils contrôlés ?       |
-| Fiabilité (Y)          | Erreurs, reprises, dégradations sont-elles maîtrisées ? |
-| Performance (P)        | La cible est-elle tenue sur une charge définie ?      |
-| Équité (Q)             | Une règle produit-elle un biais systématique ?        |
-| Utilisabilité (U)      | L'utilisateur accomplit-il le parcours ?              |
-| Maintenabilité (M)     | Le changement reste-t-il compréhensible et réversible ? |
-| Observabilité (O)      | Effets et erreurs sont-ils visibles ?                 |
-| Limite (L) / Erreur (E) | Frontières et entrées invalides                     |
-| Régression (R)         | L'acquis est-il conservé ?                            |
-| Arrêt (X)              | Quand le travail doit-il cesser ?                     |
+| Catégorie (préfixe)     | Question                                                |
+| ----------------------- | ------------------------------------------------------- |
+| Fonctionnel (F)         | Le comportement attendu est-il produit ?                |
+| Interface (I)           | Le contrat d'entrée / sortie est-il respecté ?          |
+| Données (D)             | Invariants et migrations sont-ils sûrs ?                |
+| Compatibilité (C)       | Les usages existants sont-ils préservés ?               |
+| Sécurité (S)            | Permissions, secrets, abus sont-ils contrôlés ?         |
+| Fiabilité (Y)           | Erreurs, reprises, dégradations sont-elles maîtrisées ? |
+| Performance (P)         | La cible est-elle tenue sur une charge définie ?        |
+| Équité (Q)              | Une règle produit-elle un biais systématique ?          |
+| Utilisabilité (U)       | L'utilisateur accomplit-il le parcours ?                |
+| Maintenabilité (M)      | Le changement reste-t-il compréhensible et réversible ? |
+| Observabilité (O)       | Effets et erreurs sont-ils visibles ?                   |
+| Limite (L) / Erreur (E) | Frontières et entrées invalides                         |
+| Régression (R)          | L'acquis est-il conservé ?                              |
+| Arrêt (X)               | Quand le travail doit-il cesser ?                       |
 
 Chaque critère DEVRAIT porter identifiant, attente, contrôle, oracle, risque, statut et preuve.
 

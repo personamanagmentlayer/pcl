@@ -23,11 +23,7 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import type * as AST from '../ast';
-import type {
-  InterfaceReplacement,
-  PersonaSwap,
-  Runtime,
-} from '../runtime';
+import type { InterfaceReplacement, PersonaSwap, Runtime } from '../runtime';
 import { lookupsFromProgram } from '../compose/capability-desugar';
 import { implementationKey } from '../compose/capability-identity';
 import type { PCLError } from '../types';

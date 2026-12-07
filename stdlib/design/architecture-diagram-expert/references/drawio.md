@@ -2,18 +2,18 @@
 
 _Read when the diagram must be edited by hand afterwards, needs official cloud/vendor shapes, goes to Confluence/Jira or slides, or when you generate, repair or convert a `.drawio` file._
 
-draw.io is the tool people already know how to edit, with 22 000+ vendor shapes. Its file is plain XML that a generator can write exactly and that draw.io keeps uncompressed by default. Choose it when **humans will keep editing** the picture or **official icons are mandatory** (D12). Do not choose it as the *source of truth* for a model that also feeds other views: generate the `.drawio` from the model and treat hand edits as a fork (D8, `references/ai-generation.md`).
+draw.io is the tool people already know how to edit, with 22 000+ vendor shapes. Its file is plain XML that a generator can write exactly and that draw.io keeps uncompressed by default. Choose it when **humans will keep editing** the picture or **official icons are mandatory** (D12). Do not choose it as the _source of truth_ for a model that also feeds other views: generate the `.drawio` from the model and treat hand edits as a fork (D8, `references/ai-generation.md`).
 
 ## 1. Versions, licence, surfaces (verified 2026-10-18)
 
-| Item | Value | Source |
-|---|---|---|
-| draw.io Desktop | **32.3.0** (2026-10-07, Electron 44.6.0) | https://github.com/jgraph/drawio-desktop/releases |
-| draw.io core (`dev`) | 32.5.5 | https://raw.githubusercontent.com/jgraph/drawio/dev/VERSION |
-| Licence | Apache 2.0 | https://en.wikipedia.org/wiki/Diagrams.net |
-| Official MCP | `@drawio/mcp` 1.9.0 (2026-10-18; it moves fast) | https://registry.npmjs.org/@drawio/mcp |
-| VS Code | `hediet.vscode-drawio`: edits `.drawio`, `.dio`, `.drawio.svg`, `.drawio.png` offline | https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio |
-| Confluence / Jira | "draw.io for Confluence / Jira" apps (Cloud and Data Center) | https://www.drawio.com/docs/integrations/atlassian/ |
+| Item                 | Value                                                                                 | Source                                                                   |
+| -------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| draw.io Desktop      | **32.3.0** (2026-10-07, Electron 44.6.0)                                              | https://github.com/jgraph/drawio-desktop/releases                        |
+| draw.io core (`dev`) | 32.5.5                                                                                | https://raw.githubusercontent.com/jgraph/drawio/dev/VERSION              |
+| Licence              | Apache 2.0                                                                            | https://en.wikipedia.org/wiki/Diagrams.net                               |
+| Official MCP         | `@drawio/mcp` 1.9.0 (2026-10-18; it moves fast)                                       | https://registry.npmjs.org/@drawio/mcp                                   |
+| VS Code              | `hediet.vscode-drawio`: edits `.drawio`, `.dio`, `.drawio.svg`, `.drawio.png` offline | https://marketplace.visualstudio.com/items?itemName=hediet.vscode-drawio |
+| Confluence / Jira    | "draw.io for Confluence / Jira" apps (Cloud and Data Center)                          | https://www.drawio.com/docs/integrations/atlassian/                      |
 
 The company is **draw.io Ltd**. The editor runs at `app.diagrams.net`, and embed mode only at `embed.diagrams.net`.
 
@@ -71,13 +71,13 @@ Official XSD: https://github.com/jgraph/drawio-mcp/blob/main/shared/mxfile.xsd. 
 
 The grammar is `key=value;`: no spaces, case-sensitive, unknown keys silently ignored. A bare token (`ellipse;`, `text;`, `swimlane;`, `edgeLabel;`, `group;`) names a shape. See https://www.drawio.com/doc/faq/drawio-style-reference.
 
-| Area | Keys you will use |
-|---|---|
-| Text | `html=1;whiteSpace=wrap;fontSize;fontFamily;fontColor;fontStyle` (bitmask: 1 bold, 2 italic, 4 underline), `align`, `verticalAlign`, `labelPosition`/`verticalLabelPosition=bottom` (icon label below), `labelBackgroundColor` |
-| Fill | `fillColor;strokeColor;strokeWidth;dashed=1;dashPattern=8 4;opacity;rounded=1;arcSize`; `light-dark(#light,#dark)` for theme-aware colour |
-| Edges | `edgeStyle=orthogonalEdgeStyle` (architecture), `elbowEdgeStyle`, `entityRelationEdgeStyle` (ER), none = straight; `curved=1`; `jumpStyle=arc;jumpSize=8` (line jumps at crossings); `endArrow`/`startArrow` (`block`, `classic`, `open`, `oval`, `diamond`, `none`, …) and `endFill=0` for hollow; `exitX/exitY/entryX/entryY` + `exitPerimeter=0` to pin ports |
-| Shapes | `cylinder3;boundedLbl=1;size=15` (database); `cylinder3;direction=south` (queue); `shape=image;image=…`; stencils `shape=mxgraph.<lib>.<name>` |
-| Behaviour | `container=1`, `collapsible=0`, `movable`, `resizable`, `connectable`, `metaEdit=1` (double-click opens properties), `sketch=1` for a hand-drawn look |
+| Area      | Keys you will use                                                                                                                                                                                                                                                                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Text      | `html=1;whiteSpace=wrap;fontSize;fontFamily;fontColor;fontStyle` (bitmask: 1 bold, 2 italic, 4 underline), `align`, `verticalAlign`, `labelPosition`/`verticalLabelPosition=bottom` (icon label below), `labelBackgroundColor`                                                                                                                                   |
+| Fill      | `fillColor;strokeColor;strokeWidth;dashed=1;dashPattern=8 4;opacity;rounded=1;arcSize`; `light-dark(#light,#dark)` for theme-aware colour                                                                                                                                                                                                                        |
+| Edges     | `edgeStyle=orthogonalEdgeStyle` (architecture), `elbowEdgeStyle`, `entityRelationEdgeStyle` (ER), none = straight; `curved=1`; `jumpStyle=arc;jumpSize=8` (line jumps at crossings); `endArrow`/`startArrow` (`block`, `classic`, `open`, `oval`, `diamond`, `none`, …) and `endFill=0` for hollow; `exitX/exitY/entryX/entryY` + `exitPerimeter=0` to pin ports |
+| Shapes    | `cylinder3;boundedLbl=1;size=15` (database); `cylinder3;direction=south` (queue); `shape=image;image=…`; stencils `shape=mxgraph.<lib>.<name>`                                                                                                                                                                                                                   |
+| Behaviour | `container=1`, `collapsible=0`, `movable`, `resizable`, `connectable`, `metaEdit=1` (double-click opens properties), `sketch=1` for a hand-drawn look                                                                                                                                                                                                            |
 
 **Parallel edges.** Two edges between the same pair draw on top of each other: we verified it on the Cloudflare tunnel + fallback pair. Pin distinct ports (`exitX=0.32;…;entryX=0.32` and `0.68`). The generator does this automatically.
 
@@ -85,17 +85,17 @@ The grammar is `key=value;`: no spaces, case-sensitive, unknown keys silently ig
 
 Shapes render even when their sidebar library is not enabled. Stencils load on demand, so **a generated file only needs the right `style`**.
 
-| Library | Style pattern | Notes |
-|---|---|---|
-| **AWS (aws4)** | `…;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;` (78×78) | `fillColor` = category colour: Compute/Containers `#ED7100`, Analytics/Networking `#8C4FFF`, App Integration/Management `#E7157B`, AI/ML `#01A88D`, Database `#C925D1`, Security `#DD344C`, Storage `#7AA116`. Small resource icons: `shape=mxgraph.aws4.lambda_function`. Groups: `shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt` (also `group_region`, `groupCenter;grIcon=mxgraph.aws4.group_auto_scaling_group`); AZ = dashed rectangle `#147EBA` |
-| **Azure (azure2)** | `image;aspect=fixed;html=1;image=img/lib/azure2/<category>/<Icon>.svg;` | e.g. `compute/Function_Apps.svg`. Legacy `azure`, older `mscae` |
-| **GCP** | `gcp2` (`shape=mxgraph.gcp2.*` + product cards), **`gcp3`** "Google Cloud Platform 2026", `gcpicons` (inline base64 SVG) | alias `gcp` → `gcp2` |
-| **Kubernetes** | `shape=mxgraph.kubernetes.icon2;prIcon=pod` | `prIcon`: `api c_c_m c_m c_role cm control_plane crb crd cronjob deploy ds ep etcd group hpa ing job k_proxy kubelet limits netpol node ns pod psp pv pvc quota rb role rs sa sc sched secret sts svc user vol` |
-| **C4** | `shape=mxgraph.c4.person2;metaEdit=1;…` + `<object c4Name c4Type c4Description c4Technology placeholders="1">` | Person `#083F75`, System `#1061B0`, Container `#23A2D9`, Component `#63BEF2`, external `#8C8496`; boundary dashed `#666666` |
-| **Network** | `cisco19` (`shape=mxgraph.cisco19.rect;prIcon=router;fillColor=#FAFAFA;strokeColor=#005073;`), `network2` (`…firewall;network2IconW=…`), `network` | |
-| Others | AlibabaCloud, IBM / IBMCloud, Office (servers, clouds, users), DFD, ThreatModeling, ArchiMate3/**ArchiMate4**, BPMN2, EIP, ER, UML25, SysML, Citrix2, Veeam2, Salesforce, Atlassian2, Dynamics365, ActiveDirectory, OpenStack, Rack, WebIcons, WebLogos | |
+| Library            | Style pattern                                                                                                                                                                                                                                           | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **AWS (aws4)**     | `…;shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;` (78×78)                                                                                                                                                                                | `fillColor` = category colour: Compute/Containers `#ED7100`, Analytics/Networking `#8C4FFF`, App Integration/Management `#E7157B`, AI/ML `#01A88D`, Database `#C925D1`, Security `#DD344C`, Storage `#7AA116`. Small resource icons: `shape=mxgraph.aws4.lambda_function`. Groups: `shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt` (also `group_region`, `groupCenter;grIcon=mxgraph.aws4.group_auto_scaling_group`); AZ = dashed rectangle `#147EBA` |
+| **Azure (azure2)** | `image;aspect=fixed;html=1;image=img/lib/azure2/<category>/<Icon>.svg;`                                                                                                                                                                                 | e.g. `compute/Function_Apps.svg`. Legacy `azure`, older `mscae`                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **GCP**            | `gcp2` (`shape=mxgraph.gcp2.*` + product cards), **`gcp3`** "Google Cloud Platform 2026", `gcpicons` (inline base64 SVG)                                                                                                                                | alias `gcp` → `gcp2`                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **Kubernetes**     | `shape=mxgraph.kubernetes.icon2;prIcon=pod`                                                                                                                                                                                                             | `prIcon`: `api c_c_m c_m c_role cm control_plane crb crd cronjob deploy ds ep etcd group hpa ing job k_proxy kubelet limits netpol node ns pod psp pv pvc quota rb role rs sa sc sched secret sts svc user vol`                                                                                                                                                                                                                                                          |
+| **C4**             | `shape=mxgraph.c4.person2;metaEdit=1;…` + `<object c4Name c4Type c4Description c4Technology placeholders="1">`                                                                                                                                          | Person `#083F75`, System `#1061B0`, Container `#23A2D9`, Component `#63BEF2`, external `#8C8496`; boundary dashed `#666666`                                                                                                                                                                                                                                                                                                                                              |
+| **Network**        | `cisco19` (`shape=mxgraph.cisco19.rect;prIcon=router;fillColor=#FAFAFA;strokeColor=#005073;`), `network2` (`…firewall;network2IconW=…`), `network`                                                                                                      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Others             | AlibabaCloud, IBM / IBMCloud, Office (servers, clouds, users), DFD, ThreatModeling, ArchiMate3/**ArchiMate4**, BPMN2, EIP, ER, UML25, SysML, Citrix2, Veeam2, Salesforce, Atlassian2, Dynamics365, ActiveDirectory, OpenStack, Rack, WebIcons, WebLogos |                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-**Find the exact style instead of guessing.** The skill ships `assets/icons/drawio-shapes.json.gz`. We built it by *executing* the draw.io 32.5.5 sidebar sources with a recorder (22 018 entries, 8 619 kept after de-duplication across 35 libraries). Query it with:
+**Find the exact style instead of guessing.** The skill ships `assets/icons/drawio-shapes.json.gz`. We built it by _executing_ the draw.io 32.5.5 sidebar sources with a recorder (22 018 entries, 8 619 kept after de-duplication across 35 libraries). Query it with:
 
 ```
 python3 scripts/icons.py search lambda --lib AWS4 --limit 5
@@ -126,29 +126,29 @@ drawio -x -f xml --normalize -o fixed.drawio broken.drawio
 drawio -x -f png -o out.png services.csv               # CSV and .mmd inputs are converted too
 ```
 
-| Flag | Meaning |
-|---|---|
-| `-f pdf`(default) `\|png\|jpg\|svg\|xml\|html` | Output format. `vsdx` is not an export format |
-| `-p N` / `-a` / `-g a..b` / `-l 0,2` | Page / all pages (PDF, HTML) / range (PDF) / layers |
-| `-t` | Transparent background |
-| `-b N` | Border |
-| `-s N` | Scale |
-| `--width` / `--height` | Fit to size |
-| `--crop` | Crop to content |
-| `--size diagram\|page` | Export the diagram or the whole page |
-| `-u` | Uncompressed XML/SVG |
-| `--embed-svg-images`, `--embed-svg-fonts` | Embed images/fonts in SVG |
-| `--embed-svg-metadata` | Adds `data-meta-*` attributes (32.3.0) |
-| `--theme dark\|light\|auto` | Replaces the deprecated `--svg-theme` |
-| `--layout verticalFlow\|horizontalFlow\|verticalTree\|horizontalTree\|radialTree\|organic` | Auto-layout preset, or JSON like `[{"layout":"elkLayered","config":{"elk.direction":"RIGHT"}}]` |
-| `--normalize` | Files edges in the nearest common ancestor, adds missing edge geometry, grows clipping containers |
-| `--timeout` | Seconds |
+| Flag                                                                                       | Meaning                                                                                           |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `-f pdf`(default) `\|png\|jpg\|svg\|xml\|html`                                             | Output format. `vsdx` is not an export format                                                     |
+| `-p N` / `-a` / `-g a..b` / `-l 0,2`                                                       | Page / all pages (PDF, HTML) / range (PDF) / layers                                               |
+| `-t`                                                                                       | Transparent background                                                                            |
+| `-b N`                                                                                     | Border                                                                                            |
+| `-s N`                                                                                     | Scale                                                                                             |
+| `--width` / `--height`                                                                     | Fit to size                                                                                       |
+| `--crop`                                                                                   | Crop to content                                                                                   |
+| `--size diagram\|page`                                                                     | Export the diagram or the whole page                                                              |
+| `-u`                                                                                       | Uncompressed XML/SVG                                                                              |
+| `--embed-svg-images`, `--embed-svg-fonts`                                                  | Embed images/fonts in SVG                                                                         |
+| `--embed-svg-metadata`                                                                     | Adds `data-meta-*` attributes (32.3.0)                                                            |
+| `--theme dark\|light\|auto`                                                                | Replaces the deprecated `--svg-theme`                                                             |
+| `--layout verticalFlow\|horizontalFlow\|verticalTree\|horizontalTree\|radialTree\|organic` | Auto-layout preset, or JSON like `[{"layout":"elkLayered","config":{"elk.direction":"RIGHT"}}]`   |
+| `--normalize`                                                                              | Files edges in the nearest common ancestor, adds missing edge geometry, grows clipping containers |
+| `--timeout`                                                                                | Seconds                                                                                           |
 
 - A failed export prints `Error: Export failed` and **exits 1**. Use that as the CI gate (D11).
 - dbus noise on stderr is harmless. Set `DRAWIO_DISABLE_UPDATE=true` in CI.
 - Docker: `rlespinasse/drawio-desktop-headless`.
 
-**Editable images.** `.drawio.svg` keeps the `<mxfile>` in the root `content` attribute; `.drawio.png` keeps it in a `zTXt` chunk. Both reopen in Desktop and VS Code. They are the right thing to commit when a Markdown page must show the picture *and* stay editable (D8): https://www.drawio.com/docs/integrations/github/diagrams-in-github-markdown/
+**Editable images.** `.drawio.svg` keeps the `<mxfile>` in the root `content` attribute; `.drawio.png` keeps it in a `zTXt` chunk. Both reopen in Desktop and VS Code. They are the right thing to commit when a Markdown page must show the picture _and_ stay editable (D8): https://www.drawio.com/docs/integrations/github/diagrams-in-github-markdown/
 
 ## 7. Text imports
 
@@ -167,7 +167,8 @@ web,Web App,Container,Next.js,api
 api,Orders API,Container,Go,
 ```
 
-  Directives: `label`, `style`, `parentstyle`, `stylename`, `styles`, `namespace`, `connect`, `ignore`, `identity`, `parent`, `link`, `width`, `height`, `padding`, `nodespacing`, `levelspacing`, `edgespacing`, `layout`, `container`. CSV is good for **inventories** (a list of servers with attributes). It is weak for labelled relationships: one `connect` rule gives every edge the same label.
+Directives: `label`, `style`, `parentstyle`, `stylename`, `styles`, `namespace`, `connect`, `ignore`, `identity`, `parent`, `link`, `width`, `height`, `padding`, `nodespacing`, `levelspacing`, `edgespacing`, `layout`, `container`. CSV is good for **inventories** (a list of servers with attributes). It is weak for labelled relationships: one `connect` rule gives every edge the same label.
+
 - **Mermaid** (Arrange > Insert > Mermaid, or the CLI on `.mmd`). By default it produces native shapes in a "Mermaid container group" that keeps the source for regeneration. Style edits survive regeneration, geometry edits do not (https://www.drawio.com/blog/mermaid-updates/).
 - **PlantUML**: a partial client-side implementation, "in active development".
 
@@ -202,12 +203,12 @@ api,Orders API,Container,Go,
 - **`archdiagram.py import file.drawio`** reads uncompressed or compressed pages back into the model. It uses the `<object>` metadata when present and otherwise parses the `[Kind: tech]` label convention. Title and legend cells are skipped.
 - **`audit_diagrams.py`** checks:
 
-| Check | Problem |
-|---|---|
-| `DIO001` | Duplicate ids |
-| `DIO002` | Missing `0`/`1` |
-| `DIO003` | Dangling parents |
-| `DIO004` | Dangling edge ends |
+| Check    | Problem                |
+| -------- | ---------------------- |
+| `DIO001` | Duplicate ids          |
+| `DIO002` | Missing `0`/`1`        |
+| `DIO003` | Dangling parents       |
+| `DIO004` | Dangling edge ends     |
 | `DIO005` | Edges without geometry |
-| `DIO006` | Compressed pages |
-| `DIO007` | Contrast |
+| `DIO006` | Compressed pages       |
+| `DIO007` | Contrast               |

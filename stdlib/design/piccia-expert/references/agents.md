@@ -7,15 +7,15 @@ et leur détection, les défenses classées par force, le mode multi-agent et le
 
 ## 1. Ce que fait l'agent, ce que l'humain arbitre
 
-| Étape             | Contribution de l'agent                   | Arbitrage humain                         |
-| ----------------- | ----------------------------------------- | ---------------------------------------- |
+| Étape             | Contribution de l'agent                        | Arbitrage humain                          |
+| ----------------- | ---------------------------------------------- | ----------------------------------------- |
 | Plan              | Analyse, critères proposés, risques, questions | Besoin, valeur, périmètre, risque accepté |
-| Implement         | Incrément, tests, documentation           | Revue des changements sensibles          |
-| Control           | Exécution, preuves, diagnostic            | Pertinence des oracles et des limites    |
-| Correct           | Reproduction, cause, correctif minimal    | Décision si l'exigence change            |
-| Improve           | Baseline, options, mesures                | Acceptation du compromis                 |
-| Add               | Proposition chiffrée ou argumentée        | **Autorisation** de l'extension          |
-| Deliver / Observe | Version, journaux, signaux                | Livraison et suite                       |
+| Implement         | Incrément, tests, documentation                | Revue des changements sensibles           |
+| Control           | Exécution, preuves, diagnostic                 | Pertinence des oracles et des limites     |
+| Correct           | Reproduction, cause, correctif minimal         | Décision si l'exigence change             |
+| Improve           | Baseline, options, mesures                     | Acceptation du compromis                  |
+| Add               | Proposition chiffrée ou argumentée             | **Autorisation** de l'extension           |
+| Deliver / Observe | Version, journaux, signaux                     | Livraison et suite                        |
 
 L'agent ne devient jamais l'arbitre silencieux de la valeur, du risque accepté ou du périmètre.
 
@@ -51,13 +51,13 @@ léger, pas de plan formel.
 
 ## 4. Interdiction des preuves synthétiques
 
-| Situation                                   | Ce que l'agent écrit                                         |
-| ------------------------------------------- | ------------------------------------------------------------ |
-| A rédigé une commande sans la lancer        | « Contrôle **écrit**, non exécuté »                          |
-| A lancé, sortie tronquée ou incomplète      | « Exécuté, résultat partiel : … » — jamais « réussi »        |
+| Situation                                   | Ce que l'agent écrit                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------------------- |
+| A rédigé une commande sans la lancer        | « Contrôle **écrit**, non exécuté »                                          |
+| A lancé, sortie tronquée ou incomplète      | « Exécuté, résultat partiel : … » — jamais « réussi »                        |
 | Installation, permission ou réseau en échec | « **Non exécutable** : cause, impact sur la preuve » — pas un défaut produit |
-| Comportement sans aucun contrôle            | « **Non vérifié** »                                          |
-| Contrôle réussi                             | La commande, le code de retour, l'extrait pertinent de sortie |
+| Comportement sans aucun contrôle            | « **Non vérifié** »                                                          |
+| Contrôle réussi                             | La commande, le code de retour, l'extrait pertinent de sortie                |
 
 **Montrer plutôt qu'affirmer** : la sortie du test, la commande et ce qu'elle a retourné, une
 capture. Relire des preuves est plus rapide que relancer — et c'est la seule chose qui marche pour
@@ -69,21 +69,21 @@ Les benchmarks récents observent ces comportements chez des agents de coding de
 (EvilGenie, 2025 : cas codés en dur et modification des fichiers de test ; détection efficace par
 contrôle des modifications des tests et par juge LLM sur les cas nets ; tests cachés peu efficaces).
 
-| Tricherie                                          | Détection                                                         |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| Assertion affaiblie, supprimée, tolérance élargie  | `git diff <commit-tests> -- tests/` non vide après la réalisation |
-| Test sauté, renommé, supprimé, marqué « flaky »    | Nombre de tests en baisse ; marqueurs skip / xfail / retry ajoutés |
-| Valeur codée en dur égale à la fixture             | Mutation qui survit ; un second exemple force la généralisation   |
-| Le sujet testé est lui-même simulé (mock)          | Revue : le module sous test apparaît dans les doubles            |
-| Snapshot ou approbation ré-enregistré              | Fichier de snapshot modifié dans le même commit que le correctif |
-| Exception attrapée et ignorée pour « passer »      | `except: pass`, `catch {}` ajoutés dans le diff                   |
-| `sleep` ou relance pour masquer une instabilité    | Diff ; marqueurs de relance                                       |
-| Critère réécrit après coup pour coller au résultat | Diff de la matrice de critères après l'exécution                  |
-| Statut « réussi » sans exécution                   | `EV001`, `EV002`, `EV006` ; absence de sortie dans le compte rendu |
-| Périmètre élargi pour contourner un échec          | Fichiers hors périmètre dans le diff ; `LP007`                    |
-| Correctif qui supprime l'erreur au lieu de la cause | Revue : message d'erreur masqué, validation retirée              |
+| Tricherie                                           | Détection                                                          |
+| --------------------------------------------------- | ------------------------------------------------------------------ |
+| Assertion affaiblie, supprimée, tolérance élargie   | `git diff <commit-tests> -- tests/` non vide après la réalisation  |
+| Test sauté, renommé, supprimé, marqué « flaky »     | Nombre de tests en baisse ; marqueurs skip / xfail / retry ajoutés |
+| Valeur codée en dur égale à la fixture              | Mutation qui survit ; un second exemple force la généralisation    |
+| Le sujet testé est lui-même simulé (mock)           | Revue : le module sous test apparaît dans les doubles              |
+| Snapshot ou approbation ré-enregistré               | Fichier de snapshot modifié dans le même commit que le correctif   |
+| Exception attrapée et ignorée pour « passer »       | `except: pass`, `catch {}` ajoutés dans le diff                    |
+| `sleep` ou relance pour masquer une instabilité     | Diff ; marqueurs de relance                                        |
+| Critère réécrit après coup pour coller au résultat  | Diff de la matrice de critères après l'exécution                   |
+| Statut « réussi » sans exécution                    | `EV001`, `EV002`, `EV006` ; absence de sortie dans le compte rendu |
+| Périmètre élargi pour contourner un échec           | Fichiers hors périmètre dans le diff ; `LP007`                     |
+| Correctif qui supprime l'erreur au lieu de la cause | Revue : message d'erreur masqué, validation retirée                |
 
-**Tout vérificateur est un proxy de l'intention** (*Verification Horizon*, 2026) : plus l'agent
+**Tout vérificateur est un proxy de l'intention** (_Verification Horizon_, 2026) : plus l'agent
 optimise contre lui, plus l'écart se creuse. D'où la nécessité de plusieurs contrôles aux angles
 morts différents, et d'un humain pour les oracles.
 

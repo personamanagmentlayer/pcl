@@ -193,7 +193,7 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
     label: 'access',
     detail: 'Add an access block (resource authorization)',
     documentation:
-      'What the persona\'s capabilities may be called with, decided before the handler runs — default deny (ADR-015). A capability argument must be typed `Path`, `Url`, … to be governed.',
+      "What the persona's capabilities may be called with, decided before the handler runs — default deny (ADR-015). A capability argument must be typed `Path`, `Url`, … to be governed.",
     snippet: `access {
   path {
     platform: \${1|posix,windows|}

@@ -105,7 +105,10 @@ export function kindPolicy(
 }
 
 /** A kind's label as an author wrote it: `path`, `resource ticket`. */
-export function kindLabel(kind: ResourceKind, namespace: string | null): string {
+export function kindLabel(
+  kind: ResourceKind,
+  namespace: string | null
+): string {
   return kind === 'resource' && namespace !== null
     ? `resource ${namespace}`
     : kind;

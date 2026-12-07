@@ -44,7 +44,13 @@ function numberLiteral(value: number, span: Span): AST.NumberLiteral {
   return { kind: 'NumberLiteral', value, raw: String(value), span };
 }
 
-function invalid(report: Report, label: string, expected: string, value: DocValue, suggestion?: string): void {
+function invalid(
+  report: Report,
+  label: string,
+  expected: string,
+  value: DocValue,
+  suggestion?: string
+): void {
   report(
     ErrorCode.PARSE_INVALID_FIELD_TYPE,
     `"${label}" must be ${expected}`,
@@ -69,7 +75,8 @@ function operandOf(
       invalid(report, label, 'a string or a number', entry);
       return null;
     }
-    if (typeof entry.value === 'number') return numberLiteral(entry.value, entry.span);
+    if (typeof entry.value === 'number')
+      return numberLiteral(entry.value, entry.span);
     if (typeof entry.value === 'string') {
       const range = ranged ? RANGE.exec(entry.value) : null;
       if (range) {
@@ -88,7 +95,11 @@ function operandOf(
 
   if (value.kind === 'scalar' && value.value === true) return null;
   if (value.kind === 'seq') {
-    const items: (AST.StringLiteral | AST.NumberLiteral | AST.AccessRangeOperand)[] = [];
+    const items: (
+      | AST.StringLiteral
+      | AST.NumberLiteral
+      | AST.AccessRangeOperand
+    )[] = [];
     for (const entry of value.items) {
       const read = item(entry);
       if (read === null) return undefined;
@@ -100,9 +111,19 @@ function operandOf(
   return single === null ? undefined : single;
 }
 
-function readRule(entry: DocValue, label: string, report: Report): AST.AccessRuleDeclaration | null {
+function readRule(
+  entry: DocValue,
+  label: string,
+  report: Report
+): AST.AccessRuleDeclaration | null {
   if (entry.kind !== 'map') {
-    invalid(report, label, 'a mapping', entry, '{ effect: allow, mode: read, under: "/srv" }');
+    invalid(
+      report,
+      label,
+      'a mapping',
+      entry,
+      '{ effect: allow, mode: read, under: "/srv" }'
+    );
     return null;
   }
 
@@ -116,7 +137,10 @@ function readRule(entry: DocValue, label: string, report: Report): AST.AccessRul
     const value = item.value;
     switch (item.key) {
       case 'effect':
-        if (value.kind === 'scalar' && (value.value === 'allow' || value.value === 'deny')) {
+        if (
+          value.kind === 'scalar' &&
+          (value.value === 'allow' || value.value === 'deny')
+        ) {
           effect = value.value;
         } else {
           invalid(report, `${label}.effect`, 'allow or deny', value);
@@ -133,7 +157,12 @@ function readRule(entry: DocValue, label: string, report: Report): AST.AccessRul
         if (value.kind === 'scalar' && typeof value.value === 'string') {
           resolver = stringLiteral(value.value, value.span);
         } else {
-          invalid(report, `${label}.resolve_with`, 'a resolver identifier string', value);
+          invalid(
+            report,
+            `${label}.resolve_with`,
+            'a resolver identifier string',
+            value
+          );
         }
         continue;
       case 'as':
@@ -165,7 +194,13 @@ function readRule(entry: DocValue, label: string, report: Report): AST.AccessRul
   }
 
   if (effect === null) {
-    invalid(report, label, 'a rule with an effect', entry, 'effect: allow, or effect: deny');
+    invalid(
+      report,
+      label,
+      'a rule with an effect',
+      entry,
+      'effect: allow, or effect: deny'
+    );
     return null;
   }
 
@@ -188,7 +223,13 @@ function readKindBlock(
   report: Report
 ): AST.AccessKindBlock | null {
   if (value.kind !== 'map') {
-    invalid(report, label, 'a mapping with a "rules" list', value, `${label}: { rules: [ … ] }`);
+    invalid(
+      report,
+      label,
+      'a mapping with a "rules" list',
+      value,
+      `${label}: { rules: [ … ] }`
+    );
     return null;
   }
 
@@ -225,7 +266,12 @@ function readKindBlock(
       }
       settingValue = items;
     } else {
-      invalid(report, `${label}.${item.key}`, 'a word or a list of strings', setting);
+      invalid(
+        report,
+        `${label}.${item.key}`,
+        'a word or a list of strings',
+        setting
+      );
       continue;
     }
     settings.push({
@@ -252,7 +298,13 @@ export function buildAccessDeclaration(
   report: Report
 ): AST.PersonaAccessDeclaration | null {
   if (value.kind !== 'map') {
-    invalid(report, 'access', 'a mapping of resource kinds', value, 'access: { path: { platform: posix, rules: [ … ] } }');
+    invalid(
+      report,
+      'access',
+      'a mapping of resource kinds',
+      value,
+      'access: { path: { platform: posix, rules: [ … ] } }'
+    );
     return null;
   }
   const root: DocMap = value;
@@ -262,8 +314,15 @@ export function buildAccessDeclaration(
 
   for (const item of root.entries) {
     if (item.key === 'audit_values') {
-      if (item.value.kind === 'scalar' && typeof item.value.value === 'boolean') {
-        auditValues = { kind: 'BooleanLiteral', value: item.value.value, span: item.value.span };
+      if (
+        item.value.kind === 'scalar' &&
+        typeof item.value.value === 'boolean'
+      ) {
+        auditValues = {
+          kind: 'BooleanLiteral',
+          value: item.value.value,
+          span: item.value.span,
+        };
       } else {
         invalid(report, 'access.audit_values', 'true or false', item.value);
       }
@@ -274,19 +333,37 @@ export function buildAccessDeclaration(
       // A list, always — even of one: the writer emits a list, and one
       // spelling per arity is what keeps a document comparable (ADR-023).
       if (item.value.kind !== 'seq') {
-        invalid(report, 'access.subject', 'a list of { verified_by, stage }', item.value, 'subject: [{ verified_by: "scope.in-domain", stage: on_request }]');
+        invalid(
+          report,
+          'access.subject',
+          'a list of { verified_by, stage }',
+          item.value,
+          'subject: [{ verified_by: "scope.in-domain", stage: on_request }]'
+        );
         continue;
       }
       for (const entry of item.value.items) {
         if (entry.kind !== 'map') {
-          invalid(report, 'access.subject', 'a mapping { verified_by, stage }', entry);
+          invalid(
+            report,
+            'access.subject',
+            'a mapping { verified_by, stage }',
+            entry
+          );
           continue;
         }
-        const verifier = entry.entries.find((e) => e.key === 'verified_by')?.value;
+        const verifier = entry.entries.find(
+          (e) => e.key === 'verified_by'
+        )?.value;
         const stage = entry.entries.find((e) => e.key === 'stage')?.value;
         for (const extra of entry.entries) {
           if (extra.key !== 'verified_by' && extra.key !== 'stage') {
-            report(ErrorCode.PARSE_UNKNOWN_FIELD, `Unknown field "${extra.key}" in a subject`, extra.keySpan, 'Known fields: verified_by, stage');
+            report(
+              ErrorCode.PARSE_UNKNOWN_FIELD,
+              `Unknown field "${extra.key}" in a subject`,
+              extra.keySpan,
+              'Known fields: verified_by, stage'
+            );
           }
         }
         if (
@@ -295,7 +372,12 @@ export function buildAccessDeclaration(
           stage?.kind !== 'scalar' ||
           typeof stage.value !== 'string'
         ) {
-          invalid(report, 'access.subject', 'a mapping { verified_by: "<verifier.id>", stage: on_request }', entry);
+          invalid(
+            report,
+            'access.subject',
+            'a mapping { verified_by: "<verifier.id>", stage: on_request }',
+            entry
+          );
           continue;
         }
         subjects.push({
@@ -310,7 +392,13 @@ export function buildAccessDeclaration(
 
     if (item.key === 'resource') {
       if (item.value.kind !== 'map') {
-        invalid(report, 'access.resource', 'a mapping of namespaces', item.value, 'resource: { ticket: { rules: [ … ] } }');
+        invalid(
+          report,
+          'access.resource',
+          'a mapping of namespaces',
+          item.value,
+          'resource: { ticket: { rules: [ … ] } }'
+        );
         continue;
       }
       for (const space of item.value.entries) {

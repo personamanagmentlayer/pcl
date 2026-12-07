@@ -166,11 +166,7 @@ export class CodeActionProvider {
       edit: {
         changes: {
           [uri]: [
-            insertion(
-              source,
-              source.length,
-              `${separator}${declaration}`
-            ),
+            insertion(source, source.length, `${separator}${declaration}`),
           ],
         },
       },

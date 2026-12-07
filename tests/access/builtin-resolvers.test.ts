@@ -32,7 +32,10 @@ afterAll(() => removeTemporaryDirectories());
 const PLATFORM = process.platform === 'win32' ? 'windows' : 'posix';
 
 function canonical(path: string): string {
-  const result = canonicalPath(path, { platform: PLATFORM, pathCase: 'sensitive' });
+  const result = canonicalPath(path, {
+    platform: PLATFORM,
+    pathCase: 'sensitive',
+  });
   if (!result.ok) throw new Error(result.reason);
   return result.value.value;
 }
@@ -68,20 +71,33 @@ function tree() {
 
 describe('fs.realpath-inside-root', () => {
   const resolver = createFsRealpathInsideRoot();
-  const allowUnder = (root: string) => ({ clauses: [{ op: 'under' as const, value: root }] });
+  const allowUnder = (root: string) => ({
+    clauses: [{ op: 'under' as const, value: root }],
+  });
 
   it('confirms a real file under the root, and a file not created yet', async () => {
     const { root } = tree();
-    for (const target of [join(root, 'inside.txt'), join(root, 'sub', 'new-report.txt'), join(root, 'new', 'deeper', 'x.txt')]) {
-      const verdict = await resolver.resolve(request('path', canonical(target), allowUnder(root)));
+    for (const target of [
+      join(root, 'inside.txt'),
+      join(root, 'sub', 'new-report.txt'),
+      join(root, 'new', 'deeper', 'x.txt'),
+    ]) {
+      const verdict = await resolver.resolve(
+        request('path', canonical(target), allowUnder(root))
+      );
       expect(verdict.verdict, target).toBe('allow');
     }
   });
 
   it('refuses a path that escapes through a link, existing or not yet created', async () => {
     const { root } = tree();
-    for (const target of [join(root, 'escape', 'secret.txt'), join(root, 'escape', 'planted.txt')]) {
-      const verdict = await resolver.resolve(request('path', canonical(target), allowUnder(root)));
+    for (const target of [
+      join(root, 'escape', 'secret.txt'),
+      join(root, 'escape', 'planted.txt'),
+    ]) {
+      const verdict = await resolver.resolve(
+        request('path', canonical(target), allowUnder(root))
+      );
       expect(verdict.verdict, target).toBe('deny');
     }
   });
@@ -90,45 +106,96 @@ describe('fs.realpath-inside-root', () => {
     const { root } = tree();
     // `root/sub/../escape/secret.txt` is canonicalised to `root/escape/secret.txt`
     // before any rule — lexically inside — and the resolver sees through the link.
-    const value = canonical(`${root}${sep}sub${sep}..${sep}escape${sep}secret.txt`);
+    const value = canonical(
+      `${root}${sep}sub${sep}..${sep}escape${sep}secret.txt`
+    );
     expect(value).toBe(join(root, 'escape', 'secret.txt'));
-    expect((await resolver.resolve(request('path', value, allowUnder(root)))).verdict).toBe('deny');
+    expect(
+      (await resolver.resolve(request('path', value, allowUnder(root)))).verdict
+    ).toBe('deny');
   });
 
   it('refuses a dangling link: writing through it would create its target elsewhere', async () => {
     const { base, root } = tree();
     symlinkSync(join(base, 'not-there'), join(root, 'dangling'), 'junction');
-    await expect(resolveThroughNearestAncestor(join(root, 'dangling', 'x.txt'))).rejects.toThrow(/dangling symbolic link/);
     await expect(
-      resolver.resolve(request('path', canonical(join(root, 'dangling', 'x.txt')), allowUnder(root)))
+      resolveThroughNearestAncestor(join(root, 'dangling', 'x.txt'))
+    ).rejects.toThrow(/dangling symbolic link/);
+    await expect(
+      resolver.resolve(
+        request(
+          'path',
+          canonical(join(root, 'dangling', 'x.txt')),
+          allowUnder(root)
+        )
+      )
     ).rejects.toThrow();
   });
 
   it('answers a deny rule by whether it applies once resolved', async () => {
     const { root, outside } = tree();
-    const denyUnderOutside = { effect: 'deny' as const, clauses: [{ op: 'under' as const, value: outside }] };
+    const denyUnderOutside = {
+      effect: 'deny' as const,
+      clauses: [{ op: 'under' as const, value: outside }],
+    };
     // Lexically under root, really under outside: the deny applies.
-    expect((await resolver.resolve(request('path', canonical(join(root, 'escape', 'secret.txt')), denyUnderOutside))).verdict).toBe('deny');
-    expect((await resolver.resolve(request('path', canonical(join(root, 'inside.txt')), denyUnderOutside))).verdict).toBe('allow');
+    expect(
+      (
+        await resolver.resolve(
+          request(
+            'path',
+            canonical(join(root, 'escape', 'secret.txt')),
+            denyUnderOutside
+          )
+        )
+      ).verdict
+    ).toBe('deny');
+    expect(
+      (
+        await resolver.resolve(
+          request('path', canonical(join(root, 'inside.txt')), denyUnderOutside)
+        )
+      ).verdict
+    ).toBe('allow');
   });
 
   it('refuses (throws) on a root that does not exist, and on a rule with no root', async () => {
     const { base, root } = tree();
-    await expect(resolver.resolve(request('path', canonical(join(root, 'inside.txt')), allowUnder(join(base, 'nope'))))).rejects.toThrow();
-    await expect(resolver.resolve(request('path', canonical(join(root, 'inside.txt'))))).rejects.toThrow(/under/);
-    await expect(resolver.resolve(request('url', 'https://a.com/'))).rejects.toThrow(/path rules only/);
+    await expect(
+      resolver.resolve(
+        request(
+          'path',
+          canonical(join(root, 'inside.txt')),
+          allowUnder(join(base, 'nope'))
+        )
+      )
+    ).rejects.toThrow();
+    await expect(
+      resolver.resolve(request('path', canonical(join(root, 'inside.txt'))))
+    ).rejects.toThrow(/under/);
+    await expect(
+      resolver.resolve(request('url', 'https://a.com/'))
+    ).rejects.toThrow(/path rules only/);
   });
 
   it('compares segment by segment, case-exactly — never a string prefix', () => {
-    expect(segmentsInside(`${sep}srv${sep}proj`, `${sep}srv${sep}project${sep}x`)).toBe(false);
-    expect(segmentsInside(`${sep}srv${sep}proj`, `${sep}srv${sep}proj${sep}x`)).toBe(true);
-    expect(segmentsInside(`${sep}srv${sep}Proj`, `${sep}srv${sep}proj${sep}x`)).toBe(false);
+    expect(
+      segmentsInside(`${sep}srv${sep}proj`, `${sep}srv${sep}project${sep}x`)
+    ).toBe(false);
+    expect(
+      segmentsInside(`${sep}srv${sep}proj`, `${sep}srv${sep}proj${sep}x`)
+    ).toBe(true);
+    expect(
+      segmentsInside(`${sep}srv${sep}Proj`, `${sep}srv${sep}proj${sep}x`)
+    ).toBe(false);
     expect(segmentsInside(`${sep}srv`, `${sep}srv`)).toBe(true);
   });
 
   it('carries no path in its evidence', async () => {
     const { root } = tree();
-    const verdict = await resolver.resolve(request('path', canonical(join(root, 'inside.txt')), allowUnder(root)));
+    const verdict = await resolver.resolve(
+      request('path', canonical(join(root, 'inside.txt')), allowUnder(root))
+    );
     expect(JSON.stringify(verdict.evidence)).not.toContain(root);
   });
 });
@@ -196,45 +263,83 @@ describe('net.resolves-public — every address, not the first', () => {
 
   it('refuses a mixed record set: one public and one private address', async () => {
     const { resolver } = answering('93.184.216.34', '10.0.0.5');
-    const verdict = await resolver.resolve(request('url', 'https://mixed.example/'));
+    const verdict = await resolver.resolve(
+      request('url', 'https://mixed.example/')
+    );
     expect(verdict.verdict).toBe('deny');
     expect(verdict.evidence).toEqual({ addresses: 2, public: 1 });
   });
 
   it('refuses a private IPv6 and a mapped private IPv4 among public ones', async () => {
-    expect((await answering('2606:4700::1111', 'fd00::5').resolver.resolve(request('host', 'v6.example'))).verdict).toBe('deny');
-    expect((await answering('8.8.8.8', '::ffff:127.0.0.1').resolver.resolve(request('endpoint', 'mapped.example:443'))).verdict).toBe('deny');
+    expect(
+      (
+        await answering('2606:4700::1111', 'fd00::5').resolver.resolve(
+          request('host', 'v6.example')
+        )
+      ).verdict
+    ).toBe('deny');
+    expect(
+      (
+        await answering('8.8.8.8', '::ffff:127.0.0.1').resolver.resolve(
+          request('endpoint', 'mapped.example:443')
+        )
+      ).verdict
+    ).toBe('deny');
   });
 
   it('confirms when every address is public', async () => {
-    const { resolver } = answering('93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946');
-    expect((await resolver.resolve(request('url', 'https://public.example/'))).verdict).toBe('allow');
+    const { resolver } = answering(
+      '93.184.216.34',
+      '2606:2800:220:1:248:1893:25c8:1946'
+    );
+    expect(
+      (await resolver.resolve(request('url', 'https://public.example/')))
+        .verdict
+    ).toBe('allow');
   });
 
   it('decides an IP literal without a lookup', async () => {
     const { resolver, calls } = answering('8.8.8.8');
-    expect((await resolver.resolve(request('url', 'https://127.0.0.1/'))).verdict).toBe('deny');
+    expect(
+      (await resolver.resolve(request('url', 'https://127.0.0.1/'))).verdict
+    ).toBe('deny');
     expect(calls).toEqual([]);
   });
 
   it('refuses (throws) on no answer, an unparsable answer, a failed lookup', async () => {
-    await expect(answering().resolver.resolve(request('host', 'empty.example'))).rejects.toThrow(/no address/);
-    await expect(answering('not-an-ip').resolver.resolve(request('host', 'odd.example'))).rejects.toThrow(/does not parse/);
+    await expect(
+      answering().resolver.resolve(request('host', 'empty.example'))
+    ).rejects.toThrow(/no address/);
+    await expect(
+      answering('not-an-ip').resolver.resolve(request('host', 'odd.example'))
+    ).rejects.toThrow(/does not parse/);
     const failing = createNetResolvesPublic(async () => {
-      throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND'), {
+        code: 'ENOTFOUND',
+      });
     });
-    await expect(failing.resolve(request('host', 'nx.example'))).rejects.toThrow();
-    await expect(answering('8.8.8.8').resolver.resolve(request('path', '/x'))).rejects.toThrow(/url, host and endpoint/);
+    await expect(
+      failing.resolve(request('host', 'nx.example'))
+    ).rejects.toThrow();
+    await expect(
+      answering('8.8.8.8').resolver.resolve(request('path', '/x'))
+    ).rejects.toThrow(/url, host and endpoint/);
   });
 
   it('the system resolver: localhost resolves to loopback, and is refused', async () => {
-    const verdict = await createNetResolvesPublic().resolve(request('url', 'http://localhost/'));
+    const verdict = await createNetResolvesPublic().resolve(
+      request('url', 'http://localhost/')
+    );
     expect(verdict.verdict).toBe('deny');
   });
 });
 
 describe('the shipped set', () => {
   it('is exactly the ids the vocabulary declares', () => {
-    expect(builtinResolvers().map((r) => r.id).sort()).toEqual([...BUILTIN_RESOLVER_IDS]);
+    expect(
+      builtinResolvers()
+        .map((r) => r.id)
+        .sort()
+    ).toEqual([...BUILTIN_RESOLVER_IDS]);
   });
 });

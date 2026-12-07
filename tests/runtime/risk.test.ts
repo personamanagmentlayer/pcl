@@ -14,11 +14,7 @@
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  createAuditLog,
-  parseEntry,
-  type AuditEntry,
-} from '../../src/audit';
+import { createAuditLog, parseEntry, type AuditEntry } from '../../src/audit';
 import { parseCommand } from '../../src/commands';
 import { parse } from '../../src/parser';
 import {
@@ -63,12 +59,23 @@ function program(source: string): AST.Program {
 }
 
 function message(content: string): Message {
-  return { id: 'm', from: null, to: null, content, metadata: {}, timestamp: new Date() };
+  return {
+    id: 'm',
+    from: null,
+    to: null,
+    content,
+    metadata: {},
+    timestamp: new Date(),
+  };
 }
 
 const CALL: Script = {
   Deployer: [
-    { toolCalls: [{ name: 'Post', arguments: { target: 'https://a.com/hook' } }] },
+    {
+      toolCalls: [
+        { name: 'Post', arguments: { target: 'https://a.com/hook' } },
+      ],
+    },
     { content: 'posted' },
   ],
 };
@@ -79,7 +86,10 @@ function setUp(
 ) {
   const sink = new MemorySink();
   const { audit: withAudit, ...rest } = config;
-  const audit = withAudit === false ? undefined : createAuditLog({ sink, level: 'standard' });
+  const audit =
+    withAudit === false
+      ? undefined
+      : createAuditLog({ sink, level: 'standard' });
   let calls = 0;
   const events: RuntimeEvent[] = [];
   const runtime = createRuntime({
@@ -109,7 +119,11 @@ function setUp(
   });
   runtime.setDefaultProvider(new ScriptedProvider({ script }));
   const entries = (): AuditEntry[] =>
-    sink.segments().flatMap((segment) => sink.read(segment).map((line) => parseEntry(line)!));
+    sink
+      .segments()
+      .flatMap((segment) =>
+        sink.read(segment).map((line) => parseEntry(line)!)
+      );
   return { runtime, sink, events, entries, handlerCalls: () => calls };
 }
 
@@ -136,7 +150,13 @@ describe('the autonomous mode needs two keys', () => {
   it('the host key alone is refused: one key opens nothing', () => {
     const { runtime } = setUp({ allowAutonomous: true });
     expect(() =>
-      runtime.load(program(persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }')))
+      runtime.load(
+        program(
+          persona(
+            '  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }'
+          )
+        )
+      )
     ).toThrow(/allowAutonomous: true.*no persona it loads declares autonomous/);
   });
 
@@ -187,12 +207,20 @@ describe('the autonomous mode needs two keys', () => {
     try {
       writeFileSync(join(work, 'auto.pcl'), AUTONOMOUS_HIGH, 'utf8');
       const { runtime } = setUp({ allowAutonomous: true });
-      runtime.load(program(persona('  risk: high because "x"\n  autonomous: "batch"', 'Host')));
-      const command = parseCommand('/persona module import "pcl-test-risk/auto.pcl"');
+      runtime.load(
+        program(
+          persona('  risk: high because "x"\n  autonomous: "batch"', 'Host')
+        )
+      );
+      const command = parseCommand(
+        '/persona module import "pcl-test-risk/auto.pcl"'
+      );
       if (!command.ok) throw new Error('the command is expected to parse');
       const result = await runtime.execute(command.value);
       expect(result.ok).toBe(false);
-      expect(result.summary).toContain('a command never loads an autonomous persona');
+      expect(result.summary).toContain(
+        'a command never loads an autonomous persona'
+      );
       expect(runtime.getPersona('Deployer')).toBeUndefined();
     } finally {
       rmSync(work, { recursive: true, force: true });
@@ -206,7 +234,9 @@ describe('the autonomous mode needs two keys', () => {
 
 describe('each waived requirement is audited', () => {
   it('an ungated call: the waiver, then the capability intent, then the call', async () => {
-    const { runtime, entries, events, handlerCalls } = setUp({ allowAutonomous: true });
+    const { runtime, entries, events, handlerCalls } = setUp({
+      allowAutonomous: true,
+    });
     runtime.load(program(AUTONOMOUS_HIGH));
     await runtime.getPersona('Deployer')!.process(message('go'));
 
@@ -222,9 +252,13 @@ describe('each waived requirement is audited', () => {
       capability: 'Post',
     });
     expect(
-      events.filter((e) => e.type === 'persona:requirement-bypassed').map((e) =>
-        e.type === 'persona:requirement-bypassed' ? [e.requirement, e.capability] : null
-      )
+      events
+        .filter((e) => e.type === 'persona:requirement-bypassed')
+        .map((e) =>
+          e.type === 'persona:requirement-bypassed'
+            ? [e.requirement, e.capability]
+            : null
+        )
     ).toEqual([
       ['approval', null],
       ['approval', 'Post'],
@@ -235,14 +269,21 @@ describe('each waived requirement is audited', () => {
     const { runtime, sink, handlerCalls } = setUp({ allowAutonomous: true });
     runtime.load(program(AUTONOMOUS_HIGH));
     sink.failAppends = true;
-    await runtime.getPersona('Deployer')!.process(message('go')).catch(() => undefined);
+    await runtime
+      .getPersona('Deployer')!
+      .process(message('go'))
+      .catch(() => undefined);
     expect(handlerCalls()).toBe(0);
   });
 
   it('critical, autonomous: lock, verify and signature are waived, one entry each', () => {
     const { runtime, entries } = setUp({ allowAutonomous: true });
     runtime.load(
-      program(persona('  risk: critical because "posts payments"\n  autonomous: "settlement window"'))
+      program(
+        persona(
+          '  risk: critical because "posts payments"\n  autonomous: "settlement window"'
+        )
+      )
     );
     expect(bypasses(entries()).map((data) => data.requirement)).toEqual([
       'approval',
@@ -256,12 +297,14 @@ describe('each waived requirement is audited', () => {
     const { runtime } = setUp({ allowAutonomous: true });
     runtime.load(
       program(
-        persona('  risk: critical because "x"\n  lock: "production seal"\n  autonomous: "batch"')
+        persona(
+          '  risk: critical because "x"\n  lock: "production seal"\n  autonomous: "batch"'
+        )
       )
     );
-    expect(() => runtime.getPersona('Deployer')!.configure({ tone: 'casual' })).toThrow(
-      /locked|seal/i
-    );
+    expect(() =>
+      runtime.getPersona('Deployer')!.configure({ tone: 'casual' })
+    ).toThrow(/locked|seal/i);
   });
 
   it('the waiver record cannot be rebound by the host', () => {
@@ -278,7 +321,8 @@ describe('each waived requirement is audited', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('both keys bypass the approvals the file declares, and audit each one', () => {
-  const DECLARED = '  approval { default within 15m role("ops") capability Post }';
+  const DECLARED =
+    '  approval { default within 15m role("ops") capability Post }';
   const AUTONOMOUS_APPROVED = persona(
     `  risk: high because "posts to a partner"\n  autonomous: "nightly batch, nobody on call"\n${DECLARED}`
   );
@@ -319,7 +363,9 @@ describe('both keys bypass the approvals the file declares, and audit each one',
 
   const approvalBypasses = (entries: readonly AuditEntry[]) =>
     entries
-      .filter((entry) => entry.kind === 'intent' && entry.type === 'approval:bypassed')
+      .filter(
+        (entry) => entry.kind === 'intent' && entry.type === 'approval:bypassed'
+      )
       .map((entry) => entry.data);
 
   it('runs the declared call without calling the approver, the bypass written before the call', async () => {
@@ -353,7 +399,9 @@ describe('both keys bypass the approvals the file declares, and audit each one',
     expect(
       events
         .filter((e) => e.type === 'approval:decided')
-        .map((e) => (e.type === 'approval:decided' ? [e.outcome, e.approver] : null))
+        .map((e) =>
+          e.type === 'approval:decided' ? [e.outcome, e.approver] : null
+        )
     ).toEqual([['bypassed', null]]);
   });
 
@@ -376,7 +424,10 @@ describe('both keys bypass the approvals the file declares, and audit each one',
     });
     runtime.load(program(AUTONOMOUS_APPROVED));
     sink.failAppends = true;
-    await runtime.getPersona('Deployer')!.process(message('go')).catch(() => undefined);
+    await runtime
+      .getPersona('Deployer')!
+      .process(message('go'))
+      .catch(() => undefined);
     expect(handlerCalls()).toBe(0);
     expect(asked).toEqual([]);
     expect(
@@ -410,7 +461,11 @@ ${DECLARED}
       {
         ...CALL,
         Reviewer: [
-          { toolCalls: [{ name: 'Post', arguments: { target: 'https://a.com/hook' } }] },
+          {
+            toolCalls: [
+              { name: 'Post', arguments: { target: 'https://a.com/hook' } },
+            ],
+          },
           { content: 'reviewed' },
         ],
       }
@@ -423,7 +478,9 @@ ${DECLARED}
 
     await runtime.getPersona('Deployer')!.process(message('go'));
     expect(asked).toEqual(['Reviewer:Post']);
-    expect(approvalBypasses(entries()).map((data) => data.persona)).toEqual(['Deployer']);
+    expect(approvalBypasses(entries()).map((data) => data.persona)).toEqual([
+      'Deployer',
+    ]);
     expect(handlerCalls()).toBe(2);
   });
 
@@ -443,15 +500,20 @@ ${DECLARED}
 
   it('handover gaining: the source holds both keys, so no human is asked', async () => {
     const { asked, approver } = forbiddenApprover();
-    const source = persona(
-      `  risk: high because "posts to a partner"\n  autonomous: "nightly batch"\n  approval { default within 15m role("ops") capability Post handover gaining }`
-    ) + `persona Wider {
+    const source =
+      persona(
+        `  risk: high because "posts to a partner"\n  autonomous: "nightly batch"\n  approval { default within 15m role("ops") capability Post handover gaining }`
+      ) +
+      `persona Wider {
   intent: "Notify more partners"
   capabilities: [Post]
   access { url { allow host "a.com" as partner allow host "b.com" as other } }
 }
 `;
-    const { runtime, entries } = setUp({ allowAutonomous: true, approvals: approver });
+    const { runtime, entries } = setUp({
+      allowAutonomous: true,
+      approvals: approver,
+    });
     runtime.load(program(source));
     const handed = await runtime.handover('Deployer', 'Wider');
     expect(handed.ok).toBe(true);
@@ -471,7 +533,9 @@ ${DECLARED}
   it('handover gaining from a persona without the file key asks a human', async () => {
     const { asked, approver } = countingApprover();
     const source =
-      persona(`  approval { default within 15m role("ops") capability Post handover gaining }`) +
+      persona(
+        `  approval { default within 15m role("ops") capability Post handover gaining }`
+      ) +
       `persona Wider {
   intent: "Notify more partners"
   capabilities: [Post]
@@ -483,7 +547,10 @@ persona Night {
   autonomous: "batch"
 }
 `;
-    const { runtime, entries } = setUp({ allowAutonomous: true, approvals: approver });
+    const { runtime, entries } = setUp({
+      allowAutonomous: true,
+      approvals: approver,
+    });
     runtime.load(program(source));
     const handed = await runtime.handover('Deployer', 'Wider');
     expect(handed.ok).toBe(true);
@@ -501,7 +568,11 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
     const { runtime } = setUp({ audit: false });
     expect(() =>
       runtime.load(
-        program(persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }'))
+        program(
+          persona(
+            '  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }'
+          )
+        )
       )
     ).toThrow(/is risk high, and this runtime keeps no audit log/);
   });
@@ -509,7 +580,11 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
   it('high with its requirements met loads, without a waiver', () => {
     const { runtime, entries, events } = setUp();
     runtime.load(
-      program(persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }'))
+      program(
+        persona(
+          '  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }'
+        )
+      )
     );
     expect(runtime.getPersona('Deployer')).toBeDefined();
     expect(bypasses(entries())).toEqual([]);
@@ -518,9 +593,9 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
 
   it('high without approval is refused, naming the capability (E_SEMANTIC_091)', () => {
     const { runtime } = setUp();
-    expect(() => runtime.load(program(persona('  risk: high because "x"')))).toThrow(
-      /is risk high and lacks: approval of Post \(E_SEMANTIC_091\)/
-    );
+    expect(() =>
+      runtime.load(program(persona('  risk: high because "x"')))
+    ).toThrow(/is risk high and lacks: approval of Post \(E_SEMANTIC_091\)/);
   });
 
   it('critical requires a signature even where the host does not', () => {
@@ -533,31 +608,41 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
           )
         )
       )
-    ).toThrow(/is not signed, and its risk level critical requires a signature/);
+    ).toThrow(
+      /is not signed, and its risk level critical requires a signature/
+    );
   });
 
   it('a prohibited practice, a malformed level, a team below its member', () => {
-    expect(() => setUp().runtime.load(program('persona P { intent: "p" risk: unacceptable }'))).toThrow(
-      /E_SEMANTIC_093/
-    );
-    expect(() => setUp().runtime.load(program('persona P { intent: "p" risk: severe }'))).toThrow(
-      /E_SEMANTIC_090/
-    );
+    expect(() =>
+      setUp().runtime.load(
+        program('persona P { intent: "p" risk: unacceptable }')
+      )
+    ).toThrow(/E_SEMANTIC_093/);
+    expect(() =>
+      setUp().runtime.load(program('persona P { intent: "p" risk: severe }'))
+    ).toThrow(/E_SEMANTIC_090/);
     expect(() =>
       setUp().runtime.load(
         program(
           `${persona('  risk: high because "x"\n  approval { default within 15m role("ops") capability Post }')}team T { members: [Deployer] risk: low }`
         )
       )
-    ).toThrow(/Team "T" declares risk low, below "Deployer" \(high\) \(E_SEMANTIC_092\)/);
+    ).toThrow(
+      /Team "T" declares risk low, below "Deployer" \(high\) \(E_SEMANTIC_092\)/
+    );
   });
 
   it('a child below its parent', () => {
     expect(() =>
       setUp().runtime.load(
-        program('persona Base { intent: "b" risk: medium }\npersona Child extends Base { intent: "c" risk: minimal }')
+        program(
+          'persona Base { intent: "b" risk: medium }\npersona Child extends Base { intent: "c" risk: minimal }'
+        )
       )
-    ).toThrow(/declares risk low under "Base", which is medium\. A child is at least as risky as its parent \(E_SEMANTIC_092\)/);
+    ).toThrow(
+      /declares risk low under "Base", which is medium\. A child is at least as risky as its parent \(E_SEMANTIC_092\)/
+    );
   });
 
   it('no risk, no requirement — and no audit log needed (D25)', () => {

@@ -120,7 +120,7 @@ describe('lock — E_SEMANTIC_073, a lock that means nothing', () => {
 });
 
 describe('lock — E_SEMANTIC_074, a child declaring the seal away (D3)', () => {
-  it('refuses lock: false under a locked parent, on the child\'s lock', () => {
+  it("refuses lock: false under a locked parent, on the child's lock", () => {
     const { errors } = check(
       'persona Base { intent: "x" lock: "seal" }\npersona Child extends Base {\n  intent: "y"\n  lock: false\n}'
     );
@@ -150,7 +150,8 @@ describe('lock — E_SEMANTIC_074, a child declaring the seal away (D3)', () => 
       'persona Base { intent: "x" lock: "seal" }\npersona Child extends Base { intent: "y" lock: false }'
     );
     if (!parsed.ok) throw new Error('parse');
-    const [, child] = parsed.value.program.statements as AST.PersonaDeclaration[];
+    const [, child] = parsed.value.program
+      .statements as AST.PersonaDeclaration[];
     const effective = resolveEffectivePersona(
       child!,
       lookupsFromProgram(parsed.value.program)
@@ -185,13 +186,19 @@ describe('lock — documents and targets', () => {
   });
 
   it('refuses a document lock that is neither a reason nor a boolean', () => {
-    const read = persona('name: A\nintent: "x"\nlock: [1, 2]\n', 'a.persona.yaml');
+    const read = persona(
+      'name: A\nintent: "x"\nlock: [1, 2]\n',
+      'a.persona.yaml'
+    );
     expect(read.errors.length).toBeGreaterThan(0);
     expect(read.errors[0]!.message).toContain('lock');
   });
 
   it('holds a document to E_SEMANTIC_073 like a file', () => {
-    const read = persona('name: A\nintent: "x"\nlock: false\n', 'a.persona.yaml');
+    const read = persona(
+      'name: A\nintent: "x"\nlock: false\n',
+      'a.persona.yaml'
+    );
     expect(read.errors).toEqual([]);
     const analysis = analyze(read.program);
     if (!analysis.ok) throw new Error('analyze');
@@ -201,7 +208,9 @@ describe('lock — documents and targets', () => {
   });
 
   it('survives JSON and YAML export, and reads back sealed', () => {
-    const { program } = check('persona A { intent: "x" lock: "production seal" }');
+    const { program } = check(
+      'persona A { intent: "x" lock: "production seal" }'
+    );
     for (const [text, file] of [
       [generateJSON(program), 'a.persona.json'],
       [generateYAML(program), 'a.persona.yaml'],
@@ -233,7 +242,9 @@ describe('lock — documents and targets', () => {
   });
 
   it('says nothing about a lock to the model: the seal is enforced, not asked for', () => {
-    const { program } = check('persona A { intent: "x" lock: "production seal" }');
+    const { program } = check(
+      'persona A { intent: "x" lock: "production seal" }'
+    );
     const decl = program.statements[0] as AST.PersonaDeclaration;
     const prompt = generatePrompt(decl, {}, collectGenerationContext(program));
     expect(prompt).toContain('x');

@@ -34,7 +34,7 @@ invariant it protects. A "no" is a finding; write the fix next to it.
 - [ ] Arrows crossing a process or network boundary state protocol and port (D4).
 - [ ] The page has one declared arrow meaning (initiator vs data direction), and it is in the legend (D4, D5).
 - [ ] Tunnels, pull-based agents, webhooks, replication: arrow drawn from the side that opens the connection (network views).
-- [ ] Async vs sync is visible in line style *and* named in the legend (D5, D6).
+- [ ] Async vs sync is visible in line style _and_ named in the legend (D5, D6).
 - [ ] Numbered steps (dynamic views) are complete and in order.
 
 ## 5. Notation and visual design

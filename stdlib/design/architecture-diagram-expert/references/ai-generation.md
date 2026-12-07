@@ -16,8 +16,9 @@ brief  →  model (JSON)  →  validate  →  render (tool chosen by destination
    - `elements` with `id`, `kind`, `name`, `technology`, `description`, `parent`, `external`, `icon`, `cidr`, `ip`;
    - `relations` with `from`, `to`, `label` (a verb phrase), `technology`/`protocol`, `port`, `encrypted`, `interaction` (sync | async | data | dependency), `category`, `step`;
    - provenance: `owner`, `version`, `updated`, `status`.
-   
+
    Rule 0 applies first: if the repository has a Structurizr or LikeC4 model, edit that instead.
+
 3. **Validate.** `python3 scripts/archdiagram.py validate model.json`. Errors block. Warnings name the invariant (D3 missing technology, D4 generic label, D7 too many elements, D9 missing provenance). Fix them or say why not.
 4. **Render.** `python3 scripts/archdiagram.py render model.json --to <formats> -o out/`. Choose formats from `references/tool-selection.md`. Never hand-write coordinates for draw.io, Excalidraw or tldraw: the generator's compound layered layout, rank gaps sized to labels, obstacle-avoiding waypoints and parallel-edge offsets already beat hand placement.
 5. **Look.** Render the file with the real tool and **look at the image**:
@@ -34,7 +35,7 @@ brief  →  model (JSON)  →  validate  →  render (tool chosen by destination
    - ArchiMate: validate against the Open Group 3.1 XSDs (`archimate3_Diagram.xsd`, also in Archi's repository
      under `org.opengroup.archimate.xmlexchange/xsd/`) with `lxml`; relationship validity is not in the XSD,
      which is why the emitter checks Archi's table.
-   
+
    Parsing is not rendering. Rendering is not reading. In this skill's own development, looking at renders caught:
    - a region whose children vanished (an id collision draw.io drops silently);
    - an edge drawn through an unrelated box;
@@ -47,14 +48,15 @@ brief  →  model (JSON)  →  validate  →  render (tool chosen by destination
    - BPMN lanes inset in their pool, and flows leaving a gateway or event off its vertex (the bounding box
      is not the shape);
    - nwdiag files that the 2022 PlantUML accepted and PlantUML 1.2026.9 rejects (`nwdiag {` inside
-     `@startuml`) — only rendering with the *current* release showed it.
-   None of these was visible in the generated file or caught by a schema check.
+     `@startuml`) — only rendering with the _current_ release showed it.
+     None of these was visible in the generated file or caught by a schema check.
+
 6. **Audit.** `python3 scripts/audit_diagrams.py out/ docs/` checks integrity (ids, bindings, geometry, schema), semantics (title, legend, labels, density), accessibility (alt text, contrast) and docs-as-code (sources next to images, stale renders).
 7. **Deliver three artefacts:**
    - the **source** (model JSON + the editable file);
    - the **image**;
    - the **text equivalent** (`archdiagram.py describe`).
-   
+
    Add the **flow matrix** (`--to flows`) for any network or security diagram.
 
 ## 2. Icons: verify, never guess
@@ -69,13 +71,14 @@ brief  →  model (JSON)  →  validate  →  render (tool chosen by destination
   ```
 
   The shape index (`assets/icons/drawio-shapes.json.gz`, 8 619 shapes from 35 libraries) was extracted by executing draw.io 32.5.5's own sidebar code. The official draw.io MCP `search_shapes` is the online equivalent.
+
 - **Mermaid.** On GitHub only the five built-in architecture icons and FontAwesome exist. An Iconify name works only where the pack is registered, e.g. `mmdc --iconPacks @iconify-json/logos`.
 - **Excalidraw and tldraw** need the SVG itself, embedded as a file or asset. Use `python3 scripts/icons.py svg <id> -o icon.svg` (and `fetch` to cache a provider set), then embed.
 - **Every icon used appears in the legend** (C4 deployment guidance), and vendor icons are never recoloured.
 
 ## 3. Reproducing a diagram from an image
 
-Users paste screenshots: "redo this in draw.io", "make it maintainable", "same but for prod". Do not trace pixels. Recover the *model*, then render.
+Users paste screenshots: "redo this in draw.io", "make it maintainable", "same but for prod". Do not trace pixels. Recover the _model_, then render.
 
 1. **Inventory the boxes.** For each one, record its name, what it is (VM, container, managed service, person, external system), technology, and any IP or port written on it. A box with a vendor icon is that vendor's service; record the icon as a canonical id (`aws/s3`, `azure/front-door`) and verify it exists.
 2. **Inventory the groups.** Nested rectangles become `parent` chains. Name each group by kind:
@@ -83,14 +86,15 @@ Users paste screenshots: "redo this in draw.io", "make it maintainable", "same b
    - `network` for VPC, VNet, subnet, bridge or VLAN, with its `cidr`;
    - `cluster` for Kubernetes or a VM group;
    - `zone` for a trust boundary.
-   
+
    CIDRs and public IPs written on group labels belong in `cidr`/`ip`.
+
 3. **Inventory the arrows.** For each arrow record source, target, the label text, the protocol and port, and its line style and colour.
 4. **Recover arrow semantics. This is where generated diagrams most often lie.**
    - **Initiator vs data direction.** A firewall rule, a flow matrix and C4 all draw the arrow from the party that **opens the connection**.
      - An outbound tunnel (`cloudflared`, an ngrok-style agent, a reverse SSH tunnel, an AWS SSM agent) is initiated **from inside**, even though user traffic flows inward. In the staging example (`preprod-network.json`, fictitious names and addresses), the arrow "tunnel provider → edge" of a hand-drawn picture becomes `edge-01 → zero-trust tunnel provider : opens the outbound tunnel [tunnel agent (QUIC) :8443]`. The flow matrix then shows correctly that no inbound port is open for the nominal path.
-     - A *pull* (image pull, Prometheus scrape, a GitOps agent) points from the puller.
-     - A *push* (`remote_write`, a webhook) points from the pusher.
+     - A _pull_ (image pull, Prometheus scrape, a GitOps agent) points from the puller.
+     - A _push_ (`remote_write`, a webhook) points from the pusher.
    - **Bidirectional arrows** hide two flows with two initiators. Split them into two relations with different labels.
    - **Colour-coded families** in the picture (SQL in purple, SMTP in teal) become `category`. The generator assigns contrast-checked colours and legend entries, and the label still carries the protocol (D6).
    - **Fallback or secondary paths** drawn dashed become `interaction: dependency`, with the reason in the label.
@@ -118,7 +122,7 @@ python3 scripts/archdiagram.py render model.json --to mermaid,likec4,describe -o
   - `@tldraw/mermaid`;
   - `likec4 export drawio`, `likec4 gen mermaid|d2|plantuml|dot`;
   - Structurizr `export`.
-  
+
   They do not carry the legend, provenance or text equivalent.
 
 ## 5. Using MCP servers
@@ -134,19 +138,19 @@ Asking an MCP server to "draw the architecture" from a vague prompt reproduces e
 
 ## 6. Failure modes of LLM-made diagrams, and the guard for each
 
-| Failure | Guard |
-|---|---|
-| Invented icon or shape names (render as blank boxes) | `scripts/icons.py search/show/verify`; look at the render |
-| Unlabelled arrows, or "uses" everywhere | D4: `validate` warns, `audit` `SEM003`/`SEM004` |
-| Arrows pointing in the data direction instead of from the initiator, or bidirectional | §3 step 4; flow matrix review |
-| Containers, classes and servers on one diagram | D2: choose `level` first; split views |
-| 40 boxes on one canvas | D7: `validate` warns above 20; split by scope or level |
-| Overlapping boxes, edges through boxes, stacked parallel edges | Generator layout; look at the render |
-| Colour as the only difference between flows | D6: labels carry the protocol; legend explains colours |
-| No legend, no title, no date | D5, D1, D9: generator writes them; `audit` `SEM001`/`SEM002` |
-| Duplicate ids after a merge or hand edit (silent loss in draw.io) | `audit` `DIO001`, namespaced generated ids |
-| Unpinned renderer: looks different on GitHub | D8: pinned Mermaid frontmatter, pinned includes, pinned versions in CI |
-| Plausible but wrong facts (service limits, versions) inside labels | Labels describe *your* system. Facts about tools come from the references, which are dated |
+| Failure                                                                               | Guard                                                                                      |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Invented icon or shape names (render as blank boxes)                                  | `scripts/icons.py search/show/verify`; look at the render                                  |
+| Unlabelled arrows, or "uses" everywhere                                               | D4: `validate` warns, `audit` `SEM003`/`SEM004`                                            |
+| Arrows pointing in the data direction instead of from the initiator, or bidirectional | §3 step 4; flow matrix review                                                              |
+| Containers, classes and servers on one diagram                                        | D2: choose `level` first; split views                                                      |
+| 40 boxes on one canvas                                                                | D7: `validate` warns above 20; split by scope or level                                     |
+| Overlapping boxes, edges through boxes, stacked parallel edges                        | Generator layout; look at the render                                                       |
+| Colour as the only difference between flows                                           | D6: labels carry the protocol; legend explains colours                                     |
+| No legend, no title, no date                                                          | D5, D1, D9: generator writes them; `audit` `SEM001`/`SEM002`                               |
+| Duplicate ids after a merge or hand edit (silent loss in draw.io)                     | `audit` `DIO001`, namespaced generated ids                                                 |
+| Unpinned renderer: looks different on GitHub                                          | D8: pinned Mermaid frontmatter, pinned includes, pinned versions in CI                     |
+| Plausible but wrong facts (service limits, versions) inside labels                    | Labels describe _your_ system. Facts about tools come from the references, which are dated |
 
 **Determinism (D8).** The generator derives ids from model ids, namespaces generated ids (`rel-3`, `arch-legend`), derives Excalidraw seeds from the title, and uses no randomness or timestamps. Rendering the same model twice gives byte-identical files (verified for every format), so diffs show real changes.
 

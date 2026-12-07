@@ -9,22 +9,22 @@ d'intégration, pas des exigences de ces méthodes elles-mêmes._
 
 ## 1. Carte générale
 
-| Cadre                       | Apport principal                           | Place dans PICCIA                          |
-| --------------------------- | ------------------------------------------ | ------------------------------------------ |
-| SDD                         | Source de vérité et intention              | Plan ; mises à jour du contrat             |
-| BDD                         | Exemples métier exécutables                | Plan ; Control d'acceptation               |
-| ATDD                        | Critères d'acceptation avant développement | Plan ; préparation de Control              |
-| TDD                         | Microcycle test – code – refactoring       | Implement, Correct, Improve                |
-| ADR                         | Mémoire des décisions architecturales      | Plan, Improve, Add ; réexamen              |
-| DDD                         | Modèle du domaine, langage partagé, contextes | Plan, spec, oracles ; bornage du périmètre |
-| Agile / Scrum / Kanban      | Cadence et gestion du flux                 | Contenant organisationnel                  |
-| XP                          | Pratiques d'ingénierie                     | Implement et Control                       |
-| Lean                        | Valeur et réduction du gaspillage          | Improve, Add, Stop                         |
-| PDCA / OODA / DMAIC / Kata  | Apprentissage cyclique, amélioration pilotée par les données | Parents conceptuels ; Improve |
-| CI/CD                       | Exécution automatisée, livraison           | Control et Deliver                         |
-| DevOps                      | Collaboration, feedback d'exploitation     | Control continu et Observe                 |
-| SRE                         | Fiabilité mesurée, SLO, error budget       | Critères, Control, Observe                 |
-| ISO 9001                    | Non-conformité, action corrective, amélioration continue | Correct, Improve, gouvernance |
+| Cadre                      | Apport principal                                             | Place dans PICCIA                          |
+| -------------------------- | ------------------------------------------------------------ | ------------------------------------------ |
+| SDD                        | Source de vérité et intention                                | Plan ; mises à jour du contrat             |
+| BDD                        | Exemples métier exécutables                                  | Plan ; Control d'acceptation               |
+| ATDD                       | Critères d'acceptation avant développement                   | Plan ; préparation de Control              |
+| TDD                        | Microcycle test – code – refactoring                         | Implement, Correct, Improve                |
+| ADR                        | Mémoire des décisions architecturales                        | Plan, Improve, Add ; réexamen              |
+| DDD                        | Modèle du domaine, langage partagé, contextes                | Plan, spec, oracles ; bornage du périmètre |
+| Agile / Scrum / Kanban     | Cadence et gestion du flux                                   | Contenant organisationnel                  |
+| XP                         | Pratiques d'ingénierie                                       | Implement et Control                       |
+| Lean                       | Valeur et réduction du gaspillage                            | Improve, Add, Stop                         |
+| PDCA / OODA / DMAIC / Kata | Apprentissage cyclique, amélioration pilotée par les données | Parents conceptuels ; Improve              |
+| CI/CD                      | Exécution automatisée, livraison                             | Control et Deliver                         |
+| DevOps                     | Collaboration, feedback d'exploitation                       | Control continu et Observe                 |
+| SRE                        | Fiabilité mesurée, SLO, error budget                         | Critères, Control, Observe                 |
+| ISO 9001                   | Non-conformité, action corrective, amélioration continue     | Correct, Improve, gouvernance              |
 
 ## 2. SDD — Spec-Driven Development
 
@@ -63,11 +63,11 @@ BDD et ATDD se recouvrent ; éviter les débats terminologiques sans effet. Gaba
 
 ## 4. TDD
 
-| Phase TDD     | Correspondance PICCIA                                                   |
-| ------------- | ----------------------------------------------------------------------- |
-| **Red**       | Traduire un critère en test qui échoue **pour la bonne raison** (Control avant) |
-| **Green**     | Code minimal qui satisfait le test (Implement)                          |
-| **Refactor**  | Structure améliorée sans changer le comportement, sous contrôle (Improve) |
+| Phase TDD    | Correspondance PICCIA                                                           |
+| ------------ | ------------------------------------------------------------------------------- |
+| **Red**      | Traduire un critère en test qui échoue **pour la bonne raison** (Control avant) |
+| **Green**    | Code minimal qui satisfait le test (Implement)                                  |
+| **Refactor** | Structure améliorée sans changer le comportement, sous contrôle (Improve)       |
 
 - **Implement** : TDD guide l'incrément ; vérifier que les tests proviennent des critères, pas de la
   structure du code.
@@ -155,11 +155,11 @@ permettront de réexaminer la décision. Gabarit : `assets/ADR.template.md`.
 
 ## 12. Combinaisons recommandées
 
-| Situation                  | Enchaînement                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------------ |
-| Développement par la spec  | SDD → Plan ↔ BDD → Implement / TDD → Control → Correct ou Improve → Add si nouveau besoin        |
-| Correction de bug          | Reproduction → critère de correction → test de régression (TDD) → Correct → Control → Deliver / Observe |
-| Décision architecturale    | Plan → options et ADR → pilote (Implement) → Control des conséquences → Observe → ADR de supersession si besoin |
-| Optimisation               | Baseline conforme → critère de bénéfice → validation du protocole → Improve / TDD → mesure avant/après → décision |
-| Ajout de fonctionnalité    | Signal de valeur → Add autorisé → mise à jour de la spec / Plan → scénarios BDD → Implement / TDD → Control complet → Observe |
-| Incident de production     | Correct (rétablir) → Control → analyse causale → action corrective (Plan / ADR si structurelle) → Observe |
+| Situation                 | Enchaînement                                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Développement par la spec | SDD → Plan ↔ BDD → Implement / TDD → Control → Correct ou Improve → Add si nouveau besoin                                     |
+| Correction de bug         | Reproduction → critère de correction → test de régression (TDD) → Correct → Control → Deliver / Observe                       |
+| Décision architecturale   | Plan → options et ADR → pilote (Implement) → Control des conséquences → Observe → ADR de supersession si besoin               |
+| Optimisation              | Baseline conforme → critère de bénéfice → validation du protocole → Improve / TDD → mesure avant/après → décision             |
+| Ajout de fonctionnalité   | Signal de valeur → Add autorisé → mise à jour de la spec / Plan → scénarios BDD → Implement / TDD → Control complet → Observe |
+| Incident de production    | Correct (rétablir) → Control → analyse causale → action corrective (Plan / ADR si structurelle) → Observe                     |

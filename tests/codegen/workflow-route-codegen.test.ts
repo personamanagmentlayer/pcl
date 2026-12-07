@@ -117,7 +117,9 @@ describe('YAML', () => {
     expect(triage.request).toEqual(json.request);
     expect(
       flatten(triage.steps as Record<string, unknown>).map((s) => s.type)
-    ).toEqual(flatten(json.steps as Record<string, unknown>).map((s) => s.type));
+    ).toEqual(
+      flatten(json.steps as Record<string, unknown>).map((s) => s.type)
+    );
   });
 });
 

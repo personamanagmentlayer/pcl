@@ -41,7 +41,12 @@ function resolverFor(project: Project): ProjectCapabilityResolver {
 }
 
 /** `capabilities/<owner>/<file>`, created with its folder. */
-function writeOwned(project: Project, owner: string, file: string, content: string): string {
+function writeOwned(
+  project: Project,
+  owner: string,
+  file: string,
+  content: string
+): string {
   mkdirSync(join(project.dir, owner), { recursive: true });
   const path = join(project.dir, owner, file);
   writeFileSync(path, content);
@@ -55,10 +60,12 @@ function refusal(act: () => unknown): CapabilityImplementationError {
     expect(error).toBeInstanceOf(CapabilityImplementationError);
     return error as CapabilityImplementationError;
   }
-  throw new Error('expected a CapabilityImplementationError, nothing was thrown');
+  throw new Error(
+    'expected a CapabilityImplementationError, nothing was thrown'
+  );
 }
 
-describe('an owned key resolves in its owner\'s folder (T16)', () => {
+describe("an owned key resolves in its owner's folder (T16)", () => {
   it('finds Searchable::search at capabilities/Searchable/search.ts', () => {
     const project = makeProject();
     const file = writeOwned(project, 'Searchable', 'search.ts', '');
@@ -121,9 +128,11 @@ describe('an owned key resolves in its owner\'s folder (T16)', () => {
       writeFileSync(join(elsewhere, 'search.ts'), '');
       symlinkSync(elsewhere, join(project.dir, 'Searchable'), 'junction');
 
-      const error = refusal(() => resolverFor(project).resolve('Searchable::search'));
+      const error = refusal(() =>
+        resolverFor(project).resolve('Searchable::search')
+      );
       expect(error.reason).toBe('outside-folder');
-      expect(error.message).toContain('an owner\'s folder is held inside it');
+      expect(error.message).toContain("an owner's folder is held inside it");
     }
   );
 
@@ -134,9 +143,15 @@ describe('an owned key resolves in its owner\'s folder (T16)', () => {
       const outside = join(project.root, 'elsewhere.ts');
       writeFileSync(outside, '');
       mkdirSync(join(project.dir, 'Searchable'));
-      symlinkSync(outside, join(project.dir, 'Searchable', 'search.ts'), 'file');
+      symlinkSync(
+        outside,
+        join(project.dir, 'Searchable', 'search.ts'),
+        'file'
+      );
 
-      const error = refusal(() => resolverFor(project).resolve('Searchable::search'));
+      const error = refusal(() =>
+        resolverFor(project).resolve('Searchable::search')
+      );
       expect(error.reason).toBe('outside-folder');
     }
   );
@@ -166,7 +181,10 @@ describe('the loader loads an owned key under that key', () => {
     expect(load.failures).toEqual([]);
     expect([...load.handlers.keys()]).toEqual(['Searchable::search']);
     expect(
-      await load.handlers.get('Searchable::search')!({ q: 'x' }, { persona: 'L' })
+      await load.handlers.get('Searchable::search')!(
+        { q: 'x' },
+        { persona: 'L' }
+      )
     ).toEqual({ hits: ['owned'] });
   });
 });
@@ -214,7 +232,8 @@ describe('a key re-homed by an override says where its file went (T3b)', () => {
     const project = makeProject();
     project.write('search.ts', '');
     writeOwned(project, 'Searchable', 'search.ts', '');
-    const parsed = parse(`interface Searchable { fn search(q: String) -> { hits: Array<String> } }
+    const parsed =
+      parse(`interface Searchable { fn search(q: String) -> { hits: Array<String> } }
 persona A implements Searchable { intent: "x" fn search(q: String) -> { hits: Array<String> } }`);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
 
@@ -225,9 +244,13 @@ persona A implements Searchable { intent: "x" fn search(q: String) -> { hits: Ar
     expect(errors.map((error) => error.code)).toEqual([
       ErrorCode.SEMANTIC_FN_WITHOUT_IMPLEMENTATION,
     ]);
-    expect(errors[0]!.message).toContain("'search' in A overrides the 'search' it inherits");
+    expect(errors[0]!.message).toContain(
+      "'search' in A overrides the 'search' it inherits"
+    );
     expect(errors[0]!.message).toContain('capabilities/A/search.ts');
-    expect(errors[0]!.message).toContain(realpathSync(join(project.dir, 'search.ts')));
+    expect(errors[0]!.message).toContain(
+      realpathSync(join(project.dir, 'search.ts'))
+    );
     expect(errors[0]!.message).toContain('implements a different capability');
   });
 });

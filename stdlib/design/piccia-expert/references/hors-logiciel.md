@@ -7,18 +7,18 @@ sont audités par le même harnais que les dossiers logiciels._
 
 ## 1. Traduction du vocabulaire
 
-| Terme PICCIA         | Dans un projet de vie                                                  |
-| -------------------- | ---------------------------------------------------------------------- |
-| Critère vérifiable   | Ce qu'on pourra constater à une date : un montant, un score, un état, une liste cochée |
-| Oracle               | Le barème, le devis signé, le budget fixé, l'inventaire, la recette, l'avis d'un tiers compétent |
-| Contrôle             | Une vérification datée : relevé, pesée, examen blanc, inventaire, dégustation, essai |
-| Preuve               | Ce qui reste de la vérification : photo, ticket, tableur, note datée, résultat |
-| Baseline             | La situation de départ **mesurée** : dépenses du mois dernier, score initial, temps actuel |
-| Régression           | Un acquis perdu : une habitude abandonnée, une compétence oubliée, un poste du budget qui redérape |
-| Incrément            | Le plus petit essai utile : un carton pilote, une semaine de budget, une session d'étude |
-| Non-périmètre        | Ce qu'on décide explicitement de ne pas faire maintenant               |
-| Add                  | Un nouvel objectif, une pièce de plus, un service en plus              |
-| Stop / Maintain      | Atteint, on arrête ; ou on garde le rythme sans en rajouter            |
+| Terme PICCIA       | Dans un projet de vie                                                                              |
+| ------------------ | -------------------------------------------------------------------------------------------------- |
+| Critère vérifiable | Ce qu'on pourra constater à une date : un montant, un score, un état, une liste cochée             |
+| Oracle             | Le barème, le devis signé, le budget fixé, l'inventaire, la recette, l'avis d'un tiers compétent   |
+| Contrôle           | Une vérification datée : relevé, pesée, examen blanc, inventaire, dégustation, essai               |
+| Preuve             | Ce qui reste de la vérification : photo, ticket, tableur, note datée, résultat                     |
+| Baseline           | La situation de départ **mesurée** : dépenses du mois dernier, score initial, temps actuel         |
+| Régression         | Un acquis perdu : une habitude abandonnée, une compétence oubliée, un poste du budget qui redérape |
+| Incrément          | Le plus petit essai utile : un carton pilote, une semaine de budget, une session d'étude           |
+| Non-périmètre      | Ce qu'on décide explicitement de ne pas faire maintenant                                           |
+| Add                | Un nouvel objectif, une pièce de plus, un service en plus                                          |
+| Stop / Maintain    | Atteint, on arrête ; ou on garde le rythme sans en rajouter                                        |
 
 ## 2. Le mode léger est la norme
 
@@ -34,7 +34,7 @@ dépendent du résultat.
 - **Plan** : épargner 300 € / mois pendant 6 mois sans découvert ; dépenses obligatoires listées ;
   non-périmètre : investissements.
 - **Implement** : budget initial pour un mois (incrément).
-- **Control** : *pendant* — relevé hebdomadaire prévu / réel ; *après* — solde le 5 du mois suivant.
+- **Control** : _pendant_ — relevé hebdomadaire prévu / réel ; _après_ — solde le 5 du mois suivant.
 - **Correct** : un poste dépasse → en chercher la cause (abonnement oublié ? courses non planifiées ?)
   et corriger la cause, pas seulement le mois.
 - **Improve** : automatiser le virement d'épargne (bénéfice : moins d'oublis ; baseline : 2 oublis
@@ -45,7 +45,7 @@ dépendent du résultat.
 ### Apprentissage (langue, examen, instrument)
 
 - **Plan** : niveau visé et date ; critère = score à un examen blanc officiel ; budget temps.
-- **Control** : quiz *pendant*, examen blanc *après* chaque mois ; un oral jugé par un tiers
+- **Control** : quiz _pendant_, examen blanc _après_ chaque mois ; un oral jugé par un tiers
   (oracle indépendant).
 - **Correct** : retravailler la compétence en échec, sans changer d'objectif.
 - **Improve** : changer de méthode **une à la fois**, avec baseline (temps de révision, score).

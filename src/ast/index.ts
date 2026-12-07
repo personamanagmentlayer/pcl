@@ -611,7 +611,11 @@ export interface AccessRangeOperand extends ASTNode {
 /** `["https", "wss"]`, `[443, 8000..8080]`. */
 export interface AccessListOperand extends ASTNode {
   readonly kind: 'AccessListOperand';
-  readonly items: readonly (StringLiteral | NumberLiteral | AccessRangeOperand)[];
+  readonly items: readonly (
+    | StringLiteral
+    | NumberLiteral
+    | AccessRangeOperand
+  )[];
 }
 
 /** `subject: verified_by "scope.in-domain" on_request`. */
@@ -1412,7 +1416,10 @@ export interface InterfaceDeclaration extends ASTNode {
 }
 
 /** A member of an object type, `{ a: String, b?: Int }`. */
-export type ObjectTypeMember = PropertySignature | MethodSignature | IndexSignature;
+export type ObjectTypeMember =
+  | PropertySignature
+  | MethodSignature
+  | IndexSignature;
 
 /**
  * A member of an interface body. `fn` is a capability every implementer

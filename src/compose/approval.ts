@@ -143,7 +143,8 @@ export function approvalWithin(
 export function approvalDecider(
   node: AST.ApprovalDecider
 ): { readonly decider: ApprovalDecider } | ApprovalProblem {
-  if (node.kind === 'ApprovalRequester') return { decider: { kind: 'requester' } };
+  if (node.kind === 'ApprovalRequester')
+    return { decider: { kind: 'requester' } };
   if (node.kind === 'ApprovalAgent') {
     return { decider: { kind: 'agent', persona: node.persona.name } };
   }
@@ -352,7 +353,8 @@ export function approvalStepProblems(
   if (expr.reason.value.trim() === '') {
     problems.push({
       code: 'malformed',
-      message: 'An approval step needs the reason its decider reads before deciding',
+      message:
+        'An approval step needs the reason its decider reads before deciding',
       fix: 'approval("release to production", 30m, role("release-manager"))',
       span: expr.reason.span,
     });
@@ -437,7 +439,10 @@ export function narrowApproval(
   child: ApprovalPolicy | null,
   parent: ApprovalPolicy | null,
   parentName: string
-): { readonly policy: ApprovalPolicy | null; readonly problems: readonly RelaxedApproval[] } {
+): {
+  readonly policy: ApprovalPolicy | null;
+  readonly problems: readonly RelaxedApproval[];
+} {
   if (parent === null) return { policy: child, problems: [] };
   const inherited = parent.entries.map((entry) =>
     entry.from === null ? { ...entry, from: parentName } : entry
@@ -494,7 +499,11 @@ export function narrowApproval(
     });
   }
   for (const entry of inherited) {
-    if (!entries.some((own) => own.kind === entry.kind && own.target === entry.target)) {
+    if (
+      !entries.some(
+        (own) => own.kind === entry.kind && own.target === entry.target
+      )
+    ) {
       entries.push(entry);
     }
   }

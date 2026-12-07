@@ -68,7 +68,9 @@ describe('the parser branch is reached', () => {
   it('refuses a hook with no capability or several, at the hook', () => {
     for (const hook of ['@onActivate()', '@onActivate(seen, merging)']) {
       const errors = parsed(`persona P { intent: "p"\n ${hook} }`).errors;
-      expect(errors.map((e) => e.code)).toEqual([ErrorCode.PARSE_UNEXPECTED_TOKEN]);
+      expect(errors.map((e) => e.code)).toEqual([
+        ErrorCode.PARSE_UNEXPECTED_TOKEN,
+      ]);
     }
   });
 
@@ -144,7 +146,8 @@ describe('E_SEMANTIC_077 — a target that is not the hook payload', () => {
     expect(diagnostics(source)).toEqual([
       {
         code: ErrorCode.SEMANTIC_HOOK_TARGET_INVALID,
-        message: '@onActivate(ghost): "ghost" is not a declared capability or fn',
+        message:
+          '@onActivate(ghost): "ghost" is not a declared capability or fn',
         ...at(source, 'ghost'),
       },
     ]);
@@ -202,7 +205,9 @@ describe('E_SEMANTIC_079 — the same hook twice', () => {
     const source =
       'persona P { intent: "p" capabilities: [seen]\n @onActivate(seen)\n @onActivate(seen) }';
     const errors = diagnostics(source);
-    expect(errors.map((e) => e.code)).toEqual([ErrorCode.SEMANTIC_DUPLICATE_HOOK]);
+    expect(errors.map((e) => e.code)).toEqual([
+      ErrorCode.SEMANTIC_DUPLICATE_HOOK,
+    ]);
     expect(errors[0]!.line).toBe(5);
   });
 });

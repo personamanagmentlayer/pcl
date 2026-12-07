@@ -11,27 +11,27 @@ recopiés._
 
 **Plan et contrôle du Plan.** Trois ambiguïtés levées avant tout calcul — et devenues oracles :
 
-| Question                                              | Décision                          |
-| ----------------------------------------------------- | --------------------------------- |
-| Le seuil de gratuité s'applique-t-il avant ou après remise ? | Après remise               |
-| Comment arrondir une remise à exactement un demi-centime ?   | ROUND_HALF_UP              |
-| Une remise de 100 % supprime-t-elle la livraison ?    | Non, la règle de livraison reste  |
+| Question                                                     | Décision                         |
+| ------------------------------------------------------------ | -------------------------------- |
+| Le seuil de gratuité s'applique-t-il avant ou après remise ? | Après remise                     |
+| Comment arrondir une remise à exactement un demi-centime ?   | ROUND_HALF_UP                    |
+| Une remise de 100 % supprime-t-elle la livraison ?           | Non, la règle de livraison reste |
 
 **Déroulé.**
 
-| Étape                 | Action                                     | Preuve                                   | Décision                |
-| --------------------- | ------------------------------------------ | ---------------------------------------- | ----------------------- |
-| Plan                  | Règles métier, contrat JSON                | Revue des ambiguïtés                     | Implement               |
-| Implement V1          | Prototype flottant minimal                 | 6 tests : 3 réussis, 3 échoués           | Correct                 |
-| Control               | Arrondi 106 au lieu de 107 ; panier vide et quantité 0 acceptés | Écarts reproductibles | Correct ciblé |
-| Correct V2            | Centimes entiers, `Decimal`, validation    | 14/14                                    | Baseline conforme       |
-| Control continu V2    | Appel CLI réel, panier vide                | Code 1 et traceback                      | Improve                 |
-| Improve V3            | Erreurs JSON, codes de sortie explicites   | E2E réussis ; calcul inchangé            | Accepté                 |
-| Add                   | Option express proposée                    | Valeur simple, compatibilité à définir   | Accord → Plan           |
-| Plan de l'ajout       | +600 c, défaut `false`, booléen strict     | Critères et non-régression écrits        | Implement               |
-| Implement / Control V4 | Express ajouté                            | 25/25                                    | Méta-contrôle           |
-| Control du Control    | 4 mutants ciblés                           | 4/4 tués par une assertion               | Preuve renforcée, non exhaustive |
-| Stop                  | Processus CLI réels sur succès et erreurs  | Sorties et codes conformes               | Arrêt du prototype      |
+| Étape                  | Action                                                          | Preuve                                 | Décision                         |
+| ---------------------- | --------------------------------------------------------------- | -------------------------------------- | -------------------------------- |
+| Plan                   | Règles métier, contrat JSON                                     | Revue des ambiguïtés                   | Implement                        |
+| Implement V1           | Prototype flottant minimal                                      | 6 tests : 3 réussis, 3 échoués         | Correct                          |
+| Control                | Arrondi 106 au lieu de 107 ; panier vide et quantité 0 acceptés | Écarts reproductibles                  | Correct ciblé                    |
+| Correct V2             | Centimes entiers, `Decimal`, validation                         | 14/14                                  | Baseline conforme                |
+| Control continu V2     | Appel CLI réel, panier vide                                     | Code 1 et traceback                    | Improve                          |
+| Improve V3             | Erreurs JSON, codes de sortie explicites                        | E2E réussis ; calcul inchangé          | Accepté                          |
+| Add                    | Option express proposée                                         | Valeur simple, compatibilité à définir | Accord → Plan                    |
+| Plan de l'ajout        | +600 c, défaut `false`, booléen strict                          | Critères et non-régression écrits      | Implement                        |
+| Implement / Control V4 | Express ajouté                                                  | 25/25                                  | Méta-contrôle                    |
+| Control du Control     | 4 mutants ciblés                                                | 4/4 tués par une assertion             | Preuve renforcée, non exhaustive |
+| Stop                   | Processus CLI réels sur succès et erreurs                       | Sorties et codes conformes             | Arrêt du prototype               |
 
 **Leçon de méta-contrôle** (survenue en rejouant le cas pour ce skill) : la première version du
 mutant d'arrondi n'importait pas `ROUND_DOWN` ; la suite échouait par `NameError`. Le mutant
@@ -107,11 +107,11 @@ Budget, apprentissage, déménagement, cuisine, recherche d'emploi, rénovation 
 
 ## 6. Choisir le niveau de détail
 
-| Situation                                         | Niveau                                         |
-| ------------------------------------------------- | ---------------------------------------------- |
-| Action triviale et réversible                     | Une phrase de critère et un contrôle exécuté   |
-| Bug local ou petite amélioration                  | Plan court et journal bref                     |
-| Fonctionnalité, interface, risque moyen           | Matrice, preuves reproductibles, E2E           |
+| Situation                                         | Niveau                                          |
+| ------------------------------------------------- | ----------------------------------------------- |
+| Action triviale et réversible                     | Une phrase de critère et un contrôle exécuté    |
+| Bug local ou petite amélioration                  | Plan court et journal bref                      |
+| Fonctionnalité, interface, risque moyen           | Matrice, preuves reproductibles, E2E            |
 | Décision structurante, risque élevé, irréversible | Spec, ADR, méta-contrôle, observation renforcée |
 
 Le niveau de documentation ne doit jamais devenir l'objectif principal.

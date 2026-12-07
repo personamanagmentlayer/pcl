@@ -201,9 +201,18 @@ describe('the document targets are a fixed point', () => {
   it.each([
     ['{ "custom": "../x" }', 'must name a strategy'],
     ['{ "custom": 3 }', 'must name a strategy'],
-    ['{ "mode": "debate" }', 'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }'],
-    ['{ "custom": "A", "extra": 1 }', 'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }'],
-    ['[1]', 'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }'],
+    [
+      '{ "mode": "debate" }',
+      'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }',
+    ],
+    [
+      '{ "custom": "A", "extra": 1 }',
+      'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }',
+    ],
+    [
+      '[1]',
+      'must be a mode name, { custom: Name } or { debate: { rounds, consensus } }',
+    ],
   ])('refuses merge: %s in a document', (merge, message) => {
     const document = `{"personas":{"A":{"intent":"a"}},"teams":{"T":{"members":["A"],"merge":${merge}}}}`;
     const result = parseSource(document, { file: 'p.json' });

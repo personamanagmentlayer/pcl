@@ -3,10 +3,10 @@
 Les règles écrites (`piccia-rules.AGENTS.md`) sont des conseils ; ces deux hooks sont
 l'application. Ils transforment deux invariants en portes déterministes :
 
-| Hook        | Script                         | Invariant                       | Effet                                                        |
-| ----------- | ------------------------------ | ------------------------------- | ------------------------------------------------------------ |
-| PreToolUse  | `hooks/piccia_guard_tests.py`  | INV4, défense n° 2 (`agents.md`) | Refuse d'écrire tests, fixtures, snapshots, scénarios hors phase `plan` ou `dispositif` |
-| Stop        | `hooks/piccia_stop_gate.py`    | INV6, G6                        | Empêche de finir le tour si l'audit du dossier ou la vérification du projet échoue |
+| Hook       | Script                        | Invariant                        | Effet                                                                                   |
+| ---------- | ----------------------------- | -------------------------------- | --------------------------------------------------------------------------------------- |
+| PreToolUse | `hooks/piccia_guard_tests.py` | INV4, défense n° 2 (`agents.md`) | Refuse d'écrire tests, fixtures, snapshots, scénarios hors phase `plan` ou `dispositif` |
+| Stop       | `hooks/piccia_stop_gate.py`   | INV6, G6                         | Empêche de finir le tour si l'audit du dossier ou la vérification du projet échoue      |
 
 ## Installation
 

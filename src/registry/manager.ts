@@ -80,7 +80,9 @@ function searchableText(artifact: Artifact, field: SearchField): string[] {
     case 'name':
       return [artifact.metadata.name];
     case 'description':
-      return artifact.metadata.description ? [artifact.metadata.description] : [];
+      return artifact.metadata.description
+        ? [artifact.metadata.description]
+        : [];
     case 'tags':
       return artifact.metadata.tags;
     case 'skills':

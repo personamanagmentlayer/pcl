@@ -182,7 +182,9 @@ export function collectGenerationContext(
   const loaded = programAsLoaded(program);
   walk(loaded.statements, '');
   const approvalDeciders = new Set(
-    agentDesignationsIn(loaded.statements).map((designation) => designation.agent)
+    agentDesignationsIn(loaded.statements).map(
+      (designation) => designation.agent
+    )
   );
   return {
     personas,
@@ -2440,7 +2442,9 @@ function riskLine(members: readonly AST.ASTNode[]): string | null {
   return (
     `\`${risk.level}\`` +
     (risk.written !== undefined ? ` (written \`${risk.written}\`)` : '') +
-    (risk.because !== undefined ? ` — because ${JSON.stringify(risk.because)}` : '')
+    (risk.because !== undefined
+      ? ` — because ${JSON.stringify(risk.because)}`
+      : '')
   );
 }
 
@@ -3322,7 +3326,8 @@ function anchorOf(text: string): string {
 
 /** Where a persona's capability comes from, for a reader (ADR-040). */
 function capabilityOriginText(capability: EffectiveCapability): string {
-  const key = capability.key === capability.tool ? '' : ` (\`${capability.key}\`)`;
+  const key =
+    capability.key === capability.tool ? '' : ` (\`${capability.key}\`)`;
   switch (capability.from.kind) {
     case 'own':
       return capability.redefines
@@ -3755,7 +3760,9 @@ class TypeScriptGenerator {
     if (effective.approvals !== null) {
       this.line(
         `approvals: ${JSON.stringify({
-          entries: effective.approvals.entries.map(({ span: _span, ...entry }) => entry),
+          entries: effective.approvals.entries.map(
+            ({ span: _span, ...entry }) => entry
+          ),
         })},`
       );
     }
@@ -4113,9 +4120,7 @@ class TypeScriptGenerator {
     // generated `merge: weighted` team weighed every member 1 — `majority`
     // under another name, the defect ADR-024 closed for loaded files.
     if (Object.keys(weights).length > 0) {
-      this.line(
-        `weights: new Map(Object.entries(${name}Config.weights)),`
-      );
+      this.line(`weights: new Map(Object.entries(${name}Config.weights)),`);
     }
     if (topic) {
       this.line(`topic: ${name}Config.topic,`);
@@ -4171,9 +4176,13 @@ class TypeScriptGenerator {
     this.line(
       `/** A declared member by persona name (\`2xP\` is \`P\`); a missing one is refused. */`
     );
-    this.line(`private static member(personas: Map<string, any>, declared: string) {`);
+    this.line(
+      `private static member(personas: Map<string, any>, declared: string) {`
+    );
     this.indent();
-    this.line(`const persona = personas.get(declared.replace(/^[0-9]+x/, ''));`);
+    this.line(
+      `const persona = personas.get(declared.replace(/^[0-9]+x/, ''));`
+    );
     this.line(
       `if (!persona) throw new Error(\`Team ${name}: member "\${declared}" was not supplied\`);`
     );
@@ -4539,9 +4548,7 @@ class TypeScriptGenerator {
       }
       case 'WorkflowMergeExpr': {
         const merge = expr as AST.WorkflowMergeExpr;
-        return [
-          `merge:${stepMergeSpelling(merge.mode)}`,
-        ];
+        return [`merge:${stepMergeSpelling(merge.mode)}`];
       }
       case 'WorkflowGateExpr':
         return [`gate:${expr.gates.map((gate) => gate.name).join('+')}`];
@@ -4799,7 +4806,9 @@ class MarkdownGenerator {
     this.blank();
     const plain = interfaceToNative(decl);
     if (Array.isArray(plain.extends) && plain.extends.length > 0) {
-      this.line(`**Extends:** ${plain.extends.map((name) => `\`${String(name)}\``).join(', ')}`);
+      this.line(
+        `**Extends:** ${plain.extends.map((name) => `\`${String(name)}\``).join(', ')}`
+      );
       this.blank();
     }
     const properties = (plain.properties ?? {}) as Record<string, PlainValue>;
@@ -4811,7 +4820,9 @@ class MarkdownGenerator {
       this.blank();
     }
     if (Array.isArray(plain.verify) && plain.verify.length > 0) {
-      this.line(`**Contracts required:** ${plain.verify.map((name) => `\`${String(name)}\``).join(', ')}`);
+      this.line(
+        `**Contracts required:** ${plain.verify.map((name) => `\`${String(name)}\``).join(', ')}`
+      );
       this.blank();
     }
     const provided = this.context?.lookups.interfaceCapabilities(decl) ?? [];
@@ -4986,7 +4997,10 @@ class MarkdownGenerator {
 
     // What waits for a human (ADR-031): a reader of the document learns which
     // actions do not run without a decision, from which role, within how long.
-    if (effective.approvals !== null && effective.approvals.entries.length > 0) {
+    if (
+      effective.approvals !== null &&
+      effective.approvals.entries.length > 0
+    ) {
       const within = (entry: { readonly withinMs: number | null }) =>
         entry.withinMs !== null
           ? `${entry.withinMs / 1000}s`
@@ -5041,7 +5055,9 @@ class MarkdownGenerator {
       this.h4('Lock');
       this.line(
         `Locked${effective.lock.reason !== null ? `: ${effective.lock.reason}` : ''}` +
-          (effective.lock.from !== null ? ` _(inherited from ${effective.lock.from})_` : '') +
+          (effective.lock.from !== null
+            ? ` _(inherited from ${effective.lock.from})_`
+            : '') +
           '. Every change at run time — configuration, provider, snapshot restore, re-declaration, spawning, handover away — is refused; a runtime built from a different file lifts it.'
       );
       this.blank();
@@ -5105,7 +5121,9 @@ class MarkdownGenerator {
     if (surface.length > 0 || (effective.access?.subjects.length ?? 0) > 0) {
       this.h4('Resource Access');
       if (surface.length > 0) {
-        this.line('| Kind | Rule | Effect | Mode | Predicate | Resolver | Origin |');
+        this.line(
+          '| Kind | Rule | Effect | Mode | Predicate | Resolver | Origin |'
+        );
         this.line('| --- | --- | --- | --- | --- | --- | --- |');
         for (const row of surface) {
           const cell = (text: string) => text.replace(/\|/g, '\\|');

@@ -95,20 +95,22 @@ describe('grammar.js is well formed', () => {
     }
 
     // A declared rule with no consumer is declared-inert surface.
-    expect([...model.rules.keys()].filter((name) => !reached.has(name))).toEqual(
-      []
-    );
+    expect(
+      [...model.rules.keys()].filter((name) => !reached.has(name))
+    ).toEqual([]);
   });
 
   it('has no rule that matches the empty string, except the start rule', () => {
     // tree-sitter refuses these at generate time.
-    expect([...nullableRules(model)].filter((name) => name !== 'source_file')).toEqual(
-      []
-    );
+    expect(
+      [...nullableRules(model)].filter((name) => name !== 'source_file')
+    ).toEqual([]);
   });
 
   it('makes every alphabetic literal a valid word, so keyword extraction applies', () => {
-    const word = new RegExp(`^${(model.rules.get('identifier') as { value: string }).value}$`);
+    const word = new RegExp(
+      `^${(model.rules.get('identifier') as { value: string }).value}$`
+    );
     const alphabetic = [...stringLiterals(model)].filter((literal) =>
       /^[A-Za-z]/.test(literal)
     );
@@ -205,7 +207,9 @@ function isDeclarativeFile(text: string): boolean {
   const analysis = analyze(result.value.program);
   return !(
     analysis.ok &&
-    analysis.value.errors.some((error) => ANALYZER_REFUSED_FORMS.has(error.code))
+    analysis.value.errors.some((error) =>
+      ANALYZER_REFUSED_FORMS.has(error.code)
+    )
   );
 }
 
@@ -257,7 +261,10 @@ describe('grammar.js accepts the PCL the compiler accepts', () => {
 
 describe('grammar.js accepts an interface fn (ADR-040)', () => {
   it.each([
-    ['a fn in an interface', 'interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}'],
+    [
+      'a fn in an interface',
+      'interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}',
+    ],
     [
       'an implementer redefining it',
       'persona A implements Searchable {\n  intent: "x"\n  fn search(q: String) -> { hits: Array<String> }\n}',
@@ -272,19 +279,31 @@ describe('grammar.js rejects text the language has no rule for', () => {
     ['a persona with no name', 'persona { tone: calm }'],
     ['an unclosed body', 'persona A { tone: calm'],
     ['a member with no key', 'persona A { : calm }'],
-    ['a workflow step list with a dangling operator', 'workflow W { steps: A -> }'],
+    [
+      'a workflow step list with a dangling operator',
+      'workflow W { steps: A -> }',
+    ],
     ['a top-level statement', 'intent = "x"'],
     ['an unterminated string', 'persona A { intent: "oops }'],
     // ADR-039: not PCL, so an editor marks them as the compiler does.
     ['a decorator', '@deprecated("x") persona A { intent: "a" }'],
     ['a decorator on a member', 'persona A { @secret intent: "a" }'],
     ['type parameters on a persona', 'persona A<T> { intent: "a" }'],
-    ['type arguments on extends', 'persona B extends A<String> { intent: "b" }'],
-    ['a nested persona', 'persona A { intent: "a"\n persona B { intent: "b" } }'],
+    [
+      'type arguments on extends',
+      'persona B extends A<String> { intent: "b" }',
+    ],
+    [
+      'a nested persona',
+      'persona A { intent: "a"\n persona B { intent: "b" } }',
+    ],
     ['a #Name value', 'persona A { backup: #B }'],
     ['a skills @ref', 'persona A { skills { @lib::review } }'],
     // ADR-040: refused in an interface body, so not modelled there.
-    ['an index signature in an interface', 'interface I { [key: String]: String }'],
+    [
+      'an index signature in an interface',
+      'interface I { [key: String]: String }',
+    ],
   ];
 
   it.each(REFUSED)('%s', (_name, text) => {
@@ -397,7 +416,9 @@ describe('the corpus', () => {
 
   it('has cases to run', () => {
     expect(files.length).toBeGreaterThan(3);
-    expect(files.flatMap((file) => parseCorpus(file)).length).toBeGreaterThan(30);
+    expect(files.flatMap((file) => parseCorpus(file)).length).toBeGreaterThan(
+      30
+    );
   });
 
   describe.each(files)('%s', (file) => {
@@ -409,9 +430,9 @@ describe('the corpus', () => {
       expect(real.ok && real.value.errors.map((e) => e.message)).toEqual([]);
 
       // 2. The expected tree names only nodes the grammar defines.
-      const nodes = [...testCase.expected.matchAll(/\(([a-z_][a-z0-9_]*)/g)].map(
-        (m) => m[1]
-      );
+      const nodes = [
+        ...testCase.expected.matchAll(/\(([a-z_][a-z0-9_]*)/g),
+      ].map((m) => m[1]);
       expect(nodes.filter((n) => !named.has(n))).toEqual([]);
 
       // 3. The grammar derives exactly the expected tree. Comments are extras
@@ -458,7 +479,9 @@ describe('the package around the grammar', () => {
   it('registers the pcl scope and file type consistently', () => {
     const config = JSON.parse(
       readFileSync(resolve(GRAMMAR_DIR, 'tree-sitter.json'), 'utf8')
-    ) as { grammars: { name: string; scope: string; 'file-types': string[] }[] };
+    ) as {
+      grammars: { name: string; scope: string; 'file-types': string[] }[];
+    };
     expect(config.grammars).toHaveLength(1);
     expect(config.grammars[0]).toMatchObject({
       name: 'pcl',

@@ -23,7 +23,12 @@ function fakeConnection() {
     {
       get: (_target, key) => {
         if (key === 'console') {
-          return { log: () => {}, error: () => {}, warn: () => {}, info: () => {} };
+          return {
+            log: () => {},
+            error: () => {},
+            warn: () => {},
+            info: () => {},
+          };
         }
         return (handler: Handler) => {
           handlers.set(String(key), handler);
@@ -50,18 +55,27 @@ async function open(text: string) {
 }
 
 function cursorAfter(text: string, needle: string) {
-  const before = text.slice(0, text.indexOf(needle) + needle.length).split('\n');
-  return { line: before.length - 1, character: before[before.length - 1]!.length };
+  const before = text
+    .slice(0, text.indexOf(needle) + needle.length)
+    .split('\n');
+  return {
+    line: before.length - 1,
+    character: before[before.length - 1]!.length,
+  };
 }
 
 describe('completion after @', () => {
   it.each(['persona', 'team', 'workflow'] as const)(
     'in a %s body proposes exactly the hooks that fire on it',
     async (entity) => {
-      const header = entity === 'persona' ? 'persona Child extends Base' : `${entity} X`;
+      const header =
+        entity === 'persona' ? 'persona Child extends Base' : `${entity} X`;
       const text = `${header} {\n  @`;
       const { connection, manager, uri } = await open(text);
-      const items = await new CompletionProvider(connection, manager).provideCompletions({
+      const items = await new CompletionProvider(
+        connection,
+        manager
+      ).provideCompletions({
         textDocument: { uri },
         position: cursorAfter(text, '@'),
       });
@@ -94,7 +108,8 @@ describe('hover on a hook', () => {
       textDocument: { uri },
       position: cursorAfter(text, '"onM'),
     });
-    const value = (hover?.contents as { value: string } | undefined)?.value ?? '';
+    const value =
+      (hover?.contents as { value: string } | undefined)?.value ?? '';
     expect(value).not.toContain('lifecycle hook');
   });
 });

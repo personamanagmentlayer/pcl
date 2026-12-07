@@ -33,7 +33,10 @@ const SALT = 's'.repeat(32);
 
 function options(
   overrides: Partial<TerminalApproverOptions> = {}
-): TerminalApproverOptions & { readonly printed: string[]; readonly asked: string[] } {
+): TerminalApproverOptions & {
+  readonly printed: string[];
+  readonly asked: string[];
+} {
   const printed: string[] = [];
   const asked: string[] = [];
   return {
@@ -94,9 +97,9 @@ describe('terminalApprover — when there is none', () => {
       unavailable:
         'PCL_AUDIT_SALT is shorter than 16 bytes: the approver is recorded as a keyed pseudonym, never by name, and the key is yours to set',
     });
-    expect('approver' in terminalApprover(options({ salt: 'x'.repeat(16) }))).toBe(
-      true
-    );
+    expect(
+      'approver' in terminalApprover(options({ salt: 'x'.repeat(16) }))
+    ).toBe(true);
   });
 
   it('has none when a declared role is not a role name', () => {
@@ -141,7 +144,8 @@ describe('terminalApprover — deciding', () => {
   it('a different salt gives a different pseudonym for the same user', () => {
     const a = terminalApprover(options());
     const b = terminalApprover(options({ salt: 't'.repeat(32) }));
-    if (!('approver' in a) || !('approver' in b)) throw new Error('unavailable');
+    if (!('approver' in a) || !('approver' in b))
+      throw new Error('unavailable');
     expect(a.pseudonym).not.toBe(b.pseudonym);
   });
 
@@ -190,7 +194,9 @@ describe('terminalApprover — deciding', () => {
     expect(o.printed).toContain(
       '⏸  Approval needed — role "release-manager" (self-attested), 60s to decide'
     );
-    expect(o.printed).toContain('   Releaser wants to invoke capability Deploy');
+    expect(o.printed).toContain(
+      '   Releaser wants to invoke capability Deploy'
+    );
   });
 });
 
@@ -216,9 +222,12 @@ workflow Ship {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function runShip(
-    terminal: { interactive: boolean; salt?: string; roles?: string[]; answer?: string }
-  ) {
+  async function runShip(terminal: {
+    interactive: boolean;
+    salt?: string;
+    roles?: string[];
+    answer?: string;
+  }) {
     const file = join(dir, 'ship.pcl');
     writeFileSync(file, WORKFLOW);
     const provider = new ScriptedProvider({
@@ -233,7 +242,9 @@ workflow Ship {
       {
         env: {
           ANTHROPIC_API_KEY: 'test-key',
-          ...(terminal.salt !== undefined ? { PCL_AUDIT_SALT: terminal.salt } : {}),
+          ...(terminal.salt !== undefined
+            ? { PCL_AUDIT_SALT: terminal.salt }
+            : {}),
         },
         cwd: dir,
         createProvider: () => provider,
@@ -328,15 +339,27 @@ describe('terminalApprover — requester and agent (ADR-038)', () => {
       request({ decider: 'requester', role: null }),
       signal()
     );
-    expect(answer).toMatchObject({ verdict: 'approved', decider: 'human', role: null, attestation: 'self' });
-    expect(o.printed.join('\n')).toContain('Confirmation needed — you drive this run');
+    expect(answer).toMatchObject({
+      verdict: 'approved',
+      decider: 'human',
+      role: null,
+      attestation: 'self',
+    });
+    expect(o.printed.join('\n')).toContain(
+      'Confirmation needed — you drive this run'
+    );
     expect(o.asked).toEqual(['   Approve? [y/N] ']);
   });
 
   it('requester: a no refuses — a human still decides', async () => {
-    const result = terminalApprover(options({ roles: [], ask: async () => 'n' }));
+    const result = terminalApprover(
+      options({ roles: [], ask: async () => 'n' })
+    );
     if (!('approver' in result)) throw new Error(result.unavailable);
-    const answer = await result.approver.decide(request({ decider: 'requester', role: null }), signal());
+    const answer = await result.approver.decide(
+      request({ decider: 'requester', role: null }),
+      signal()
+    );
     expect(answer.verdict).toBe('refused');
   });
 
@@ -345,7 +368,10 @@ describe('terminalApprover — requester and agent (ADR-038)', () => {
     const result = terminalApprover(o);
     if (!('approver' in result)) throw new Error(result.unavailable);
     await expect(
-      result.approver.decide(request({ decider: 'agent', role: null, agent: 'Reviewer' }), signal())
+      result.approver.decide(
+        request({ decider: 'agent', role: null, agent: 'Reviewer' }),
+        signal()
+      )
     ).rejects.toThrow('decided by a persona, not at the terminal');
     expect(o.asked).toEqual([]);
   });
@@ -421,7 +447,9 @@ workflow Ship {
 `;
 
   it('an agent step is refused at load without the opt-in', async () => {
-    const { code, stderr, asked } = await run(AGENT, { Writer: [{ content: 'draft' }] });
+    const { code, stderr, asked } = await run(AGENT, {
+      Writer: [{ content: 'draft' }],
+    });
     expect(code).toBe(RUN_EXIT.USAGE);
     expect(stderr.join('\n')).toContain('pcl run --allow-agent-approval');
     expect(asked).toEqual([]);

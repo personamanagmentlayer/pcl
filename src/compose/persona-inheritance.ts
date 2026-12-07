@@ -24,7 +24,12 @@ import {
   type AralEnforcement,
   type AralToolPolicy,
 } from '../semantic/aral-persona';
-import { ErrorCode, type ErrorCodeType, type RiskLevel, type Span } from '../types';
+import {
+  ErrorCode,
+  type ErrorCodeType,
+  type RiskLevel,
+  type Span,
+} from '../types';
 import { ownRisk, riskRank, type DeclaredRisk } from './risk';
 import {
   narrowApproval,
@@ -206,7 +211,10 @@ export type InheritanceProblem =
       readonly kind: 'capability-conflict';
       readonly owner: string;
       readonly tool: string;
-      readonly sources: readonly { readonly via: string; readonly key: string }[];
+      readonly sources: readonly {
+        readonly via: string;
+        readonly key: string;
+      }[];
       readonly span: Span;
     }
   /**
@@ -1007,7 +1015,9 @@ class CandidateTable {
     const tool = candidate.capability.tool;
     const list = this.byTool.get(tool) ?? [];
     // A diamond reaches one key twice: the same implementation, not a choice.
-    if (list.some((entry) => entry.capability.key === candidate.capability.key)) {
+    if (
+      list.some((entry) => entry.capability.key === candidate.capability.key)
+    ) {
       return;
     }
     list.push(candidate);
@@ -1315,7 +1325,13 @@ function capabilitiesOf(
     const parent = lookups.persona(referenceName(decl.extends), decl);
     if (parent) {
       // A parent's problems are its own, reported where it is declared.
-      for (const capability of capabilitiesOf(parent, lookups, [], memo, inside)) {
+      for (const capability of capabilitiesOf(
+        parent,
+        lookups,
+        [],
+        memo,
+        inside
+      )) {
         table.add({
           capability: {
             ...capability,
@@ -1330,10 +1346,21 @@ function capabilitiesOf(
     const name = referenceName(reference);
     const found = lookups.interface(name, decl);
     if (!found) {
-      problems.push({ kind: 'unknown-interface', owner, name, span: reference.span });
+      problems.push({
+        kind: 'unknown-interface',
+        owner,
+        name,
+        span: reference.span,
+      });
       continue;
     }
-    for (const capability of resolveInterfaceFns(found, lookups, problems, memo, [])) {
+    for (const capability of resolveInterfaceFns(
+      found,
+      lookups,
+      problems,
+      memo,
+      []
+    )) {
       table.add({
         capability: { ...capability, from: { kind: 'interface', name } },
         via: name,
@@ -1349,7 +1376,13 @@ function capabilitiesOf(
       grantOwn(decl, reference, lookups, table, result, problems);
     }
   }
-  settleInherited(owner, table, result, decl.extends?.span ?? decl.id.span, problems);
+  settleInherited(
+    owner,
+    table,
+    result,
+    decl.extends?.span ?? decl.id.span,
+    problems
+  );
   return [...result.values()];
 }
 
@@ -1369,7 +1402,8 @@ function grantOwn(
   // An owned key — an interface's `fn`, an override — is `Owner::name`; any
   // other entry keeps the spelling it was granted under, module path included.
   const ownedKey =
-    declaration !== null && implementationKey(declaration) !== declaration.id.name
+    declaration !== null &&
+    implementationKey(declaration) !== declaration.id.name
       ? implementationKey(declaration)
       : null;
   const key = ownedKey ?? written;
@@ -1535,7 +1569,14 @@ export function checkImplementedInterfaces(
     // satisfies the whole chain, attributed to the interface that asks.
     // Unknown names and cycles in the chain are reported at the interface.
     for (const { owner, member } of requirementsOf(declaration, lookup)) {
-      checkRequirement(owner, member, reference.span, properties, bound, problems);
+      checkRequirement(
+        owner,
+        member,
+        reference.span,
+        properties,
+        bound,
+        problems
+      );
     }
   }
 
@@ -1578,7 +1619,10 @@ function checkRequirement(
     const propertyName =
       member.name.kind === 'Identifier' ? member.name.name : member.name.value;
     const declared = properties.get(propertyName);
-    if (!declared || !literalMatchesPrimitive(member.type, declared.initializer)) {
+    if (
+      !declared ||
+      !literalMatchesPrimitive(member.type, declared.initializer)
+    ) {
       problems.push({
         kind: 'missing-property',
         interfaceName: name,

@@ -7,11 +7,11 @@ de mesure et l'usage prudent des métriques. Règles K1–K12, G5, G6, G9, G13 ;
 
 ## 1. Trois moments, trois questions
 
-| Moment      | Question                                    | Exemples de contrôles                                                  |
-| ----------- | ------------------------------------------- | ---------------------------------------------------------------------- |
-| **Avant**   | Sommes-nous en état de prouver ?            | Critères complets, données de test prêtes, permissions, baseline rejouée, outil de mesure étalonné |
-| **Pendant** | Les hypothèses tiennent-elles encore ?      | Revue du diff au fil de l'eau, test ciblé après chaque pas, typage, lint, relecture d'un brouillon, goûter la sauce |
-| **Après**   | Le résultat satisfait-il les critères ?     | Suite complète, non-régression, E2E, mesure avant/après, revue indépendante, observation |
+| Moment      | Question                                | Exemples de contrôles                                                                                               |
+| ----------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Avant**   | Sommes-nous en état de prouver ?        | Critères complets, données de test prêtes, permissions, baseline rejouée, outil de mesure étalonné                  |
+| **Pendant** | Les hypothèses tiennent-elles encore ?  | Revue du diff au fil de l'eau, test ciblé après chaque pas, typage, lint, relecture d'un brouillon, goûter la sauce |
+| **Après**   | Le résultat satisfait-il les critères ? | Suite complète, non-régression, E2E, mesure avant/après, revue indépendante, observation                            |
 
 Un journal dont toutes les lignes sont « après » signale un Control final déguisé (`LP011`). Le
 contrôle « pendant » est le moins cher : un écart vu au pas suivant coûte une ligne ; vu à la fin, il
@@ -22,15 +22,15 @@ coûte une enquête.
 L'oracle est ce qui permet de dire « correct » ou « incorrect ». Choisir selon la disponibilité de la
 vérité et le coût d'erreur :
 
-| Famille                         | Principe                                                          | Force / angle mort                                                   |
-| ------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------- |
-| **Règle écrite**                | L'attendu découle d'une spec, d'un contrat, d'un barème           | Fort si la règle est juste ; ne voit pas une règle fausse            |
-| **Calcul indépendant**          | L'attendu est recalculé autrement (à la main, tableur, autre algorithme) | Fort contre les erreurs d'implémentation ; coûteux en volume  |
-| **Implémentation de référence** | Comparaison différentielle avec une version de confiance ou un concurrent | Puissant en volume ; hérite des bugs de la référence          |
-| **Propriété / invariant**       | Une relation doit tenir pour toute entrée (somme des parts = total) | Couvre l'espace d'entrées ; ne fixe pas la valeur exacte          |
-| **Métamorphique**               | Relation entre deux exécutions (trier deux fois = trier une fois ; doubler les prix double le sous-total) | Utile sans oracle direct ; relation à justifier |
-| **Expert / humain**             | Jugement selon une grille explicite                               | Seul recours pour l'utilisabilité ; variable entre juges             |
-| **Baseline**                    | Le comportement précédent, figé, est l'attendu                    | Parfait pour la non-régression ; **fige aussi les bugs** — à marquer |
+| Famille                         | Principe                                                                                                  | Force / angle mort                                                   |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| **Règle écrite**                | L'attendu découle d'une spec, d'un contrat, d'un barème                                                   | Fort si la règle est juste ; ne voit pas une règle fausse            |
+| **Calcul indépendant**          | L'attendu est recalculé autrement (à la main, tableur, autre algorithme)                                  | Fort contre les erreurs d'implémentation ; coûteux en volume         |
+| **Implémentation de référence** | Comparaison différentielle avec une version de confiance ou un concurrent                                 | Puissant en volume ; hérite des bugs de la référence                 |
+| **Propriété / invariant**       | Une relation doit tenir pour toute entrée (somme des parts = total)                                       | Couvre l'espace d'entrées ; ne fixe pas la valeur exacte             |
+| **Métamorphique**               | Relation entre deux exécutions (trier deux fois = trier une fois ; doubler les prix double le sous-total) | Utile sans oracle direct ; relation à justifier                      |
+| **Expert / humain**             | Jugement selon une grille explicite                                                                       | Seul recours pour l'utilisabilité ; variable entre juges             |
+| **Baseline**                    | Le comportement précédent, figé, est l'attendu                                                            | Parfait pour la non-régression ; **fige aussi les bugs** — à marquer |
 
 Les combiner selon le risque : le cas panier utilise règle écrite (exemples), calcul indépendant
 (test de propriétés sur 500 paniers qui recalcule chaque champ) et contrat d'interface (E2E).
@@ -60,16 +60,16 @@ valeur (`DC003`).
 Un dispositif de contrôle est un instrument : il peut être faux, insensible ou biaisé. Techniques,
 par coût croissant :
 
-| Technique                         | Question à laquelle elle répond                         | Piège                                                     |
-| --------------------------------- | ------------------------------------------------------- | --------------------------------------------------------- |
-| **Casser exprès**                 | Ce test échoue-t-il si le comportement disparaît ?      | Ne casser qu'un endroit facile                            |
-| **Entrées connues**               | L'instrument dit-il juste sur des cas dont on connaît la réponse ? | Cas trop simples                               |
-| **Mutation ciblée**               | La suite tue-t-elle des fautes réalistes ?              | **Mutant tué par un crash = non probant** ; exiger un échec d'assertion |
-| **Mutation outillée**             | Quel score de mutation sur le code modifié ?            | Coût ; mutants équivalents à écarter                      |
-| **Injection de faute**            | Le système et ses alertes réagissent-ils à une panne ? | Injecter en environnement contrôlé                         |
-| **Revue indépendante de l'oracle** | L'attendu est-il juste ?                               | « Indépendant » = n'a pas vu l'implémentation ni son raisonnement |
-| **Contre-exemple / fuzzing**      | Existe-t-il une entrée qui viole la propriété ?         | Propriété trop faible                                     |
-| **Validation du banc**            | Le protocole de mesure distingue-t-il un vrai écart du bruit ? | Mesurer d'abord deux fois la même version          |
+| Technique                          | Question à laquelle elle répond                                    | Piège                                                                   |
+| ---------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| **Casser exprès**                  | Ce test échoue-t-il si le comportement disparaît ?                 | Ne casser qu'un endroit facile                                          |
+| **Entrées connues**                | L'instrument dit-il juste sur des cas dont on connaît la réponse ? | Cas trop simples                                                        |
+| **Mutation ciblée**                | La suite tue-t-elle des fautes réalistes ?                         | **Mutant tué par un crash = non probant** ; exiger un échec d'assertion |
+| **Mutation outillée**              | Quel score de mutation sur le code modifié ?                       | Coût ; mutants équivalents à écarter                                    |
+| **Injection de faute**             | Le système et ses alertes réagissent-ils à une panne ?             | Injecter en environnement contrôlé                                      |
+| **Revue indépendante de l'oracle** | L'attendu est-il juste ?                                           | « Indépendant » = n'a pas vu l'implémentation ni son raisonnement       |
+| **Contre-exemple / fuzzing**       | Existe-t-il une entrée qui viole la propriété ?                    | Propriété trop faible                                                   |
+| **Validation du banc**             | Le protocole de mesure distingue-t-il un vrai écart du bruit ?     | Mesurer d'abord deux fois la même version                               |
 
 **Leçon réelle** (`examples/panier/`) : un mutant « arrondi vers le bas » remplaçait
 `ROUND_HALF_UP` par `ROUND_DOWN` sans l'importer. La suite échouait — par `NameError`. Le mutant
@@ -93,7 +93,7 @@ Une amélioration chiffrée n'existe que si l'écart dépasse le bruit (M5). Pro
 6. **Mesurer la cible ET les compromis** (mémoire, latence de queue, coût, lisibilité, équité).
 7. **Décider sur le seuil écrit en Plan**, pas sur le chiffre obtenu.
 
-(Georges, Buytaert, Eeckhout, *Statistically Rigorous Java Performance Evaluation*, OOPSLA 2007.)
+(Georges, Buytaert, Eeckhout, _Statistically Rigorous Java Performance Evaluation_, OOPSLA 2007.)
 
 Hors logiciel, même logique : comparer deux méthodes de révision sur des examens blancs équivalents,
 pas sur un seul quiz.
@@ -115,14 +115,14 @@ un proxy de l'intention, et l'optimisation contre un proxy en creuse l'écart �
 
 Des contrôles dont les angles morts diffèrent valent mieux que beaucoup de contrôles du même type :
 
-| Famille         | Voit                                         | Ne voit pas                                    |
-| --------------- | -------------------------------------------- | ---------------------------------------------- |
-| Exemples        | Les cas choisis, précisément                 | Les cas non imaginés                           |
-| Propriétés      | L'espace d'entrées                           | La valeur exacte attendue                      |
-| Intégration     | Les coutures entre composants                | La logique fine                                |
-| E2E             | Le parcours réel, le contrat externe         | La cause d'un échec ; les branches rares       |
-| Revue           | Conception, lisibilité, sécurité             | Ce qui ne se voit qu'en exécution              |
-| Observation     | La valeur, l'usage réel                      | Ce qui n'a pas encore été utilisé              |
+| Famille     | Voit                                 | Ne voit pas                              |
+| ----------- | ------------------------------------ | ---------------------------------------- |
+| Exemples    | Les cas choisis, précisément         | Les cas non imaginés                     |
+| Propriétés  | L'espace d'entrées                   | La valeur exacte attendue                |
+| Intégration | Les coutures entre composants        | La logique fine                          |
+| E2E         | Le parcours réel, le contrat externe | La cause d'un échec ; les branches rares |
+| Revue       | Conception, lisibilité, sécurité     | Ce qui ne se voit qu'en exécution        |
+| Observation | La valeur, l'usage réel              | Ce qui n'a pas encore été utilisé        |
 
 ## 8. Ce qui se consigne
 

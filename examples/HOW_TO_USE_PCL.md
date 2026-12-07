@@ -271,7 +271,7 @@ node examples/compiled/examples/memory-demo.js
 | Generate code     | `npm run gen <file> -- --target <type>`          |
 | Run persona       | `npm run run <file>`                             |
 | Format code       | `npm run fmt <file>`                             |
-| Start HTTP server | `pcl serve http`                                  |
+| Start HTTP server | `pcl serve http`                                 |
 | Memory demo       | `node examples/compiled/examples/memory-demo.js` |
 | Build project     | `npm run build`                                  |
 | Run tests         | `npm test`                                       |

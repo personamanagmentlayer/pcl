@@ -278,7 +278,9 @@ export async function runCommand(
         ? { approvalWithinMs: project.approvalWithinMs }
         : {}),
       ...(options.allowAutonomous === true ? { allowAutonomous: true } : {}),
-      ...(options.allowAgentApproval === true ? { allowAgentApproval: true } : {}),
+      ...(options.allowAgentApproval === true
+        ? { allowAgentApproval: true }
+        : {}),
       ...(audit !== undefined ? { audit } : {}),
       ...stores,
       ...(opened.capabilities.size > 0
@@ -296,7 +298,12 @@ export async function runCommand(
     } catch (error) {
       // Say why there is no approver, beside the refusal that names it.
       if ('unavailable' in approval && String(error).includes('no approver')) {
-        err(color('yellow', `note: no approver in this run — ${approval.unavailable}`));
+        err(
+          color(
+            'yellow',
+            `note: no approver in this run — ${approval.unavailable}`
+          )
+        );
       }
       throw error;
     }

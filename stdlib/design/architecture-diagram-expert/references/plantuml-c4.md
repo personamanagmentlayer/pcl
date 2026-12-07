@@ -6,13 +6,13 @@ PlantUML is the broadest text notation: UML, C4, ArchiMate, network, sequence, G
 
 ## 1. Versions and licences (verified 2026-10-18)
 
-| Item | Value | Source |
-|---|---|---|
-| PlantUML | **v1.2026.9** (2026-10-17). Native binaries and `js-plantuml` exist alongside the jar | https://github.com/plantuml/plantuml/releases/tag/v1.2026.9 |
-| Licences | One jar per licence: GPL (default), GPLv2, LGPL, Apache 2.0, BSD, EPL 2.0, MIT | https://plantuml.com/download |
-| C4-PlantUML | **v2.14.0** (`SHOW_ELEMENT_TYPE`); master is `2.15.0beta1`. v2.13 added `!NEW_C4_STYLE=1` and https-only images | https://github.com/plantuml-stdlib/C4-PlantUML/releases |
-| aws-icons-for-plantuml | upstream **v23.1**; the PlantUML stdlib copy is older (Release 14-2022.07.31) | https://github.com/awslabs/aws-icons-for-plantuml |
-| Kroki | v0.32.1. Gateway runs in `SECURE` mode by default | https://github.com/yuzutech/kroki/releases |
+| Item                   | Value                                                                                                           | Source                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| PlantUML               | **v1.2026.9** (2026-10-17). Native binaries and `js-plantuml` exist alongside the jar                           | https://github.com/plantuml/plantuml/releases/tag/v1.2026.9 |
+| Licences               | One jar per licence: GPL (default), GPLv2, LGPL, Apache 2.0, BSD, EPL 2.0, MIT                                  | https://plantuml.com/download                               |
+| C4-PlantUML            | **v2.14.0** (`SHOW_ELEMENT_TYPE`); master is `2.15.0beta1`. v2.13 added `!NEW_C4_STYLE=1` and https-only images | https://github.com/plantuml-stdlib/C4-PlantUML/releases     |
+| aws-icons-for-plantuml | upstream **v23.1**; the PlantUML stdlib copy is older (Release 14-2022.07.31)                                   | https://github.com/awslabs/aws-icons-for-plantuml           |
+| Kroki                  | v0.32.1. Gateway runs in `SECURE` mode by default                                                               | https://github.com/yuzutech/kroki/releases                  |
 
 **Layout engines:**
 
@@ -63,8 +63,9 @@ SHOW_LEGEND()
   - `Rel(from, to, label, ?techn, ?descr, ?sprite, ?tags, ?link)`, `BiRel`;
   - `Rel_U/D/L/R` to hint direction;
   - `Lay_U/D/L/R(a, b)` for invisible positioning.
-  
+
   Dynamic diagrams add `Index()`/`SetIndex()`.
+
 - **Legend (D5).**
   - `SHOW_LEGEND()` must be the **last line**.
   - `LAYOUT_WITH_LEGEND()` cannot show custom tags.
@@ -74,21 +75,22 @@ SHOW_LEGEND()
   - `AddElementTag(tag, ?bgColor, ?fontColor, ?borderColor, ?shadowing, ?shape, ?sprite, ?techn, ?legendText, ?legendSprite, ?borderStyle, ?borderThickness)`;
   - `AddRelTag(tag, ?textColor, ?lineColor, ?lineStyle, ?sprite, ?techn, ?legendText, ?legendSprite, ?lineThickness)`;
   - helpers `DashedLine()`, `DottedLine()`, `BoldLine()`, `RoundedBoxShape()`, `EightSidedShape()`.
-  
+
   Tags with a `$legendText` appear in the legend.
+
 - **Layout:** `LAYOUT_TOP_DOWN()`, `LAYOUT_LEFT_RIGHT()`, `LAYOUT_LANDSCAPE()`, `LAYOUT_AS_SKETCH()`, `HIDE_STEREOTYPE()`, `SHOW_PERSON_OUTLINE()`. `!NO_LAY_ROTATE=1` restores the pre-2.12 behaviour of `Lay_*` with landscape.
 - **Sprites:** built-in `person`, `person2`, `robot`, `robot2`. Devicons, Font Awesome and others come from tupadr3 (`!include <tupadr3/devicons/mysql>` and similar), passed as `$sprite="mysql"`.
 
 ## 3. Icon libraries (stdlib)
 
-| Set | Include | Notes |
-|---|---|---|
-| AWS | `!include <awslib/AWSCommon>` + service files; or pin upstream: `!define AWSPuml https://raw.githubusercontent.com/awslabs/aws-icons-for-plantuml/v23.1/dist` then `!include AWSPuml/AWSCommon.puml` | Pin a tag. The stdlib copy is from 2022 |
-| Azure | `!include <azure/AzureCommon>`, `<azure/Analytics/AzureEventHub>` | https://github.com/plantuml-stdlib/Azure-PlantUML |
-| Kubernetes | `!include <kubernetes/k8s-sprites-unlabeled-25pct>` | |
-| Font Awesome / devicons / material / govicons | `!include <tupadr3/common>` then `<tupadr3/font-awesome/server>` and similar | |
-| ArchiMate | `!include <archimate/Archimate>` | |
-| Others | `<cloudinsight/…>`, `<elastic/common>`, `<logos/…>`, `<material/common>`, `<office/Servers/database_server>`, `<osa/…>` | |
+| Set                                           | Include                                                                                                                                                                                              | Notes                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| AWS                                           | `!include <awslib/AWSCommon>` + service files; or pin upstream: `!define AWSPuml https://raw.githubusercontent.com/awslabs/aws-icons-for-plantuml/v23.1/dist` then `!include AWSPuml/AWSCommon.puml` | Pin a tag. The stdlib copy is from 2022           |
+| Azure                                         | `!include <azure/AzureCommon>`, `<azure/Analytics/AzureEventHub>`                                                                                                                                    | https://github.com/plantuml-stdlib/Azure-PlantUML |
+| Kubernetes                                    | `!include <kubernetes/k8s-sprites-unlabeled-25pct>`                                                                                                                                                  |                                                   |
+| Font Awesome / devicons / material / govicons | `!include <tupadr3/common>` then `<tupadr3/font-awesome/server>` and similar                                                                                                                         |                                                   |
+| ArchiMate                                     | `!include <archimate/Archimate>`                                                                                                                                                                     |                                                   |
+| Others                                        | `<cloudinsight/…>`, `<elastic/common>`, `<logos/…>`, `<material/common>`, `<office/Servers/database_server>`, `<osa/…>`                                                                              |                                                   |
 
 GCP icons are not in the stdlib list (a community project exists).
 
@@ -174,14 +176,14 @@ java -jar plantuml.jar -Playout=smetana file.puml   # no Graphviz on the runner
 
 ## 8. Generator mapping
 
-| Model | `plantuml` emitter |
-|---|---|
-| `level` | Picks `C4_Context` / `C4_Container` / `C4_Component` / `C4_Deployment` / `C4_Dynamic`; `network` maps to deployment |
-| `person`, `system`, `container`, `database`, `queue`, `component` | Matching macro, `_Ext` when `external` |
-| `system`/`container` with children | `System_Boundary` / `Container_Boundary`; other groups `Boundary` or `Deployment_Node` (deployment/network) |
-| network devices (`loadbalancer`, `firewall`, `vm`…) | Body-less `Node(id, name, "Kind, tech, ip", desc)` |
-| `interaction: async/data/dependency` | `AddRelTag` with dashed or dotted line and `$legendText` |
-| protocol / port / encryption | Technology argument, e.g. `"HTTPS :443"` |
-| `legend: true` | `SHOW_LEGEND()` last |
+| Model                                                             | `plantuml` emitter                                                                                                  |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `level`                                                           | Picks `C4_Context` / `C4_Container` / `C4_Component` / `C4_Deployment` / `C4_Dynamic`; `network` maps to deployment |
+| `person`, `system`, `container`, `database`, `queue`, `component` | Matching macro, `_Ext` when `external`                                                                              |
+| `system`/`container` with children                                | `System_Boundary` / `Container_Boundary`; other groups `Boundary` or `Deployment_Node` (deployment/network)         |
+| network devices (`loadbalancer`, `firewall`, `vm`…)               | Body-less `Node(id, name, "Kind, tech, ip", desc)`                                                                  |
+| `interaction: async/data/dependency`                              | `AddRelTag` with dashed or dotted line and `$legendText`                                                            |
+| protocol / port / encryption                                      | Technology argument, e.g. `"HTTPS :443"`                                                                            |
+| `legend: true`                                                    | `SHOW_LEGEND()` last                                                                                                |
 
 **Refused:** DFD kinds (`process`, `actor`), which have no C4 meaning. Use `mermaid`, `drawio` or `d2` for DFDs.

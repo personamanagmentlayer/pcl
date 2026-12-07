@@ -290,7 +290,10 @@ export type ClauseCompilation =
   | { readonly ok: true; readonly clause: CompiledClause }
   | { readonly ok: false; readonly refusal: ClauseRefusal };
 
-const malformed = (message: string, suggestion?: string): ClauseCompilation => ({
+const malformed = (
+  message: string,
+  suggestion?: string
+): ClauseCompilation => ({
   ok: false,
   refusal: {
     code: 'malformed',
@@ -400,7 +403,8 @@ export function compileClause(
       const raws: readonly (string | number)[] =
         clause.op === 'exact'
           ? [(clause as { readonly value: string }).value]
-          : (clause as { readonly values: readonly (string | number)[] }).values;
+          : (clause as { readonly values: readonly (string | number)[] })
+              .values;
       if (raws.length === 0) {
         return malformed('one_of lists nothing — a rule over nothing');
       }
@@ -450,7 +454,10 @@ export function compileClause(
     }
 
     case 'prefix':
-      return { ok: true, clause: { op: 'prefix', value: clause.value.normalize('NFC') } };
+      return {
+        ok: true,
+        clause: { op: 'prefix', value: clause.value.normalize('NFC') },
+      };
 
     case 'suffix': {
       if (/[\\/]/.test(clause.value) || clause.value === '') {
@@ -473,7 +480,10 @@ export function compileClause(
       if (kind === 'path') {
         if (block.platform === 'windows') {
           source = source.replace(/\//g, '\\');
-          source = source.replace(/^([a-z]):/, (_, d: string) => `${d.toUpperCase()}:`);
+          source = source.replace(
+            /^([a-z]):/,
+            (_, d: string) => `${d.toUpperCase()}:`
+          );
         }
         const separator = block.platform === 'windows' ? '\\' : '/';
         const rooted =
@@ -497,14 +507,20 @@ export function compileClause(
             .toLowerCase()
             .replace(/^([a-z]):/, (_, d: string) => `${d.toUpperCase()}:`);
         }
-        return { ok: true, clause: { op: 'glob', glob: compileGlob(source, separator) } };
+        return {
+          ok: true,
+          clause: { op: 'glob', glob: compileGlob(source, separator) },
+        };
       }
       if (!source.startsWith('/')) {
         return malformed(
           `glob ${JSON.stringify(clause.value)} on a url is over its path, starting with "/"`
         );
       }
-      return { ok: true, clause: { op: 'glob', glob: compileGlob(source, '/') } };
+      return {
+        ok: true,
+        clause: { op: 'glob', glob: compileGlob(source, '/') },
+      };
     }
 
     case 'matches': {
@@ -524,7 +540,9 @@ export function compileClause(
 
     case 'host': {
       const subdomains = clause.value.startsWith('.');
-      const base = canonicalHost(subdomains ? clause.value.slice(1) : clause.value);
+      const base = canonicalHost(
+        subdomains ? clause.value.slice(1) : clause.value
+      );
       if (!base.ok) {
         return malformed(
           `host ${JSON.stringify(clause.value)} is not a host: ${base.reason}`
@@ -631,7 +649,11 @@ function segmentsUnder(
 
 function sameValue(a: CanonicalValue, b: CanonicalValue): boolean {
   if (a.kind === 'path' && b.kind === 'path') {
-    return a.root === b.root && segmentsUnder(a.keys, b.keys) && a.keys.length === b.keys.length;
+    return (
+      a.root === b.root &&
+      segmentsUnder(a.keys, b.keys) &&
+      a.keys.length === b.keys.length
+    );
   }
   return a.kind === b.kind && a.value === b.value;
 }
@@ -654,11 +676,12 @@ export function evaluateClause(
       );
     case 'url-under':
       return yes(
-        value.kind === 'url' &&
-          segmentsUnder(clause.segments, value.segments)
+        value.kind === 'url' && segmentsUnder(clause.segments, value.segments)
       );
     case 'exact':
-      return yes(clause.values.some((candidate) => sameValue(candidate, value)));
+      return yes(
+        clause.values.some((candidate) => sameValue(candidate, value))
+      );
     case 'prefix':
       return yes(
         (value.kind === 'resource' || value.kind === 'topic') &&

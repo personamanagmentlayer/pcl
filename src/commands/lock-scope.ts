@@ -38,7 +38,10 @@ export interface CommandTargetView {
   allPersonas(): readonly string[];
   allTeams(): readonly string[];
   /** Personas a stored snapshot or session holds, or null when unknown. */
-  snapshotPersonas(kind: 'snapshot' | 'session', name: string): readonly string[] | null;
+  snapshotPersonas(
+    kind: 'snapshot' | 'session',
+    name: string
+  ): readonly string[] | null;
 }
 
 const NONE: CommandTargets = { personas: [], teams: [] };

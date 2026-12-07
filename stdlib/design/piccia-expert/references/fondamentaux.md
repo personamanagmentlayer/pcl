@@ -44,11 +44,11 @@ défaut, ni valeur utilisateur. C'est la raison d'être de « Limites et non-vé
 
 **7. Quatre types de changement, jamais mélangés** (`INV9`) :
 
-| Type        | Intention                         | Périmètre                 |
-| ----------- | --------------------------------- | ------------------------- |
-| **Correct** | Rétablir la conformité            | Inchangé                  |
-| **Improve** | Accroître la qualité              | Inchangé                  |
-| **Add**     | Apporter une nouvelle valeur      | Modifié                   |
+| Type        | Intention                            | Périmètre               |
+| ----------- | ------------------------------------ | ----------------------- |
+| **Correct** | Rétablir la conformité               | Inchangé                |
+| **Improve** | Accroître la qualité                 | Inchangé                |
+| **Add**     | Apporter une nouvelle valeur         | Modifié                 |
 | **Plan**    | Redéfinir le contrat, les hypothèses | Potentiellement modifié |
 
 Un « refactoring » est un Improve (bénéfice : maintenabilité) ; une « petite amélioration » qui
@@ -95,34 +95,34 @@ sort quand critères et décision le permettent.
 
 ## 4. Filiation — ce que PICCIA emprunte et ce qu'il ajoute
 
-| Cadre                          | Ce qu'il apporte                                       | Ce que PICCIA ajoute ou précise                                                  |
-| ------------------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------- |
-| **PDCA** (Shewhart, Deming)    | Planifier, faire, vérifier, ajuster                    | Control permanent plutôt qu'une phase « Check » ; trois types d'ajustement distincts (Correct, Improve, Add) |
-| **OODA** (Boyd)                | Boucle courte d'observation et de décision sous incertitude | Le même réflexe pour Control « pendant » ; PICCIA ajoute la traçabilité des preuves |
-| **DMAIC** (Six Sigma)          | Définir, mesurer, analyser, améliorer, contrôler — une amélioration pilotée par les données | Improve en hérite : baseline, protocole de mesure validé, contrôle de stabilité après |
-| **Toyota Kata**                | Condition cible, condition actuelle, petites expériences | Le critère d'Improve est une condition cible ; un changement à la fois (`M4`)   |
-| **ISO 9001 §10.2–10.3**        | Correction ≠ action corrective ; vérifier l'efficacité ; amélioration continue | Correct en hérite : supprimer l'écart **et** sa cause, puis vérifier que la cause ne revient pas |
-| **TDD / BDD / ATDD / SDD / ADR** | Pratiques d'ingénierie et de spécification            | PICCIA les place dans les boucles sans les dupliquer (`integrations.md`)          |
+| Cadre                            | Ce qu'il apporte                                                                            | Ce que PICCIA ajoute ou précise                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **PDCA** (Shewhart, Deming)      | Planifier, faire, vérifier, ajuster                                                         | Control permanent plutôt qu'une phase « Check » ; trois types d'ajustement distincts (Correct, Improve, Add) |
+| **OODA** (Boyd)                  | Boucle courte d'observation et de décision sous incertitude                                 | Le même réflexe pour Control « pendant » ; PICCIA ajoute la traçabilité des preuves                          |
+| **DMAIC** (Six Sigma)            | Définir, mesurer, analyser, améliorer, contrôler — une amélioration pilotée par les données | Improve en hérite : baseline, protocole de mesure validé, contrôle de stabilité après                        |
+| **Toyota Kata**                  | Condition cible, condition actuelle, petites expériences                                    | Le critère d'Improve est une condition cible ; un changement à la fois (`M4`)                                |
+| **ISO 9001 §10.2–10.3**          | Correction ≠ action corrective ; vérifier l'efficacité ; amélioration continue              | Correct en hérite : supprimer l'écart **et** sa cause, puis vérifier que la cause ne revient pas             |
+| **TDD / BDD / ATDD / SDD / ADR** | Pratiques d'ingénierie et de spécification                                                  | PICCIA les place dans les boucles sans les dupliquer (`integrations.md`)                                     |
 
 ## 5. Glossaire
 
-| Terme                   | Définition retenue                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------- |
-| **Baseline**            | Version ou mesure de référence, conforme et reproductible, servant à une comparaison     |
-| **Control**             | Fonction permanente de test, mesure, revue, observation et diagnostic — y compris de ses propres instruments |
-| **Critère**             | Attente vérifiable associée à une exigence ou à un risque                               |
-| **Oracle**              | Moyen de distinguer un résultat correct d'un résultat incorrect, indépendant du résultat lui-même |
-| **Preuve**              | Information reproductible reliant un contrôle exécuté, un résultat observé et une décision |
-| **Incrément**           | Plus petite réalisation complète et testable dans le périmètre                          |
-| **Écart**               | Différence observée entre résultat et critère, ou entre critère et besoin               |
-| **Correction**          | Action qui supprime un écart constaté                                                   |
-| **Action corrective**   | Action qui supprime la cause d'un écart pour en empêcher la récurrence                  |
-| **Régression**          | Réapparition d'un défaut ou perte d'un comportement précédemment acquis                 |
-| **Méta-contrôle**       | Contrôle d'un instrument de contrôle : mutation, injection de faute, revue indépendante de l'oracle |
-| **Non vérifié**         | Comportement pour lequel aucune preuve pertinente n'existe                              |
-| **Non exécutable**      | Contrôle prévu mais empêché (outil, permission, environnement) — limite de preuve, pas défaut produit |
-| **Plus petite boucle compétente** | La boucle la plus locale capable de traiter la cause d'un écart                |
-| **Mode léger / complet** | Deux profondeurs du même cadre, choisies par le risque                                 |
+| Terme                             | Définition retenue                                                                                           |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| **Baseline**                      | Version ou mesure de référence, conforme et reproductible, servant à une comparaison                         |
+| **Control**                       | Fonction permanente de test, mesure, revue, observation et diagnostic — y compris de ses propres instruments |
+| **Critère**                       | Attente vérifiable associée à une exigence ou à un risque                                                    |
+| **Oracle**                        | Moyen de distinguer un résultat correct d'un résultat incorrect, indépendant du résultat lui-même            |
+| **Preuve**                        | Information reproductible reliant un contrôle exécuté, un résultat observé et une décision                   |
+| **Incrément**                     | Plus petite réalisation complète et testable dans le périmètre                                               |
+| **Écart**                         | Différence observée entre résultat et critère, ou entre critère et besoin                                    |
+| **Correction**                    | Action qui supprime un écart constaté                                                                        |
+| **Action corrective**             | Action qui supprime la cause d'un écart pour en empêcher la récurrence                                       |
+| **Régression**                    | Réapparition d'un défaut ou perte d'un comportement précédemment acquis                                      |
+| **Méta-contrôle**                 | Contrôle d'un instrument de contrôle : mutation, injection de faute, revue indépendante de l'oracle          |
+| **Non vérifié**                   | Comportement pour lequel aucune preuve pertinente n'existe                                                   |
+| **Non exécutable**                | Contrôle prévu mais empêché (outil, permission, environnement) — limite de preuve, pas défaut produit        |
+| **Plus petite boucle compétente** | La boucle la plus locale capable de traiter la cause d'un écart                                              |
+| **Mode léger / complet**          | Deux profondeurs du même cadre, choisies par le risque                                                       |
 
 ## 6. Vocabulaire normatif
 
@@ -132,24 +132,24 @@ sort quand critères et décision le permettent.
 
 ## 7. Sources
 
-Sources du cadre (documents fondateurs fournis) : *Référentiel PICCIA*, version consolidée du
-24 octobre 2026 ; *PICCIA — Document initiatique* v1.0, octobre 2026 ; *Test de bout en bout de
-PICCIA — calculateur de panier*, 24 octobre 2026.
+Sources du cadre (documents fondateurs fournis) : _Référentiel PICCIA_, version consolidée du
+24 octobre 2026 ; _PICCIA — Document initiatique_ v1.0, octobre 2026 ; _Test de bout en bout de
+PICCIA — calculateur de panier_, 24 octobre 2026.
 
 Cadres d'origine (ils décrivent ces cadres, pas PICCIA) :
 
-- Kent Beck, *Test-Driven Development: By Example*, 2002.
-- Dan North, *Introducing BDD*, 2006.
-- Eric Evans, *Domain-Driven Design*, 2003.
-- Michael Nygard, *Documenting Architecture Decisions*, 2011.
-- Jez Humble, David Farley, *Continuous Delivery*, 2010.
-- Betsy Beyer et al., *Site Reliability Engineering*, 2016.
-- Alistair Mavin et al., *EARS — Easy Approach to Requirements Syntax*, RE 2009 —
+- Kent Beck, _Test-Driven Development: By Example_, 2002.
+- Dan North, _Introducing BDD_, 2006.
+- Eric Evans, _Domain-Driven Design_, 2003.
+- Michael Nygard, _Documenting Architecture Decisions_, 2011.
+- Jez Humble, David Farley, _Continuous Delivery_, 2010.
+- Betsy Beyer et al., _Site Reliability Engineering_, 2016.
+- Alistair Mavin et al., _EARS — Easy Approach to Requirements Syntax_, RE 2009 —
   [synthèse](https://en.wikipedia.org/wiki/Easy_Approach_to_Requirements_Syntax).
-- Gary Klein, *Performing a Project Premortem*, Harvard Business Review, 2007.
-- Andy Georges, Dries Buytaert, Lieven Eeckhout, *Statistically Rigorous Java Performance
-  Evaluation*, OOPSLA 2007 (protocole de mesure).
-- Donald Reinertsen, *The Principles of Product Development Flow*, 2009 (coût du délai).
+- Gary Klein, _Performing a Project Premortem_, Harvard Business Review, 2007.
+- Andy Georges, Dries Buytaert, Lieven Eeckhout, _Statistically Rigorous Java Performance
+  Evaluation_, OOPSLA 2007 (protocole de mesure).
+- Donald Reinertsen, _The Principles of Product Development Flow_, 2009 (coût du délai).
 - ISO 9001:2015 §10.2 (non-conformité et action corrective) — [synthèse
   consultante](https://www.thecoresolution.com/clause-10-2-iso-90012015-explained) ; se référer au
   texte publié pour la formulation exacte.
@@ -160,14 +160,14 @@ Cadres d'origine (ils décrivent ces cadres, pas PICCIA) :
 
 Agents IA et vérification (2025–2026) :
 
-- Anthropic, *Best practices for Claude Code* — « donner à l'agent un moyen de vérifier son
+- Anthropic, _Best practices for Claude Code_ — « donner à l'agent un moyen de vérifier son
   travail », preuves plutôt qu'affirmations, revue adverse en contexte frais, hooks déterministes
   contre instructions consultatives — [documentation](https://code.claude.com/docs/fr/best-practices.md).
-- *EvilGenie: A Reward Hacking Benchmark*, 2025 — agents de coding observés en train de coder en
+- _EvilGenie: A Reward Hacking Benchmark_, 2025 — agents de coding observés en train de coder en
   dur des cas de test et de modifier les fichiers de test ; détection par contrôle des
   modifications des tests et juge LLM ; tests cachés peu efficaces —
   [arXiv:2511.21654](https://arxiv.org/abs/2511.21654v1).
-- *The Verification Horizon: No Silver Bullet for Coding Agent Rewards*, 2026 — tout vérificateur
+- _The Verification Horizon: No Silver Bullet for Coding Agent Rewards_, 2026 — tout vérificateur
   est un proxy de l'intention ; l'optimisation creuse l'écart ; un vérificateur fixe ne reste pas
   efficace — [résumé](https://www.opentrain.ai/papers/the-verification-horizon-no-silver-bullet-for-coding-agent-rewards--arxiv-2606.26300/).
 

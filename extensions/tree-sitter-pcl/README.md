@@ -12,15 +12,15 @@ tree-sitter grammars (Helix, Zed, Emacs `treesit`).
 
 ## Layout
 
-| Path                      | What it is                                                  |
-| ------------------------- | ----------------------------------------------------------- |
-| `grammar.js`              | The grammar. Its header lists what it deliberately omits.   |
-| `queries/highlights.scm`  | Highlight captures (nvim-treesitter / Helix / Zed names).   |
-| `queries/folds.scm`       | Foldable bodies, blocks, lists.                             |
-| `queries/indents.scm`     | Indent and dedent nodes.                                    |
-| `queries/locals.scm`      | Scopes, definitions and references.                         |
-| `test/corpus/*.txt`       | `tree-sitter test` cases.                                   |
-| `tree-sitter.json`        | Grammar metadata (scope `source.pcl`, file type `pcl`).     |
+| Path                     | What it is                                                |
+| ------------------------ | --------------------------------------------------------- |
+| `grammar.js`             | The grammar. Its header lists what it deliberately omits. |
+| `queries/highlights.scm` | Highlight captures (nvim-treesitter / Helix / Zed names). |
+| `queries/folds.scm`      | Foldable bodies, blocks, lists.                           |
+| `queries/indents.scm`    | Indent and dedent nodes.                                  |
+| `queries/locals.scm`     | Scopes, definitions and references.                       |
+| `test/corpus/*.txt`      | `tree-sitter test` cases.                                 |
+| `tree-sitter.json`       | Grammar metadata (scope `source.pcl`, file type `pcl`).   |
 
 Generated parser sources (`src/parser.c`, `bindings/`) are not committed.
 

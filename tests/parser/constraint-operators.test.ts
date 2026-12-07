@@ -49,9 +49,9 @@ describe('expression constraint operators', () => {
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     const first = parsed.value.errors[0]!;
     expect(first.code).toBe(ErrorCode.PARSE_UNEXPECTED_TOKEN);
-    expect(
-      source.slice(first.span!.start.offset, first.span!.end.offset)
-    ).toBe('is');
+    expect(source.slice(first.span!.start.offset, first.span!.end.offset)).toBe(
+      'is'
+    );
     expect(first.message).toContain('write `field == value`');
   });
 

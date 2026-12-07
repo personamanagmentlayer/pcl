@@ -78,7 +78,12 @@ export class FileKnowledgeStore implements KnowledgeStore {
     const root = realpathSync(this.root);
     const directory = realpathSync(this.requested);
     const rel = relative(root, directory);
-    if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    if (
+      rel === '' ||
+      rel === '..' ||
+      rel.startsWith(`..${sep}`) ||
+      isAbsolute(rel)
+    ) {
       throw new Error(
         `The knowledge directory resolves to ${directory}, outside ${root}: shared knowledge is written inside the project or not at all`
       );
@@ -143,9 +148,12 @@ export class FileKnowledgeStore implements KnowledgeStore {
     try {
       body = JSON.parse(readFileSync(file, 'utf8')) as FileBody;
     } catch (error) {
-      throw new Error(`${file} is not a PCL knowledge file: ${(error as Error).message}`, {
-        cause: error,
-      });
+      throw new Error(
+        `${file} is not a PCL knowledge file: ${(error as Error).message}`,
+        {
+          cause: error,
+        }
+      );
     }
     if (body.format !== FORMAT || body.topic !== topic) {
       throw new Error(`${file} is not the "${topic}" knowledge file`);

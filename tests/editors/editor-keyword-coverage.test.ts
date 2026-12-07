@@ -97,7 +97,9 @@ function textMateWords(node: unknown, words = new Set<string>()): Set<string> {
 function contextualWords(): string[] {
   const parser = read('src/parser/index.ts');
   const words = new Set<string>();
-  for (const match of parser.matchAll(/check(?:Contextual|Word)\(\s*'(\w+)'/g)) {
+  for (const match of parser.matchAll(
+    /check(?:Contextual|Word)\(\s*'(\w+)'/g
+  )) {
     words.add(match[1]);
   }
   for (const match of parser.matchAll(
@@ -156,10 +158,7 @@ describe('editor vocabulary follows the parser’s contextual words', () => {
   });
 
   it('the tree-sitter grammar or its highlight query names each one', () => {
-    const known = new Set([
-      ...jsStrings(GRAMMAR_JS),
-      ...jsStrings(HIGHLIGHTS),
-    ]);
+    const known = new Set([...jsStrings(GRAMMAR_JS), ...jsStrings(HIGHLIGHTS)]);
     expect(
       missing(words, known),
       'neither grammar.js nor queries/highlights.scm mentions these contextual words'
@@ -205,7 +204,10 @@ describe('the VS Code grammar claims no word the lexer does not know', () => {
     ]);
 
     const unknown = grammar.repository.keywords.patterns.flatMap((pattern) =>
-      (pattern.match.replace(/\\./g, ' ').match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])
+      (
+        pattern.match.replace(/\\./g, ' ').match(/[A-Za-z_][A-Za-z0-9_]*/g) ??
+        []
+      )
         .filter((word) => !allowed.has(word))
         .map((word) => `${word} (${pattern.name})`)
     );
@@ -249,7 +251,10 @@ describe('the editors colour hooks, and no decorator (ADR-039)', () => {
   // coloured any `@word` as one, which painted `@deprecated` as meaningful;
   // they now colour exactly the twelve hooks, which stay valid members.
   const textmate = TEXTMATE as {
-    repository: Record<string, { patterns: { name?: string; match?: string }[] }>;
+    repository: Record<
+      string,
+      { patterns: { name?: string; match?: string }[] }
+    >;
   };
 
   it('has no decorator scope in the VS Code grammar', () => {

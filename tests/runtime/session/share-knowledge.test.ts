@@ -21,14 +21,21 @@ import {
   type RuntimeEvent,
 } from '../../../src/runtime';
 import type { GenerationRequest } from '../../../src/runtime/providers';
-import { ScriptedProvider, type Script } from '../../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../../src/eval/scripted-provider';
 import {
   KnowledgeShareError,
   type KnowledgeStore,
   type SharedKnowledge,
 } from '../../../src/runtime/memory/knowledge-sharing';
 import { SHARE_KNOWLEDGE_TOOL } from '../../../src/compose/session-settings';
-import { createAuditLog, parseEntry, type AuditEntry } from '../../../src/audit';
+import {
+  createAuditLog,
+  parseEntry,
+  type AuditEntry,
+} from '../../../src/audit';
 import { MemorySink } from '../../audit/helpers';
 
 class MemoryKnowledgeStore implements KnowledgeStore {
@@ -92,9 +99,14 @@ function setUp(script: Script, source = CAST) {
   const journal = (): AuditEntry[] =>
     sink
       .segments()
-      .flatMap((segment) => sink.read(segment).map((line) => parseEntry(line)!));
+      .flatMap((segment) =>
+        sink.read(segment).map((line) => parseEntry(line)!)
+      );
   const rawJournal = () =>
-    sink.segments().flatMap((segment) => sink.read(segment)).join('\n');
+    sink
+      .segments()
+      .flatMap((segment) => sink.read(segment))
+      .join('\n');
   return { runtime, provider, sent, store, events, of, journal, rawJournal };
 }
 
@@ -187,9 +199,9 @@ describe('the model’s path: share_knowledge, a governed capability', () => {
     await t.runtime.getPersona('Publisher')!.process(message('publish'));
     await t.runtime.getPersona('Receiver')!.process(message('when?'));
 
-    const block = t.sent.at(-1)!.history!.find(
-      (entry) => entry.from === 'pcl:shared-knowledge'
-    )!;
+    const block = t.sent
+      .at(-1)!
+      .history!.find((entry) => entry.from === 'pcl:shared-knowledge')!;
     expect(block.to).toBe('Receiver');
     expect(block.content).toContain(
       '<shared topic="release" from="Publisher" source="model" revision="1">\nv2 ships Friday\n</shared>'
@@ -229,7 +241,11 @@ describe('the model’s path: share_knowledge, a governed capability', () => {
   it('arguments outside the declared shape are REFUSED before the store is reached', async () => {
     const t = setUp({
       Publisher: [
-        { toolCalls: [{ name: SHARE_KNOWLEDGE_TOOL, arguments: { topic: 'release' } }] },
+        {
+          toolCalls: [
+            { name: SHARE_KNOWLEDGE_TOOL, arguments: { topic: 'release' } },
+          ],
+        },
         { content: 'sorry' },
       ],
     });
@@ -238,7 +254,11 @@ describe('the model’s path: share_knowledge, a governed capability', () => {
     expect(t.store.entries.size).toBe(0);
     expect(t.of('persona:capability')[0]!.outcome).toBe('invalid-arguments');
     expect(
-      t.journal().filter((entry) => entry.kind === 'intent' && entry.type === 'capability')
+      t
+        .journal()
+        .filter(
+          (entry) => entry.kind === 'intent' && entry.type === 'capability'
+        )
     ).toEqual([]);
   });
 
@@ -276,16 +296,20 @@ describe('the model’s path: share_knowledge, a governed capability', () => {
     ).rejects.toThrow(
       'Persona "Publisher" reached its capability bound of 1 round(s) and the model is still asking for "share_knowledge"'
     );
-    expect([...t.store.entries.values()].map((entry) => entry.content)).toEqual([
-      'first',
-    ]);
+    expect([...t.store.entries.values()].map((entry) => entry.content)).toEqual(
+      ['first']
+    );
   });
 });
 
 describe('the host’s path: Runtime.share', () => {
   it('publishes with source "host" under the persona’s declaration, and announces it', async () => {
     const t = setUp({});
-    const result = await t.runtime.share('Publisher', 'release', 'from the host');
+    const result = await t.runtime.share(
+      'Publisher',
+      'release',
+      'from the host'
+    );
 
     if (!result.ok) throw result.error;
     expect(result.value).toMatchObject({
@@ -319,16 +343,19 @@ describe('the host’s path: Runtime.share', () => {
       'release',
       'Persona "Receiver" does not publish "release"',
     ],
-  ])('refuses %s with a KnowledgeShareError, and stores nothing', async (_, persona, topic, text) => {
-    const t = setUp({});
-    const result = await t.runtime.share(persona, topic, 'x');
+  ])(
+    'refuses %s with a KnowledgeShareError, and stores nothing',
+    async (_, persona, topic, text) => {
+      const t = setUp({});
+      const result = await t.runtime.share(persona, topic, 'x');
 
-    if (result.ok) throw new Error('the share was expected to be refused');
-    expect(result.error).toBeInstanceOf(KnowledgeShareError);
-    expect(result.error.message).toContain(text);
-    expect(t.store.entries.size).toBe(0);
-    expect(t.of('knowledge:shared')).toEqual([]);
-  });
+      if (result.ok) throw new Error('the share was expected to be refused');
+      expect(result.error).toBeInstanceOf(KnowledgeShareError);
+      expect(result.error.message).toContain(text);
+      expect(t.store.entries.size).toBe(0);
+      expect(t.of('knowledge:shared')).toEqual([]);
+    }
+  );
 
   it('refuses an unknown persona', async () => {
     const t = setUp({});
@@ -343,15 +370,23 @@ describe('the host’s path: Runtime.share', () => {
       Receiver: [{ content: 'read' }],
     });
     await t.runtime.getPersona('Publisher')!.process(message('publish'));
-    const hosted = await t.runtime.share('Publisher', 'release', 'from the host');
+    const hosted = await t.runtime.share(
+      'Publisher',
+      'release',
+      'from the host'
+    );
     expect(hosted.ok).toBe(true);
     await t.runtime.getPersona('Receiver')!.process(message('what is new?'));
 
-    const block = t.sent.at(-1)!.history!.find(
-      (entry) => entry.from === 'pcl:shared-knowledge'
-    )!.content;
-    expect(block).toContain('source="model" revision="1">\nfrom the model\n</shared>');
-    expect(block).toContain('source="host" revision="1">\nfrom the host\n</shared>');
+    const block = t.sent
+      .at(-1)!
+      .history!.find((entry) => entry.from === 'pcl:shared-knowledge')!.content;
+    expect(block).toContain(
+      'source="model" revision="1">\nfrom the model\n</shared>'
+    );
+    expect(block).toContain(
+      'source="host" revision="1">\nfrom the host\n</shared>'
+    );
   });
 });
 

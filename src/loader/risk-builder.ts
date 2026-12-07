@@ -37,7 +37,12 @@ export function buildRisk(
     return shapeError('"risk" must be a mapping with a level', value.span);
   }
 
-  const strings: Partial<Record<(typeof RISK_KEYS)[number], { text: string; span: AST.ASTNode['span'] }>> = {};
+  const strings: Partial<
+    Record<
+      (typeof RISK_KEYS)[number],
+      { text: string; span: AST.ASTNode['span'] }
+    >
+  > = {};
   for (const item of value.entries) {
     if (!(RISK_KEYS as readonly string[]).includes(item.key)) {
       errors.push({

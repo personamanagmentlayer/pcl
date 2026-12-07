@@ -49,7 +49,10 @@ import {
   type OptionSpec,
 } from '../../src/cli/surface';
 import { ArtifactType } from '../../src/registry/interfaces';
-import { SkillCategory, SkillComplexity } from '../../src/registry/skill-metadata';
+import {
+  SkillCategory,
+  SkillComplexity,
+} from '../../src/registry/skill-metadata';
 import {
   reachableFrom,
   readEbnf,
@@ -296,7 +299,9 @@ describe('the vocabularies of commands.ebnf are the table’s', () => {
       for (const [long, values] of uses) {
         const spec = OPTIONS[long]!;
         const option = grammar.find((o) => o.spellings.includes(long))!;
-        expect([...option.spellings].sort(), long).toEqual(spellingsOf(spec).sort());
+        expect([...option.spellings].sort(), long).toEqual(
+          spellingsOf(spec).sort()
+        );
         const expected =
           values !== undefined
             ? [...values].sort()
@@ -353,15 +358,12 @@ describe('the vocabularies of commands.ebnf are the table’s', () => {
     ['skill search', '--category', Object.values(SkillCategory)],
     ['skill search', '--complexity', Object.values(SkillComplexity)],
     ['skill create', '--complexity', Object.values(SkillComplexity)],
-  ] as const)(
-    'pcl %s %s is the runtime enum',
-    (label, long, expected) => {
-      const path = PATHS.find((p) => p.label === label)!;
-      expect([...optionUses(path.spec).get(long)!].sort()).toEqual(
-        [...expected].sort()
-      );
-    }
-  );
+  ] as const)('pcl %s %s is the runtime enum', (label, long, expected) => {
+    const path = PATHS.find((p) => p.label === label)!;
+    expect([...optionUses(path.spec).get(long)!].sort()).toEqual(
+      [...expected].sort()
+    );
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -526,7 +528,10 @@ function documentedInvocations(): {
   ].filter(
     (file) =>
       !HISTORICAL.some((prefix) =>
-        file.slice(ROOT.length + 1).replace(/\\/g, '/').startsWith(prefix)
+        file
+          .slice(ROOT.length + 1)
+          .replace(/\\/g, '/')
+          .startsWith(prefix)
       )
   );
   const invocations: Invocation[] = [];
@@ -585,13 +590,17 @@ function testVectors(): Invocation[] {
   for (const file of filesUnder(join(ROOT, 'tests/cli'), '.ts')) {
     const source = readFileSync(file, 'utf8');
     const lists = [
-      ...source.matchAll(/\[\s*('[^'\n]*'(?:\s*,\s*(?:'[^'\n]*'|[A-Za-z_][\w.]*))*)\s*,?\s*\]/g),
-      ...source.matchAll(/\bcli\(\s*((?:'[^'\n]*'|[A-Za-z_][\w.]*)(?:\s*,\s*(?:'[^'\n]*'|[A-Za-z_][\w.]*))*)\s*,?\s*\)/g),
+      ...source.matchAll(
+        /\[\s*('[^'\n]*'(?:\s*,\s*(?:'[^'\n]*'|[A-Za-z_][\w.]*))*)\s*,?\s*\]/g
+      ),
+      ...source.matchAll(
+        /\bcli\(\s*((?:'[^'\n]*'|[A-Za-z_][\w.]*)(?:\s*,\s*(?:'[^'\n]*'|[A-Za-z_][\w.]*))*)\s*,?\s*\)/g
+      ),
     ];
     for (const match of lists) {
-      const items = [...match[1]!.matchAll(/'([^'\n]*)'|([A-Za-z_][\w.]*)/g)].map(
-        (m) => (m[1] !== undefined ? m[1] : 'ARG')
-      );
+      const items = [
+        ...match[1]!.matchAll(/'([^'\n]*)'|([A-Za-z_][\w.]*)/g),
+      ].map((m) => (m[1] !== undefined ? m[1] : 'ARG'));
       const start = items.findIndex((item) => names.has(item));
       if (start < 0) continue;
       out.push({
@@ -613,7 +622,10 @@ const VALUE_FOR: Readonly<Record<OptionSpec['value'], string>> = {
   choice: '',
 };
 
-function goodValue(spec: OptionSpec, values: readonly string[] | undefined): string[] {
+function goodValue(
+  spec: OptionSpec,
+  values: readonly string[] | undefined
+): string[] {
   if (spec.value === 'none') return [];
   return [values?.[0] ?? VALUE_FOR[spec.value]];
 }
@@ -625,7 +637,10 @@ function minimal(path: CommandPath): string[] {
     if (positional.required) args.push('x.pcl');
   }
   for (const long of path.spec.required ?? []) {
-    args.push(long, ...goodValue(OPTIONS[long]!, optionUses(path.spec).get(long)));
+    args.push(
+      long,
+      ...goodValue(OPTIONS[long]!, optionUses(path.spec).get(long))
+    );
   }
   return args;
 }
@@ -655,14 +670,34 @@ function generatedProbes(): Invocation[] {
       for (const spelling of spellingsOf(spec)) {
         const value = goodValue(spec, values);
         add(`${path.label}: ${spelling}`, [...base, spelling, ...value]);
-        add(`${path.label}: ${spelling} first`, [...path.words, spelling, ...value, ...base.slice(path.words.length)]);
-        add(`${path.label}: ${spelling} before the command`, [spelling, ...value, ...base]);
+        add(`${path.label}: ${spelling} first`, [
+          ...path.words,
+          spelling,
+          ...value,
+          ...base.slice(path.words.length),
+        ]);
+        add(`${path.label}: ${spelling} before the command`, [
+          spelling,
+          ...value,
+          ...base,
+        ]);
       }
       if (!uses.has(spec.long)) continue;
       if (spec.value !== 'none') {
-        add(`${path.label}: ${spec.long} without a value`, [...base, spec.long]);
-        add(`${path.label}: ${spec.long} bogus`, [...base, spec.long, 'bogus-value']);
-        add(`${path.label}: ${spec.long} dash value`, [...base, spec.long, '-x']);
+        add(`${path.label}: ${spec.long} without a value`, [
+          ...base,
+          spec.long,
+        ]);
+        add(`${path.label}: ${spec.long} bogus`, [
+          ...base,
+          spec.long,
+          'bogus-value',
+        ]);
+        add(`${path.label}: ${spec.long} dash value`, [
+          ...base,
+          spec.long,
+          '-x',
+        ]);
       }
       add(`${path.label}: ${spec.long} twice`, [
         ...base,
@@ -675,10 +710,24 @@ function generatedProbes(): Invocation[] {
   }
 
   // The session line, written as the command.
-  for (const start of ['/persona', '@persona', '+Auditor', '-Auditor', '-q', '-v', '--x']) {
+  for (const start of [
+    '/persona',
+    '@persona',
+    '+Auditor',
+    '-Auditor',
+    '-q',
+    '-v',
+    '--x',
+  ]) {
     add(`session line ${start}`, [start, 'status', '--file', 'team.pcl']);
   }
-  add('session words with a dash', ['cmd', '/persona', '-Auditor', '-v', '--json']);
+  add('session words with a dash', [
+    'cmd',
+    '/persona',
+    '-Auditor',
+    '-v',
+    '--json',
+  ]);
   add('pcl alone', []);
   add('--version', ['--version']);
   add('--version with a command', ['--version', 'check', 'x.pcl']);
@@ -703,15 +752,22 @@ describe('commands.ebnf is the language parseArgv reads', () => {
     expect(EXAMPLES.length).toBeGreaterThanOrEqual(40);
     expect(VECTORS.length).toBeGreaterThanOrEqual(30);
     expect(PROBES.length).toBeGreaterThanOrEqual(3000);
-    expect(DOCUMENTED.unmatched, 'NOT_INVOCATIONS that no longer exist').toEqual([]);
+    expect(
+      DOCUMENTED.unmatched,
+      'NOT_INVOCATIONS that no longer exist'
+    ).toEqual([]);
   });
 
   it.each(
-    [...DOCUMENTED.invocations, ...EXAMPLES].map((i) => [i.origin, i.args] as const)
+    [...DOCUMENTED.invocations, ...EXAMPLES].map(
+      (i) => [i.origin, i.args] as const
+    )
   )('documented: %s', (_origin, args) => {
     const parsed = parseArgv(args);
     expect(
-      parsed.kind === 'error' ? `${parsed.code}: ${parsed.message}` : 'accepted',
+      parsed.kind === 'error'
+        ? `${parsed.code}: ${parsed.message}`
+        : 'accepted',
       `pcl ${args.join(' ')}`
     ).toBe('accepted');
     expect(inGrammar(args), `pcl ${args.join(' ')}`).toBe(true);
@@ -720,7 +776,10 @@ describe('commands.ebnf is the language parseArgv reads', () => {
   it('agrees with parseArgv on every vector of tests/cli', () => {
     const disagreements = VECTORS.filter(
       ({ args }) => inGrammar(args) !== expectedVerdict(args)
-    ).map(({ origin, args }) => `${origin}: pcl ${args.join(' ')} — ${describeParse(args)}`);
+    ).map(
+      ({ origin, args }) =>
+        `${origin}: pcl ${args.join(' ')} — ${describeParse(args)}`
+    );
     expect(disagreements).toEqual([]);
   });
 
@@ -737,8 +796,12 @@ describe('commands.ebnf is the language parseArgv reads', () => {
   it('accepts and refuses on both sides of the probe set', () => {
     // A grammar that accepted everything, or nothing, would agree with a
     // parser that did the same; this says the probe set separates them.
-    const accepted = PROBES.filter(({ args }) => parseArgv(args).kind !== 'error');
-    const refused = PROBES.filter(({ args }) => parseArgv(args).kind === 'error');
+    const accepted = PROBES.filter(
+      ({ args }) => parseArgv(args).kind !== 'error'
+    );
+    const refused = PROBES.filter(
+      ({ args }) => parseArgv(args).kind === 'error'
+    );
     expect(accepted.length).toBeGreaterThan(500);
     expect(refused.length).toBeGreaterThan(1000);
   });
@@ -755,7 +818,11 @@ describe('parseArgv refuses what it does not read', () => {
   )('pcl %s %s', (label, long) => {
     const path = PATHS.find((p) => p.label === label)!;
     const spec = OPTIONS[long]!;
-    const parsed = parseArgv([...minimal(path), long, ...goodValue(spec, undefined)]);
+    const parsed = parseArgv([
+      ...minimal(path),
+      long,
+      ...goodValue(spec, undefined),
+    ]);
     expect(parsed.kind === 'error' ? parsed.code : 'accepted').toBe(
       'inapplicable-option'
     );
@@ -778,10 +845,22 @@ describe('parseArgv refuses what it does not read', () => {
     [['repl', 'a.pcl', '--file', 'b.pcl'], 'conflicting-options'],
     [['repl', '--watch'], 'missing-option'],
     [['gen', 'f.pcl', '-t', 'json', '--persona', 'A'], 'conflicting-options'],
-    [['registry', 'export', 'out.json', '--db', 'r.json', '--backend', 'b'], 'conflicting-options'],
-    [['registry', 'init', '--backend', 'json-file', '--host', 'h'], 'conflicting-options'],
-    [['registry', 'init', '--backend', 'memory', '--db', 'r.json'], 'conflicting-options'],
-    [['registry', 'init', '--backend', 'postgres', '--pool-size', '0'], 'invalid-value'],
+    [
+      ['registry', 'export', 'out.json', '--db', 'r.json', '--backend', 'b'],
+      'conflicting-options',
+    ],
+    [
+      ['registry', 'init', '--backend', 'json-file', '--host', 'h'],
+      'conflicting-options',
+    ],
+    [
+      ['registry', 'init', '--backend', 'memory', '--db', 'r.json'],
+      'conflicting-options',
+    ],
+    [
+      ['registry', 'init', '--backend', 'postgres', '--pool-size', '0'],
+      'invalid-value',
+    ],
     [['registry', 'info', 'x', '--version', '1.0.0'], 'misplaced-option'],
     [['registry', 'list', '--sort', 'size'], 'invalid-value'],
     [['registry', 'search', 'q', '--field', 'author'], 'invalid-value'],
@@ -792,7 +871,14 @@ describe('parseArgv refuses what it does not read', () => {
   });
 
   it('keeps every word of a session line, dashes included', () => {
-    const parsed = parseArgv(['cmd', '-Auditor', '-v', '--file', 'team.pcl', '-q']);
+    const parsed = parseArgv([
+      'cmd',
+      '-Auditor',
+      '-v',
+      '--file',
+      'team.pcl',
+      '-q',
+    ]);
     expect(parsed.kind).toBe('command');
     if (parsed.kind !== 'command') return;
     expect(parsed.positionals).toEqual(['-Auditor', '-v']);
@@ -800,7 +886,9 @@ describe('parseArgv refuses what it does not read', () => {
 
     const direct = parseArgv(['-Auditor', '--file', 'team.pcl']);
     expect(direct.kind === 'command' && direct.direct).toBe(true);
-    expect(direct.kind === 'command' && direct.positionals).toEqual(['-Auditor']);
+    expect(direct.kind === 'command' && direct.positionals).toEqual([
+      '-Auditor',
+    ]);
   });
 
   it('checks every file it is given', () => {
@@ -813,8 +901,18 @@ describe('parseArgv refuses what it does not read', () => {
   });
 
   it('keeps every value of a repeatable option, in order', () => {
-    const parsed = parseArgv(['run', 'f.pcl', '--tier', 'a=1', '--tier', 'b=2']);
-    expect(parsed.kind === 'command' && parsed.options.tiers).toEqual(['a=1', 'b=2']);
+    const parsed = parseArgv([
+      'run',
+      'f.pcl',
+      '--tier',
+      'a=1',
+      '--tier',
+      'b=2',
+    ]);
+    expect(parsed.kind === 'command' && parsed.options.tiers).toEqual([
+      'a=1',
+      'b=2',
+    ]);
   });
 
   it('asks before it runs: --help anywhere is help', () => {
@@ -822,6 +920,9 @@ describe('parseArgv refuses what it does not read', () => {
       kind: 'help',
       topic: 'init',
     });
-    expect(parseArgv(['tokenize', '-h'])).toMatchObject({ kind: 'help', topic: 'lex' });
+    expect(parseArgv(['tokenize', '-h'])).toMatchObject({
+      kind: 'help',
+      topic: 'lex',
+    });
   });
 });

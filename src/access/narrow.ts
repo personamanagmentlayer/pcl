@@ -87,7 +87,10 @@ function inheritRule(rule: AccessRule, parent: string): AccessRule {
   };
 }
 
-function inheritBlock(block: AccessKindPolicy, parent: string): AccessKindPolicy {
+function inheritBlock(
+  block: AccessKindPolicy,
+  parent: string
+): AccessKindPolicy {
   return {
     ...inherit(block, parent),
     rules: block.rules.map((rule) => inheritRule(rule, parent)),
@@ -118,7 +121,9 @@ export function narrowAccessPolicy(
     return {
       policy: {
         kinds: parent.kinds.map((block) => inheritBlock(block, parentName)),
-        subjects: parent.subjects.map((subject) => inherit(subject, parentName)),
+        subjects: parent.subjects.map((subject) =>
+          inherit(subject, parentName)
+        ),
         auditValues: parent.auditValues,
       },
       problems: [],

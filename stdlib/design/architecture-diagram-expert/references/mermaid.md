@@ -6,11 +6,11 @@ Mermaid is text that lives next to the Markdown it illustrates. It is reviewed i
 
 ## 1. Versions and what changed (verified 2026-10-18)
 
-| Item | Value | Source |
-|---|---|---|
-| `mermaid` | **12.2.0** (2026-10-13). 12.0.0 shipped 2026-09-10, 11.x lines ended with 11.17.2 | https://registry.npmjs.org/mermaid |
-| `@mermaid-js/mermaid-cli` (`mmdc`) | **12.0.0** (2026-09-24), Node ≥ 22.13, puppeteer ^25 peer | https://registry.npmjs.org/@mermaid-js/mermaid-cli |
-| `@mermaid-js/layout-elk` | 1.0.1. Only needed for the *tiny* build: v12 bundles ELK | https://registry.npmjs.org/@mermaid-js/layout-elk |
+| Item                               | Value                                                                             | Source                                             |
+| ---------------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `mermaid`                          | **12.2.0** (2026-10-13). 12.0.0 shipped 2026-09-10, 11.x lines ended with 11.17.2 | https://registry.npmjs.org/mermaid                 |
+| `@mermaid-js/mermaid-cli` (`mmdc`) | **12.0.0** (2026-09-24), Node ≥ 22.13, puppeteer ^25 peer                         | https://registry.npmjs.org/@mermaid-js/mermaid-cli |
+| `@mermaid-js/layout-elk`           | 1.0.1. Only needed for the _tiny_ build: v12 bundles ELK                          | https://registry.npmjs.org/@mermaid-js/layout-elk  |
 
 **What v12 changed, and why it matters to you** (https://raw.githubusercontent.com/mermaid-js/mermaid/develop/packages/mermaid/CHANGELOG.md):
 
@@ -35,20 +35,20 @@ config:
 
 ## 2. Choose the diagram type
 
-| Need | Mermaid type | Status in 12.2.0 |
-|---|---|---|
-| Boxes and arrows, C4-like, network sketch | `flowchart` | stable — the workhorse |
-| C4 with C4 vocabulary | `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment` | **experimental** |
-| Icon-first cloud picture | `architecture-beta` | beta since v11.1 |
-| Runtime interaction | `sequenceDiagram` | stable |
-| Data model | `erDiagram`, `classDiagram` | stable |
-| Lifecycle | `stateDiagram-v2` | stable |
-| Plans | `gantt`, `timeline`, `kanban` | stable |
-| Strategy | `wardley-beta` (v11.14+), `quadrantChart`, `mindmap` | beta / stable |
-| Use cases | `usecase-beta` (12.0+) | beta |
-| Agent workflows | `agentflow-beta` (12.0+) | beta |
-| Protocol headers | `packet` | stable |
-| Others | `block`, `sankey`, `xychart`, `radar-beta`, `treemap-beta`, `venn-beta`, `ishikawa-beta`, `treeView-beta`, `eventmodeling`, `swimlane-beta`, `cynefin-beta`, `railroad-beta` | see the docs |
+| Need                                      | Mermaid type                                                                                                                                                                 | Status in 12.2.0       |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| Boxes and arrows, C4-like, network sketch | `flowchart`                                                                                                                                                                  | stable — the workhorse |
+| C4 with C4 vocabulary                     | `C4Context` / `C4Container` / `C4Component` / `C4Dynamic` / `C4Deployment`                                                                                                   | **experimental**       |
+| Icon-first cloud picture                  | `architecture-beta`                                                                                                                                                          | beta since v11.1       |
+| Runtime interaction                       | `sequenceDiagram`                                                                                                                                                            | stable                 |
+| Data model                                | `erDiagram`, `classDiagram`                                                                                                                                                  | stable                 |
+| Lifecycle                                 | `stateDiagram-v2`                                                                                                                                                            | stable                 |
+| Plans                                     | `gantt`, `timeline`, `kanban`                                                                                                                                                | stable                 |
+| Strategy                                  | `wardley-beta` (v11.14+), `quadrantChart`, `mindmap`                                                                                                                         | beta / stable          |
+| Use cases                                 | `usecase-beta` (12.0+)                                                                                                                                                       | beta                   |
+| Agent workflows                           | `agentflow-beta` (12.0+)                                                                                                                                                     | beta                   |
+| Protocol headers                          | `packet`                                                                                                                                                                     | stable                 |
+| Others                                    | `block`, `sankey`, `xychart`, `radar-beta`, `treemap-beta`, `venn-beta`, `ishikawa-beta`, `treeView-beta`, `eventmodeling`, `swimlane-beta`, `cynefin-beta`, `railroad-beta` | see the docs           |
 
 No BPMN diagram type is detectable in the 12.2.0 bundle: draw BPMN with a BPMN tool (`references/d2-graphviz-and-others.md`). A process model (`task`, `decision`, `lane`…) still renders as a flowchart (stadium tasks, `((circle))` events, `{diamond}` gateways, lanes as subgraphs) for an informal view next to the `.bpmn`. Note: `classDef end` is a parse error (`end` is reserved), so the generator names that class `endKind`.
 
@@ -184,11 +184,11 @@ architecture-beta
 
 ## 10. Rendering and CI
 
-```
+````
 mmdc -i arch.mmd -o arch.svg -b transparent             # svg | png | pdf by extension, or -e
 mmdc -i README.template.md -o README.md                   # renders every ```mermaid block, rewrites as images
 mmdc -i arch.mmd -o arch.png --size 2000 -s 2 -p puppeteer.json   # --size replaces -w/-H (removed in 12.0.0)
-```
+````
 
 - `-p puppeteer.json` with `{"args":["--no-sandbox"]}` is needed in containers, plus `"executablePath"` when Chromium is pre-installed.
 - Other flags: `-t theme`, `-c config.json`, `-C style.css`, `-I svgId`, `-q`, `-j jobs`, `--no-font-embed`.
@@ -197,37 +197,37 @@ mmdc -i arch.mmd -o arch.png --size 2000 -s 2 -p puppeteer.json   # --size repla
 
 ## 11. Where it renders natively
 
-| Host | Notes |
-|---|---|
-| GitHub | ```` ```mermaid ```` in issues, PRs, wikis and `.md` files. Version unpublished: probe with an `info` block. No custom icon packs. |
-| GitLab | "Mermaid version 11". Self-managed needs CORP header `cross-origin`. PlantUML and Kroki are admin-enabled (https://docs.gitlab.com/user/markdown/). |
-| Azure DevOps wiki | `::: mermaid` or a fence. **`flowchart` is not supported: use `graph`.** Most HTML tags, Font Awesome, long arrows and subgraph links are unsupported. Server 2022.1 ships Mermaid 8.13.9 (https://learn.microsoft.com/azure/devops/project/wiki/markdown-guidance). For Azure DevOps, generate with `graph LR`, plain labels and no subgraph edges. |
-| Docusaurus | `@docusaurus/theme-mermaid` 3.10.2, `markdown: {mermaid: true}`. Resolves to Mermaid 12. |
-| MkDocs Material | `pymdownx.superfences` custom fence. Officially flowchart, sequence, state, class and ER. |
-| Obsidian | Fenced blocks. Version not stated. |
-| Notion, Confluence | Native support not confirmed by official docs. Confluence needs a Marketplace app. Render to SVG and embed. |
+| Host               | Notes                                                                                                                                                                                                                                                                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub             | ` ```mermaid ` in issues, PRs, wikis and `.md` files. Version unpublished: probe with an `info` block. No custom icon packs.                                                                                                                                                                                                                         |
+| GitLab             | "Mermaid version 11". Self-managed needs CORP header `cross-origin`. PlantUML and Kroki are admin-enabled (https://docs.gitlab.com/user/markdown/).                                                                                                                                                                                                  |
+| Azure DevOps wiki  | `::: mermaid` or a fence. **`flowchart` is not supported: use `graph`.** Most HTML tags, Font Awesome, long arrows and subgraph links are unsupported. Server 2022.1 ships Mermaid 8.13.9 (https://learn.microsoft.com/azure/devops/project/wiki/markdown-guidance). For Azure DevOps, generate with `graph LR`, plain labels and no subgraph edges. |
+| Docusaurus         | `@docusaurus/theme-mermaid` 3.10.2, `markdown: {mermaid: true}`. Resolves to Mermaid 12.                                                                                                                                                                                                                                                             |
+| MkDocs Material    | `pymdownx.superfences` custom fence. Officially flowchart, sequence, state, class and ER.                                                                                                                                                                                                                                                            |
+| Obsidian           | Fenced blocks. Version not stated.                                                                                                                                                                                                                                                                                                                   |
+| Notion, Confluence | Native support not confirmed by official docs. Confluence needs a Marketplace app. Render to SVG and embed.                                                                                                                                                                                                                                          |
 
 ## 12. Pitfalls we hit or verified
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| Diagram looks different on GitHub and in CI | v12 defaults (neo, redux-color, ELK) vs older host | Pin `look`, `theme` and `layout` in frontmatter |
-| Parse error on a node | Lowercase `end` as label text | Capitalise or quote it; the generator prefixes reserved ids (`n_end`) |
-| `A---oB` draws a circle end | `o`/`x` right after a link | Add a space; ids starting with `o`/`x` are prefixed by the generator |
-| Label breaks parsing | `"`, `|`, `<`, `>` in text | Quote the label; use `#quot;`, `#124;`, `#lt;`, `#gt;` (base-10 entity codes) |
-| `%%` comment eaten | Comment not on its own line | Keep comments on their own line |
-| architecture-beta render crash "second element with ID" | Two edges between the same pair | One edge per pair |
-| C4 "Expecting 'LBRACE'" | `Node(...)` without children | Use `Container` typed as the device, or give the node children |
-| Typed participant shows its id | `participant x@{...}` without `as` | Add `as Name` |
-| Azure DevOps shows raw text | `flowchart` keyword | Use `graph` |
+| Symptom                                                 | Cause                                              | Fix                                                                   |
+| ------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Diagram looks different on GitHub and in CI             | v12 defaults (neo, redux-color, ELK) vs older host | Pin `look`, `theme` and `layout` in frontmatter                       |
+| Parse error on a node                                   | Lowercase `end` as label text                      | Capitalise or quote it; the generator prefixes reserved ids (`n_end`) |
+| `A---oB` draws a circle end                             | `o`/`x` right after a link                         | Add a space; ids starting with `o`/`x` are prefixed by the generator  |
+| Label breaks parsing                                    | `"`, `                                             | `, `<`, `>` in text                                                   | Quote the label; use `#quot;`, `#124;`, `#lt;`, `#gt;` (base-10 entity codes) |
+| `%%` comment eaten                                      | Comment not on its own line                        | Keep comments on their own line                                       |
+| architecture-beta render crash "second element with ID" | Two edges between the same pair                    | One edge per pair                                                     |
+| C4 "Expecting 'LBRACE'"                                 | `Node(...)` without children                       | Use `Container` typed as the device, or give the node children        |
+| Typed participant shows its id                          | `participant x@{...}` without `as`                 | Add `as Name`                                                         |
+| Azure DevOps shows raw text                             | `flowchart` keyword                                | Use `graph`                                                           |
 
 ## 13. What `archdiagram.py` emits and what round-trips
 
-| Emitter | Output | Lossy on |
-|---|---|---|
-| `mermaid` | Pinned frontmatter, `flowchart`, `accTitle`/`accDescr`, subgraphs for every container, classDefs from the contrast-checked palette, `linkStyle` colours per flow category, legend subgraph | Exact geometry (Mermaid lays out) |
-| `mermaid-c4` | `C4Context/Container/Component/Deployment/Dynamic` by `level` | No legend, no dashed lines (async is in the label only), refuses DFD kinds |
-| `mermaid-arch` | architecture-beta with consistent sides, one edge per pair | Edge labels, protocols, categories |
-| `mermaid-seq` | sequenceDiagram from `step` order | Containment |
+| Emitter        | Output                                                                                                                                                                                     | Lossy on                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `mermaid`      | Pinned frontmatter, `flowchart`, `accTitle`/`accDescr`, subgraphs for every container, classDefs from the contrast-checked palette, `linkStyle` colours per flow category, legend subgraph | Exact geometry (Mermaid lays out)                                          |
+| `mermaid-c4`   | `C4Context/Container/Component/Deployment/Dynamic` by `level`                                                                                                                              | No legend, no dashed lines (async is in the label only), refuses DFD kinds |
+| `mermaid-arch` | architecture-beta with consistent sides, one edge per pair                                                                                                                                 | Edge labels, protocols, categories                                         |
+| `mermaid-seq`  | sequenceDiagram from `step` order                                                                                                                                                          | Containment                                                                |
 
 `archdiagram.py import diagram.mmd` reads a **flowchart** back into the model: node shapes, `[Kind: tech]` labels, subgraphs, edges with labels, dotted = async. Other Mermaid types are not imported.

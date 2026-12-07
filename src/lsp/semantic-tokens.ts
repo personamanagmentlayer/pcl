@@ -158,7 +158,11 @@ function classify(node: AnyNode, tokens: RawToken[]): void {
     }
 
     case 'PersonaReference': {
-      pushPersonaReference(tokens, node as unknown as PersonaReference, 'class');
+      pushPersonaReference(
+        tokens,
+        node as unknown as PersonaReference,
+        'class'
+      );
       break;
     }
 
@@ -243,7 +247,10 @@ function computeTokens(program: Program): RawToken[] {
   return tokens;
 }
 
-function pushAll(builder: SemanticTokensBuilder, tokens: readonly RawToken[]): void {
+function pushAll(
+  builder: SemanticTokensBuilder,
+  tokens: readonly RawToken[]
+): void {
   for (const token of tokens) {
     builder.push(
       token.span.start.line - 1, // Span is 1-based; LSP positions are 0-based.

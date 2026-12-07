@@ -365,7 +365,9 @@ describe('fail closed, in every direction', () => {
       { kind: 'ast-version', signed: '1', runtime: AST_DIGEST_VERSION },
     ]);
     const reason = describeFailure(result.failures[0]!);
-    expect(reason).toContain('signed against AST version 1, this runtime reads 2 — not tampering');
+    expect(reason).toContain(
+      'signed against AST version 1, this runtime reads 2 — not tampering'
+    );
     expect(reason).toContain(
       '`pcl sign <file> --migrate --signer <label> --key-ed25519 <ed25519 private key>`'
     );

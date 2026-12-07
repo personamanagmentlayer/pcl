@@ -22,7 +22,10 @@ const TIMEOUT = 120_000;
 function project(): string {
   const dir = mkdtempSync(join(tmpdir(), 'pcl-watch-'));
   mkdirSync(join(dir, 'src'));
-  writeFileSync(join(dir, 'src', 'p.pcl'), 'persona A {\n  intent: "first"\n}\n');
+  writeFileSync(
+    join(dir, 'src', 'p.pcl'),
+    'persona A {\n  intent: "first"\n}\n'
+  );
   writeFileSync(
     join(dir, 'pcl.json'),
     JSON.stringify({
@@ -49,7 +52,9 @@ function waitFor(
         done();
       } else if (Date.now() - started > TIMEOUT - 10_000) {
         clearInterval(tick);
-        fail(new Error(`timed out waiting for ${pattern} x${count}:\n${read()}`));
+        fail(
+          new Error(`timed out waiting for ${pattern} x${count}:\n${read()}`)
+        );
       }
     }, 100);
   });

@@ -217,7 +217,9 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
       case 'PersonaApprovalDeclaration':
         // ADR-031, written beside its reader: an approval an export dropped
         // would re-import as a persona that runs Deploy with nobody asked.
-        out.approval = approvalToPlain(member as AST.PersonaApprovalDeclaration);
+        out.approval = approvalToPlain(
+          member as AST.PersonaApprovalDeclaration
+        );
         break;
 
       case 'PersonaMemoryDeclaration':
@@ -227,8 +229,11 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
         // re-import as a persona that silently stopped receiving.
         out[member.kind === 'PersonaMemoryDeclaration' ? 'memory' : 'share'] =
           settingEntriesToPlain(
-            (member as AST.PersonaMemoryDeclaration | AST.PersonaShareDeclaration)
-              .entries
+            (
+              member as
+                | AST.PersonaMemoryDeclaration
+                | AST.PersonaShareDeclaration
+            ).entries
           );
         break;
 
@@ -324,7 +329,9 @@ function providersToPlain(block: AST.PersonaProvidersDeclaration): PlainObject {
  * `agent: Persona` or `requester: true`, one mapping per entry keyed by what
  * it gates.
  */
-export function approvalToPlain(decl: AST.PersonaApprovalDeclaration): PlainObject {
+export function approvalToPlain(
+  decl: AST.PersonaApprovalDeclaration
+): PlainObject {
   const duration = (literal: AST.DurationLiteral) =>
     `${literal.value}${literal.unit ?? ''}`;
   const decider = (node: AST.ApprovalDecider, into: PlainObject): void => {
@@ -341,7 +348,8 @@ export function approvalToPlain(decl: AST.PersonaApprovalDeclaration): PlainObje
     }
   };
   const out: PlainObject = {};
-  if (decl.defaultWithin !== null) out.default_within = duration(decl.defaultWithin);
+  if (decl.defaultWithin !== null)
+    out.default_within = duration(decl.defaultWithin);
   if (decl.decider !== null) decider(decl.decider, out);
   out.entries = decl.entries.map((entry) => {
     const plain: PlainObject = { [entry.target.name]: entry.name.name };
@@ -360,7 +368,9 @@ export function accessToPlain(decl: AST.PersonaAccessDeclaration): PlainObject {
     const body: PlainObject = {};
     for (const setting of block.settings) {
       body[setting.name.name] = Array.isArray(setting.value)
-        ? (setting.value as readonly AST.StringLiteral[]).map((item) => item.value)
+        ? (setting.value as readonly AST.StringLiteral[]).map(
+            (item) => item.value
+          )
         : (setting.value as AST.Identifier).name;
     }
     body.rules = block.rules.map(accessRuleToPlain);
@@ -467,8 +477,11 @@ export function interfaceToNative(decl: AST.InterfaceDeclaration): PlainObject {
   for (const member of decl.members) {
     if (member.kind === 'PropertySignature') {
       const name =
-        member.name.kind === 'Identifier' ? member.name.name : member.name.value;
-      properties[name] = `${typeSource(member.type)}${member.optional ? '?' : ''}`;
+        member.name.kind === 'Identifier'
+          ? member.name.name
+          : member.name.value;
+      properties[name] =
+        `${typeSource(member.type)}${member.optional ? '?' : ''}`;
     } else if (member.kind === 'InterfaceContractDeclaration') {
       for (const contract of member.contracts) {
         if (!verify.includes(contract.name)) verify.push(contract.name);

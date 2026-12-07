@@ -47,7 +47,10 @@ function cli(dir: string, ...args: string[]): Promise<Run> {
 
 function project(): string {
   const dir = mkdtempSync(join(tmpdir(), 'pcl-skill-export-'));
-  writeFileSync(join(dir, 'SKILL.md'), writeSkill(FULL_SKILL, 'claude-code').text);
+  writeFileSync(
+    join(dir, 'SKILL.md'),
+    writeSkill(FULL_SKILL, 'claude-code').text
+  );
   return dir;
 }
 
@@ -56,7 +59,16 @@ describe('pcl skill export --format', () => {
     'agentskills writes <dir>/<name>/SKILL.md and names what it omits',
     async () => {
       const dir = project();
-      const run = await cli(dir, 'skill', 'export', 'SKILL.md', '--format', 'agentskills', '-o', '.');
+      const run = await cli(
+        dir,
+        'skill',
+        'export',
+        'SKILL.md',
+        '--format',
+        'agentskills',
+        '-o',
+        '.'
+      );
       expect(run.code, run.stderr).toBe(0);
       const text = readFileSync(join(dir, 'python-expert', 'SKILL.md'), 'utf8');
       expect(text).toContain('allowed-tools: Read Grep Bash(git add:*)');
@@ -72,15 +84,33 @@ describe('pcl skill export --format', () => {
     'pcl writes a skill pcl check accepts, which exports back to a SKILL.md',
     async () => {
       const dir = project();
-      const out = await cli(dir, 'skill', 'export', 'SKILL.md', '--format', 'pcl', '-o', 'skill.pcl');
+      const out = await cli(
+        dir,
+        'skill',
+        'export',
+        'SKILL.md',
+        '--format',
+        'pcl',
+        '-o',
+        'skill.pcl'
+      );
       expect(out.code, out.stderr).toBe(0);
-      expect(readFileSync(join(dir, 'skill.pcl'), 'utf8')).toContain('skill python_expert {');
+      expect(readFileSync(join(dir, 'skill.pcl'), 'utf8')).toContain(
+        'skill python_expert {'
+      );
       expect(out.stderr).toContain('pcl has no spelling for version');
 
       const check = await cli(dir, 'check', 'skill.pcl');
       expect(check.code, check.stdout + check.stderr).toBe(0);
 
-      const back = await cli(dir, 'skill', 'export', 'skill.pcl', '-o', 'back.md');
+      const back = await cli(
+        dir,
+        'skill',
+        'export',
+        'skill.pcl',
+        '-o',
+        'back.md'
+      );
       expect(back.code, back.stderr).toBe(0);
       const skill = parseSkillMd(readFileSync(join(dir, 'back.md'), 'utf8'));
       expect(skill.name).toBe('python-expert');
@@ -94,14 +124,28 @@ describe('pcl skill export --format', () => {
     'refuses a format it does not know, and a skill the format cannot hold',
     async () => {
       const dir = project();
-      const unknown = await cli(dir, 'skill', 'export', 'SKILL.md', '--format', 'yaml');
+      const unknown = await cli(
+        dir,
+        'skill',
+        'export',
+        'SKILL.md',
+        '--format',
+        'yaml'
+      );
       expect(unknown.code).toBe(2);
 
       writeFileSync(
         join(dir, 'Bad.md'),
         writeSkill({ ...FULL_SKILL, name: 'Bad_Name' }, 'claude-code').text
       );
-      const invalid = await cli(dir, 'skill', 'export', 'Bad.md', '--format', 'agentskills');
+      const invalid = await cli(
+        dir,
+        'skill',
+        'export',
+        'Bad.md',
+        '--format',
+        'agentskills'
+      );
       expect(invalid.code).toBe(1);
       expect(invalid.stderr).toContain('Invalid skill name');
     },

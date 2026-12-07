@@ -12,13 +12,13 @@ _Read when you want diagram-as-code with better layout than Mermaid (D2), a grap
 
 **Do not choose D2** when the destination renders Markdown natively (GitHub won't render D2), or when people will edit by hand.
 
-| Fact | Value | Source |
-|---|---|---|
-| Latest | **v0.9.0** (2026-09-07). **TALA is open source and bundled** (`--layout=tala`, no key). About 10× faster SVG rendering. PNG/PDF/PPTX/GIF without Playwright | https://d2lang.com/releases/0.9.0 |
-| Earlier | 0.8.2 (native Go Dagre/ELK, GIF export); 0.7.x (`c4-person`, **legends**, `d2 validate`, ASCII output, `cross` arrowhead) | https://github.com/terrastruct/d2/releases |
-| Licence | MPL-2.0. Module path is now `github.com/d2lang/d2` | LICENSE.txt |
-| Layout engines | `dagre` (default), `elk`, `tala`; `d2 layout` lists them | https://d2lang.com/tour/layouts/ |
-| Themes | Light: 0 Neutral Default, 1 Neutral Grey, 3 Flagship, 4 Cool Classics, 5 Mixed Berry Blue, 6 Grape Soda, 7 Aubergine, **8 Colorblind Clear**, 100–105, 300 Terminal, 301 Terminal Grayscale, 302 Origami, **303 C4**. Dark: 200, 201 | d2themes catalog |
+| Fact           | Value                                                                                                                                                                                                                                | Source                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------ |
+| Latest         | **v0.9.0** (2026-09-07). **TALA is open source and bundled** (`--layout=tala`, no key). About 10× faster SVG rendering. PNG/PDF/PPTX/GIF without Playwright                                                                          | https://d2lang.com/releases/0.9.0          |
+| Earlier        | 0.8.2 (native Go Dagre/ELK, GIF export); 0.7.x (`c4-person`, **legends**, `d2 validate`, ASCII output, `cross` arrowhead)                                                                                                            | https://github.com/terrastruct/d2/releases |
+| Licence        | MPL-2.0. Module path is now `github.com/d2lang/d2`                                                                                                                                                                                   | LICENSE.txt                                |
+| Layout engines | `dagre` (default), `elk`, `tala`; `d2 layout` lists them                                                                                                                                                                             | https://d2lang.com/tour/layouts/           |
+| Themes         | Light: 0 Neutral Default, 1 Neutral Grey, 3 Flagship, 4 Cool Classics, 5 Mixed Berry Blue, 6 Grape Soda, 7 Aubergine, **8 Colorblind Clear**, 100–105, 300 Terminal, 301 Terminal Grayscale, 302 Origami, **303 C4**. Dark: 200, 201 | d2themes catalog                           |
 
 Verified rendering (D2 WASM build, ELK layout, legend):
 
@@ -71,7 +71,7 @@ shop.api -> shop.bus: "Publishes OrderPlaced\n[Kafka/TLS]" {style.stroke-dash: 5
 
 - **Containers are nesting or dot paths** (`shop.api`). Edges reference full paths.
 - **Shapes:** rectangle, square, page, parallelogram, document, cylinder, queue, package, step, callout, stored_data, person, c4-person, diamond, oval, circle, hexagon, cloud. Special shapes: `sql_table`, `class`, `sequence_diagram`, `image`.
-- **`shape: person` draws its label *below* the figure, on the canvas.** A white label (the usual "white on dark fill") becomes invisible. We hit this and fixed it: the person class uses a dark `font-color`.
+- **`shape: person` draws its label _below_ the figure, on the canvas.** A white label (the usual "white on dark fill") becomes invisible. We hit this and fixed it: the person class uses a dark `font-color`.
 - **Legend:** `vars.d2-legend` holds sample shapes and connections. They do not appear in the diagram (D5).
 - **Titles:** a `text` shape `near: top-center` is reliable. A Markdown title with a `##` heading was clipped in one of our renders.
 - **Icons:** `icon: https://icons.terrastruct.com/…` on any shape, or `shape: image` for icon-only nodes. D2 0.7 adds connection icons.
@@ -111,16 +111,16 @@ Other flags: `--dark-theme`, `--scale`, `--center`, `--bundle`, `--timeout`, `--
 
 **Engines:**
 
-| Engine | Layout |
-|---|---|
-| `dot` | Hierarchical — the one for architecture |
-| `neato` | Spring model |
-| `fdp` | Force-directed |
-| `sfdp` | Scalable force-directed |
-| `circo` | Circular |
-| `twopi` | Radial |
-| `osage` | Clustered |
-| `patchwork` | Treemap |
+| Engine      | Layout                                  |
+| ----------- | --------------------------------------- |
+| `dot`       | Hierarchical — the one for architecture |
+| `neato`     | Spring model                            |
+| `fdp`       | Force-directed                          |
+| `sfdp`      | Scalable force-directed                 |
+| `circo`     | Circular                                |
+| `twopi`     | Radial                                  |
+| `osage`     | Clustered                               |
+| `patchwork` | Treemap                                 |
 
 **Rules and verified pitfalls:**
 
@@ -180,7 +180,7 @@ with Diagram("Orders on AWS", show=False, direction="LR", filename="orders", out
 **Limits:**
 
 - It draws **no legend**: add one, or explain the icons in text (D5).
-- Its icons carry the type, but labels must still say what the box *is for* (D3).
+- Its icons carry the type, but labels must still say what the box _is for_ (D3).
 - Layout is Graphviz `dot`, with no manual positioning.
 
 ## 4. Eraser (eraser.io)
@@ -212,21 +212,21 @@ One HTTP API that renders PlantUML, C4-PlantUML, Structurizr, D2, Mermaid, Graph
 
 ## 8. Interactive and collaborative modelling SaaS (status only)
 
-| Tool | Verified status |
-|---|---|
-| **Ilograph** | Interactive, zoomable diagrams-as-code with "perspectives" and "contexts". Web, desktop, Confluence Cloud (https://www.ilograph.com/) |
-| **IcePanel** | Collaborative C4 modelling in the browser: one model, many diagrams, flows, REST API, AI integrations (https://icepanel.io/) |
-| **Cloudcraft** | Acquired by Datadog (2022). "Live" cloud diagrams from accounts |
-| **Gaphor** | 3.3.2, open-source UML/SysML modeller (PyPI) |
+| Tool           | Verified status                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ilograph**   | Interactive, zoomable diagrams-as-code with "perspectives" and "contexts". Web, desktop, Confluence Cloud (https://www.ilograph.com/) |
+| **IcePanel**   | Collaborative C4 modelling in the browser: one model, many diagrams, flows, REST API, AI integrations (https://icepanel.io/)          |
+| **Cloudcraft** | Acquired by Datadog (2022). "Live" cloud diagrams from accounts                                                                       |
+| **Gaphor**     | 3.3.2, open-source UML/SysML modeller (PyPI)                                                                                          |
 
 Lucidchart, Miro, Visual Paradigm, Sparx EA, yEd, Hava and Brainboard were not verified in this session. Do not state their features from memory.
 
 ## 9. Small notations
 
-| Tool | Status | Use |
-|---|---|---|
-| **Pikchr** | PIC-like language; Kroki renders it | Precise small technical figures |
-| **nomnoml** | 1.7.0, low activity since 2024-12 | Quick UML-ish sketches |
-| **Markmap** | 0.18.12 (2025-06-12) | Mind maps from Markdown |
+| Tool        | Status                              | Use                             |
+| ----------- | ----------------------------------- | ------------------------------- |
+| **Pikchr**  | PIC-like language; Kroki renders it | Precise small technical figures |
+| **nomnoml** | 1.7.0, low activity since 2024-12   | Quick UML-ish sketches          |
+| **Markmap** | 0.18.12 (2025-06-12)                | Mind maps from Markdown         |
 
 None of them is a good long-term home for architecture diagrams. Prefer Mermaid or D2.

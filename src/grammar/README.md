@@ -29,8 +29,8 @@ Nothing — a static text file.
 
 ## Key files
 
-| file       | lines | what it does |
-| ---------- | ----- | ------------ |
+| file       | lines | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pcl.ebnf` | 1100  | 1 lexical grammar (comments, words and their classification, the complete keyword and reserved-word sets, strings, templates, numbers, operators, the command prefix); 2 token classes; 3 file, imports, exports, modules; 4 persona and every persona block; 5 team and merge modes; 6 router; 7 workflow, step operators by binding strength, runtime conditions; 8 skill; 9 `capability` and `fn`; 10 types; 11 values; 12 the parse-only surface and the diagnostic each form receives. |
 
 ## Tests
@@ -39,7 +39,7 @@ Nothing — a static text file.
 
 - **well-formed** — every referenced rule defined once, every rule reachable from a root, the token-level grammar never reaching a character-level rule, every token class bound;
 - **vocabularies** — `keyword`, `reserved_word`, `hook_name`, `duration_unit`, `access_predicate`, `merge_mode_name`, `risk_level` and the retry backoffs equal `KEYWORDS`, `RESERVED`, `HOOK_TYPES`, `DURATION_UNITS`, `ACCESS_PREDICATES`, `MERGE_MODES`, `RISK_SPELLINGS` and `SUPPORTED_BACKOFF_STRATEGIES`; each `comparison_operator` and `condition_function` is checked against the parser and analyzer;
-- **the parser's language** — every `.pcl` under `examples/` and `docs/examples/`, and every ```` ```pcl ```` block of `docs/` (370 samples on 2026-12-07): what parses is in `parsed_file`, what parses and compiles is in `pcl_file`, what the analyzer refuses as a form is not; plus accepted, refused and unparsed probes.
+- **the parser's language** — every `.pcl` under `examples/` and `docs/examples/`, and every ` ```pcl ` block of `docs/` (370 samples on 2026-12-07): what parses is in `parsed_file`, what parses and compiles is in `pcl_file`, what the analyzer refuses as a form is not; plus accepted, refused and unparsed probes.
 
 A parser change that is not reflected here fails that test. Mutating the grammar — dropping `||`, a keyword, the `=` property form, or admitting statements into `pcl_file` — fails it (9, 1, 32 and 27 failures respectively, measured 2026-12-07).
 

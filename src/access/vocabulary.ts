@@ -195,13 +195,14 @@ export const BUILTIN_RESOLVERS: Readonly<
  * property check: a resolver id is a file's word, and `constructor` must not
  * find `Object.prototype`.
  */
-export function builtinResolverKinds(id: string): readonly ResourceKind[] | null {
+export function builtinResolverKinds(
+  id: string
+): readonly ResourceKind[] | null {
   return Object.prototype.hasOwnProperty.call(BUILTIN_RESOLVERS, id)
     ? BUILTIN_RESOLVERS[id]!
     : null;
 }
 
 /** The ids of the shipped resolvers, sorted. */
-export const BUILTIN_RESOLVER_IDS: readonly string[] = Object.keys(
-  BUILTIN_RESOLVERS
-).sort();
+export const BUILTIN_RESOLVER_IDS: readonly string[] =
+  Object.keys(BUILTIN_RESOLVERS).sort();

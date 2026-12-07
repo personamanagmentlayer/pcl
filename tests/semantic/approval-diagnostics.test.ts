@@ -99,7 +99,9 @@ describe('E_SEMANTIC_117 — an approval with no timeout anywhere', () => {
           "Persona 'Releaser' puts capability Deploy under approval with no timeout anywhere",
       },
     ]);
-    expect(raw[0]!.message).toContain('PCL never chooses how long a decider has');
+    expect(raw[0]!.message).toContain(
+      'PCL never chooses how long a decider has'
+    );
   });
 
   it('refuses a workflow step when the project declares none, at the step', () => {
@@ -119,9 +121,12 @@ describe('E_SEMANTIC_117 — an approval with no timeout anywhere', () => {
 
   it('accepts the entry when the project declares a timeout', () => {
     expect(
-      compile(releaser('approval { role("release-manager") capability Deploy }'), {
-        approvalDefaultWithinMs: 60_000,
-      }).errors
+      compile(
+        releaser('approval { role("release-manager") capability Deploy }'),
+        {
+          approvalDefaultWithinMs: 60_000,
+        }
+      ).errors
     ).toEqual([]);
   });
 
@@ -159,7 +164,9 @@ describe('E_SEMANTIC_117 — an approval with no timeout anywhere', () => {
       capabilities: new Map([['Deploy', async () => ({ ok: true })]]),
     });
     runtime.load(
-      program(releaser('approval { role("release-manager") capability Deploy }'))
+      program(
+        releaser('approval { role("release-manager") capability Deploy }')
+      )
     );
     expect(runtime.getPersona('Releaser')).toBeDefined();
   });
@@ -272,10 +279,14 @@ describe('E_SEMANTIC_094 — a persona approval timeout outside 1s…24h', () =>
     expect(() =>
       runtime.load(
         program(
-          releaser('approval { role("release-manager") capability Deploy within 48h }')
+          releaser(
+            'approval { role("release-manager") capability Deploy within 48h }'
+          )
         )
       )
-    ).toThrow('Persona "Releaser": within 48h is outside 1s…24h (E_SEMANTIC_094).');
+    ).toThrow(
+      'Persona "Releaser": within 48h is outside 1s…24h (E_SEMANTIC_094).'
+    );
     expect(runtime.getPersona('Releaser')).toBeUndefined();
   });
 
@@ -309,7 +320,9 @@ describe('E_SEMANTIC_097 — a workflow step timeout outside 1s…24h', () => {
     expect(() =>
       runtime.load(
         program(
-          workflow('Writer -> approval("release", 48h, role("release-manager"))')
+          workflow(
+            'Writer -> approval("release", 48h, role("release-manager"))'
+          )
         )
       )
     ).toThrow(
@@ -321,7 +334,9 @@ describe('E_SEMANTIC_097 — a workflow step timeout outside 1s…24h', () => {
     const runtime = createRuntime({ approvals: APPROVER });
     expect(() =>
       runtime.load(
-        program(workflow('Writer -> approval("release", 30m, role("bob@corp.io"))'))
+        program(
+          workflow('Writer -> approval("release", 30m, role("bob@corp.io"))')
+        )
       )
     ).toThrow(
       'Workflow "W" holds at approval("release"): role("bob@corp.io") names a person, not a function (E_SEMANTIC_118).'
@@ -372,9 +387,7 @@ describe('E_SEMANTIC_119 — an approval with no role', () => {
   });
 
   it('refuses a workflow step with no role, at the step', () => {
-    const { errors } = compile(
-      workflow('Writer -> approval("release", 30m)')
-    );
+    const { errors } = compile(workflow('Writer -> approval("release", 30m)'));
     expect(errors).toEqual([
       {
         code: 'E_SEMANTIC_119',

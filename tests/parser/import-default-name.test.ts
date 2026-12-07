@@ -29,7 +29,10 @@ describe('default import, refused on its name in every case', () => {
       );
       expect(refused).toHaveLength(1);
       expect(
-        source.slice(refused[0]!.span!.start.offset, refused[0]!.span!.end.offset)
+        source.slice(
+          refused[0]!.span!.start.offset,
+          refused[0]!.span!.end.offset
+        )
       ).toBe(name);
     }
   );

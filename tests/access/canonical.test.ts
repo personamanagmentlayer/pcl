@@ -33,7 +33,9 @@ const WINDOWS_CI = { platform: 'windows', pathCase: 'insensitive' } as const;
 
 function value<T extends { ok: boolean }>(result: T): string {
   if (!result.ok) {
-    throw new Error(`expected a canonical value, got: ${(result as unknown as { reason: string }).reason}`);
+    throw new Error(
+      `expected a canonical value, got: ${(result as unknown as { reason: string }).reason}`
+    );
   }
   return (result as unknown as { value: { value: string } }).value.value;
 }
@@ -72,7 +74,9 @@ describe('canonicalPath — posix', () => {
   it('NFC and NFD spellings of one name are one path', () => {
     const nfd = '/srv/cafe\u0301';
     const nfc = '/srv/caf\u00e9';
-    expect(value(canonicalPath(nfd, POSIX))).toBe(value(canonicalPath(nfc, POSIX)));
+    expect(value(canonicalPath(nfd, POSIX))).toBe(
+      value(canonicalPath(nfc, POSIX))
+    );
   });
 
   it.each([
@@ -93,7 +97,9 @@ describe('canonicalPath — posix', () => {
   it('refuses a value that is not a string, and a too-long one unread', () => {
     expect(reason(canonicalPath(42, POSIX))).toMatch(/string/);
     expect(reason(canonicalPath(null, POSIX))).toMatch(/string/);
-    expect(reason(canonicalPath(`/${'a'.repeat(MAX_RESOURCE_CHARS)}`, POSIX))).toMatch(/longer than/);
+    expect(
+      reason(canonicalPath(`/${'a'.repeat(MAX_RESOURCE_CHARS)}`, POSIX))
+    ).toMatch(/longer than/);
   });
 });
 
@@ -120,8 +126,28 @@ describe('canonicalPath — windows (Win32 naming rules)', () => {
     ['srv', /not an absolute path/],
     [`C:${B}..`, /escapes above/],
     // Reserved device names, with and without an extension, any case.
-    ...['CON', 'con', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'lpt9', 'COM0', 'CON.txt', 'nul.tar.gz', 'CONIN$', 'conout$', 'COM¹'].map(
-      (name) => [`C:${B}x${B}${name}`, /reserved Windows device name/] as [string, RegExp]
+    ...[
+      'CON',
+      'con',
+      'PRN',
+      'AUX',
+      'NUL',
+      'COM1',
+      'COM9',
+      'LPT1',
+      'lpt9',
+      'COM0',
+      'CON.txt',
+      'nul.tar.gz',
+      'CONIN$',
+      'conout$',
+      'COM¹',
+    ].map(
+      (name) =>
+        [`C:${B}x${B}${name}`, /reserved Windows device name/] as [
+          string,
+          RegExp,
+        ]
     ),
     // Trailing dot and space: the OS strips them, so two names reach one file.
     [`C:${B}secret.txt.`, /ends with a dot or a space/],
@@ -152,7 +178,9 @@ describe('canonicalPath — windows (Win32 naming rules)', () => {
   });
 
   it('a windows path read as posix is refused, not reinterpreted', () => {
-    expect(reason(canonicalPath(`C:${B}x`, POSIX))).toMatch(/not an absolute path/);
+    expect(reason(canonicalPath(`C:${B}x`, POSIX))).toMatch(
+      /not an absolute path/
+    );
   });
 });
 
@@ -213,11 +241,19 @@ describe('canonicalHost', () => {
   });
 
   it('formats IPv6 per RFC 5952 and round-trips it', () => {
-    for (const text of ['2001:db8::1', 'fe80::', '::', '1:0:0:1:0:0:0:1', '2001:db8:0:0:1:0:0:1']) {
+    for (const text of [
+      '2001:db8::1',
+      'fe80::',
+      '::',
+      '1:0:0:1:0:0:0:1',
+      '2001:db8:0:0:1:0:0:1',
+    ]) {
       const parsed = parseIpv6(text)!;
       expect(parseIpv6(formatIp(parsed))).toEqual(parsed);
     }
-    expect(formatIp(parseIpv6('2001:db8:0:0:1:0:0:1')!)).toBe('2001:db8::1:0:0:1');
+    expect(formatIp(parseIpv6('2001:db8:0:0:1:0:0:1')!)).toBe(
+      '2001:db8::1:0:0:1'
+    );
     expect(formatIp(parseIpv6('1:0:0:1:0:0:0:1')!)).toBe('1:0:0:1::1');
   });
 });
@@ -279,8 +315,12 @@ describe('canonicalUrl', () => {
   });
 
   it('refuses a scheme outside the declared protocol set', () => {
-    expect(reason(canonicalUrl('ftp://acme.com/', { allowedSchemes: ['https'] }))).toMatch(/outside this persona's protocol set/);
-    expect(value(canonicalUrl('https://acme.com/', { allowedSchemes: ['https'] }))).toBe('https://acme.com/');
+    expect(
+      reason(canonicalUrl('ftp://acme.com/', { allowedSchemes: ['https'] }))
+    ).toMatch(/outside this persona's protocol set/);
+    expect(
+      value(canonicalUrl('https://acme.com/', { allowedSchemes: ['https'] }))
+    ).toBe('https://acme.com/');
   });
 });
 
@@ -290,7 +330,10 @@ describe('canonicalUrl', () => {
 
 describe('the other resource types', () => {
   it('port: an integer 1..65535, never coerced', () => {
-    expect(canonicalPort(443)).toEqual({ ok: true, value: { kind: 'port', value: 443 } });
+    expect(canonicalPort(443)).toEqual({
+      ok: true,
+      value: { kind: 'port', value: 443 },
+    });
     for (const bad of ['443', 0, 65_536, 1.5, -1, null, NaN]) {
       expect(canonicalPort(bad).ok).toBe(false);
     }
@@ -314,12 +357,17 @@ describe('the other resource types', () => {
     expect(value(canonicalEndpoint(raw))).toBe(expected);
   });
 
-  it.each(['::1:80', 'a.com:99999', 'a.com:0', 'a.com/x', 'a.com:x', '[::1', 'user@a.com:1'])(
-    'endpoint refuses %j',
-    (raw) => {
-      expect(canonicalEndpoint(raw).ok).toBe(false);
-    }
-  );
+  it.each([
+    '::1:80',
+    'a.com:99999',
+    'a.com:0',
+    'a.com/x',
+    'a.com:x',
+    '[::1',
+    'user@a.com:1',
+  ])('endpoint refuses %j', (raw) => {
+    expect(canonicalEndpoint(raw).ok).toBe(false);
+  });
 
   it('resource: NFC and a length bound only', () => {
     expect(value(canonicalResource('PROJ-1'))).toBe('PROJ-1');
@@ -329,8 +377,12 @@ describe('the other resource types', () => {
   });
 
   it('topic: a label from the declared vocabulary, never a new one', () => {
-    expect(value(canonicalTopic('billing', ['billing', 'security']))).toBe('billing');
-    expect(reason(canonicalTopic('weather', ['billing']))).toMatch(/not in the declared vocabulary/);
+    expect(value(canonicalTopic('billing', ['billing', 'security']))).toBe(
+      'billing'
+    );
+    expect(reason(canonicalTopic('weather', ['billing']))).toMatch(
+      /not in the declared vocabulary/
+    );
     expect(canonicalTopic('Billing', ['billing']).ok).toBe(false);
   });
 });
@@ -351,10 +403,44 @@ function generator(seed: number): () => number {
   };
 }
 
-const PATH_PIECES = ['a', 'B', '..', '.', '', 'x y', 'caf\u00e9', 'cafe\u0301', '%2e%2e', 'é', 'ß', 'İ', '~', 'a.b', 'CON', 'x~1'];
-const HOST_PIECES = ['acme', 'ACME', 'com', 'xn--bcher-kva', 'bücher', '127', '0x7f', '1', '0', '255', 'localhost', 'a-b'];
+const PATH_PIECES = [
+  'a',
+  'B',
+  '..',
+  '.',
+  '',
+  'x y',
+  'caf\u00e9',
+  'cafe\u0301',
+  '%2e%2e',
+  'é',
+  'ß',
+  'İ',
+  '~',
+  'a.b',
+  'CON',
+  'x~1',
+];
+const HOST_PIECES = [
+  'acme',
+  'ACME',
+  'com',
+  'xn--bcher-kva',
+  'bücher',
+  '127',
+  '0x7f',
+  '1',
+  '0',
+  '255',
+  'localhost',
+  'a-b',
+];
 
-function fuzzPath(random: () => number, separator: string, root: string): string {
+function fuzzPath(
+  random: () => number,
+  separator: string,
+  root: string
+): string {
   const length = 1 + Math.floor(random() * 7);
   const parts: string[] = [];
   for (let i = 0; i < length; i++) {
@@ -383,7 +469,11 @@ describe('canon(canon(x)) === canon(x) — a non-idempotent canonicaliser is a b
         const raw =
           options.platform === 'posix'
             ? fuzzPath(random, '/', '/')
-            : fuzzPath(random, random() < 0.5 ? B : '/', random() < 0.5 ? 'c:\\' : 'D:/');
+            : fuzzPath(
+                random,
+                random() < 0.5 ? B : '/',
+                random() < 0.5 ? 'c:\\' : 'D:/'
+              );
         const once = canonicalPath(raw, options);
         if (!once.ok) continue;
         const twice = canonicalPath(once.value.value, options);
@@ -456,7 +546,9 @@ describe('differential: lexical resolution agrees with node:path', () => {
       }
       expect(ours.ok).toBe(true);
       if (ours.ok) {
-        expect(ours.value.value.normalize('NFC')).toBe(posix.resolve(raw).normalize('NFC'));
+        expect(ours.value.value.normalize('NFC')).toBe(
+          posix.resolve(raw).normalize('NFC')
+        );
         compared++;
       }
     }

@@ -291,9 +291,9 @@ describe('a built-in mode written with arguments', () => {
   });
 
   it('accepts rounds and consensus on debate — the two it applies (D13)', () => {
-    expect(errorsOf(team('  merge: debate(rounds: 3, consensus: 0.7)'))).toEqual(
-      []
-    );
+    expect(
+      errorsOf(team('  merge: debate(rounds: 3, consensus: 0.7)'))
+    ).toEqual([]);
   });
 
   it('refuses rounds and consensus on a mode that neither revises nor agrees', () => {

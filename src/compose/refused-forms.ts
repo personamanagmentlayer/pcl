@@ -277,7 +277,10 @@ function spanFrom(first: Span, last: Span): Span {
 }
 
 /** A member of an interface body, refused by form (ADR-040 D5), or none. */
-function interfaceMemberRefusalOf(node: Node, iface: string): RefusedForm | null {
+function interfaceMemberRefusalOf(
+  node: Node,
+  iface: string
+): RefusedForm | null {
   const member = nameOf(node.name).join('::');
   if (node.kind === 'IndexSignature') {
     return interfaceMemberRefusal('index-signature', iface, '', node.span);
@@ -286,9 +289,10 @@ function interfaceMemberRefusalOf(node: Node, iface: string): RefusedForm | null
     return interfaceMemberRefusal('bare-method', iface, member, node.span);
   }
   if (node.kind === 'PropertySignature' && node.readonly === true) {
-    const name = isNode(node.name) && node.name.kind === 'StringLiteral'
-      ? String(node.name.value)
-      : member;
+    const name =
+      isNode(node.name) && node.name.kind === 'StringLiteral'
+        ? String(node.name.value)
+        : member;
     return interfaceMemberRefusal('readonly', iface, name, node.span);
   }
   return null;

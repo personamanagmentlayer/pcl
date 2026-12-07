@@ -36,7 +36,10 @@ import {
 const T0 = Date.UTC(2026, 9, 18, 12, 0, 0);
 const DAY = 24 * 60 * 60 * 1000;
 
-type Draft = Omit<MemoryEntry, 'id' | 'timestamp' | 'accessCount' | 'lastAccessed'>;
+type Draft = Omit<
+  MemoryEntry,
+  'id' | 'timestamp' | 'accessCount' | 'lastAccessed'
+>;
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   return {
@@ -66,7 +69,10 @@ class RecordingPersistence implements MemoryPersistence {
   save(persona: string, entries: readonly MemoryEntry[]): void {
     this.calls.push(`save:${persona}`);
     if (this.failSave) throw this.failSave;
-    this.files.set(persona, entries.map((e) => ({ ...e })));
+    this.files.set(
+      persona,
+      entries.map((e) => ({ ...e }))
+    );
   }
   remove(persona: string): boolean {
     this.calls.push(`remove:${persona}`);
@@ -92,7 +98,10 @@ describe('configuration', () => {
   it('opens no timer: nothing ages on the wall clock', () => {
     vi.useFakeTimers();
     try {
-      const storage = new MemoryStorage({ ttl: DAY }, new RecordingPersistence());
+      const storage = new MemoryStorage(
+        { ttl: DAY },
+        new RecordingPersistence()
+      );
       storage.store(draft());
       expect(vi.getTimerCount()).toBe(0);
     } finally {
@@ -139,7 +148,11 @@ describe('store', () => {
     const stored: MemoryEntry[] = [];
     for (let i = 0; i < 10; i++) {
       clock.at = T0 + i;
-      stored.push(storage.store(draft({ content: `e${i}`, importance: i === 3 ? 0.1 : 0.5 })));
+      stored.push(
+        storage.store(
+          draft({ content: `e${i}`, importance: i === 3 ? 0.1 : 0.5 })
+        )
+      );
     }
     clock.at = T0 + 10;
 
@@ -149,7 +162,15 @@ describe('store', () => {
     // then the oldest of equal importance (e0).
     const kept = storage.retrieve({ personaId: 'Analyst', sortOrder: 'asc' });
     expect(kept.map((e) => e.content)).toEqual([
-      'e1', 'e2', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9', 'e10',
+      'e1',
+      'e2',
+      'e4',
+      'e5',
+      'e6',
+      'e7',
+      'e8',
+      'e9',
+      'e10',
     ]);
   });
 
@@ -171,10 +192,29 @@ describe('retrieve', () => {
       clock.at = T0 + offset;
       return storage.store(draft(d));
     };
-    const fact = at(0, { content: 'fact', type: 'fact', importance: 0.2, tags: ['a'] });
-    const pref = at(1_000, { content: 'pref', type: 'preference', importance: 0.9, tags: ['b'] });
-    const skill = at(2_000, { content: 'skill', type: 'skill', importance: 0.5, tags: ['a', 'c'] });
-    const other = at(3_000, { personaId: 'Critic', content: 'other', importance: 0.7 });
+    const fact = at(0, {
+      content: 'fact',
+      type: 'fact',
+      importance: 0.2,
+      tags: ['a'],
+    });
+    const pref = at(1_000, {
+      content: 'pref',
+      type: 'preference',
+      importance: 0.9,
+      tags: ['b'],
+    });
+    const skill = at(2_000, {
+      content: 'skill',
+      type: 'skill',
+      importance: 0.5,
+      tags: ['a', 'c'],
+    });
+    const other = at(3_000, {
+      personaId: 'Critic',
+      content: 'other',
+      importance: 0.7,
+    });
     clock.at = T0 + 10_000;
     return { storage, clock, fact, pref, skill, other };
   }
@@ -205,29 +245,33 @@ describe('retrieve', () => {
   it('filters by one type or several', () => {
     const { storage } = populated();
 
-    expect(contents(storage.retrieve({ personaId: 'Analyst', type: 'skill' }))).toEqual(['skill']);
     expect(
-      contents(storage.retrieve({ personaId: 'Analyst', type: ['fact', 'preference'] }))
+      contents(storage.retrieve({ personaId: 'Analyst', type: 'skill' }))
+    ).toEqual(['skill']);
+    expect(
+      contents(
+        storage.retrieve({ personaId: 'Analyst', type: ['fact', 'preference'] })
+      )
     ).toEqual(['pref', 'fact']);
   });
 
   it('filters by any matching tag, and ignores an empty tag list', () => {
     const { storage } = populated();
 
-    expect(contents(storage.retrieve({ personaId: 'Analyst', tags: ['a'] }))).toEqual([
-      'skill',
-      'fact',
-    ]);
-    expect(storage.retrieve({ personaId: 'Analyst', tags: [] })).toHaveLength(3);
+    expect(
+      contents(storage.retrieve({ personaId: 'Analyst', tags: ['a'] }))
+    ).toEqual(['skill', 'fact']);
+    expect(storage.retrieve({ personaId: 'Analyst', tags: [] })).toHaveLength(
+      3
+    );
   });
 
   it('filters by minimum importance, inclusive', () => {
     const { storage } = populated();
 
-    expect(contents(storage.retrieve({ personaId: 'Analyst', minImportance: 0.5 }))).toEqual([
-      'skill',
-      'pref',
-    ]);
+    expect(
+      contents(storage.retrieve({ personaId: 'Analyst', minImportance: 0.5 }))
+    ).toEqual(['skill', 'pref']);
   });
 
   it('filters by time range, both ends inclusive', () => {
@@ -250,16 +294,22 @@ describe('retrieve', () => {
   ] as const)('sorts by %s %s', (sortBy, sortOrder, expected) => {
     const { storage } = populated();
 
-    expect(contents(storage.retrieve({ personaId: 'Analyst', sortBy, sortOrder }))).toEqual(
-      expected
-    );
+    expect(
+      contents(storage.retrieve({ personaId: 'Analyst', sortBy, sortOrder }))
+    ).toEqual(expected);
   });
 
   it('applies the limit after sorting', () => {
     const { storage } = populated();
 
     expect(
-      contents(storage.retrieve({ personaId: 'Analyst', sortBy: 'importance', limit: 1 }))
+      contents(
+        storage.retrieve({
+          personaId: 'Analyst',
+          sortBy: 'importance',
+          limit: 1,
+        })
+      )
     ).toEqual(['pref']);
   });
 
@@ -289,22 +339,23 @@ describe('retention', () => {
     const { storage, clock } = retained();
 
     clock.at = T0 + DAY;
-    expect(storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)).toEqual([
-      'fresh',
-      'old',
-    ]);
+    expect(
+      storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)
+    ).toEqual(['fresh', 'old']);
 
     clock.at = T0 + DAY + 1;
-    expect(storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)).toEqual([
-      'fresh',
-    ]);
+    expect(
+      storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)
+    ).toEqual(['fresh']);
   });
 
   it('refuses to update an expired entry', () => {
     const { storage, clock, old } = retained();
     clock.at = T0 + DAY + 1;
 
-    expect(storage.update(old.id, 'Analyst', { content: 'revived' })).toBe(false);
+    expect(storage.update(old.id, 'Analyst', { content: 'revived' })).toBe(
+      false
+    );
   });
 
   it('leaves expired entries out of the statistics', () => {
@@ -322,10 +373,12 @@ describe('retention', () => {
 
     storage.store(draft({ content: 'newer' }));
 
-    expect(persistence.files.get('Analyst')!.map((e) => e.content).sort()).toEqual([
-      'fresh',
-      'newer',
-    ]);
+    expect(
+      persistence.files
+        .get('Analyst')!
+        .map((e) => e.content)
+        .sort()
+    ).toEqual(['fresh', 'newer']);
   });
 
   it('keeps everything when ttl is 0', () => {
@@ -351,7 +404,9 @@ describe('purgeExpired', () => {
     clock.at = T0 + DAY + 1;
 
     expect(storage.purgeExpired()).toBe(2);
-    expect(persistence.files.get('A')!.map((e) => e.content)).toEqual(['a-fresh']);
+    expect(persistence.files.get('A')!.map((e) => e.content)).toEqual([
+      'a-fresh',
+    ]);
     expect(persistence.files.get('B')).toEqual([]);
   });
 
@@ -397,7 +452,11 @@ describe('update and delete', () => {
     ).toBe(true);
 
     const [entry] = storage.retrieve({ personaId: 'Analyst' });
-    expect(entry).toMatchObject({ id: stored.id, personaId: 'Analyst', content: 'changed' });
+    expect(entry).toMatchObject({
+      id: stored.id,
+      personaId: 'Analyst',
+      content: 'changed',
+    });
     expect(storage.retrieve({ personaId: 'Critic' })).toEqual([]);
   });
 
@@ -437,7 +496,13 @@ describe('statistics', () => {
 
     expect(stats).toMatchObject({
       totalEntries: 2,
-      entriesByType: { fact: 1, preference: 0, skill: 1, conversation: 0, feedback: 0 },
+      entriesByType: {
+        fact: 1,
+        preference: 0,
+        skill: 1,
+        conversation: 0,
+        feedback: 0,
+      },
       oldestEntry: T0,
       newestEntry: T0 + 5_000,
       avgAccessCount: 0.5,
@@ -451,7 +516,13 @@ describe('persistence', () => {
   it('loads a persona once, on first use, and saves its live entries on each write', () => {
     const persistence = new RecordingPersistence();
     persistence.files.set('Analyst', [
-      { ...draft({ content: 'from disk' }), id: 'd1', timestamp: T0, accessCount: 0, lastAccessed: T0 },
+      {
+        ...draft({ content: 'from disk' }),
+        id: 'd1',
+        timestamp: T0,
+        accessCount: 0,
+        lastAccessed: T0,
+      },
     ]);
     const { now } = clocked();
     const storage = new MemoryStorage({}, persistence, now);
@@ -474,7 +545,9 @@ describe('persistence', () => {
 
     // An empty memory would overwrite the unreadable file on the next save.
     expect(() => storage.store(draft())).toThrow('does not decrypt');
-    expect(() => storage.retrieve({ personaId: 'Analyst' })).toThrow('does not decrypt');
+    expect(() => storage.retrieve({ personaId: 'Analyst' })).toThrow(
+      'does not decrypt'
+    );
     expect(persistence.calls.filter((c) => c.startsWith('save'))).toEqual([]);
   });
 
@@ -484,10 +557,14 @@ describe('persistence', () => {
     storage.store(draft({ content: 'kept' }));
     persistence.failSave = new Error('disk full');
 
-    expect(() => storage.store(draft({ content: 'lost' }))).toThrow('disk full');
+    expect(() => storage.store(draft({ content: 'lost' }))).toThrow(
+      'disk full'
+    );
 
     persistence.failSave = null;
-    expect(storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)).toEqual(['kept']);
+    expect(
+      storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)
+    ).toEqual(['kept']);
   });
 
   it('undoes an eviction whose save fails', () => {
@@ -496,10 +573,14 @@ describe('persistence', () => {
     storage.store(draft({ content: 'first' }));
     persistence.failSave = new Error('disk full');
 
-    expect(() => storage.store(draft({ content: 'second' }))).toThrow('disk full');
+    expect(() => storage.store(draft({ content: 'second' }))).toThrow(
+      'disk full'
+    );
 
     persistence.failSave = null;
-    expect(storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)).toEqual(['first']);
+    expect(
+      storage.retrieve({ personaId: 'Analyst' }).map((e) => e.content)
+    ).toEqual(['first']);
   });
 
   it('undoes an update whose save fails', () => {

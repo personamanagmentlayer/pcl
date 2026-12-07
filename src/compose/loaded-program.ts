@@ -20,10 +20,7 @@
  */
 
 import type * as AST from '../ast';
-import {
-  desugarCapabilities,
-  lookupsFromProgram,
-} from './capability-desugar';
+import { desugarCapabilities, lookupsFromProgram } from './capability-desugar';
 import { assertNoRefusedForms } from './refused-forms';
 
 /**
@@ -108,7 +105,6 @@ export function programAsLoaded(program: AST.Program): AST.Program {
   assertNoRefusedForms(program, 'Code generation');
   // One program: what a persona inherits is declared in it (ADR-040).
   return unwrapExports(
-    desugarCapabilities(program, undefined, lookupsFromProgram(program))
-      .program
+    desugarCapabilities(program, undefined, lookupsFromProgram(program)).program
   );
 }

@@ -70,7 +70,9 @@ export function writeSkill(skill: PCLSkill, format: SkillFormat): WrittenSkill {
 export function toAgentSkillsMd(skill: PCLSkill): WrittenSkill {
   const problems = agentSkillsProblems(skill);
   if (problems.length > 0) {
-    throw new Error(`Not a valid Agent Skills skill:\n  - ${problems.join('\n  - ')}`);
+    throw new Error(
+      `Not a valid Agent Skills skill:\n  - ${problems.join('\n  - ')}`
+    );
   }
 
   const metadata: Record<string, string> = {
@@ -81,7 +83,9 @@ export function toAgentSkillsMd(skill: PCLSkill): WrittenSkill {
     ...(skill.dependencies?.length
       ? { dependencies: skill.dependencies.join(', ') }
       : {}),
-    ...(skill.conflicts?.length ? { conflicts: skill.conflicts.join(', ') } : {}),
+    ...(skill.conflicts?.length
+      ? { conflicts: skill.conflicts.join(', ') }
+      : {}),
     ...extraMetadata(skill),
   };
   const fields: Record<string, unknown> = {
@@ -146,7 +150,9 @@ export function toPclSkill(skill: PCLSkill): WrittenSkill {
     lines.push(`  tools: [${skill.tools.map(literal).join(', ')}]`);
   }
   if (skill.dependencies?.length) {
-    lines.push(`  dependencies: [${skill.dependencies.map(literal).join(', ')}]`);
+    lines.push(
+      `  dependencies: [${skill.dependencies.map(literal).join(', ')}]`
+    );
   }
   if (skill.examples?.length) {
     lines.push('  examples: [');
@@ -216,10 +222,7 @@ export function readPclSkill(source: string, origin: string): ReadSkill {
 }
 
 /** A member of a skill declaration, as a field of `PCLSkill`; `false` when it has none. */
-function readMember(
-  member: AST.SkillMember,
-  into: Partial<PCLSkill>
-): boolean {
+function readMember(member: AST.SkillMember, into: Partial<PCLSkill>): boolean {
   switch (member.kind) {
     case 'SkillInstructionsDeclaration':
       into.instructions = member.instructions.value;

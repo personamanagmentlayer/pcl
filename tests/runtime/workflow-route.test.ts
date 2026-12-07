@@ -18,7 +18,10 @@
  *    used to be a hard-coded `{}`.
  */
 
-import { ScriptedProvider, type Script } from '../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../src/eval/scripted-provider';
 import { parse } from '../../src/parser';
 import {
   createRuntime,
@@ -89,7 +92,10 @@ async function run(source: string, options: RunOptions) {
           approvals: {
             approver: options.approver,
             agentFor: () => null,
-            audit: createAuditLog({ sink: new MemorySink(), level: 'standard' }),
+            audit: createAuditLog({
+              sink: new MemorySink(),
+              level: 'standard',
+            }),
             defaultWithinMs: 60_000,
           },
         }
@@ -183,7 +189,12 @@ describe('route(R) dispatches on the run’s request metadata', () => {
           rule: 0,
         },
       },
-      { name: 'Writer', type: 'persona', status: 'completed', route: undefined },
+      {
+        name: 'Writer',
+        type: 'persona',
+        status: 'completed',
+        route: undefined,
+      },
     ]);
     const [selected] = of('router:selected');
     expect(selected).toMatchObject({
@@ -197,10 +208,13 @@ describe('route(R) dispatches on the run’s request metadata', () => {
   });
 
   it('lets the caller win field by field', async () => {
-    const { steps } = await run(routedThenWriter('request { topic: "billing" }'), {
-      request: { topic: 'weather', priority: 'urgent' },
-      script: { SENIOR: [{ content: 's' }], Writer: [{ content: 'w' }] },
-    });
+    const { steps } = await run(
+      routedThenWriter('request { topic: "billing" }'),
+      {
+        request: { topic: 'weather', priority: 'urgent' },
+        script: { SENIOR: [{ content: 's' }], Writer: [{ content: 'w' }] },
+      }
+    );
     // The caller's topic replaced the file's, and its priority matched rule 2.
     expect(steps[0]!.route).toMatchObject({ target: 'SENIOR', rule: 2 });
   });
@@ -240,7 +254,10 @@ workflow W {
       { script: { BILLING: [{ content: 'desk answer' }] } }
     );
     expect(result.ok && result.value).toBe('desk answer');
-    expect(steps[0]!.route).toMatchObject({ target: 'Desk', targetKind: 'team' });
+    expect(steps[0]!.route).toMatchObject({
+      target: 'Desk',
+      targetKind: 'team',
+    });
   });
 
   it('hands the run’s metadata to every step’s message', async () => {
@@ -318,7 +335,9 @@ describe('a route the run cannot honour is refused, never substituted', () => {
       `workflow W { steps: Writer -> route(Support) }`,
       { routers: false, script: { Writer: [{ content: 'w' }] } }
     );
-    expect(!result.ok && result.error).toBeInstanceOf(WorkflowConfigurationError);
+    expect(!result.ok && result.error).toBeInstanceOf(
+      WorkflowConfigurationError
+    );
     expect(!result.ok && result.error.message).toContain(
       '"Support" is not a loaded router (E_SEMANTIC_053)'
     );
@@ -347,7 +366,9 @@ workflow W {
     const runtime = createRuntime();
     runtime.load(parsed.value.program);
     const result = await runtime.runWorkflow('W', 'x');
-    expect(!result.ok && result.error).toBeInstanceOf(WorkflowConfigurationError);
+    expect(!result.ok && result.error).toBeInstanceOf(
+      WorkflowConfigurationError
+    );
     expect(!result.ok && result.error.message).toContain('E_SEMANTIC_051');
   });
 });
@@ -384,9 +405,12 @@ describe('the metadata are frozen for the whole run (D2)', () => {
   });
 
   it('exposes the run’s metadata as a frozen value', async () => {
-    const { state } = await run(routedThenWriter('request { tags: ["a", "b"] }'), {
-      script: { TAGGED: [{ content: 't' }], Writer: [{ content: 'w' }] },
-    });
+    const { state } = await run(
+      routedThenWriter('request { tags: ["a", "b"] }'),
+      {
+        script: { TAGGED: [{ content: 't' }], Writer: [{ content: 'w' }] },
+      }
+    );
     expect(state.request).toEqual({ tags: ['a', 'b'] });
     expect(Object.isFrozen(state.request)).toBe(true);
     expect(Object.isFrozen(state.request!.tags)).toBe(true);
@@ -424,7 +448,11 @@ describe('routing happens once per step occurrence (D4)', () => {
 }`,
       {
         script: {
-          BILLING: [{ error: 'overloaded' }, { error: 'overloaded' }, { content: 'ok' }],
+          BILLING: [
+            { error: 'overloaded' },
+            { error: 'overloaded' },
+            { content: 'ok' },
+          ],
         },
       }
     );
@@ -488,9 +516,9 @@ describe('a routed step inside a feedback loop is bounded', () => {
     // 3 rounds × 1. Under D2 every round reaches the same target.
     expect(routed.length).toBeLessThanOrEqual(3);
     expect(new Set(routed.map((s) => s.name))).toEqual(new Set(['BILLING']));
-    expect(provider.requests.filter((r) => r.persona !== 'Writer')).toHaveLength(
-      routed.length
-    );
+    expect(
+      provider.requests.filter((r) => r.persona !== 'Writer')
+    ).toHaveLength(routed.length);
   });
 });
 

@@ -4,15 +4,15 @@ _Read when one model must produce many consistent views (context, container, dep
 
 Diagramming tools draw pictures. Modelling tools hold **one model** and generate **views** from it, so a renamed container is renamed in every diagram at once. The C4 authors recommend modelling tools for long-lived documentation (https://c4model.com/tooling). This is D8 at its strongest. Choose a modelling tool when there are three or more views of the same system, several teams, or drift problems. Do not choose one for a one-off sketch or a single README diagram: Mermaid is lighter there.
 
-| | Structurizr | LikeC4 |
-|---|---|---|
-| Language | Structurizr DSL (`workspace.dsl`) | LikeC4 DSL (`*.c4`, `*.likec4`) |
-| Notation | C4 abstractions, fixed | C4-inspired, **custom element kinds**, any depth |
-| Status 2026 | Cloud service **shut down 2026-09-30**; "vNext" single tool | 1.60.0 (2026-10-15), MIT, very active |
-| Licence | Open core: `local`/`export`/`playground` free, `server` licensed | MIT |
-| Viewer | `structurizr local` (Docker or JAR) | `likec4 serve`, static site with `likec4 build` |
-| Exports | PlantUML, C4-PlantUML, Mermaid, WebSequenceDiagrams, PNG/SVG, JSON | PNG/JPG, JSON, **draw.io** (with round-trip), Mermaid, DOT, D2, PlantUML, React |
-| MCP | Official: `structurizr/mcp`, hosted `https://mcp.structurizr.com/mcp` | Official: `@likec4/mcp` 1.60.0 |
+|             | Structurizr                                                           | LikeC4                                                                          |
+| ----------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Language    | Structurizr DSL (`workspace.dsl`)                                     | LikeC4 DSL (`*.c4`, `*.likec4`)                                                 |
+| Notation    | C4 abstractions, fixed                                                | C4-inspired, **custom element kinds**, any depth                                |
+| Status 2026 | Cloud service **shut down 2026-09-30**; "vNext" single tool           | 1.60.0 (2026-10-15), MIT, very active                                           |
+| Licence     | Open core: `local`/`export`/`playground` free, `server` licensed      | MIT                                                                             |
+| Viewer      | `structurizr local` (Docker or JAR)                                   | `likec4 serve`, static site with `likec4 build`                                 |
+| Exports     | PlantUML, C4-PlantUML, Mermaid, WebSequenceDiagrams, PNG/SVG, JSON    | PNG/JPG, JSON, **draw.io** (with round-trip), Mermaid, DOT, D2, PlantUML, React |
+| MCP         | Official: `structurizr/mcp`, hosted `https://mcp.structurizr.com/mcp` | Official: `@likec4/mcp` 1.60.0                                                  |
 
 ## 1. Structurizr (verified 2026-10-18)
 
@@ -23,11 +23,12 @@ Diagramming tools draw pictures. Modelling tools hold **one model** and generate
 - **Graphviz auto-layout was removed from the UI** in favour of Dagre.
 - **Mapping from the old products** (https://docs.structurizr.com/eol):
 
-  | Old product | Now |
-  |---|---|
-  | Lite | `local` |
-  | CLI | `push`, `pull`, `export`, … |
-  | On-premises | `server` |
+  | Old product | Now                         |
+  | ----------- | --------------------------- |
+  | Lite        | `local`                     |
+  | CLI         | `push`, `pull`, `export`, … |
+  | On-premises | `server`                    |
+
 - **Running locally:**
 
   ```
@@ -88,7 +89,7 @@ workspace "Shop" "How an order flows through the Shop" {
 
 - **`!identifiers hierarchical`** lets you reference `shop.api`, so renames stay local. The default is flat, global ids (`DSL002` suggests hierarchical).
 - **Views:** `systemLandscape`, `systemContext`, `container`, `component`, `filtered`, `dynamic` (ordered steps), `deployment` (one environment), `custom`, `image` (PlantUML/Mermaid/Kroki images inside the workspace). In each view: `include`/`exclude` (`*`, expressions), `autoLayout tb|bt|lr|rl [rankSep] [nodeSep]`, `animation`, `title`, `description`.
-- **Shapes:** Box, RoundedBox, Circle, Ellipse, Hexagon, Diamond, Cylinder, Bucket, **Pipe** (a queue), Person, Robot, Folder, WebBrowser, Window, Terminal, Shell, MobileDevice*, Component. **Borders:** solid, dashed, dotted. **Relationships:** `routing Direct|Orthogonal|Curved`, `style solid|dashed|dotted`, `thickness`.
+- **Shapes:** Box, RoundedBox, Circle, Ellipse, Hexagon, Diamond, Cylinder, Bucket, **Pipe** (a queue), Person, Robot, Folder, WebBrowser, Window, Terminal, Shell, MobileDevice\*, Component. **Borders:** solid, dashed, dotted. **Relationships:** `routing Direct|Orthogonal|Curved`, `style solid|dashed|dotted`, `thickness`.
 - **Deployment:** `deploymentEnvironment "Live" { deploymentNode "AWS" { deploymentNode "ECS" { containerInstance shop.api } } }`, plus `infrastructureNode` for load balancers, DNS and firewalls. Use a separate view per environment (C4 rule: one environment per deployment diagram).
 - `theme`/`themes <url>` apply icon themes by tag. Also `!docs`, `!adrs`, `!include`, `!script`. `!ref` and `!extend` are deprecated.
 - **Export:**
@@ -98,6 +99,7 @@ workspace "Shop" "How an order flows through the Shop" {
   ```
 
   DOT and Ilograph are not listed for vNext.
+
 - **MCP (official):**
   - Docker image `structurizr/mcp` (port 3000), hosted at `https://mcp.structurizr.com/mcp`.
   - Flags enable DSL, PlantUML, Mermaid and server-CRUD tools.
@@ -118,17 +120,18 @@ workspace "Shop" "How an order flows through the Shop" {
 - **What it is:** an architecture-as-code language with **your own element kinds** and nesting. Files are `.c4`/`.likec4`, merged into one model, with blocks `specification`, `model`, `views` and `global` (https://likec4.dev/dsl/intro/). MIT.
 - **CLI** (https://likec4.dev/tooling/cli/):
 
-  | Command | Does |
-  |---|---|
-  | `npx likec4 serve` | Live preview, port 5173 |
-  | `likec4 build -o dist` | Static site |
-  | `likec4 export png -o assets` | Playwright export |
-  | `likec4 export json` | Model as JSON |
-  | `likec4 export drawio --roundtrip` | draw.io output that reads back |
-  | `likec4 gen mermaid\|dot\|d2\|plantuml\|react` | Code generation |
-  | `likec4 validate` | **Exits 1** on errors and layout drift; verified, use it in CI |
-  | `likec4 format --check` | Formatting check |
-  | `--use-dot` | Graphviz layout |
+  | Command                                        | Does                                                           |
+  | ---------------------------------------------- | -------------------------------------------------------------- |
+  | `npx likec4 serve`                             | Live preview, port 5173                                        |
+  | `likec4 build -o dist`                         | Static site                                                    |
+  | `likec4 export png -o assets`                  | Playwright export                                              |
+  | `likec4 export json`                           | Model as JSON                                                  |
+  | `likec4 export drawio --roundtrip`             | draw.io output that reads back                                 |
+  | `likec4 gen mermaid\|dot\|d2\|plantuml\|react` | Code generation                                                |
+  | `likec4 validate`                              | **Exits 1** on errors and layout drift; verified, use it in CI |
+  | `likec4 format --check`                        | Formatting check                                               |
+  | `--use-dot`                                    | Graphviz layout                                                |
+
 - **MCP:** `@likec4/mcp` 1.60.0 (binary `likec4-mcp`), from the same monorepo. Its tool list is not verified here.
 
 Verified (`likec4 validate` exit 0; `gen mermaid` produced one file per view):
@@ -207,12 +210,12 @@ views {
 
 ## 3. Choosing between them, and versus diagram tools
 
-| Situation | Pick |
-|---|---|
-| Strict C4, many systems, documentation and ADRs next to the model | Structurizr |
-| C4-like but you need your own kinds (VM, subnet, agent, bucket), a modern viewer, draw.io export, MIT | LikeC4 |
-| One diagram in a README | Mermaid (`references/mermaid.md`) |
-| Humans will rearrange the picture | draw.io: generate it (`likec4 export drawio --roundtrip`, or `archdiagram.py render model.json --to drawio`) |
+| Situation                                                                                             | Pick                                                                                                         |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Strict C4, many systems, documentation and ADRs next to the model                                     | Structurizr                                                                                                  |
+| C4-like but you need your own kinds (VM, subnet, agent, bucket), a modern viewer, draw.io export, MIT | LikeC4                                                                                                       |
+| One diagram in a README                                                                               | Mermaid (`references/mermaid.md`)                                                                            |
+| Humans will rearrange the picture                                                                     | draw.io: generate it (`likec4 export drawio --roundtrip`, or `archdiagram.py render model.json --to drawio`) |
 
 **Rule 0 still applies:** if the repository already has a `workspace.dsl` or `.c4` files, that model is the source of truth. Add the new view there; do not start a parallel model in `archdiagram` JSON. `archdiagram.py` is for repositories with no model yet, and for converting between pictures.
 

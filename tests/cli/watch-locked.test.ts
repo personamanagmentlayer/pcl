@@ -63,7 +63,9 @@ describe('pcl repl --watch with a locked persona', () => {
     printLockedWatchWarning(sealedRuntime());
     const output = printed.join('\n');
     expect(output).toContain('Assistant is locked');
-    expect(output).toContain('every save of a file that declares it is refused');
+    expect(output).toContain(
+      'every save of a file that declares it is refused'
+    );
     expect(output).toContain('Start a new session');
   });
 
@@ -103,7 +105,10 @@ describe('pcl repl --watch with a locked persona', () => {
   });
 
   it('a refusal for another reason does not talk about the lock', () => {
-    printRefusedReload({ stage: 'check', message: 'E_SEMANTIC_001 something else' });
+    printRefusedReload({
+      stage: 'check',
+      message: 'E_SEMANTIC_001 something else',
+    });
     const output = printed.join('\n');
     expect(output).toContain('✗ not reloaded (check)');
     expect(output).not.toContain('.exit');

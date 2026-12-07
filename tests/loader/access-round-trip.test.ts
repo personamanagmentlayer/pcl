@@ -62,7 +62,10 @@ function personaFromPcl(source: string): AST.PersonaDeclaration {
   return parsed.value.program.statements[0] as AST.PersonaDeclaration;
 }
 
-function personaFromDocument(source: string, file: string): AST.PersonaDeclaration {
+function personaFromDocument(
+  source: string,
+  file: string
+): AST.PersonaDeclaration {
   const result = parseSource(source, { file });
   if (!result.ok) throw new Error('parseSource is expected to return Ok');
   expect(result.value.errors.map((e) => e.message)).toEqual([]);
@@ -74,7 +77,9 @@ function personaFromDocument(source: string, file: string): AST.PersonaDeclarati
 /** Shape without spans or `raw`, which differ by construction across readers. */
 function shape(node: unknown): unknown {
   return JSON.parse(
-    JSON.stringify(node, (key, value) => (key === 'span' || key === 'raw' ? undefined : value))
+    JSON.stringify(node, (key, value) =>
+      key === 'span' || key === 'raw' ? undefined : value
+    )
   );
 }
 
@@ -93,18 +98,27 @@ describe('the access block crosses every format unchanged', () => {
   });
 
   it.each(FORMATS)('%s: read back equals the .pcl tree', (file, write) => {
-    const reread = personaFromDocument(write(personaToDocument(original)), file);
+    const reread = personaFromDocument(
+      write(personaToDocument(original)),
+      file
+    );
     expect(shape(reread)).toEqual(shape(original));
   });
 
-  it.each(FORMATS)('%s: write → read → write is a fixed point', (file, write) => {
-    const first = write(personaToDocument(original));
-    const second = write(personaToDocument(personaFromDocument(first, file)));
-    expect(second).toBe(first);
-  });
+  it.each(FORMATS)(
+    '%s: write → read → write is a fixed point',
+    (file, write) => {
+      const first = write(personaToDocument(original));
+      const second = write(personaToDocument(personaFromDocument(first, file)));
+      expect(second).toBe(first);
+    }
+  );
 
   it('spells the document the way the grammar does', () => {
-    const access = personaToDocument(original).access as Record<string, unknown>;
+    const access = personaToDocument(original).access as Record<
+      string,
+      unknown
+    >;
     expect(Object.keys(access)).toEqual([
       'path',
       'url',
@@ -130,8 +144,12 @@ describe('the access block crosses every format unchanged', () => {
       scheme: ['https'],
       port: [443, '8000..8080'],
     });
-    expect((access.url as { rules: unknown[] }).rules[2]).toMatchObject({ private_networks: true });
-    expect(access.subject).toEqual([{ verified_by: 'scope.in-domain', stage: 'on_request' }]);
+    expect((access.url as { rules: unknown[] }).rules[2]).toMatchObject({
+      private_networks: true,
+    });
+    expect(access.subject).toEqual([
+      { verified_by: 'scope.in-domain', stage: 'on_request' },
+    ]);
   });
 });
 
@@ -154,23 +172,26 @@ persona Reader {
   it.each([
     ['x.json', (program: AST.Program) => generateJSON(program)],
     ['x.yaml', (program: AST.Program) => generateYAML(program)],
-  ])('%s keeps Path<read>, Resource<ticket>? and the access block', (file, generate) => {
-    const parsed = parse(PROGRAM);
-    if (!parsed.ok) throw new Error('unreachable');
-    const document = generate(parsed.value.program);
-    expect(document).toContain('Path<read>');
-    expect(document).toContain('Resource<ticket>?');
+  ])(
+    '%s keeps Path<read>, Resource<ticket>? and the access block',
+    (file, generate) => {
+      const parsed = parse(PROGRAM);
+      if (!parsed.ok) throw new Error('unreachable');
+      const document = generate(parsed.value.program);
+      expect(document).toContain('Path<read>');
+      expect(document).toContain('Resource<ticket>?');
 
-    const reread = parseSource(document, { file });
-    if (!reread.ok) throw new Error('unreachable');
-    expect(reread.value.errors).toEqual([]);
-    const analysis = analyze(reread.value.program);
-    if (!analysis.ok) throw new Error('unreachable');
-    expect(analysis.value.errors).toEqual([]);
+      const reread = parseSource(document, { file });
+      if (!reread.ok) throw new Error('unreachable');
+      expect(reread.value.errors).toEqual([]);
+      const analysis = analyze(reread.value.program);
+      if (!analysis.ok) throw new Error('unreachable');
+      expect(analysis.value.errors).toEqual([]);
 
-    const again = generate(reread.value.program);
-    expect(again).toBe(document);
-  });
+      const again = generate(reread.value.program);
+      expect(again).toBe(document);
+    }
+  );
 });
 
 describe('a document is refused exactly as a file is', () => {
@@ -191,17 +212,30 @@ access:
     expect(reread.value.errors).toEqual([]);
     const analysis = analyze(reread.value.program);
     if (!analysis.ok) throw new Error('unreachable');
-    expect(analysis.value.errors.map((e) => e.code)).toContain('E_SEMANTIC_070');
+    expect(analysis.value.errors.map((e) => e.code)).toContain(
+      'E_SEMANTIC_070'
+    );
   });
 
   it.each([
     ['access: 3', /"access" must be a mapping/],
-    ['access:\n  path:\n    rules:\n      - mode: read', /must be a rule with an effect/],
-    ['access:\n  path:\n    rules:\n      - effect: allow\n        inside: /x', /Unknown field "inside" in an access rule/],
-    ['access:\n  subject:\n    verified_by: x\n    stage: on_request', /must be a list/],
+    [
+      'access:\n  path:\n    rules:\n      - mode: read',
+      /must be a rule with an effect/,
+    ],
+    [
+      'access:\n  path:\n    rules:\n      - effect: allow\n        inside: /x',
+      /Unknown field "inside" in an access rule/,
+    ],
+    [
+      'access:\n  subject:\n    verified_by: x\n    stage: on_request',
+      /must be a list/,
+    ],
     ['access:\n  audit_values: "yes"', /true or false/],
   ])('refuses %j with a position', (body, why) => {
-    const reread = parseSource(`name: P\nintent: "x"\n${body}\n`, { file: 'x.yaml' });
+    const reread = parseSource(`name: P\nintent: "x"\n${body}\n`, {
+      file: 'x.yaml',
+    });
     if (!reread.ok) throw new Error('unreachable');
     expect(reread.value.errors.map((e) => e.message).join('\n')).toMatch(why);
     expect(reread.value.errors[0]?.span).toBeDefined();

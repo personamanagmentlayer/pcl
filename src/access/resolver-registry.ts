@@ -166,7 +166,9 @@ export function mergeResolverSources(
 }
 
 /** A collision as one sentence: which id, which sources, and the rule. */
-export function describeResolverCollision(collision: ResolverCollision): string {
+export function describeResolverCollision(
+  collision: ResolverCollision
+): string {
   return (
     `resolver "${collision.id}" is defined by ${collision.sources.join(' and ')} — ` +
     `one id from two sources is refused, never overridden: ` +

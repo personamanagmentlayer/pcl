@@ -88,7 +88,11 @@ async function runResolver(
 
   try {
     if (parent?.aborted) {
-      return { verdict: 'deny', reason: 'the invocation was cancelled', evidenceDigest: null };
+      return {
+        verdict: 'deny',
+        reason: 'the invocation was cancelled',
+        evidenceDigest: null,
+      };
     }
     const timedOut = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => {
@@ -207,7 +211,11 @@ export type AuthorizationResult =
        */
       readonly allowedBy: readonly string[];
     }
-  | { readonly ok: false; readonly reason: string; readonly outcome: AccessOutcome };
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly outcome: AccessOutcome;
+    };
 
 export interface AuthorizationInput {
   readonly persona: string;
@@ -246,7 +254,8 @@ export async function authorizeArguments(
       argument: field.field,
       kind: label,
       valueDigest: digestEvidence(raw as never),
-      ...(input.auditValues && (typeof raw === 'string' || typeof raw === 'number')
+      ...(input.auditValues &&
+      (typeof raw === 'string' || typeof raw === 'number')
         ? { value: raw }
         : {}),
     };

@@ -120,7 +120,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:20',
-          message: "Unexpected token: LT at 3:20",
+          message: 'Unexpected token: LT at 3:20',
         },
       ]);
     });
@@ -131,7 +131,10 @@ describe('Parser Complex Structures', () => {
     // returns whatever it found. They now assert the refusal
     // (tests/parser/type-operators-refused.test.ts holds the spans).
     it.each([
-      ['conditional', 'type ExtractValue<T> = T extends { value: String } ? T : Never'],
+      [
+        'conditional',
+        'type ExtractValue<T> = T extends { value: String } ? T : Never',
+      ],
       ['mapped', 'type Copy = { [K in Keys]: String }'],
       ['template literal', 'type EventName = `on${String}`'],
     ])('refuses %s types (E_PARSE_003)', (_, input) => {
@@ -195,7 +198,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '8:18',
-          message: "Unexpected token: KEYWORD at 8:18",
+          message: 'Unexpected token: KEYWORD at 8:18',
         },
       ]);
     });
@@ -216,7 +219,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '4:24',
-          message: "Expected \")\" at 4:24",
+          message: 'Expected ")" at 4:24',
         },
       ]);
     });
@@ -261,7 +264,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:38',
-          message: "Expected identifier at 3:38",
+          message: 'Expected identifier at 3:38',
         },
       ]);
     });
@@ -297,17 +300,17 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:29',
-          message: "Expected property name at 3:29",
+          message: 'Expected property name at 3:29',
         },
         {
           code: 'E_PARSE_001',
           at: '6:13',
-          message: "Unexpected token: ARROW at 6:13",
+          message: 'Unexpected token: ARROW at 6:13',
         },
         {
           code: 'E_PARSE_001',
           at: '8:7',
-          message: "Unexpected token: RBRACE at 8:7",
+          message: 'Unexpected token: RBRACE at 8:7',
         },
       ]);
     });
@@ -326,12 +329,13 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:25',
-          message: "Unexpected identifier \"item\" in workflow body: expected a property with a value at 3:25",
+          message:
+            'Unexpected identifier "item" in workflow body: expected a property with a value at 3:25',
         },
         {
           code: 'E_PARSE_001',
           at: '6:7',
-          message: "Unexpected token: RBRACE at 6:7",
+          message: 'Unexpected token: RBRACE at 6:7',
         },
       ]);
     });
@@ -352,22 +356,23 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:37',
-          message: "Unexpected identifier \"condition\" in workflow body: expected a property with a value at 3:37",
+          message:
+            'Unexpected identifier "condition" in workflow body: expected a property with a value at 3:37',
         },
         {
           code: 'E_PARSE_001',
           at: '4:21',
-          message: "Expected \"{\" at 4:21",
+          message: 'Expected "{" at 4:21',
         },
         {
           code: 'E_PARSE_001',
           at: '5:26',
-          message: "Expected \"{\" at 5:26",
+          message: 'Expected "{" at 5:26',
         },
         {
           code: 'E_PARSE_001',
           at: '8:7',
-          message: "Unexpected token: RBRACE at 8:7",
+          message: 'Unexpected token: RBRACE at 8:7',
         },
       ]);
     });
@@ -395,12 +400,12 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '6:19',
-          message: "Expected \"/\" in quorum expression at 6:19",
+          message: 'Expected "/" in quorum expression at 6:19',
         },
         {
           code: 'E_PARSE_001',
           at: '13:7',
-          message: "Unexpected token: RBRACE at 13:7",
+          message: 'Unexpected token: RBRACE at 13:7',
         },
       ]);
     });
@@ -421,12 +426,12 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '4:25',
-          message: "Expected property name at 4:25",
+          message: 'Expected property name at 4:25',
         },
         {
           code: 'E_PARSE_001',
           at: '8:7',
-          message: "Unexpected token: RBRACE at 8:7",
+          message: 'Unexpected token: RBRACE at 8:7',
         },
       ]);
     });
@@ -444,7 +449,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '3:25',
-          message: "Expected \"]\" after members list at 3:25",
+          message: 'Expected "]" after members list at 3:25',
         },
       ]);
     });
@@ -466,7 +471,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '2:17',
-          message: "Expected \")\" at 2:17",
+          message: 'Expected ")" at 2:17',
         },
       ]);
     });
@@ -584,7 +589,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '7:7',
-          message: "Unexpected token: RBRACE at 7:7",
+          message: 'Unexpected token: RBRACE at 7:7',
         },
       ]);
     });
@@ -610,7 +615,7 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '7:7',
-          message: "Unexpected token: RBRACE at 7:7",
+          message: 'Unexpected token: RBRACE at 7:7',
         },
       ]);
     });
@@ -683,12 +688,12 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '2:22',
-          message: "Expected \"{\" at 2:22",
+          message: 'Expected "{" at 2:22',
         },
         {
           code: 'E_PARSE_001',
           at: '5:7',
-          message: "Unexpected token: RBRACE at 5:7",
+          message: 'Unexpected token: RBRACE at 5:7',
         },
       ]);
     });
@@ -714,17 +719,17 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '7:19',
-          message: "Expected \"]\" at 7:19",
+          message: 'Expected "]" at 7:19',
         },
         {
           code: 'E_PARSE_001',
           at: '10:9',
-          message: "Unexpected token: RBRACE at 10:9",
+          message: 'Unexpected token: RBRACE at 10:9',
         },
         {
           code: 'E_PARSE_001',
           at: '11:7',
-          message: "Unexpected token: RBRACE at 11:7",
+          message: 'Unexpected token: RBRACE at 11:7',
         },
       ]);
     });
@@ -812,22 +817,22 @@ describe('Parser Complex Structures', () => {
         {
           code: 'E_PARSE_001',
           at: '9:13',
-          message: "Unexpected token: KEYWORD at 9:13",
+          message: 'Unexpected token: KEYWORD at 9:13',
         },
         {
           code: 'E_PARSE_001',
           at: '10:13',
-          message: "Unexpected token: KEYWORD at 10:13",
+          message: 'Unexpected token: KEYWORD at 10:13',
         },
         {
           code: 'E_PARSE_001',
           at: '13:9',
-          message: "Unexpected token: RBRACE at 13:9",
+          message: 'Unexpected token: RBRACE at 13:9',
         },
         {
           code: 'E_PARSE_001',
           at: '14:7',
-          message: "Unexpected token: RBRACE at 14:7",
+          message: 'Unexpected token: RBRACE at 14:7',
         },
       ]);
     });

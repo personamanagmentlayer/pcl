@@ -130,7 +130,10 @@ function splitLiterals(
       while (j < line.length && line[j] !== char) {
         j += line[j] === '\\' ? 2 : 1;
       }
-      parts.push({ code: false, text: line.slice(i, Math.min(j + 1, line.length)) });
+      parts.push({
+        code: false,
+        text: line.slice(i, Math.min(j + 1, line.length)),
+      });
       i = j + 1;
       continue;
     }

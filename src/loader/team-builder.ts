@@ -434,7 +434,10 @@ function mergeOf(
       for (const key of ['rounds', 'consensus'] as const) {
         const entry = settings.entries.find((e) => e.key === key);
         if (entry === undefined) continue;
-        if (entry.value.kind !== 'scalar' || typeof entry.value.value !== 'number') {
+        if (
+          entry.value.kind !== 'scalar' ||
+          typeof entry.value.value !== 'number'
+        ) {
           invalid(`"merge.debate.${key}" must be a number`, entry.value.span);
           return null;
         }

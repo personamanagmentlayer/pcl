@@ -133,7 +133,11 @@ const SKILL_CATEGORIES = every<`${SkillCategory}`>()([
   'design',
 ]);
 const SKILL_SPECS = ['agentskills', 'claude-code'] as const;
-const SKILL_FORMATS = every<SkillFormat>()(['claude-code', 'agentskills', 'pcl']);
+const SKILL_FORMATS = every<SkillFormat>()([
+  'claude-code',
+  'agentskills',
+  'pcl',
+]);
 const SORT_FIELDS = every<QuerySort['field']>()([
   'name',
   'createdAt',
@@ -571,15 +575,33 @@ export const COMMANDS = {
   audit: {
     subcommands: {
       verify: {
-        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        positionals: [
+          {
+            name: 'dir',
+            required: true,
+            missing: 'No audit log directory specified',
+          },
+        ],
         options: [...SIGNING_KEYS, '--require-sealed'],
       },
       seal: {
-        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        positionals: [
+          {
+            name: 'dir',
+            required: true,
+            missing: 'No audit log directory specified',
+          },
+        ],
         options: SIGNING_KEYS,
       },
       purge: {
-        positionals: [{ name: 'dir', required: true, missing: 'No audit log directory specified' }],
+        positionals: [
+          {
+            name: 'dir',
+            required: true,
+            missing: 'No audit log directory specified',
+          },
+        ],
         options: SIGNING_KEYS,
       },
     },
@@ -752,27 +774,51 @@ export const COMMANDS = {
       },
       wizard: { positionals: [], options: [] },
       import: {
-        ...skillArgument('source', 'No source specified', 'Usage: pcl skill import <source> [-o <dir>]'),
+        ...skillArgument(
+          'source',
+          'No source specified',
+          'Usage: pcl skill import <source> [-o <dir>]'
+        ),
         options: ['--output', '--verbose'],
       },
       export: {
-        ...skillArgument('source', 'No source specified', 'Usage: pcl skill export <source> [-o <path>]'),
+        ...skillArgument(
+          'source',
+          'No source specified',
+          'Usage: pcl skill export <source> [-o <path>]'
+        ),
         options: ['--output', ['--format', SKILL_FORMATS]],
       },
       validate: {
-        ...skillArgument('source', 'No source specified', 'Usage: pcl skill validate <source> [--spec <spec>]'),
+        ...skillArgument(
+          'source',
+          'No source specified',
+          'Usage: pcl skill validate <source> [--spec <spec>]'
+        ),
         options: [['--spec', SKILL_SPECS], '--verbose'],
       },
       lint: {
-        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill lint <file> [--strict]'),
+        ...skillArgument(
+          'file',
+          'No skill file specified',
+          'Usage: pcl skill lint <file> [--strict]'
+        ),
         options: ['--strict'],
       },
       compile: {
-        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill compile <file> [-o <file>]'),
+        ...skillArgument(
+          'file',
+          'No skill file specified',
+          'Usage: pcl skill compile <file> [-o <file>]'
+        ),
         options: ['--output', ['--format', RENDERINGS], '--verbose'],
       },
       optimize: {
-        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill optimize <file> [--dry-run]'),
+        ...skillArgument(
+          'file',
+          'No skill file specified',
+          'Usage: pcl skill optimize <file> [--dry-run]'
+        ),
         options: ['--output', '--aggressive', '--dry-run'],
       },
       test: {
@@ -791,7 +837,11 @@ export const COMMANDS = {
       },
       list: { positionals: [], options: ['--verbose'] },
       info: {
-        ...skillArgument('name', 'No skill name or path specified', 'Usage: pcl skill info <name|path>'),
+        ...skillArgument(
+          'name',
+          'No skill name or path specified',
+          'Usage: pcl skill info <name|path>'
+        ),
         options: ['--verbose'],
       },
       install: {
@@ -803,7 +853,11 @@ export const COMMANDS = {
         options: ['--backend', '--directory', '--force'],
       },
       publish: {
-        ...skillArgument('file', 'No skill file specified', 'Usage: pcl skill publish <file> [--public]'),
+        ...skillArgument(
+          'file',
+          'No skill file specified',
+          'Usage: pcl skill publish <file> [--public]'
+        ),
         options: ['--backend', '--public', '--tags', '--author', '--license'],
       },
       search: {
@@ -917,7 +971,9 @@ function refusal(
 
 const SPELLINGS: ReadonlyMap<string, OptionSpec> = new Map(
   Object.values(OPTIONS).flatMap((spec) =>
-    spec.short ? [[spec.long, spec] as const, [spec.short, spec] as const] : [[spec.long, spec] as const]
+    spec.short
+      ? [[spec.long, spec] as const, [spec.short, spec] as const]
+      : [[spec.long, spec] as const]
   )
 );
 
@@ -943,7 +999,10 @@ function commandPath(command: string, subcommand?: string): string {
   return subcommand ? `pcl ${command} ${subcommand}` : `pcl ${command}`;
 }
 
-function closest(word: string, candidates: readonly string[]): string | undefined {
+function closest(
+  word: string,
+  candidates: readonly string[]
+): string | undefined {
   let best: string | undefined;
   let bestDistance = 3;
   for (const candidate of candidates) {
@@ -972,7 +1031,10 @@ function editDistance(a: string, b: string): number {
   return previous[b.length]!;
 }
 
-function didYouMean(word: string, candidates: readonly string[]): string | undefined {
+function didYouMean(
+  word: string,
+  candidates: readonly string[]
+): string | undefined {
   const match = closest(word, candidates);
   return match ? `Did you mean ${match}?` : undefined;
 }
@@ -1049,9 +1111,14 @@ function secretRefusal(arg: string): ArgvError | undefined {
     : undefined;
 }
 
-function resolveCommand(
-  cursor: Cursor
-): { command: CommandName; subcommand?: string; spec: CommandSpec; direct?: boolean } | ArgvError {
+function resolveCommand(cursor: Cursor):
+  | {
+      command: CommandName;
+      subcommand?: string;
+      spec: CommandSpec;
+      direct?: boolean;
+    }
+  | ArgvError {
   const head = cursor.args[cursor.i]!;
   const known = SPELLINGS.get(head);
   if (head === GLOBAL_SPELLINGS.version) {
@@ -1072,7 +1139,11 @@ function resolveCommand(
     return { command: 'cmd', spec: SESSION_LINE, direct: true };
   }
   if (head.startsWith('-')) {
-    return refusal('unknown-option', `Unknown option ${head}`, 'pcl --help lists the commands and their options.');
+    return refusal(
+      'unknown-option',
+      `Unknown option ${head}`,
+      'pcl --help lists the commands and their options.'
+    );
   }
   cursor.i++;
   const name = COMMAND_ALIASES[head] ?? head;
@@ -1081,8 +1152,10 @@ function resolveCommand(
     return refusal(
       'unknown-command',
       `Unknown command: ${head}`,
-      didYouMean(head, [...Object.keys(COMMANDS), ...Object.keys(COMMAND_ALIASES)]) ??
-        'pcl --help lists the commands.'
+      didYouMean(head, [
+        ...Object.keys(COMMANDS),
+        ...Object.keys(COMMAND_ALIASES),
+      ]) ?? 'pcl --help lists the commands.'
     );
   }
   const command = name as CommandName;
@@ -1237,7 +1310,8 @@ function checkArity(
 ): ArgvError | undefined {
   const takesRest = spec.positionals.some((p) => p.variadic);
   const missing = spec.positionals.find(
-    (positional, index) => positional.required && positionals[index] === undefined
+    (positional, index) =>
+      positional.required && positionals[index] === undefined
   );
   if (missing) {
     return refusal(
@@ -1278,7 +1352,11 @@ type Reading =
 function readArgv(args: readonly string[]): Reading {
   // Before anything else: asking what a command does never runs it, and three
   // commands write files.
-  if (args.some((arg) => (GLOBAL_SPELLINGS.help as readonly string[]).includes(arg))) {
+  if (
+    args.some((arg) =>
+      (GLOBAL_SPELLINGS.help as readonly string[]).includes(arg)
+    )
+  ) {
     const word = args.find((arg) => !arg.startsWith('-'));
     return {
       kind: 'help',
@@ -1293,7 +1371,11 @@ function readArgv(args: readonly string[]): Reading {
     cursor.i++;
     return peek(cursor) === undefined
       ? { kind: 'version' }
-      : refusal('misplaced-option', '--version stands alone', 'pcl --version, or pcl version');
+      : refusal(
+          'misplaced-option',
+          '--version stands alone',
+          'pcl --version, or pcl version'
+        );
   }
   return secretRefusal(head) ?? readCommand(cursor);
 }

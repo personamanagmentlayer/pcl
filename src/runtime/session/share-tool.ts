@@ -57,7 +57,11 @@ export function shareKnowledgeDeclaration(): AST.CapabilityDeclaration {
       raw: '"…"',
       span: SPAN,
     },
-    input: { kind: 'CapabilityShape', fields: [field('topic'), field('content')], span: SPAN },
+    input: {
+      kind: 'CapabilityShape',
+      fields: [field('topic'), field('content')],
+      span: SPAN,
+    },
     output: { kind: 'CapabilityShape', fields: [field('id')], span: SPAN },
     origin: { kind: 'file' },
     span: SPAN,

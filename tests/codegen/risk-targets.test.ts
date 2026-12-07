@@ -77,7 +77,10 @@ describe.each([
       level: 'critical',
       because: 'settles payments',
     });
-    expect(document.workflows.W!.risk).toEqual({ level: 'medium', written: 'limited' });
+    expect(document.workflows.W!.risk).toEqual({
+      level: 'medium',
+      written: 'limited',
+    });
   });
 
   it('reads it back as a fixed point, the spelling included', () => {
@@ -86,7 +89,8 @@ describe.each([
     expect(reread.value.errors.map((e) => e.message)).toEqual([]);
     expect(write(reread.value.program)).toBe(first);
     const p = reread.value.program.statements.find(
-      (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration' && s.id.name === 'P'
+      (s): s is AST.PersonaDeclaration =>
+        s.kind === 'PersonaDeclaration' && s.id.name === 'P'
     )!;
     const risk = p.body.members.find(
       (m): m is AST.RiskDeclaration => m.kind === 'RiskDeclaration'
@@ -97,17 +101,33 @@ describe.each([
 
 describe('a document level is refused, never repaired', () => {
   const persona = (risk: string) =>
-    JSON.stringify({ personas: { P: { intent: 'p', risk: JSON.parse(risk) } } });
+    JSON.stringify({
+      personas: { P: { intent: 'p', risk: JSON.parse(risk) } },
+    });
 
   it.each([
-    ['a spelling of another level', '{"level":"high","written":"minimal"}', 'not a spelling of high'],
-    ['an unknown field', '{"level":"high","severity":"x"}', 'Unknown risk field "severity"'],
-    ['a level that is not a string', '{"level":3}', '"risk.level" must be a string'],
+    [
+      'a spelling of another level',
+      '{"level":"high","written":"minimal"}',
+      'not a spelling of high',
+    ],
+    [
+      'an unknown field',
+      '{"level":"high","severity":"x"}',
+      'Unknown risk field "severity"',
+    ],
+    [
+      'a level that is not a string',
+      '{"level":3}',
+      '"risk.level" must be a string',
+    ],
     ['no level', '{"because":"x"}', '"risk" must name its level'],
   ])('%s', (_label, risk, message) => {
     const result = parseSource(persona(risk), { format: 'json' });
     if (!result.ok) throw new Error('parseSource() is expected to return Ok');
-    expect(result.value.errors.map((e) => e.message).join('\n')).toContain(message);
+    expect(result.value.errors.map((e) => e.message).join('\n')).toContain(
+      message
+    );
   });
 
   it('autonomous must be a reason, never a boolean', () => {
@@ -123,7 +143,8 @@ describe('a document level is refused, never repaired', () => {
 describe('nothing is reported lost', () => {
   it('the persona export names no risk or autonomous member', () => {
     const q = program().statements.find(
-      (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration' && s.id.name === 'Q'
+      (s): s is AST.PersonaDeclaration =>
+        s.kind === 'PersonaDeclaration' && s.id.name === 'Q'
     )!;
     expect(unwritableMembers(q)).toEqual([]);
   });
@@ -132,9 +153,13 @@ describe('nothing is reported lost', () => {
 describe('the one-way targets', () => {
   it('TypeScript carries the level and the autonomous key as values', () => {
     const code = generateTypeScript(program());
-    expect(code).toContain('risk: {"level":"low","written":"minimal","because":"answers questions"},');
+    expect(code).toContain(
+      'risk: {"level":"low","written":"minimal","because":"answers questions"},'
+    );
     expect(code).toContain('autonomous: "nightly batch",');
-    expect(code).toContain('risk: {"level":"critical","because":"settles payments"},');
+    expect(code).toContain(
+      'risk: {"level":"critical","because":"settles payments"},'
+    );
     expect(code).toContain('risk: {"level":"medium","written":"limited"},');
   });
 
@@ -144,13 +169,16 @@ describe('the one-way targets', () => {
     expect(markdown).toContain('`low` (written `minimal`) — answers questions');
     expect(markdown).toContain('it is not a category of the EU AI Act');
     expect(markdown).toContain('**Autonomous:** nightly batch.');
-    expect(markdown).toContain('**Risk:** `critical` — because "settles payments"');
+    expect(markdown).toContain(
+      '**Risk:** `critical` — because "settles payments"'
+    );
   });
 
   it('the prompt says nothing of them: a level governs, it does not instruct', () => {
     const ast = program();
     const q = ast.statements.find(
-      (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration' && s.id.name === 'Q'
+      (s): s is AST.PersonaDeclaration =>
+        s.kind === 'PersonaDeclaration' && s.id.name === 'Q'
     )!;
     const prompt = generatePrompt(q, {}, collectGenerationContext(ast));
     expect(prompt).not.toMatch(/risk|autonomous|nightly batch|partner/i);

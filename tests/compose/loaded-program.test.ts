@@ -115,7 +115,10 @@ describe('the analyzer checks what an export or a module carries', () => {
     ['plain', 'team T { members: [Ghost] }'],
     ['exported', 'export team T { members: [Ghost] }'],
     ['in a module', 'module M {\n  team T { members: [Ghost] }\n}'],
-    ['exported from a module', 'module M {\n  export team T { members: [Ghost] }\n}'],
+    [
+      'exported from a module',
+      'module M {\n  export team T { members: [Ghost] }\n}',
+    ],
   ])('refuses an unknown team member, %s', (_label, source) => {
     expect(errorCodes(source)).toEqual(['E_TYPE_002']);
   });

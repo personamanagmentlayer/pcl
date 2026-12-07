@@ -117,8 +117,14 @@ describe('Semantic Analysis Edge Cases', () => {
     // span. A bare `x => …` used to stop at the parser with E_PARSE_001, and a
     // parenthesised one after a colon was reported as a function *type*.
     it.each([
-      ['a bare arrow function', 'persona P {\n  intent: "x"\n  f: x => x * 2\n}'],
-      ['a parenthesised arrow function', 'persona P {\n  intent: "x"\n  f: (x) => x * 2\n}'],
+      [
+        'a bare arrow function',
+        'persona P {\n  intent: "x"\n  f: x => x * 2\n}',
+      ],
+      [
+        'a parenthesised arrow function',
+        'persona P {\n  intent: "x"\n  f: (x) => x * 2\n}',
+      ],
     ])('refuses %s as a property value (E_SEMANTIC_063)', (_, source) => {
       expect(compileReport(source)).toEqual({
         parse: [],

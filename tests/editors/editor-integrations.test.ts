@@ -168,10 +168,14 @@ describe('the Lua files are structurally sound', () => {
     for (const name of ['highlights', 'folds', 'indents', 'locals']) {
       expect(module).toContain(`'${name}'`);
       expect(
-        existsSync(resolve(REPO_ROOT, `extensions/tree-sitter-pcl/queries/${name}.scm`))
+        existsSync(
+          resolve(REPO_ROOT, `extensions/tree-sitter-pcl/queries/${name}.scm`)
+        )
       ).toBe(true);
     }
-    expect(existsSync(resolve(REPO_ROOT, 'extensions/neovim/queries'))).toBe(false);
+    expect(existsSync(resolve(REPO_ROOT, 'extensions/neovim/queries'))).toBe(
+      false
+    );
   });
 });
 
@@ -186,20 +190,23 @@ describe('pcl-mode.el is structurally sound', () => {
       if (char === '\n') line += 1;
       if (char === '(' || char === '[') depth += 1;
       if (char === ')' || char === ']') depth -= 1;
-      expect(depth, `closing bracket without opener near line ${line}`).toBeGreaterThanOrEqual(0);
+      expect(
+        depth,
+        `closing bracket without opener near line ${line}`
+      ).toBeGreaterThanOrEqual(0);
     }
     expect(depth).toBe(0);
   });
 
   it('provides the feature it is named for, with the standard footer', () => {
-    expect(source).toContain('(provide \'pcl-mode)');
+    expect(source).toContain("(provide 'pcl-mode)");
     expect(source).toContain(';;; pcl-mode.el ends here');
     expect(source).toContain('lexical-binding: t');
   });
 
   it('defines the mode and registers both language-server clients', () => {
     expect(source).toContain('(define-derived-mode pcl-mode prog-mode');
-    expect(source).toContain("eglot-server-programs");
+    expect(source).toContain('eglot-server-programs');
     expect(source).toContain('lsp-register-client');
   });
 });
@@ -210,7 +217,13 @@ describe('the guide that installs them', () => {
   it('exists and covers every editor', () => {
     expect(existsSync(resolve(REPO_ROOT, guide))).toBe(true);
     const text = read(guide);
-    for (const heading of ['VS Code', 'Neovim', 'Emacs', 'JetBrains', 'Tree-sitter']) {
+    for (const heading of [
+      'VS Code',
+      'Neovim',
+      'Emacs',
+      'JetBrains',
+      'Tree-sitter',
+    ]) {
       expect(text, heading).toContain(heading);
     }
     expect(text).toContain('pcl-lsp --stdio');

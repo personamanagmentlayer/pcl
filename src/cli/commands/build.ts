@@ -112,7 +112,10 @@ async function rebuildOnChange(
     (_event, name) => {
       // An output directory inside the source one would rebuild on its own
       // writes, forever.
-      if (name !== null && resolve(first.source, name).startsWith(outputPrefix)) {
+      if (
+        name !== null &&
+        resolve(first.source, name).startsWith(outputPrefix)
+      ) {
         return;
       }
       clearTimeout(timer);
@@ -255,7 +258,9 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
         display: relativePath,
       });
 
-      const unreadable = loaded.files.filter((loadedFile) => !loadedFile.analysed);
+      const unreadable = loaded.files.filter(
+        (loadedFile) => !loadedFile.analysed
+      );
       if (unreadable.length > 0) {
         console.error(color('red', `✗ ${relativePath}: Parse error`));
         for (const loadedFile of unreadable) {

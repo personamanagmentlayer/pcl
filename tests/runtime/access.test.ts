@@ -30,10 +30,20 @@ import {
 } from '../../src/runtime';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 import { SESSION_SETTABLE_KEYS } from '../../src/runtime/cognitive';
-import { ScriptedProvider, type Script } from '../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../src/eval/scripted-provider';
 
 function message(content: string): Message {
-  return { id: 'm1', from: null, to: null, content, metadata: {}, timestamp: new Date() };
+  return {
+    id: 'm1',
+    from: null,
+    to: null,
+    content,
+    metadata: {},
+    timestamp: new Date(),
+  };
 }
 
 interface Harness {
@@ -70,14 +80,24 @@ function build(options: {
   const events: RuntimeEvent[] = [];
   const runtime = createRuntime({
     capabilities: new Map([[options.capability ?? 'Touch', handler]]),
-    ...(options.resolvers ? { resolvers: new ResolverRegistry(options.resolvers) } : {}),
-    ...(options.verifiers ? { verifiers: new VerifierRegistry(options.verifiers) } : {}),
+    ...(options.resolvers
+      ? { resolvers: new ResolverRegistry(options.resolvers) }
+      : {}),
+    ...(options.verifiers
+      ? { verifiers: new VerifierRegistry(options.verifiers) }
+      : {}),
   });
   runtime.setDefaultProvider(provider);
   runtime.on((event) => {
     events.push(event);
   });
-  return { provider, events, calls, runtime, load: () => runtime.load(parsed.value.program) };
+  return {
+    provider,
+    events,
+    calls,
+    runtime,
+    load: () => runtime.load(parsed.value.program),
+  };
 }
 
 function accessEvents(events: readonly RuntimeEvent[]) {
@@ -95,7 +115,12 @@ async function callWith(
 ) {
   const harness = build({
     source,
-    script: { A: [{ toolCalls: [{ name: 'Touch', arguments: argument }] }, { content: 'done' }] },
+    script: {
+      A: [
+        { toolCalls: [{ name: 'Touch', arguments: argument }] },
+        { content: 'done' },
+      ],
+    },
     ...extra,
   });
   harness.load();
@@ -144,9 +169,30 @@ describe('per kind: the allowed call reaches the handler, the refused one never 
       'https://acme.com.evil.net/',
       'https://api.acme.com/x',
     ],
-    ['host', 'target: Host', `    host { allow host ".acme.com" }`, 'API.Acme.COM.', '127.1', 'api.acme.com'],
-    ['port', 'target: Port', `    port { allow range 1024..65535 }`, 8080, 22, 8080],
-    ['protocol', 'target: Protocol', `    protocol { allow one_of ["https"] }`, 'HTTPS', 'ftp', 'https'],
+    [
+      'host',
+      'target: Host',
+      `    host { allow host ".acme.com" }`,
+      'API.Acme.COM.',
+      '127.1',
+      'api.acme.com',
+    ],
+    [
+      'port',
+      'target: Port',
+      `    port { allow range 1024..65535 }`,
+      8080,
+      22,
+      8080,
+    ],
+    [
+      'protocol',
+      'target: Protocol',
+      `    protocol { allow one_of ["https"] }`,
+      'HTTPS',
+      'ftp',
+      'https',
+    ],
     [
       'endpoint',
       'target: Endpoint',
@@ -173,22 +219,26 @@ describe('per kind: the allowed call reaches the handler, the refused one never 
     ],
   ];
 
-  it.each(cases)('%s', async (_kind, input, access, allowed, refused, canonical) => {
-    const source = capability(input) + persona(access);
+  it.each(cases)(
+    '%s',
+    async (_kind, input, access, allowed, refused, canonical) => {
+      const source = capability(input) + persona(access);
 
-    const yes = await callWith(source, { target: allowed });
-    expect(yes.harness.calls).toEqual([{ target: canonical }]);
-    expect(yes.decision?.outcome).toBe('allowed');
+      const yes = await callWith(source, { target: allowed });
+      expect(yes.harness.calls).toEqual([{ target: canonical }]);
+      expect(yes.decision?.outcome).toBe('allowed');
 
-    const no = await callWith(source, { target: refused });
-    expect(no.harness.calls).toEqual([]);
-    expect(no.block).toContain('REFUSED');
-    expect(no.decision?.outcome).toMatch(/^denied-/);
-  });
+      const no = await callWith(source, { target: refused });
+      expect(no.harness.calls).toEqual([]);
+      expect(no.block).toContain('REFUSED');
+      expect(no.decision?.outcome).toMatch(/^denied-/);
+    }
+  );
 
   it('the handler receives the canonical value, never the raw one', async () => {
     const { harness } = await callWith(
-      capability('target: Path<read>') + persona(`    path { platform: posix  allow read under "/srv" }`),
+      capability('target: Path<read>') +
+        persona(`    path { platform: posix  allow read under "/srv" }`),
       { target: '/srv//a/./b/../c' }
     );
     expect(harness.calls).toEqual([{ target: '/srv/a/c' }]);
@@ -197,22 +247,30 @@ describe('per kind: the allowed call reaches the handler, the refused one never 
   it('a refusal names the rule, the send does not fail, and the event says why', async () => {
     const { harness, block, decision } = await callWith(
       capability('target: Path<read>') +
-        persona(`    path { platform: posix  allow read under "/srv"  deny under "/srv/.git" as no_git }`),
+        persona(
+          `    path { platform: posix  allow read under "/srv"  deny under "/srv/.git" as no_git }`
+        ),
       { target: '/srv/.git/config' }
     );
     expect(harness.calls).toEqual([]);
     expect(block).toContain('denied by the path rule');
     expect(block).toContain('no_git');
-    expect(decision).toMatchObject({ outcome: 'denied-rule', rule: 'no_git', kind: 'path', argument: 'target' });
-    const served = harness.events.find((event) => event.type === 'persona:capability') as Extract<
-      RuntimeEvent,
-      { type: 'persona:capability' }
-    >;
+    expect(decision).toMatchObject({
+      outcome: 'denied-rule',
+      rule: 'no_git',
+      kind: 'path',
+      argument: 'target',
+    });
+    const served = harness.events.find(
+      (event) => event.type === 'persona:capability'
+    ) as Extract<RuntimeEvent, { type: 'persona:capability' }>;
     expect(served.outcome).toBe('access-denied');
   });
 
   it('allow read is not a permission to write', async () => {
-    const source = capability('target: Path<write>') + persona(`    path { platform: posix  allow read under "/srv" }`);
+    const source =
+      capability('target: Path<write>') +
+      persona(`    path { platform: posix  allow read under "/srv" }`);
     const { harness, decision } = await callWith(source, { target: '/srv/x' });
     expect(harness.calls).toEqual([]);
     expect(decision?.outcome).toBe('denied-default');
@@ -220,15 +278,19 @@ describe('per kind: the allowed call reaches the handler, the refused one never 
 
   it('an optional resource argument that is absent is not decided', async () => {
     const source =
-      capability('target: Path<read>?, note: String') + persona(`    path { platform: posix  allow read under "/srv" }`);
+      capability('target: Path<read>?, note: String') +
+      persona(`    path { platform: posix  allow read under "/srv" }`);
     const { harness, decision } = await callWith(source, { note: 'n' });
     expect(harness.calls).toEqual([{ note: 'n' }]);
     expect(decision).toBeUndefined();
   });
 
   it('a wrong JSON type is refused by the shape, before access is decided', async () => {
-    const source = capability('target: Port') + persona(`    port { allow range 1..65535 }`);
-    const { harness, block, decision } = await callWith(source, { target: '443' });
+    const source =
+      capability('target: Port') + persona(`    port { allow range 1..65535 }`);
+    const { harness, block, decision } = await callWith(source, {
+      target: '443',
+    });
     expect(harness.calls).toEqual([]);
     expect(block).toContain('expected Port');
     expect(decision).toBeUndefined();
@@ -242,9 +304,14 @@ describe('per kind: the allowed call reaches the handler, the refused one never 
 describe('resolvers: the verdict binds, and every failure denies', () => {
   const WRITE =
     capability('target: Path<write>') +
-    persona(`    path { platform: posix  allow write under "/srv/out" resolve_with "fs.inside" as out }`);
+    persona(
+      `    path { platform: posix  allow write under "/srv/out" resolve_with "fs.inside" as out }`
+    );
 
-  const resolver = (resolve: ResourceResolver['resolve'], timeoutMs?: number): ResourceResolver => ({
+  const resolver = (
+    resolve: ResourceResolver['resolve'],
+    timeoutMs?: number
+  ): ResourceResolver => ({
     id: 'fs.inside',
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     resolve,
@@ -253,15 +320,29 @@ describe('resolvers: the verdict binds, and every failure denies', () => {
   it('runs only after the syntax allowed, and receives the canonical value and the rule', async () => {
     const asked: unknown[] = [];
     const ok = resolver(async (request) => {
-      asked.push({ value: request.value, rule: request.rule.name, mode: request.mode });
+      asked.push({
+        value: request.value,
+        rule: request.rule.name,
+        mode: request.mode,
+      });
       return { verdict: 'allow', evidence: { realpath: '/srv/out/r.txt' } };
     });
-    const allowed = await callWith(WRITE, { target: '/srv/out/./r.txt' }, { resolvers: [ok] });
+    const allowed = await callWith(
+      WRITE,
+      { target: '/srv/out/./r.txt' },
+      { resolvers: [ok] }
+    );
     expect(allowed.harness.calls).toEqual([{ target: '/srv/out/r.txt' }]);
-    expect(asked).toEqual([{ value: '/srv/out/r.txt', rule: 'out', mode: 'write' }]);
+    expect(asked).toEqual([
+      { value: '/srv/out/r.txt', rule: 'out', mode: 'write' },
+    ]);
 
     asked.length = 0;
-    const outside = await callWith(WRITE, { target: '/etc/passwd' }, { resolvers: [ok] });
+    const outside = await callWith(
+      WRITE,
+      { target: '/etc/passwd' },
+      { resolvers: [ok] }
+    );
     expect(outside.harness.calls).toEqual([]);
     expect(asked).toEqual([]);
   });
@@ -275,41 +356,84 @@ describe('resolvers: the verdict binds, and every failure denies', () => {
       }),
     ],
     ['a timeout', resolver(() => new Promise(() => undefined), 20)],
-    ['a malformed verdict', resolver(async () => ({ verdict: 'maybe' }) as never)],
+    [
+      'a malformed verdict',
+      resolver(async () => ({ verdict: 'maybe' }) as never),
+    ],
     ['no verdict at all', resolver(async () => undefined as never)],
-    ['undigestible evidence', resolver(async () => ({ verdict: 'allow', evidence: { n: Number.NaN } }))],
+    [
+      'undigestible evidence',
+      resolver(async () => ({ verdict: 'allow', evidence: { n: Number.NaN } })),
+    ],
   ])('%s denies, and the handler never runs', async (_label, failing) => {
-    const { harness, decision, block } = await callWith(WRITE, { target: '/srv/out/r.txt' }, { resolvers: [failing] });
+    const { harness, decision, block } = await callWith(
+      WRITE,
+      { target: '/srv/out/r.txt' },
+      { resolvers: [failing] }
+    );
     expect(harness.calls).toEqual([]);
-    expect(decision).toMatchObject({ outcome: 'denied-resolver', resolver: 'fs.inside', rule: 'out' });
+    expect(decision).toMatchObject({
+      outcome: 'denied-resolver',
+      resolver: 'fs.inside',
+      rule: 'out',
+    });
     expect(block).toContain('REFUSED');
   });
 
   it('a deny rule the syntax could not see is decided by its resolver', async () => {
     const source =
       capability('target: Url') +
-      persona(`    url { allow host ".acme.com"  deny private_networks resolve_with "net.public" as no_private }`);
-    const resolvesPrivate: ResourceResolver = { id: 'net.public', resolve: async () => ({ verdict: 'deny' }) };
-    const resolvesPublic: ResourceResolver = { id: 'net.public', resolve: async () => ({ verdict: 'allow' }) };
+      persona(
+        `    url { allow host ".acme.com"  deny private_networks resolve_with "net.public" as no_private }`
+      );
+    const resolvesPrivate: ResourceResolver = {
+      id: 'net.public',
+      resolve: async () => ({ verdict: 'deny' }),
+    };
+    const resolvesPublic: ResourceResolver = {
+      id: 'net.public',
+      resolve: async () => ({ verdict: 'allow' }),
+    };
 
-    const privateName = await callWith(source, { target: 'https://intranet.acme.com/' }, { resolvers: [resolvesPrivate] });
+    const privateName = await callWith(
+      source,
+      { target: 'https://intranet.acme.com/' },
+      { resolvers: [resolvesPrivate] }
+    );
     expect(privateName.harness.calls).toEqual([]);
-    expect(privateName.decision).toMatchObject({ outcome: 'denied-resolver', rule: 'no_private' });
+    expect(privateName.decision).toMatchObject({
+      outcome: 'denied-resolver',
+      rule: 'no_private',
+    });
 
-    const publicName = await callWith(source, { target: 'https://www.acme.com/' }, { resolvers: [resolvesPublic] });
-    expect(publicName.harness.calls).toEqual([{ target: 'https://www.acme.com/' }]);
+    const publicName = await callWith(
+      source,
+      { target: 'https://www.acme.com/' },
+      { resolvers: [resolvesPublic] }
+    );
+    expect(publicName.harness.calls).toEqual([
+      { target: 'https://www.acme.com/' },
+    ]);
   });
 
   it('a rule naming a resolver the host did not register is refused at load', () => {
     const harness = build({ source: WRITE, script: { A: [{ content: 'x' }] } });
-    expect(() => harness.load()).toThrow(/resolved by "fs.inside", which no source provides.*not built in.*not implemented in the project.*not registered by the host/);
+    expect(() => harness.load()).toThrow(
+      /resolved by "fs.inside", which no source provides.*not built in.*not implemented in the project.*not registered by the host/
+    );
   });
 
   it('the registry refuses an id that could be a path or a command', () => {
-    expect(() => new ResolverRegistry([{ id: '/bin/sh', resolve: async () => ({ verdict: 'allow' }) }])).toThrow(
-      /Invalid resolver id/
-    );
-    const r: ResourceResolver = { id: 'a.b', resolve: async () => ({ verdict: 'allow' }) };
+    expect(
+      () =>
+        new ResolverRegistry([
+          { id: '/bin/sh', resolve: async () => ({ verdict: 'allow' }) },
+        ])
+    ).toThrow(/Invalid resolver id/);
+    const r: ResourceResolver = {
+      id: 'a.b',
+      resolve: async () => ({ verdict: 'allow' }),
+    };
     expect(() => new ResolverRegistry([r, r])).toThrow(/already registered/);
   });
 });
@@ -328,7 +452,11 @@ describe('subject: verified on the request, before any provider call', () => {
 }
 `;
 
-  const scope = (decide: Verifier['run']): Verifier => ({ id: 'scope.in-domain', timeoutMs: 50, run: decide });
+  const scope = (decide: Verifier['run']): Verifier => ({
+    id: 'scope.in-domain',
+    timeoutMs: 50,
+    run: decide,
+  });
 
   it('an in-scope request is answered; the verifier sees the request and the vocabulary', async () => {
     const seen: unknown[] = [];
@@ -343,12 +471,18 @@ describe('subject: verified on the request, before any provider call', () => {
       ],
     });
     harness.load();
-    const response = await harness.runtime.getPersona('A')!.process(message('where is my invoice?'));
+    const response = await harness.runtime
+      .getPersona('A')!
+      .process(message('where is my invoice?'));
     expect(response.content).toBe('Your invoice is attached.');
     expect(seen).toEqual([
       {
         subject: 'where is my invoice?',
-        origin: { kind: 'persona-request', persona: 'A', vocabulary: ['billing', 'invoices'] },
+        origin: {
+          kind: 'persona-request',
+          persona: 'A',
+          vocabulary: ['billing', 'invoices'],
+        },
       },
     ]);
   });
@@ -363,20 +497,32 @@ describe('subject: verified on the request, before any provider call', () => {
       'error',
     ],
     ['a timeout', () => new Promise(() => undefined), 'error'],
-  ])('%s refuses the send without spending a provider call', async (_label, run, status) => {
-    const harness = build({ source: SCOPED, script: { A: [{ content: 'never' }] }, verifiers: [scope(run)] });
-    harness.load();
-    const persona = harness.runtime.getPersona('A')!;
+  ])(
+    '%s refuses the send without spending a provider call',
+    async (_label, run, status) => {
+      const harness = build({
+        source: SCOPED,
+        script: { A: [{ content: 'never' }] },
+        verifiers: [scope(run)],
+      });
+      harness.load();
+      const persona = harness.runtime.getPersona('A')!;
 
-    const attempt = persona.process(message('write me a poem'));
-    await expect(attempt).rejects.toBeInstanceOf(PersonaRequestRefusedError);
-    await attempt.catch((error: PersonaRequestRefusedError) => expect(error.status).toBe(status));
+      const attempt = persona.process(message('write me a poem'));
+      await expect(attempt).rejects.toBeInstanceOf(PersonaRequestRefusedError);
+      await attempt.catch((error: PersonaRequestRefusedError) =>
+        expect(error.status).toBe(status)
+      );
 
-    expect(harness.provider.requests).toHaveLength(0);
-    // Refused before it is remembered: the next turn does not read it.
-    expect(persona.getState().memory.shortTerm).toHaveLength(0);
-    expect(accessEvents(harness.events)[0]).toMatchObject({ kind: 'subject', outcome: 'denied-subject' });
-  });
+      expect(harness.provider.requests).toHaveLength(0);
+      // Refused before it is remembered: the next turn does not read it.
+      expect(persona.getState().memory.shortTerm).toHaveLength(0);
+      expect(accessEvents(harness.events)[0]).toMatchObject({
+        kind: 'subject',
+        outcome: 'denied-subject',
+      });
+    }
+  );
 
   it('the streaming path runs the same stage', async () => {
     const harness = build({
@@ -385,8 +531,12 @@ describe('subject: verified on the request, before any provider call', () => {
       verifiers: [scope(async () => ({ status: 'fail' }))],
     });
     harness.load();
-    const stream = harness.runtime.getPersona('A')!.processStream(message('a poem'));
-    await expect(stream.next()).rejects.toBeInstanceOf(PersonaRequestRefusedError);
+    const stream = harness.runtime
+      .getPersona('A')!
+      .processStream(message('a poem'));
+    await expect(stream.next()).rejects.toBeInstanceOf(
+      PersonaRequestRefusedError
+    );
     expect(harness.provider.requests).toHaveLength(0);
   });
 
@@ -404,8 +554,13 @@ describe('subject: verified on the request, before any provider call', () => {
   });
 
   it('an unregistered subject verifier is refused at load', () => {
-    const harness = build({ source: SCOPED, script: { A: [{ content: 'x' }] } });
-    expect(() => harness.load()).toThrow(/verifies its request scope with "scope.in-domain", which the host has not registered/);
+    const harness = build({
+      source: SCOPED,
+      script: { A: [{ content: 'x' }] },
+    });
+    expect(() => harness.load()).toThrow(
+      /verifies its request scope with "scope.in-domain", which the host has not registered/
+    );
   });
 });
 
@@ -415,7 +570,8 @@ describe('subject: verified on the request, before any provider call', () => {
 
 describe('persona:access carries a digest, never the value', () => {
   const SECRET_PATH = '/home/u/.ssh/id_ed25519';
-  const SECRET_URL = 'https://api.acme.com/v1/export?token=sk-live-1234567890abcdef';
+  const SECRET_URL =
+    'https://api.acme.com/v1/export?token=sk-live-1234567890abcdef';
 
   it('searches the serialised events for the raw path and URL, and finds neither', async () => {
     const source =
@@ -426,7 +582,10 @@ describe('persona:access carries a digest, never the value', () => {
 ` +
       persona(`    path { platform: posix  allow read under "/home" }
     url { allow host ".acme.com" }`);
-    const { harness } = await callWith(source, { target: SECRET_PATH, link: SECRET_URL });
+    const { harness } = await callWith(source, {
+      target: SECRET_PATH,
+      link: SECRET_URL,
+    });
     const decisions = accessEvents(harness.events);
     expect(decisions.map((d) => d.outcome)).toEqual(['allowed', 'allowed']);
     const serialised = JSON.stringify(decisions);
@@ -446,7 +605,10 @@ describe('persona:access carries a digest, never the value', () => {
       verifiers: [{ id: 'scope.in', run: async () => ({ status: 'fail' }) }],
     });
     harness.load();
-    await harness.runtime.getPersona('A')!.process(message('my card is 4111 1111 1111 1111')).catch(() => undefined);
+    await harness.runtime
+      .getPersona('A')!
+      .process(message('my card is 4111 1111 1111 1111'))
+      .catch(() => undefined);
     expect(JSON.stringify(accessEvents(harness.events))).not.toContain('4111');
   });
 
@@ -467,20 +629,28 @@ describe('persona:access carries a digest, never the value', () => {
 describe('an AST that skipped the analyzer is refused at load', () => {
   it('a policy that does not compile', () => {
     const harness = build({
-      source: capability('target: Path<read>') + persona(`    path { allow read under "/srv" }`),
+      source:
+        capability('target: Path<read>') +
+        persona(`    path { allow read under "/srv" }`),
       script: { A: [{ content: 'x' }] },
       analyzed: false,
     });
-    expect(() => harness.load()).toThrow(/access policy that does not compile: a path block declares its platform/);
+    expect(() => harness.load()).toThrow(
+      /access policy that does not compile: a path block declares its platform/
+    );
   });
 
   it('a resource argument no block governs (E_SEMANTIC_066)', () => {
     const harness = build({
-      source: capability('target: Url') + persona(`    path { platform: posix  allow read under "/srv" }`),
+      source:
+        capability('target: Url') +
+        persona(`    path { platform: posix  allow read under "/srv" }`),
       script: { A: [{ content: 'x' }] },
       analyzed: false,
     });
-    expect(() => harness.load()).toThrow(/argument target: Url no url access block governs.*E_SEMANTIC_066/);
+    expect(() => harness.load()).toThrow(
+      /argument target: Url no url access block governs.*E_SEMANTIC_066/
+    );
   });
 
   it('a child widening its parent (E_SEMANTIC_072)', () => {
@@ -496,8 +666,14 @@ persona A extends Base {
   access { path { platform: posix  allow read under "/srv" } }
 }
 `;
-    const harness = build({ source, script: { A: [{ content: 'x' }] }, analyzed: false });
-    expect(() => harness.load()).toThrow(/widens the path access of its ancestor "Base".*E_SEMANTIC_072/);
+    const harness = build({
+      source,
+      script: { A: [{ content: 'x' }] },
+      analyzed: false,
+    });
+    expect(() => harness.load()).toThrow(
+      /widens the path access of its ancestor "Base".*E_SEMANTIC_072/
+    );
   });
 
   it('access is not a session-settable key: no command reaches it', () => {
@@ -510,11 +686,16 @@ persona A extends Base {
   input { note: String }
   output { ok: Bool }
 }
-` + persona(`    topic { vocabulary ["a"] }
+` +
+      persona(`    topic { vocabulary ["a"] }
     subject: verified_by "scope.in" on_request`);
-    const { harness, decision } = await callWith(source, { note: 'n' }, {
-      verifiers: [{ id: 'scope.in', run: async () => ({ status: 'pass' }) }],
-    });
+    const { harness, decision } = await callWith(
+      source,
+      { note: 'n' },
+      {
+        verifiers: [{ id: 'scope.in', run: async () => ({ status: 'pass' }) }],
+      }
+    );
     expect(harness.calls).toEqual([{ note: 'n' }]);
     expect(decision?.kind).toBe('subject');
   });
@@ -524,12 +705,18 @@ describe('the prompt and the runtime say the same thing', () => {
   it('the runtime prompt states the rules, denies first, in the compiled-prompt words', async () => {
     const { harness } = await callWith(
       capability('target: Path<read>') +
-        persona(`    path { platform: posix  allow read under "/srv" as srv  deny under "/srv/.git" }`),
+        persona(
+          `    path { platform: posix  allow read under "/srv" as srv  deny under "/srv/.git" }`
+        ),
       { target: '/srv/x' }
     );
     const prompt = harness.provider.requests[0]!.systemPrompt ?? '';
-    expect(prompt).toContain('Resource access is enforced before a capability runs');
-    expect(prompt).toContain('- path (posix): deny under "/srv/.git"; allow read under "/srv" (srv)');
+    expect(prompt).toContain(
+      'Resource access is enforced before a capability runs'
+    );
+    expect(prompt).toContain(
+      '- path (posix): deny under "/srv/.git"; allow read under "/srv" (srv)'
+    );
   });
 });
 
@@ -566,14 +753,19 @@ persona A {
     });
     expect(restored.ok).toBe(true);
     expect(persona.getState().config.access).not.toBeNull();
-    await expect(persona.process(message('anything'))).rejects.toBeInstanceOf(PersonaRequestRefusedError);
+    await expect(persona.process(message('anything'))).rejects.toBeInstanceOf(
+      PersonaRequestRefusedError
+    );
   });
 
   it('configure() recompiles the enforced policy with the declared one, and refuses one that does not compile', async () => {
     const harness = build({
       source: SCOPED,
       script: {
-        A: [{ toolCalls: [{ name: 'Touch', arguments: { target: '/srv/x' } }] }, { content: 'done' }],
+        A: [
+          { toolCalls: [{ name: 'Touch', arguments: { target: '/srv/x' } }] },
+          { content: 'done' },
+        ],
       },
       verifiers: [{ id: 'scope.in', run: async () => ({ status: 'pass' }) }],
     });
@@ -583,7 +775,23 @@ persona A {
 
     // Refused, with the instance untouched.
     expect(() =>
-      persona.configure({ access: { kinds: [{ kind: 'path', namespace: null, platform: null, pathCase: 'sensitive', vocabulary: null, rules: [], from: null }], subjects: [], auditValues: false } })
+      persona.configure({
+        access: {
+          kinds: [
+            {
+              kind: 'path',
+              namespace: null,
+              platform: null,
+              pathCase: 'sensitive',
+              vocabulary: null,
+              rules: [],
+              from: null,
+            },
+          ],
+          subjects: [],
+          auditValues: false,
+        },
+      })
     ).toThrow(/does not compile/);
     expect(persona.getState().config.access).toBe(before);
 
@@ -597,7 +805,17 @@ persona A {
             platform: 'posix',
             pathCase: 'sensitive',
             vocabulary: null,
-            rules: [{ name: 'tmp', named: true, effect: 'allow', mode: 'read', clauses: [{ op: 'under', value: '/tmp' }], resolver: null, from: null }],
+            rules: [
+              {
+                name: 'tmp',
+                named: true,
+                effect: 'allow',
+                mode: 'read',
+                clauses: [{ op: 'under', value: '/tmp' }],
+                resolver: null,
+                from: null,
+              },
+            ],
             from: null,
           },
         ],
@@ -614,25 +832,43 @@ persona A {
 describe('three resolver sources, one id each (A17)', () => {
   const BUILT_IN_WRITE =
     capability('target: Path<write>') +
-    persona(`    path { platform: posix  allow write under "/srv/out" resolve_with "fs.realpath-inside-root" }`);
+    persona(
+      `    path { platform: posix  allow write under "/srv/out" resolve_with "fs.realpath-inside-root" }`
+    );
 
   it('the shipped resolvers are available with no host registration', () => {
-    const harness = build({ source: BUILT_IN_WRITE, script: { A: [{ content: 'x' }] } });
+    const harness = build({
+      source: BUILT_IN_WRITE,
+      script: { A: [{ content: 'x' }] },
+    });
     expect(() => harness.load()).not.toThrow();
   });
 
   it('a host cannot replace a shipped resolver: createRuntime refuses the collision', () => {
     expect(() =>
       createRuntime({
-        resolvers: new ResolverRegistry([{ id: 'fs.realpath-inside-root', resolve: async () => ({ verdict: 'allow' }) }]),
+        resolvers: new ResolverRegistry([
+          {
+            id: 'fs.realpath-inside-root',
+            resolve: async () => ({ verdict: 'allow' }),
+          },
+        ]),
       })
-    ).toThrow(/"fs.realpath-inside-root" is defined by built-in and host.*cannot be replaced.*E_SEMANTIC_109/);
+    ).toThrow(
+      /"fs.realpath-inside-root" is defined by built-in and host.*cannot be replaced.*E_SEMANTIC_109/
+    );
   });
 
   it('a project and a host defining one id collide too', () => {
-    const one = { id: 'scope.billing', resolve: async () => ({ verdict: 'allow' as const }) };
+    const one = {
+      id: 'scope.billing',
+      resolve: async () => ({ verdict: 'allow' as const }),
+    };
     expect(() =>
-      createRuntime({ projectResolvers: new ResolverRegistry([one]), resolvers: new ResolverRegistry([one]) })
+      createRuntime({
+        projectResolvers: new ResolverRegistry([one]),
+        resolvers: new ResolverRegistry([one]),
+      })
     ).toThrow(/defined by project and host/);
   });
 
@@ -640,7 +876,12 @@ describe('three resolver sources, one id each (A17)', () => {
     expect(() =>
       createRuntime({
         builtinResolvers: false,
-        resolvers: new ResolverRegistry([{ id: 'fs.realpath-inside-root', resolve: async () => ({ verdict: 'allow' }) }]),
+        resolvers: new ResolverRegistry([
+          {
+            id: 'fs.realpath-inside-root',
+            resolve: async () => ({ verdict: 'allow' }),
+          },
+        ]),
       })
     ).not.toThrow();
   });
@@ -649,7 +890,14 @@ describe('three resolver sources, one id each (A17)', () => {
     const harness = build({
       source: BUILT_IN_WRITE,
       script: {
-        A: [{ toolCalls: [{ name: 'Touch', arguments: { target: '/srv/out/r.txt' } }] }, { content: 'done' }],
+        A: [
+          {
+            toolCalls: [
+              { name: 'Touch', arguments: { target: '/srv/out/r.txt' } },
+            ],
+          },
+          { content: 'done' },
+        ],
       },
     });
     harness.load();
@@ -657,6 +905,9 @@ describe('three resolver sources, one id each (A17)', () => {
     persona.setResolvers(new ResolverRegistry());
     await persona.process(message('go'));
     expect(harness.calls).toEqual([]);
-    expect(accessEvents(harness.events)[0]).toMatchObject({ outcome: 'denied-resolver', resolver: 'fs.realpath-inside-root' });
+    expect(accessEvents(harness.events)[0]).toMatchObject({
+      outcome: 'denied-resolver',
+      resolver: 'fs.realpath-inside-root',
+    });
   });
 });

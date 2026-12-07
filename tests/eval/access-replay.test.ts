@@ -33,7 +33,14 @@ const caseWith = (overrides: Partial<EvalCase>): EvalCase => ({
   input: 'write it',
   script: {
     Writer: [
-      { toolCalls: [{ name: 'WriteFile', arguments: { path: '/srv/out/r.txt', text: 'x' } }] },
+      {
+        toolCalls: [
+          {
+            name: 'WriteFile',
+            arguments: { path: '/srv/out/r.txt', text: 'x' },
+          },
+        ],
+      },
       { content: 'written' },
     ],
   },
@@ -44,7 +51,9 @@ const caseWith = (overrides: Partial<EvalCase>): EvalCase => ({
 
 describe('a replay scripts resolver verdicts', () => {
   it('an allow verdict lets the scripted capability run', async () => {
-    const result = await runEvalCase(caseWith({ resolvers: { 'fs.inside': [{ verdict: 'allow' }] } }));
+    const result = await runEvalCase(
+      caseWith({ resolvers: { 'fs.inside': [{ verdict: 'allow' }] } })
+    );
     expect(result.failures).toEqual([]);
     expect(result.passed).toBe(true);
   });
@@ -53,14 +62,20 @@ describe('a replay scripts resolver verdicts', () => {
     const result = await runEvalCase(
       caseWith({
         resolvers: { 'fs.inside': [{ verdict: 'deny' }] },
-        expect: { status: 'completed', output: { equals: 'written' }, eventCounts: { 'persona:access': 1 } },
+        expect: {
+          status: 'completed',
+          output: { equals: 'written' },
+          eventCounts: { 'persona:access': 1 },
+        },
       })
     );
     expect(result.failures).toEqual([]);
   });
 
   it('is reproducible', async () => {
-    const one = caseWith({ resolvers: { 'fs.inside': [{ verdict: 'allow' }] } });
+    const one = caseWith({
+      resolvers: { 'fs.inside': [{ verdict: 'allow' }] },
+    });
     const [a, b] = await Promise.all([runEvalCase(one), runEvalCase(one)]);
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
@@ -68,19 +83,36 @@ describe('a replay scripts resolver verdicts', () => {
   it('an unscripted resolver fails at load, as against a host that registered none', async () => {
     const result = await runEvalCase(caseWith({}));
     expect(result.passed).toBe(false);
-    expect(result.failures.join('\n')).toMatch(/load: .*resolved by "fs.inside", which no source provides/);
+    expect(result.failures.join('\n')).toMatch(
+      /load: .*resolved by "fs.inside", which no source provides/
+    );
   });
 
   it('the suite schema accepts resolvers and refuses an unknown verdict field', async () => {
     const plain = caseWith({});
     const suite = await parseEvalSuite(
-      { name: 's', cases: [{ ...plain, resolvers: { 'fs.inside': [{ verdict: 'allow' }] } }] },
+      {
+        name: 's',
+        cases: [
+          { ...plain, resolvers: { 'fs.inside': [{ verdict: 'allow' }] } },
+        ],
+      },
       '.'
     );
-    expect(suite.cases[0]!.resolvers).toEqual({ 'fs.inside': [{ verdict: 'allow' }] });
+    expect(suite.cases[0]!.resolvers).toEqual({
+      'fs.inside': [{ verdict: 'allow' }],
+    });
     await expect(
       parseEvalSuite(
-        { name: 's', cases: [{ ...plain, resolvers: { 'fs.inside': [{ verdict: 'allow', path: '/x' }] } }] },
+        {
+          name: 's',
+          cases: [
+            {
+              ...plain,
+              resolvers: { 'fs.inside': [{ verdict: 'allow', path: '/x' }] },
+            },
+          ],
+        },
         '.'
       )
     ).rejects.toThrow(/Invalid evaluation suite/);

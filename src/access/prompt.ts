@@ -75,8 +75,9 @@ export function buildAccessPrompt(
     );
   }
 
-  const scope = policy.kinds.find((block) => block.kind === 'topic')
-    ?.vocabulary;
+  const scope = policy.kinds.find(
+    (block) => block.kind === 'topic'
+  )?.vocabulary;
   if (policy.subjects.length > 0) {
     lines.push(
       `Requests outside this scope are refused before they reach you${scope ? `: ${scope.join(', ')}` : ''}.`

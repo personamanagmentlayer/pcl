@@ -172,7 +172,9 @@ function names(
   const out: { name: string; span: Span }[] = [];
   for (const item of value.items) {
     const text =
-      item.kind === 'scalar' && typeof item.value === 'string' ? item.value : null;
+      item.kind === 'scalar' && typeof item.value === 'string'
+        ? item.value
+        : null;
     const parts = text?.split('::') ?? [];
     const valid =
       text !== null &&

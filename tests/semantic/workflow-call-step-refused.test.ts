@@ -42,7 +42,9 @@ describe('a call written as a workflow step', () => {
 
     expect(refused).toHaveLength(1);
     expect(spanText(source, refused[0]!)).toBe(text);
-    expect(refused[0]!.message).toContain("'call step Name(…)' is not part of PCL");
+    expect(refused[0]!.message).toContain(
+      "'call step Name(…)' is not part of PCL"
+    );
     // The fix is carried in the message: PCLError has no separate field for it.
     expect(refused[0]!.message).toContain('capabilities: [name]');
   });

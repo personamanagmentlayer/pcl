@@ -230,7 +230,7 @@ PCL has achieved **production-grade test coverage** with comprehensive testing a
 
 - **Server** - Initialization, tool execution (+73 tests)
 - **Client** - Request handling, error recovery (+58 tests)
-- **Transports** - stdio, HTTP/SSE (+79 tests, 10 failing - stdio mocking) — *historical record of session 9: the HTTP/SSE transport and its tests were removed on 2026-10-17 and replaced by `StreamableHttpTransport` (ADR-033); the counts above are not current*
+- **Transports** - stdio, HTTP/SSE (+79 tests, 10 failing - stdio mocking) — _historical record of session 9: the HTTP/SSE transport and its tests were removed on 2026-10-17 and replaced by `StreamableHttpTransport` (ADR-033); the counts above are not current_
 - **Types** - JSON-RPC 2.0, MCP protocol (+117 tests)
 
 #### Skills (Good Coverage - Session 6)

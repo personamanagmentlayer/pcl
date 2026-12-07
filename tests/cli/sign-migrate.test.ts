@@ -80,7 +80,9 @@ function keyPair(prefix: string): {
   readonly private: Partial<Record<SignatureAlgorithm, string>>;
   readonly public: Partial<Record<SignatureAlgorithm, string>>;
 } {
-  expect(keygenCommand(join(workspace, prefix), { json: true })).toBe(SIGN_EXIT.OK);
+  expect(keygenCommand(join(workspace, prefix), { json: true })).toBe(
+    SIGN_EXIT.OK
+  );
   const path = (algorithm: string, ext: string) =>
     join(workspace, `${prefix}.${algorithm}.${ext}`);
   return {
@@ -288,15 +290,21 @@ describe('pcl sign --migrate fails closed, and writes nothing', () => {
     exit: number = SIGN_EXIT.FAILED
   ): Record<string, unknown> {
     const before = readFileSync(`${file}.sig`, 'utf8');
-    expect(signCommand(file, { ...options, migrate: true, json: true })).toBe(exit);
+    expect(signCommand(file, { ...options, migrate: true, json: true })).toBe(
+      exit
+    );
     expect(readFileSync(`${file}.sig`, 'utf8')).toBe(before);
     const report = lastReport();
     expect(report.ok).toBe(false);
     return report;
   }
 
-  const reasonsOf = (report: Record<string, unknown>, persona: string): string[] =>
-    (report.personas as Record<string, { reasons: string[] }>)[persona]!.reasons;
+  const reasonsOf = (
+    report: Record<string, unknown>,
+    persona: string
+  ): string[] =>
+    (report.personas as Record<string, { reasons: string[] }>)[persona]!
+      .reasons;
 
   it('refuses with no signing key at all', () => {
     signAsVersion1(keyPair('k').private);
@@ -338,26 +346,32 @@ describe('pcl sign --migrate fails closed, and writes nothing', () => {
     );
   });
 
-  it.runIf(HAS_ML_DSA)('refuses to drop the post-quantum half of a hybrid signature', () => {
-    const keys = keyPair('k');
-    signAsVersion1(keys.private);
-    const report = refused({
-      keys: { ed25519: keys.private.ed25519! },
-      signer: 'release',
-    });
-    expect(reasonsOf(report, 'Auditor')[0]).toContain(
-      'the original signature carries ml-dsa-65, and no ml-dsa-65 private key was supplied'
-    );
-  });
+  it.runIf(HAS_ML_DSA)(
+    'refuses to drop the post-quantum half of a hybrid signature',
+    () => {
+      const keys = keyPair('k');
+      signAsVersion1(keys.private);
+      const report = refused({
+        keys: { ed25519: keys.private.ed25519! },
+        signer: 'release',
+      });
+      expect(reasonsOf(report, 'Auditor')[0]).toContain(
+        'the original signature carries ml-dsa-65, and no ml-dsa-65 private key was supplied'
+      );
+    }
+  );
 
-  it.runIf(HAS_ML_DSA)('refuses to add a half the original signature did not carry', () => {
-    const keys = keyPair('k');
-    signAsVersion1({ ed25519: keys.private.ed25519! });
-    const report = refused({ keys: keys.private, signer: 'release' });
-    expect(reasonsOf(report, 'Auditor')[0]).toContain(
-      'the original signature carries no ml-dsa-65 half'
-    );
-  });
+  it.runIf(HAS_ML_DSA)(
+    'refuses to add a half the original signature did not carry',
+    () => {
+      const keys = keyPair('k');
+      signAsVersion1({ ed25519: keys.private.ed25519! });
+      const report = refused({ keys: keys.private, signer: 'release' });
+      expect(reasonsOf(report, 'Auditor')[0]).toContain(
+        'the original signature carries no ml-dsa-65 half'
+      );
+    }
+  );
 
   it('refuses a persona edited since it was signed: an approval is carried, never made', () => {
     const keys = keyPair('k');
@@ -368,7 +382,9 @@ describe('pcl sign --migrate fails closed, and writes nothing', () => {
     );
     const report = refused({ keys: keys.private, signer: 'release' });
     // Base changed: its own declaration, and Auditor's ancestor.
-    expect(reasonsOf(report, 'Base')[0]).toContain('the own "Base" is not what was signed');
+    expect(reasonsOf(report, 'Base')[0]).toContain(
+      'the own "Base" is not what was signed'
+    );
     expect(reasonsOf(report, 'Auditor')[0]).toContain(
       'the ancestor "Base" is not what was signed'
     );

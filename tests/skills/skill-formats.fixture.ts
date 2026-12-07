@@ -25,7 +25,10 @@ export const FULL_SKILL: PCLSkill = {
   ].join('\n'),
   examples: [
     { description: 'Format a list', code: 'print(sorted(items))' },
-    { description: 'Read a file', code: 'with open(path) as f:\n    data = f.read()' },
+    {
+      description: 'Read a file',
+      code: 'with open(path) as f:\n    data = f.read()',
+    },
   ],
   tools: ['Read', 'Grep', 'Bash(git add:*)'],
   dependencies: ['code-review', 'testing'],

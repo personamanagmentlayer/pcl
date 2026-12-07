@@ -28,16 +28,19 @@ vi.mock('../../../src/semantic', () => ({
 // resolver that reads the disk; with `fs` mocked wholesale it would read the
 // mock. The real resolver is exercised in tests/capabilities and, for
 // `pcl build` end to end, in tests/cli/commands/build-config.test.ts.
-vi.mock('../../../src/capabilities/analysis-resolver', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../src/capabilities/analysis-resolver')
-    >();
-  return {
-    ...actual,
-    implementationsFrom: vi.fn(() => ({ ok: true })),
-  };
-});
+vi.mock(
+  '../../../src/capabilities/analysis-resolver',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../../src/capabilities/analysis-resolver')
+      >();
+    return {
+      ...actual,
+      implementationsFrom: vi.fn(() => ({ ok: true })),
+    };
+  }
+);
 vi.mock('../../../src/codegen', () => ({
   // The build passes the program's declarations as the third argument, so a
   // `requires(...)` fragment and an `extends` parent reach the written prompt.
@@ -69,8 +72,9 @@ describe('PCL Build Command', () => {
     vi.clearAllMocks();
     // The loader resolves the entry's real path (ADR-037): the mocked file
     // system answers with the path itself.
-    vi.mocked(realpathSync).mockImplementation(((path: string) =>
-      path) as never);
+    vi.mocked(realpathSync).mockImplementation(
+      ((path: string) => path) as never
+    );
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     processExitSpy = vi.spyOn(process, 'exit').mockImplementation(((

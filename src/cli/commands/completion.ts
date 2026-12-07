@@ -374,7 +374,9 @@ _pcl "$@"
 
 function fishCondition(path: CompletionPath): string {
   const head = `__fish_seen_subcommand_from ${path.heads.join(' ')}`;
-  return path.sub ? `${head}; and __fish_seen_subcommand_from ${path.sub}` : head;
+  return path.sub
+    ? `${head}; and __fish_seen_subcommand_from ${path.sub}`
+    : head;
 }
 
 function fishOptions(path: CompletionPath): string[] {
@@ -466,7 +468,9 @@ ${PATHS.flatMap((path) =>
 ${PATHS.flatMap((path) =>
   valueSets(path.spec).flatMap(({ spellings, values }) =>
     (path.sub ? [path.key] : path.heads).flatMap((key) =>
-      spellings.map((spelling) => `        '${key} ${spelling}' = ${psList(values)}`)
+      spellings.map(
+        (spelling) => `        '${key} ${spelling}' = ${psList(values)}`
+      )
     )
   )
 ).join('\n')}

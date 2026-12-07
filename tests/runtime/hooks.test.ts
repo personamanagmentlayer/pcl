@@ -139,7 +139,14 @@ const SCRIPT: Script = {
 };
 
 function message(content: string): Message {
-  return { id: 'm', from: null, to: null, content, metadata: {}, timestamp: new Date() };
+  return {
+    id: 'm',
+    from: null,
+    to: null,
+    content,
+    metadata: {},
+    timestamp: new Date(),
+  };
 }
 
 function program(source: string): AST.Program {
@@ -155,8 +162,19 @@ function setUp(
 ) {
   const calls: { capability: string; args: unknown }[] = [];
   const names = [
-    'seen', 'said', 'failed', 'merging', 'answered', 'broke', 'lagged',
-    'stepped', 'finished', 'crashed', 'retried', 'expired', 'noted',
+    'seen',
+    'said',
+    'failed',
+    'merging',
+    'answered',
+    'broke',
+    'lagged',
+    'stepped',
+    'finished',
+    'crashed',
+    'retried',
+    'expired',
+    'noted',
   ];
   const handlers = new Map<string, CapabilityHandler>(
     names.map((name) => [
@@ -176,7 +194,8 @@ function setUp(
     events.push(event);
   });
   runtime.load(program(source));
-  for (const name of ['A', 'B', 'Slow', 'Flaky', 'Broken']) runtime.activate(name);
+  for (const name of ['A', 'B', 'Slow', 'Flaky', 'Broken'])
+    runtime.activate(name);
   const hooks = () =>
     events.filter(
       (e): e is Extract<RuntimeEvent, { type: 'hook:invoked' }> =>
@@ -198,7 +217,10 @@ describe('each hook is triggered by the runtime path it names', () => {
     runtime.deactivate('Watcher');
     await runtime.settleHooks();
     expect(calls).toEqual(
-      Array.from({ length: 4 }, () => ({ capability: 'seen', args: { persona: 'Watcher' } }))
+      Array.from({ length: 4 }, () => ({
+        capability: 'seen',
+        args: { persona: 'Watcher' },
+      }))
     );
   });
 
@@ -208,7 +230,9 @@ describe('each hook is triggered by the runtime path it names', () => {
     const answer = await runtime.send('Watcher', 'hello');
     await runtime.settleHooks();
     expect(answer.ok && answer.value.content).toBe('first answer');
-    const fired = hooks().filter((e) => e.hook === 'onMessage' || e.hook === 'onComplete');
+    const fired = hooks().filter(
+      (e) => e.hook === 'onMessage' || e.hook === 'onComplete'
+    );
     expect(fired.map((e) => [e.hook, e.timing, e.outcome])).toEqual([
       ['onMessage', 'pre', 'served'],
       ['onComplete', 'post', 'served'],
@@ -224,7 +248,10 @@ describe('each hook is triggered by the runtime path it names', () => {
     expect(second.ok).toBe(false);
     const errors = calls.filter((c) => c.capability === 'failed');
     expect(errors).toEqual([
-      { capability: 'failed', args: { persona: 'Watcher', code: 'PROVIDER_INVOCATION' } },
+      {
+        capability: 'failed',
+        args: { persona: 'Watcher', code: 'PROVIDER_INVOCATION' },
+      },
     ]);
     expect(JSON.stringify(errors)).not.toContain('provider down');
   });
@@ -265,11 +292,22 @@ describe('each hook is triggered by the runtime path it names', () => {
     await runtime.settleHooks();
     expect(result.ok).toBe(true);
     expect(
-      calls.filter((c) => c.capability === 'stepped' || c.capability === 'finished')
+      calls.filter(
+        (c) => c.capability === 'stepped' || c.capability === 'finished'
+      )
     ).toEqual([
-      { capability: 'stepped', args: { workflow: 'Steps', step: 'A', status: 'completed' } },
-      { capability: 'stepped', args: { workflow: 'Steps', step: 'B', status: 'completed' } },
-      { capability: 'finished', args: { workflow: 'Steps', status: 'completed' } },
+      {
+        capability: 'stepped',
+        args: { workflow: 'Steps', step: 'A', status: 'completed' },
+      },
+      {
+        capability: 'stepped',
+        args: { workflow: 'Steps', step: 'B', status: 'completed' },
+      },
+      {
+        capability: 'finished',
+        args: { workflow: 'Steps', status: 'completed' },
+      },
     ]);
   });
 
@@ -279,7 +317,10 @@ describe('each hook is triggered by the runtime path it names', () => {
     await runtime.settleHooks();
     expect(result.ok).toBe(false);
     expect(calls.filter((c) => c.capability === 'crashed')).toEqual([
-      { capability: 'crashed', args: { workflow: 'Crashes', code: 'PROVIDER_INVOCATION' } },
+      {
+        capability: 'crashed',
+        args: { workflow: 'Crashes', code: 'PROVIDER_INVOCATION' },
+      },
     ]);
   });
 
@@ -289,7 +330,10 @@ describe('each hook is triggered by the runtime path it names', () => {
     await runtime.settleHooks();
     expect(result.ok && result.value).toBe('second try');
     expect(calls.filter((c) => c.capability === 'retried')).toEqual([
-      { capability: 'retried', args: { workflow: 'Retries', step: 'Flaky', attempt: 1 } },
+      {
+        capability: 'retried',
+        args: { workflow: 'Retries', step: 'Flaky', attempt: 1 },
+      },
     ]);
   });
 
@@ -337,7 +381,10 @@ describe('a pre hook that fails closes the flow', () => {
     const answer = await served.runtime.sendToTeam('Debating', 'question');
     expect(answer.ok).toBe(true);
     expect(
-      served.hooks().filter((e) => e.entity === 'Debating').map((e) => [e.hook, e.outcome])
+      served
+        .hooks()
+        .filter((e) => e.entity === 'Debating')
+        .map((e) => [e.hook, e.outcome])
     ).toEqual([['beforeMerge', 'served']]);
 
     const refused = setUp({
@@ -398,7 +445,10 @@ persona Child extends Base { intent: "c" @onActivate(noted) }`;
 describe('a hook gains no right (D6)', () => {
   it('refuses at load a persona hook on a capability the persona does not have', () => {
     expect(() =>
-      setUp({}, `${CAPABILITIES}\npersona Lone { intent: "x" capabilities: [said]\n @onActivate(seen) }`)
+      setUp(
+        {},
+        `${CAPABILITIES}\npersona Lone { intent: "x" capabilities: [said]\n @onActivate(seen) }`
+      )
     ).toThrow(/does not have "seen".*E_SEMANTIC_078/);
   });
 
@@ -437,7 +487,9 @@ persona Sealed { intent: "sealed" lock: "production seal" ${ALL}
     await runtime.settleHooks();
     expect(answer.ok).toBe(true);
     expect(
-      hooks().filter((e) => e.entity === 'Sealed').map((e) => [e.hook, e.outcome])
+      hooks()
+        .filter((e) => e.entity === 'Sealed')
+        .map((e) => [e.hook, e.outcome])
     ).toEqual([
       ['onMessage', 'served'],
       ['onComplete', 'served'],
@@ -455,7 +507,9 @@ persona Sealed { intent: "sealed" lock: "production seal" ${ALL}
 persona Sealed { intent: "sealed" lock: "production seal" ${ALL}
   @${hook}(seen)
 }`;
-      expect(() => setUp({}, source)).toThrow(/never fires on a locked persona.*E_SEMANTIC_076/);
+      expect(() => setUp({}, source)).toThrow(
+        /never fires on a locked persona.*E_SEMANTIC_076/
+      );
     }
   );
 });
@@ -486,12 +540,10 @@ describe('a hook is bounded in time', () => {
   it('records a hook that outlives its bound as timeout', async () => {
     const events: RuntimeEvent[] = [];
     const runner = new HookRunner((event) => events.push(event), 10);
-    const declaration = (
-      program(`${CAPABILITIES}`).statements.find(
-        (s): s is AST.CapabilityDeclaration =>
-          s.kind === 'CapabilityDeclaration' && s.id.name === 'seen'
-      )!
-    );
+    const declaration = program(`${CAPABILITIES}`).statements.find(
+      (s): s is AST.CapabilityDeclaration =>
+        s.kind === 'CapabilityDeclaration' && s.id.name === 'seen'
+    )!;
     runner.bindAll(
       'persona',
       'P',

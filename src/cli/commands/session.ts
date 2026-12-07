@@ -210,7 +210,9 @@ async function openSession(
     ...(project.approvalWithinMs != null
       ? { approvalWithinMs: project.approvalWithinMs }
       : {}),
-    ...(options.allowAgentApproval === true ? { allowAgentApproval: true } : {}),
+    ...(options.allowAgentApproval === true
+      ? { allowAgentApproval: true }
+      : {}),
     ...(audit !== undefined ? { audit } : {}),
     ...(verifiers ? { verifiers } : {}),
     ...(tierModels ? { tierModels } : {}),

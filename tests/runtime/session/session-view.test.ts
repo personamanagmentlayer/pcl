@@ -23,7 +23,10 @@ import {
   type RuntimeEvent,
 } from '../../../src/runtime';
 import type { GenerationRequest } from '../../../src/runtime/providers';
-import { ScriptedProvider, type Script } from '../../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../../src/eval/scripted-provider';
 import {
   MAX_SESSION_ENTRY_CHARS,
   SESSION_ENTRY_SOURCE,
@@ -80,8 +83,11 @@ function setUp(source: string, script: Script) {
       .history!;
   const send = async (persona: string, content: string) => {
     const before = sent.length;
-    const response = await runtime.getPersona(persona)!.process(message(content));
-    for (const request of sent.slice(before)) requestPersona.set(request, persona);
+    const response = await runtime
+      .getPersona(persona)!
+      .process(message(content));
+    for (const request of sent.slice(before))
+      requestPersona.set(request, persona);
     return response;
   };
   return { send, historyOf, views, sent };
@@ -279,7 +285,9 @@ describe('SessionConversation.parallel — branch order, not completion order', 
         conversation.append('Second', message('second branch', 'Second'));
       },
     ]);
-    expect(conversation.all().map((entry) => [entry.seq, entry.persona])).toEqual([
+    expect(
+      conversation.all().map((entry) => [entry.seq, entry.persona])
+    ).toEqual([
       [1, 'First'],
       [2, 'Second'],
     ]);
@@ -348,17 +356,21 @@ describe('buildView', () => {
     ];
 
     it('keeps the thread of the topic being answered, in order', () => {
-      expect(view({ threads: 'topic' }, { own, topic: 'billing' })).toMatchObject({
+      expect(
+        view({ threads: 'topic' }, { own, topic: 'billing' })
+      ).toMatchObject({
         contents: ['q billing', 'a billing'],
         actions: [{ layer: 'threads', dropped: 2, added: 0 }],
       });
     });
 
     it('keeps nothing for a topic with no thread yet', () => {
-      expect(view({ threads: 'topic' }, { own, topic: 'legal' })).toMatchObject({
-        contents: [],
-        actions: [{ layer: 'threads', dropped: 4, added: 0 }],
-      });
+      expect(view({ threads: 'topic' }, { own, topic: 'legal' })).toMatchObject(
+        {
+          contents: [],
+          actions: [{ layer: 'threads', dropped: 4, added: 0 }],
+        }
+      );
     });
   });
 

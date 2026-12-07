@@ -33,8 +33,8 @@ router (Correct si le code est faux, Plan si la spec l'est)._
 
 ## 9. Critères d'acceptation et oracles
 
-| ID | Critère vérifiable | Oracle | Contrôle |
-| -- | ------------------ | ------ | -------- |
+| ID  | Critère vérifiable | Oracle | Contrôle |
+| --- | ------------------ | ------ | -------- |
 
 ## 10. Contraintes architecturales et ADR liées
 

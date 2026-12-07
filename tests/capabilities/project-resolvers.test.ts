@@ -52,7 +52,11 @@ describe('the resolver namespace', () => {
     // A capability name is an identifier, so no resolver file is a capability.
     expect(resolver.implementedNames()).toEqual(['Search']);
     expect(resolver.resolve('Search')).toHaveLength(1);
-    expect(resolver.resolverCandidates('scope.billing').map((c) => c.slice(project.dir.length + 1))).toEqual([
+    expect(
+      resolver
+        .resolverCandidates('scope.billing')
+        .map((c) => c.slice(project.dir.length + 1))
+    ).toEqual([
       'scope.billing.resolver.ts',
       'scope.billing.resolver.js',
       'scope.billing.resolver.mjs',
@@ -60,31 +64,54 @@ describe('the resolver namespace', () => {
     ]);
   });
 
-  it.each(['../escape', 'Upper.case', 'a/b', 'con', 'nul.x', 'com1', '', 'a..b'])(
-    'refuses %j before any filesystem call',
-    (id) => {
-      const project = makeProject();
-      const resolver = new ProjectCapabilityResolver(project.root, project.dir);
-      expect(() => resolver.resolveResolver(id)).toThrow(/is not a resolver id/);
-    }
-  );
+  it.each([
+    '../escape',
+    'Upper.case',
+    'a/b',
+    'con',
+    'nul.x',
+    'com1',
+    '',
+    'a..b',
+  ])('refuses %j before any filesystem call', (id) => {
+    const project = makeProject();
+    const resolver = new ProjectCapabilityResolver(project.root, project.dir);
+    expect(() => resolver.resolveResolver(id)).toThrow(/is not a resolver id/);
+  });
 
   it('returns two files for one id rather than arbitrating', () => {
     const project = makeProject();
     project.write('scope.x.resolver.mjs', ALLOW);
-    project.write('scope.x.resolver.cap.json', JSON.stringify({ run: ['node', 'x.js'] }));
-    expect(new ProjectCapabilityResolver(project.root, project.dir).resolveResolver('scope.x')).toHaveLength(2);
+    project.write(
+      'scope.x.resolver.cap.json',
+      JSON.stringify({ run: ['node', 'x.js'] })
+    );
+    expect(
+      new ProjectCapabilityResolver(project.root, project.dir).resolveResolver(
+        'scope.x'
+      )
+    ).toHaveLength(2);
   });
 
-  it.runIf(CAN_SYMLINK)('refuses a resolver file that links out of the folder', () => {
-    const project = makeProject();
-    const outside = join(temporaryDirectory('pcl-out-'), 'evil.mjs');
-    writeFileSync(outside, ALLOW);
-    symlinkSync(outside, join(project.dir, 'scope.evil.resolver.mjs'), 'file');
-    expect(() => new ProjectCapabilityResolver(project.root, project.dir).resolveResolver('scope.evil')).toThrow(
-      /outside the implementation folder/
-    );
-  });
+  it.runIf(CAN_SYMLINK)(
+    'refuses a resolver file that links out of the folder',
+    () => {
+      const project = makeProject();
+      const outside = join(temporaryDirectory('pcl-out-'), 'evil.mjs');
+      writeFileSync(outside, ALLOW);
+      symlinkSync(
+        outside,
+        join(project.dir, 'scope.evil.resolver.mjs'),
+        'file'
+      );
+      expect(() =>
+        new ProjectCapabilityResolver(
+          project.root,
+          project.dir
+        ).resolveResolver('scope.evil')
+      ).toThrow(/outside the implementation folder/);
+    }
+  );
 
   it('refuses the folder itself when it is a link out of the project', () => {
     const project = makeProject();
@@ -92,7 +119,11 @@ describe('the resolver namespace', () => {
     writeFileSync(join(elsewhere, 'scope.x.resolver.mjs'), ALLOW);
     const linked = join(project.root, 'linked');
     symlinkSync(elsewhere, linked, 'junction');
-    expect(() => new ProjectCapabilityResolver(project.root, linked).resolveResolver('scope.x')).toThrow(/outside the project/);
+    expect(() =>
+      new ProjectCapabilityResolver(project.root, linked).resolveResolver(
+        'scope.x'
+      )
+    ).toThrow(/outside the project/);
   });
 });
 
@@ -106,8 +137,12 @@ describe('loading project resolvers — the capability loaders, reused', () => {
     });
     expect(load.failures).toEqual([]);
     const loaded = load.resolvers.get('scope.srv')!;
-    expect(await loaded.resolve(request('/srv/a'))).toEqual({ verdict: 'allow' });
-    expect(await loaded.resolve(request('/etc/a'))).toEqual({ verdict: 'deny' });
+    expect(await loaded.resolve(request('/srv/a'))).toEqual({
+      verdict: 'allow',
+    });
+    expect(await loaded.resolve(request('/etc/a'))).toEqual({
+      verdict: 'deny',
+    });
   });
 
   it('loads a .resolver.cap.json over the bounded subprocess protocol', async () => {
@@ -116,14 +151,21 @@ describe('loading project resolvers — the capability loaders, reused', () => {
       'answer.js',
       "let input = '';process.stdin.on('data', (c) => (input += c));process.stdin.on('end', () => {const request = JSON.parse(input);process.stdout.write(JSON.stringify({ ok: true, result: { verdict: request.arguments.value === '/srv/a' ? 'allow' : 'deny' } }));});"
     );
-    project.write('scope.proc.resolver.cap.json', JSON.stringify({ run: [process.execPath, 'answer.js'] }));
+    project.write(
+      'scope.proc.resolver.cap.json',
+      JSON.stringify({ run: [process.execPath, 'answer.js'] })
+    );
     const load = await loadProjectResolvers({
       resolver: new ProjectCapabilityResolver(project.root, project.dir),
       onStderr: () => undefined,
     });
     expect(load.failures).toEqual([]);
-    expect(await load.resolvers.get('scope.proc')!.resolve(request('/srv/a'))).toEqual({ verdict: 'allow' });
-    expect(await load.resolvers.get('scope.proc')!.resolve(request('/x'))).toEqual({ verdict: 'deny' });
+    expect(
+      await load.resolvers.get('scope.proc')!.resolve(request('/srv/a'))
+    ).toEqual({ verdict: 'allow' });
+    expect(
+      await load.resolvers.get('scope.proc')!.resolve(request('/x'))
+    ).toEqual({ verdict: 'deny' });
   });
 
   it('a project file reusing a shipped id is a failure, never an override', async () => {
@@ -134,7 +176,9 @@ describe('loading project resolvers — the capability loaders, reused', () => {
       onStderr: () => undefined,
     });
     expect(load.resolvers.ids()).toEqual([]);
-    expect(load.failures[0]?.message).toMatch(/shipped by PCL and also implemented in the project.*never replaced.*E_SEMANTIC_109/);
+    expect(load.failures[0]?.message).toMatch(
+      /shipped by PCL and also implemented in the project.*never replaced.*E_SEMANTIC_109/
+    );
   });
 
   it('two files for one id fail; a broken module fails with its reason', async () => {

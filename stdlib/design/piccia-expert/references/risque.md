@@ -8,12 +8,12 @@ le transformer en bureaucratie. Règles G3, K6, §7 du référentiel ; vérifica
 
 Le risque **ne se déduit pas de la taille du diff**. Quatre axes, notés 1 (bas) à 3 (haut) :
 
-| Axe              | 1                                   | 2                                         | 3                                                    |
-| ---------------- | ----------------------------------- | ----------------------------------------- | ---------------------------------------------------- |
-| **Impact**       | Cosmétique, interne, local          | Plusieurs composants, données importantes, utilisateurs gênés | Argent, sécurité, données critiques, santé, légal |
-| **Probabilité**  | Code ou situation bien connus       | Partiellement connus, quelques inconnues  | Nouveau, complexe, beaucoup d'interactions           |
-| **Détectabilité** | Un défaut serait vu immédiatement  | Vu après un délai ou par certains         | Silencieux : faux montants, biais, fuite             |
-| **Réversibilité** | Annulable en minutes (« porte à double sens ») | Annulable avec effort         | Irréversible ou très coûteux (« porte à sens unique ») |
+| Axe               | 1                                              | 2                                                             | 3                                                      |
+| ----------------- | ---------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------ |
+| **Impact**        | Cosmétique, interne, local                     | Plusieurs composants, données importantes, utilisateurs gênés | Argent, sécurité, données critiques, santé, légal      |
+| **Probabilité**   | Code ou situation bien connus                  | Partiellement connus, quelques inconnues                      | Nouveau, complexe, beaucoup d'interactions             |
+| **Détectabilité** | Un défaut serait vu immédiatement              | Vu après un délai ou par certains                             | Silencieux : faux montants, biais, fuite               |
+| **Réversibilité** | Annulable en minutes (« porte à double sens ») | Annulable avec effort                                         | Irréversible ou très coûteux (« porte à sens unique ») |
 
 **Profil** : le maximum de l'impact et de la réversibilité, relevé d'un cran si probabilité **et**
 détectabilité valent 3. Un changement irréversible n'est jamais « faible ». L'incertitude élevée
@@ -21,10 +21,10 @@ détectabilité valent 3. Un changement irréversible n'est jamais « faible ».
 
 ## 2. Profils et contrôles minimaux
 
-| Profil     | Exemples                                                    | Mode     | Contrôles minimaux                                                                   |
-| ---------- | ----------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------ |
-| **Faible** | Libellé, log, renommage, recette de cuisine, rangement      | Léger    | Cas nominal + erreur principale + revue du résultat ; compte rendu de 3 lignes       |
-| **Moyen**  | Fonctionnalité, interface, plusieurs modules, budget, déménagement | Complet | + cas limites, non-régression (`MC002`), propriétés si pertinent, intégration, preuve reproductible (`EV004`) |
+| Profil     | Exemples                                                                               | Mode    | Contrôles minimaux                                                                                                                              |
+| ---------- | -------------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Faible** | Libellé, log, renommage, recette de cuisine, rangement                                 | Léger   | Cas nominal + erreur principale + revue du résultat ; compte rendu de 3 lignes                                                                  |
+| **Moyen**  | Fonctionnalité, interface, plusieurs modules, budget, déménagement                     | Complet | + cas limites, non-régression (`MC002`), propriétés si pertinent, intégration, preuve reproductible (`EV004`)                                   |
 | **Élevé**  | Calcul financier, auth, migration de données, contrat cassant, rénovation structurelle | Complet | + contrôle du contrôle (`MC001`), oracle indépendant, E2E, injection de faute, revue humaine, observation renforcée, analyse du risque résiduel |
 
 Ce sont des points de départ, pas des quotas. Un contrôle qui ne répond à aucun risque nommé se
@@ -39,25 +39,25 @@ l'annuler en une minute, et que personne d'autre n'en dépend.
 
 Choisir le niveau de détail :
 
-| Situation                                          | Niveau                                                  |
-| -------------------------------------------------- | ------------------------------------------------------- |
-| Action triviale et réversible                      | Une phrase de critère et un contrôle exécuté            |
-| Bug local, petite amélioration                     | Plan court + journal bref                               |
-| Fonctionnalité, interface, risque moyen            | Matrice, preuves reproductibles, E2E                    |
-| Décision structurante, risque élevé, irréversible  | Spec, ADR, méta-contrôle, observation renforcée         |
+| Situation                                         | Niveau                                          |
+| ------------------------------------------------- | ----------------------------------------------- |
+| Action triviale et réversible                     | Une phrase de critère et un contrôle exécuté    |
+| Bug local, petite amélioration                    | Plan court + journal bref                       |
+| Fonctionnalité, interface, risque moyen           | Matrice, preuves reproductibles, E2E            |
+| Décision structurante, risque élevé, irréversible | Spec, ADR, méta-contrôle, observation renforcée |
 
 **La documentation n'est jamais l'objectif.** Si le dossier coûte plus que le changement, le mode
 est mal choisi.
 
 ## 4. Niveaux de maturité
 
-| Niveau             | Caractéristique                                              | Signe observable                                        |
-| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------- |
-| **1 Intention**    | Étapes nommées, critères implicites                          | « On a fait du PICCIA » sans matrice                    |
-| **2 Répétable**    | Critères et contrôles documentés                             | Une matrice par travail ; statuts parfois optimistes    |
-| **3 Continue**     | Control avant / pendant / après ; preuves traçables          | Journal avec des lignes « avant » et « pendant » ; harnais vert |
-| **4 Méta-contrôlé** | Tests et mesures eux-mêmes éprouvés                         | Mutation sur le code modifié ; protocoles validés       |
-| **5 Apprenant**    | Observation réelle, décisions révisées, référentiel amélioré | Signaux en production reliés aux critères ; règles retirées quand inutiles |
+| Niveau              | Caractéristique                                              | Signe observable                                                           |
+| ------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| **1 Intention**     | Étapes nommées, critères implicites                          | « On a fait du PICCIA » sans matrice                                       |
+| **2 Répétable**     | Critères et contrôles documentés                             | Une matrice par travail ; statuts parfois optimistes                       |
+| **3 Continue**      | Control avant / pendant / après ; preuves traçables          | Journal avec des lignes « avant » et « pendant » ; harnais vert            |
+| **4 Méta-contrôlé** | Tests et mesures eux-mêmes éprouvés                          | Mutation sur le code modifié ; protocoles validés                          |
+| **5 Apprenant**     | Observation réelle, décisions révisées, référentiel amélioré | Signaux en production reliés aux critères ; règles retirées quand inutiles |
 
 La maturité ne se mesure **pas** au nombre de documents.
 
@@ -78,16 +78,16 @@ c'est une métrique de Control sur PICCIA.
 
 Utiles pour **poser une question**, jamais pour récompenser :
 
-| Métrique                                          | Question qu'elle aide à poser                         |
-| ------------------------------------------------- | ----------------------------------------------------- |
-| Défauts échappés vers la production               | Où nos contrôles sont-ils aveugles ?                  |
-| Taux de régression                                | Nos contrôles de non-régression détectent-ils ?       |
-| Délai entre signal et correction contrôlée        | Où la boucle est-elle lente ?                         |
-| Ambiguïtés levées avant Implement                 | Plan fait-il son travail ?                            |
-| Améliorations reversées                           | Nos protocoles de mesure sont-ils fiables ?           |
-| Ajouts refusés ou différés                        | Add est-il vraiment facultatif ?                      |
-| Contrôles qui n'échouent jamais                   | Sont-ils inutiles ou aveugles ?                       |
-| Valeur observée après livraison                   | Livrons-nous ce qui compte ?                          |
+| Métrique                                   | Question qu'elle aide à poser                   |
+| ------------------------------------------ | ----------------------------------------------- |
+| Défauts échappés vers la production        | Où nos contrôles sont-ils aveugles ?            |
+| Taux de régression                         | Nos contrôles de non-régression détectent-ils ? |
+| Délai entre signal et correction contrôlée | Où la boucle est-elle lente ?                   |
+| Ambiguïtés levées avant Implement          | Plan fait-il son travail ?                      |
+| Améliorations reversées                    | Nos protocoles de mesure sont-ils fiables ?     |
+| Ajouts refusés ou différés                 | Add est-il vraiment facultatif ?                |
+| Contrôles qui n'échouent jamais            | Sont-ils inutiles ou aveugles ?                 |
+| Valeur observée après livraison            | Livrons-nous ce qui compte ?                    |
 
 Ne jamais optimiser le nombre de tests, de boucles ou de documents (loi de Goodhart,
 `control-preuves.md` §6). Ne jamais utiliser une métrique pour sanctionner.

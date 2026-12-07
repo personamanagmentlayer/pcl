@@ -502,7 +502,9 @@ interface ReadAudit {
 }
 
 /** Reads `audit: { auditability: { audit_level, record_tool_calls } }`. */
-function readAudit(section: AST.ObjectExpression | undefined): ReadAudit | null {
+function readAudit(
+  section: AST.ObjectExpression | undefined
+): ReadAudit | null {
   if (!section) return null;
   const auditability = fieldsOf(section).get('auditability');
   if (auditability === undefined) return null;
@@ -517,7 +519,11 @@ function readAudit(section: AST.ObjectExpression | undefined): ReadAudit | null 
       auditability.span,
       'Write audit: { auditability: { audit_level: "standard", record_tool_calls: true } }'
     );
-    return { policy: { level: 'none', recordToolCalls: false }, toolCallsDeclared: false, problems };
+    return {
+      policy: { level: 'none', recordToolCalls: false },
+      toolCallsDeclared: false,
+      problems,
+    };
   }
 
   const fields = fieldsOf(auditability as AST.ObjectExpression);
@@ -553,7 +559,9 @@ function readAudit(section: AST.ObjectExpression | undefined): ReadAudit | null 
     }
   }
 
-  const resolvedLevel = (levels.includes(level ?? '') ? level : 'none') as AuditPolicy['level'];
+  const resolvedLevel = (
+    levels.includes(level ?? '') ? level : 'none'
+  ) as AuditPolicy['level'];
   // Only a level written as "none" contradicts tool calls: an absent or
   // invalid level is already refused above, once.
   if (level === 'none' && recordToolCalls === true) {

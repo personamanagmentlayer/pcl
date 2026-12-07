@@ -102,7 +102,10 @@ export class EarleyRecogniser {
 
   private readonly wordSource: string | null;
 
-  constructor(private readonly model: GrammarModel, start = 'source_file') {
+  constructor(
+    private readonly model: GrammarModel,
+    start = 'source_file'
+  ) {
     const wordRule = model.word ? model.rules.get(model.word) : undefined;
     this.wordSource = wordRule?.type === 'PATTERN' ? wordRule.value : null;
     for (const [name, rule] of model.rules) {

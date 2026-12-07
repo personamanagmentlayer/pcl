@@ -4,10 +4,7 @@
   "title": "archdiagram neutral architecture model",
   "description": "One model, rendered by scripts/archdiagram.py to draw.io, Excalidraw, tldraw, Mermaid, D2, PlantUML, Structurizr, LikeC4, Graphviz, nwdiag, ArchiMate Open Exchange, BPMN 2.0, flow matrix and an accessible description.",
   "type": "object",
-  "required": [
-    "title",
-    "elements"
-  ],
+  "required": ["title", "elements"],
   "additionalProperties": false,
   "properties": {
     "$schema": {
@@ -40,18 +37,10 @@
       ]
     },
     "direction": {
-      "enum": [
-        "BT",
-        "LR",
-        "RL",
-        "TB"
-      ]
+      "enum": ["BT", "LR", "RL", "TB"]
     },
     "layout": {
-      "enum": [
-        "uniform",
-        "balanced"
-      ],
+      "enum": ["uniform", "balanced"],
       "description": "uniform = one flow direction everywhere (default); balanced = nested containers may turn to keep proportions"
     },
     "owner": {
@@ -65,12 +54,7 @@
       "description": "ISO date (D9)"
     },
     "status": {
-      "enum": [
-        "current",
-        "deprecated",
-        "draft",
-        "proposed"
-      ]
+      "enum": ["current", "deprecated", "draft", "proposed"]
     },
     "legend": {
       "type": "boolean",
@@ -84,11 +68,7 @@
       "minItems": 1,
       "items": {
         "type": "object",
-        "required": [
-          "id",
-          "kind",
-          "name"
-        ],
+        "required": ["id", "kind", "name"],
         "additionalProperties": false,
         "properties": {
           "id": {
@@ -186,11 +166,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": [
-          "from",
-          "to",
-          "label"
-        ],
+        "required": ["from", "to", "label"],
         "additionalProperties": false,
         "properties": {
           "from": {
@@ -217,12 +193,7 @@
             "type": "boolean"
           },
           "interaction": {
-            "enum": [
-              "async",
-              "data",
-              "dependency",
-              "sync"
-            ]
+            "enum": ["async", "data", "dependency", "sync"]
           },
           "step": {
             "type": "integer",

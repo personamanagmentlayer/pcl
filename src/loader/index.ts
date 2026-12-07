@@ -24,10 +24,7 @@ import {
   type DocumentFormat,
 } from './document';
 import { buildPersona } from './persona-builder';
-import {
-  buildCapability,
-  type CapabilityOwners,
-} from './capability-builder';
+import { buildCapability, type CapabilityOwners } from './capability-builder';
 import { buildInterface } from './interface-builder';
 import { buildSkill } from './skill-builder';
 import { buildTeam } from './team-builder';
@@ -147,12 +144,7 @@ export function parseSource(
         });
         continue;
       }
-      const built = buildCapability(
-        item.key,
-        item.value,
-        item.keySpan,
-        owners
-      );
+      const built = buildCapability(item.key, item.value, item.keySpan, owners);
       errors.push(...built.errors);
       if (built.capability) statements.push(built.capability);
     }

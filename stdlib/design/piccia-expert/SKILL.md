@@ -74,9 +74,9 @@ Deux choses priment sur la Règle 0, parce que ce sont des défauts et non des c
 
 ## 1. Choisir le mode et la boucle d'entrée
 
-| Mode        | Quand                                                                         | Produire au minimum                                                         |
-| ----------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| **Léger**   | Risque faible, réversible, périmètre évident — « le diff tient en une phrase » | Objectif · critère(s) · contrôle **réellement exécuté** · résultat et limites · décision |
+| Mode        | Quand                                                                            | Produire au minimum                                                                                                             |
+| ----------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Léger**   | Risque faible, réversible, périmètre évident — « le diff tient en une phrase »   | Objectif · critère(s) · contrôle **réellement exécuté** · résultat et limites · décision                                        |
 | **Complet** | Multi-étapes, risque notable, optimisation, ajout, livraison, traçabilité exigée | Léger + périmètre / non-périmètre · matrice · journal de contrôle · baseline · registre des changements · signaux d'observation |
 
 Le risque se classe sur **impact × probabilité × détectabilité × réversibilité**, jamais sur la taille
@@ -84,35 +84,35 @@ du diff (une ligne d'arrondi dans un calcul financier est à risque élevé). Un
 sens unique » (irréversible ou coûteuse à défaire) monte d'un cran. `references/risque.md` a la
 grille, les profils faible / moyen / élevé et les contrôles minimaux de chacun.
 
-| Situation                                | Entrée                                        |
-| ---------------------------------------- | --------------------------------------------- |
-| Nouveau travail, exigences floues        | **Plan**                                      |
-| Bug local, critères connus               | **Correct** — après reproduction et plan minimal |
-| Exigence ou conception fausse            | **Plan** (jamais un correctif local)          |
-| Test, oracle ou protocole faux           | **Correct du dispositif de Control**          |
-| Optimisation sans changement de besoin   | **Improve** depuis une baseline conforme      |
-| Nouveau besoin, extension                | **Add** → accord → **Plan**                   |
-| Rien d'utile à ajouter                   | **Deliver / Observe** ou **Stop / Maintain**  |
+| Situation                              | Entrée                                           |
+| -------------------------------------- | ------------------------------------------------ |
+| Nouveau travail, exigences floues      | **Plan**                                         |
+| Bug local, critères connus             | **Correct** — après reproduction et plan minimal |
+| Exigence ou conception fausse          | **Plan** (jamais un correctif local)             |
+| Test, oracle ou protocole faux         | **Correct du dispositif de Control**             |
+| Optimisation sans changement de besoin | **Improve** depuis une baseline conforme         |
+| Nouveau besoin, extension              | **Add** → accord → **Plan**                      |
+| Rien d'utile à ajouter                 | **Deliver / Observe** ou **Stop / Maintain**     |
 
 La boucle n'oblige pas à parcourir toutes les étapes : on entre dans la boucle compétente et on en
 sort quand les critères et la décision le permettent.
 
 ## 2. Les invariants
 
-|           | Invariant                                                                                          | Vérifié par               |
-| --------- | -------------------------------------------------------------------------------------------------- | ------------------------- |
-| **INV1**  | Les critères essentiels existent avant Implement. Une exploration bornée peut les précéder, jamais être livrée. | `ST004`, procédure §3 |
-| **INV2**  | Control s'exerce avant, pendant et après chaque étape — y compris sur tests, données, oracles, métriques. | `LP011`, `ST008`   |
-| **INV3**  | Chaque critère a un moyen de contrôle.                                                             | `CR001`                   |
-| **INV4**  | L'attendu vient des exigences ou d'une source de vérité, jamais du résultat produit.               | `CR002`, `EV003`          |
-| **INV5**  | Sept statuts, jamais confondus : prévu · écrit · exécuté · réussi · échoué · non exécutable · non vérifié. | `CR006`, `EV001`, `EV005` |
-| **INV6**  | Aucune exécution inventée : une commande rédigée n'est pas une commande lancée.                    | `EV002`, `EV006`          |
-| **INV7**  | Plus petite boucle compétente : pas de replanification pour un défaut local, pas de code pour compenser une exigence fausse. | `LP002`  |
-| **INV8**  | Recontrôle après tout changement — du produit, du plan, des tests ou des instruments.              | `LP009`                   |
-| **INV9**  | Correct, Improve et Add sont séparés, chacun avec sa justification.                                | `LP010`, `LP001`–`LP008`  |
-| **INV10** | Add est facultatif ; tout ajout non demandé exige un accord explicite.                             | `LP007`, `LP008`          |
-| **INV11** | Le dispositif est proportionné au risque ; un contrôle sans lien avec un risque est du gaspillage. | `MC001`, `MC002`, revue   |
-| **INV12** | Toute itération a une sortie : livrer, observer, maintenir, arrêter ou replanifier.                | `ST006`, `DC001`–`DC003`  |
+|           | Invariant                                                                                                                    | Vérifié par               |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| **INV1**  | Les critères essentiels existent avant Implement. Une exploration bornée peut les précéder, jamais être livrée.              | `ST004`, procédure §3     |
+| **INV2**  | Control s'exerce avant, pendant et après chaque étape — y compris sur tests, données, oracles, métriques.                    | `LP011`, `ST008`          |
+| **INV3**  | Chaque critère a un moyen de contrôle.                                                                                       | `CR001`                   |
+| **INV4**  | L'attendu vient des exigences ou d'une source de vérité, jamais du résultat produit.                                         | `CR002`, `EV003`          |
+| **INV5**  | Sept statuts, jamais confondus : prévu · écrit · exécuté · réussi · échoué · non exécutable · non vérifié.                   | `CR006`, `EV001`, `EV005` |
+| **INV6**  | Aucune exécution inventée : une commande rédigée n'est pas une commande lancée.                                              | `EV002`, `EV006`          |
+| **INV7**  | Plus petite boucle compétente : pas de replanification pour un défaut local, pas de code pour compenser une exigence fausse. | `LP002`                   |
+| **INV8**  | Recontrôle après tout changement — du produit, du plan, des tests ou des instruments.                                        | `LP009`                   |
+| **INV9**  | Correct, Improve et Add sont séparés, chacun avec sa justification.                                                          | `LP010`, `LP001`–`LP008`  |
+| **INV10** | Add est facultatif ; tout ajout non demandé exige un accord explicite.                                                       | `LP007`, `LP008`          |
+| **INV11** | Le dispositif est proportionné au risque ; un contrôle sans lien avec un risque est du gaspillage.                           | `MC001`, `MC002`, revue   |
+| **INV12** | Toute itération a une sortie : livrer, observer, maintenir, arrêter ou replanifier.                                          | `ST006`, `DC001`–`DC003`  |
 
 **INV4 et INV6 sont ceux qui comptent le plus et qui sont violés le plus.** Un attendu recopié du
 résultat passe quoi que fasse le code ; un « tests OK » non exécuté fabrique de la confiance. Les deux
@@ -127,8 +127,8 @@ Les règles détaillées (G1–G13 générales, P/I/K/C/M/A/D par étape, DOIT /
 2. **Objectif observable** et bénéficiaires ; **périmètre** et **non-périmètre** (c'est le
    non-périmètre qui empêche Correct et Improve de devenir des Add clandestins).
 3. **Critères vérifiables** dans la matrice `ID | exigence | critère | contrôle | oracle | risque |
-   statut | preuve`. Un critère se lit comme une condition observable : *« Quand X, le système
-   produit Y »*, *« Si E, alors refus typé sans effet de bord »*, *« ≤ 5 h par semaine »*. Un adjectif
+statut | preuve`. Un critère se lit comme une condition observable : _« Quand X, le système
+   produit Y »_, _« Si E, alors refus typé sans effet de bord »_, _« ≤ 5 h par semaine »_. Un adjectif
    sans seuil (« rapide », « intuitif », « robuste ») n'est pas un critère (`CR004`).
 4. **Cas nominaux, limites, erreurs, invariants, attributs de qualité** pertinents — la taxonomie
    (fonctionnel, interface, données, compatibilité, sécurité, fiabilité, performance, équité,
@@ -158,13 +158,13 @@ ambiguïtés, le pré-mortem et la Definition of Ready.
 
 ## 5. Control — fonction permanente
 
-Control demande : *« Quelles preuves avons-nous ? »* Correct demande : *« Que faut-il changer ? »*
+Control demande : _« Quelles preuves avons-nous ? »_ Correct demande : _« Que faut-il changer ? »_
 Ne jamais fusionner les deux questions.
 
-| Moment      | Ce que Control vérifie                                                                                 |
-| ----------- | ------------------------------------------------------------------------------------------------------ |
-| **Avant**   | Critères, données, permissions et instruments prêts ; baseline reproductible ; risques de l'étape      |
-| **Pendant** | Hypothèses et écarts au fil de l'eau ; contrôles ciblés plutôt qu'une passe finale ; tout critère modifié est tracé (et renvoie à Plan si besoin) |
+| Moment      | Ce que Control vérifie                                                                                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Avant**   | Critères, données, permissions et instruments prêts ; baseline reproductible ; risques de l'étape                                                                                                                                         |
+| **Pendant** | Hypothèses et écarts au fil de l'eau ; contrôles ciblés plutôt qu'une passe finale ; tout critère modifié est tracé (et renvoie à Plan si besoin)                                                                                         |
 | **Après**   | Résultat vs critères et baseline ; contrôles proportionnés (nominal, limites, erreurs, propriétés, intégration, non-régression, E2E, performance, observation) ; preuves, écarts, non-vérifié, compromis enregistrés ; chaque écart routé |
 
 **Contrôler Control** quand le risque le justifie : un test doit échouer quand le comportement est
@@ -237,18 +237,18 @@ proportionnée (5 pourquoi, Ishikawa à six branches PICCIA) et les critères d'
 
 ## 10. Routage des écarts
 
-| Signal issu de Control                    | Destination                                          |
-| ----------------------------------------- | ---------------------------------------------------- |
-| Exigence ambiguë, contradictoire, fausse  | Plan                                                 |
-| Défaut local du produit                   | Correct → Control                                    |
-| Test ou oracle incorrect                  | Correct du dispositif de Control → nouveau Control   |
-| Mesure ou protocole biaisé                | Correct du protocole → nouvelle mesure               |
-| Régression après Improve                  | Correct ou restauration de la baseline → Control     |
-| Optimisation rentable, même besoin        | Improve → Control                                    |
-| Nouveau besoin                            | Add → accord → Plan                                  |
-| Contrôle impossible (outil, permission)   | Limite de preuve documentée — **pas** un défaut produit |
-| Risque résiduel acceptable, rien à ajouter | Deliver / Observe                                   |
-| Coût supérieur à la valeur                | Stop ou Plan                                         |
+| Signal issu de Control                     | Destination                                             |
+| ------------------------------------------ | ------------------------------------------------------- |
+| Exigence ambiguë, contradictoire, fausse   | Plan                                                    |
+| Défaut local du produit                    | Correct → Control                                       |
+| Test ou oracle incorrect                   | Correct du dispositif de Control → nouveau Control      |
+| Mesure ou protocole biaisé                 | Correct du protocole → nouvelle mesure                  |
+| Régression après Improve                   | Correct ou restauration de la baseline → Control        |
+| Optimisation rentable, même besoin         | Improve → Control                                       |
+| Nouveau besoin                             | Add → accord → Plan                                     |
+| Contrôle impossible (outil, permission)    | Limite de preuve documentée — **pas** un défaut produit |
+| Risque résiduel acceptable, rien à ajouter | Deliver / Observe                                       |
+| Coût supérieur à la valeur                 | Stop ou Plan                                            |
 
 ## 11. Agents IA
 
@@ -348,19 +348,19 @@ une ADR pour chaque micro-décision · multiplier agents ou revues sans gagner e
 
 ## 16. Carte des références
 
-| Lire                               | Quand                                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------- |
-| `references/fondamentaux.md`       | Arrivée à froid : les idées porteuses, le modèle, la filiation (PDCA, ISO 9001…), le glossaire, les sources |
-| `references/referentiel.md`        | Règles normatives G1–G13, règles par étape, statuts, dossier minimal, correspondance des numérotations |
-| `references/plan-criteres.md`      | Écrire des critères vérifiables, chasser les ambiguïtés, pré-mortem, Definition of Ready |
-| `references/control-preuves.md`    | Oracles, qualité des preuves, méta-contrôle, protocole de mesure, Goodhart            |
-| `references/routage-ecarts.md`     | Classer un écart, choisir la boucle, correction vs action corrective, arrêt           |
-| `references/risque.md`             | Classer le risque, léger vs complet, niveaux de contrôle, maturité, adoption, métriques |
-| `references/integrations.md`       | Combiner avec SDD, BDD/ATDD, TDD, ADR, DDD, Agile, Lean, CI/CD, SRE, ISO 9001         |
-| `references/agents.md`             | Faire travailler un agent sous PICCIA : contrat, tricheries, défenses, multi-agent    |
-| `references/hors-logiciel.md`      | Projets de vie et d'organisation                                                      |
-| `references/exemples.md`           | Cas complets et choix du niveau de détail                                             |
-| `references/anti-motifs.md`        | Revue d'un processus ou d'un dossier qui « coche les cases »                          |
+| Lire                            | Quand                                                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `references/fondamentaux.md`    | Arrivée à froid : les idées porteuses, le modèle, la filiation (PDCA, ISO 9001…), le glossaire, les sources |
+| `references/referentiel.md`     | Règles normatives G1–G13, règles par étape, statuts, dossier minimal, correspondance des numérotations      |
+| `references/plan-criteres.md`   | Écrire des critères vérifiables, chasser les ambiguïtés, pré-mortem, Definition of Ready                    |
+| `references/control-preuves.md` | Oracles, qualité des preuves, méta-contrôle, protocole de mesure, Goodhart                                  |
+| `references/routage-ecarts.md`  | Classer un écart, choisir la boucle, correction vs action corrective, arrêt                                 |
+| `references/risque.md`          | Classer le risque, léger vs complet, niveaux de contrôle, maturité, adoption, métriques                     |
+| `references/integrations.md`    | Combiner avec SDD, BDD/ATDD, TDD, ADR, DDD, Agile, Lean, CI/CD, SRE, ISO 9001                               |
+| `references/agents.md`          | Faire travailler un agent sous PICCIA : contrat, tricheries, défenses, multi-agent                          |
+| `references/hors-logiciel.md`   | Projets de vie et d'organisation                                                                            |
+| `references/exemples.md`        | Cas complets et choix du niveau de détail                                                                   |
+| `references/anti-motifs.md`     | Revue d'un processus ou d'un dossier qui « coche les cases »                                                |
 
 Gabarits dans `assets/` : `PICCIA-DOSSIER.template.md` (format audité), `PROMPT-AGENT.md`,
 `STEP-REPORT.template.md`, `EVIDENCE-RECORD.template.md`, `PR-REVIEW.template.md`,

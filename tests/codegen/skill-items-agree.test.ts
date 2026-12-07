@@ -11,7 +11,11 @@
  *   applies their union.
  */
 
-import { generate, generatePrompt, collectGenerationContext } from '../../src/codegen';
+import {
+  generate,
+  generatePrompt,
+  collectGenerationContext,
+} from '../../src/codegen';
 import type * as AST from '../../src/ast';
 import { skillItemName } from '../../src/ast';
 import { parseSource } from '../../src/loader';
@@ -39,17 +43,23 @@ const worker = (p: AST.Program) => p.statements[0] as AST.PersonaDeclaration;
 
 describe('skills { } items agree across consumers', () => {
   it('skillItemName reads both spellings and no @ref', () => {
-    const items = worker(program()).body.members
-      .filter((m): m is AST.SkillBlock => m.kind === 'SkillBlock')
+    const items = worker(program())
+      .body.members.filter((m): m is AST.SkillBlock => m.kind === 'SkillBlock')
       .flatMap((block) => block.items.map(skillItemName));
     expect(items).toEqual(['code review', 'testing', 'security']);
   });
 
   it('the runtime applies every skill the compiled prompt names', async () => {
     const p = program();
-    const compiled = generatePrompt(worker(p), { provider: 'generic' }, collectGenerationContext(p));
+    const compiled = generatePrompt(
+      worker(p),
+      { provider: 'generic' },
+      collectGenerationContext(p)
+    );
 
-    const provider = new ScriptedProvider({ script: { Worker: [{ content: 'ok' }] } });
+    const provider = new ScriptedProvider({
+      script: { Worker: [{ content: 'ok' }] },
+    });
     const runtime = createRuntime();
     runtime.setDefaultProvider(provider);
     runtime.load(p);

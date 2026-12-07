@@ -1430,7 +1430,11 @@ export class Parser {
 
     if (token.type === TokenType.STRING) {
       const literal = this.parseStringLiteral();
-      return { kind: 'SettingString', value: literal.value, span: literal.span };
+      return {
+        kind: 'SettingString',
+        value: literal.value,
+        span: literal.span,
+      };
     }
 
     if (
@@ -1491,7 +1495,10 @@ export class Parser {
       });
       if (!this.match(TokenType.COMMA)) break;
     }
-    this.expect(TokenType.RPAREN, `Expected ")" after the arguments of "${name.name}"`);
+    this.expect(
+      TokenType.RPAREN,
+      `Expected ")" after the arguments of "${name.name}"`
+    );
     return {
       kind: 'SettingCall',
       name: name.name,
@@ -1528,11 +1535,16 @@ export class Parser {
         const at = this.peek();
         this.advance();
         if (!this.checkWord('within')) {
-          this.error('Expected "within <duration>" after "default", e.g. default within 15m');
+          this.error(
+            'Expected "within <duration>" after "default", e.g. default within 15m'
+          );
         }
         this.advance();
         if (defaultWithin !== null) {
-          this.errorAt('"default within" is declared twice in this approval block', at.span);
+          this.errorAt(
+            '"default within" is declared twice in this approval block',
+            at.span
+          );
         }
         defaultWithin = this.parseDurationLiteral();
         continue;
@@ -1589,7 +1601,8 @@ export class Parser {
       if (this.checkWord('within')) {
         const at = this.peek();
         this.advance();
-        if (within !== null) this.errorAt('"within" is written twice for this entry', at.span);
+        if (within !== null)
+          this.errorAt('"within" is written twice for this entry', at.span);
         within = this.parseDurationLiteral();
         continue;
       }
@@ -1706,7 +1719,8 @@ export class Parser {
       }
       const at = this.peek();
       const duration = this.parseDurationLiteral();
-      if (within !== null) this.errorAt('The step names two durations', at.span);
+      if (within !== null)
+        this.errorAt('The step names two durations', at.span);
       within = duration;
     }
     this.expect(TokenType.RPAREN, 'Expected ")" to end the approval step');
@@ -2307,7 +2321,10 @@ export class Parser {
           `@${hookType} triggers exactly one capability; declare a second hook entity or one capability that does both`
         );
       }
-      this.expect(TokenType.RPAREN, `Expected ")" after the capability @${hookType} triggers`);
+      this.expect(
+        TokenType.RPAREN,
+        `Expected ")" after the capability @${hookType} triggers`
+      );
       this.consumeOptionalSemicolon();
       return {
         kind: 'HookDeclaration',

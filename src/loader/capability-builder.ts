@@ -80,8 +80,7 @@ export function buildCapability(
   const segments = name.split('::');
   const identifier =
     segments.length <= 2 ? toIdentifier(segments[segments.length - 1]!) : null;
-  const ownerName =
-    segments.length === 2 ? toIdentifier(segments[0]!) : null;
+  const ownerName = segments.length === 2 ? toIdentifier(segments[0]!) : null;
   if (identifier === null || (segments.length === 2 && ownerName === null)) {
     error(
       ErrorCode.PARSE_INVALID_FIELD_TYPE,
@@ -323,7 +322,9 @@ function typeOf(
   // Built as the grammar builds them; whether the argument is well formed —
   // `Path<execute>`, a bare `Resource` — is the analyzer's to refuse, with the
   // message it gives a `.pcl` file.
-  const resource = /^([A-Za-z]+)(?:<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>)?$/.exec(bare);
+  const resource = /^([A-Za-z]+)(?:<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>)?$/.exec(
+    bare
+  );
   if (resource && isResourceTypeName(resource[1]!)) {
     return {
       type: reference(

@@ -31,7 +31,11 @@ function spanned(error: PCLError): Spanned {
   };
 }
 
-function compile(source: string): { errors: Spanned[]; warnings: Spanned[]; raw: readonly PCLError[] } {
+function compile(source: string): {
+  errors: Spanned[];
+  warnings: Spanned[];
+  raw: readonly PCLError[];
+} {
   const parsed = parse(source);
   if (!parsed.ok) throw new Error('parse() is expected to return Ok');
   expect(parsed.value.errors.map(spanned)).toEqual([]);
@@ -62,15 +66,18 @@ ${tail}`;
 const REVIEWER = 'persona Reviewer { intent: "judge" }\n';
 
 describe('the three deciders compile', () => {
-  it.each([
-    ['role("ops")'],
-    ['requester'],
-    ['agent(Reviewer)'],
-  ])('%s', (decider) => {
-    const { errors, warnings } = compile(requester(decider, undefined, REVIEWER));
-    expect(errors).toEqual([]);
-    expect(warnings.filter((w) => w.code.startsWith('E_SEMANTIC_12'))).toEqual([]);
-  });
+  it.each([['role("ops")'], ['requester'], ['agent(Reviewer)']])(
+    '%s',
+    (decider) => {
+      const { errors, warnings } = compile(
+        requester(decider, undefined, REVIEWER)
+      );
+      expect(errors).toEqual([]);
+      expect(
+        warnings.filter((w) => w.code.startsWith('E_SEMANTIC_12'))
+      ).toEqual([]);
+    }
+  );
 
   it('a decider on the block, inherited by the entry', () => {
     const source = `${NOTIFY}persona Operator {
@@ -86,7 +93,11 @@ ${REVIEWER}`;
 describe('E_SEMANTIC_120 — agent(X) names no persona', () => {
   it('an undeclared name, at the name', () => {
     expect(compile(requester('agent(Nobody)')).errors).toEqual([
-      { code: 'E_SEMANTIC_120', span: '8:57-8:63', message: 'agent(Nobody) names no declared persona' },
+      {
+        code: 'E_SEMANTIC_120',
+        span: '8:57-8:63',
+        message: 'agent(Nobody) names no declared persona',
+      },
     ]);
   });
 
@@ -96,7 +107,8 @@ describe('E_SEMANTIC_120 — agent(X) names no persona', () => {
       {
         code: 'E_SEMANTIC_120',
         span: '8:57-8:63',
-        message: 'agent(Notify) names a capability, and only a persona decides an approval',
+        message:
+          'agent(Notify) names a capability, and only a persona decides an approval',
       },
     ]);
   });
@@ -115,15 +127,23 @@ describe('E_SEMANTIC_121 — no self-designation (G1)', () => {
       {
         code: 'E_SEMANTIC_122',
         span: '8:51-8:66',
-        message: 'agent(Operator) names a persona that does more than decide: it declares capabilities, approval',
+        message:
+          'agent(Operator) names a persona that does more than decide: it declares capabilities, approval',
       },
     ]);
   });
 
   it('an ancestor', () => {
-    const source = requester('agent(Reviewer)', 'persona Operator extends Reviewer {', REVIEWER);
+    const source = requester(
+      'agent(Reviewer)',
+      'persona Operator extends Reviewer {',
+      REVIEWER
+    );
     expect(compile(source).errors.map((e) => [e.code, e.message])).toEqual([
-      ['E_SEMANTIC_121', "Persona 'Operator' names its ancestor 'Reviewer' to approve its actions"],
+      [
+        'E_SEMANTIC_121',
+        "Persona 'Operator' names its ancestor 'Reviewer' to approve its actions",
+      ],
     ]);
   });
 
@@ -150,7 +170,8 @@ ${REVIEWER}workflow Release {
       {
         code: 'E_SEMANTIC_121',
         span: '4:42-4:55',
-        message: "Workflow 'Release' names 'Writer' to approve a step, and 'Writer' runs in the same workflow",
+        message:
+          "Workflow 'Release' names 'Writer' to approve a step, and 'Writer' runs in the same workflow",
       },
     ]);
   });
@@ -169,7 +190,10 @@ describe('E_SEMANTIC_122 — the agent only decides (G2)', () => {
   it.each([
     ['capabilities', '  capabilities: [Notify]'],
     ['access', '  access { url { allow host "a.com" as partner } }'],
-    ['approval', '  approval { default within 1m role("ops") handover gaining }'],
+    [
+      'approval',
+      '  approval { default within 1m role("ops") handover gaining }',
+    ],
     ['memory', '  memory { see: session }'],
     ['cache', '  cache: exact(ttl: 10m)'],
     ['verify', '  verify { honest: "output.no-unsourced-numbers" }'],
@@ -179,7 +203,9 @@ describe('E_SEMANTIC_122 — the agent only decides (G2)', () => {
       undefined,
       `persona Reviewer {\n  intent: "judge"\n${member}\n}\n`
     );
-    const found = compile(source).errors.filter((e) => e.code === 'E_SEMANTIC_122');
+    const found = compile(source).errors.filter(
+      (e) => e.code === 'E_SEMANTIC_122'
+    );
     expect(found).toEqual([
       {
         code: 'E_SEMANTIC_122',
@@ -195,7 +221,9 @@ describe('E_SEMANTIC_122 — the agent only decides (G2)', () => {
       undefined,
       'persona Base { intent: "b" capabilities: [Notify] }\npersona Reviewer extends Base { intent: "judge" }\n'
     );
-    expect(compile(source).errors.map((e) => e.code)).toContain('E_SEMANTIC_122');
+    expect(compile(source).errors.map((e) => e.code)).toContain(
+      'E_SEMANTIC_122'
+    );
   });
 });
 
@@ -224,17 +252,22 @@ describe('E_SEMANTIC_123 — one model judging its own request is a warning, nev
       'persona Operator {\n  provider: anthropic',
       'persona Reviewer { intent: "judge" provider: openai }\n'
     );
-    expect(compile(other).warnings.filter((w) => w.code === 'E_SEMANTIC_123')).toEqual([]);
     expect(
-      compile(requester('agent(Reviewer)', undefined, REVIEWER)).warnings.filter(
-        (w) => w.code === 'E_SEMANTIC_123'
-      )
+      compile(other).warnings.filter((w) => w.code === 'E_SEMANTIC_123')
+    ).toEqual([]);
+    expect(
+      compile(
+        requester('agent(Reviewer)', undefined, REVIEWER)
+      ).warnings.filter((w) => w.code === 'E_SEMANTIC_123')
     ).toEqual([]);
   });
 });
 
 describe('E_SEMANTIC_096 — a decider only gets stricter down the chain (G8)', () => {
-  const chain = (parent: string, child: string) => `${NOTIFY}${REVIEWER}persona Other { intent: "o" }
+  const chain = (
+    parent: string,
+    child: string
+  ) => `${NOTIFY}${REVIEWER}persona Other { intent: "o" }
 persona Base {
   intent: "base"
   capabilities: [Notify]
@@ -262,10 +295,14 @@ persona Child extends Base {
     ['requester', 'agent(Reviewer)'],
     ['agent(Reviewer)', 'agent(Other)'],
   ])('%s → %s relaxes', (parent, child) => {
-    const found = compile(chain(parent, child)).errors.filter((e) => e.code === 'E_SEMANTIC_096');
+    const found = compile(chain(parent, child)).errors.filter(
+      (e) => e.code === 'E_SEMANTIC_096'
+    );
     expect(found).toHaveLength(1);
     expect(found[0]!.span).toBe('14:33-14:' + (51 + child.length));
-    expect(found[0]!.message).toContain(`names a decider no stricter than ${parent}`);
+    expect(found[0]!.message).toContain(
+      `names a decider no stricter than ${parent}`
+    );
   });
 
   it('another role keeps its own message', () => {
@@ -301,6 +338,8 @@ ${REVIEWER}persona Operator {
 
   it('the mutation: without the entry, approval is unmet', () => {
     const { errors } = compile(critical(null));
-    expect(errors.map((e) => e.message).join('\n')).toMatch(/lacks: approval of Post/);
+    expect(errors.map((e) => e.message).join('\n')).toMatch(
+      /lacks: approval of Post/
+    );
   });
 });

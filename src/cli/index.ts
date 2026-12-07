@@ -96,7 +96,6 @@ const BANNER = `
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 `;
 
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              COLOR UTILITIES
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -121,7 +120,6 @@ function formatError(
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              COMMANDS
 // ═══════════════════════════════════════════════════════════════════════════════
-
 
 /**
  * Parse command - parse a PCL file and display AST
@@ -299,9 +297,8 @@ async function reportUnwritableMembers(
   program: Program,
   target: string
 ): Promise<void> {
-  const { unwritableMembers, unwritableWorkflowMembers } = await import(
-    '../loader/index.js'
-  );
+  const { unwritableMembers, unwritableWorkflowMembers } =
+    await import('../loader/index.js');
 
   for (const statement of program.statements) {
     // A workflow export loses what it has no spelling for — a property whose
@@ -819,9 +816,8 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
   registry: registryCommand,
   skill: skillCommand,
   serve: async ({ subcommand, positionals, options }) => {
-    const { serveHttpCommand, serveMcpCommand } = await import(
-      './commands/serve.js'
-    );
+    const { serveHttpCommand, serveMcpCommand } =
+      await import('./commands/serve.js');
     if (subcommand === 'http') {
       return serveHttpCommand({ port: options.port, host: options.host });
     }
@@ -1064,7 +1060,8 @@ async function skillCommand({
       return 0;
     }
     case 'wizard': {
-      const { skillWizardCommand } = await import('./commands/skills/wizard.js');
+      const { skillWizardCommand } =
+        await import('./commands/skills/wizard.js');
       await skillWizardCommand();
       return 0;
     }
@@ -1074,7 +1071,8 @@ async function skillCommand({
       return 0;
     }
     case 'create': {
-      const { skillCreateCommand } = await import('./commands/skills/create.js');
+      const { skillCreateCommand } =
+        await import('./commands/skills/create.js');
       await skillCreateCommand(arg, {
         template: options.template as SkillCreateOptions['template'],
         description: options.description,
@@ -1087,9 +1085,8 @@ async function skillCommand({
       return 0;
     }
     case 'compile': {
-      const { skillCompileCommand } = await import(
-        './commands/skills/compile.js'
-      );
+      const { skillCompileCommand } =
+        await import('./commands/skills/compile.js');
       await skillCompileCommand(arg, {
         output: options.output,
         format: rendering,
@@ -1098,9 +1095,8 @@ async function skillCommand({
       return 0;
     }
     case 'optimize': {
-      const { skillOptimizeCommand } = await import(
-        './commands/skills/optimize.js'
-      );
+      const { skillOptimizeCommand } =
+        await import('./commands/skills/optimize.js');
       await skillOptimizeCommand(arg, {
         output: options.output,
         aggressive: options.aggressive,
@@ -1120,9 +1116,8 @@ async function skillCommand({
       return 0;
     }
     case 'install': {
-      const { skillInstallCommand } = await import(
-        './commands/skills/install.js'
-      );
+      const { skillInstallCommand } =
+        await import('./commands/skills/install.js');
       await skillInstallCommand(arg, {
         backend: options.backend,
         directory: options.directory,
@@ -1131,9 +1126,8 @@ async function skillCommand({
       return 0;
     }
     case 'publish': {
-      const { skillPublishCommand } = await import(
-        './commands/skills/publish.js'
-      );
+      const { skillPublishCommand } =
+        await import('./commands/skills/publish.js');
       await skillPublishCommand(arg, {
         backend: options.backend,
         public: options.public,
@@ -1144,9 +1138,8 @@ async function skillCommand({
       return 0;
     }
     default: {
-      const { skillSearchCommand } = await import(
-        './commands/skills/search.js'
-      );
+      const { skillSearchCommand } =
+        await import('./commands/skills/search.js');
       // The query is optional: no term lists every published skill the
       // filters allow, which is what `--category` alone is for.
       await skillSearchCommand(positionals[0] ?? '', {

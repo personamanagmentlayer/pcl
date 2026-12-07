@@ -5,25 +5,25 @@ reconnaître), la vérification du harnais qui le détecte quand elle existe, et
 
 ## 1. Anti-motifs de travail
 
-| Anti-motif                                   | Signature                                                    | Détection          | Remède                                                    |
-| -------------------------------------------- | ------------------------------------------------------------ | ------------------ | --------------------------------------------------------- |
-| **Implémenter avant les critères**           | Le premier artefact est du code ; la matrice arrive après    | `ST004`, revue des dates | Revenir à Plan ; l'exploration ne se livre pas      |
-| **Control final uniquement**                 | Journal entièrement « après » ; colonne Kanban « Test » en bout | `LP011`         | Contrôles ciblés à chaque pas ; politiques par colonne    |
-| **Oracle recopié**                           | Attendu = « sortie actuelle » ; snapshot ré-enregistré avec le correctif | `EV003`  | Attendu dérivé de la règle ; calcul indépendant           |
-| **Preuve synthétique**                       | « devrait passer », commande sans sortie, « tests OK » sans run | `EV001`, `EV002`, `EV006` | Sortie, code de retour, run identifié ; sinon statut honnête |
-| **Exigence affaiblie pour obtenir du vert**  | Tolérance élargie, assertion supprimée, critère réécrit après | Diff des tests et de la matrice | Correct du dispositif justifié, jamais de l'exigence |
-| **Correction non recontrôlée**               | Changement sans ligne Control qui le cite                    | `LP009`            | Recontrôle de la correction et du voisinage               |
-| **Correctif qui compense une exigence fausse** | `if` spécial, cas particulier codé, commentaire « en attendant » | `LP002`, revue | Plan, révision de la source de vérité                     |
-| **Optimiser sans baseline**                  | « C'est plus rapide » sans mesure avant                      | `LP005`, `LP006`   | Baseline, protocole validé, seuil écrit                   |
-| **Métrique non représentative**              | Micro-benchmark sur des données jouets, une seule exécution  | revue              | Protocole de `control-preuves.md` §5                      |
-| **Improve qui change le besoin**             | « Amélioration » qui modifie un comportement observable      | revue du diff      | Reclasser en Add → accord → Plan                          |
-| **Add pour prolonger le cycle**              | Nouvelle fonctionnalité sans signal de valeur                | `LP007`, `LP008`   | Deliver / Observe ou Stop sont des issues                 |
-| **Pipeline vert = valeur**                   | « Validé » au sens « CI verte »                              | `DC003`            | Signaux d'observation réels                               |
-| **Contrôles sans risque associé**            | Dizaines de tests sur des getters, zéro sur l'arrondi        | revue (INV11)      | Chaque contrôle répond à un risque nommé                  |
-| **Compromis masqué**                         | Seul le meilleur chiffre est présenté                        | revue              | Écrire les compromis défavorables (`K7`, `M6`)            |
-| **Limites tues**                             | Section « Limites » vide ou absente                          | `ST005`            | Écrire ce qui n'est pas prouvé                            |
-| **Livrer avec du rouge**                     | Critère échoué ou non exécuté, décision « livrer »           | `DC001`            | Corriger, ou accepter explicitement le risque, avec son arbitre |
-| **Instrument non contrôlé**                  | Un test qui n'a jamais échoué ; un mutant tué par un crash   | `MC001`, revue     | Casser exprès ; exiger un échec d'assertion               |
+| Anti-motif                                     | Signature                                                                | Détection                       | Remède                                                          |
+| ---------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------- | --------------------------------------------------------------- |
+| **Implémenter avant les critères**             | Le premier artefact est du code ; la matrice arrive après                | `ST004`, revue des dates        | Revenir à Plan ; l'exploration ne se livre pas                  |
+| **Control final uniquement**                   | Journal entièrement « après » ; colonne Kanban « Test » en bout          | `LP011`                         | Contrôles ciblés à chaque pas ; politiques par colonne          |
+| **Oracle recopié**                             | Attendu = « sortie actuelle » ; snapshot ré-enregistré avec le correctif | `EV003`                         | Attendu dérivé de la règle ; calcul indépendant                 |
+| **Preuve synthétique**                         | « devrait passer », commande sans sortie, « tests OK » sans run          | `EV001`, `EV002`, `EV006`       | Sortie, code de retour, run identifié ; sinon statut honnête    |
+| **Exigence affaiblie pour obtenir du vert**    | Tolérance élargie, assertion supprimée, critère réécrit après            | Diff des tests et de la matrice | Correct du dispositif justifié, jamais de l'exigence            |
+| **Correction non recontrôlée**                 | Changement sans ligne Control qui le cite                                | `LP009`                         | Recontrôle de la correction et du voisinage                     |
+| **Correctif qui compense une exigence fausse** | `if` spécial, cas particulier codé, commentaire « en attendant »         | `LP002`, revue                  | Plan, révision de la source de vérité                           |
+| **Optimiser sans baseline**                    | « C'est plus rapide » sans mesure avant                                  | `LP005`, `LP006`                | Baseline, protocole validé, seuil écrit                         |
+| **Métrique non représentative**                | Micro-benchmark sur des données jouets, une seule exécution              | revue                           | Protocole de `control-preuves.md` §5                            |
+| **Improve qui change le besoin**               | « Amélioration » qui modifie un comportement observable                  | revue du diff                   | Reclasser en Add → accord → Plan                                |
+| **Add pour prolonger le cycle**                | Nouvelle fonctionnalité sans signal de valeur                            | `LP007`, `LP008`                | Deliver / Observe ou Stop sont des issues                       |
+| **Pipeline vert = valeur**                     | « Validé » au sens « CI verte »                                          | `DC003`                         | Signaux d'observation réels                                     |
+| **Contrôles sans risque associé**              | Dizaines de tests sur des getters, zéro sur l'arrondi                    | revue (INV11)                   | Chaque contrôle répond à un risque nommé                        |
+| **Compromis masqué**                           | Seul le meilleur chiffre est présenté                                    | revue                           | Écrire les compromis défavorables (`K7`, `M6`)                  |
+| **Limites tues**                               | Section « Limites » vide ou absente                                      | `ST005`                         | Écrire ce qui n'est pas prouvé                                  |
+| **Livrer avec du rouge**                       | Critère échoué ou non exécuté, décision « livrer »                       | `DC001`                         | Corriger, ou accepter explicitement le risque, avec son arbitre |
+| **Instrument non contrôlé**                    | Un test qui n'a jamais échoué ; un mutant tué par un crash               | `MC001`, revue                  | Casser exprès ; exiger un échec d'assertion                     |
 
 ## 2. Anti-motifs d'organisation
 

@@ -248,9 +248,9 @@ team T {
         range: diagnostics[0]!.range,
         context: { diagnostics },
       };
-      const actions = await new CodeActionProvider(() => source).provideCodeActions(
-        params
-      );
+      const actions = await new CodeActionProvider(
+        () => source
+      ).provideCodeActions(params);
 
       expect(
         actions.filter((action) => action.kind === 'quickfix')
@@ -568,7 +568,9 @@ team BadTeam {
 
       // Every diagnostic at once, as an editor sends them: only the unknown
       // persona has a fix, and it is the one offered.
-      const actions = await new CodeActionProvider(() => source).provideCodeActions({
+      const actions = await new CodeActionProvider(
+        () => source
+      ).provideCodeActions({
         textDocument: { uri: 'file:///test.pcl' },
         range: diagnostics[0]!.range,
         context: { diagnostics },

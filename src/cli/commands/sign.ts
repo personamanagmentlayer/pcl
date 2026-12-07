@@ -24,11 +24,7 @@
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import {
-  createPrivateKey,
-  createPublicKey,
-  type KeyObject,
-} from 'node:crypto';
+import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 
 import type * as AST from '../../ast';
 import { parse } from '../../parser';
@@ -229,7 +225,11 @@ export function verifyCommand(file: string, options: VerifyOptions): number {
           failure.kind === 'ast-version'
             ? describeAstVersion(
                 failure,
-                migrationCommand(algorithmsOf(signature), file, signature.signer)
+                migrationCommand(
+                  algorithmsOf(signature),
+                  file,
+                  signature.signer
+                )
               )
             : describeFailure(failure)
         ),

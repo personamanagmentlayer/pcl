@@ -94,7 +94,9 @@ const workflowOf = (p: AST.Program, name: string) =>
 
 const workflowNames = (p: AST.Program) =>
   p.statements
-    .filter((s): s is AST.WorkflowDeclaration => s.kind === 'WorkflowDeclaration')
+    .filter(
+      (s): s is AST.WorkflowDeclaration => s.kind === 'WorkflowDeclaration'
+    )
     .map((s) => s.id.name);
 
 describe.each([
@@ -139,7 +141,9 @@ describe('workflow properties survive the trip', () => {
       metadata: { owner: 'ops', labels: ['a', 'b'], nested: { depth: 2 } },
     });
     expect(json.workflows.Full!.properties).toBeUndefined();
-    expect(unwritableWorkflowMembers(workflowOf(program(EVERYTHING), 'Plain'))).toEqual([]);
+    expect(
+      unwritableWorkflowMembers(workflowOf(program(EVERYTHING), 'Plain'))
+    ).toEqual([]);
   });
 
   it('names, rather than drops, a property no document can spell', () => {
@@ -228,7 +232,10 @@ describe('a Markdown program frontmatter goes through the same reader', () => {
 
 describe('the reader refuses what no writer emits', () => {
   const doc = (workflow: unknown) =>
-    JSON.stringify({ personas: { A: { intent: 'a' } }, workflows: { W: workflow } });
+    JSON.stringify({
+      personas: { A: { intent: 'a' } },
+      workflows: { W: workflow },
+    });
   const errorsOf = (workflow: unknown) =>
     reread(doc(workflow), 'json').errors.map((e) => ({
       code: e.code,
@@ -236,14 +243,24 @@ describe('the reader refuses what no writer emits', () => {
     }));
 
   it('refuses an unknown workflow key, never carrying it', () => {
-    expect(errorsOf({ steps: { type: 'persona', ref: 'A' }, priority: 3 })).toEqual([
-      { code: ErrorCode.PARSE_UNKNOWN_FIELD, message: 'Unknown field "priority" in a workflow document' },
+    expect(
+      errorsOf({ steps: { type: 'persona', ref: 'A' }, priority: 3 })
+    ).toEqual([
+      {
+        code: ErrorCode.PARSE_UNKNOWN_FIELD,
+        message: 'Unknown field "priority" in a workflow document',
+      },
     ]);
   });
 
   it('refuses an unknown step key and an unknown step type', () => {
-    expect(errorsOf({ steps: { type: 'persona', ref: 'A', retries: 2 } })).toEqual([
-      { code: ErrorCode.PARSE_UNKNOWN_FIELD, message: 'Unknown field "retries" in a persona step' },
+    expect(
+      errorsOf({ steps: { type: 'persona', ref: 'A', retries: 2 } })
+    ).toEqual([
+      {
+        code: ErrorCode.PARSE_UNKNOWN_FIELD,
+        message: 'Unknown field "retries" in a persona step',
+      },
     ]);
     expect(errorsOf({ steps: { type: 'unknown' } })[0]!.message).toContain(
       'written as an unknown step'
@@ -256,7 +273,10 @@ describe('the reader refuses what no writer emits', () => {
       steps: { type: 'persona', ref: 'A' },
     });
     expect(errors).toEqual([
-      { code: ErrorCode.PARSE_INVALID_FIELD_TYPE, message: '"when" is not a condition' },
+      {
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: '"when" is not a condition',
+      },
     ]);
   });
 
@@ -268,20 +288,43 @@ describe('the reader refuses what no writer emits', () => {
       steps: { type: 'persona', ref: 'A' },
     });
     expect(errors).toEqual([
-      { code: ErrorCode.PARSE_INVALID_FIELD_TYPE, message: '"when" is not a condition' },
+      {
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: '"when" is not a condition',
+      },
     ]);
   });
 
   it('refuses a type that is not a type', () => {
     expect(
-      errorsOf({ input: 'String\npersona Evil { }', steps: { type: 'persona', ref: 'A' } })
-    ).toEqual([{ code: ErrorCode.PARSE_INVALID_FIELD_TYPE, message: '"input" is not a type' }]);
+      errorsOf({
+        input: 'String\npersona Evil { }',
+        steps: { type: 'persona', ref: 'A' },
+      })
+    ).toEqual([
+      {
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: '"input" is not a type',
+      },
+    ]);
   });
 
   it('does not coerce: a count written as a string is refused', () => {
     expect(
-      errorsOf({ steps: { type: 'loop', loopType: 'times', count: '2', body: { type: 'persona', ref: 'A' } } })
-    ).toEqual([{ code: ErrorCode.PARSE_INVALID_FIELD_TYPE, message: '"steps.count" must be a number' }]);
+      errorsOf({
+        steps: {
+          type: 'loop',
+          loopType: 'times',
+          count: '2',
+          body: { type: 'persona', ref: 'A' },
+        },
+      })
+    ).toEqual([
+      {
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: '"steps.count" must be a number',
+      },
+    ]);
   });
 
   it('keeps a missing feedback bound missing, so the analyzer refuses it', () => {
@@ -306,7 +349,8 @@ describe('the reader refuses what no writer emits', () => {
 
   it('refuses a custom strategy in a merge step rather than parsing a name out of a string', () => {
     expect(
-      errorsOf({ steps: { type: 'merge', mode: 'custom(Synthesize)' } })[0]!.message
+      errorsOf({ steps: { type: 'merge', mode: 'custom(Synthesize)' } })[0]!
+        .message
     ).toBe('"steps.mode" must be a merge mode name');
   });
 });

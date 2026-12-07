@@ -16,10 +16,7 @@
  */
 
 import { parse } from '../../../src/parser';
-import {
-  createRuntime,
-  type RuntimeEvent,
-} from '../../../src/runtime';
+import { createRuntime, type RuntimeEvent } from '../../../src/runtime';
 import type {
   ApprovalDecision,
   ApprovalRequest,
@@ -122,10 +119,9 @@ describe('an approval step not obtained fails the run (D31)', () => {
   });
 
   it('refused: ApprovalRefusedError, and the step after it never runs', async () => {
-    const { result, provider, asked, of, approvalEntries } = await run(
-      SHIP(),
-      { decide: async () => decision({ verdict: 'refused' }) }
-    );
+    const { result, provider, asked, of, approvalEntries } = await run(SHIP(), {
+      decide: async () => decision({ verdict: 'refused' }),
+    });
 
     const error = refusal(result);
     expect(error.code).toBe('APPROVAL_REFUSED');

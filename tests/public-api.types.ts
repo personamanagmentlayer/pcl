@@ -115,10 +115,7 @@ export type ConfigCarriesTheLock = Assert<
 >;
 
 export type HandoverReportsTheRightsDelta = Assert<
-  Exact<
-    keyof Handover['rights'],
-    'gained' | 'lost' | 'unchanged' | 'undecided'
-  >
+  Exact<keyof Handover['rights'], 'gained' | 'lost' | 'unchanged' | 'undecided'>
 >;
 
 export type HandoverIsWhatRuntimeReturns = Assert<

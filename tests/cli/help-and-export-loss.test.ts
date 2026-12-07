@@ -168,7 +168,9 @@ describe('pcl gen -t prompt --prompt-style', () => {
       );
       // A usage error, refused by the command line before the file is read.
       expect(run.code).toBe(2);
-      expect(run.stderr).toContain('does not accept "bogus" for --prompt-style');
+      expect(run.stderr).toContain(
+        'does not accept "bogus" for --prompt-style'
+      );
       expect(run.stderr).toContain('generic, claude, openai, gemini');
     },
     TIMEOUT

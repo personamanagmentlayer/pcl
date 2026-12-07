@@ -15,7 +15,9 @@
   "tree-sitter": [
     {
       "scope": "source.pcl",
-      "file-types": ["pcl"],
+      "file-types": [
+        "pcl"
+      ],
       "highlights": "queries/highlights.scm",
       "locals": "queries/locals.scm"
     }

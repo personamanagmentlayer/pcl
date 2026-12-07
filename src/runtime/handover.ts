@@ -115,7 +115,11 @@ export function rightsDelta(from: RightsView, to: RightsView): RightsDelta {
  * `output.tool-allowlist` contract applies. "Any other id" is one more entry:
  * a side with no allowlist permits every id it does not deny.
  */
-function toolDelta(from: RightsView, to: RightsView, delta: DeltaBuilder): void {
+function toolDelta(
+  from: RightsView,
+  to: RightsView,
+  delta: DeltaBuilder
+): void {
   const ids = new Set<string>([
     ...from.offered,
     ...to.offered,
@@ -168,7 +172,10 @@ function accessDelta(
     { from: AccessKindPolicy | null; to: AccessKindPolicy | null }
   >();
   for (const block of from?.kinds ?? []) {
-    blocks.set(kindLabel(block.kind, block.namespace), { from: block, to: null });
+    blocks.set(kindLabel(block.kind, block.namespace), {
+      from: block,
+      to: null,
+    });
   }
   for (const block of to?.kinds ?? []) {
     const label = kindLabel(block.kind, block.namespace);
@@ -177,7 +184,8 @@ function accessDelta(
     blocks.set(label, entry);
   }
 
-  for (const [label, pair] of blocks) blockDelta(label, pair.from, pair.to, delta);
+  for (const [label, pair] of blocks)
+    blockDelta(label, pair.from, pair.to, delta);
 
   // A request-stage verifier restricts what may be asked: dropping one widens
   // the persona, adding one narrows it.
@@ -248,7 +256,8 @@ function blockDelta(
   for (const entry of denies(toRules)) {
     const already = coveredBy(entry, denies(fromRules));
     if (already === 'undecided') delta.add('undecided', line(entry.rule));
-    else if (already === false) delta.add('lost', `${line(entry.rule)} (added)`);
+    else if (already === false)
+      delta.add('lost', `${line(entry.rule)} (added)`);
   }
 }
 
@@ -275,8 +284,12 @@ function compileRules(block: AccessKindPolicy): Compiled[] {
  * resolver at least as strict: a covering rule that delegates to a resolver
  * only covers a rule delegating to the same one.
  */
-function coveredBy(entry: Compiled, candidates: readonly Compiled[]): Containment {
-  if (entry.compiled === null) return candidates.length === 0 ? false : 'undecided';
+function coveredBy(
+  entry: Compiled,
+  candidates: readonly Compiled[]
+): Containment {
+  if (entry.compiled === null)
+    return candidates.length === 0 ? false : 'undecided';
   let best: Containment = false;
   for (const candidate of candidates) {
     if (candidate.compiled === null) {
@@ -298,4 +311,3 @@ function coveredBy(entry: Compiled, candidates: readonly Compiled[]): Containmen
   }
   return best;
 }
-

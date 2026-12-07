@@ -24,13 +24,17 @@ import { createHotReloader } from '../../src/loader/hot-reload';
 import { loadProgramFile } from '../../src/loader/program-loader';
 import { createRuntime, type Runtime } from '../../src/runtime';
 
-const SEARCHABLE = 'export interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}\n';
+const SEARCHABLE =
+  'export interface Searchable {\n  fn search(q: String) -> { hits: Array<String> }\n}\n';
 
 let project: string;
 
 beforeEach(() => {
   project = mkdtempSync(join(tmpdir(), 'pcl-iface-fn-'));
-  writeFileSync(join(project, 'pcl.json'), JSON.stringify({ name: 'p', version: '1.0.0' }));
+  writeFileSync(
+    join(project, 'pcl.json'),
+    JSON.stringify({ name: 'p', version: '1.0.0' })
+  );
   for (const owner of ['Searchable', 'Archivist']) {
     mkdirSync(join(project, 'capabilities', owner), { recursive: true });
     writeFileSync(
@@ -45,7 +49,7 @@ afterEach(() => {
 });
 
 describe('an imported interface counts for phase 1 (T10, ADR-037)', () => {
-  it('keys an override of an imported interface fn as the persona\'s, and the analyzer agrees', () => {
+  it("keys an override of an imported interface fn as the persona's, and the analyzer agrees", () => {
     writeFileSync(join(project, 'lib.pcl'), SEARCHABLE);
     const main = `import { Searchable } from "./lib.pcl"
 persona Archivist implements Searchable {
@@ -58,7 +62,11 @@ persona Librarian implements Searchable { intent: "lend" }
     writeFileSync(path, main);
 
     const loaded = loadProgramFile(path, main);
-    expect(loaded.files.flatMap((file) => file.errors.map((e) => `${e.code} ${e.message}`))).toEqual([]);
+    expect(
+      loaded.files.flatMap((file) =>
+        file.errors.map((e) => `${e.code} ${e.message}`)
+      )
+    ).toEqual([]);
     expect(loaded.ok).toBe(true);
     expect(declaredCapabilityNames(loaded.program)).toEqual([
       'Archivist::search',

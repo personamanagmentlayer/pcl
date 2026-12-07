@@ -26,17 +26,42 @@ const decorator = (name: string) =>
 
 describe('E_SEMANTIC_124 — a decorator, wherever it is written', () => {
   it.each([
-    ['on a persona', '@deprecated("x") persona P { intent: "p" }', 'deprecated', '1:1'],
+    [
+      'on a persona',
+      '@deprecated("x") persona P { intent: "p" }',
+      'deprecated',
+      '1:1',
+    ],
     ['on a team', `${A}@foo team T { members: [A] }`, 'foo', '2:1'],
     ['on a workflow', `${A}@foo workflow W { steps: A }`, 'foo', '2:1'],
     ['on a skill', '@foo skill S { instructions: "x" }', 'foo', '1:1'],
     ['on a type alias', '@foo type X = String', 'foo', '1:1'],
     ['on an interface', '@foo interface I { intent: String }', 'foo', '1:1'],
     ['on an enum', '@foo enum E { A }', 'foo', '1:1'],
-    ['on a capability', '@foo capability C { input { q: String } output { r: String } }', 'foo', '1:1'],
-    ['on a persona property', 'persona P { @secret intent: "p" }', 'secret', '1:13'],
-    ['on a team property', `${A}team T { members: [A]\n @foo strategy: "x" }`, 'foo', '3:2'],
-    ['on a workflow property', `${A}workflow W { steps: A\n @foo version: "1" }`, 'foo', '3:2'],
+    [
+      'on a capability',
+      '@foo capability C { input { q: String } output { r: String } }',
+      'foo',
+      '1:1',
+    ],
+    [
+      'on a persona property',
+      'persona P { @secret intent: "p" }',
+      'secret',
+      '1:13',
+    ],
+    [
+      'on a team property',
+      `${A}team T { members: [A]\n @foo strategy: "x" }`,
+      'foo',
+      '3:2',
+    ],
+    [
+      'on a workflow property',
+      `${A}workflow W { steps: A\n @foo version: "1" }`,
+      'foo',
+      '3:2',
+    ],
   ])('%s', (_where, source, name, at) => {
     const { parse, analyze } = compileDiagnostics(source);
     expect(parse).toEqual([]);
@@ -59,16 +84,23 @@ describe('E_SEMANTIC_124 — a decorator, wherever it is written', () => {
 
   it.each([
     ['before "}"', 'persona P { intent: "p"\n @foo }', '2:2'],
-    ['before skills { }', 'persona P { intent: "p"\n @foo skills { "a" } }', '2:2'],
+    [
+      'before skills { }',
+      'persona P { intent: "p"\n @foo skills { "a" } }',
+      '2:2',
+    ],
     ['before members: [ ]', `${A}team T { @foo members: [A] }`, '2:10'],
     ['before workflow steps:', `${A}workflow W { @foo steps: A }`, '2:14'],
     ['before export', '@foo export persona P { intent: "p" }', '1:1'],
     ['before import', '@foo import { X } from "./x.pcl"', '1:1'],
-  ])('that nothing carries is refused by the parser, in the same words: %s', (_where, source, at) => {
-    expect(compileDiagnostics(source).parse).toEqual([
-      { code: 'E_SEMANTIC_124', at, message: decorator('foo') },
-    ]);
-  });
+  ])(
+    'that nothing carries is refused by the parser, in the same words: %s',
+    (_where, source, at) => {
+      expect(compileDiagnostics(source).parse).toEqual([
+        { code: 'E_SEMANTIC_124', at, message: decorator('foo') },
+      ]);
+    }
+  );
 });
 
 describe('S2 — a misspelt hook is no longer swallowed as a decorator', () => {
@@ -95,7 +127,8 @@ describe('S2 — a misspelt hook is no longer swallowed as a decorator', () => {
 
   it('last in the body: was "Expected property name", now the same refusal', () => {
     expect(
-      compileDiagnostics('persona P {\n  intent: "p"\n  @onActivte(notify)\n}').parse
+      compileDiagnostics('persona P {\n  intent: "p"\n  @onActivte(notify)\n}')
+        .parse
     ).toEqual([
       { code: 'E_SEMANTIC_124', at: '3:3', message: decorator('onActivte') },
     ]);
@@ -126,7 +159,9 @@ describe('S1 — a top-level @command is never eaten as a decorator', () => {
   });
 
   it('still reads `@x` before a declaration as a decorator — and refuses it', () => {
-    const { analyze } = compileDiagnostics('@review("x")\npersona P { intent: "p" }');
+    const { analyze } = compileDiagnostics(
+      '@review("x")\npersona P { intent: "p" }'
+    );
     expect(analyze).toEqual([
       { code: 'E_SEMANTIC_124', at: '1:1', message: decorator('review') },
     ]);
@@ -142,9 +177,24 @@ describe('E_SEMANTIC_125 — type parameters outside a type alias', () => {
     ['a team', `${A}team T<X> { members: [A] }`, '2:8', 'a team'],
     ['a workflow', `${A}workflow W<X> { steps: A }`, '2:12', 'a workflow'],
     ['a skill', 'skill S<X> { instructions: "x" }', '1:9', 'a skill'],
-    ['an interface', 'interface I<T> { intent: String }', '1:13', 'an interface'],
-    ['a fn (was E_SEMANTIC_065)', 'fn f<T>(q: String) -> { r: String }', '1:6', 'a fn'],
-    ['a persona fn', 'persona P { intent: "p"\n fn f<T>(q: String) -> { r: String } }', '2:7', 'a fn'],
+    [
+      'an interface',
+      'interface I<T> { intent: String }',
+      '1:13',
+      'an interface',
+    ],
+    [
+      'a fn (was E_SEMANTIC_065)',
+      'fn f<T>(q: String) -> { r: String }',
+      '1:6',
+      'a fn',
+    ],
+    [
+      'a persona fn',
+      'persona P { intent: "p"\n fn f<T>(q: String) -> { r: String } }',
+      '2:7',
+      'a fn',
+    ],
   ])('on %s', (_what, source, at, what) => {
     const { parse, analyze } = compileDiagnostics(source);
     expect(parse).toEqual([]);
@@ -154,12 +204,48 @@ describe('E_SEMANTIC_125 — type parameters outside a type alias', () => {
   });
 
   it.each([
-    ['extends', `${A}persona P extends A<String> { intent: "p" }`, '2:19', 'A', 'String'],
-    ['implements', 'interface I { intent: String }\npersona P implements I<X> { intent: "p" }', '2:22', 'I', 'X'],
-    ['requires', 'skill S { instructions: "x" }\npersona P requires(S<Int>) { intent: "p" }', '2:20', 'S', 'Int'],
-    ['an interface extends', 'interface J { a: String }\ninterface I extends J<Int> { a: String }', '2:21', 'J', 'Int'],
-    ['capabilities: [ ]', 'capability C { input { q: String } output { r: String } }\npersona P { intent: "p"\n capabilities: [C<String>] }', '3:17', 'C', 'String'],
-    ['fuse: judge( )', `${A}persona P { intent: "p"\n providers { anthropic  openai  fuse: judge(A<X>) } }`, '3:45', 'A', 'X'],
+    [
+      'extends',
+      `${A}persona P extends A<String> { intent: "p" }`,
+      '2:19',
+      'A',
+      'String',
+    ],
+    [
+      'implements',
+      'interface I { intent: String }\npersona P implements I<X> { intent: "p" }',
+      '2:22',
+      'I',
+      'X',
+    ],
+    [
+      'requires',
+      'skill S { instructions: "x" }\npersona P requires(S<Int>) { intent: "p" }',
+      '2:20',
+      'S',
+      'Int',
+    ],
+    [
+      'an interface extends',
+      'interface J { a: String }\ninterface I extends J<Int> { a: String }',
+      '2:21',
+      'J',
+      'Int',
+    ],
+    [
+      'capabilities: [ ]',
+      'capability C { input { q: String } output { r: String } }\npersona P { intent: "p"\n capabilities: [C<String>] }',
+      '3:17',
+      'C',
+      'String',
+    ],
+    [
+      'fuse: judge( )',
+      `${A}persona P { intent: "p"\n providers { anthropic  openai  fuse: judge(A<X>) } }`,
+      '3:45',
+      'A',
+      'X',
+    ],
   ])('type arguments on %s', (_where, source, at, name, written) => {
     const { parse, analyze } = compileDiagnostics(source);
     expect(parse).toEqual([]);
@@ -184,7 +270,9 @@ describe('E_SEMANTIC_125 — type parameters outside a type alias', () => {
 describe('E_SEMANTIC_126 — a persona inside a persona', () => {
   it('is refused at its declaration, naming both personas', () => {
     expect(
-      compileDiagnostics('persona Outer {\n  intent: "o"\n  persona Inner { intent: "i" }\n}')
+      compileDiagnostics(
+        'persona Outer {\n  intent: "o"\n  persona Inner { intent: "i" }\n}'
+      )
     ).toEqual({
       parse: [
         {
@@ -208,7 +296,9 @@ describe('E_SEMANTIC_126 — a persona inside a persona', () => {
   });
 
   it('keeps a persona in a module, which is a declaration and not a member', () => {
-    const { parse, analyze } = compileDiagnostics('module m { persona P { intent: "p" } }');
+    const { parse, analyze } = compileDiagnostics(
+      'module m { persona P { intent: "p" } }'
+    );
     expect(parse).toEqual([]);
     expect(analyze).toEqual([]);
   });
@@ -219,10 +309,26 @@ describe('E_SEMANTIC_127 — #Name, one refusal in every position', () => {
     `\`#${name}\`: a persona is referenced by its bare name — write ${name}`;
 
   it.each([
-    ['a property value (was E_SEMANTIC_021, "not read")', `${A}persona B { intent: "b"\n backup: #A }`, '3:10'],
-    ['team members (was "Expected identifier")', `${A}team T { members: [#A] }`, '2:20'],
-    ['workflow steps (was "Expected identifier")', `${A}workflow W { steps: #A }`, '2:21'],
-    ['escalate( ) (was "Expected identifier")', `${A}persona B { intent: "b" }\nworkflow W { steps: A\n on_failure: escalate(#A) }`, '4:23'],
+    [
+      'a property value (was E_SEMANTIC_021, "not read")',
+      `${A}persona B { intent: "b"\n backup: #A }`,
+      '3:10',
+    ],
+    [
+      'team members (was "Expected identifier")',
+      `${A}team T { members: [#A] }`,
+      '2:20',
+    ],
+    [
+      'workflow steps (was "Expected identifier")',
+      `${A}workflow W { steps: #A }`,
+      '2:21',
+    ],
+    [
+      'escalate( ) (was "Expected identifier")',
+      `${A}persona B { intent: "b" }\nworkflow W { steps: A\n on_failure: escalate(#A) }`,
+      '4:23',
+    ],
   ])('%s', (_where, source, at) => {
     expect(compileDiagnostics(source).parse).toEqual([
       { code: 'E_SEMANTIC_127', at, message: literal('A') },
@@ -240,7 +346,9 @@ describe('E_SEMANTIC_127 — #Name, one refusal in every position', () => {
 describe('E_SEMANTIC_128 — skills { @lib::x }', () => {
   it('is refused at the reference, and the prose items beside it are kept', () => {
     expect(
-      compileDiagnostics('persona P { intent: "p"\n skills { @lib::review, "write tests" } }')
+      compileDiagnostics(
+        'persona P { intent: "p"\n skills { @lib::review, "write tests" } }'
+      )
     ).toEqual({
       parse: [
         {

@@ -413,9 +413,7 @@ type HookPayloadType = 'String' | 'Int';
 export const HOOK_PAYLOADS: Readonly<
   Record<
     HookType,
-    Partial<
-      Record<HookEntityKind, Readonly<Record<string, HookPayloadType>>>
-    >
+    Partial<Record<HookEntityKind, Readonly<Record<string, HookPayloadType>>>>
   >
 > = {
   onActivate: { persona: { persona: 'String' } },
@@ -442,7 +440,9 @@ export const HOOK_PAYLOADS: Readonly<
     team: { team: 'String', member: 'String' },
     workflow: { workflow: 'String' },
   },
-  onStep: { workflow: { workflow: 'String', step: 'String', status: 'String' } },
+  onStep: {
+    workflow: { workflow: 'String', step: 'String', status: 'String' },
+  },
 };
 
 /** The bound on one hook invocation (ADR-027 D4, D5). */
@@ -1325,7 +1325,10 @@ export const WORKFLOW_TIMEOUT_LIMITS_MS = { min: 1, max: 86_400_000 } as const;
  * an approval; the file or the project declares one, or it is refused
  * (`E_SEMANTIC_117`).
  */
-export const APPROVAL_WITHIN_LIMITS_MS = { min: 1_000, max: 86_400_000 } as const;
+export const APPROVAL_WITHIN_LIMITS_MS = {
+  min: 1_000,
+  max: 86_400_000,
+} as const;
 
 /**
  * What an approval role may be (ADR-031 D30): a function name — lowercase,

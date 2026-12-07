@@ -82,7 +82,11 @@ export function deciderOnlyViolations(
     found.add('approval');
   }
   if (ownAutonomy(decl) !== null) found.add('autonomous');
-  if (decl.body.members.some((member) => member.kind === 'PersonaVerifyDeclaration')) {
+  if (
+    decl.body.members.some(
+      (member) => member.kind === 'PersonaVerifyDeclaration'
+    )
+  ) {
     found.add('verify');
   }
   const order: readonly DeciderOnlyViolation[] = [
@@ -100,17 +104,19 @@ export function deciderOnlyViolations(
 }
 
 /** What a G2 diagnostic says to remove, per violation. */
-export const DECIDER_ONLY_FIX: Readonly<Record<DeciderOnlyViolation, string>> = {
-  capabilities: 'capabilities — a decision never acts',
-  access: 'access { } — it has nothing to touch',
-  approval: 'approval { } — a decider does not defer its own decision',
-  autonomous: 'autonomous — there is nothing to waive',
-  hooks: 'hooks — they run capabilities',
-  share: 'share { } — its publish tool is a capability',
-  memory: 'memory { } — each decision is made without history',
-  cache: 'cache — a decision is never replayed',
-  verify: 'verify { } — a decision is one turn, checked by the runtime’s closed schema',
-};
+export const DECIDER_ONLY_FIX: Readonly<Record<DeciderOnlyViolation, string>> =
+  {
+    capabilities: 'capabilities — a decision never acts',
+    access: 'access { } — it has nothing to touch',
+    approval: 'approval { } — a decider does not defer its own decision',
+    autonomous: 'autonomous — there is nothing to waive',
+    hooks: 'hooks — they run capabilities',
+    share: 'share { } — its publish tool is a capability',
+    memory: 'memory { } — each decision is made without history',
+    cache: 'cache — a decision is never replayed',
+    verify:
+      'verify { } — a decision is one turn, checked by the runtime’s closed schema',
+  };
 
 /**
  * How `agent` relates to `requester` if it designates itself (G1): the same
@@ -145,7 +151,8 @@ export function sharedModel(
   if (shared.length === 0) return null;
   const tier = (effective: EffectivePersona): string | null => {
     const value = effectiveProperty(effective, ['tier'])?.initializer;
-    if (value?.kind === 'StringLiteral') return (value as AST.StringLiteral).value;
+    if (value?.kind === 'StringLiteral')
+      return (value as AST.StringLiteral).value;
     if (value?.kind === 'Identifier') return (value as AST.Identifier).name;
     return null;
   };
@@ -187,7 +194,10 @@ export function agentDesignationsIn(
       const decl = unwrapped as AST.PersonaDeclaration;
       for (const member of decl.body.members) {
         if (member.kind !== 'PersonaApprovalDeclaration') continue;
-        const deciders = [member.decider, ...member.entries.map((entry) => entry.decider)];
+        const deciders = [
+          member.decider,
+          ...member.entries.map((entry) => entry.decider),
+        ];
         for (const decider of deciders) {
           if (decider?.kind === 'ApprovalAgent') {
             out.push({
@@ -242,7 +252,9 @@ export function workflowApprovalSteps(
  * `escalate(…)` — the runtime's load-time G1 re-check. The analyzer checks
  * the transitive set (teams, routers, composed workflows) at compile time.
  */
-export function workflowDirectPersonas(decl: AST.WorkflowDeclaration): string[] {
+export function workflowDirectPersonas(
+  decl: AST.WorkflowDeclaration
+): string[] {
   const names = new Set<string>();
   const reference = (ref: AST.PersonaReference): string =>
     ref.ref.type === 'id'
@@ -256,7 +268,8 @@ export function workflowDirectPersonas(decl: AST.WorkflowDeclaration): string[] 
   };
   for (const member of decl.body.members) {
     if (member.kind === 'WorkflowStepsDeclaration') visit(member.steps);
-    if (member.kind === 'WorkflowFallbackDeclaration') names.add(reference(member.fallback));
+    if (member.kind === 'WorkflowFallbackDeclaration')
+      names.add(reference(member.fallback));
     if (
       member.kind === 'WorkflowOnFailureDeclaration' &&
       member.policy.kind === 'FailurePolicyEscalate'
@@ -266,4 +279,3 @@ export function workflowDirectPersonas(decl: AST.WorkflowDeclaration): string[] 
   }
   return [...names];
 }
-

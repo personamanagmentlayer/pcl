@@ -93,9 +93,7 @@
       "kind": "network",
       "name": "Bastion tier subnet",
       "cidr": "10.20.1.0/24",
-      "badges": [
-        "azure/nsg"
-      ],
+      "badges": ["azure/nsg"],
       "parent": "vnet"
     },
     {
@@ -112,9 +110,7 @@
       "kind": "network",
       "name": "Application tier subnet",
       "cidr": "10.20.2.0/24",
-      "badges": [
-        "azure/nsg"
-      ],
+      "badges": ["azure/nsg"],
       "parent": "vnet"
     },
     {
@@ -168,9 +164,7 @@
       "kind": "network",
       "name": "Identity subnet",
       "cidr": "10.20.3.0/24",
-      "badges": [
-        "azure/nsg"
-      ],
+      "badges": ["azure/nsg"],
       "parent": "vnet"
     },
     {
@@ -187,9 +181,7 @@
       "kind": "network",
       "name": "Database subnet",
       "cidr": "10.20.4.0/24",
-      "badges": [
-        "azure/nsg"
-      ],
+      "badges": ["azure/nsg"],
       "parent": "vnet"
     },
     {

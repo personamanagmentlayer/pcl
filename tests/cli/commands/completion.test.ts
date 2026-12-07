@@ -364,7 +364,9 @@ describe('Shell Completion Command', () => {
 
       expect(output).toContain('$registryCommands');
       expect(output).toContain("Name = 'init'");
-      expect(output).toContain("Description = 'Initialize a new registry database'");
+      expect(output).toContain(
+        "Description = 'Initialize a new registry database'"
+      );
     });
 
     test('includes skill subcommands in powershell script', async () => {

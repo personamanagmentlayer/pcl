@@ -6,28 +6,28 @@ ambiguïtés, le pré-mortem, la baseline, les critères d'arrêt et la Definiti
 
 ## 1. Ce que Plan produit, par mode
 
-| Élément                               | Léger | Complet |
-| ------------------------------------- | :---: | :-----: |
-| Objectif observable                   |   ✔   |    ✔    |
-| Critères vérifiables + contrôle + oracle |  ✔  |    ✔    |
-| Périmètre / non-périmètre             |   ·   |    ✔    |
-| Contraintes, dépendances, permissions |   ·   |    ✔    |
-| Invariants, limites, erreurs          | si pertinent | ✔ |
-| Baseline                              | si comparaison | ✔ |
-| Critères d'arrêt (budget, seuil)      |   ·   |    ✔    |
-| Risques et niveau de contrôle         | implicite (faible) | ✔ |
-| Pré-mortem                            |   ·   | risque ≥ moyen |
+| Élément                                  |       Léger        |    Complet     |
+| ---------------------------------------- | :----------------: | :------------: |
+| Objectif observable                      |         ✔          |       ✔        |
+| Critères vérifiables + contrôle + oracle |         ✔          |       ✔        |
+| Périmètre / non-périmètre                |         ·          |       ✔        |
+| Contraintes, dépendances, permissions    |         ·          |       ✔        |
+| Invariants, limites, erreurs             |    si pertinent    |       ✔        |
+| Baseline                                 |   si comparaison   |       ✔        |
+| Critères d'arrêt (budget, seuil)         |         ·          |       ✔        |
+| Risques et niveau de contrôle            | implicite (faible) |       ✔        |
+| Pré-mortem                               |         ·          | risque ≥ moyen |
 
 ## 2. L'objectif : un résultat, pas une solution
 
 L'objectif dit **pour qui** et **quel changement observable**, sans nommer de mécanisme. Test : si
 l'on peut changer de technologie sans réécrire l'objectif, il est bien formulé.
 
-| Mauvais                                  | Bon                                                                        |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| « Migrer le cache vers Redis »           | « La page panier s'affiche en < 300 ms au p95 sous 200 requêtes/s »        |
-| « Faire un budget »                      | « Épargner 300 € par mois pendant 6 mois sans découvert »                  |
-| « Refaire le formulaire »                | « Un visiteur crée un compte en moins de 2 minutes, sans aide »            |
+| Mauvais                        | Bon                                                                 |
+| ------------------------------ | ------------------------------------------------------------------- |
+| « Migrer le cache vers Redis » | « La page panier s'affiche en < 300 ms au p95 sous 200 requêtes/s » |
+| « Faire un budget »            | « Épargner 300 € par mois pendant 6 mois sans découvert »           |
+| « Refaire le formulaire »      | « Un visiteur crée un compte en moins de 2 minutes, sans aide »     |
 
 ## 3. Grammaire des critères vérifiables
 
@@ -35,13 +35,13 @@ Un critère est vérifiable si deux personnes, appliquant le même contrôle au 
 concluent la même chose. Cinq formes suffisent presque toujours — elles adaptent les motifs EARS
 (Mavin et al., 2009) :
 
-| Forme              | Motif                                                    | Exemple                                                              |
-| ------------------ | -------------------------------------------------------- | -------------------------------------------------------------------- |
-| **Permanente**     | Le <système> <produit> <réponse>                         | Le sous-total est la somme entière, en centimes, de prix × quantité  |
-| **Événement**      | Quand <déclencheur>, le <système> <réponse>              | Quand la remise vaut 100 %, la livraison standard reste due          |
-| **État**           | Tant que <état>, le <système> <réponse>                  | Tant que la session est expirée, toute écriture est refusée          |
-| **Indésirable**    | Si <condition anormale>, alors le <système> <réponse>    | Si le JSON est invalide, alors code 2, JSON d'erreur, stderr vide    |
-| **Optionnelle**    | Là où <option> est présente, le <système> <réponse>      | Là où `express` vaut vrai, 600 c s'ajoutent à la livraison           |
+| Forme           | Motif                                                 | Exemple                                                             |
+| --------------- | ----------------------------------------------------- | ------------------------------------------------------------------- |
+| **Permanente**  | Le <système> <produit> <réponse>                      | Le sous-total est la somme entière, en centimes, de prix × quantité |
+| **Événement**   | Quand <déclencheur>, le <système> <réponse>           | Quand la remise vaut 100 %, la livraison standard reste due         |
+| **État**        | Tant que <état>, le <système> <réponse>               | Tant que la session est expirée, toute écriture est refusée         |
+| **Indésirable** | Si <condition anormale>, alors le <système> <réponse> | Si le JSON est invalide, alors code 2, JSON d'erreur, stderr vide   |
+| **Optionnelle** | Là où <option> est présente, le <système> <réponse>   | Là où `express` vaut vrai, 600 c s'ajoutent à la livraison          |
 
 Côté métier, **Étant donné / Quand / Alors** (BDD) exprime les mêmes critères par des exemples
 discriminants ; un bon exemple distingue deux interprétations plausibles de la règle (l'exemple
@@ -55,12 +55,12 @@ manquante**. Le découper.
 « rapide », « intuitif », « robuste », « performant », « simple », « convivial », « propre »,
 « fonctionne », « correctement » ne sont pas des critères (`CR004`). Les convertir :
 
-| Vague                    | Vérifiable                                                         |
-| ------------------------ | ------------------------------------------------------------------ |
-| Rapide                   | p95 < 300 ms sur la charge de référence L-2026-10                  |
-| Intuitif                 | 4 utilisateurs sur 5 terminent le parcours sans aide en < 2 min    |
-| Robuste                  | Après coupure réseau de 30 s, reprise sans perte de données        |
-| Le budget fonctionne     | Dépenses ≤ revenus − 300 € chaque mois, constaté le 5 du mois suivant |
+| Vague                | Vérifiable                                                            |
+| -------------------- | --------------------------------------------------------------------- |
+| Rapide               | p95 < 300 ms sur la charge de référence L-2026-10                     |
+| Intuitif             | 4 utilisateurs sur 5 terminent le parcours sans aide en < 2 min       |
+| Robuste              | Après coupure réseau de 30 s, reprise sans perte de données           |
+| Le budget fonctionne | Dépenses ≤ revenus − 300 € chaque mois, constaté le 5 du mois suivant |
 
 Si aucun seuil n'est défendable, écrire le critère comme **qualitatif explicite** (« revue par deux
 lecteurs selon la grille G ») plutôt que de le maquiller en chiffre arbitraire.
@@ -118,15 +118,15 @@ après coup est suspecte : on la choisit inconsciemment pour flatter le résulta
 
 ## 9. Contrôler le Plan
 
-| Question                                            | Si non                                    |
-| --------------------------------------------------- | ----------------------------------------- |
-| Chaque critère a-t-il un contrôle et un oracle ?   | Compléter (`CR001`, `CR002`)              |
-| Chaque critère tient-il dans une des cinq formes ?  | Découper ou préciser                      |
-| Le non-périmètre exclut-il les extensions tentantes ? | Les écrire                              |
-| Les critères sont-ils contradictoires entre eux ?   | Arbitrage humain                          |
-| Une hypothèse non écrite conditionne-t-elle le plan ? | L'écrire, la tester ou la signaler      |
-| Les risques élevés ont-ils un contrôle du contrôle ? | Prévoir mutation, revue indépendante (`MC001`) |
-| Sait-on quand s'arrêter ?                           | Écrire les critères d'arrêt               |
+| Question                                              | Si non                                         |
+| ----------------------------------------------------- | ---------------------------------------------- |
+| Chaque critère a-t-il un contrôle et un oracle ?      | Compléter (`CR001`, `CR002`)                   |
+| Chaque critère tient-il dans une des cinq formes ?    | Découper ou préciser                           |
+| Le non-périmètre exclut-il les extensions tentantes ? | Les écrire                                     |
+| Les critères sont-ils contradictoires entre eux ?     | Arbitrage humain                               |
+| Une hypothèse non écrite conditionne-t-elle le plan ? | L'écrire, la tester ou la signaler             |
+| Les risques élevés ont-ils un contrôle du contrôle ?  | Prévoir mutation, revue indépendante (`MC001`) |
+| Sait-on quand s'arrêter ?                             | Écrire les critères d'arrêt                    |
 
 ## 10. Definition of Ready
 

@@ -58,7 +58,9 @@ function programOf(source: string): AST.Program {
 
 function persona(program: AST.Program, name: string): AST.PersonaDeclaration {
   return program.statements.find(
-    (s) => s.kind === 'PersonaDeclaration' && (s as AST.PersonaDeclaration).id.name === name
+    (s) =>
+      s.kind === 'PersonaDeclaration' &&
+      (s as AST.PersonaDeclaration).id.name === name
   ) as AST.PersonaDeclaration;
 }
 
@@ -77,22 +79,30 @@ describe('the prompt target', () => {
     ['claude', 'claude', '<approval_duty>', '<approval>'],
     ['openai', 'openai', '## Approval Duty', '## Approval'],
     ['gemini', 'gemini', 'Approval Duty:', 'Approval:'],
-  ] as const)('%s: frames the agent with its duty, and titles the list "approval"', (_label, provider, duty, list) => {
-    const reviewer = prompt(SOURCE, 'SafetyReviewer', provider);
-    expect(reviewer).toContain(duty);
-    for (const line of buildApprovalDutyPrompt().split('\n')) expect(reviewer).toContain(line);
-    const operator = prompt(SOURCE, 'Operator', provider);
-    expect(operator).toContain(list);
-    expect(operator).not.toMatch(/human approval/i);
-    expect(operator).not.toContain('SafetyReviewer');
-    expect(operator).not.toContain(duty);
-  });
+  ] as const)(
+    '%s: frames the agent with its duty, and titles the list "approval"',
+    (_label, provider, duty, list) => {
+      const reviewer = prompt(SOURCE, 'SafetyReviewer', provider);
+      expect(reviewer).toContain(duty);
+      for (const line of buildApprovalDutyPrompt().split('\n'))
+        expect(reviewer).toContain(line);
+      const operator = prompt(SOURCE, 'Operator', provider);
+      expect(operator).toContain(list);
+      expect(operator).not.toMatch(/human approval/i);
+      expect(operator).not.toContain('SafetyReviewer');
+      expect(operator).not.toContain(duty);
+    }
+  );
 
   it('a file naming only roles compiles as before: "human approval", no duty anywhere', () => {
     const operator = prompt(ROLES_ONLY, 'Operator', 'claude');
-    expect(operator).toContain('<human_approval>\nSome actions wait for a human decision before they run:');
+    expect(operator).toContain(
+      '<human_approval>\nSome actions wait for a human decision before they run:'
+    );
     expect(operator).toContain('only the human holding the role decides.');
-    expect(prompt(ROLES_ONLY, 'SafetyReviewer', 'claude')).not.toContain('approval_duty');
+    expect(prompt(ROLES_ONLY, 'SafetyReviewer', 'claude')).not.toContain(
+      'approval_duty'
+    );
   });
 });
 
@@ -100,8 +110,12 @@ describe('the Markdown target', () => {
   it('lists each decider by its spelling, says an agent is a filter, and frames the agent', () => {
     const markdown = generateMarkdown(programOf(SOURCE));
     expect(markdown).toContain('| Action | Decider | Within | Origin |');
-    expect(markdown).toContain('| capability Notify | agent(SafetyReviewer) | 900s | own |');
-    expect(markdown).toContain('| capability Deploy | role("release-manager") | 900s | own |');
+    expect(markdown).toContain(
+      '| capability Notify | agent(SafetyReviewer) | 900s | own |'
+    );
+    expect(markdown).toContain(
+      '| capability Deploy | role("release-manager") | 900s | own |'
+    );
     expect(markdown).toContain('an automated filter, not human oversight');
     expect(markdown).toContain('#### Approval Duty');
     expect(markdown).not.toContain('#### Human Approval');
@@ -110,14 +124,18 @@ describe('the Markdown target', () => {
   it('a file naming only roles keeps the role table', () => {
     const markdown = generateMarkdown(programOf(ROLES_ONLY));
     expect(markdown).toContain('#### Human Approval');
-    expect(markdown).toContain('| capability Notify | release-manager | 900s | own |');
+    expect(markdown).toContain(
+      '| capability Notify | release-manager | 900s | own |'
+    );
   });
 });
 
 describe('the TypeScript target', () => {
   it('carries the decider the runtime reads', () => {
     const ts = generateTypeScript(programOf(SOURCE));
-    expect(ts).toContain('"decider":{"kind":"agent","persona":"SafetyReviewer"}');
+    expect(ts).toContain(
+      '"decider":{"kind":"agent","persona":"SafetyReviewer"}'
+    );
     expect(ts).toContain('"decider":{"kind":"role","role":"release-manager"}');
   });
 });
@@ -140,7 +158,9 @@ describe('explain', () => {
       },
       allowAgentApproval: true,
     });
-    runtime.setDefaultProvider(new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } }));
+    runtime.setDefaultProvider(
+      new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } })
+    );
     runtime.load(programOf(SOURCE));
     const command = parseCommand(`/persona explain ${name}`);
     if (!command.ok) throw new Error('command');
@@ -157,15 +177,27 @@ describe('explain', () => {
     );
     expect(result.data).toMatchObject({
       approvals: [
-        { kind: 'capability', target: 'Deploy', decider: 'role("release-manager")' },
-        { kind: 'capability', target: 'Notify', decider: 'agent(SafetyReviewer)' },
+        {
+          kind: 'capability',
+          target: 'Deploy',
+          decider: 'role("release-manager")',
+        },
+        {
+          kind: 'capability',
+          target: 'Notify',
+          decider: 'agent(SafetyReviewer)',
+        },
       ],
     });
   });
 
   it('says whom the agent decides for, and that it is pinned', async () => {
     const result = await explain('SafetyReviewer');
-    expect(result.summary).toContain('  decides:     approvals for persona "Operator"');
-    expect(result.data).toMatchObject({ decidesApprovalsFor: ['persona "Operator"'] });
+    expect(result.summary).toContain(
+      '  decides:     approvals for persona "Operator"'
+    );
+    expect(result.data).toMatchObject({
+      decidesApprovalsFor: ['persona "Operator"'],
+    });
   });
 });

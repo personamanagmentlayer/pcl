@@ -86,7 +86,10 @@ export class HoverProvider {
           document.offsetAt(range.start)
         );
         if (fnDoc) {
-          return { contents: { kind: MarkupKind.Markdown, value: fnDoc }, range };
+          return {
+            contents: { kind: MarkupKind.Markdown, value: fnDoc },
+            range,
+          };
         }
       }
 
@@ -95,7 +98,10 @@ export class HoverProvider {
         ? getHookDocumentation(word)
         : null;
       if (hookDoc) {
-        return { contents: { kind: MarkupKind.Markdown, value: hookDoc }, range };
+        return {
+          contents: { kind: MarkupKind.Markdown, value: hookDoc },
+          range,
+        };
       }
 
       // Check if it's a keyword

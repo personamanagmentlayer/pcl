@@ -110,7 +110,9 @@ persona Librarian implements Searchable { intent: "x" }`;
       `${SEARCHABLE}\npersona Librarian implements Searchable { intent: "x" }`,
       { resolve: () => [], candidates: () => [] }
     );
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_FN_WITHOUT_IMPLEMENTATION]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_FN_WITHOUT_IMPLEMENTATION,
+    ]);
     expect(errors[0]!.message).toContain('"Searchable::search"');
     expect(errors[0]!.message).toContain('capabilities/Searchable/search.ts');
   });
@@ -120,31 +122,35 @@ persona Librarian implements Searchable { intent: "x" }`;
       'interface I {\n  fn f(q: String) -> { r: String } {\n    return 1\n  }\n}'
     );
     expect(codes(body)).toContain(ErrorCode.SEMANTIC_FN_CARRIES_A_BODY);
-    expect(body.find((e) => e.code === ErrorCode.SEMANTIC_FN_CARRIES_A_BODY)!.message).toContain(
-      'capabilities/I/f.ts'
-    );
+    expect(
+      body.find((e) => e.code === ErrorCode.SEMANTIC_FN_CARRIES_A_BODY)!.message
+    ).toContain('capabilities/I/f.ts');
 
-    expect(codes(errorsOf('interface I {\n  async fn f(q: String) -> { r: String }\n}'))).toEqual([
-      ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
-    ]);
+    expect(
+      codes(
+        errorsOf('interface I {\n  async fn f(q: String) -> { r: String }\n}')
+      )
+    ).toEqual([ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE]);
     expect(codes(errorsOf('interface I {\n  fn f(q: String)\n}'))).toEqual([
       ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
     ]);
     // A type parameter and a decorator are refused on every declaration
     // alike, a fn included (ADR-039 superseded the fn-only refusal).
-    expect(codes(errorsOf('interface I {\n  fn f<T>(q: String) -> { r: String }\n}'))).toEqual([
-      ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED,
-    ]);
-    expect(codes(errorsOf('interface I {\n  @x fn f(q: String) -> { r: String }\n}'))).toEqual([
-      ErrorCode.SEMANTIC_DECORATOR_REFUSED,
-    ]);
+    expect(
+      codes(errorsOf('interface I {\n  fn f<T>(q: String) -> { r: String }\n}'))
+    ).toEqual([ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED]);
+    expect(
+      codes(errorsOf('interface I {\n  @x fn f(q: String) -> { r: String }\n}'))
+    ).toEqual([ErrorCode.SEMANTIC_DECORATOR_REFUSED]);
   });
 
   it('makes `fn x(): T` in an interface a parse error that says how to write it (D1)', () => {
     const parsed = parse('interface I {\n  fn x(): String\n}');
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     expect(parsed.value.errors).toHaveLength(1);
-    expect(parsed.value.errors[0]!.message).toContain('fn x(…) -> { field: Type }');
+    expect(parsed.value.errors[0]!.message).toContain(
+      'fn x(…) -> { field: Type }'
+    );
   });
 });
 
@@ -194,15 +200,37 @@ persona B implements Searchable { intent: "y" fn search(q: String) -> { hits: Ar
   });
 
   it.each([
-    ['a renamed parameter', 'fn search(query: String) -> { hits: Array<String> }', 'input field "q"'],
-    ['a changed type', 'fn search(q: Int) -> { hits: Array<String> }', 'input field "q"'],
-    ['a changed optionality', 'fn search(q: String?) -> { hits: Array<String> }', 'input field "q"'],
-    ['an added output field', 'fn search(q: String) -> { hits: Array<String>, total: Int }', 'output field "total"'],
-    ['a removed output field', 'fn search(q: String) -> { }', 'output field "hits"'],
+    [
+      'a renamed parameter',
+      'fn search(query: String) -> { hits: Array<String> }',
+      'input field "q"',
+    ],
+    [
+      'a changed type',
+      'fn search(q: Int) -> { hits: Array<String> }',
+      'input field "q"',
+    ],
+    [
+      'a changed optionality',
+      'fn search(q: String?) -> { hits: Array<String> }',
+      'input field "q"',
+    ],
+    [
+      'an added output field',
+      'fn search(q: String) -> { hits: Array<String>, total: Int }',
+      'output field "total"',
+    ],
+    [
+      'a removed output field',
+      'fn search(q: String) -> { }',
+      'output field "hits"',
+    ],
   ])('refuses %s with E_SEMANTIC_130 naming the field (T4)', (_, fn, field) => {
     const source = `${SEARCHABLE}\npersona A implements Searchable { intent: "x" ${fn} }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
+    ]);
     expect(errors[0]!.message).toContain(field);
     expect(errors[0]!.message).toContain('Searchable::search');
     // On the redefining fn, where the author edits.
@@ -226,7 +254,9 @@ describe('D4 — a conflict is refused, never arbitrated', () => {
   it('refuses two interfaces providing one tool, naming both keys (T5)', () => {
     const source = `${SEARCHABLE}\n${INDEXABLE}\npersona A implements Searchable, Indexable { intent: "x" }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT,
+    ]);
     expect(errors[0]!.message).toContain(
       '"A" inherits "search" from Searchable (Searchable::search) and from Indexable (Indexable::search)'
     );
@@ -238,7 +268,10 @@ describe('D4 — a conflict is refused, never arbitrated', () => {
 persona A implements Searchable, Indexable { intent: "x" fn search(q: String) -> { hits: Array<String> } }`;
     expect(errorsOf(source)).toEqual([]);
     expect(effectiveOf(source, 'A').capabilities).toMatchObject([
-      { key: 'A::search', replaces: ['Searchable::search', 'Indexable::search'] },
+      {
+        key: 'A::search',
+        replaces: ['Searchable::search', 'Indexable::search'],
+      },
     ]);
   });
 
@@ -247,7 +280,9 @@ persona A implements Searchable, Indexable { intent: "x" fn search(q: String) ->
 interface Indexable { fn search(q: String) -> { ids: Array<String> } }
 persona A implements Searchable, Indexable { intent: "x" fn search(q: String) -> { hits: Array<String> } }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
+    ]);
     expect(errors[0]!.message).toContain('Indexable::search');
   });
 
@@ -267,7 +302,9 @@ persona A implements Left, Right { intent: "x" }`;
 persona P { intent: "p" fn search(q: String) -> { hits: Array<String> } }
 persona C extends P implements Searchable { intent: "c" }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT,
+    ]);
     expect(errors[0]!.message).toContain('P (search)');
     expect(errors[0]!.message).toContain('Searchable (Searchable::search)');
   });
@@ -277,7 +314,9 @@ persona C extends P implements Searchable { intent: "c" }`;
 capability search { input { q: String } output { hits: Array<String> } }
 persona A implements Searchable { intent: "x" capabilities: [search] }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_INHERITED_CAPABILITY_CONFLICT,
+    ]);
     expect(errors[0]!.message).toContain('its own grant (search)');
   });
 });
@@ -310,13 +349,18 @@ describe('D5 — an interface member with no consumer is refused by name (T11)',
     ['an index signature', '[key: String]: String', 'index signature'],
     ['a bare method', 'search(q: String): String', 'method signature'],
     ['readonly', 'readonly tone: String', 'readonly'],
-  ])('refuses %s with E_SEMANTIC_131 and its own message', (_, member, words) => {
-    const source = `interface I {\n  ${member}\n}`;
-    const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_INTERFACE_MEMBER_REFUSED]);
-    expect(errors[0]!.message).toContain(words);
-    expect(errors[0]!.span?.start.line).toBe(2);
-  });
+  ])(
+    'refuses %s with E_SEMANTIC_131 and its own message',
+    (_, member, words) => {
+      const source = `interface I {\n  ${member}\n}`;
+      const errors = errorsOf(source);
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_INTERFACE_MEMBER_REFUSED,
+      ]);
+      expect(errors[0]!.message).toContain(words);
+      expect(errors[0]!.span?.start.line).toBe(2);
+    }
+  );
 
   it('leaves the same forms in an object type alone: a type, not an interface body', () => {
     expect(errorsOf('type T = { readonly a: String }')).toEqual([]);
@@ -331,8 +375,14 @@ describe('interface extends — what an interface requires and provides (T12)', 
   });
 
   it('refuses an interface cycle with E_SEMANTIC_032', () => {
-    const errors = errorsOf('interface A extends B { }\ninterface B extends A { }');
-    expect(codes(errors).every((code) => code === ErrorCode.SEMANTIC_INHERITANCE_CYCLE)).toBe(true);
+    const errors = errorsOf(
+      'interface A extends B { }\ninterface B extends A { }'
+    );
+    expect(
+      codes(errors).every(
+        (code) => code === ErrorCode.SEMANTIC_INHERITANCE_CYCLE
+      )
+    ).toBe(true);
     expect(errors.length).toBeGreaterThan(0);
   });
 
@@ -352,7 +402,10 @@ interface Catalog extends Searchable { }
 persona A implements Catalog { intent: "x" }`;
     expect(errorsOf(source)).toEqual([]);
     expect(effectiveOf(source, 'A').capabilities).toMatchObject([
-      { key: 'Searchable::search', from: { kind: 'interface', name: 'Catalog' } },
+      {
+        key: 'Searchable::search',
+        from: { kind: 'interface', name: 'Catalog' },
+      },
     ]);
   });
 });
@@ -381,9 +434,15 @@ describe('the tool policy reads the tool name (T13)', () => {
     const source = `${SEARCHABLE}
 persona A implements Searchable { intent: "x" tools: { allowlist: [{ id: "other" }] } }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_CAPABILITY_OUTSIDE_POLICY]);
-    expect(errors[0]!.message).toContain('inherits from interface \'Searchable\' capability "search"');
-    expect(errors[0]!.span?.start.offset).toBe(offsetOf(source, 'Searchable', 2));
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_CAPABILITY_OUTSIDE_POLICY,
+    ]);
+    expect(errors[0]!.message).toContain(
+      'inherits from interface \'Searchable\' capability "search"'
+    );
+    expect(errors[0]!.span?.start.offset).toBe(
+      offsetOf(source, 'Searchable', 2)
+    );
   });
 
   it('admits Searchable::search under an allowlist of `search`', () => {
@@ -470,7 +529,9 @@ describe('phase 1 and phase 2 agree (T10)', () => {
       candidates: () => [],
     });
     expect(errors).toEqual([]);
-    expect([...asked].sort()).toEqual(declaredCapabilityNames(programOf(source)));
+    expect([...asked].sort()).toEqual(
+      declaredCapabilityNames(programOf(source))
+    );
   });
 });
 
@@ -483,7 +544,12 @@ persona A extends P implements Fetching, Searchable { intent: "x" fn note(t: Str
     const runs = Array.from({ length: 5 }, () =>
       effectiveOf(source, 'A').capabilities.map((c) => c.key)
     );
-    expect(runs[0]).toEqual(['note', 'audit', 'Fetching::fetch', 'Searchable::search']);
+    expect(runs[0]).toEqual([
+      'note',
+      'audit',
+      'Fetching::fetch',
+      'Searchable::search',
+    ]);
     for (const run of runs) expect(run).toEqual(runs[0]);
   });
 });
@@ -523,22 +589,29 @@ persona Archivist extends P implements Searchable {
     // signature manifest read — carries no trace of the marker.
     const desugared = (source: string) => {
       const raw = programOf(source);
-      return desugarCapabilities(raw, undefined, lookupsFromProgram(raw)).program;
+      return desugarCapabilities(raw, undefined, lookupsFromProgram(raw))
+        .program;
     };
-    expect(withoutSpans(desugared(marked))).toBe(withoutSpans(desugared(unmarked)));
+    expect(withoutSpans(desugared(marked))).toBe(
+      withoutSpans(desugared(unmarked))
+    );
   });
 
   it('still checks the shape of a marked override (E_SEMANTIC_130)', () => {
     const errors = errorsOf(`${SEARCHABLE}
 persona A implements Searchable { intent: "x" override fn search(q: Int) -> { hits: Array<String> } }`);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
+    ]);
   });
 
   it('refuses `override` on a fn that redefines nothing, naming what is inherited (E_SEMANTIC_133)', () => {
     const source = `${SEARCHABLE}
 persona A implements Searchable { intent: "x" override fn serch(q: String) -> { hits: Array<String> } }`;
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
+    ]);
     expect(errors[0]!.code).toBe('E_SEMANTIC_133');
     expect(errors[0]!.span?.start.offset).toBe(offsetOf(source, 'override'));
     expect(errors[0]!.message).toContain(
@@ -548,9 +621,12 @@ persona A implements Searchable { intent: "x" override fn serch(q: String) -> { 
   });
 
   it('refuses `override` in a persona that inherits nothing (E_SEMANTIC_133)', () => {
-    const source = 'persona A { intent: "x" override fn s(q: String) -> { r: String } }';
+    const source =
+      'persona A { intent: "x" override fn s(q: String) -> { r: String } }';
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
+    ]);
     expect(errors[0]!.span?.start.offset).toBe(offsetOf(source, 'override'));
     expect(errors[0]!.message).toContain('it inherits no capability at all');
   });
@@ -558,7 +634,9 @@ persona A implements Searchable { intent: "x" override fn serch(q: String) -> { 
   it('refuses `override` on an interface fn, which never redefines (E_SEMANTIC_133)', () => {
     const source = 'interface I { override fn s(q: String) -> { r: String } }';
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
+    ]);
     expect(errors[0]!.span?.start.offset).toBe(offsetOf(source, 'override'));
     expect(errors[0]!.message).toContain(
       "'s' in interface I is marked override, and an interface fn never redefines: it provides I::s to every implementer"
@@ -568,17 +646,26 @@ persona A implements Searchable { intent: "x" override fn serch(q: String) -> { 
   it('refuses `override` on a top-level fn (E_SEMANTIC_133)', () => {
     const source = 'override fn s(q: String) -> { r: String }';
     const errors = errorsOf(source);
-    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED]);
+    expect(codes(errors)).toEqual([
+      ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
+    ]);
     expect(errors[0]!.span?.start.offset).toBe(0);
-    expect(errors[0]!.message).toContain('a top-level fn inherits nothing to redefine');
+    expect(errors[0]!.message).toContain(
+      'a top-level fn inherits nothing to redefine'
+    );
   });
 
   it('refuses `override` on a property or a declaration, as every inert modifier (E_SEMANTIC_106)', () => {
-    const property = 'persona A extends P { override intent: "x" }\npersona P { intent: "p" }';
+    const property =
+      'persona A extends P { override intent: "x" }\npersona P { intent: "p" }';
     const onProperty = errorsOf(property);
     expect(codes(onProperty)).toEqual([ErrorCode.SEMANTIC_MODIFIER_REFUSED]);
-    expect(onProperty[0]!.span?.start.offset).toBe(offsetOf(property, 'override'));
-    expect(onProperty[0]!.message).toContain("'override' has no meaning on a property");
+    expect(onProperty[0]!.span?.start.offset).toBe(
+      offsetOf(property, 'override')
+    );
+    expect(onProperty[0]!.message).toContain(
+      "'override' has no meaning on a property"
+    );
 
     const onPersona = errorsOf('override persona A { intent: "x" }');
     expect(codes(onPersona)).toEqual([ErrorCode.SEMANTIC_MODIFIER_REFUSED]);
@@ -589,14 +676,19 @@ persona A implements Searchable { intent: "x" override fn serch(q: String) -> { 
     ['skills', 'persona A { intent: "x" override skills { "a" } }'],
     ['access', 'persona A { intent: "x" final access { } }'],
     ['import', 'override import { A } from "./a.pcl"'],
-  ])('refuses a modifier before `%s`, which carries none (E_SEMANTIC_132)', (before, source) => {
-    const parsed = parse(source);
-    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
-    expect(parsed.value.errors.map((error) => error.code)).toEqual([
-      ErrorCode.SEMANTIC_MODIFIER_WITHOUT_DECLARATION,
-    ]);
-    expect(parsed.value.errors[0]!.message).toContain(`before \`${before}\` modifies nothing`);
-  });
+  ])(
+    'refuses a modifier before `%s`, which carries none (E_SEMANTIC_132)',
+    (before, source) => {
+      const parsed = parse(source);
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      expect(parsed.value.errors.map((error) => error.code)).toEqual([
+        ErrorCode.SEMANTIC_MODIFIER_WITHOUT_DECLARATION,
+      ]);
+      expect(parsed.value.errors[0]!.message).toContain(
+        `before \`${before}\` modifies nothing`
+      );
+    }
+  );
 
   it('keeps `override` usable as a property name', () => {
     expect(errorsOf('persona A { override: "x" intent: "y" }')).toEqual([]);

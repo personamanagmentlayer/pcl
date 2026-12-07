@@ -584,7 +584,8 @@ export class LinearRegex {
         regex: new LinearRegex(pattern, builder.states, start, end),
       };
     } catch (error) {
-      if (error instanceof Refused) return { ok: false, refusal: error.refusal };
+      if (error instanceof Refused)
+        return { ok: false, refusal: error.refusal };
       throw error;
     }
   }

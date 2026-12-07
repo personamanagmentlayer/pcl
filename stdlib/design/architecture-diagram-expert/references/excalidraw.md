@@ -6,21 +6,28 @@ Excalidraw is the whiteboard people enjoy using, and its file is plain JSON unde
 
 ## 1. Versions and licence (verified 2026-10-18)
 
-| Item | Value | Source |
-|---|---|---|
-| `@excalidraw/excalidraw` | **0.18.1** (2026-04-20, security backport); 0.18.0 was 2025-03-11. MIT. ESM only. React 17–19 | https://registry.npmjs.org/@excalidraw/excalidraw |
-| `@excalidraw/utils` | 0.1.5 (2026-09-10): `exportToSvg`, `exportToBlob`, `exportToCanvas` | npm |
-| `@excalidraw/mermaid-to-excalidraw` | 2.2.2 (2026-03-24) | https://github.com/excalidraw/mermaid-to-excalidraw |
-| excalidraw.com | deploys from `master`, which differs from npm 0.18.1 in the arrow-binding schema (§3) | https://github.com/excalidraw/excalidraw |
-| VS Code | `pomdtr.excalidraw-editor`: opens `.excalidraw`, `.excalidraw.svg`, `.excalidraw.png`, `.excalidraw.json` | https://marketplace.visualstudio.com/items?itemName=pomdtr.excalidraw-editor |
-| Obsidian | `obsidian-excalidraw-plugin` 2.29.0: `*.excalidraw.md` with the scene in a `## Drawing` JSON block (possibly LZ-compressed) | https://github.com/zsviczian/obsidian-excalidraw-plugin |
+| Item                                | Value                                                                                                                       | Source                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `@excalidraw/excalidraw`            | **0.18.1** (2026-04-20, security backport); 0.18.0 was 2025-03-11. MIT. ESM only. React 17–19                               | https://registry.npmjs.org/@excalidraw/excalidraw                            |
+| `@excalidraw/utils`                 | 0.1.5 (2026-09-10): `exportToSvg`, `exportToBlob`, `exportToCanvas`                                                         | npm                                                                          |
+| `@excalidraw/mermaid-to-excalidraw` | 2.2.2 (2026-03-24)                                                                                                          | https://github.com/excalidraw/mermaid-to-excalidraw                          |
+| excalidraw.com                      | deploys from `master`, which differs from npm 0.18.1 in the arrow-binding schema (§3)                                       | https://github.com/excalidraw/excalidraw                                     |
+| VS Code                             | `pomdtr.excalidraw-editor`: opens `.excalidraw`, `.excalidraw.svg`, `.excalidraw.png`, `.excalidraw.json`                   | https://marketplace.visualstudio.com/items?itemName=pomdtr.excalidraw-editor |
+| Obsidian                            | `obsidian-excalidraw-plugin` 2.29.0: `*.excalidraw.md` with the scene in a `## Drawing` JSON block (possibly LZ-compressed) | https://github.com/zsviczian/obsidian-excalidraw-plugin                      |
 
 ## 2. The file a generator writes
 
 **Top level:**
 
 ```json
-{ "type": "excalidraw", "version": 2, "source": "…", "elements": [], "appState": { "viewBackgroundColor": "#ffffff", "gridSize": 20 }, "files": {} }
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "…",
+  "elements": [],
+  "appState": { "viewBackgroundColor": "#ffffff", "gridSize": 20 },
+  "files": {}
+}
 ```
 
 - **Every element** carries `id`, `type`, `x`, `y`, `width`, `height`, `angle`, `strokeColor`, `backgroundColor`, `fillStyle` (`solid` default), `strokeWidth`, `strokeStyle` (`solid`|`dashed`|`dotted`), `roughness` (0 architect, 1 artist, 2 cartoonist), `opacity`, `groupIds` (deepest first), `frameId`, `roundness` (`null` or `{type: 2|3}`), `seed`, `version`, `versionNonce`, `isDeleted`, `boundElements`, `updated`, `link`, `locked`, and `index` (a fractional index since 0.18.0; `null` is accepted and repaired).
@@ -29,49 +36,136 @@ Excalidraw is the whiteboard people enjoy using, and its file is plain JSON unde
 
 **Font ids:**
 
-| Id | Font | lineHeight |
-|---|---|---|
-| 1 | Virgil | 1.25 |
-| 2 | Helvetica | 1.15 |
-| 3 | Cascadia | 1.2 |
-| 5 | **Excalifont** (default) | 1.25 |
-| 6 | Nunito | 1.25 |
-| 7 | Lilita One | 1.15 |
-| 8 | Comic Shanns | 1.25 |
-| 9 | Liberation Sans | 1.15 |
+| Id  | Font                     | lineHeight |
+| --- | ------------------------ | ---------- |
+| 1   | Virgil                   | 1.25       |
+| 2   | Helvetica                | 1.15       |
+| 3   | Cascadia                 | 1.2        |
+| 5   | **Excalifont** (default) | 1.25       |
+| 6   | Nunito                   | 1.25       |
+| 7   | Lilita One               | 1.15       |
+| 8   | Comic Shanns             | 1.25       |
+| 9   | Liberation Sans          | 1.15       |
 
 **Arrowheads:** `arrow`, `bar`, `circle`, `circle_outline`, `triangle`, `triangle_outline`, `diamond`, `diamond_outline`, plus crow's-foot cardinalities on `master`.
 
 Verified with `restore()` + `exportToSvg` of 0.18.1: 6 of 6 elements restored, 0 dangling references.
 
 ```json
-{ "type": "excalidraw", "version": 2, "source": "archdiagram",
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "archdiagram",
   "elements": [
-    { "id": "api", "type": "rectangle", "x": 100, "y": 100, "width": 220, "height": 80, "angle": 0,
-      "strokeColor": "#1F4E85", "backgroundColor": "#2D6DB5", "fillStyle": "solid", "strokeWidth": 2,
-      "strokeStyle": "solid", "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null, "index": null,
-      "roundness": { "type": 3 }, "seed": 1001, "version": 1, "versionNonce": 2001, "isDeleted": false,
-      "boundElements": [ { "type": "text", "id": "api-label" }, { "type": "arrow", "id": "rel-1" } ],
-      "updated": 1, "link": null, "locked": false },
-    { "id": "api-label", "type": "text", "x": 110, "y": 115, "width": 200, "height": 50, "angle": 0,
-      "strokeColor": "#FFFFFF", "backgroundColor": "transparent", "fillStyle": "solid", "strokeWidth": 2,
-      "strokeStyle": "solid", "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null, "index": null,
-      "roundness": null, "seed": 1002, "version": 1, "versionNonce": 2002, "isDeleted": false,
-      "boundElements": null, "updated": 1, "link": null, "locked": false,
-      "text": "Orders API\n[Container: Go]", "originalText": "Orders API\n[Container: Go]",
-      "fontSize": 16, "fontFamily": 2, "textAlign": "center", "verticalAlign": "middle",
-      "containerId": "api", "autoResize": true, "lineHeight": 1.15 },
-    { "id": "rel-1", "type": "arrow", "x": 326, "y": 140, "width": 188, "height": 0, "angle": 0,
-      "strokeColor": "#374151", "backgroundColor": "transparent", "fillStyle": "solid", "strokeWidth": 2,
-      "strokeStyle": "solid", "roughness": 0, "opacity": 100, "groupIds": [], "frameId": null, "index": null,
-      "roundness": { "type": 2 }, "seed": 1005, "version": 1, "versionNonce": 2005, "isDeleted": false,
-      "boundElements": [ { "type": "text", "id": "rel-1-label" } ], "updated": 1, "link": null, "locked": false,
-      "points": [[0, 0], [188, 0]],
+    {
+      "id": "api",
+      "type": "rectangle",
+      "x": 100,
+      "y": 100,
+      "width": 220,
+      "height": 80,
+      "angle": 0,
+      "strokeColor": "#1F4E85",
+      "backgroundColor": "#2D6DB5",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": null,
+      "roundness": { "type": 3 },
+      "seed": 1001,
+      "version": 1,
+      "versionNonce": 2001,
+      "isDeleted": false,
+      "boundElements": [
+        { "type": "text", "id": "api-label" },
+        { "type": "arrow", "id": "rel-1" }
+      ],
+      "updated": 1,
+      "link": null,
+      "locked": false
+    },
+    {
+      "id": "api-label",
+      "type": "text",
+      "x": 110,
+      "y": 115,
+      "width": 200,
+      "height": 50,
+      "angle": 0,
+      "strokeColor": "#FFFFFF",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": null,
+      "roundness": null,
+      "seed": 1002,
+      "version": 1,
+      "versionNonce": 2002,
+      "isDeleted": false,
+      "boundElements": null,
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "Orders API\n[Container: Go]",
+      "originalText": "Orders API\n[Container: Go]",
+      "fontSize": 16,
+      "fontFamily": 2,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": "api",
+      "autoResize": true,
+      "lineHeight": 1.15
+    },
+    {
+      "id": "rel-1",
+      "type": "arrow",
+      "x": 326,
+      "y": 140,
+      "width": 188,
+      "height": 0,
+      "angle": 0,
+      "strokeColor": "#374151",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 0,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": null,
+      "roundness": { "type": 2 },
+      "seed": 1005,
+      "version": 1,
+      "versionNonce": 2005,
+      "isDeleted": false,
+      "boundElements": [{ "type": "text", "id": "rel-1-label" }],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "points": [
+        [0, 0],
+        [188, 0]
+      ],
       "startBinding": { "elementId": "api", "focus": 0, "gap": 6 },
       "endBinding": { "elementId": "db", "focus": 0, "gap": 6 },
-      "startArrowhead": null, "endArrowhead": "triangle", "elbowed": false }
+      "startArrowhead": null,
+      "endArrowhead": "triangle",
+      "elbowed": false
+    }
   ],
-  "appState": { "viewBackgroundColor": "#ffffff", "gridSize": 20 }, "files": {} }
+  "appState": { "viewBackgroundColor": "#ffffff", "gridSize": 20 },
+  "files": {}
+}
 ```
 
 The excerpt omits the `db` rectangle, its label and the arrow label, which follow the same pattern. A label on an arrow is a text with `containerId` set to the arrow id, listed in the arrow's `boundElements`.
@@ -102,8 +196,9 @@ The minimum `restore()` will repair: `id`, `type`, `x`, `y`, `width`, `height`, 
   - red `#e03131`/`#ffc9c9`;
   - violet `#6741d9`/`#d0bfff`;
   - gray `#343a40`/`#e9ecef`.
-  
+
   Check text contrast (D6). The generator uses the skill's palette (white text on `#2D6DB5` = 5.29:1).
+
 - **Sizes:** grid 20; nodes about 200×80; strokeWidth 2; font 16–20 for nodes, 13–16 for edge labels, 20+ for the title.
 - **Dark mode** is a display filter (`invert(93%) hue-rotate(180deg)`). Design for light.
 
@@ -122,8 +217,9 @@ The minimum `restore()` will repair: `id`, `type`, `x`, `y`, `width`, `height`, 
 - **Editable images.** Set `appState.exportEmbedScene: true`:
   - SVG gets a `<metadata>` payload (`payload-type:application/vnd.excalidraw+json`);
   - PNG gets a `tEXt` chunk.
-  
+
   Name them `.excalidraw.svg` / `.excalidraw.png`. `loadFromBlob` reads them back.
+
 - **Mermaid → Excalidraw.** `parseMermaidToExcalidraw(def)` then `convertToExcalidrawElements(skeletons, {regenerateIds: false})`:
   - flowchart, sequence, class, ER and state become native shapes;
   - every other type becomes **one non-editable image**;
@@ -138,8 +234,9 @@ The minimum `restore()` will repair: `id`, `type`, `x`, `y`, `width`, `height`, 
   - `create_view` (streams elements into an inline canvas);
   - `export_to_excalidraw` (shareable URL);
   - checkpoints.
-  
+
   It sits under the excalidraw org, but its install links point to a personal repo: treat it as semi-official.
+
 - **In-app "Text to diagram"** is a chat that, per our unverified reading, produces Mermaid, which is then converted. It is rate-limited.
 - **With this skill:** produce the scene with `archdiagram.py render --to excalidraw` (deterministic layout, bindings on both sides, legend, title). Use the MCP only to show it inline.
 
@@ -160,13 +257,14 @@ The minimum `restore()` will repair: `id`, `type`, `x`, `y`, `width`, `height`, 
   - containment from dashed rectangles and frames;
   - names and kinds from bound labels;
   - relations from arrow bindings, with dashed = async and dotted = data.
-  
+
   It ignores caps and the legend.
+
 - **`audit_diagrams.py`** checks:
 
-| Check | Problem |
-|---|---|
+| Check    | Problem             |
+| -------- | ------------------- |
 | `EXC001` | Dangling references |
-| `EXC002` | One-sided bindings |
-| `EXC003` | Duplicate ids |
-| `EXC004` | Unsized text |
+| `EXC002` | One-sided bindings  |
+| `EXC003` | Duplicate ids       |
+| `EXC004` | Unsized text        |

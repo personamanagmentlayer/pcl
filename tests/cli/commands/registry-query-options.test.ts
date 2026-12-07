@@ -53,9 +53,15 @@ function cli(dir: string, ...args: string[]): Promise<Run> {
 }
 
 /** A configured JSON-file registry holding alpha, beta and gamma. */
-async function registry(): Promise<{ dir: string; ids: Record<string, string> }> {
+async function registry(): Promise<{
+  dir: string;
+  ids: Record<string, string>;
+}> {
   const dir = mkdtempSync(join(tmpdir(), 'pcl-registry-query-'));
-  writeFileSync(join(dir, 'pcl.json'), JSON.stringify({ name: 'probe', version: '1.0.0' }));
+  writeFileSync(
+    join(dir, 'pcl.json'),
+    JSON.stringify({ name: 'probe', version: '1.0.0' })
+  );
   const file = join(dir, 'registry.json');
   const init = await cli(
     dir,
@@ -102,14 +108,30 @@ describe('registry query options reach the registry', () => {
     async () => {
       const { dir } = await registry();
 
-      const ascending = await cli(dir, 'registry', 'list', '--sort', 'name', '--order', 'asc');
+      const ascending = await cli(
+        dir,
+        'registry',
+        'list',
+        '--sort',
+        'name',
+        '--order',
+        'asc'
+      );
       expect(ascending.code, ascending.out).toBe(0);
       const [a, b, c] = order(ascending.out, ['alpha', 'beta', 'gamma']);
       expect(a).toBeGreaterThan(-1);
       expect(a).toBeLessThan(b!);
       expect(b).toBeLessThan(c!);
 
-      const descending = await cli(dir, 'registry', 'list', '--sort', 'name', '--order', 'desc');
+      const descending = await cli(
+        dir,
+        'registry',
+        'list',
+        '--sort',
+        'name',
+        '--order',
+        'desc'
+      );
       const [a2, b2, c2] = order(descending.out, ['alpha', 'beta', 'gamma']);
       expect(c2).toBeLessThan(b2!);
       expect(b2).toBeLessThan(a2!);
@@ -127,7 +149,14 @@ describe('registry query options reach the registry', () => {
       expect(everywhere.code, everywhere.out).toBe(0);
       expect(everywhere.out).toContain('gamma');
 
-      const byName = await cli(dir, 'registry', 'search', 'beta', '--field', 'name');
+      const byName = await cli(
+        dir,
+        'registry',
+        'search',
+        'beta',
+        '--field',
+        'name'
+      );
       expect(byName.code, byName.out).toBe(0);
       expect(byName.out).toContain('beta');
       expect(byName.out).not.toContain('gamma');
@@ -152,7 +181,14 @@ describe('registry query options reach the registry', () => {
       expect(missing.out).toContain('Version not found: 9.9.9');
 
       // `--version` is pcl's own, and stands alone.
-      const global = await cli(dir, 'registry', 'info', ids.alpha!, '--version', '1.0.0');
+      const global = await cli(
+        dir,
+        'registry',
+        'info',
+        ids.alpha!,
+        '--version',
+        '1.0.0'
+      );
       expect(global.code).toBe(2);
       expect(global.out).toContain('--artifact-version');
     },

@@ -9,9 +9,9 @@ Format lisible par `scripts/audit_piccia.py`. Règles de forme :
 Supprimer ce commentaire une fois le dossier commencé.
 -->
 
-Mode: complet            <!-- léger | complet -->
-Risque: moyen            <!-- faible | moyen | élevé -->
-Version: v1              <!-- version, commit ou date de l'objet contrôlé -->
+Mode: complet <!-- léger | complet -->
+Risque: moyen <!-- faible | moyen | élevé -->
+Version: v1 <!-- version, commit ou date de l'objet contrôlé -->
 Environnement: <OS, runtime, données, graine…>
 
 ## Objectif
@@ -28,13 +28,13 @@ Environnement: <OS, runtime, données, graine…>
 
 ## Matrice des critères
 
-| ID   | Exigence           | Critère vérifiable                         | Contrôle                 | Oracle                         | Risque | Statut | Preuve |
-| ---- | ------------------ | ------------------------------------------ | ------------------------ | ------------------------------ | ------ | ------ | ------ |
-| F-01 | <règle métier>     | <Quand X, le système produit Y>            | <test, revue, mesure…>   | <source de vérité de Y>        | moyen  | prévu  |        |
-| L-01 | <cas limite>       | <valeur frontière → comportement attendu>  | <test de frontière>      | <règle écrite, calcul manuel>  | élevé  | prévu  |        |
-| E-01 | <entrée invalide>  | <erreur typée, aucun effet de bord>        | <test d'erreur>          | <contrat d'interface>          | moyen  | prévu  |        |
-| R-01 | Non-régression     | <comportement existant conservé>           | <suite existante>        | <baseline v0>                  | élevé  | prévu  |        |
-| X-01 | Arrêt              | <condition qui met fin au travail>         | <revue de décision>      | <budget, seuil>                | faible | prévu  |        |
+| ID   | Exigence          | Critère vérifiable                        | Contrôle               | Oracle                        | Risque | Statut | Preuve |
+| ---- | ----------------- | ----------------------------------------- | ---------------------- | ----------------------------- | ------ | ------ | ------ |
+| F-01 | <règle métier>    | <Quand X, le système produit Y>           | <test, revue, mesure…> | <source de vérité de Y>       | moyen  | prévu  |        |
+| L-01 | <cas limite>      | <valeur frontière → comportement attendu> | <test de frontière>    | <règle écrite, calcul manuel> | élevé  | prévu  |        |
+| E-01 | <entrée invalide> | <erreur typée, aucun effet de bord>       | <test d'erreur>        | <contrat d'interface>         | moyen  | prévu  |        |
+| R-01 | Non-régression    | <comportement existant conservé>          | <suite existante>      | <baseline v0>                 | élevé  | prévu  |        |
+| X-01 | Arrêt             | <condition qui met fin au travail>        | <revue de décision>    | <budget, seuil>               | faible | prévu  |        |
 
 <!--
 Préfixes d'ID conseillés : F fonctionnel · I interface · D données · C compatibilité · S sécurité ·
@@ -47,11 +47,11 @@ un identifiant de run CI, une capture. Une commande seulement rédigée n'est pa
 
 ## Journal de contrôle
 
-| Version | Étape     | Moment  | Contrôle                         | Attendu                      | Observé | Statut | Décision  |
-| ------- | --------- | ------- | -------------------------------- | ---------------------------- | ------- | ------ | --------- |
-| v1      | Plan      | pendant | Revue des ambiguïtés et pré-mortem | Aucun critère essentiel implicite |         | prévu  |           |
-| v1      | Implement | pendant | Tests ciblés F-01                | F-01 conforme                |         | prévu  |           |
-| v1      | Control   | après   | Suite complète + non-régression R-01 | Tout conforme            |         | prévu  |           |
+| Version | Étape     | Moment  | Contrôle                             | Attendu                           | Observé | Statut | Décision |
+| ------- | --------- | ------- | ------------------------------------ | --------------------------------- | ------- | ------ | -------- |
+| v1      | Plan      | pendant | Revue des ambiguïtés et pré-mortem   | Aucun critère essentiel implicite |         | prévu  |          |
+| v1      | Implement | pendant | Tests ciblés F-01                    | F-01 conforme                     |         | prévu  |          |
+| v1      | Control   | après   | Suite complète + non-régression R-01 | Tout conforme                     |         | prévu  |          |
 
 <!--
 Étapes : Plan · Implement · Control · Correct · Improve · Add · Deliver · Observe · Stop.
@@ -61,8 +61,8 @@ Toute ligne qui recontrôle un changement cite l'ID de ce changement (ex. « rec
 
 ## Changements
 
-| ID   | Type    | Motif | Cause | Baseline | Métrique et seuil | Reproduction | Régression | Accord |
-| ---- | ------- | ----- | ----- | -------- | ----------------- | ------------ | ---------- | ------ |
+| ID  | Type | Motif | Cause | Baseline | Métrique et seuil | Reproduction | Régression | Accord |
+| --- | ---- | ----- | ----- | -------- | ----------------- | ------------ | ---------- | ------ |
 
 <!--
 Un changement par ligne. Type : Correct · Improve · Add.
@@ -80,7 +80,7 @@ Chaque changement doit être cité par au moins une ligne Control du journal (re
 
 ## Décision
 
-Décision: continuer      <!-- continuer | corriger | replanifier | livrer | observer | maintenir | arrêter -->
+Décision: continuer <!-- continuer | corriger | replanifier | livrer | observer | maintenir | arrêter -->
 Risques acceptés: <risque — accepté par qui>
 Signaux d'observation: <signal réel à surveiller après livraison, seuil, propriétaire>
 Prochaine boucle: <Plan | Correct | Improve | Add | Deliver / Observe | Stop>

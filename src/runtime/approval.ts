@@ -357,7 +357,10 @@ export async function obtainApproval(
       durationMs: Date.now() - started,
     });
 
-  const refuse = (outcome: ApprovalFailure, reason: string): ApprovalOutcome => {
+  const refuse = (
+    outcome: ApprovalFailure,
+    reason: string
+  ): ApprovalOutcome => {
     decided(outcome, null, null);
     return { approved: false, outcome, reason };
   };
@@ -385,7 +388,8 @@ export async function obtainApproval(
     return { approved: true, bypassed: true, approver: null };
   }
 
-  if (request.decider === 'agent') return decideByAgent(context, request, base, decided, refuse);
+  if (request.decider === 'agent')
+    return decideByAgent(context, request, base, decided, refuse);
 
   if (context.approver === null) {
     return refuse(
@@ -483,7 +487,11 @@ async function decideByAgent(
   refuse: (outcome: ApprovalFailure, reason: string) => ApprovalOutcome
 ): Promise<ApprovalOutcome> {
   const agent = context.agent ?? null;
-  if (agent === null || request.agent === null || agent.persona !== request.agent) {
+  if (
+    agent === null ||
+    request.agent === null ||
+    agent.persona !== request.agent
+  ) {
     return refuse(
       'no-approver',
       `no persona is pinned to decide as agent(${request.agent ?? '?'}), so nothing can decide`
@@ -547,7 +555,10 @@ async function decideWithin<T>(
   const outer = context.signal;
   const onAbort = () => controller.abort(outer?.reason);
   if (outer?.aborted) {
-    return { failure: 'failed', reason: 'the run was cancelled before a decision' };
+    return {
+      failure: 'failed',
+      reason: 'the run was cancelled before a decision',
+    };
   }
   outer?.addEventListener('abort', onAbort, { once: true });
 
@@ -577,7 +588,10 @@ async function decideWithin<T>(
       };
     }
     if (first === 'cancelled') {
-      return { failure: 'failed', reason: 'the run was cancelled before a decision' };
+      return {
+        failure: 'failed',
+        reason: 'the run was cancelled before a decision',
+      };
     }
     if ('error' in first) {
       return {

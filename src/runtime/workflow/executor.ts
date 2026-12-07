@@ -114,7 +114,10 @@ export interface WorkflowExecutorOptions {
      * The persona `agent(P)` names in a step of `workflow`, as the runtime
      * pinned it at load (ADR-038 G5), or null — which refuses the step.
      */
-    readonly agentFor: (workflow: string, written: string) => AgentDecider | null;
+    readonly agentFor: (
+      workflow: string,
+      written: string
+    ) => AgentDecider | null;
     readonly audit: ApprovalAudit | null;
     readonly defaultWithinMs: number | null;
   };
@@ -1063,8 +1066,15 @@ export class WorkflowExecutor {
           ? setup.agentFor(this.state!.name, decider.persona.name)
           : null;
       const reachable =
-        decider?.kind === 'ApprovalAgent' ? agent !== null : setup?.approver != null;
-      if (setup === undefined || decider === null || withinMs === null || !reachable) {
+        decider?.kind === 'ApprovalAgent'
+          ? agent !== null
+          : setup?.approver != null;
+      if (
+        setup === undefined ||
+        decider === null ||
+        withinMs === null ||
+        !reachable
+      ) {
         throw new ApprovalRefusedError(
           label,
           'no-approver',
@@ -1802,7 +1812,8 @@ function branchLabel(branch: AST.WorkflowExpression, index: number): string {
   if (branch.kind === 'WorkflowPersonaRef') {
     return personaReferenceName(branch.ref);
   }
-  if (branch.kind === 'WorkflowRouteExpr') return `route(${branch.router.name})`;
+  if (branch.kind === 'WorkflowRouteExpr')
+    return `route(${branch.router.name})`;
   return `branch ${index + 1}`;
 }
 

@@ -65,7 +65,9 @@ function sealed(source = SEALED): {
 } {
   const runtime = createRuntime();
   runtime.setDefaultProvider(
-    new ScriptedProvider({ script: { '*': [{ content: 'ok' }, { content: 'ok' }] } })
+    new ScriptedProvider({
+      script: { '*': [{ content: 'ok' }, { content: 'ok' }] },
+    })
   );
   runtime.load(program(source));
   const events: RuntimeEvent[] = [];
@@ -107,7 +109,10 @@ describe('a locked persona is installed in its declared state', () => {
   it('is active from load, and carries its lock', () => {
     const { persona } = sealed();
     expect(persona.getState().active).toBe(true);
-    expect(persona.getLock()).toEqual({ reason: 'production seal', from: null });
+    expect(persona.getLock()).toEqual({
+      reason: 'production seal',
+      from: null,
+    });
     expect(persona.getState().config.lock).toEqual(persona.getLock());
   });
 
@@ -125,7 +130,10 @@ describe('a locked persona is installed in its declared state', () => {
       'persona Base { intent: "x" lock: "production seal" }\npersona Child extends Base { intent: "y" }'
     );
     const child = runtime.getPersona('Child')!;
-    expect(child.getLock()).toEqual({ reason: 'production seal', from: 'Base' });
+    expect(child.getLock()).toEqual({
+      reason: 'production seal',
+      from: 'Base',
+    });
     expectLocked(() => child.configure({ tone: 'casual' }), 'configure');
   });
 
@@ -176,13 +184,27 @@ describe('D2 — PersonaInstance', () => {
   });
 
   it.each([
-    ['setProvider', (p: PersonaInstance) => p.setProvider(new ScriptedProvider({ script: {} }))],
+    [
+      'setProvider',
+      (p: PersonaInstance) =>
+        p.setProvider(new ScriptedProvider({ script: {} })),
+    ],
     ['setUnresolvedTier', (p: PersonaInstance) => p.setUnresolvedTier('deep')],
-    ['setTokenBudget', (p: PersonaInstance) => p.setTokenBudget(new TokenBudget({}))],
-    ['setCapabilities', (p: PersonaInstance) => p.setCapabilities(new Map(), new Map(), new Map())],
+    [
+      'setTokenBudget',
+      (p: PersonaInstance) => p.setTokenBudget(new TokenBudget({})),
+    ],
+    [
+      'setCapabilities',
+      (p: PersonaInstance) =>
+        p.setCapabilities(new Map(), new Map(), new Map()),
+    ],
     ['setVerifiers', (p: PersonaInstance) => p.setVerifiers(null)],
     ['setResolvers', (p: PersonaInstance) => p.setResolvers(null)],
-    ['setRequireModelOwnership', (p: PersonaInstance) => p.setRequireModelOwnership(true)],
+    [
+      'setRequireModelOwnership',
+      (p: PersonaInstance) => p.setRequireModelOwnership(true),
+    ],
     ['setHooks', (p: PersonaInstance) => p.setHooks(null)],
   ])('%s refuses', (path, mutate) => {
     const { persona, events } = sealed();
@@ -222,9 +244,15 @@ describe('D2 — PersonaInstance', () => {
     const free = runtime.getPersona('Free')!;
     for (const persona of [runtime.getPersona('Sealed')!, free]) {
       expect(() =>
-        persona.receiveHandover({ shortTerm: [], context: new Map(), facts: new Map() })
+        persona.receiveHandover({
+          shortTerm: [],
+          context: new Map(),
+          facts: new Map(),
+        })
       ).toThrow(/only through Runtime.handover/);
-      expect(() => persona.releaseMemory()).toThrow(/only through Runtime.handover/);
+      expect(() => persona.releaseMemory()).toThrow(
+        /only through Runtime.handover/
+      );
     }
   });
 });
@@ -232,7 +260,10 @@ describe('D2 — PersonaInstance', () => {
 describe('D2 — Runtime', () => {
   it('activate / deactivate refuse with the lock', () => {
     const { runtime, persona } = sealed();
-    for (const outcome of [runtime.deactivate('Sealed'), runtime.activate('Sealed')]) {
+    for (const outcome of [
+      runtime.deactivate('Sealed'),
+      runtime.activate('Sealed'),
+    ]) {
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) expect(outcome.error).toBeInstanceOf(LockedPersonaError);
     }
@@ -247,7 +278,10 @@ describe('D2 — Runtime', () => {
     expect(runtime.getPersona('Sealed#2')).toBeUndefined();
     const despawned = runtime.despawn('Sealed');
     expect(despawned.ok).toBe(false);
-    expect(refusals(events).map((event) => event.path)).toEqual(['spawn', 'despawn']);
+    expect(refusals(events).map((event) => event.path)).toEqual([
+      'spawn',
+      'despawn',
+    ]);
   });
 
   it('replacePersonas refuses the whole batch, and the dry run says so too', () => {
@@ -264,7 +298,9 @@ describe('D2 — Runtime', () => {
     expect(swapped.ok).toBe(false);
     if (!swapped.ok) expect(swapped.error).toBeInstanceOf(LockedPersonaError);
     // Neither half was applied: Free is still the declaration it was.
-    expect(runtime.getPersona('Free')!.getState().config.intent).toBe('anything');
+    expect(runtime.getPersona('Free')!.getState().config.intent).toBe(
+      'anything'
+    );
     expect(runtime.getPersona('Sealed')!.getState().config.intent).toBe(
       'answer inside the frame'
     );
@@ -317,7 +353,11 @@ describe('D2 — Runtime', () => {
     const { runtime, persona } = sealed();
     const provider = persona.getProvider();
     expectLocked(
-      () => runtime.setPersonaProvider('Sealed', new ScriptedProvider({ script: {} })),
+      () =>
+        runtime.setPersonaProvider(
+          'Sealed',
+          new ScriptedProvider({ script: {} })
+        ),
       'setProvider'
     );
     expect(persona.getProvider()).toBe(provider);
@@ -335,14 +375,22 @@ describe('D8 — a locked member seals its team', () => {
     const { runtime, events } = sealed();
     const team = runtime.getTeam('Review')!;
     const before = team.getState();
-    expectLocked(() => team.setMembers([runtime.getPersona('Free')!]), 'setMembers');
+    expectLocked(
+      () => team.setMembers([runtime.getPersona('Free')!]),
+      'setMembers'
+    );
     expectLocked(() => team.configure({ mergeMode: 'vote' }), 'configure');
     expect(team.getState()).toBe(before);
-    expect(refusals(events).map((event) => event.team)).toEqual(['Review', 'Review']);
+    expect(refusals(events).map((event) => event.team)).toEqual([
+      'Review',
+      'Review',
+    ]);
   });
 
   it('a team built by hand around a locked persona is sealed too', () => {
-    const locked = createPersona('l', 'L', { lock: { reason: 'production seal', from: null } });
+    const locked = createPersona('l', 'L', {
+      lock: { reason: 'production seal', from: null },
+    });
     const team = createTeam('t', 'T', [locked, createPersona('f', 'F')]);
     expect(team.sealedBy()?.persona).toBe('L');
     expectLocked(() => team.setMembers([]), 'setMembers');
@@ -355,16 +403,21 @@ describe('D8 — a locked member seals its team', () => {
     const { runtime } = sealed();
     expectLocked(() => runtime.unloadTeam('Review'), 'unloadTeam');
     expectLocked(
-      () => runtime.registerTeam(createTeam('x', 'Review', [runtime.getPersona('Free')!])),
+      () =>
+        runtime.registerTeam(
+          createTeam('x', 'Review', [runtime.getPersona('Free')!])
+        ),
       'registerTeam'
     );
     const composed = runtime.composeTeam('Review', ['Free']);
     expect(composed.ok).toBe(false);
     if (!composed.ok) expect(composed.error).toBeInstanceOf(LockedPersonaError);
-    expect(runtime.getTeam('Review')!.getState().members.map((m) => m.name)).toEqual([
-      'Sealed',
-      'Free',
-    ]);
+    expect(
+      runtime
+        .getTeam('Review')!
+        .getState()
+        .members.map((m) => m.name)
+    ).toEqual(['Sealed', 'Free']);
   });
 
   it('load refuses a program re-declaring a sealed team', () => {
@@ -372,13 +425,16 @@ describe('D8 — a locked member seals its team', () => {
     expect(() =>
       runtime.load(program('team Review { members: [Free] merge: vote }'))
     ).toThrow(LockedPersonaError);
-    expect(runtime.getTeam('Review')!.getState().config.mergeMode).toBe('consensus');
+    expect(runtime.getTeam('Review')!.getState().config.mergeMode).toBe(
+      'consensus'
+    );
   });
 
   it('an unlocked member can still be swapped: the runtime refreshes the team itself', () => {
     const { runtime } = sealed();
     const swapped = runtime.replacePersona(
-      program('persona Free { intent: "edited" }').statements[0] as AST.PersonaDeclaration
+      program('persona Free { intent: "edited" }')
+        .statements[0] as AST.PersonaDeclaration
     );
     expect(swapped.ok).toBe(true);
     if (swapped.ok) expect(swapped.value.teams).toContain('Review');
@@ -430,7 +486,10 @@ describe('D2 — every /persona command family refuses, whole, before anything r
     const { runtime } = sealed();
     expect((await run(runtime, '/persona snapshot save before')).ok).toBe(true);
     expect((await run(runtime, '/persona session save morning')).ok).toBe(true);
-    for (const line of ['/persona snapshot load before', '/persona session load morning']) {
+    for (const line of [
+      '/persona snapshot load before',
+      '/persona session load morning',
+    ]) {
       const result = await run(runtime, line);
       expect(result.ok, line).toBe(false);
       expect(result.summary).toContain('production seal');
@@ -442,7 +501,9 @@ describe('D2 — every /persona command family refuses, whole, before anything r
     expect((await run(runtime, '/persona +Free')).ok).toBe(true);
     expect((await run(runtime, '/persona -Free')).ok).toBe(true);
     expect((await run(runtime, '/persona spawn 2xFree')).ok).toBe(true);
-    expect((await run(runtime, '/persona team edit Open merge=vote')).ok).toBe(true);
+    expect((await run(runtime, '/persona team edit Open merge=vote')).ok).toBe(
+      true
+    );
     expect((await run(runtime, '/persona explain Sealed')).summary).toContain(
       'locked:      production seal'
     );
@@ -465,7 +526,11 @@ describe('D2 — every /persona command family refuses, whole, before anything r
     const states = new Map(
       runtime.getAllPersonas().map((p) => [p.getState().name, p.getState()])
     );
-    const created = session.snapshots.createSnapshot(states, new Map(), new Map());
+    const created = session.snapshots.createSnapshot(
+      states,
+      new Map(),
+      new Map()
+    );
     if (!created.ok) throw new Error('snapshot');
     session.snapshots.saveSnapshot('s', created.value);
     runtime.deactivate('Free');

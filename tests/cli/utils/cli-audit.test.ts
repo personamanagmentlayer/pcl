@@ -18,11 +18,20 @@
  */
 
 import { createHmac } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { RUN_EXIT, runCommand } from '../../../src/cli/commands/run';
-import { commandCommand, SESSION_EXIT } from '../../../src/cli/commands/session';
+import {
+  commandCommand,
+  SESSION_EXIT,
+} from '../../../src/cli/commands/session';
 import {
   APPROVER_DECLARED,
   recordApproverDeclaration,
@@ -35,7 +44,9 @@ import { parseEntry, type AuditEntry } from '../../../src/audit/entry';
 import { ScriptedProvider } from '../../../src/eval/scripted-provider';
 
 const SALT = 's'.repeat(32);
-const PSEUDONYM = createHmac('sha256', SALT).update(userInfo().username).digest('hex');
+const PSEUDONYM = createHmac('sha256', SALT)
+  .update(userInfo().username)
+  .digest('hex');
 
 const SHIP = `persona Writer { intent: "w" }
 workflow Ship {
@@ -57,7 +68,10 @@ function entriesIn(directory: string): AuditEntry[] {
 
 function rawLog(directory: string): string {
   const sink = new DirectoryAuditSink(directory);
-  return sink.segments().flatMap((segment) => sink.read(segment)).join('\n');
+  return sink
+    .segments()
+    .flatMap((segment) => sink.read(segment))
+    .join('\n');
 }
 
 let dir: string;
@@ -77,10 +91,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function runShip(answer: string, audit: string | null = join(dir, 'audit')) {
+async function runShip(
+  answer: string,
+  audit: string | null = join(dir, 'audit')
+) {
   const file = join(dir, 'ship.pcl');
   writeFileSync(file, SHIP);
-  const provider = new ScriptedProvider({ script: { Writer: [{ content: 'draft' }] } });
+  const provider = new ScriptedProvider({
+    script: { Writer: [{ content: 'draft' }] },
+  });
   const stderr: string[] = [];
   const asked: string[] = [];
   const code = await runCommand(
@@ -113,7 +132,9 @@ describe('pcl run --audit with the terminal approver', () => {
     expect(code).toBe(RUN_EXIT.OK);
 
     const entries = entriesIn(join(dir, 'audit'));
-    const declared = entries.filter((entry) => entry.type === APPROVER_DECLARED);
+    const declared = entries.filter(
+      (entry) => entry.type === APPROVER_DECLARED
+    );
     expect(declared).toHaveLength(1);
     expect(declared[0]).toMatchObject({
       kind: 'intent',
@@ -153,9 +174,12 @@ describe('pcl run --audit with the terminal approver', () => {
     expect(declared[0]!.seq).toBeLessThan(approval.seq);
     expect(approval.seq).toBeLessThan(decided.seq);
     expect(rawLog(join(dir, 'audit'))).not.toContain(userInfo().username);
-    expect(verifyAuditLog(contentsOf(new DirectoryAuditSink(join(dir, 'audit'))), null).ok).toBe(
-      true
-    );
+    expect(
+      verifyAuditLog(
+        contentsOf(new DirectoryAuditSink(join(dir, 'audit'))),
+        null
+      ).ok
+    ).toBe(true);
   });
 
   it('journals a refusal with who refused, and writes no approval intent', async () => {
@@ -164,7 +188,9 @@ describe('pcl run --audit with the terminal approver', () => {
 
     const entries = entriesIn(join(dir, 'audit'));
     expect(entries.some((entry) => entry.type === 'approval')).toBe(false);
-    expect(entries.find((entry) => entry.type === 'approval:decided')).toMatchObject({
+    expect(
+      entries.find((entry) => entry.type === 'approval:decided')
+    ).toMatchObject({
       data: {
         decider: 'human',
         role: 'release-manager',
@@ -255,12 +281,25 @@ describe('pcl cmd — the session ships the terminal approver too (D28)', () => 
 
     const entries = entriesIn(join(dir, 'audit'));
     expect(
-      entries.filter((entry) => entry.type === APPROVER_DECLARED).map((entry) => entry.data)
+      entries
+        .filter((entry) => entry.type === APPROVER_DECLARED)
+        .map((entry) => entry.data)
     ).toEqual([
-      { decider: 'human', approver: PSEUDONYM, roles: ['release-manager'], attestation: 'self' },
+      {
+        decider: 'human',
+        approver: PSEUDONYM,
+        roles: ['release-manager'],
+        attestation: 'self',
+      },
     ]);
-    expect(entries.find((entry) => entry.type === 'approval:decided')).toMatchObject({
-      data: { outcome: 'approved', role: 'release-manager', approver: PSEUDONYM },
+    expect(
+      entries.find((entry) => entry.type === 'approval:decided')
+    ).toMatchObject({
+      data: {
+        outcome: 'approved',
+        role: 'release-manager',
+        approver: PSEUDONYM,
+      },
     });
   });
 
@@ -272,8 +311,10 @@ describe('pcl cmd — the session ships the terminal approver too (D28)', () => 
     expect(errors.mock.calls.flat().join('\n')).toContain(
       'note: no approver in this session — no interactive terminal'
     );
-    expect(entriesIn(join(dir, 'audit')).some((entry) => entry.type === APPROVER_DECLARED)).toBe(
-      false
-    );
+    expect(
+      entriesIn(join(dir, 'audit')).some(
+        (entry) => entry.type === APPROVER_DECLARED
+      )
+    ).toBe(false);
   });
 });

@@ -9,23 +9,133 @@
   "updated": "2026-10-18",
   "status": "proposed",
   "elements": [
-    { "id": "users", "kind": "person", "name": "Users", "description": "Ask questions in natural language", "icon": "aws/users" },
-    { "id": "repo", "kind": "system", "external": true, "name": "Source code", "technology": "GitHub", "description": "Front-end repository", "icon": "tech/github" },
-    { "id": "aws", "kind": "region", "name": "AWS Cloud", "technology": "eu-west-3", "icon": "aws/cloud" },
-    { "id": "amplify", "kind": "container", "name": "Web app", "technology": "AWS Amplify", "description": "Chat UI and API client", "icon": "aws/amplify", "parent": "aws" },
-    { "id": "orchestrator", "kind": "container", "name": "Orchestrator", "technology": "AWS Lambda (Python)", "description": "Builds the prompt from retrieved context", "icon": "aws/lambda", "parent": "aws" },
-    { "id": "kendra", "kind": "container", "name": "Retriever", "technology": "Amazon Kendra", "description": "Semantic search over the corpus", "icon": "aws/kendra", "parent": "aws" },
-    { "id": "bedrock", "kind": "container", "name": "Generator", "technology": "Amazon Bedrock", "description": "Foundation model inference", "icon": "aws/bedrock", "parent": "aws" },
-    { "id": "history", "kind": "database", "name": "Conversation store", "technology": "Amazon DynamoDB", "description": "Prompts, answers, feedback", "icon": "aws/dynamodb", "parent": "aws" },
-    { "id": "docs", "kind": "storage", "name": "Knowledge corpus", "technology": "Amazon S3", "description": "PDF, images, audio, video", "icon": "aws/s3", "parent": "aws" }
+    {
+      "id": "users",
+      "kind": "person",
+      "name": "Users",
+      "description": "Ask questions in natural language",
+      "icon": "aws/users"
+    },
+    {
+      "id": "repo",
+      "kind": "system",
+      "external": true,
+      "name": "Source code",
+      "technology": "GitHub",
+      "description": "Front-end repository",
+      "icon": "tech/github"
+    },
+    {
+      "id": "aws",
+      "kind": "region",
+      "name": "AWS Cloud",
+      "technology": "eu-west-3",
+      "icon": "aws/cloud"
+    },
+    {
+      "id": "amplify",
+      "kind": "container",
+      "name": "Web app",
+      "technology": "AWS Amplify",
+      "description": "Chat UI and API client",
+      "icon": "aws/amplify",
+      "parent": "aws"
+    },
+    {
+      "id": "orchestrator",
+      "kind": "container",
+      "name": "Orchestrator",
+      "technology": "AWS Lambda (Python)",
+      "description": "Builds the prompt from retrieved context",
+      "icon": "aws/lambda",
+      "parent": "aws"
+    },
+    {
+      "id": "kendra",
+      "kind": "container",
+      "name": "Retriever",
+      "technology": "Amazon Kendra",
+      "description": "Semantic search over the corpus",
+      "icon": "aws/kendra",
+      "parent": "aws"
+    },
+    {
+      "id": "bedrock",
+      "kind": "container",
+      "name": "Generator",
+      "technology": "Amazon Bedrock",
+      "description": "Foundation model inference",
+      "icon": "aws/bedrock",
+      "parent": "aws"
+    },
+    {
+      "id": "history",
+      "kind": "database",
+      "name": "Conversation store",
+      "technology": "Amazon DynamoDB",
+      "description": "Prompts, answers, feedback",
+      "icon": "aws/dynamodb",
+      "parent": "aws"
+    },
+    {
+      "id": "docs",
+      "kind": "storage",
+      "name": "Knowledge corpus",
+      "technology": "Amazon S3",
+      "description": "PDF, images, audio, video",
+      "icon": "aws/s3",
+      "parent": "aws"
+    }
   ],
   "relations": [
-    { "from": "users", "to": "amplify", "label": "Submit a prompt", "technology": "HTTPS", "step": 1 },
-    { "from": "amplify", "to": "orchestrator", "label": "Invoke with the prompt", "technology": "HTTPS/REST", "step": 2 },
-    { "from": "orchestrator", "to": "kendra", "label": "Retrieve relevant passages", "technology": "Kendra Retrieve API", "step": 3 },
-    { "from": "orchestrator", "to": "bedrock", "label": "Generate the answer from prompt + passages", "technology": "InvokeModel", "step": 4 },
-    { "from": "orchestrator", "to": "history", "label": "Record the exchange", "technology": "HTTPS", "step": 5 },
-    { "from": "kendra", "to": "docs", "label": "Index documents (scheduled sync)", "technology": "S3 connector", "interaction": "data" },
-    { "from": "repo", "to": "amplify", "label": "Deploys on push", "technology": "Git webhook", "interaction": "async" }
+    {
+      "from": "users",
+      "to": "amplify",
+      "label": "Submit a prompt",
+      "technology": "HTTPS",
+      "step": 1
+    },
+    {
+      "from": "amplify",
+      "to": "orchestrator",
+      "label": "Invoke with the prompt",
+      "technology": "HTTPS/REST",
+      "step": 2
+    },
+    {
+      "from": "orchestrator",
+      "to": "kendra",
+      "label": "Retrieve relevant passages",
+      "technology": "Kendra Retrieve API",
+      "step": 3
+    },
+    {
+      "from": "orchestrator",
+      "to": "bedrock",
+      "label": "Generate the answer from prompt + passages",
+      "technology": "InvokeModel",
+      "step": 4
+    },
+    {
+      "from": "orchestrator",
+      "to": "history",
+      "label": "Record the exchange",
+      "technology": "HTTPS",
+      "step": 5
+    },
+    {
+      "from": "kendra",
+      "to": "docs",
+      "label": "Index documents (scheduled sync)",
+      "technology": "S3 connector",
+      "interaction": "data"
+    },
+    {
+      "from": "repo",
+      "to": "amplify",
+      "label": "Deploys on push",
+      "technology": "Git webhook",
+      "interaction": "async"
+    }
   ]
 }

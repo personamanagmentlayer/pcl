@@ -70,7 +70,10 @@ describe('the parser branch is reached', () => {
       'persona P { intent: "p" risk: minimal }\nteam T { members: [P] risk: limited }\nworkflow W { risk: medium steps: P }'
     );
     const risks = program.statements.flatMap((s) =>
-      ((s as { body?: { members?: readonly AST.ASTNode[] } }).body?.members ?? [])
+      (
+        (s as { body?: { members?: readonly AST.ASTNode[] } }).body?.members ??
+        []
+      )
         .filter((m): m is AST.RiskDeclaration => m.kind === 'RiskDeclaration')
         .map((r) => [r.written.name, r.level])
     );
@@ -82,7 +85,9 @@ describe('the parser branch is reached', () => {
   });
 
   it('a well-formed high persona passes clean', () => {
-    const source = persona(`  risk: high because "writes the release"\n${APPROVAL}`);
+    const source = persona(
+      `  risk: high because "writes the release"\n${APPROVAL}`
+    );
     expect(analysed(source)).toMatchObject({ errors: [], warnings: [] });
   });
 });
@@ -118,7 +123,8 @@ describe('E_SEMANTIC_090 — a declaration that means nothing', () => {
   });
 
   it('refuses autonomous with no reason, and autonomous with nothing to waive', () => {
-    const empty = 'persona P { intent: "p" risk: high because "x" autonomous: "" }';
+    const empty =
+      'persona P { intent: "p" risk: high because "x" autonomous: "" }';
     expect(analysed(empty).errors.map((e) => [e.code, e.at])).toEqual([
       [ErrorCode.SEMANTIC_RISK_MALFORMED, locate(empty, 'autonomous')],
     ]);
@@ -126,7 +132,8 @@ describe('E_SEMANTIC_090 — a declaration that means nothing', () => {
     expect(analysed(idle).errors).toEqual([
       {
         code: ErrorCode.SEMANTIC_RISK_MALFORMED,
-        message: "Persona 'P' is autonomous, and its level requires nothing to waive",
+        message:
+          "Persona 'P' is autonomous, and its level requires nothing to waive",
         at: locate(idle, 'autonomous'),
       },
     ]);
@@ -139,7 +146,8 @@ describe('E_SEMANTIC_093 — a prohibited practice is not a level', () => {
     expect(analysed(source).errors).toEqual([
       {
         code: ErrorCode.SEMANTIC_RISK_PROHIBITED,
-        message: 'risk: unacceptable names a prohibited practice (EU AI Act art. 5), not a level',
+        message:
+          'risk: unacceptable names a prohibited practice (EU AI Act art. 5), not a level',
         at: locate(source, 'unacceptable'),
       },
     ]);
@@ -155,7 +163,9 @@ describe('E_SEMANTIC_091 — what a level requires', () => {
       code: ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET,
       at: locate(source, 'risk: high'),
     });
-    expect(only!.message).toContain("Persona 'Deployer' is risk high and lacks: because");
+    expect(only!.message).toContain(
+      "Persona 'Deployer' is risk high and lacks: because"
+    );
     expect(only!.message).toContain('approval of WriteFile');
     expect(only!.message).not.toContain('lock');
   });
@@ -180,10 +190,14 @@ persona Reader {
   });
 
   it('critical adds lock and verify', () => {
-    const source = persona(`  risk: critical because "writes the release"\n${APPROVAL}`);
+    const source = persona(
+      `  risk: critical because "writes the release"\n${APPROVAL}`
+    );
     const [only] = analysed(source).errors;
     expect(only!.code).toBe(ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET);
-    expect(only!.message).toContain('lacks: lock (declare lock: "…"); verify (declare a verify { } contract)');
+    expect(only!.message).toContain(
+      'lacks: lock (declare lock: "…"); verify (declare a verify { } contract)'
+    );
   });
 
   it('a level inherited from the parent requires the same of the child', () => {
@@ -195,16 +209,22 @@ ${ACCESS}
 }
 `;
     const errors = analysed(source).errors;
-    expect(errors.map((e) => e.code)).toEqual([ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET]);
-    expect(errors[0]!.message).toContain("Persona 'Child' is risk high and lacks: approval of WriteFile");
+    expect(errors.map((e) => e.code)).toEqual([
+      ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET,
+    ]);
+    expect(errors[0]!.message).toContain(
+      "Persona 'Child' is risk high and lacks: approval of WriteFile"
+    );
   });
 
   it('a team or workflow from high up names its reason', () => {
-    const source = 'persona P { intent: "p" }\nteam T { members: [P] risk: high }';
+    const source =
+      'persona P { intent: "p" }\nteam T { members: [P] risk: high }';
     expect(analysed(source).errors).toEqual([
       {
         code: ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET,
-        message: "Team 'T' is risk high and lacks: because (write the reason: risk: high because \"…\")",
+        message:
+          'Team \'T\' is risk high and lacks: because (write the reason: risk: high because "…")',
         at: locate(source, 'risk: high'),
       },
     ]);
@@ -217,7 +237,9 @@ ${ACCESS}
 
 describe('autonomous waives the requirements, and says so', () => {
   it('turns 091 into a warning naming each waived requirement', () => {
-    const source = persona('  risk: critical because "nightly batch"\n  autonomous: "runs unattended at night"');
+    const source = persona(
+      '  risk: critical because "nightly batch"\n  autonomous: "runs unattended at night"'
+    );
     const result = analysed(source);
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([
@@ -251,7 +273,9 @@ ${ACCESS}
 }
 `;
     const { errors } = analysed(source);
-    expect(errors.map((e) => e.code)).toEqual([ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET]);
+    expect(errors.map((e) => e.code)).toEqual([
+      ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET,
+    ]);
     expect(errors[0]!.message).toContain("Persona 'Child'");
   });
 });
@@ -274,7 +298,9 @@ team T { members: [A, B] risk: medium }`;
     const source = `persona A { intent: "a" }
 team T { members: [A] risk: high because "x" }
 workflow W { risk: low steps: T }`;
-    expect(analysed(source).errors.map((e) => [e.code, e.message, e.at])).toEqual([
+    expect(
+      analysed(source).errors.map((e) => [e.code, e.message, e.at])
+    ).toEqual([
       [
         ErrorCode.SEMANTIC_RISK_BELOW_COMPOSED,
         "Workflow 'W' declares risk low, below 'T' (high)",

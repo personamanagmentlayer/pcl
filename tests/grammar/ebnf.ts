@@ -54,7 +54,10 @@ function lexEbnf(source: string): Lexeme[] {
       if (end < 0) throw new Error(`unterminated special sequence at ${i}`);
       out.push({
         kind: 'special',
-        text: source.slice(i + 1, end).replace(/\s+/g, ' ').trim(),
+        text: source
+          .slice(i + 1, end)
+          .replace(/\s+/g, ' ')
+          .trim(),
         offset: i,
       });
       i = end + 1;
@@ -243,7 +246,9 @@ export function recognizes(
       case 'except': {
         // ISO 14977: what `a` matches, unless `b` matches the same span.
         const excluded = run(node.b, at);
-        return new Set([...run(node.a, at)].filter((end) => !excluded.has(end)));
+        return new Set(
+          [...run(node.a, at)].filter((end) => !excluded.has(end))
+        );
       }
       case 'ref':
         return rule(node.name, at);
@@ -290,7 +295,8 @@ export function recognizes(
 
   const rule = (name: string, at: number): ReadonlySet<number> => {
     const bound = input.cls(name, at);
-    if (bound !== undefined) return bound === null ? new Set() : new Set([bound]);
+    if (bound !== undefined)
+      return bound === null ? new Set() : new Set([bound]);
     const key = `${name}@${at}`;
     const cached = memo.get(key);
     if (cached) return cached;

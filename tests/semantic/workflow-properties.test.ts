@@ -73,7 +73,9 @@ describe('E_SEMANTIC_105 — a workflow property nothing reads', () => {
   it('names a structural member written as a property', () => {
     // `request: "billing"` is the block with the wrong punctuation.
     const [request] = diagnostics(workflow('  request: "billing"'));
-    expect(request!.message.split('\n')[0]).toContain('did you mean "request"?');
+    expect(request!.message.split('\n')[0]).toContain(
+      'did you mean "request"?'
+    );
   });
 
   it('refuses `name`: nothing reads it, the identifier is the name', () => {

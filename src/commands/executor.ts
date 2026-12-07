@@ -92,7 +92,9 @@ export class CommandExecutor {
         const id =
           kind === 'session' ? this.session.sessions.get(name)?.id : name;
         const stored =
-          id === undefined ? undefined : this.session.snapshots.loadSnapshot(id);
+          id === undefined
+            ? undefined
+            : this.session.snapshots.loadSnapshot(id);
         return stored ? stored.personas.map((p) => p.state.name) : null;
       },
     });
@@ -190,7 +192,9 @@ export class CommandExecutor {
    * `handover A -> B` (ADR-016 D4). The rights delta is printed on every
    * handover, gained first — permitted by decision, and never silent (D6).
    */
-  private async handover(command: AST.ActivationCommand): Promise<CommandResult> {
+  private async handover(
+    command: AST.ActivationCommand
+  ): Promise<CommandResult> {
     const [from, to] = command.targets.map((t) =>
       this.resolve(identifierOf(t).name)
     );

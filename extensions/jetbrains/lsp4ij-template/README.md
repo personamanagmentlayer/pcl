@@ -18,11 +18,11 @@ If your LSP4IJ version has no import, or rejects `template.json`, create the
 server by hand. The template format was written from the LSP4IJ documentation
 on a host with no JetBrains IDE and has not been loaded by LSP4IJ:
 
-| Field       | Value                                        |
-| ----------- | -------------------------------------------- |
-| Name        | `PCL Language Server`                        |
-| Command     | `pcl-lsp --stdio`                            |
-| Mappings    | File name pattern `*.pcl`, language id `pcl` |
+| Field    | Value                                        |
+| -------- | -------------------------------------------- |
+| Name     | `PCL Language Server`                        |
+| Command  | `pcl-lsp --stdio`                            |
+| Mappings | File name pattern `*.pcl`, language id `pcl` |
 
 On Windows, `npm` installs `pcl-lsp.cmd`; use that name if the IDE cannot find
 `pcl-lsp`.

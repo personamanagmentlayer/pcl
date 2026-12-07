@@ -8,22 +8,22 @@ Not a phase. A model-produced resource crosses PCL's boundary in one place — a
 
 ## Entry points
 
-| file | what it exports |
-| --- | --- |
-| `vocabulary.ts` | the closed lists: kinds, resource types, predicates per kind, settings, outcomes, bounds |
-| `canonical.ts` | one canonicaliser per type (`canonicalPath`, `canonicalUrl`, `canonicalHost`, …) — the control |
-| `regex.ts` | `LinearRegex`: the `matches` fence (refusal by construct) and the Thompson-NFA matcher under a step budget |
-| `predicate.ts` | `compileClause`, `evaluateClause`, `clauseContains` / `ruleContains` (containment, `'undecided'` for regex), glob, CIDR, private networks |
-| `policy.ts` | `AccessPolicy` — the plain-data policy every consumer shares; naming and description helpers |
-| `from-ast.ts` | `accessPolicyFromDeclaration`: the grammar's nodes to a policy, with a span for every position |
-| `compile.ts` | `compileAccessPolicy`: the D5 checks (`067`–`071`, `100`) and the compiled form the runtime enforces |
-| `narrow.ts` | `narrowAccessPolicy`: inheritance only narrows (D8, `072`) |
-| `governed.ts` | `ungovernedArguments`, `kindsGoverned`: the two halves of `066` |
-| `decide.ts` | `decideAccess`: canonicalise → deny → allow → refuse, plus the resolvers still owed |
-| `shape.ts` | resource-typed capability fields (`Path<read>`, `Resource<K>`) and their JSON schema |
-| `resolver-registry.ts` | the resolver contract, `ResolverRegistry`, and `mergeResolverSources` — the one rule that an id from two sources (built-in, project, host) is refused (A17) |
-| `resolvers/` | the two shipped resolvers, `fs.realpath-inside-root` and `net.resolves-public` — **the only I/O in this module**, imported by the runtime and never by the pure files above |
-| `prompt.ts` | `buildAccessPrompt` (runtime and prompt target, one text) and `describeAccessSurface` (`explain`, Markdown) |
+| file                   | what it exports                                                                                                                                                             |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vocabulary.ts`        | the closed lists: kinds, resource types, predicates per kind, settings, outcomes, bounds                                                                                    |
+| `canonical.ts`         | one canonicaliser per type (`canonicalPath`, `canonicalUrl`, `canonicalHost`, …) — the control                                                                              |
+| `regex.ts`             | `LinearRegex`: the `matches` fence (refusal by construct) and the Thompson-NFA matcher under a step budget                                                                  |
+| `predicate.ts`         | `compileClause`, `evaluateClause`, `clauseContains` / `ruleContains` (containment, `'undecided'` for regex), glob, CIDR, private networks                                   |
+| `policy.ts`            | `AccessPolicy` — the plain-data policy every consumer shares; naming and description helpers                                                                                |
+| `from-ast.ts`          | `accessPolicyFromDeclaration`: the grammar's nodes to a policy, with a span for every position                                                                              |
+| `compile.ts`           | `compileAccessPolicy`: the D5 checks (`067`–`071`, `100`) and the compiled form the runtime enforces                                                                        |
+| `narrow.ts`            | `narrowAccessPolicy`: inheritance only narrows (D8, `072`)                                                                                                                  |
+| `governed.ts`          | `ungovernedArguments`, `kindsGoverned`: the two halves of `066`                                                                                                             |
+| `decide.ts`            | `decideAccess`: canonicalise → deny → allow → refuse, plus the resolvers still owed                                                                                         |
+| `shape.ts`             | resource-typed capability fields (`Path<read>`, `Resource<K>`) and their JSON schema                                                                                        |
+| `resolver-registry.ts` | the resolver contract, `ResolverRegistry`, and `mergeResolverSources` — the one rule that an id from two sources (built-in, project, host) is refused (A17)                 |
+| `resolvers/`           | the two shipped resolvers, `fs.realpath-inside-root` and `net.resolves-public` — **the only I/O in this module**, imported by the runtime and never by the pure files above |
+| `prompt.ts`            | `buildAccessPrompt` (runtime and prompt target, one text) and `describeAccessSurface` (`explain`, Markdown)                                                                 |
 
 ## Consumed by
 

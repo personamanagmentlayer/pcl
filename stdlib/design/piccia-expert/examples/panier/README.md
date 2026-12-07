@@ -3,13 +3,13 @@
 Le cycle PICCIA complet, de Plan à Stop, sur un cas où l'arrondi et les seuils coûtent de l'argent.
 Le dossier [`PICCIA.md`](PICCIA.md) est le compte rendu ; les fichiers Python sont la preuve.
 
-| Fichier              | Rôle                                                                 |
-| -------------------- | -------------------------------------------------------------------- |
-| `cart_final.py`      | V4 : centimes entiers, `Decimal` + `ROUND_HALF_UP`, erreurs JSON, express |
-| `test_final_unit.py` | 19 tests : calcul, validation, express, propriétés sur 500 paniers   |
-| `test_final_e2e.py`  | 6 tests en sous-processus réel : stdin, stdout, stderr, code de sortie |
+| Fichier              | Rôle                                                                            |
+| -------------------- | ------------------------------------------------------------------------------- |
+| `cart_final.py`      | V4 : centimes entiers, `Decimal` + `ROUND_HALF_UP`, erreurs JSON, express       |
+| `test_final_unit.py` | 19 tests : calcul, validation, express, propriétés sur 500 paniers              |
+| `test_final_e2e.py`  | 6 tests en sous-processus réel : stdin, stdout, stderr, code de sortie          |
 | `mutants.py`         | Control du Control : 4 fautes ciblées, chacune doit être tuée par une assertion |
-| `PICCIA.md`          | Dossier audité par `scripts/audit_piccia.py` (0 constatation)        |
+| `PICCIA.md`          | Dossier audité par `scripts/audit_piccia.py` (0 constatation)                   |
 
 ## Rejouer les preuves
 

@@ -149,7 +149,9 @@ describe('G3 — the prompt generators refuse what they read', () => {
       'PersonaDeclaration'
     );
     const context = {
-      ...collectGenerationContext(parsed('persona C extends B { intent: "c" }\npersona B { intent: "b" }')),
+      ...collectGenerationContext(
+        parsed('persona C extends B { intent: "c" }\npersona B { intent: "b" }')
+      ),
       personas: new Map([
         ['C', child],
         ['B', base],

@@ -41,7 +41,8 @@ function declarations(program: Program): { memory: boolean; share: boolean } {
     if (record.kind === 'PersonaShareDeclaration') found.share = true;
     if (record.kind === 'PersonaMemoryDeclaration') {
       const entries = record.entries as { key: { name: string } }[];
-      if (entries.some((entry) => entry.key.name === 'store')) found.memory = true;
+      if (entries.some((entry) => entry.key.name === 'store'))
+        found.memory = true;
     }
     for (const value of Object.values(record)) walk(value);
   };

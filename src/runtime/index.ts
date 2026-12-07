@@ -120,7 +120,10 @@ import {
   type PersonaSessionSettings,
   type SessionViewAction,
 } from './session/binding';
-import { SessionConversation, type HandoverRecord } from './session/conversation';
+import {
+  SessionConversation,
+  type HandoverRecord,
+} from './session/conversation';
 import { shareKnowledgeDeclaration } from './session/share-tool';
 import {
   DEFAULT_MEMORY_SETTINGS,
@@ -810,7 +813,10 @@ interface ApprovalSetup {
 function approvalRequest(
   persona: string | null,
   workflow: string | null,
-  entry: { readonly kind: ApprovalRequirement['kind'] | 'step'; readonly target: string },
+  entry: {
+    readonly kind: ApprovalRequirement['kind'] | 'step';
+    readonly target: string;
+  },
   decider: ApprovalDecider | null,
   withinMs: number,
   subject: unknown,
@@ -1801,10 +1807,8 @@ export class PersonaInstance {
    * capability of that name, `Searchable::search` for one an interface
    * provides, `Archivist::search` for an override. Journalled with every call.
    */
-  private capabilityImplementations: ReadonlyMap<
-    string,
-    CapabilityProvenance
-  > = new Map();
+  private capabilityImplementations: ReadonlyMap<string, CapabilityProvenance> =
+    new Map();
   /**
    * Contracts derived from the persona's own ARAL sections (ADR-005 D8).
    *
@@ -1875,7 +1879,11 @@ export class PersonaInstance {
       this.state = {
         ...this.state,
         active: true,
-        stats: { ...this.state.stats, activationCount: 1, lastActive: new Date() },
+        stats: {
+          ...this.state.stats,
+          activationCount: 1,
+          lastActive: new Date(),
+        },
       };
     }
     this.manifestContracts = buildManifestContracts(
@@ -2183,7 +2191,9 @@ export class PersonaInstance {
 
   /** The personas this persona's `agent(P)` entries name, resolved (ADR-038). */
   approvalAgents(): readonly string[] {
-    return [...(this.approval?.agents.values() ?? [])].map((agent) => agent.persona);
+    return [...(this.approval?.agents.values() ?? [])].map(
+      (agent) => agent.persona
+    );
   }
 
   /** Whether some `agent(P)` names this persona, as the runtime answers it. */
@@ -3314,10 +3324,7 @@ export class PersonaInstance {
     }
     // What those capabilities may be called with, and the request scope, in
     // the words the compiled prompt uses (ADR-015 D7, `buildAccessPrompt`).
-    const accessPrompt = buildAccessPrompt(
-      config.access,
-      offered.length > 0
-    );
+    const accessPrompt = buildAccessPrompt(config.access, offered.length > 0);
     if (accessPrompt !== '') parts.push(accessPrompt);
     // What waits for a human, in the words the prompt target uses (ADR-031
     // D5): so the model does not loop asking, and knows text approves nothing.
@@ -3667,8 +3674,20 @@ export class PersonaInstance {
       // Refused at load; an instance built by hand cannot run with less — nor
       // bypass: a grant exists only in a setup the runtime installed.
       return obtainApproval(
-        { approver: null, audit: null, autonomy: null, emit: (event) => this.emit(event) },
-        approvalRequest(this.state.name, null, entry, entry.decider, withinMs ?? 0, subject)
+        {
+          approver: null,
+          audit: null,
+          autonomy: null,
+          emit: (event) => this.emit(event),
+        },
+        approvalRequest(
+          this.state.name,
+          null,
+          entry,
+          entry.decider,
+          withinMs ?? 0,
+          subject
+        )
       );
     }
     // `agent(P)` as written resolves to the persona pinned at load; the request
@@ -3678,7 +3697,9 @@ export class PersonaInstance {
         ? (setup.agents.get(entry.decider.persona) ?? null)
         : null;
     const decider: ApprovalDecider =
-      agent !== null ? { kind: 'agent', persona: agent.persona } : entry.decider;
+      agent !== null
+        ? { kind: 'agent', persona: agent.persona }
+        : entry.decider;
     return obtainApproval(
       {
         approver: setup.approver,
@@ -3710,7 +3731,9 @@ export class PersonaInstance {
       throw new Error(`"${this.state.name}" has no provider to decide with`);
     }
     if (this.declaredCapabilities().size > 0) {
-      throw new Error(`"${this.state.name}" holds capabilities, and a decider only decides`);
+      throw new Error(
+        `"${this.state.name}" holds capabilities, and a decider only decides`
+      );
     }
     const message: Message = {
       id: request.id,
@@ -3804,8 +3827,9 @@ export class PersonaInstance {
     // A decision is never replayed (ADR-038 G3): each request is judged anew.
     const cacheKey = options.decision
       ? null
-      : (this.session?.cacheKey(cacheableRequest(provider.name, request, this.state.name)) ??
-        null);
+      : (this.session?.cacheKey(
+          cacheableRequest(provider.name, request, this.state.name)
+        ) ?? null);
     const hit = cacheKey === null ? null : this.session!.cached(cacheKey);
     if (hit !== null) {
       this.emit({
@@ -4805,7 +4829,8 @@ export class TeamInstance {
   ): Promise<Response> {
     const team = this.state.name;
     const strategy = this.state.config.mergeStrategy;
-    const handler = strategy === null ? undefined : this.strategies.get(strategy);
+    const handler =
+      strategy === null ? undefined : this.strategies.get(strategy);
     if (strategy === null || handler === undefined) {
       // `checkedMerge` makes this unreachable through the public surface; a
       // state edited behind its back still fails closed.
@@ -4829,10 +4854,7 @@ export class TeamInstance {
     );
 
     const started = Date.now();
-    const record = (
-      outcome: string,
-      result: CustomMergeOutput | null
-    ): void =>
+    const record = (outcome: string, result: CustomMergeOutput | null): void =>
       this.emit({
         type: 'team:custom-merge',
         team,
@@ -5705,8 +5727,10 @@ export class Runtime {
    * pinned when the workflow is loaded or saved (ADR-038 G5), keyed by the
    * workflow, then by the name as written.
    */
-  private readonly workflowAgents: Map<string, ReadonlyMap<string, AgentDecider>> =
-    new Map();
+  private readonly workflowAgents: Map<
+    string,
+    ReadonlyMap<string, AgentDecider>
+  > = new Map();
   /** Routers, beside the workflows, loaded from the program (ADR-018 D8). */
   private readonly routerDeclarations: Map<string, AST.RouterDeclaration> =
     new Map();
@@ -5817,14 +5841,19 @@ export class Runtime {
     const merged = mergeResolverSources([
       {
         source: 'built-in',
-        resolvers: this.config.builtinResolvers === false ? [] : builtinResolvers(),
+        resolvers:
+          this.config.builtinResolvers === false ? [] : builtinResolvers(),
       },
-      { source: 'project', resolvers: this.config.projectResolvers?.list() ?? [] },
+      {
+        source: 'project',
+        resolvers: this.config.projectResolvers?.list() ?? [],
+      },
       { source: 'host', resolvers: this.config.resolvers?.list() ?? [] },
     ]);
     if (!merged.ok) {
       throw new WorkflowConfigurationError(
-        merged.collisions.map(describeResolverCollision).join('; ') + ' (E_SEMANTIC_109).'
+        merged.collisions.map(describeResolverCollision).join('; ') +
+          ' (E_SEMANTIC_109).'
       );
     }
     this.resolverRegistry = merged.registry;
@@ -6078,7 +6107,10 @@ export class Runtime {
    * changes nothing: a lock is acquired and lifted only by a file.
    */
   lockRefusalFor(
-    targets: { readonly personas: readonly string[]; readonly teams: readonly string[] },
+    targets: {
+      readonly personas: readonly string[];
+      readonly teams: readonly string[];
+    },
     path: string
   ): LockedPersonaError | null {
     for (const name of targets.personas) {
@@ -6236,7 +6268,11 @@ export class Runtime {
         if (this.interfaceDeclarations.has(decl.id.name)) {
           replaced.push(decl.id.name);
         }
-        this.installInterface(decl, lookups.interfaceCapabilities(decl), namespace);
+        this.installInterface(
+          decl,
+          lookups.interfaceCapabilities(decl),
+          namespace
+        );
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
         const name = module.id.parts.map((part) => part.name).join('::');
@@ -6293,16 +6329,20 @@ export class Runtime {
    * `interfaces` — through `implements`, an ancestor's, or an interface's
    * `extends` — by its qualified name.
    */
-  private implementersOf(
-    interfaces: readonly string[]
-  ): readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[] {
+  private implementersOf(interfaces: readonly string[]): readonly {
+    readonly name: string;
+    readonly decl: AST.PersonaDeclaration;
+  }[] {
     const wanted = new Set(interfaces);
     const found: { name: string; decl: AST.PersonaDeclaration }[] = [];
     for (const name of this.personaDeclarations.keys()) {
       const decl = this.declarationFor(name);
       if (!decl) continue;
       const namespace = name.split('::').slice(0, -1).join('::');
-      const reaches = inheritedSources(decl, this.capabilityLookups(namespace)).some(
+      const reaches = inheritedSources(
+        decl,
+        this.capabilityLookups(namespace)
+      ).some(
         (source) =>
           source.kind === 'InterfaceDeclaration' && wanted.has(source.id.name)
       );
@@ -6941,10 +6981,7 @@ export class Runtime {
       );
     }
 
-    const effective = resolveEffectivePersona(
-      decl,
-      this.capabilityLookups('')
-    );
+    const effective = resolveEffectivePersona(decl, this.capabilityLookups(''));
 
     return Ok(
       verifySignature(
@@ -7879,7 +7916,10 @@ export class Runtime {
     const declarations = new Map(capabilities.declarations);
     const handlers = new Map(capabilities.handlers);
     const implementations = new Map(capabilities.implementations);
-    if (sessionSettings.share !== null && sessionSettings.share.publish.length > 0) {
+    if (
+      sessionSettings.share !== null &&
+      sessionSettings.share.publish.length > 0
+    ) {
       // The governed tool of `share { publish }` (ADR-020 D7, decision D13):
       // offered and invoked through the one capability path — the tool policy,
       // the argument and result shapes, the round bound and the audit apply.
@@ -8037,7 +8077,11 @@ export class Runtime {
           'Create one — createRuntime({ audit: createAuditLog({ sink }) }): the audit is the one requirement nothing waives (ADR-030 D23, D24).'
       );
     }
-    const ungated = ungatedWrites(capabilities, effective.access, effective.approvals);
+    const ungated = ungatedWrites(
+      capabilities,
+      effective.access,
+      effective.approvals
+    );
     const unmet = unmetRequirements(risk.level, {
       because: risk.because !== null,
       approval: ungated.length === 0,
@@ -8155,7 +8199,9 @@ export class Runtime {
   private assertAutonomyKeys(statements: readonly AST.Statement[]): void {
     const declared = autonomousPersonasIn(statements);
     if (declared.length > 0 && this.config.allowAutonomous !== true) {
-      throw new WorkflowConfigurationError(autonomyWithoutHostKey(declared[0]!));
+      throw new WorkflowConfigurationError(
+        autonomyWithoutHostKey(declared[0]!)
+      );
     }
     if (
       this.config.allowAutonomous === true &&
@@ -8238,7 +8284,8 @@ export class Runtime {
 
     const agents = new Map<string, AgentDecider>();
     for (const entry of policy.entries) {
-      if (entry.decider?.kind !== 'agent' || agents.has(entry.decider.persona)) continue;
+      if (entry.decider?.kind !== 'agent' || agents.has(entry.decider.persona))
+        continue;
       agents.set(
         entry.decider.persona,
         this.pinAgent(entry.decider.persona, namespace, `Persona "${name}"`, {
@@ -8323,7 +8370,9 @@ export class Runtime {
       const [problem] = ownApproval(level)?.problems ?? [];
       if (problem === undefined) continue;
       const where =
-        level === decl ? '' : ` in the approval it inherits from "${level.id.name}"`;
+        level === decl
+          ? ''
+          : ` in the approval it inherits from "${level.id.name}"`;
       throw new WorkflowConfigurationError(
         `Persona "${name}"${where}: ${problem.message} (${approvalProblemCode(problem, 'block')}). ${problem.fix}.`
       );
@@ -8371,7 +8420,8 @@ export class Runtime {
     }
     if (
       against.workflowPersonas !== null &&
-      (against.workflowPersonas.includes(written) || against.workflowPersonas.includes(key))
+      (against.workflowPersonas.includes(written) ||
+        against.workflowPersonas.includes(key))
     ) {
       throw new WorkflowConfigurationError(
         `${who} names agent(${written}) to approve a step, and "${key}" runs in the same workflow (E_SEMANTIC_121, ADR-038 G1).`
@@ -8439,7 +8489,9 @@ export class Runtime {
     const pinners = this.pinnedBy(name);
     if (pinners.length === 0) return null;
     const pins = [
-      ...[...this.personas.values()].map((instance) => instance.approvalAgentFor(name)),
+      ...[...this.personas.values()].map((instance) =>
+        instance.approvalAgentFor(name)
+      ),
       ...[...this.workflowAgents.values()].flatMap((agents) =>
         [...agents.values()].filter((agent) => agent.persona === name)
       ),
@@ -8461,7 +8513,8 @@ export class Runtime {
   private pinnedBy(persona: string): readonly string[] {
     const by: string[] = [];
     for (const [name, instance] of this.personas) {
-      if (instance.approvalAgents().includes(persona)) by.push(`persona "${name}"`);
+      if (instance.approvalAgents().includes(persona))
+        by.push(`persona "${name}"`);
     }
     for (const [name, agents] of this.workflowAgents) {
       if ([...agents.values()].some((agent) => agent.persona === persona)) {
@@ -8478,7 +8531,9 @@ export class Runtime {
    */
   private approvalAudit(): ApprovalAudit | null {
     const log = this.config.audit;
-    return log ? { intent: (effect, entity, data) => log.intent(effect, entity, data) } : null;
+    return log
+      ? { intent: (effect, entity, data) => log.intent(effect, entity, data) }
+      : null;
   }
 
   /**
@@ -8540,9 +8595,10 @@ export class Runtime {
      * `Searchable::search` is its `search`, ADR-040), a group's top-level
      * declaration.
      */
-    target: (
-      name: string
-    ) => { readonly declaration: AST.CapabilityDeclaration; readonly key: string } | null,
+    target: (name: string) => {
+      readonly declaration: AST.CapabilityDeclaration;
+      readonly key: string;
+    } | null,
     locked = false
   ): void {
     const bound = new Map<HookType, HookBinding>();
@@ -8601,7 +8657,10 @@ export class Runtime {
   private groupHookTarget(
     tool: string,
     namespace: string
-  ): { readonly declaration: AST.CapabilityDeclaration; readonly key: string } | null {
+  ): {
+    readonly declaration: AST.CapabilityDeclaration;
+    readonly key: string;
+  } | null {
     const declaration = this.resolveCapability(tool, namespace);
     return declaration ? { declaration, key: tool } : null;
   }
@@ -8609,15 +8668,21 @@ export class Runtime {
   /** What every persona of a group may invoke — a group has no right of its own. */
   private groupRights(personas: readonly string[]): ReadonlySet<string> {
     const sets = personas.map(
-      (name) => this.personas.get(name)?.grantedCapabilities() ?? new Set<string>()
+      (name) =>
+        this.personas.get(name)?.grantedCapabilities() ?? new Set<string>()
     );
     const [first, ...rest] = sets;
     if (first === undefined) return new Set();
-    return new Set([...first].filter((name) => rest.every((set) => set.has(name))));
+    return new Set(
+      [...first].filter((name) => rest.every((set) => set.has(name)))
+    );
   }
 
   /** The personas of a team, by its loaded members. */
-  private teamPersonaNames(team: string, visiting: Set<string> = new Set()): string[] {
+  private teamPersonaNames(
+    team: string,
+    visiting: Set<string> = new Set()
+  ): string[] {
     if (visiting.has(team)) return [];
     visiting.add(team);
     const instance = this.teams.get(team);
@@ -8672,10 +8737,12 @@ export class Runtime {
     const personas: string[] = [];
     for (const name of new Set(names)) {
       if (this.personas.has(name)) personas.push(name);
-      else if (this.teams.has(name)) personas.push(...this.teamPersonaNames(name));
+      else if (this.teams.has(name))
+        personas.push(...this.teamPersonaNames(name));
       else {
         const nested = this.workflowDeclarations.get(name);
-        if (nested) personas.push(...this.workflowPersonaNames(nested, visiting));
+        if (nested)
+          personas.push(...this.workflowPersonaNames(nested, visiting));
       }
     }
     return [...new Set(personas)];
@@ -8872,9 +8939,15 @@ export class Runtime {
    * children (ADR-010 A1, ADR-040).
    */
   private withImplementers(
-    batch: readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[],
+    batch: readonly {
+      readonly name: string;
+      readonly decl: AST.PersonaDeclaration;
+    }[],
     interfaces: readonly InterfaceReplacement[]
-  ): readonly { readonly name: string; readonly decl: AST.PersonaDeclaration }[] {
+  ): readonly {
+    readonly name: string;
+    readonly decl: AST.PersonaDeclaration;
+  }[] {
     if (interfaces.length === 0) return batch;
     const declared = new Set(batch.map((entry) => entry.name));
     return [
@@ -9184,10 +9257,8 @@ export class Runtime {
     const built = this.withInterfaces(interfaces, () => {
       entries = this.withImplementers(batch.value, interfaces);
       const sourced = this.withSources(entries, () => {
-        const walked = this.prepareBatch(
-          entries,
-          (name, declaredName, decl) =>
-            this.prepareSwap(name, declaredName, decl)
+        const walked = this.prepareBatch(entries, (name, declaredName, decl) =>
+          this.prepareSwap(name, declaredName, decl)
         );
         prepared = walked.swaps;
         pulled = walked.children;
@@ -9277,7 +9348,13 @@ export class Runtime {
     const handoverId = `handover-${generateId()}`;
     let prepared: PreparedHandover;
     try {
-      prepared = this.prepareHandover(from, to, handoverId, new Set([from]), true);
+      prepared = this.prepareHandover(
+        from,
+        to,
+        handoverId,
+        new Set([from]),
+        true
+      );
     } catch (error) {
       return Err(error instanceof Error ? error : new Error(String(error)));
     }
@@ -9289,8 +9366,17 @@ export class Runtime {
       const refused = await this.approveHandovers([prepared.plan]);
       if (refused !== null) return Err(refused);
       try {
-        const again = this.prepareHandover(from, to, handoverId, new Set([from]), true);
-        const changed = this.changedSinceApproval([prepared.plan], [again.plan]);
+        const again = this.prepareHandover(
+          from,
+          to,
+          handoverId,
+          new Set([from]),
+          true
+        );
+        const changed = this.changedSinceApproval(
+          [prepared.plan],
+          [again.plan]
+        );
         if (changed !== null) return Err(changed);
         prepared = again;
       } catch (error) {
@@ -9307,7 +9393,11 @@ export class Runtime {
 
     const fromStats = statsOf(prepared.source.getState());
     const toStats = statsOf(prepared.target.getState());
-    const teams = this.installHandovers([prepared], [prepared.source], [prepared.target]);
+    const teams = this.installHandovers(
+      [prepared],
+      [prepared.source],
+      [prepared.target]
+    );
 
     const handover: Handover = {
       ...prepared.plan,
@@ -9329,7 +9419,13 @@ export class Runtime {
     options: TeamHandoverOptions = {}
   ): Result<TeamHandoverPlan, Error> {
     try {
-      const prepared = this.prepareTeamHandover(from, to, options, 'dry-run', false);
+      const prepared = this.prepareTeamHandover(
+        from,
+        to,
+        options,
+        'dry-run',
+        false
+      );
       return Ok({ ...prepared.plan, moved: prepared.moved.map((m) => m.plan) });
     } catch (error) {
       return Err(error instanceof Error ? error : new Error(String(error)));
@@ -9371,7 +9467,13 @@ export class Runtime {
       const refused = await this.approveHandovers(gated);
       if (refused !== null) return Err(refused);
       try {
-        const again = this.prepareTeamHandover(from, to, options, handoverId, true);
+        const again = this.prepareTeamHandover(
+          from,
+          to,
+          options,
+          handoverId,
+          true
+        );
         const changed = this.changedSinceApproval(
           gated,
           again.moved.map((entry) => entry.plan)
@@ -9415,7 +9517,8 @@ export class Runtime {
       teams,
       durationMs,
     }));
-    for (const member of moved) this.emit({ type: 'persona:handover', ...member });
+    for (const member of moved)
+      this.emit({ type: 'persona:handover', ...member });
 
     const handover: TeamHandover = {
       ...prepared.plan,
@@ -9437,14 +9540,16 @@ export class Runtime {
   ): Promise<HandoverRefusedError | null> {
     for (const plan of plans) {
       if (plan.approval === null) continue;
-      const withinMs = plan.approval.withinMs ?? this.config.approvalWithinMs ?? null;
+      const withinMs =
+        plan.approval.withinMs ?? this.config.approvalWithinMs ?? null;
       const subject = { from: plan.from, to: plan.to, rights: plan.rights };
       const written = plan.approval.decider;
       // `agent(P)` is the source's pinned decider (ADR-038 G5), never one
       // resolved now.
       const agent =
         written?.kind === 'agent'
-          ? (this.personas.get(plan.from)?.approvalAgent(written.persona) ?? null)
+          ? (this.personas.get(plan.from)?.approvalAgent(written.persona) ??
+            null)
           : null;
       const decider: ApprovalDecider | null =
         agent !== null ? { kind: 'agent', persona: agent.persona } : written;
@@ -9488,7 +9593,11 @@ export class Runtime {
   ): HandoverRefusedError | null {
     const digest = (plans: readonly HandoverPlan[]) =>
       approvalSubjectDigest(
-        plans.map((plan) => ({ from: plan.from, to: plan.to, rights: plan.rights }))
+        plans.map((plan) => ({
+          from: plan.from,
+          to: plan.to,
+          rights: plan.rights,
+        }))
       );
     if (digest(approved) === digest(now)) return null;
     const first = approved[0]!;
@@ -9515,10 +9624,20 @@ export class Runtime {
   ): PreparedHandover {
     const source = this.personas.get(from);
     if (!source) {
-      throw new HandoverRefusedError(from, to, 'unknown', `"${from}" is not loaded`);
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'unknown',
+        `"${from}" is not loaded`
+      );
     }
     if (from === to) {
-      throw new HandoverRefusedError(from, to, 'same', 'a persona cannot hand over to itself');
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'same',
+        'a persona cannot hand over to itself'
+      );
     }
 
     // D4.1, the user's decision and the lock's whole point.
@@ -9648,7 +9767,12 @@ export class Runtime {
       );
     }
     if (from === to) {
-      throw new HandoverRefusedError(from, to, 'same', 'a team cannot hand over to itself');
+      throw new HandoverRefusedError(
+        from,
+        to,
+        'same',
+        'a team cannot hand over to itself'
+      );
     }
 
     // D8: a locked member seals its team, or the team would be the way to
@@ -9700,7 +9824,10 @@ export class Runtime {
 
     // One destination receives one transcript: two arriving at the same
     // member would be the silent merge D7 refuses.
-    const destinations = [...kept, ...pairs.map(([, destination]) => destination)];
+    const destinations = [
+      ...kept,
+      ...pairs.map(([, destination]) => destination),
+    ];
     const twice = destinations.find(
       (name, index) => destinations.indexOf(name) !== index
     );
@@ -9718,10 +9845,16 @@ export class Runtime {
       this.prepareHandover(member, destination, handoverId, released, audit)
     );
 
-    const started = toMembers.filter((member) => !destinations.includes(member));
+    const started = toMembers.filter(
+      (member) => !destinations.includes(member)
+    );
     for (const member of started) {
       const instance = this.personas.get(member);
-      if (instance && holdsMemory(instance.getState()) && !released.has(member)) {
+      if (
+        instance &&
+        holdsMemory(instance.getState()) &&
+        !released.has(member)
+      ) {
         throw new HandoverRefusedError(
           from,
           to,
@@ -9734,7 +9867,9 @@ export class Runtime {
     const instances = (names: readonly string[]) =>
       names
         .map((name) => this.personas.get(name))
-        .filter((instance): instance is PersonaInstance => instance !== undefined);
+        .filter(
+          (instance): instance is PersonaInstance => instance !== undefined
+        );
 
     return {
       plan: { from, to, kept, dropped, started },
@@ -9781,12 +9916,14 @@ export class Runtime {
       });
     }
     for (const instance of joining) {
-      if (!instance.getState().active) asRuntime(instance, () => instance.activate());
+      if (!instance.getState().active)
+        asRuntime(instance, () => instance.activate());
     }
 
     const teams = new Set<string>();
     for (const instance of new Set([...leaving, ...joining])) {
-      for (const team of this.refreshTeams(instance.getState().name)) teams.add(team);
+      for (const team of this.refreshTeams(instance.getState().name))
+        teams.add(team);
     }
     return [...teams].sort();
   }
@@ -10507,7 +10644,10 @@ export class Runtime {
           `Workflow "${name}" holds at ${label}: ${problem.message} (${approvalProblemCode(problem, 'step')}). ${problem.fix}.`
         );
       }
-      if (step.decider.kind !== 'ApprovalAgent' && this.config.approvals === undefined) {
+      if (
+        step.decider.kind !== 'ApprovalAgent' &&
+        this.config.approvals === undefined
+      ) {
         throw new WorkflowConfigurationError(
           `Workflow "${name}" holds at ${label} for a human decision, and no approver is registered. ` +
             'Pass createRuntime({ approvals }) — in the CLI, run on an interactive terminal (ADR-031 D28).'
@@ -10702,7 +10842,11 @@ export class Runtime {
           'pass RuntimeConfig.knowledgeStore — shared knowledge lives in the host\u2019s store, never in this process'
       );
     }
-    if (read.memory?.store !== null && read.memory?.store !== undefined && this.config.memoryStore === undefined) {
+    if (
+      read.memory?.store !== null &&
+      read.memory?.store !== undefined &&
+      this.config.memoryStore === undefined
+    ) {
       throw new WorkflowConfigurationError(
         `Persona "${persona}" declares memory { store: disk(…) } and no memory directory was given: ` +
           'pass RuntimeConfig.memoryStore (pcl run and pcl session pass <project>/.pcl/memory)'
@@ -11314,7 +11458,7 @@ function describeCommand(statement: AST.CommandStatement): string {
 function autonomyWithoutHostKey(persona: string): string {
   return (
     `Persona "${persona}" declares autonomous, and this runtime does not allow autonomous personas. ` +
-    'The mode needs two keys — the declaration in the file, and the host\'s createRuntime({ allowAutonomous: true }) ' +
+    "The mode needs two keys — the declaration in the file, and the host's createRuntime({ allowAutonomous: true }) " +
     '(pcl run --allow-autonomous). Turn the second only where no human is meant to approve (ADR-030 D24).'
   );
 }

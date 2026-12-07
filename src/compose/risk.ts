@@ -93,7 +93,10 @@ export function highestRisk(
 ): RiskLevel | null {
   let highest: RiskLevel | null = null;
   for (const level of levels) {
-    if (level !== null && (highest === null || riskRank(level) > riskRank(highest))) {
+    if (
+      level !== null &&
+      (highest === null || riskRank(level) > riskRank(highest))
+    ) {
       highest = level;
     }
   }
@@ -199,7 +202,9 @@ export function ungatedWrites(
           rule.effect === 'allow' &&
           (field.kind !== 'path' || rule.mode === null || rule.mode !== 'read')
       );
-      return allows.length > 0 && allows.every((rule) => gated('rule', rule.name));
+      return (
+        allows.length > 0 && allows.every((rule) => gated('rule', rule.name))
+      );
     });
     if (!byRules) out.push(decl.id.name);
   }
@@ -220,7 +225,9 @@ export function autonomousPersonasIn(
     if (statement.kind === 'PersonaDeclaration') {
       const decl = statement as AST.PersonaDeclaration;
       if (ownAutonomy(decl) !== null) {
-        out.push(namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`);
+        out.push(
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`
+        );
       }
     } else if (statement.kind === 'ModuleDeclaration') {
       const module = statement as AST.ModuleDeclaration;

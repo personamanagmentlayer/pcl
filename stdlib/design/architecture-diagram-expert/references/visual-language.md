@@ -12,12 +12,12 @@ Everything below serves that order. When in doubt, remove rather than add (D7).
 
 ### Direction — one per diagram (D7)
 
-| Diagram | Direction | Why |
-|---|---|---|
-| Context, container, request flows, pipelines | **Left → right** | Matches reading order; wide screens |
-| Layered architecture, deployment nesting, org charts, network tiers (internet → DMZ → internal) | **Top → bottom** | Depth = trust or layer |
-| Sequence | Participants L→R in order of first involvement, time ↓ | Convention |
-| Wardley | Fixed axes | Position carries meaning |
+| Diagram                                                                                         | Direction                                              | Why                                 |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------- |
+| Context, container, request flows, pipelines                                                    | **Left → right**                                       | Matches reading order; wide screens |
+| Layered architecture, deployment nesting, org charts, network tiers (internet → DMZ → internal) | **Top → bottom**                                       | Depth = trust or layer              |
+| Sequence                                                                                        | Participants L→R in order of first involvement, time ↓ | Convention                          |
+| Wardley                                                                                         | Fixed axes                                             | Position carries meaning            |
 
 The initiator sits upstream (left or top). Feedback edges (responses, callbacks, async consumers)
 going "backwards" are fine if few; many backward edges mean the direction or the ranking is wrong.
@@ -54,7 +54,7 @@ cover their arrows. Set `direction` to `LR`, `TB`, `RL` or `BT` in the model.
 - Enclosure (a boundary box) is the strongest grouping cue; use it for real boundaries only: system,
   trust zone, network, region, cluster, account.
 - **Nesting depth ≤ 3** visible levels (e.g. region → network → cluster). Deeper → split the view.
-- Distinguish boundary *kinds* by border style **and** label: archdiagram uses dashed grey (group),
+- Distinguish boundary _kinds_ by border style **and** label: archdiagram uses dashed grey (group),
   dashed red (trust boundary), dashed blue with CIDR (network), solid grey with light fill (region/
   site), dashed light-blue (cluster) — and always writes "[Network: 172.20.8.0/24]" in the title.
 
@@ -75,20 +75,20 @@ cover their arrows. Set `direction` to `LR`, `TB`, `RL` or `BT` in the model.
 
 ### The archdiagram palette (measured)
 
-| Key | Fill | Stroke | Text | Text/fill | Stroke/white |
-|---|---|---|---|---|---|
-| person | `#08427B` | `#052E56` | `#FFFFFF` | 10.12 | 13.71 |
-| system | `#1168BD` | `#0B4884` | `#FFFFFF` | 5.62 | 9.23 |
-| container / database / queue / storage / service | `#2D6DB5` | `#1F4E85` | `#FFFFFF` | 5.29 | 8.44 |
-| component | `#B9D8F5` | `#2D6DB5` | `#0B2545` | 10.41 | 5.29 |
-| external | `#6B6B6B` | `#4A4A4A` | `#FFFFFF` | 5.33 | 8.86 |
-| process / actor / node / device | `#FFFFFF` | `#1F2937` | `#1F2937` | 14.68 | 14.68 |
-| boundary (group) | none | `#4B5563` | `#1F2937` | — | 7.56 |
-| zone (trust boundary) | none | `#B42318` | `#B42318` | — | 6.57 |
-| network | none | `#1F5FA8` | `#1F4E85` | — | 6.44 |
-| region | light fill | `#4B5563` | `#1F2937` | — | 7.56 |
-| cluster | none | `#326CE5` | `#1F4E85` | — | 4.76 |
-| edge | — | `#374151` | `#1F2937` | — | 10.31 |
+| Key                                              | Fill       | Stroke    | Text      | Text/fill | Stroke/white |
+| ------------------------------------------------ | ---------- | --------- | --------- | --------- | ------------ |
+| person                                           | `#08427B`  | `#052E56` | `#FFFFFF` | 10.12     | 13.71        |
+| system                                           | `#1168BD`  | `#0B4884` | `#FFFFFF` | 5.62      | 9.23         |
+| container / database / queue / storage / service | `#2D6DB5`  | `#1F4E85` | `#FFFFFF` | 5.29      | 8.44         |
+| component                                        | `#B9D8F5`  | `#2D6DB5` | `#0B2545` | 10.41     | 5.29         |
+| external                                         | `#6B6B6B`  | `#4A4A4A` | `#FFFFFF` | 5.33      | 8.86         |
+| process / actor / node / device                  | `#FFFFFF`  | `#1F2937` | `#1F2937` | 14.68     | 14.68        |
+| boundary (group)                                 | none       | `#4B5563` | `#1F2937` | —         | 7.56         |
+| zone (trust boundary)                            | none       | `#B42318` | `#B42318` | —         | 6.57         |
+| network                                          | none       | `#1F5FA8` | `#1F4E85` | —         | 6.44         |
+| region                                           | light fill | `#4B5563` | `#1F2937` | —         | 7.56         |
+| cluster                                          | none       | `#326CE5` | `#1F4E85` | —         | 4.76         |
+| edge                                             | —          | `#374151` | `#1F2937` | —         | 10.31        |
 
 The classic C4 blue `#438DD5` with white text measures **3.49:1** — below 4.5:1 for normal text; the
 palette darkens it to `#2D6DB5` (5.29:1). Light fills (component) get a dark stroke so the shape
@@ -99,16 +99,16 @@ edge still clears 3:1 against white.
 Relations with a `category` (e.g. "SQL", "ingress", "secrets", "backup") get their own colour; each
 is ≥ 4.5:1 on white so the edge label can be drawn in the line colour:
 
-| # | Hex | vs white | tldraw name |
-|---|---|---|---|
-| 1 | `#B45309` | 5.02 | orange |
-| 2 | `#6D28D9` | 7.10 | violet |
-| 3 | `#0F766E` | 5.47 | green |
-| 4 | `#BE185D` | 6.04 | red |
-| 5 | `#1D4ED8` | 6.70 | blue |
-| 6 | `#15803D` | 5.02 | light-green |
-| 7 | `#9A3412` | 7.31 | light-red |
-| 8 | `#4338CA` | 7.90 | light-violet |
+| #   | Hex       | vs white | tldraw name  |
+| --- | --------- | -------- | ------------ |
+| 1   | `#B45309` | 5.02     | orange       |
+| 2   | `#6D28D9` | 7.10     | violet       |
+| 3   | `#0F766E` | 5.47     | green        |
+| 4   | `#BE185D` | 6.04     | red          |
+| 5   | `#1D4ED8` | 6.70     | blue         |
+| 6   | `#15803D` | 5.02     | light-green  |
+| 7   | `#9A3412` | 7.31     | light-red    |
+| 8   | `#4338CA` | 7.90     | light-violet |
 
 The protocol is always repeated in the label ("[PostgreSQL :5432]") and the legend lists each
 category — colour is a reading aid, not the carrier (D6). More than ~6 categories stops being
@@ -175,15 +175,15 @@ https://aws.github.io/aws-networking-best-practices/community/conventions/).
 A legend lists **every** visual variable used — shape, fill, border style, line style, arrowhead,
 icon, colour category, numbering — and **nothing unused**.
 
-| Tool | How |
-|---|---|
-| archdiagram | Built from what the model actually uses (`legend_entries()`), with the real shapes as swatches |
-| C4-PlantUML | `SHOW_LEGEND()` as the **last line**; custom tags need `SHOW_LEGEND()`, not `LAYOUT_WITH_LEGEND()` |
-| Structurizr | Key generated in exports |
-| D2 | `legend` container (D2 ≥ 0.7 has diagram legends) or a `near: bottom-center` container |
-| Mermaid flowchart | A `legend` subgraph with one sample node per class, linked with `~~~` |
-| Mermaid C4 / architecture-beta | **No legend support** — put the key in the long description |
-| draw.io | A legend container with sample shapes and lines |
+| Tool                           | How                                                                                                |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- |
+| archdiagram                    | Built from what the model actually uses (`legend_entries()`), with the real shapes as swatches     |
+| C4-PlantUML                    | `SHOW_LEGEND()` as the **last line**; custom tags need `SHOW_LEGEND()`, not `LAYOUT_WITH_LEGEND()` |
+| Structurizr                    | Key generated in exports                                                                           |
+| D2                             | `legend` container (D2 ≥ 0.7 has diagram legends) or a `near: bottom-center` container             |
+| Mermaid flowchart              | A `legend` subgraph with one sample node per class, linked with `~~~`                              |
+| Mermaid C4 / architecture-beta | **No legend support** — put the key in the long description                                        |
+| draw.io                        | A legend container with sample shapes and lines                                                    |
 
 State the arrow semantic in the legend title when it matters: "Legend — arrows show DATA direction"
 (DFD template) vs "arrows point from the initiator" (network views).
@@ -219,13 +219,13 @@ long description. Parallel branches get letters. More than ~9 steps → a sequen
 
 ## 7. Density (D7)
 
-| Signal | Threshold | Action |
-|---|---|---|
-| Elements | > ~20 | Split by scope (one service per diagram) or level |
-| Crossings | > ~3 after reordering | Re-rank, change direction, or split |
-| Edge labels > 6 words | — | Move detail to the long description / flow matrix |
-| Nesting | > 3 levels | Separate deployment and network views |
-| Colour categories | > 6 | Merge categories or split |
+| Signal                | Threshold             | Action                                            |
+| --------------------- | --------------------- | ------------------------------------------------- |
+| Elements              | > ~20                 | Split by scope (one service per diagram) or level |
+| Crossings             | > ~3 after reordering | Re-rank, change direction, or split               |
+| Edge labels > 6 words | —                     | Move detail to the long description / flow matrix |
+| Nesting               | > 3 levels            | Separate deployment and network views             |
+| Colour categories     | > 6                   | Merge categories or split                         |
 
 No official C4 maximum exists; ~20 is a working limit (audit SEM005). Shrinking text to fit is never
 the fix.
@@ -253,10 +253,10 @@ A diagram is a **complex image** (https://www.w3.org/WAI/tutorials/images/comple
 ## 9. Sketch vs formal
 
 | Use a **sketch** look (Excalidraw roughness 1, tldraw `draw` font, Mermaid `look: handDrawn`, D2 `--sketch`) when… | Use a **formal** look (Excalidraw roughness 0, sans fonts, classic look) when… |
-|---|---|
-| The design is tentative and you want critique | The diagram is a record (ADR, arc42, audit) |
-| Workshops, event storming, whiteboarding | Operational docs, runbooks, compliance |
-| You want readers to feel free to redraw | Precision matters (ports, CIDRs, versions) |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| The design is tentative and you want critique                                                                      | The diagram is a record (ADR, arc42, audit)                                    |
+| Workshops, event storming, whiteboarding                                                                           | Operational docs, runbooks, compliance                                         |
+| You want readers to feel free to redraw                                                                            | Precision matters (ports, CIDRs, versions)                                     |
 
 A sketch look on a decided architecture signals "not final" — misleading. A formal look on a
 brainstorm discourages input. archdiagram emits Excalidraw with `roughness: 0` and tldraw with

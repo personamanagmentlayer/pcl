@@ -27,7 +27,10 @@ import {
   type ResolverVerdict,
   type ResourceResolver,
 } from '../access/resolver-registry';
-import { builtinResolverKinds, DEFAULT_RESOLVER_TIMEOUT_MS } from '../access/vocabulary';
+import {
+  builtinResolverKinds,
+  DEFAULT_RESOLVER_TIMEOUT_MS,
+} from '../access/vocabulary';
 import {
   CapabilityImplementationError,
   type CapabilityImplementationFailure,

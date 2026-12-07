@@ -20,13 +20,20 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
-export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+export const REPO_ROOT = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../..'
+);
 export const GRAMMAR_DIR = resolve(REPO_ROOT, 'extensions/tree-sitter-pcl');
 
 export type Rule =
   | { type: 'SEQ' | 'CHOICE'; members: Rule[] }
   | { type: 'REPEAT' | 'REPEAT1' | 'TOKEN' | 'IMMEDIATE_TOKEN'; content: Rule }
-  | { type: 'PREC' | 'PREC_LEFT' | 'PREC_RIGHT' | 'PREC_DYNAMIC'; value: number; content: Rule }
+  | {
+      type: 'PREC' | 'PREC_LEFT' | 'PREC_RIGHT' | 'PREC_DYNAMIC';
+      value: number;
+      content: Rule;
+    }
   | { type: 'FIELD'; name: string; content: Rule }
   | { type: 'ALIAS'; content: Rule; named: boolean; value: string }
   | { type: 'STRING'; value: string }
@@ -54,7 +61,8 @@ interface GrammarInput {
 
 function normalize(value: unknown): Rule {
   if (typeof value === 'string') return { type: 'STRING', value };
-  if (Object.prototype.toString.call(value) === "[object RegExp]") return { type: 'PATTERN', value: (value as RegExp).source };
+  if (Object.prototype.toString.call(value) === '[object RegExp]')
+    return { type: 'PATTERN', value: (value as RegExp).source };
   if (value && typeof value === 'object' && 'type' in value) {
     return value as Rule;
   }
@@ -84,7 +92,10 @@ function dsl() {
   });
 
   const token = Object.assign(
-    (content: unknown): Rule => ({ type: 'TOKEN', content: normalize(content) }),
+    (content: unknown): Rule => ({
+      type: 'TOKEN',
+      content: normalize(content),
+    }),
     {
       immediate: (content: unknown): Rule => ({
         type: 'IMMEDIATE_TOKEN',
@@ -124,14 +135,26 @@ function dsl() {
     alias: (content: unknown, target: unknown): Rule => {
       const t = normalize(target);
       return t.type === 'SYMBOL'
-        ? { type: 'ALIAS', content: normalize(content), named: true, value: t.name }
-        : { type: 'ALIAS', content: normalize(content), named: false, value: (t as { value: string }).value };
+        ? {
+            type: 'ALIAS',
+            content: normalize(content),
+            named: true,
+            value: t.name,
+          }
+        : {
+            type: 'ALIAS',
+            content: normalize(content),
+            named: false,
+            value: (t as { value: string }).value,
+          };
     },
     blank: (): Rule => ({ type: 'BLANK' }),
   };
 }
 
-export function loadGrammar(path = resolve(GRAMMAR_DIR, 'grammar.js')): GrammarModel {
+export function loadGrammar(
+  path = resolve(GRAMMAR_DIR, 'grammar.js')
+): GrammarModel {
   const source = readFileSync(path, 'utf8');
   const holder: { exports?: GrammarInput } = {};
 
@@ -153,12 +176,16 @@ export function loadGrammar(path = resolve(GRAMMAR_DIR, 'grammar.js')): GrammarM
     rules.set(name, normalize(fn($)));
   }
 
-  const word = input.word ? (normalize(input.word($)) as { name?: string }).name ?? null : null;
+  const word = input.word
+    ? ((normalize(input.word($)) as { name?: string }).name ?? null)
+    : null;
   const extras = input.extras ? input.extras($).map(normalize) : [];
   const conflicts = input.conflicts
-    ? input.conflicts($).map((group) =>
-        group.map((symbol) => (symbol as { name: string }).name)
-      )
+    ? input
+        .conflicts($)
+        .map((group) =>
+          group.map((symbol) => (symbol as { name: string }).name)
+        )
     : [];
 
   return { name: input.name, word, rules, extras, conflicts };
@@ -211,7 +238,9 @@ export function stringLiterals(model: GrammarModel): Set<string> {
 
 /** Names of the visible (non-underscore) rules. */
 export function namedRules(model: GrammarModel): Set<string> {
-  return new Set([...model.rules.keys()].filter((name) => !name.startsWith('_')));
+  return new Set(
+    [...model.rules.keys()].filter((name) => !name.startsWith('_'))
+  );
 }
 
 /**

@@ -27,7 +27,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ACCESS_PREDICATES } from '../../src/access/vocabulary';
-import { KEYWORDS, RESERVED, TokenType, tokenize, type Token } from '../../src/lexer';
+import {
+  KEYWORDS,
+  RESERVED,
+  TokenType,
+  tokenize,
+  type Token,
+} from '../../src/lexer';
 import { parse } from '../../src/parser';
 import {
   reachableFrom as reachableRules,
@@ -113,7 +119,8 @@ function piecesOf(tokens: readonly Token[]): Piece[] {
   tokens.forEach((token, origin) => {
     if (token.type === TokenType.EOF) return;
     if (SPLIT_ANGLE.has(token.type)) {
-      for (const char of token.value) pieces.push({ token, value: char, origin });
+      for (const char of token.value)
+        pieces.push({ token, value: char, origin });
     } else {
       pieces.push({ token, value: token.value, origin });
     }
@@ -285,7 +292,9 @@ describe('pcl.ebnf is well-formed', () => {
 
   it('has no rule unreachable from its roots', () => {
     const reached = reachableFrom(ROOTS);
-    expect([...GRAMMAR.keys()].filter((name) => !reached.has(name))).toEqual([]);
+    expect([...GRAMMAR.keys()].filter((name) => !reached.has(name))).toEqual(
+      []
+    );
   });
 
   it('keeps the token-level grammar off the character-level rules', () => {
@@ -300,7 +309,12 @@ describe('pcl.ebnf is well-formed', () => {
     const classes = [...GRAMMAR.entries()]
       .filter(([, body]) => body.t === 'special')
       .map(([name]) => name)
-      .filter((name) => !['source_character', 'line_terminator', 'ascii_letter'].includes(name));
+      .filter(
+        (name) =>
+          !['source_character', 'line_terminator', 'ascii_letter'].includes(
+            name
+          )
+      );
     expect(classes.sort()).toEqual(Object.keys(TOKEN_CLASSES).sort());
   });
 });
@@ -350,7 +364,9 @@ describe('the closed vocabularies of pcl.ebnf are the source code’s', () => {
     'constraint operator %s parses to itself',
     (op) => {
       const value = op === 'in' ? '["a"]' : '"a"';
-      const parsed = parse(`persona P {\n  intent: "p"\n  constraints { tone ${op} ${value} }\n}`);
+      const parsed = parse(
+        `persona P {\n  intent: "p"\n  constraints { tone ${op} ${value} }\n}`
+      );
       if (!parsed.ok) throw new Error('parse() is expected to return Ok');
       expect(parsed.value.errors).toEqual([]);
     }
@@ -405,7 +421,10 @@ describe('pcl.ebnf recognizes what the parser and the analyzer accept', () => {
     if (!verdict.parses) return;
 
     if (!verdict.hasCommand) {
-      expect(recognizes('parsed_file', pieces), 'parsed, so in parsed_file').toBe(true);
+      expect(
+        recognizes('parsed_file', pieces),
+        'parsed, so in parsed_file'
+      ).toBe(true);
     }
     const refused = [...verdict.codes].filter((c) => FORM_REFUSALS.has(c));
     if (refused.length > 0) {
@@ -414,7 +433,9 @@ describe('pcl.ebnf recognizes what the parser and the analyzer accept', () => {
         `refused as a form (${refused.join(', ')}), so not in pcl_file`
       ).toBe(false);
     } else if (![...verdict.codes].some((c) => MAY_NARROW.has(c))) {
-      expect(recognizes('pcl_file', pieces), 'compiles, so in pcl_file').toBe(true);
+      expect(recognizes('pcl_file', pieces), 'compiles, so in pcl_file').toBe(
+        true
+      );
     }
   });
 });
@@ -439,20 +460,61 @@ const ACCEPTED: readonly (readonly [string, string])[] = [
   ['tuple and array', 'type T = [String, Int]\ntype U = (String | Int)[]'],
   ['interface', 'interface Reviewer { intent: String\n verify { secrets } }'],
   ['enum', 'enum Level { Low, High }'],
-  ['capability', 'capability Search { description: "s"\n input { q: String }\n output { hits: Array<String> } }'],
-  ['team', `${PERSONAS}team T { members: [A, B, 3 x A]\n merge: debate\n topic: "plan"\n timeout: 45s }`],
-  ['team weights', `${PERSONAS}team T { members: [A, B]\n merge: weighted\n weights { A: 0.6  B: 0.4 } }`],
-  ['team quorum and conflict', `${PERSONAS}team T { members: [A, B]\n merge: vote\n quorum: 2/2\n conflict: A > B }`],
-  ['team delegate', `${PERSONAS}team T { members: [A, B]\n delegate { billing: A, "tech support": B } }`],
-  ['merge with arguments', `${PERSONAS}team T { members: [A, B]\n merge: debate(rounds: 3) }`],
-  ['router', `${PERSONAS}router R { rules: [ { topic: "x", tags: ["a", "b"], route: A } ] fallback: B }`],
-  ['workflow operators', `${PERSONAS}workflow W { steps: (A || B) -> merge(consensus) ~> A >>> B }`],
-  ['bounded feedback', `${PERSONAS}workflow W { steps: (A <->(3) B) <->(2) A }`],
-  ['loops', `${PERSONAS}workflow W { input: String\n steps: loop A times 3 -> loop B until isEmpty(result) }`],
-  ['if step', `${PERSONAS}workflow W { input: String\n steps: if isEmpty(input) then A else B }`],
-  ['workflow policies', `${PERSONAS}workflow W { input: String\n when: !isEmpty(input)\n timeout: 5m\n retry: { count: 2, delay: 1s, backoff: exponential, jitter: true }\n fallback: B\n on_failure: escalate(B, 2)\n steps: A }`],
-  ['gates, route, approval', `${PERSONAS}router R { rules: [ { topic: "x", route: A } ] fallback: B }\nworkflow W {\n gates { tests: "typescript.test" }\n request { topic: "x" }\n steps: A -> gate(tests) -> route(R) -> approval("ship it", 30m, role("release-manager"))\n}`],
-  ['persona governance', `capability Search { description: "s"\n input { q: String }\n output { hits: Array<String> } }
+  [
+    'capability',
+    'capability Search { description: "s"\n input { q: String }\n output { hits: Array<String> } }',
+  ],
+  [
+    'team',
+    `${PERSONAS}team T { members: [A, B, 3 x A]\n merge: debate\n topic: "plan"\n timeout: 45s }`,
+  ],
+  [
+    'team weights',
+    `${PERSONAS}team T { members: [A, B]\n merge: weighted\n weights { A: 0.6  B: 0.4 } }`,
+  ],
+  [
+    'team quorum and conflict',
+    `${PERSONAS}team T { members: [A, B]\n merge: vote\n quorum: 2/2\n conflict: A > B }`,
+  ],
+  [
+    'team delegate',
+    `${PERSONAS}team T { members: [A, B]\n delegate { billing: A, "tech support": B } }`,
+  ],
+  [
+    'merge with arguments',
+    `${PERSONAS}team T { members: [A, B]\n merge: debate(rounds: 3) }`,
+  ],
+  [
+    'router',
+    `${PERSONAS}router R { rules: [ { topic: "x", tags: ["a", "b"], route: A } ] fallback: B }`,
+  ],
+  [
+    'workflow operators',
+    `${PERSONAS}workflow W { steps: (A || B) -> merge(consensus) ~> A >>> B }`,
+  ],
+  [
+    'bounded feedback',
+    `${PERSONAS}workflow W { steps: (A <->(3) B) <->(2) A }`,
+  ],
+  [
+    'loops',
+    `${PERSONAS}workflow W { input: String\n steps: loop A times 3 -> loop B until isEmpty(result) }`,
+  ],
+  [
+    'if step',
+    `${PERSONAS}workflow W { input: String\n steps: if isEmpty(input) then A else B }`,
+  ],
+  [
+    'workflow policies',
+    `${PERSONAS}workflow W { input: String\n when: !isEmpty(input)\n timeout: 5m\n retry: { count: 2, delay: 1s, backoff: exponential, jitter: true }\n fallback: B\n on_failure: escalate(B, 2)\n steps: A }`,
+  ],
+  [
+    'gates, route, approval',
+    `${PERSONAS}router R { rules: [ { topic: "x", route: A } ] fallback: B }\nworkflow W {\n gates { tests: "typescript.test" }\n request { topic: "x" }\n steps: A -> gate(tests) -> route(R) -> approval("ship it", 30m, role("release-manager"))\n}`,
+  ],
+  [
+    'persona governance',
+    `capability Search { description: "s"\n input { q: String }\n output { hits: Array<String> } }
 persona R {
   intent: "r"
   risk: high because "writes to production"
@@ -469,10 +531,20 @@ persona R {
   skills { "review" }
   tags { security }
   lock: "production seal"
-}`],
-  ['override fn', 'interface I { fn s(q: String) -> { r: String } }\npersona P implements I { intent: "p"\n override fn s(q: String) -> { r: String } }'],
-  ['inline lists', 'persona L { intent: "l"\n skills: ["a", "b"]\n constraints: ["c"]\n tags: ["t"] }'],
-  ['skill', 'skill S { instructions: "x"\n tools: ["Read"]\n constraints { "be brief" }\n examples: [ { description: "d", code: "c" } ] }'],
+}`,
+  ],
+  [
+    'override fn',
+    'interface I { fn s(q: String) -> { r: String } }\npersona P implements I { intent: "p"\n override fn s(q: String) -> { r: String } }',
+  ],
+  [
+    'inline lists',
+    'persona L { intent: "l"\n skills: ["a", "b"]\n constraints: ["c"]\n tags: ["t"] }',
+  ],
+  [
+    'skill',
+    'skill S { instructions: "x"\n tools: ["Read"]\n constraints { "be brief" }\n examples: [ { description: "d", code: "c" } ] }',
+  ],
 ];
 
 /** Forms the parser reads and the analyzer refuses, with the code it gives. */
@@ -481,32 +553,116 @@ const REFUSED: readonly (readonly [string, string, string])[] = [
   ['try/catch', 'try { a() } catch (e) { b() }', 'E_SEMANTIC_063'],
   ['let', 'let x = 1', 'E_SEMANTIC_064'],
   ['bare expression', 'f(1)', 'E_SEMANTIC_063'],
-  ['ternary value', 'persona Z { intent: "z"\n tone: a ? "x" : "y" }', 'E_SEMANTIC_063'],
+  [
+    'ternary value',
+    'persona Z { intent: "z"\n tone: a ? "x" : "y" }',
+    'E_SEMANTIC_063',
+  ],
   ['arrow value', 'persona Z { intent: "z"\n f: (x) => x }', 'E_SEMANTIC_063'],
   ['match', 'match x { 1 => a, _ => b }', 'E_SEMANTIC_063'],
-  ['call step', `${PERSONAS}workflow W { steps: A -> Foo(1) }`, 'E_SEMANTIC_063'],
-  ['break step', `${PERSONAS}workflow W { steps: A -> break }`, 'E_SEMANTIC_022'],
-  ['unbounded loop', `${PERSONAS}workflow W { steps: loop A }`, 'E_SEMANTIC_011'],
-  ['unbounded feedback', `${PERSONAS}workflow W { steps: A <-> B }`, 'E_SEMANTIC_011'],
-  ['hook body', 'persona H { intent: "h"\n @onActivate { foo() } }', 'E_SEMANTIC_075'],
-  ['fn body', 'fn scan(url: String) -> { n: Int } { return 1 }', 'E_SEMANTIC_060'],
+  [
+    'call step',
+    `${PERSONAS}workflow W { steps: A -> Foo(1) }`,
+    'E_SEMANTIC_063',
+  ],
+  [
+    'break step',
+    `${PERSONAS}workflow W { steps: A -> break }`,
+    'E_SEMANTIC_022',
+  ],
+  [
+    'unbounded loop',
+    `${PERSONAS}workflow W { steps: loop A }`,
+    'E_SEMANTIC_011',
+  ],
+  [
+    'unbounded feedback',
+    `${PERSONAS}workflow W { steps: A <-> B }`,
+    'E_SEMANTIC_011',
+  ],
+  [
+    'hook body',
+    'persona H { intent: "h"\n @onActivate { foo() } }',
+    'E_SEMANTIC_075',
+  ],
+  [
+    'fn body',
+    'fn scan(url: String) -> { n: Int } { return 1 }',
+    'E_SEMANTIC_060',
+  ],
   ['priv', 'priv persona Q { intent: "q" }', 'E_SEMANTIC_106'],
-  ['override on a top-level fn', 'override fn s(q: String) -> { r: String }', 'E_SEMANTIC_133'],
-  ['override on an interface fn', 'interface I { override fn s(q: String) -> { r: String } }', 'E_SEMANTIC_133'],
-  ['override on a property', 'persona Q { override intent: "q" }', 'E_SEMANTIC_106'],
+  [
+    'override on a top-level fn',
+    'override fn s(q: String) -> { r: String }',
+    'E_SEMANTIC_133',
+  ],
+  [
+    'override on an interface fn',
+    'interface I { override fn s(q: String) -> { r: String } }',
+    'E_SEMANTIC_133',
+  ],
+  [
+    'override on a property',
+    'persona Q { override intent: "q" }',
+    'E_SEMANTIC_106',
+  ],
   ['default import', 'import A from "./x.pcl"', 'E_SEMANTIC_114'],
-  ['export default', 'export default persona Q { intent: "q" }', 'E_SEMANTIC_114'],
-  ['merge configuration', `${PERSONAS}team T { members: [A, B]\n merge: { mode: debate } }`, 'E_SEMANTIC_081'],
+  [
+    'export default',
+    'export default persona Q { intent: "q" }',
+    'E_SEMANTIC_114',
+  ],
+  [
+    'merge configuration',
+    `${PERSONAS}team T { members: [A, B]\n merge: { mode: debate } }`,
+    'E_SEMANTIC_081',
+  ],
   // ADR-039: parsed so the refusal carries the span, and refused by the analyzer.
-  ['a decorator on a persona', '@deprecated("x") persona Q { intent: "q" }', 'E_SEMANTIC_124'],
-  ['a decorator on a member', 'persona Q { @secret intent: "q" }', 'E_SEMANTIC_124'],
-  ['a misspelt hook before a member', 'persona Q {\n @onActivte(notify)\n intent: "q" }', 'E_SEMANTIC_124'],
-  ['a decorator on a fn parameter', 'fn f(@x q: String) -> { r: String }', 'E_SEMANTIC_124'],
-  ['type parameters on a persona', 'persona Q<T> { intent: "q" }', 'E_SEMANTIC_125'],
-  ['type parameters on a team', `${PERSONAS}team T<X> { members: [A] }`, 'E_SEMANTIC_125'],
-  ['type parameters on an interface', 'interface I<T> { intent: String }', 'E_SEMANTIC_125'],
-  ['type arguments on extends', `${PERSONAS}persona Q extends A<String> { intent: "q" }`, 'E_SEMANTIC_125'],
-  ['type arguments on requires', 'skill S { instructions: "x" }\npersona Q requires(S<Int>) { intent: "q" }', 'E_SEMANTIC_125'],
+  [
+    'a decorator on a persona',
+    '@deprecated("x") persona Q { intent: "q" }',
+    'E_SEMANTIC_124',
+  ],
+  [
+    'a decorator on a member',
+    'persona Q { @secret intent: "q" }',
+    'E_SEMANTIC_124',
+  ],
+  [
+    'a misspelt hook before a member',
+    'persona Q {\n @onActivte(notify)\n intent: "q" }',
+    'E_SEMANTIC_124',
+  ],
+  [
+    'a decorator on a fn parameter',
+    'fn f(@x q: String) -> { r: String }',
+    'E_SEMANTIC_124',
+  ],
+  [
+    'type parameters on a persona',
+    'persona Q<T> { intent: "q" }',
+    'E_SEMANTIC_125',
+  ],
+  [
+    'type parameters on a team',
+    `${PERSONAS}team T<X> { members: [A] }`,
+    'E_SEMANTIC_125',
+  ],
+  [
+    'type parameters on an interface',
+    'interface I<T> { intent: String }',
+    'E_SEMANTIC_125',
+  ],
+  [
+    'type arguments on extends',
+    `${PERSONAS}persona Q extends A<String> { intent: "q" }`,
+    'E_SEMANTIC_125',
+  ],
+  [
+    'type arguments on requires',
+    'skill S { instructions: "x" }\npersona Q requires(S<Int>) { intent: "q" }',
+    'E_SEMANTIC_125',
+  ],
 ];
 
 /** Token sequences the parser refuses outright. */
@@ -515,18 +671,42 @@ const UNPARSED: readonly (readonly [string, string])[] = [
   ['a function type', 'type F = (x: Int) -> String'],
   ['keyof', 'type K = keyof Config'],
   ['a float literal type', 'type F = 1.5'],
-  ['is as a constraint operator', 'persona P { intent: "p"\n constraints { tone is "x" } }'],
+  [
+    'is as a constraint operator',
+    'persona P { intent: "p"\n constraints { tone is "x" } }',
+  ],
   ['a property without a value', 'persona P { intent }'],
   ['a quoted persona name', 'persona "My Persona" { intent: "p" }'],
-  ['a unit-less duration', 'persona A { intent: "a" }\nworkflow W { timeout: 30\n steps: A }'],
+  [
+    'a unit-less duration',
+    'persona A { intent: "a" }\nworkflow W { timeout: 30\n steps: A }',
+  ],
   // ADR-039: refused by the parser itself, with their own codes.
-  ['a nested persona (E_SEMANTIC_126)', 'persona O { intent: "o"\n persona I { intent: "i" } }'],
-  ['a #Name value (E_SEMANTIC_127)', `${PERSONAS}persona Q { intent: "q"\n backup: #A }`],
+  [
+    'a nested persona (E_SEMANTIC_126)',
+    'persona O { intent: "o"\n persona I { intent: "i" } }',
+  ],
+  [
+    'a #Name value (E_SEMANTIC_127)',
+    `${PERSONAS}persona Q { intent: "q"\n backup: #A }`,
+  ],
   ['a #Name member (E_SEMANTIC_127)', `${PERSONAS}team T { members: [#A] }`],
-  ['a skills @ref (E_SEMANTIC_128)', 'persona Q { intent: "q"\n skills { @lib::review } }'],
-  ['a decorator before "}" (E_SEMANTIC_124)', 'persona Q { intent: "q"\n @onActivte(notify) }'],
-  ['a decorator on skills { } (E_SEMANTIC_124)', 'persona Q { intent: "q"\n @x skills { "a" } }'],
-  ['a modifier on skills { } (E_SEMANTIC_132)', 'persona Q { intent: "q"\n override skills { "a" } }'],
+  [
+    'a skills @ref (E_SEMANTIC_128)',
+    'persona Q { intent: "q"\n skills { @lib::review } }',
+  ],
+  [
+    'a decorator before "}" (E_SEMANTIC_124)',
+    'persona Q { intent: "q"\n @onActivte(notify) }',
+  ],
+  [
+    'a decorator on skills { } (E_SEMANTIC_124)',
+    'persona Q { intent: "q"\n @x skills { "a" } }',
+  ],
+  [
+    'a modifier on skills { } (E_SEMANTIC_132)',
+    'persona Q { intent: "q"\n override skills { "a" } }',
+  ],
 ];
 
 describe('probes', () => {
@@ -534,7 +714,9 @@ describe('probes', () => {
     const verdict = verdictOf(source);
     expect(verdict.parses, 'the parser accepts it').toBe(true);
     expect(
-      [...verdict.codes].filter((c) => FORM_REFUSALS.has(c) || MAY_NARROW.has(c)),
+      [...verdict.codes].filter(
+        (c) => FORM_REFUSALS.has(c) || MAY_NARROW.has(c)
+      ),
       'the analyzer refuses no form of it'
     ).toEqual([]);
     expect(recognizes('pcl_file', tokensOf(source)!)).toBe(true);
@@ -546,7 +728,9 @@ describe('probes', () => {
     expect([...verdict.codes]).toContain(code);
     const pieces = tokensOf(source)!;
     expect(recognizes('pcl_file', pieces), 'not in the language').toBe(false);
-    expect(recognizes('parsed_file', pieces), 'in what the parser reads').toBe(true);
+    expect(recognizes('parsed_file', pieces), 'in what the parser reads').toBe(
+      true
+    );
   });
 
   it.each(UNPARSED)('unparsed: %s', (_name, source) => {

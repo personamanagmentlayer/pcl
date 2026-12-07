@@ -237,7 +237,10 @@ export class HookRunner {
       }
       const badResult = validateShape(binding.declaration.output, result);
       if (badResult.length > 0) {
-        return record('invalid-result', badResult.map(describeViolation).join('; '));
+        return record(
+          'invalid-result',
+          badResult.map(describeViolation).join('; ')
+        );
       }
       return record('served', null, result);
     } catch (error) {
@@ -257,13 +260,31 @@ type Fired = readonly [HookEntityKind, string, HookType, HookPayload];
 function hooksOf(event: RuntimeEvent): readonly Fired[] {
   switch (event.type) {
     case 'persona:activated':
-      return [['persona', event.persona.name, 'onActivate', { persona: event.persona.name }]];
+      return [
+        [
+          'persona',
+          event.persona.name,
+          'onActivate',
+          { persona: event.persona.name },
+        ],
+      ];
     case 'persona:deactivated':
-      return [['persona', event.persona.name, 'onDeactivate', { persona: event.persona.name }]];
+      return [
+        [
+          'persona',
+          event.persona.name,
+          'onDeactivate',
+          { persona: event.persona.name },
+        ],
+      ];
     case 'persona:spawned':
-      return [['persona', event.persona, 'onSpawn', { persona: event.persona }]];
+      return [
+        ['persona', event.persona, 'onSpawn', { persona: event.persona }],
+      ];
     case 'persona:despawned':
-      return [['persona', event.persona, 'onDespawn', { persona: event.persona }]];
+      return [
+        ['persona', event.persona, 'onDespawn', { persona: event.persona }],
+      ];
     case 'persona:response':
       return [
         [

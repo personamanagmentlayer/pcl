@@ -33,7 +33,8 @@ const at = (error: PCLError | undefined): string =>
 /** The line and column of the first occurrence of `needle` in `source`. */
 function locate(source: string, needle: string, occurrence = 1): string {
   let index = -1;
-  for (let i = 0; i < occurrence; i++) index = source.indexOf(needle, index + 1);
+  for (let i = 0; i < occurrence; i++)
+    index = source.indexOf(needle, index + 1);
   if (index < 0) throw new Error(`"${needle}" not in source`);
   const before = source.slice(0, index).split('\n');
   return `${before.length}:${before[before.length - 1]!.length + 1}`;
@@ -57,7 +58,10 @@ const FETCH = `capability Fetch {
 }
 `;
 
-const persona = (body: string, capabilities = '[ReadFile]') => `persona Assistant {
+const persona = (
+  body: string,
+  capabilities = '[ReadFile]'
+) => `persona Assistant {
   intent: "Help"
   capabilities: ${capabilities}
 ${body}
@@ -113,10 +117,14 @@ describe('a well-formed access block passes', () => {
 describe('E_SEMANTIC_066 — a resource nobody governs, a rule governing nothing', () => {
   it('refuses a Path argument with no path block, on the capability reference', () => {
     const source =
-      FETCH + READ + persona(`  access { url { allow host "a.com" } }`, '[ReadFile, Fetch]');
+      FETCH +
+      READ +
+      persona(`  access { url { allow host "a.com" } }`, '[ReadFile, Fetch]');
     const errors = check(source).filter((e) => e.code === 'E_SEMANTIC_066');
     expect(errors).toHaveLength(1);
-    expect(errors[0]!.message).toMatch(/takes path: Path<read>.*declares no path access/);
+    expect(errors[0]!.message).toMatch(
+      /takes path: Path<read>.*declares no path access/
+    );
     expect(at(errors[0])).toBe(locate(source, 'ReadFile, Fetch]'));
   });
 
@@ -175,7 +183,9 @@ persona Child extends Base {
 
 describe('E_SEMANTIC_067 — an allow rule that can never fire', () => {
   it('refuses an allow a deny wholly covers, on the allow rule', () => {
-    const source = READ + persona(`  access {
+    const source =
+      READ +
+      persona(`  access {
     path {
       platform: posix
       deny under "/srv"
@@ -189,7 +199,9 @@ describe('E_SEMANTIC_067 — an allow rule that can never fire', () => {
   });
 
   it('does not fire when the deny only narrows it', () => {
-    const source = READ + persona(`  access {
+    const source =
+      READ +
+      persona(`  access {
     path {
       platform: posix
       deny under "/srv/project/.git"
@@ -202,13 +214,16 @@ describe('E_SEMANTIC_067 — an allow rule that can never fire', () => {
 
 describe('E_SEMANTIC_068 — two rules, one name', () => {
   it('refuses the second, on its name', () => {
-    const source = READ + FETCH + persona(
-      `  access {
+    const source =
+      READ +
+      FETCH +
+      persona(
+        `  access {
     path { platform: posix  allow read under "/a" as same }
     url { allow host "a.com" as same }
   }`,
-      '[ReadFile, Fetch]'
-    );
+        '[ReadFile, Fetch]'
+      );
     const errors = check(source);
     expect(codes(errors)).toEqual(['E_SEMANTIC_068']);
     expect(at(errors[0])).toBe(locate(source, 'same', 2));
@@ -217,7 +232,9 @@ describe('E_SEMANTIC_068 — two rules, one name', () => {
 
 describe('E_SEMANTIC_069 — a pattern outside the linear subset', () => {
   it('names the construct, offers a glob, and points at the clause', () => {
-    const source = READ + persona(`  access {
+    const source =
+      READ +
+      persona(`  access {
     path { platform: posix  allow read matches "^/srv/(a+)+$" }
   }`);
     const errors = check(source);
@@ -228,7 +245,9 @@ describe('E_SEMANTIC_069 — a pattern outside the linear subset', () => {
   });
 
   it.each(['^(a)\\\\1$', '^(?=a)a$', 'srv'])('refuses %s', (pattern) => {
-    const source = READ + persona(`  access {
+    const source =
+      READ +
+      persona(`  access {
     path { platform: posix  allow read matches "${pattern}" }
   }`);
     expect(codes(check(source))).toEqual(['E_SEMANTIC_069']);
@@ -237,38 +256,45 @@ describe('E_SEMANTIC_069 — a pattern outside the linear subset', () => {
 
 describe('E_SEMANTIC_070 — a containment claim with no resolver', () => {
   it('refuses a write rule without resolve_with, on the rule', () => {
-    const source = WRITE + persona(
-      `  access {
+    const source =
+      WRITE +
+      persona(
+        `  access {
     path { platform: posix  allow write under "/srv/out" }
   }`,
-      '[WriteFile]'
-    );
+        '[WriteFile]'
+      );
     const errors = check(source);
     expect(codes(errors)).toEqual(['E_SEMANTIC_070']);
     expect(at(errors[0])).toBe(locate(source, 'allow write'));
   });
 
   it('refuses deny private_networks without resolve_with', () => {
-    const source = FETCH + persona(
-      `  access {
+    const source =
+      FETCH +
+      persona(
+        `  access {
     url { allow host "a.com"  deny private_networks }
   }`,
-      '[Fetch]'
-    );
+        '[Fetch]'
+      );
     expect(codes(check(source))).toEqual(['E_SEMANTIC_070']);
   });
 
   it('does not fire on a read rule, nor once the resolver is named', () => {
-    const source = WRITE + READ + persona(
-      `  access {
+    const source =
+      WRITE +
+      READ +
+      persona(
+        `  access {
     path {
       platform: posix
       allow read under "/srv"
       allow write under "/srv/out" resolve_with "fs.inside"
     }
   }`,
-      '[ReadFile, WriteFile]'
-    );
+        '[ReadFile, WriteFile]'
+      );
     expect(check(source)).toEqual([]);
   });
 });
@@ -280,15 +306,19 @@ describe('E_SEMANTIC_071 — a topic or a subject with no vocabulary', () => {
   input { topic: Topic }
   output { ok: Bool }
 }
-` +
-      persona(`  access { topic { allow one_of ["billing"] } }`, '[Route]');
+` + persona(`  access { topic { allow one_of ["billing"] } }`, '[Route]');
     const errors = check(source);
     expect(codes(errors)).toContain('E_SEMANTIC_071');
-    expect(at(errors.find((e) => e.code === 'E_SEMANTIC_071'))).toBe(locate(source, 'topic {'));
+    expect(at(errors.find((e) => e.code === 'E_SEMANTIC_071'))).toBe(
+      locate(source, 'topic {')
+    );
   });
 
   it('refuses a subject with no topic vocabulary', () => {
-    const source = persona(`  access { subject: verified_by "scope.in" on_request }`, '[]');
+    const source = persona(
+      `  access { subject: verified_by "scope.in" on_request }`,
+      '[]'
+    );
     expect(codes(check(source))).toContain('E_SEMANTIC_071');
   });
 });
@@ -315,29 +345,75 @@ ${child}
   const PARENT = `    path { platform: posix  allow read under "/srv/project" as base_read }`;
 
   it.each([
-    ['a deeper rule is accepted', `    path { platform: posix  allow read under "/srv/project/out" }`, []],
-    ['an identical rule is accepted', `    path { platform: posix  allow read under "/srv/project" }`, []],
-    ['a deny-only child is accepted', `    path { platform: posix  deny under "/srv/project/tmp" }`, []],
-    ['a shallower rule is refused', `    path { platform: posix  allow read under "/srv" as wide }`, ['E_SEMANTIC_072']],
-    ['a sibling sharing a prefix is refused', `    path { platform: posix  allow read under "/srv/projects" }`, ['E_SEMANTIC_072']],
-    ['a write under a read parent is refused', `    path { platform: posix  allow write under "/srv/project/x" resolve_with "fs.in" }`, ['E_SEMANTIC_072']],
-    ['another platform is refused', `    path { platform: windows  allow read under "C:\\\\x" }`, ['E_SEMANTIC_072', 'E_SEMANTIC_072']],
+    [
+      'a deeper rule is accepted',
+      `    path { platform: posix  allow read under "/srv/project/out" }`,
+      [],
+    ],
+    [
+      'an identical rule is accepted',
+      `    path { platform: posix  allow read under "/srv/project" }`,
+      [],
+    ],
+    [
+      'a deny-only child is accepted',
+      `    path { platform: posix  deny under "/srv/project/tmp" }`,
+      [],
+    ],
+    [
+      'a shallower rule is refused',
+      `    path { platform: posix  allow read under "/srv" as wide }`,
+      ['E_SEMANTIC_072'],
+    ],
+    [
+      'a sibling sharing a prefix is refused',
+      `    path { platform: posix  allow read under "/srv/projects" }`,
+      ['E_SEMANTIC_072'],
+    ],
+    [
+      'a write under a read parent is refused',
+      `    path { platform: posix  allow write under "/srv/project/x" resolve_with "fs.in" }`,
+      ['E_SEMANTIC_072'],
+    ],
+    [
+      'another platform is refused',
+      `    path { platform: windows  allow read under "C:\\\\x" }`,
+      ['E_SEMANTIC_072', 'E_SEMANTIC_072'],
+    ],
   ])('%s', (_label, child, expected) => {
     expect(codes(check(family(PARENT, child)))).toEqual(expected);
   });
 
   it('reports the widening on the child rule, naming both rules and both personas', () => {
-    const source = family(PARENT, `    path { platform: posix  allow read under "/srv" as wide }`);
+    const source = family(
+      PARENT,
+      `    path { platform: posix  allow read under "/srv" as wide }`
+    );
     const errors = check(source);
-    expect(errors[0]!.message).toMatch(/'Child' widens the path access of its ancestor 'Base': rule "wide"/);
-    expect(errors[0]!.message).toMatch(/inside "base_read" of 'Base'|not inside any allow rule/);
-    expect(at(errors[0])).toBe(locate(source, 'allow read under "/srv" as wide'));
+    expect(errors[0]!.message).toMatch(
+      /'Child' widens the path access of its ancestor 'Base': rule "wide"/
+    );
+    expect(errors[0]!.message).toMatch(
+      /inside "base_read" of 'Base'|not inside any allow rule/
+    );
+    expect(at(errors[0])).toBe(
+      locate(source, 'allow read under "/srv" as wide')
+    );
   });
 
   it('a regex child is accepted only when textually identical', () => {
     const parent = `    path { platform: posix  allow read matches "^/srv/[a-z]+$" }`;
     expect(check(family(parent, parent))).toEqual([]);
-    expect(codes(check(family(parent, `    path { platform: posix  allow read matches "^/srv/a+$" }`)))).toEqual(['E_SEMANTIC_072']);
+    expect(
+      codes(
+        check(
+          family(
+            parent,
+            `    path { platform: posix  allow read matches "^/srv/a+$" }`
+          )
+        )
+      )
+    ).toEqual(['E_SEMANTIC_072']);
   });
 
   it('a kind the parent does not govern cannot be granted by the child', () => {
@@ -362,33 +438,75 @@ persona Child extends Base {
 describe('E_SEMANTIC_100 — a construct that means nothing', () => {
   it.each([
     ['an unknown kind', `    folder { allow read under "/srv" }`, 'folder'],
-    ['a path block without its platform', `    path { allow read under "/srv" }`, 'path {'],
-    ['a setting in the wrong block', `    path { platform: posix  vocabulary ["a"]  allow read under "/srv" }`, 'vocabulary'],
-    ['an unknown platform', `    path { platform: macos  allow read under "/srv" }`, 'macos'],
-    ['a predicate outside its kind', `    path { platform: posix  allow read host "a.com" }`, 'host "a.com"'],
-    ['an operand that does not canonicalise', `    path { platform: posix  allow read under "relative" }`, 'under "relative"'],
-    ['an operand of the wrong shape', `    path { platform: posix  allow read under ["/srv"] }`, '["/srv"]'],
-    ['a resolver id that is a path', `    path { platform: posix  allow read under "/srv" resolve_with "/bin/check" }`, '"/bin/check"'],
-    ['a mode on a non-path rule', `    path { platform: posix  allow read under "/srv" }\n    url { allow read host "a.com" }`, 'read host'],
-    ['a rule with no predicate', `    path { platform: posix  allow read }`, 'allow read }'],
+    [
+      'a path block without its platform',
+      `    path { allow read under "/srv" }`,
+      'path {',
+    ],
+    [
+      'a setting in the wrong block',
+      `    path { platform: posix  vocabulary ["a"]  allow read under "/srv" }`,
+      'vocabulary',
+    ],
+    [
+      'an unknown platform',
+      `    path { platform: macos  allow read under "/srv" }`,
+      'macos',
+    ],
+    [
+      'a predicate outside its kind',
+      `    path { platform: posix  allow read host "a.com" }`,
+      'host "a.com"',
+    ],
+    [
+      'an operand that does not canonicalise',
+      `    path { platform: posix  allow read under "relative" }`,
+      'under "relative"',
+    ],
+    [
+      'an operand of the wrong shape',
+      `    path { platform: posix  allow read under ["/srv"] }`,
+      '["/srv"]',
+    ],
+    [
+      'a resolver id that is a path',
+      `    path { platform: posix  allow read under "/srv" resolve_with "/bin/check" }`,
+      '"/bin/check"',
+    ],
+    [
+      'a mode on a non-path rule',
+      `    path { platform: posix  allow read under "/srv" }\n    url { allow read host "a.com" }`,
+      'read host',
+    ],
+    [
+      'a rule with no predicate',
+      `    path { platform: posix  allow read }`,
+      'allow read }',
+    ],
   ])('%s', (_label, body, needle) => {
-    const source = READ + FETCH + persona(`  access {\n${body}\n  }`, '[ReadFile, Fetch]');
+    const source =
+      READ + FETCH + persona(`  access {\n${body}\n  }`, '[ReadFile, Fetch]');
     const errors = check(source).filter((e) => e.code === 'E_SEMANTIC_100');
     expect(errors.length).toBeGreaterThan(0);
     expect(at(errors[0])).toBe(locate(source, needle));
   });
 
   it('refuses a persona declaring access twice', () => {
-    const source = READ + persona(`  access { path { platform: posix  allow read under "/a" } }
+    const source =
+      READ +
+      persona(`  access { path { platform: posix  allow read under "/a" } }
   access { path { platform: posix  allow read under "/b" } }`);
     expect(codes(check(source))).toContain('E_SEMANTIC_100');
   });
 
   it('refuses a subject verified at a stage other than on_request', () => {
-    const source = persona(`  access {
+    const source = persona(
+      `  access {
     topic { vocabulary ["a"] }
     subject: verified_by "scope.in" on_response
-  }`, '[]');
+  }`,
+      '[]'
+    );
     expect(codes(check(source))).toContain('E_SEMANTIC_100');
   });
 });
@@ -447,7 +565,9 @@ describe('E_SEMANTIC_108 / 109 — where a resolver comes from (A17)', () => {
     const parsed = parse(source);
     if (!parsed.ok) throw new Error('unreachable');
     const analysis = analyze(parsed.value.program, {
-      ...(options.project ? { capabilityImplementations: options.project } : {}),
+      ...(options.project
+        ? { capabilityImplementations: options.project }
+        : {}),
       ...(options.host ? { hostResolverIds: options.host } : {}),
     });
     if (!analysis.ok) throw new Error('unreachable');
@@ -455,29 +575,52 @@ describe('E_SEMANTIC_108 / 109 — where a resolver comes from (A17)', () => {
   };
 
   const using = (id: string) =>
-    WRITE + persona(`  access {
+    WRITE +
+    persona(
+      `  access {
     path { platform: posix  allow write under "/srv/out" resolve_with "${id}" }
-  }`, '[WriteFile]');
+  }`,
+      '[WriteFile]'
+    );
 
   it('a shipped resolver needs nothing else', () => {
-    expect(codes(analyse(using('fs.realpath-inside-root'), { project: project({}) }))).toEqual([]);
+    expect(
+      codes(analyse(using('fs.realpath-inside-root'), { project: project({}) }))
+    ).toEqual([]);
   });
 
   it('a project resolver file satisfies the id', () => {
-    expect(codes(analyse(using('scope.out'), { project: project({ 'scope.out': ['/p/capabilities/scope.out.resolver.ts'] }) }))).toEqual([]);
+    expect(
+      codes(
+        analyse(using('scope.out'), {
+          project: project({
+            'scope.out': ['/p/capabilities/scope.out.resolver.ts'],
+          }),
+        })
+      )
+    ).toEqual([]);
   });
 
   it('an id no source provides is refused when the project is known, naming the file to create', () => {
     const source = using('scope.out');
     const errors = analyse(source, { project: project({}) });
     expect(codes(errors)).toEqual(['E_SEMANTIC_108']);
-    expect(errors[0]!.message).toMatch(/not built in, not implemented in this project/);
+    expect(errors[0]!.message).toMatch(
+      /not built in, not implemented in this project/
+    );
     expect(errors[0]!.message).toMatch(/scope\.out\.resolver\.ts/);
     expect(at(errors[0])).toBe(locate(source, 'allow write'));
   });
 
   it('a host that declares the id satisfies it', () => {
-    expect(codes(analyse(using('scope.out'), { project: project({}), host: ['scope.out'] }))).toEqual([]);
+    expect(
+      codes(
+        analyse(using('scope.out'), {
+          project: project({}),
+          host: ['scope.out'],
+        })
+      )
+    ).toEqual([]);
   });
 
   it('a library host with no project injected is checked at load instead', () => {
@@ -485,25 +628,61 @@ describe('E_SEMANTIC_108 / 109 — where a resolver comes from (A17)', () => {
   });
 
   it.each<[string, Parameters<typeof analyse>[1], RegExp]>([
-    ['project file reusing a shipped id', { project: project({ 'fs.realpath-inside-root': ['/p/x'] }) }, /defined by built-in and the project[\s\S]*never replaced/],
-    ['host reusing a shipped id', { project: project({}), host: ['fs.realpath-inside-root'] }, /defined by built-in and the host/],
-    ['project and host', { project: project({ 'scope.out': ['/p/x'] }), host: ['scope.out'] }, /defined by the host and the project/],
-    ['two project files', { project: project({ 'scope.out': ['/p/a.ts', '/p/a.mjs'] }) }, /has 2 files in the project/],
+    [
+      'project file reusing a shipped id',
+      { project: project({ 'fs.realpath-inside-root': ['/p/x'] }) },
+      /defined by built-in and the project[\s\S]*never replaced/,
+    ],
+    [
+      'host reusing a shipped id',
+      { project: project({}), host: ['fs.realpath-inside-root'] },
+      /defined by built-in and the host/,
+    ],
+    [
+      'project and host',
+      { project: project({ 'scope.out': ['/p/x'] }), host: ['scope.out'] },
+      /defined by the host and the project/,
+    ],
+    [
+      'two project files',
+      { project: project({ 'scope.out': ['/p/a.ts', '/p/a.mjs'] }) },
+      /has 2 files in the project/,
+    ],
   ])('collision: %s', (_label, options, why) => {
-    const id = _label.includes('shipped') ? 'fs.realpath-inside-root' : 'scope.out';
+    const id = _label.includes('shipped')
+      ? 'fs.realpath-inside-root'
+      : 'scope.out';
     const errors = analyse(using(id), options);
     expect(codes(errors)).toEqual(['E_SEMANTIC_109']);
     expect(errors[0]!.message).toMatch(why);
   });
 
   it('a shipped resolver on a kind it does not decide, or without its root, is malformed', () => {
-    const onUrl = FETCH + persona(`  access {
+    const onUrl =
+      FETCH +
+      persona(
+        `  access {
     url { allow host "a.com" resolve_with "fs.realpath-inside-root" }
-  }`, '[Fetch]');
-    expect(analyse(onUrl).map((e) => `${e.code} ${e.message}`).join('\n')).toMatch(/E_SEMANTIC_100.*decides path rules, not a url rule/);
-    const noRoot = WRITE + persona(`  access {
+  }`,
+        '[Fetch]'
+      );
+    expect(
+      analyse(onUrl)
+        .map((e) => `${e.code} ${e.message}`)
+        .join('\n')
+    ).toMatch(/E_SEMANTIC_100.*decides path rules, not a url rule/);
+    const noRoot =
+      WRITE +
+      persona(
+        `  access {
     path { platform: posix  allow write one_of ["/srv/out/a"] resolve_with "fs.realpath-inside-root" }
-  }`, '[WriteFile]');
-    expect(analyse(noRoot).map((e) => `${e.code} ${e.message}`).join('\n')).toMatch(/E_SEMANTIC_100.*the rule names none/);
+  }`,
+        '[WriteFile]'
+      );
+    expect(
+      analyse(noRoot)
+        .map((e) => `${e.code} ${e.message}`)
+        .join('\n')
+    ).toMatch(/E_SEMANTIC_100.*the rule names none/);
   });
 });

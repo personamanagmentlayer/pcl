@@ -40,7 +40,10 @@ export class DocumentManager {
    */
   private readonly importedDiagnostics = new Map<
     string,
-    { readonly errors: readonly PCLError[]; readonly warnings: readonly PCLError[] }
+    {
+      readonly errors: readonly PCLError[];
+      readonly warnings: readonly PCLError[];
+    }
   >();
 
   constructor(
@@ -144,10 +147,11 @@ export class DocumentManager {
   }
 
   /** Diagnostics of a file that is not open, found through an import. */
-  getImportedDiagnostics(
-    uri: string
-  ):
-    | { readonly errors: readonly PCLError[]; readonly warnings: readonly PCLError[] }
+  getImportedDiagnostics(uri: string):
+    | {
+        readonly errors: readonly PCLError[];
+        readonly warnings: readonly PCLError[];
+      }
     | undefined {
     return this.importedDiagnostics.get(uri);
   }

@@ -174,7 +174,11 @@ const MAPPED_METADATA = new Set([
 ]);
 
 /** Fields of `PCLSkill.metadata` that are not a free-form metadata entry. */
-const RESERVED_SKILL_METADATA = new Set(['author', 'license', 'user_invocable']);
+const RESERVED_SKILL_METADATA = new Set([
+  'author',
+  'license',
+  'user_invocable',
+]);
 
 /** The free-form metadata entries of a skill: what neither format maps. */
 export function extraMetadata(skill: PCLSkill): Record<string, string> {
@@ -252,7 +256,8 @@ export function parseSkillMd(content: string): PCLSkill {
     if (!MAPPED_METADATA.has(key)) extras[key] = value;
   }
   for (const [key, value] of Object.entries(trailing)) {
-    if (key.startsWith('metadata.')) extras[key.slice('metadata.'.length)] ??= value;
+    if (key.startsWith('metadata.'))
+      extras[key.slice('metadata.'.length)] ??= value;
   }
 
   // The trailing block is PCL's own record, not instructions for a model.
@@ -338,7 +343,9 @@ export function toSkillMd(skill: PCLSkill): string {
     frontmatter(fields),
     '',
     markdownBody(skill),
-    ...(lines.length > 0 ? ['---', '', '<!-- PCL Metadata', ...lines, '-->'] : []),
+    ...(lines.length > 0
+      ? ['---', '', '<!-- PCL Metadata', ...lines, '-->']
+      : []),
   ].join('\n');
 }
 
@@ -376,7 +383,14 @@ export function markdownBody(skill: PCLSkill): string {
         `Example "${example.description}" contains a \`\`\` fence, which would end its own code block`
       );
     }
-    parts.push(`### ${example.description}`, '', '```', example.code, '```', '');
+    parts.push(
+      `### ${example.description}`,
+      '',
+      '```',
+      example.code,
+      '```',
+      ''
+    );
   }
   return parts.join('\n');
 }

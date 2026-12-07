@@ -52,7 +52,10 @@ export interface FsProbe {
   lstat(path: string): Promise<unknown>;
 }
 
-const NODE_FS: FsProbe = { realpath: (p) => realpath(p), lstat: (p) => lstat(p) };
+const NODE_FS: FsProbe = {
+  realpath: (p) => realpath(p),
+  lstat: (p) => lstat(p),
+};
 
 function code(error: unknown): string | undefined {
   return (error as { code?: string } | null)?.code;
@@ -153,7 +156,8 @@ export function createFsRealpathInsideRoot(
       // An allow rule is confirmed inside and refused outside; a deny rule
       // applies inside — so the verdict is `allow` exactly when the two agree.
       return {
-        verdict: (request.rule.effect === 'allow') === inside ? 'allow' : 'deny',
+        verdict:
+          (request.rule.effect === 'allow') === inside ? 'allow' : 'deny',
         // Content-free: whether, never where.
         evidence: { inside },
       };

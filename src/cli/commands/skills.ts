@@ -449,9 +449,8 @@ export async function exportCommand(
 
     // Loaded here, not at the top: the `.pcl` reader brings the compiler, and
     // `pcl skill list` has no use for it.
-    const { loadSkillDocument, writeSkill } = await import(
-      '../../skills/skill-formats.js'
-    );
+    const { loadSkillDocument, writeSkill } =
+      await import('../../skills/skill-formats.js');
     const read = await loadSkillDocument(sourcePath);
     const skill = read.skill;
     const format = options.format ?? 'claude-code';
@@ -461,7 +460,9 @@ export async function exportCommand(
     // specifications require; a `.pcl` is one file.
     let outputPath: string;
     const fileName =
-      written.extension === '.md' ? join(skill.name, 'SKILL.md') : `${skill.name}.pcl`;
+      written.extension === '.md'
+        ? join(skill.name, 'SKILL.md')
+        : `${skill.name}.pcl`;
     if (options.output) {
       const stats = existsSync(options.output)
         ? await stat(options.output)

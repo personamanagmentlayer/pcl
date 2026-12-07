@@ -2,40 +2,134 @@
   "title": "Order fulfilment — happy path and payment failure",
   "question": "Who does what between an order being placed and it being shipped or cancelled?",
   "audience": "Operations, support, engineering",
-  "level": "process", "direction": "LR",
-  "owner": "ops-excellence", "version": "0.3.0", "updated": "2026-10-18", "status": "proposed",
+  "level": "process",
+  "direction": "LR",
+  "owner": "ops-excellence",
+  "version": "0.3.0",
+  "updated": "2026-10-18",
+  "status": "proposed",
   "elements": [
-    {"id": "shop", "kind": "pool", "name": "Shop"},
-    {"id": "customer_lane", "kind": "lane", "name": "Customer", "parent": "shop"},
-    {"id": "system_lane", "kind": "lane", "name": "Order system", "parent": "shop"},
-    {"id": "warehouse_lane", "kind": "lane", "name": "Warehouse", "parent": "shop"},
-    {"id": "placed", "kind": "start", "name": "Order placed", "parent": "customer_lane"},
-    {"id": "pay", "kind": "task", "name": "Pay", "technology": "Card / wallet", "parent": "customer_lane"},
-    {"id": "authorise", "kind": "task", "name": "Authorise payment", "technology": "PSP API", "parent": "system_lane"},
-    {"id": "paid", "kind": "decision", "name": "Payment OK?", "parent": "system_lane"},
-    {"id": "cancel", "kind": "task", "name": "Cancel order", "description": "Releases stock and notifies the customer", "parent": "system_lane"},
-    {"id": "cancelled", "kind": "end", "name": "Order cancelled", "parent": "system_lane"},
-    {"id": "split", "kind": "fork", "name": "Fulfil", "parent": "system_lane"},
-    {"id": "invoice", "kind": "task", "name": "Send invoice", "parent": "system_lane"},
-    {"id": "pick", "kind": "task", "name": "Pick and pack", "parent": "warehouse_lane"},
-    {"id": "join", "kind": "fork", "name": "Both done", "parent": "system_lane"},
-    {"id": "wait", "kind": "event", "name": "Carrier pickup", "description": "Timer: daily 16:00", "parent": "warehouse_lane"},
-    {"id": "shipped", "kind": "end", "name": "Order shipped", "parent": "warehouse_lane"},
-    {"id": "orders_db", "kind": "database", "name": "Orders DB", "technology": "PostgreSQL"}
+    { "id": "shop", "kind": "pool", "name": "Shop" },
+    {
+      "id": "customer_lane",
+      "kind": "lane",
+      "name": "Customer",
+      "parent": "shop"
+    },
+    {
+      "id": "system_lane",
+      "kind": "lane",
+      "name": "Order system",
+      "parent": "shop"
+    },
+    {
+      "id": "warehouse_lane",
+      "kind": "lane",
+      "name": "Warehouse",
+      "parent": "shop"
+    },
+    {
+      "id": "placed",
+      "kind": "start",
+      "name": "Order placed",
+      "parent": "customer_lane"
+    },
+    {
+      "id": "pay",
+      "kind": "task",
+      "name": "Pay",
+      "technology": "Card / wallet",
+      "parent": "customer_lane"
+    },
+    {
+      "id": "authorise",
+      "kind": "task",
+      "name": "Authorise payment",
+      "technology": "PSP API",
+      "parent": "system_lane"
+    },
+    {
+      "id": "paid",
+      "kind": "decision",
+      "name": "Payment OK?",
+      "parent": "system_lane"
+    },
+    {
+      "id": "cancel",
+      "kind": "task",
+      "name": "Cancel order",
+      "description": "Releases stock and notifies the customer",
+      "parent": "system_lane"
+    },
+    {
+      "id": "cancelled",
+      "kind": "end",
+      "name": "Order cancelled",
+      "parent": "system_lane"
+    },
+    {
+      "id": "split",
+      "kind": "fork",
+      "name": "Fulfil",
+      "parent": "system_lane"
+    },
+    {
+      "id": "invoice",
+      "kind": "task",
+      "name": "Send invoice",
+      "parent": "system_lane"
+    },
+    {
+      "id": "pick",
+      "kind": "task",
+      "name": "Pick and pack",
+      "parent": "warehouse_lane"
+    },
+    {
+      "id": "join",
+      "kind": "fork",
+      "name": "Both done",
+      "parent": "system_lane"
+    },
+    {
+      "id": "wait",
+      "kind": "event",
+      "name": "Carrier pickup",
+      "description": "Timer: daily 16:00",
+      "parent": "warehouse_lane"
+    },
+    {
+      "id": "shipped",
+      "kind": "end",
+      "name": "Order shipped",
+      "parent": "warehouse_lane"
+    },
+    {
+      "id": "orders_db",
+      "kind": "database",
+      "name": "Orders DB",
+      "technology": "PostgreSQL"
+    }
   ],
   "relations": [
-    {"from": "placed", "to": "pay", "label": "start checkout"},
-    {"from": "pay", "to": "authorise", "label": "submit payment"},
-    {"from": "authorise", "to": "paid", "label": "result"},
-    {"from": "paid", "to": "split", "label": "yes"},
-    {"from": "paid", "to": "cancel", "label": "no"},
-    {"from": "cancel", "to": "cancelled", "label": "done"},
-    {"from": "split", "to": "invoice", "label": "in parallel"},
-    {"from": "split", "to": "pick", "label": "in parallel"},
-    {"from": "invoice", "to": "join", "label": "sent"},
-    {"from": "pick", "to": "join", "label": "packed"},
-    {"from": "join", "to": "wait", "label": "ready"},
-    {"from": "wait", "to": "shipped", "label": "picked up"},
-    {"from": "authorise", "to": "orders_db", "label": "records payment status", "interaction": "data", "technology": "SQL"}
+    { "from": "placed", "to": "pay", "label": "start checkout" },
+    { "from": "pay", "to": "authorise", "label": "submit payment" },
+    { "from": "authorise", "to": "paid", "label": "result" },
+    { "from": "paid", "to": "split", "label": "yes" },
+    { "from": "paid", "to": "cancel", "label": "no" },
+    { "from": "cancel", "to": "cancelled", "label": "done" },
+    { "from": "split", "to": "invoice", "label": "in parallel" },
+    { "from": "split", "to": "pick", "label": "in parallel" },
+    { "from": "invoice", "to": "join", "label": "sent" },
+    { "from": "pick", "to": "join", "label": "packed" },
+    { "from": "join", "to": "wait", "label": "ready" },
+    { "from": "wait", "to": "shipped", "label": "picked up" },
+    {
+      "from": "authorise",
+      "to": "orders_db",
+      "label": "records payment status",
+      "interaction": "data",
+      "technology": "SQL"
+    }
   ]
 }

@@ -84,9 +84,7 @@ const SUPERSEDED_AST_DIGEST_VERSIONS: Readonly<
  * the version comes from a signature file, and `"constructor"` must not find
  * `Object.prototype.constructor` and pass for a version this runtime knows.
  */
-function supersededVersion(
-  version: string
-): SupersededAstVersion | undefined {
+function supersededVersion(version: string): SupersededAstVersion | undefined {
   return Object.hasOwn(SUPERSEDED_AST_DIGEST_VERSIONS, version)
     ? SUPERSEDED_AST_DIGEST_VERSIONS[version]
     : undefined;
@@ -344,7 +342,11 @@ export function signManifest(
   signer: string,
   keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
 ): DetachedSignature {
-  return { manifest, signer, signatures: signBytes(canonicalBytes(manifest), keys) };
+  return {
+    manifest,
+    signer,
+    signatures: signBytes(canonicalBytes(manifest), keys),
+  };
 }
 
 /**
@@ -510,7 +512,10 @@ function componentFailures(
     });
   }
   const current = new Map(
-    actual.components.map((entry) => [`${entry.kind}\u0000${entry.name}`, entry])
+    actual.components.map((entry) => [
+      `${entry.kind}\u0000${entry.name}`,
+      entry,
+    ])
   );
   for (const component of signed) {
     const match = current.get(`${component.kind}\u0000${component.name}`);
@@ -569,7 +574,8 @@ export function migrateSignature(
   signer: string,
   keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
 ): SignatureMigration {
-  if (old.manifest.astVersion === actual.astVersion) return { status: 'current' };
+  if (old.manifest.astVersion === actual.astVersion)
+    return { status: 'current' };
 
   const reasons = [
     ...migrationFormatRefusals(old, actual, signer),
@@ -606,10 +612,14 @@ function migrationFormatRefusals(
     );
   }
   if (old.manifest.schema !== SIGNATURE_SCHEMA) {
-    reasons.push(`the signature's schema is "${String(old.manifest.schema)}", not ${SIGNATURE_SCHEMA}`);
+    reasons.push(
+      `the signature's schema is "${String(old.manifest.schema)}", not ${SIGNATURE_SCHEMA}`
+    );
   }
   if (old.manifest.persona !== actual.persona) {
-    reasons.push(`the signature is for persona "${old.manifest.persona}", not "${actual.persona}"`);
+    reasons.push(
+      `the signature is for persona "${old.manifest.persona}", not "${actual.persona}"`
+    );
   }
   if (old.signer !== signer) {
     reasons.push(
@@ -624,8 +634,11 @@ function migrationKeyRefusals(
   keys: Readonly<Partial<Record<SignatureAlgorithm, KeyObject>>>
 ): string[] {
   const reasons: string[] = [];
-  const claimed = SIGNATURE_ALGORITHMS.filter((a) => old.signatures[a] !== undefined);
-  if (claimed.length === 0) return ['the signature carries no algorithm at all'];
+  const claimed = SIGNATURE_ALGORITHMS.filter(
+    (a) => old.signatures[a] !== undefined
+  );
+  if (claimed.length === 0)
+    return ['the signature carries no algorithm at all'];
 
   for (const algorithm of SIGNATURE_ALGORITHMS) {
     const signedWith = claimed.includes(algorithm);
@@ -639,7 +652,9 @@ function migrationKeyRefusals(
         `the original signature carries no ${algorithm} half, so a ${algorithm} key proves nothing about who signed it: migrate without it, then add it with \`pcl sign\``
       );
     } else if (key && key.type !== 'private') {
-      reasons.push(`the ${algorithm} key supplied is a ${key.type} key; re-signing needs the private key`);
+      reasons.push(
+        `the ${algorithm} key supplied is a ${key.type} key; re-signing needs the private key`
+      );
     }
   }
   if (reasons.length > 0) return reasons;
@@ -672,7 +687,10 @@ function continuityRefusals(
 ): string[] {
   const reasons: string[] = [];
   const current = new Map(
-    actual.components.map((entry) => [`${entry.kind}\u0000${entry.name}`, entry])
+    actual.components.map((entry) => [
+      `${entry.kind}\u0000${entry.name}`,
+      entry,
+    ])
   );
   const approved = new Set<string>();
   for (const component of signedManifest.components) {
@@ -680,7 +698,9 @@ function continuityRefusals(
     approved.add(id);
     const match = current.get(id);
     if (!match) {
-      reasons.push(`the ${component.kind} "${component.name}" was signed and is no longer part of this persona`);
+      reasons.push(
+        `the ${component.kind} "${component.name}" was signed and is no longer part of this persona`
+      );
     } else if (match.digest !== component.digest) {
       reasons.push(
         `the ${component.kind} "${component.name}" is not what was signed — it was edited, or its compiled form changed with the AST version (a fn that overrides an inherited one is keyed by its persona since version 2)`
@@ -690,7 +710,9 @@ function continuityRefusals(
   for (const component of actual.components) {
     const id = `${component.kind}\u0000${component.name}`;
     if (signedKinds.has(component.kind) && !approved.has(id)) {
-      reasons.push(`the ${component.kind} "${component.name}" is part of this persona and was not signed`);
+      reasons.push(
+        `the ${component.kind} "${component.name}" is part of this persona and was not signed`
+      );
     }
   }
   if (reasons.length > 0) {

@@ -152,10 +152,14 @@ export const TYPE_DOCS: Record<string, string> = {
   Url: 'An absolute URL, WHATWG-parsed and canonicalised (host IDNA, IP literals in one notation, userinfo refused, path decoded once).\n\nGoverned by `access { url { … } }`, its scheme also by `protocol { … }`.',
   Host: 'A host name or IP literal: lowercase, IDNA, trailing dot stripped; `2130706433` is `127.0.0.1`.\n\nGoverned by `access { host { … } }`.',
   Port: 'An integer 1..65535, a JSON number on the wire — `"443"` is refused, never coerced.\n\nGoverned by `access { port { … } }`.',
-  Protocol: 'A scheme or wire-protocol token, lowercased.\n\nGoverned by `access { protocol { … } }`.',
-  Endpoint: '`host[:port]`, optionally `scheme://`-qualified, with no path.\n\nGoverned by `access { endpoint { … } }`.',
-  Resource: '`Resource<K>` — an opaque identifier in a host namespace `K`: NFC and a length bound only.\n\nGoverned by `access { resource K { … } }`.',
-  Topic: 'A label from the vocabulary declared in `access { topic { vocabulary [ … ] } }`; an unknown label is refused.',
+  Protocol:
+    'A scheme or wire-protocol token, lowercased.\n\nGoverned by `access { protocol { … } }`.',
+  Endpoint:
+    '`host[:port]`, optionally `scheme://`-qualified, with no path.\n\nGoverned by `access { endpoint { … } }`.',
+  Resource:
+    '`Resource<K>` — an opaque identifier in a host namespace `K`: NFC and a length bound only.\n\nGoverned by `access { resource K { … } }`.',
+  Topic:
+    'A label from the vocabulary declared in `access { topic { vocabulary [ … ] } }`; an unknown label is refused.',
 };
 
 /**

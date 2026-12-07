@@ -146,7 +146,13 @@ team T {
   });
 
   it('offers nothing for an unknown type, which shares the code', async () => {
-    const source = ['type X = Missing', 'persona P {', '  intent: "x"', '}', ''].join('\n');
+    const source = [
+      'type X = Missing',
+      'persona P {',
+      '  intent: "x"',
+      '}',
+      '',
+    ].join('\n');
     const diagnostics = diagnosticsOf(source);
     expect(diagnostics.map((d) => d.code)).toEqual(['E_TYPE_002']);
     expect(diagnostics[0]!.message).toMatch(/^Unknown type: Missing/);
@@ -223,7 +229,10 @@ workflow W {
     const provider = new CodeActionProvider(() => source);
     const actions = await provider.provideCodeActions({
       textDocument: { uri: URI },
-      range: { start: { line: 3, character: 2 }, end: { line: 3, character: 8 } },
+      range: {
+        start: { line: 3, character: 2 },
+        end: { line: 3, character: 8 },
+      },
       context: {
         diagnostics: [
           {
@@ -254,7 +263,10 @@ team T {
     const provider = new CodeActionProvider(() => undefined);
     const actions = await provider.provideCodeActions({
       textDocument: { uri: URI },
-      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: 0, character: 0 },
+      },
       context: { diagnostics: diagnosticsOf(SOURCE) },
     });
     expect(actions).toEqual([]);
@@ -275,7 +287,10 @@ team T {
     const provider = new CodeActionProvider(() => SOURCE);
     return provider.provideCodeActions({
       textDocument: { uri: URI },
-      range: { start: { line: 2, character: 0 }, end: { line: 2, character: 5 } },
+      range: {
+        start: { line: 2, character: 0 },
+        end: { line: 2, character: 5 },
+      },
       context: {
         diagnostics: [
           {
@@ -363,19 +378,18 @@ describe('E_TYPE_002 carries what it is about, as data', () => {
     ['an export', 'export { Nope }\n', 'unknown-export', 'Nope', false],
   ];
 
-  it.each(SITES)(
-    '%s',
-    async (_name, source, kind, name, hasFix) => {
-      const unknown = diagnosticsOf(source).filter((d) => d.code === 'E_TYPE_002');
-      expect(unknown).toHaveLength(1);
-      expect(unknown[0]!.data).toMatchObject({ kind, name });
+  it.each(SITES)('%s', async (_name, source, kind, name, hasFix) => {
+    const unknown = diagnosticsOf(source).filter(
+      (d) => d.code === 'E_TYPE_002'
+    );
+    expect(unknown).toHaveLength(1);
+    expect(unknown[0]!.data).toMatchObject({ kind, name });
 
-      const { actions } = await quickFixes(source);
-      expect(actions.map((action) => action.title)).toEqual(
-        hasFix ? [`Create persona '${name}'`] : []
-      );
-    }
-  );
+    const { actions } = await quickFixes(source);
+    expect(actions.map((action) => action.title)).toEqual(
+      hasFix ? [`Create persona '${name}'`] : []
+    );
+  });
 });
 
 describe('the server', () => {

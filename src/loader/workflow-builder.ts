@@ -131,7 +131,12 @@ export function buildWorkflow(
       continue;
     }
     if (!WORKFLOW_KEYS.includes(item.key)) {
-      reader.unknown(item.key, 'a workflow document', item.keySpan, WORKFLOW_KEYS);
+      reader.unknown(
+        item.key,
+        'a workflow document',
+        item.keySpan,
+        WORKFLOW_KEYS
+      );
       continue;
     }
     const member = reader.member(item.key, item.value);
@@ -243,7 +248,9 @@ class WorkflowReader {
       }
       case 'retry': {
         const config = this.retryOf(value);
-        return config ? { kind: 'WorkflowRetryDeclaration', config, span } : null;
+        return config
+          ? { kind: 'WorkflowRetryDeclaration', config, span }
+          : null;
       }
       case 'fallback': {
         const fallback = this.referenceOf(value, 'fallback');
@@ -301,10 +308,19 @@ class WorkflowReader {
     return { kind: 'WorkflowGatesDeclaration', gates, span: value.span };
   }
 
-  private onFailureOf(value: DocValue): AST.WorkflowOnFailureDeclaration | null {
-    const map = this.mapOf(value, 'onFailure', ['policy', 'persona', 'maxRounds']);
+  private onFailureOf(
+    value: DocValue
+  ): AST.WorkflowOnFailureDeclaration | null {
+    const map = this.mapOf(value, 'onFailure', [
+      'policy',
+      'persona',
+      'maxRounds',
+    ]);
     if (!map) return null;
-    const policy = this.stringOf(map.get('policy') ?? value, 'onFailure.policy');
+    const policy = this.stringOf(
+      map.get('policy') ?? value,
+      'onFailure.policy'
+    );
     if (policy === 'fail') {
       return {
         kind: 'WorkflowOnFailureDeclaration',
@@ -369,12 +385,18 @@ class WorkflowReader {
         continue;
       }
       const list = item.value.kind === 'seq';
-      const scalars = list ? (item.value as { items: readonly DocValue[] }).items : [item.value];
+      const scalars = list
+        ? (item.value as { items: readonly DocValue[] }).items
+        : [item.value];
       const values: AST.RouterPredicateValue[] = [];
       for (const scalar of scalars) {
         const text = this.stringOf(scalar, `request.${item.key}`);
         if (text === null) continue;
-        values.push({ kind: 'RouterPredicateValue', value: text, span: scalar.span });
+        values.push({
+          kind: 'RouterPredicateValue',
+          value: text,
+          span: scalar.span,
+        });
       }
       fields.push({
         kind: 'WorkflowRequestField',
@@ -427,7 +449,10 @@ class WorkflowReader {
     const jitterValue = map.get('jitter');
     let jitter = true;
     if (jitterValue) {
-      if (jitterValue.kind !== 'scalar' || typeof jitterValue.value !== 'boolean') {
+      if (
+        jitterValue.kind !== 'scalar' ||
+        typeof jitterValue.value !== 'boolean'
+      ) {
         this.invalid('"retry.jitter" must be true or false', jitterValue.span);
       } else {
         jitter = jitterValue.value;
@@ -473,7 +498,10 @@ class WorkflowReader {
     for (const item of value.entries) {
       if (item.key === 'type') continue;
       if (!keys.includes(item.key)) {
-        this.unknown(item.key, `a ${type} step`, item.keySpan, ['type', ...keys]);
+        this.unknown(item.key, `a ${type} step`, item.keySpan, [
+          'type',
+          ...keys,
+        ]);
         continue;
       }
       fields.set(item.key, item.value);
@@ -501,7 +529,9 @@ class WorkflowReader {
     switch (type) {
       case 'sequence': {
         const list = steps('steps');
-        return list ? { kind: 'WorkflowSequenceExpr', steps: list, span } : null;
+        return list
+          ? { kind: 'WorkflowSequenceExpr', steps: list, span }
+          : null;
       }
       case 'accumulate': {
         const list = steps('steps');
@@ -517,11 +547,15 @@ class WorkflowReader {
       }
       case 'choice': {
         const list = steps('branches');
-        return list ? { kind: 'WorkflowChoiceExpr', branches: list, span } : null;
+        return list
+          ? { kind: 'WorkflowChoiceExpr', branches: list, span }
+          : null;
       }
       case 'compose': {
         const list = steps('workflows');
-        return list ? { kind: 'WorkflowComposeExpr', workflows: list, span } : null;
+        return list
+          ? { kind: 'WorkflowComposeExpr', workflows: list, span }
+          : null;
       }
       case 'persona': {
         const found = need('ref');
@@ -530,14 +564,19 @@ class WorkflowReader {
       }
       case 'route': {
         const found = need('router');
-        const router = found ? this.identifierOf(found, `${where}.router`) : null;
+        const router = found
+          ? this.identifierOf(found, `${where}.router`)
+          : null;
         return router ? { kind: 'WorkflowRouteExpr', router, span } : null;
       }
       case 'gate': {
         const found = need('gates');
         if (!found) return null;
         if (found.kind !== 'seq' || found.items.length === 0) {
-          this.invalid(`"${where}.gates" must be a non-empty list of gate names`, found.span);
+          this.invalid(
+            `"${where}.gates" must be a non-empty list of gate names`,
+            found.span
+          );
           return null;
         }
         const gates = found.items
@@ -584,7 +623,8 @@ class WorkflowReader {
         // `null` is a missing bound, kept missing: the analyzer refuses it
         // (E_SEMANTIC_011), as it refuses `A <-> B` in a `.pcl`.
         const maxIterations =
-          bound === undefined || (bound.kind === 'scalar' && bound.value === null)
+          bound === undefined ||
+          (bound.kind === 'scalar' && bound.value === null)
             ? null
             : this.numberOf(bound, `${where}.maxIterations`);
         return {
@@ -609,7 +649,9 @@ class WorkflowReader {
       this.invalid(`"${where}" must be a non-empty list of steps`, value.span);
       return null;
     }
-    const steps = value.items.map((item, i) => this.step(item, `${where}[${i}]`));
+    const steps = value.items.map((item, i) =>
+      this.step(item, `${where}[${i}]`)
+    );
     return steps.every((step) => step !== null)
       ? (steps as AST.WorkflowExpression[])
       : null;
@@ -621,7 +663,9 @@ class WorkflowReader {
     where: string
   ): AST.WorkflowLoopExpr | null {
     const typeValue = fields.get('loopType');
-    const loopType = typeValue ? this.stringOf(typeValue, `${where}.loopType`) : null;
+    const loopType = typeValue
+      ? this.stringOf(typeValue, `${where}.loopType`)
+      : null;
     if (loopType === null || !LOOP_TYPES.has(loopType)) {
       this.invalid(
         `"${where}.loopType" must be one of ${[...LOOP_TYPES].join(', ')}`,
@@ -636,7 +680,9 @@ class WorkflowReader {
     }
     const body = this.step(bodyValue, `${where}.body`);
     const countValue = fields.get('count');
-    const count = countValue ? this.numberOf(countValue, `${where}.count`) : null;
+    const count = countValue
+      ? this.numberOf(countValue, `${where}.count`)
+      : null;
     const conditionValue = fields.get('condition');
     const condition = conditionValue
       ? this.expressionOf(conditionValue, `${where}.condition`)
@@ -690,7 +736,10 @@ class WorkflowReader {
       kind: 'WorkflowMergeExpr',
       mode: {
         kind: 'SimpleMergeMode',
-        mode: mode as Extract<AST.MergeModeNode, { kind: 'SimpleMergeMode' }>['mode'],
+        mode: mode as Extract<
+          AST.MergeModeNode,
+          { kind: 'SimpleMergeMode' }
+        >['mode'],
         span: value.span,
       },
       span,
@@ -750,7 +799,10 @@ class WorkflowReader {
     return { kind: 'Identifier', name: text, span: value.span };
   }
 
-  private durationOf(value: DocValue, where: string): AST.DurationLiteral | null {
+  private durationOf(
+    value: DocValue,
+    where: string
+  ): AST.DurationLiteral | null {
     const text = this.stringOf(value, where);
     const match = text === null ? null : DURATION.exec(text);
     if (!match) {
@@ -768,7 +820,10 @@ class WorkflowReader {
   }
 
   /** `Name`, `module::Name` or `3xName`, as the writers spell a reference. */
-  private referenceOf(value: DocValue, where: string): AST.PersonaReference | null {
+  private referenceOf(
+    value: DocValue,
+    where: string
+  ): AST.PersonaReference | null {
     const text = this.stringOf(value, where);
     if (text === null) return null;
     const span = value.span;
@@ -778,7 +833,12 @@ class WorkflowReader {
         kind: 'PersonaReference',
         ref: {
           type: 'spawn',
-          count: { kind: 'NumberLiteral', value: Number(spawn[1]), raw: spawn[1]!, span },
+          count: {
+            kind: 'NumberLiteral',
+            value: Number(spawn[1]),
+            raw: spawn[1]!,
+            span,
+          },
           persona: { kind: 'Identifier', name: spawn[2]!, span },
         },
         span,
@@ -806,7 +866,11 @@ class WorkflowReader {
         type: 'qualified',
         path: {
           kind: 'QualifiedIdentifier',
-          parts: parts.map((part) => ({ kind: 'Identifier' as const, name: part, span })),
+          parts: parts.map((part) => ({
+            kind: 'Identifier' as const,
+            name: part,
+            span,
+          })),
           span,
         },
       },
@@ -821,7 +885,9 @@ class WorkflowReader {
   private expressionOf(value: DocValue, where: string): AST.Expression | null {
     const text = this.stringOf(value, where);
     if (text === null) return null;
-    const parsed = parse(`workflow __document {\n  when: ${text}\n  steps: __document\n}`);
+    const parsed = parse(
+      `workflow __document {\n  when: ${text}\n  steps: __document\n}`
+    );
     const statement = parsed.ok ? parsed.value.program.statements : [];
     const workflow =
       parsed.ok && parsed.value.errors.length === 0 && statement.length === 1
@@ -856,7 +922,11 @@ class WorkflowReader {
         ? statements[0]
         : null;
     if (declaration?.kind !== 'TypeDeclaration') {
-      this.invalid(`"${where}" is not a type`, value.span, 'e.g. String, Array<String>');
+      this.invalid(
+        `"${where}" is not a type`,
+        value.span,
+        'e.g. String, Array<String>'
+      );
       return null;
     }
     return respan(declaration.type, value.span);

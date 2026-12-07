@@ -1,2 +1,8 @@
-{"title": "Bad model", "elements": [{"id": "a", "kind": "container", "name": "A"}, {"id": "a", "kind": "blob", "name": "B"}],
- "relations": [{"from": "a", "to": "ghost", "label": "Sends"}]}
+{
+  "title": "Bad model",
+  "elements": [
+    { "id": "a", "kind": "container", "name": "A" },
+    { "id": "a", "kind": "blob", "name": "B" }
+  ],
+  "relations": [{ "from": "a", "to": "ghost", "label": "Sends" }]
+}

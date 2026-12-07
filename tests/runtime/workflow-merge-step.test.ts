@@ -13,7 +13,10 @@
  * does not carry are refused at compile time and at run time.
  */
 
-import { ScriptedProvider, type Script } from '../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../src/eval/scripted-provider';
 import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import {
@@ -130,7 +133,9 @@ describe('merge(mode) merges the block before it, with the team rule', () => {
       `workflow W { steps: (A || B || C) -> merge(random) }`,
       ANSWERS
     );
-    expect(['yes', 'no', 'Yes ']).toContain(first.result.ok && first.result.value);
+    expect(['yes', 'no', 'Yes ']).toContain(
+      first.result.ok && first.result.value
+    );
     expect(second.result).toEqual(first.result);
   });
 
@@ -216,16 +221,23 @@ describe('the runtime refuses the same, for an AST that skipped analysis', () =>
       `workflow W { steps: (A || B) -> merge(primary) -> Next }`,
       ANSWERS
     );
-    expect(!result.ok && result.error).toBeInstanceOf(WorkflowConfigurationError);
+    expect(!result.ok && result.error).toBeInstanceOf(
+      WorkflowConfigurationError
+    );
     expect(!result.ok && result.error.message).toContain(
       'a workflow step applies consensus, append, compare, vote, random'
     );
   });
 
   it('refuses a merge with nothing to merge instead of passing its input through', async () => {
-    const { result } = await run(`workflow W { steps: A -> merge(consensus) }`, {
-      A: [{ content: 'yes' }],
-    });
-    expect(!result.ok && result.error.message).toContain('has nothing to merge');
+    const { result } = await run(
+      `workflow W { steps: A -> merge(consensus) }`,
+      {
+        A: [{ content: 'yes' }],
+      }
+    );
+    expect(!result.ok && result.error.message).toContain(
+      'has nothing to merge'
+    );
   });
 });

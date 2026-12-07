@@ -695,7 +695,15 @@ function accessLines(
     );
   }
   if (rows.length > 0) {
-    const header = ['kind', 'rule', 'effect', 'mode', 'predicate', 'resolver', 'origin'];
+    const header = [
+      'kind',
+      'rule',
+      'effect',
+      'mode',
+      'predicate',
+      'resolver',
+      'origin',
+    ];
     const table = rows.map((row) => [
       row.kind,
       row.rule,
@@ -709,8 +717,13 @@ function accessLines(
       Math.max(title.length, ...table.map((cells) => cells[column]!.length))
     );
     const render = (cells: readonly string[]) =>
-      `    ${cells.map((cell, column) => cell.padEnd(widths[column]!)).join('  ').trimEnd()}`;
-    lines.push('  access (decided before a capability runs; denies first, default deny):');
+      `    ${cells
+        .map((cell, column) => cell.padEnd(widths[column]!))
+        .join('  ')
+        .trimEnd()}`;
+    lines.push(
+      '  access (decided before a capability runs; denies first, default deny):'
+    );
     lines.push(render(header));
     lines.push(render(widths.map((width) => '-'.repeat(width))));
     for (const cells of table) lines.push(render(cells));

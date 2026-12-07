@@ -139,12 +139,10 @@ describe('pcl run --request', () => {
 
   it('refuses an unknown key by name, through the runtime', async () => {
     const d = deps();
-    expect(
-      await runCommand(file(), { request: ['complexity=0.8'] }, d)
-    ).toBe(RUN_EXIT.USAGE);
-    expect(stderr.join('\n')).toContain(
-      '"complexity" is not a request field'
+    expect(await runCommand(file(), { request: ['complexity=0.8'] }, d)).toBe(
+      RUN_EXIT.USAGE
     );
+    expect(stderr.join('\n')).toContain('"complexity" is not a request field');
     expect(d.provider.requests).toEqual([]);
   });
 

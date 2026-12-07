@@ -241,7 +241,8 @@ export function renderSteps(expression: AST.WorkflowExpression): string {
         parts.push(`role("${expression.decider.value.value}")`);
       if (expression.decider?.kind === 'ApprovalAgent')
         parts.push(`agent(${expression.decider.persona.name})`);
-      if (expression.decider?.kind === 'ApprovalRequester') parts.push('requester');
+      if (expression.decider?.kind === 'ApprovalRequester')
+        parts.push('requester');
       return `approval(${parts.join(', ')})`;
     }
   }

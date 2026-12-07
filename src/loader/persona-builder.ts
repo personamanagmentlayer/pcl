@@ -462,7 +462,8 @@ class PersonaBuilder {
         // the key cannot be turned without saying why.
         if (value.kind === 'scalar' && typeof value.value === 'string') {
           const expression = this.scalarProperty(key, value, 'string');
-          if (expression) this.members.push(this.property(key, expression, keySpan));
+          if (expression)
+            this.members.push(this.property(key, expression, keySpan));
           return;
         }
         this.errorType(key, 'a reason string', value);
@@ -471,8 +472,10 @@ class PersonaBuilder {
       case 'approval': {
         // ADR-031: read into the node the grammar produces, held by the
         // analyzer to the rules a `.pcl` file is held to.
-        const approval = buildApprovalDeclaration(value, (code, message, span, suggestion) =>
-          this.error(code, message, span, suggestion)
+        const approval = buildApprovalDeclaration(
+          value,
+          (code, message, span, suggestion) =>
+            this.error(code, message, span, suggestion)
         );
         if (approval) this.members.push(approval);
         return;
@@ -489,7 +492,8 @@ class PersonaBuilder {
             value,
             typeof value.value === 'string' ? 'string' : 'boolean'
           );
-          if (expression) this.members.push(this.property(key, expression, keySpan));
+          if (expression)
+            this.members.push(this.property(key, expression, keySpan));
           return;
         }
         this.errorType(key, 'a reason string, or true', value);
@@ -500,11 +504,18 @@ class PersonaBuilder {
         // ADR-020: read into the node the grammar produces; the analyzer then
         // holds the document to the rules a `.pcl` is held to.
         const entries = settingEntriesFromDocument(value, (message, span) =>
-          this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, `"${key}" ${message}`, span)
+          this.error(
+            ErrorCode.PARSE_INVALID_FIELD_TYPE,
+            `"${key}" ${message}`,
+            span
+          )
         );
         if (entries) {
           this.members.push({
-            kind: key === 'memory' ? 'PersonaMemoryDeclaration' : 'PersonaShareDeclaration',
+            kind:
+              key === 'memory'
+                ? 'PersonaMemoryDeclaration'
+                : 'PersonaShareDeclaration',
             entries,
             span: value.span,
           });
@@ -515,19 +526,29 @@ class PersonaBuilder {
         const read = settingValueFromDocument(
           value,
           (message, span) =>
-            this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, `"cache" ${message}`, span),
+            this.error(
+              ErrorCode.PARSE_INVALID_FIELD_TYPE,
+              `"cache" ${message}`,
+              span
+            ),
           false
         );
         if (read) {
-          this.members.push({ kind: 'PersonaCacheDeclaration', value: read, span: value.span });
+          this.members.push({
+            kind: 'PersonaCacheDeclaration',
+            value: read,
+            span: value.span,
+          });
         }
         return;
       }
       case 'access': {
         // ADR-015: read into the node the grammar produces, so the analyzer
         // holds a document to exactly the rules a `.pcl` file is held to.
-        const access = buildAccessDeclaration(value, (code, message, span, suggestion) =>
-          this.error(code, message, span, suggestion)
+        const access = buildAccessDeclaration(
+          value,
+          (code, message, span, suggestion) =>
+            this.error(code, message, span, suggestion)
         );
         if (access) this.members.push(access);
         return;
@@ -1429,7 +1450,9 @@ export function documentValueToExpression(value: DocValue): AST.Expression {
   if (value.kind === 'seq') {
     return {
       kind: 'ArrayExpression',
-      elements: (value as DocSeq).items.map((item) => documentValueToExpression(item)),
+      elements: (value as DocSeq).items.map((item) =>
+        documentValueToExpression(item)
+      ),
       span: value.span,
     };
   }

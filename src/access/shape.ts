@@ -70,7 +70,8 @@ export function resourceTypeProblem(type: AST.TypeNode): string | null {
 
   if (name === 'Path') {
     if (args.length === 0) return null;
-    return argName !== null && (PATH_MODES as readonly string[]).includes(argName)
+    return argName !== null &&
+      (PATH_MODES as readonly string[]).includes(argName)
       ? null
       : 'Path takes <read> or <write>, or nothing for a path the capability may both read and write';
   }
@@ -83,7 +84,9 @@ export function resourceTypeProblem(type: AST.TypeNode): string | null {
 }
 
 /** The resource field a capability field declares, or null for a scalar one. */
-export function resourceFieldOf(field: AST.CapabilityField): ResourceField | null {
+export function resourceFieldOf(
+  field: AST.CapabilityField
+): ResourceField | null {
   if (field.type.kind !== 'TypeReference') return null;
   const reference = field.type as AST.TypeReference;
   const name = referenceName(reference);
@@ -122,7 +125,9 @@ export function resourceFields(
 }
 
 /** The JSON Schema a resource field is offered to a model as. */
-export function resourceJsonSchema(kind: ResourceKind): Record<string, unknown> {
+export function resourceJsonSchema(
+  kind: ResourceKind
+): Record<string, unknown> {
   switch (kind) {
     case 'port':
       return { type: 'integer', minimum: 1, maximum: 65_535 };
@@ -135,7 +140,10 @@ export function resourceJsonSchema(kind: ResourceKind): Record<string, unknown> 
     case 'protocol':
       return { type: 'string', description: 'A scheme or protocol name' };
     case 'endpoint':
-      return { type: 'string', description: 'host[:port], optionally scheme://' };
+      return {
+        type: 'string',
+        description: 'host[:port], optionally scheme://',
+      };
     case 'resource':
       return { type: 'string', description: 'An identifier' };
     case 'topic':

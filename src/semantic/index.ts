@@ -923,8 +923,8 @@ function parameter(name: string, type: Type): FunctionParameter {
  * be a condition that is silently never true. The analyzer refuses it instead
  * (`E_TYPE_003`), and refuses a wrong argument count (`E_SEMANTIC_103`).
  */
-const RUNTIME_CONDITION_SIGNATURES: ReadonlyMap<string, FunctionType> =
-  new Map([
+const RUNTIME_CONDITION_SIGNATURES: ReadonlyMap<string, FunctionType> = new Map(
+  [
     [
       'length',
       new FunctionType(
@@ -942,17 +942,27 @@ const RUNTIME_CONDITION_SIGNATURES: ReadonlyMap<string, FunctionType> =
     ],
     [
       'isEmpty',
-      new FunctionType([parameter('value', BuiltinTypes.Any)], BuiltinTypes.Bool),
+      new FunctionType(
+        [parameter('value', BuiltinTypes.Any)],
+        BuiltinTypes.Bool
+      ),
     ],
     [
       'isNull',
-      new FunctionType([parameter('value', BuiltinTypes.Any)], BuiltinTypes.Bool),
+      new FunctionType(
+        [parameter('value', BuiltinTypes.Any)],
+        BuiltinTypes.Bool
+      ),
     ],
     [
       'isDefined',
-      new FunctionType([parameter('value', BuiltinTypes.Any)], BuiltinTypes.Bool),
+      new FunctionType(
+        [parameter('value', BuiltinTypes.Any)],
+        BuiltinTypes.Bool
+      ),
     ],
-  ]);
+  ]
+);
 
 /** Built-in functions available in runtime conditions. */
 const RUNTIME_CONDITION_FUNCTIONS: ReadonlySet<string> = new Set(
@@ -1602,8 +1612,7 @@ const PERSONA_SESSION_SETTING_FORMS: Readonly<
     'Write a block: memory { see: session  dedupe: exact } — it reads see, exclude, dedupe, prioritize, compress, threads and store',
   share:
     'Write a block: share { publish: [incidents]  receive: [incidents] } — it reads publish, receive, limit and retain',
-  cache:
-    'Write the call: cache: exact(ttl: 10m) — a ttl from 1s to 24h',
+  cache: 'Write the call: cache: exact(ttl: 10m) — a ttl from 1s to 24h',
 };
 
 /**
@@ -1718,8 +1727,10 @@ const UNTYPED_FORMS: ReadonlySet<RefusedFormKind> = new Set([
 
 /** Why each team-only merge mode cannot merge workflow step outputs. */
 const STEP_MERGE_REFUSAL: Partial<Record<string, string>> = {
-  primary: 'it keeps the primary member’s answer, and a parallel block has no primary',
-  majority: 'it keeps the most confident answer, and a step output carries no confidence',
+  primary:
+    'it keeps the primary member’s answer, and a parallel block has no primary',
+  majority:
+    'it keeps the most confident answer, and a step output carries no confidence',
   weighted: 'it weighs members, and a step output has no weight',
   dissent: 'it needs a declared conflict order to choose the lead answer',
   roundrobin: 'it rotates by request count, which a step does not have',
@@ -2342,8 +2353,7 @@ export class SemanticAnalyzer {
    * not walked, so `priv mut counter: Int = 0` in a persona analyzed clean.
    */
   private refuseModifiersOn(node: AST.ASTNode): void {
-    const body = (node as { body?: { members?: readonly AST.ASTNode[] } })
-      .body;
+    const body = (node as { body?: { members?: readonly AST.ASTNode[] } }).body;
     for (const member of body?.members ?? []) this.refuseModifiersOn(member);
 
     if (!('modifiers' in node)) return;
@@ -3629,7 +3639,10 @@ export class SemanticAnalyzer {
       // A problem of an ancestor interface is reported at that interface —
       // except a cycle, which every interface on it is part of, each at the
       // clause of its own that closes it.
-      if (problem.owner !== decl.id.name && problem.kind !== 'interface-cycle') {
+      if (
+        problem.owner !== decl.id.name &&
+        problem.kind !== 'interface-cycle'
+      ) {
         continue;
       }
       const described = describeCapabilityProblem(problem);
@@ -4029,7 +4042,10 @@ export class SemanticAnalyzer {
     if (parentName !== undefined) {
       const parent = this.lookupPersonaDeclaration(parentName, decl);
       if (parent !== null) {
-        const parentEffective = resolveEffectivePersona(parent, this.inheritanceLookups());
+        const parentEffective = resolveEffectivePersona(
+          parent,
+          this.inheritanceLookups()
+        );
         const widenings = wideningOf(
           readSessionSettings(parentEffective.members.map((e) => e.member)),
           own
@@ -4407,7 +4423,10 @@ export class SemanticAnalyzer {
       return;
     }
 
-    const judgeEffective = resolveEffectivePersona(judge, this.inheritanceLookups());
+    const judgeEffective = resolveEffectivePersona(
+      judge,
+      this.inheritanceLookups()
+    );
     if (isEnsemble(judgeEffective)) {
       const inherited = effectiveProviders(judgeEffective);
       const own = judge.body.members.some(
@@ -4595,7 +4614,9 @@ export class SemanticAnalyzer {
       if (member.kind !== 'PersonaCapabilitiesDeclaration') continue;
       for (const reference of (member as AST.PersonaCapabilitiesDeclaration)
         .capabilities) {
-        const name = reference.typeName.parts.map((part) => part.name).join('::');
+        const name = reference.typeName.parts
+          .map((part) => part.name)
+          .join('::');
         if (seen.has(name)) {
           this.error(
             `Persona "${decl.id.name}" lists capability "${name}" twice`,
@@ -4762,7 +4783,9 @@ export class SemanticAnalyzer {
           ErrorCode.SEMANTIC_APPROVAL_UNKNOWN_TARGET,
           granted.length > 0
             ? `It grants: ${granted.join(', ')}. Approval gates a capability the persona may invoke`
-            : 'Grant it with capabilities: [' + entry.target + '], or remove the entry'
+            : 'Grant it with capabilities: [' +
+                entry.target +
+                '], or remove the entry'
         );
       }
       if (
@@ -4796,7 +4819,10 @@ export class SemanticAnalyzer {
     // (ADR-038): who it names, and whether it may decide for this persona.
     for (const member of decl.body.members) {
       if (member.kind !== 'PersonaApprovalDeclaration') continue;
-      for (const decider of [member.decider, ...member.entries.map((e) => e.decider)]) {
+      for (const decider of [
+        member.decider,
+        ...member.entries.map((e) => e.decider),
+      ]) {
         if (decider?.kind !== 'ApprovalAgent') continue;
         this.checkApprovalAgent(decider, decl, effective, null);
       }
@@ -4946,7 +4972,10 @@ export class SemanticAnalyzer {
     let descendantSubject = false;
     for (const persona of this.personasInScope()) {
       if (persona === decl) continue;
-      const theirs = resolveEffectivePersona(persona, this.inheritanceLookups());
+      const theirs = resolveEffectivePersona(
+        persona,
+        this.inheritanceLookups()
+      );
       if (!theirs.ancestry.includes(decl.id.name)) continue;
       descendants.push(
         ...this.grantedCapabilities(theirs).map((entry) => entry.decl)
@@ -7064,7 +7093,9 @@ export class SemanticAnalyzer {
       const declaration = symbol?.declaration;
       if (!declaration) return;
       if (declaration.kind === 'TeamDeclaration') {
-        const delegates = (declaration as AST.TeamDeclaration).body.members.some(
+        const delegates = (
+          declaration as AST.TeamDeclaration
+        ).body.members.some(
           (member) => member.kind === 'TeamDelegateDeclaration'
         );
         if (delegates) into.fields.add('topic');
@@ -7350,7 +7381,9 @@ export class SemanticAnalyzer {
       const declared = (effective.approvals?.entries.length ?? 0) > 0;
       this.warning(
         `Persona '${decl.id.name}' is autonomous: at risk ${risk.level} it runs without ` +
-          (unmet.length > 0 ? listed.join('; ') : 'human approval at run time') +
+          (unmet.length > 0
+            ? listed.join('; ')
+            : 'human approval at run time') +
           (declared && unmet.length > 0
             ? '; no decider — human or agent — is asked for the approvals it declares either'
             : '') +
@@ -7421,7 +7454,10 @@ export class SemanticAnalyzer {
     const declaration = this.currentScope.lookup(name)?.declaration;
     if (declaration?.kind === 'PersonaDeclaration') {
       return (
-        resolveEffectivePersona(declaration as AST.PersonaDeclaration, this.inheritanceLookups()).risk?.level ?? null
+        resolveEffectivePersona(
+          declaration as AST.PersonaDeclaration,
+          this.inheritanceLookups()
+        ).risk?.level ?? null
       );
     }
     if (declaration?.kind === 'TeamDeclaration') {

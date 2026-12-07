@@ -224,7 +224,9 @@ function fieldsOf(
   shape: AST.CapabilityShape | null
 ): ReadonlyMap<string, AST.CapabilityField> {
   // An absent input and an empty one agree, as `validateShape` reads them.
-  return new Map((shape?.fields ?? []).map((field) => [field.name.name, field]));
+  return new Map(
+    (shape?.fields ?? []).map((field) => [field.name.name, field])
+  );
 }
 
 function sideDifference(
@@ -245,7 +247,8 @@ function sideDifference(
     }
   }
   for (const name of ownFields.keys()) {
-    if (!inheritedFields.has(name)) return { side, field: name, reason: 'added' };
+    if (!inheritedFields.has(name))
+      return { side, field: name, reason: 'added' };
   }
   return null;
 }

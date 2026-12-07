@@ -102,12 +102,13 @@ export const NON_PUBLIC_IPV6: readonly Cidr[] = cidrs([
 ]);
 
 /** IPv6 prefixes that carry an IPv4 address, and where it sits. */
-const EMBEDDING_IPV4: readonly { readonly cidr: Cidr; readonly at: number }[] = [
-  { cidr: parseCidr('::/96')!, at: 12 },
-  { cidr: parseCidr('64:ff9b::/96')!, at: 12 },
-  { cidr: parseCidr('64:ff9b:1::/48')!, at: 12 },
-  { cidr: parseCidr('2002::/16')!, at: 2 },
-];
+const EMBEDDING_IPV4: readonly { readonly cidr: Cidr; readonly at: number }[] =
+  [
+    { cidr: parseCidr('::/96')!, at: 12 },
+    { cidr: parseCidr('64:ff9b::/96')!, at: 12 },
+    { cidr: parseCidr('64:ff9b:1::/48')!, at: 12 },
+    { cidr: parseCidr('2002::/16')!, at: 2 },
+  ];
 
 /** Whether an address is public unicast, judging an embedded IPv4 by itself. */
 export function isPublicAddress(ip: IpAddress): boolean {
@@ -135,9 +136,12 @@ function hostOf(request: ResolverRequest): CanonicalHost {
           ? canonicalHost(request.value)
           : null;
   if (parsed === null) {
-    throw new Error(`${NET_RESOLVES_PUBLIC} decides url, host and endpoint rules only`);
+    throw new Error(
+      `${NET_RESOLVES_PUBLIC} decides url, host and endpoint rules only`
+    );
   }
-  if (!parsed.ok) throw new Error(`not a canonical ${request.kind}: ${parsed.reason}`);
+  if (!parsed.ok)
+    throw new Error(`not a canonical ${request.kind}: ${parsed.reason}`);
   const value = parsed.value;
   return value.kind === 'host' ? value : value.host;
 }
@@ -162,7 +166,9 @@ export function createNetResolvesPublic(
         addresses = answers.map(({ address }) => {
           const parsed = canonicalHost(address);
           if (!parsed.ok || parsed.value.ip === null) {
-            throw new Error('the resolver returned an address that does not parse');
+            throw new Error(
+              'the resolver returned an address that does not parse'
+            );
           }
           return parsed.value.ip;
         });

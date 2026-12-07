@@ -43,7 +43,10 @@ const T0 = Date.UTC(2026, 9, 18, 12, 0, 0);
 function bounded(maxEntries: number) {
   const clock = { at: T0 };
   return {
-    cache: new ResponseCache<string>({ ttl: 60_000, maxEntries }, () => clock.at),
+    cache: new ResponseCache<string>(
+      { ttl: 60_000, maxEntries },
+      () => clock.at
+    ),
     clock,
   };
 }
@@ -111,7 +114,11 @@ describe('the key', () => {
             }
           : null,
       },
-      { conversation: new SessionConversation(), knowledge: null, longTerm: null }
+      {
+        conversation: new SessionConversation(),
+        knowledge: null,
+        longTerm: null,
+      }
     );
   }
 
@@ -193,10 +200,7 @@ describe('through a persona', () => {
    * prompt sent again builds the same request — the case an exact cache can
    * replay. Without it every request carries a longer history and differs.
    */
-  function build(
-    source: string,
-    answer: Partial<GenerationResponse> = {}
-  ) {
+  function build(source: string, answer: Partial<GenerationResponse> = {}) {
     const parsed = parse(source);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     expect(parsed.value.errors).toEqual([]);
@@ -254,7 +258,8 @@ describe('through a persona', () => {
 
   it('announces a hit with a key and an age, never the content', async () => {
     const { persona, hits } = build(CACHED);
-    for (let i = 0; i < 3; i++) await persona.process(message('secret question'));
+    for (let i = 0; i < 3; i++)
+      await persona.process(message('secret question'));
 
     expect(hits().length).toBeGreaterThan(0);
     const serialized = JSON.stringify(hits());

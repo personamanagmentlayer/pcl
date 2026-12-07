@@ -7,7 +7,11 @@
 
 import { parseCommand } from '../../src/commands';
 import { parse } from '../../src/parser';
-import { createRuntime, ResolverRegistry, VerifierRegistry } from '../../src/runtime';
+import {
+  createRuntime,
+  ResolverRegistry,
+  VerifierRegistry,
+} from '../../src/runtime';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import type { CapabilityHandler } from '../../src/runtime/capabilities';
 
@@ -53,10 +57,14 @@ async function explain(name: string) {
       ['ReadFile', async () => ({ text: 'x' })],
       ['Note', async () => ({ ok: true })],
     ]),
-    verifiers: new VerifierRegistry([{ id: 'scope.in', run: async () => ({ status: 'pass' as const }) }]),
+    verifiers: new VerifierRegistry([
+      { id: 'scope.in', run: async () => ({ status: 'pass' as const }) },
+    ]),
     resolvers: new ResolverRegistry(),
   });
-  runtime.setDefaultProvider(new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } }));
+  runtime.setDefaultProvider(
+    new ScriptedProvider({ script: { '*': [{ content: 'ok' }] } })
+  );
   runtime.load(parsed.value.program);
   const command = parseCommand(`/persona explain ${name}`);
   if (!command.ok) throw new Error('command');
@@ -67,20 +75,35 @@ describe('explain shows what a persona may touch', () => {
   it('a table, denies first, the inherited rule attributed to its ancestor', async () => {
     const result = await explain('Reader');
     const lines = result.summary.split('\n');
-    const header = lines.findIndex((line) => line.includes('access (decided before a capability runs'));
+    const header = lines.findIndex((line) =>
+      line.includes('access (decided before a capability runs')
+    );
     expect(header).toBeGreaterThan(-1);
-    expect(lines[header + 1]).toMatch(/kind\s+rule\s+effect\s+mode\s+predicate\s+resolver\s+origin/);
-    expect(lines[header + 3]).toMatch(/path\s+no_git\s+deny\s+read, write\s+under "\/srv\/project\/\.git"\s+-\s+inherited from Base/);
-    expect(lines[header + 4]).toMatch(/path\s+docs\s+allow\s+read\s+under "\/srv\/project\/docs"\s+-\s+own/);
+    expect(lines[header + 1]).toMatch(
+      /kind\s+rule\s+effect\s+mode\s+predicate\s+resolver\s+origin/
+    );
+    expect(lines[header + 3]).toMatch(
+      /path\s+no_git\s+deny\s+read, write\s+under "\/srv\/project\/\.git"\s+-\s+inherited from Base/
+    );
+    expect(lines[header + 4]).toMatch(
+      /path\s+docs\s+allow\s+read\s+under "\/srv\/project\/docs"\s+-\s+own/
+    );
     // The parent's wider allow is not in the effective surface: it narrowed.
     expect(result.summary).not.toContain('project_read');
-    expect(result.summary).toContain('request scope: verified by scope.in before any provider call (docs, code)');
-    expect(result.data).toMatchObject({ accessRules: 2, requestScope: ['scope.in'] });
+    expect(result.summary).toContain(
+      'request scope: verified by scope.in before any provider call (docs, code)'
+    );
+    expect(result.data).toMatchObject({
+      accessRules: 2,
+      requestScope: ['scope.in'],
+    });
   });
 
   it('a persona with capabilities and no access is said to refuse every resource argument', async () => {
     const result = await explain('Plain');
-    expect(result.summary).toContain('access:      (none declared — every resource-typed argument is refused)');
+    expect(result.summary).toContain(
+      'access:      (none declared — every resource-typed argument is refused)'
+    );
     expect(result.data).toMatchObject({ accessRules: 0, requestScope: [] });
   });
 });

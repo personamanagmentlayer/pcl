@@ -32,7 +32,10 @@ import {
   type ApprovalRequest,
   type Approver,
 } from '../../src/runtime/approval';
-import { ScriptedProvider, type Script } from '../../src/eval/scripted-provider';
+import {
+  ScriptedProvider,
+  type Script,
+} from '../../src/eval/scripted-provider';
 import type { GenerationRequest } from '../../src/runtime/providers';
 import type * as AST from '../../src/ast';
 

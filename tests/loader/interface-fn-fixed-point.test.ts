@@ -17,7 +17,11 @@
  */
 
 import type * as AST from '../../src/ast';
-import { generateJSON, generateMarkdown, generateYAML } from '../../src/codegen';
+import {
+  generateJSON,
+  generateMarkdown,
+  generateYAML,
+} from '../../src/codegen';
 import { lookupsFromProgram } from '../../src/compose/capability-desugar';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import { resolveEffectivePersona } from '../../src/compose/persona-inheritance';
@@ -133,31 +137,40 @@ describe('interfaces and owned keys are a fixed point (T17)', () => {
     });
   });
 
-  it.each(['json', 'yaml'] as const)('%s: out and back in, identical', (format) => {
-    const text =
-      format === 'json' ? generateJSON(original) : generateYAML(original);
-    const first = reread(text, format);
-    expect(capabilitiesOf(first)).toEqual(expected);
+  it.each(['json', 'yaml'] as const)(
+    '%s: out and back in, identical',
+    (format) => {
+      const text =
+        format === 'json' ? generateJSON(original) : generateYAML(original);
+      const first = reread(text, format);
+      expect(capabilitiesOf(first)).toEqual(expected);
 
-    // The interface came back whole: what it extends and requires.
-    const iface = first.statements.find(
-      (s) =>
-        s.kind === 'InterfaceDeclaration' &&
-        (s as AST.InterfaceDeclaration).id.name === 'Searchable'
-    ) as AST.InterfaceDeclaration;
-    expect(iface.extends.map((r) => r.typeName.parts[0]!.name)).toEqual(['Toned']);
-    expect(iface.members.map((m) => m.kind)).toEqual(['InterfaceContractDeclaration']);
+      // The interface came back whole: what it extends and requires.
+      const iface = first.statements.find(
+        (s) =>
+          s.kind === 'InterfaceDeclaration' &&
+          (s as AST.InterfaceDeclaration).id.name === 'Searchable'
+      ) as AST.InterfaceDeclaration;
+      expect(iface.extends.map((r) => r.typeName.parts[0]!.name)).toEqual([
+        'Toned',
+      ]);
+      expect(iface.members.map((m) => m.kind)).toEqual([
+        'InterfaceContractDeclaration',
+      ]);
 
-    // A fixed point, not merely a round trip: written again, the same text.
-    const again =
-      format === 'json' ? generateJSON(first) : generateYAML(first);
-    expect(again).toBe(text);
+      // A fixed point, not merely a round trip: written again, the same text.
+      const again =
+        format === 'json' ? generateJSON(first) : generateYAML(first);
+      expect(again).toBe(text);
 
-    // And the re-imported program passes the checks the source passes — the
-    // interface requirement (E_SEMANTIC_035) included.
-    const analysis = analyze(first, { capabilityImplementations: EVERYTHING });
-    expect(analysis.ok && analysis.value.errors).toEqual([]);
-  });
+      // And the re-imported program passes the checks the source passes — the
+      // interface requirement (E_SEMANTIC_035) included.
+      const analysis = analyze(first, {
+        capabilityImplementations: EVERYTHING,
+      });
+      expect(analysis.ok && analysis.value.errors).toEqual([]);
+    }
+  );
 
   it('keeps the fn promise: a re-imported fn is still looked for in the project', () => {
     const first = reread(generateJSON(original), 'json');
@@ -190,11 +203,13 @@ describe('interfaces and owned keys are a fixed point (T17)', () => {
     );
     if (!read.ok) throw new Error('parseSource is expected to return Ok');
     expect(read.value.errors.map((error) => error.message)).toEqual([
-      expect.stringContaining('names Ghost as its owner, which this document does not declare'),
+      expect.stringContaining(
+        'names Ghost as its owner, which this document does not declare'
+      ),
     ]);
   });
 
-  it('documents interfaces, and each persona\'s capability with its origin, in Markdown', () => {
+  it("documents interfaces, and each persona's capability with its origin, in Markdown", () => {
     const text = generateMarkdown(original);
     expect(text).toContain('## Interfaces');
     expect(text).toContain('### Searchable');
@@ -202,8 +217,12 @@ describe('interfaces and owned keys are a fixed point (T17)', () => {
     expect(text).toContain(
       '- `search` — `Searchable::search`, implemented in `capabilities/Searchable/search.ts`'
     );
-    expect(text).toContain('- `search` — inherited from interface Searchable (`Searchable::search`)');
-    expect(text).toContain('- `search` — own, redefining `Searchable::search` (`Archivist::search`)');
+    expect(text).toContain(
+      '- `search` — inherited from interface Searchable (`Searchable::search`)'
+    );
+    expect(text).toContain(
+      '- `search` — own, redefining `Searchable::search` (`Archivist::search`)'
+    );
     expect(text).toContain('### Archivist::search');
   });
 });

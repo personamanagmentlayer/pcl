@@ -78,7 +78,9 @@ function cases(): (readonly [string, AST.Program, string])[] {
     ],
     [
       'type arguments on extends',
-      programOf('persona A { intent: "a" }\npersona Outer extends A<String> { intent: "o" }'),
+      programOf(
+        'persona A { intent: "a" }\npersona Outer extends A<String> { intent: "o" }'
+      ),
       ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED,
     ],
     [
@@ -95,7 +97,11 @@ function cases(): (readonly [string, AST.Program, string])[] {
         name: ident('backup'),
         optional: false,
         type: null,
-        initializer: { kind: 'PersonaLiteralExpression', id: ident('Outer'), span: SPAN },
+        initializer: {
+          kind: 'PersonaLiteralExpression',
+          id: ident('Outer'),
+          span: SPAN,
+        },
         span: SPAN,
       }),
       ErrorCode.SEMANTIC_PERSONA_LITERAL_REFUSED,
@@ -107,7 +113,11 @@ function cases(): (readonly [string, AST.Program, string])[] {
         items: [
           {
             kind: 'RefSkill',
-            ref: { kind: 'QualifiedIdentifier', parts: [ident('lib'), ident('review')], span: SPAN },
+            ref: {
+              kind: 'QualifiedIdentifier',
+              parts: [ident('lib'), ident('review')],
+              span: SPAN,
+            },
             span: SPAN,
           },
         ],
@@ -156,7 +166,9 @@ describe('the walk cannot be blinded by the shape of a hand-built AST', () => {
     // One object, top-level *and* a member of another persona's body. With a
     // global "seen" set it was judged once, at its legal top-level position,
     // and the nested position went unreported.
-    const program = programOf('persona P { intent: "p" }\npersona Q { intent: "q" }');
+    const program = programOf(
+      'persona P { intent: "p" }\npersona Q { intent: "q" }'
+    );
     const [p, q] = program.statements as AST.PersonaDeclaration[];
     const shared = {
       ...program,
@@ -270,31 +282,50 @@ describe('every consumer past the analyzer fails closed', () => {
     expect(() => programAsLoaded(program)).toThrow(code);
   });
 
-  it.each(cases())('generatePrompt on the one persona: %s', (_name, program, code) => {
-    const persona = program.statements.find(
-      (s) => s.kind === 'PersonaDeclaration' && (s as AST.PersonaDeclaration).id.name === 'Outer'
-    ) as AST.PersonaDeclaration;
-    expect(() => generatePrompt(persona)).toThrow(code);
-    expect(() =>
-      generateTeamPrompt(
-        programOf('team T { members: [Outer] }').statements[0] as AST.TeamDeclaration,
-        new Map([['Outer', persona]])
-      )
-    ).toThrow(code);
-  });
+  it.each(cases())(
+    'generatePrompt on the one persona: %s',
+    (_name, program, code) => {
+      const persona = program.statements.find(
+        (s) =>
+          s.kind === 'PersonaDeclaration' &&
+          (s as AST.PersonaDeclaration).id.name === 'Outer'
+      ) as AST.PersonaDeclaration;
+      expect(() => generatePrompt(persona)).toThrow(code);
+      expect(() =>
+        generateTeamPrompt(
+          programOf('team T { members: [Outer] }')
+            .statements[0] as AST.TeamDeclaration,
+          new Map([['Outer', persona]])
+        )
+      ).toThrow(code);
+    }
+  );
 
-  it.each(cases())('personaToNative (document writer): %s', (_name, program, code) => {
-    const persona = program.statements.find(
-      (s) => s.kind === 'PersonaDeclaration' && (s as AST.PersonaDeclaration).id.name === 'Outer'
-    ) as AST.PersonaDeclaration;
-    expect(() => personaToNative(persona)).toThrow(code);
-  });
+  it.each(cases())(
+    'personaToNative (document writer): %s',
+    (_name, program, code) => {
+      const persona = program.statements.find(
+        (s) =>
+          s.kind === 'PersonaDeclaration' &&
+          (s as AST.PersonaDeclaration).id.name === 'Outer'
+      ) as AST.PersonaDeclaration;
+      expect(() => personaToNative(persona)).toThrow(code);
+    }
+  );
 
   it('lets a clean program through every consumer', () => {
-    const program = programOf('type Box<T> = { item: T }\npersona Outer { intent: "o" }');
+    const program = programOf(
+      'type Box<T> = { item: T }\npersona Outer { intent: "o" }'
+    );
     const runtime = createRuntime();
     expect(() => runtime.load(program)).not.toThrow();
-    for (const target of ['prompt', 'json', 'yaml', 'typescript', 'markdown'] as const) {
+    for (const target of [
+      'prompt',
+      'json',
+      'yaml',
+      'typescript',
+      'markdown',
+    ] as const) {
       expect(() => generate(program, { target })).not.toThrow();
     }
     const persona = program.statements[1] as AST.PersonaDeclaration;
