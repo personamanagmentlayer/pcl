@@ -22,6 +22,7 @@ import {
 } from '../../capabilities/analysis-resolver';
 import { programAsLoaded } from '../../compose/loaded-program';
 import { parseSource } from '../../loader';
+import { expressionToSource } from '../../loader/expression-source';
 import { analyze } from '../../semantic';
 import type { CommandContext } from '../executor';
 import { done, failed, noop, type CommandResult } from '../result';
@@ -434,8 +435,13 @@ function drawWorkflow(expr: AST.WorkflowExpression, depth: number): string {
   const pad = '  '.repeat(depth + 1);
 
   switch (expr.kind) {
-    case 'WorkflowPersonaRef':
-      return `${pad}${personaName(expr.ref)}`;
+    case 'WorkflowPersonaRef': {
+      // The parameters the step binds (ADR-043 D7): part of what runs.
+      const args = expr.arguments ?? [];
+      return args.length === 0
+        ? `${pad}${personaName(expr.ref)}`
+        : `${pad}${personaName(expr.ref)}(${args.map((arg) => `${arg.name.name}: ${expressionToSource(arg.value)}`).join(', ')})`;
+    }
     case 'WorkflowGateExpr':
       return `${pad}gate(${expr.gates.map((g) => g.name).join(', ')})`;
     case 'WorkflowRouteExpr':

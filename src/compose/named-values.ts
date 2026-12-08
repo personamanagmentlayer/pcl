@@ -54,6 +54,8 @@ import {
   ErrorCode,
   NAMED_VALUE_LIMITS,
   bareWordVocabulary,
+  identitySitesText,
+  isIdentityProperty,
   type ErrorCodeType,
   type Span,
 } from '../types';
@@ -162,8 +164,17 @@ export interface NamedValueAnalysis {
   readonly problems: readonly NamedValueProblem[];
   /** Spans of sites refused and left as a placeholder (one diagnostic each). */
   readonly refusedSpans: ReadonlySet<string>;
-  /** Constants some site read, transitively, as written. */
+  /**
+   * Constants some site read, transitively, as written — or named where the
+   * read was refused: refused once, never also reported unread.
+   */
   readonly used: ReadonlySet<AST.ConstDeclaration>;
+  /**
+   * Parameters some site named (ADR-043), the refused reads included, for the
+   * same reason: a parameter read where it may not be is E_SEMANTIC_150, and
+   * not also E_SEMANTIC_064.
+   */
+  readonly usedParams: ReadonlySet<AST.ParamDeclaration>;
   readonly constants: readonly DeclaredConstant[];
   /** Each folded value site, by `spanKey`, with what it was folded from. */
   readonly sites: ReadonlyMap<string, NamedValueTrace>;
@@ -307,13 +318,196 @@ export function namedValueTrace(node: object): NamedValueTrace | undefined {
 /** One persona constant in an effective persona's table. */
 interface PersonaEntry {
   readonly name: string;
-  /** The declaration as written. */
+  /**
+   * The declaration as written — for a parameter, the constant it stands
+   * for under the table's binding: `const language = Language.Python`.
+   */
   readonly declaration: AST.ConstDeclaration;
   /** The persona declaring it. */
   readonly from: string;
   readonly site: NameSite;
   readonly resolver: NameResolver | null;
   readonly visible: ReadonlySet<string>;
+  /** The parameter this entry is (ADR-043), as written; null for a constant. */
+  readonly param: AST.ParamDeclaration | null;
+  /**
+   * A parameter whose enum could not be resolved: refused once where it is
+   * declared, and read nowhere as a value (its reads are not reported again).
+   */
+  readonly refused: boolean;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//                     Persona parameters (ADR-043 D1, D5)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Synthetic constant → the parameter it stands for. */
+const PARAM_OF = new WeakMap<AST.ConstDeclaration, AST.ParamDeclaration>();
+
+/**
+ * Parameter → its constant per member, so one binding is one object: a
+ * trace, a `used` set and a memo keyed by declaration see the same one.
+ */
+const PARAM_CONSTANTS = new WeakMap<
+  AST.ParamDeclaration,
+  Map<string, AST.ConstDeclaration>
+>();
+
+/** The parameter a folded use stands for, or null for a constant or member. */
+export function paramOfUse(use: NamedValueUse): AST.ParamDeclaration | null {
+  return use.declaration.kind === 'ConstDeclaration'
+    ? (PARAM_OF.get(use.declaration) ?? null)
+    : null;
+}
+
+/** `Language` / `Review::Language` — the segments a parameter's type names. */
+export function paramTypeSegments(
+  param: AST.ParamDeclaration
+): readonly string[] | null {
+  return param.type.kind === 'TypeReference' &&
+    param.type.typeArguments.length === 0
+    ? param.type.typeName.parts.map((part) => part.name)
+    : null;
+}
+
+/** The member a default names — `Language.TypeScript` → `TypeScript`. */
+export function defaultMemberName(param: AST.ParamDeclaration): string | null {
+  return param.default?.kind === 'MemberExpression'
+    ? param.default.property.name
+    : null;
+}
+
+/**
+ * `const language = Language.Python` for `param language: Language` bound to
+ * `Python`: the constant a parameter is under one binding, read by the fold
+ * as any persona constant is.
+ */
+function paramConstant(
+  param: AST.ParamDeclaration,
+  member: string
+): AST.ConstDeclaration {
+  let byMember = PARAM_CONSTANTS.get(param);
+  if (byMember === undefined) {
+    byMember = new Map();
+    PARAM_CONSTANTS.set(param, byMember);
+  }
+  const existing = byMember.get(member);
+  if (existing !== undefined) return existing;
+  const segments = paramTypeSegments(param) ?? [];
+  const span = param.default?.span ?? param.type.span;
+  const parts = segments.map(
+    (name): AST.Identifier => ({ kind: 'Identifier', name, span })
+  );
+  const object: AST.Identifier | AST.QualifiedIdentifier =
+    parts.length === 1
+      ? parts[0]!
+      : { kind: 'QualifiedIdentifier', parts, span };
+  const constant: AST.ConstDeclaration = {
+    kind: 'ConstDeclaration',
+    modifiers: [],
+    id: param.id,
+    type: param.type,
+    value: {
+      kind: 'MemberExpression',
+      object,
+      property: { kind: 'Identifier', name: member, span },
+      optional: false,
+      span,
+    },
+    span: param.span,
+  };
+  PARAM_OF.set(constant, param);
+  byMember.set(member, constant);
+  return constant;
+}
+
+/** What a parameter's type resolves to where it is declared. */
+type ParamEnum =
+  | {
+      readonly ok: true;
+      readonly key: string;
+      readonly enum: AST.EnumDeclaration;
+    }
+  | {
+      readonly ok: false;
+      readonly code: ErrorCodeType;
+      readonly message: string;
+      readonly suggestion: string;
+      /** Already refused by the parser (a type that is no reference). */
+      readonly reported: boolean;
+    };
+
+function resolveParamEnum(
+  param: AST.ParamDeclaration,
+  resolver: NameResolver,
+  site: NameSite
+): ParamEnum {
+  const segments = paramTypeSegments(param);
+  const name = param.id.name;
+  const notAnEnum = (what: string, reported = false): ParamEnum => ({
+    ok: false,
+    code: ErrorCode.SEMANTIC_PARAM_NOT_AN_ENUM,
+    message: `Parameter '${name}' is typed ${what}, which is not an enum`,
+    suggestion: `declare \`enum E { … }\` of the allowed values: a parameter chooses among declared values — enum E { A = "a", B = "b" } then param ${name}: E`,
+    reported,
+  });
+  if (segments === null) {
+    // A union, a literal, a shape: the parser refused it by its form. A
+    // generic reference names no enum either, and the parser let it by.
+    return param.type.kind === 'TypeReference'
+      ? notAnEnum('with a generic type')
+      : notAnEnum('with a type', true);
+  }
+  const found = resolver.resolve(segments, site);
+  switch (found.kind) {
+    case 'enum':
+      return { ok: true, key: found.key, enum: found.declaration };
+    case 'unknown':
+      if (segments.length === 1 && isBuiltinTypeName(segments[0]!)) {
+        return notAnEnum(segments[0]!);
+      }
+      return {
+        ok: false,
+        code: ErrorCode.TYPE_UNKNOWN,
+        message: `Parameter '${name}' is typed '${written(segments)}', which names nothing visible here`,
+        suggestion:
+          found.hint ??
+          `Declare the enum it chooses among — enum ${segments[segments.length - 1] ?? 'E'} { … } — or import it`,
+        reported: false,
+      };
+    case 'refused':
+      return {
+        ok: false,
+        code: found.code,
+        message: found.message,
+        suggestion: found.suggestion,
+        reported: false,
+      };
+    case 'const':
+      return notAnEnum(`'${written(segments)}', a constant`);
+    case 'other':
+      return segments.length === 1 && isBuiltinTypeName(segments[0]!)
+        ? notAnEnum(`'${segments[0]!}'`)
+        : notAnEnum(`'${written(segments)}', ${found.what}`);
+  }
+}
+
+/** Names a type reference can carry that no declaration supplies. */
+function isBuiltinTypeName(name: string): boolean {
+  return [
+    'String',
+    'Int',
+    'Integer',
+    'Float',
+    'Number',
+    'Bool',
+    'Boolean',
+    'Duration',
+    'Any',
+    'Null',
+    'Array',
+    'Map',
+  ].includes(name);
 }
 
 /** The persona constants one effective persona sees, nearest declaration winning. */
@@ -439,6 +633,7 @@ class Folder {
   readonly problems: NamedValueProblem[] = [];
   readonly refusedSpans = new Set<string>();
   readonly used = new Set<AST.ConstDeclaration>();
+  readonly usedParams = new Set<AST.ParamDeclaration>();
   readonly sites = new Map<string, NamedValueTrace>();
   private readonly memo = new Map<AST.ConstDeclaration, Folded | null>();
   /** The constants being folded, outermost first: a cycle, a depth. */
@@ -478,9 +673,28 @@ class Folder {
     );
   }
 
+  /**
+   * A name resolved to `entry` at a read that is refused: it is read, and
+   * reported once — never also as unread (E_SEMANTIC_064).
+   */
+  private markNamed(entry: PersonaEntry): void {
+    if (entry.param !== null) this.usedParams.add(entry.param);
+    else this.used.add(entry.declaration);
+  }
+
+  private namedUnlessFolded(
+    entry: PersonaEntry,
+    folded: Folded | null
+  ): Folded | null {
+    if (folded === null) this.markNamed(entry);
+    return folded;
+  }
+
   markUsed(uses: readonly NamedValueUse[]): void {
     for (const use of uses) {
-      if (use.declaration.kind === 'ConstDeclaration') {
+      const param = paramOfUse(use);
+      if (param !== null) this.usedParams.add(param);
+      else if (use.declaration.kind === 'ConstDeclaration') {
         this.used.add(use.declaration);
       }
     }
@@ -509,6 +723,17 @@ class Folder {
     table: PersonaTable,
     span: Span
   ): Folded | null {
+    if (entry.refused) {
+      // Refused once, where the parameter is declared (E_SEMANTIC_149, or
+      // its type naming nothing): a read is not reported again.
+      if (this.mode === 'load') {
+        throw new NamedValueRefusal(
+          `${ErrorCode.SEMANTIC_PARAM_NOT_AN_ENUM}: parameter '${entry.name}' of ${entry.from} chooses among no enum`
+        );
+      }
+      this.refusedSpans.add(spanKey(span));
+      return null;
+    }
     if (table.memo.has(entry)) return table.memo.get(entry)!;
     if (entry.resolver === null) {
       // A persona nobody folded (an AST built past the loader): a literal is
@@ -850,7 +1075,20 @@ class Folder {
     };
     switch (found.kind) {
       case 'persona':
+        if (env.personaRefusal !== null && found.entry.param !== null) {
+          this.markNamed(found.entry);
+          this.report(
+            ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
+            `Parameter '${name}' is read in ${env.personaRefusal}: a runtime choice may change what a persona says, never what it may do`,
+            `Read a parameter in ${identitySitesText()}, or bind it to a capability argument — fn f(x: E = ` +
+              name +
+              '). A constraint, a policy or a setting is the same for every variant',
+            span
+          );
+          return null;
+        }
         if (env.personaRefusal !== null) {
+          this.markNamed(found.entry);
           this.report(
             ErrorCode.SEMANTIC_PERSONA_CONSTANT_OUT_OF_PROPERTY,
             `Persona constant '${name}' is read in ${env.personaRefusal}: a persona constant is read only in the value of a property`,
@@ -859,15 +1097,23 @@ class Folder {
           );
           return null;
         }
-        return this.foldPersonaEntry(found.entry, env.table!, span);
-      case 'const':
-        return this.foldLexical(
+        return this.namedUnlessFolded(
+          found.entry,
+          this.foldPersonaEntry(found.entry, env.table!, span)
+        );
+      case 'const': {
+        const folded = this.foldLexical(
           found.declaration,
           found.site,
           env.resolver,
           found.key,
           span
         );
+        // Read where its value is refused: refused once, not also unread.
+        // A folded read is marked by its consumer, transitively (markUsed).
+        if (folded === null) this.used.add(found.declaration);
+        return folded;
+      }
       case 'enum':
         return notAValue(
           'an enum',
@@ -1119,8 +1365,12 @@ class Folder {
       depth = Math.max(depth, folded.depth);
       texts.push(text);
     }
-    if (refused) return null;
-    if (!this.withinSize(size, template.span)) return null;
+    // Refused for one part: the parts that folded were read all the same,
+    // and are not reported unread on top of the refusal.
+    if (refused || !this.withinSize(size, template.span)) {
+      this.markUsed(uses);
+      return null;
+    }
 
     let value = '';
     template.quasis.forEach((quasi, index) => {
@@ -1492,13 +1742,15 @@ class ProgramFold {
       : { ...declaration, value };
   }
 
-  /** E_SEMANTIC_148: a constant named like a word a position reads bare. */
-  refuseVocabularyName(declaration: AST.ConstDeclaration): void {
+  /** E_SEMANTIC_148: a constant or parameter named like a bare word. */
+  refuseVocabularyName(
+    declaration: AST.ConstDeclaration | AST.ParamDeclaration
+  ): void {
     const vocabulary = bareWordVocabulary(declaration.id.name);
     if (vocabulary === null) return;
     this.folder.report(
       ErrorCode.SEMANTIC_CONSTANT_NAMES_A_WORD,
-      `Constant '${declaration.id.name}' is named like a word of the ${vocabulary} vocabulary`,
+      `${declaration.kind === 'ParamDeclaration' ? 'Parameter' : 'Constant'} '${declaration.id.name}' is named like a word of the ${vocabulary} vocabulary`,
       `\`${declaration.id.name}\` is read bare as that word wherever it is written, so a constant of that name would change what those positions mean. Name it otherwise, e.g. ${declaration.id.name}Text`,
       declaration.id.span
     );
@@ -1538,6 +1790,22 @@ class ProgramFold {
     personaExported: boolean
   ): AST.PersonaMember {
     const { table, own } = built;
+    if (member.kind === 'ParamDeclaration') {
+      // Linked like a persona constant (ADR-043 D1): a descendant and a
+      // variant read it from its source, where its enum resolves. A copy, so
+      // each fold run keeps its own link.
+      this.refuseVocabularyName(member);
+      const next: AST.ParamDeclaration = { ...member };
+      LATE.set(next, {
+        source: member,
+        owner: decl.id.name,
+        site,
+        resolver: this.resolver,
+        visible: built.visible,
+        mode: this.folder.mode,
+      });
+      return next;
+    }
     if (member.kind === 'ConstDeclaration') {
       this.constants.push({
         declaration: member,
@@ -1584,6 +1852,7 @@ class ProgramFold {
         propertyEnv
       );
       this.folder.markUsed(rewritten.uses);
+      refuseParamReads(this.folder, member, rewritten.uses);
       if (rewritten.expression === member.initializer) return member;
       const next: AST.PropertyDeclaration = {
         ...member,
@@ -1622,8 +1891,21 @@ class ProgramFold {
       this.folder.markUsed(rewritten.uses);
       return;
     }
+    const entry =
+      env.table !== null && env.visible.has(value.name)
+        ? env.table.entries.get(value.name)
+        : undefined;
+    if (entry?.param != null) {
+      this.folder.report(
+        ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
+        `Parameter '${value.name}' is read in provider: a runtime choice may change what a persona says, never what it may do`,
+        'Every variant of a persona has the same provider: name the host key itself — provider: anthropic',
+        value.span
+      );
+      return;
+    }
     const found =
-      env.table?.entries.has(value.name) && env.visible.has(value.name)
+      entry !== undefined
         ? 'persona'
         : env.resolver.resolve([value.name], env.site).kind;
     if (found !== 'const' && found !== 'persona') return;
@@ -1710,6 +1992,12 @@ class ProgramFold {
           : node;
       case 'EnumDeclaration':
         return node;
+      case 'WorkflowStepArgument':
+        // A step binds a parameter by a member's **name** (ADR-043 D5, D7):
+        // folding `Rigor.Audit` to its value would lose the choice the step
+        // makes. The runtime reads the member it names, checked against the
+        // parameter's enum.
+        return node;
     }
 
     let copy: Record<string, unknown> | null = null;
@@ -1794,6 +2082,70 @@ class ProgramFold {
   }
 }
 
+/**
+ * E_SEMANTIC_150 for every parameter a non-identity property reads, directly
+ * or through a persona constant (ADR-043 D3): the trace's uses are
+ * transitive, so a constant that reads a parameter carries its restriction.
+ */
+function refuseParamReads(
+  folder: Folder,
+  property: AST.PropertyDeclaration,
+  uses: readonly NamedValueUse[]
+): void {
+  const name = property.name.name;
+  if (isIdentityProperty(name) || property.initializer === null) return;
+  const seen = new Set<AST.ParamDeclaration>();
+  const constants = uses.filter(
+    (other) =>
+      other.declaration.kind === 'ConstDeclaration' &&
+      paramOfUse(other) === null &&
+      other.from !== null
+  );
+  for (const use of uses) {
+    const param = paramOfUse(use);
+    if (param === null || seen.has(param)) continue;
+    seen.add(param);
+    const direct = mentionsName(property.initializer, param.id.name);
+    const through = direct
+      ? ''
+      : constants.length === 1
+        ? ` through constant '${constants[0]!.name}'`
+        : ' through a persona constant';
+    folder.usedParams.add(param);
+    folder.report(
+      ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
+      `Parameter '${param.id.name}' is read in '${name}'${through}: a runtime choice may change what a persona says, never what it may do`,
+      `Every variant of a persona has the same ${name}. Read a parameter in ${identitySitesText()}, or bind it to a capability argument — fn f(x: E = ${param.id.name})`,
+      property.initializer.span
+    );
+  }
+}
+
+/** True when `name` is read bare somewhere in `expression` as written. */
+function mentionsName(expression: AST.Expression, name: string): boolean {
+  switch (expression.kind) {
+    case 'Identifier':
+      return expression.name === name;
+    case 'TemplateLiteral':
+      return expression.expressions.some((part) => mentionsName(part, name));
+    case 'ArrayExpression':
+      return expression.elements.some(
+        (element) =>
+          element !== null &&
+          element.kind !== 'SpreadElement' &&
+          mentionsName(element, name)
+      );
+    case 'ObjectExpression':
+      return expression.properties.some(
+        (property) =>
+          property.kind === 'ObjectKeyValueProperty' &&
+          mentionsName(property.value, name)
+      );
+    default:
+      return false;
+  }
+}
+
 /** The fields of a condition or a merge argument that hold a value. */
 const EXPRESSION_SLOTS: ReadonlySet<string> = new Set([
   'condition',
@@ -1874,6 +2226,187 @@ function typeSource(type: AST.TypeNode): string {
   return type.kind;
 }
 
+/** A member the persona table holds: a constant or a parameter. */
+type NamedMember = AST.ConstDeclaration | AST.ParamDeclaration;
+
+function isNamedMember(member: AST.PersonaMember): member is NamedMember {
+  return (
+    member.kind === 'ConstDeclaration' || member.kind === 'ParamDeclaration'
+  );
+}
+
+function describeNamed(member: NamedMember): string {
+  return member.kind === 'ParamDeclaration' ? 'parameter' : 'constant';
+}
+
+/** A constant or parameter as written: its binding's source, or itself. */
+function namedSourceOf(member: NamedMember): {
+  readonly declaration: NamedMember;
+  readonly binding: LateBinding | undefined;
+} {
+  const binding = LATE.get(member);
+  return {
+    declaration:
+      binding !== undefined && binding.source.kind === member.kind
+        ? (binding.source as NamedMember)
+        : member,
+    binding,
+  };
+}
+
+/**
+ * A parameter's table entry under one binding (ADR-043 D1): the constant it
+ * stands for — the bound member, else its default, else the enum's first
+ * member as the representative a fold needs (a persona with an open
+ * parameter is never run under it: every variant is folded with its own
+ * member). `report` checks the declaration itself — its enum, its default —
+ * once, where it is written; every other table resolves it silently.
+ */
+function paramEntry(
+  param: AST.ParamDeclaration,
+  from: string,
+  site: NameSite,
+  resolver: NameResolver | null,
+  visible: ReadonlySet<string>,
+  options: {
+    readonly report: Folder | null;
+    readonly member: string | undefined;
+  }
+): PersonaEntry {
+  const refused: PersonaEntry = {
+    name: param.id.name,
+    declaration: paramConstant(param, ''),
+    from,
+    site,
+    resolver,
+    visible,
+    param,
+    refused: true,
+  };
+  if (resolver === null) return refused;
+  const resolved = resolveParamEnum(param, resolver, site);
+  if (!resolved.ok) {
+    if (options.report !== null && !resolved.reported) {
+      options.report.report(
+        resolved.code,
+        resolved.message,
+        resolved.suggestion,
+        param.type.span
+      );
+    }
+    return refused;
+  }
+  const names = resolved.enum.members.map((member) => member.name.name);
+  const written = defaultMemberName(param);
+  if (options.report !== null && param.default?.kind === 'MemberExpression') {
+    refuseUnfittingDefault(options.report, param, resolved, resolver, site);
+  }
+  const chosen =
+    options.member ??
+    (written !== null && names.includes(written) ? written : names[0]);
+  // An enum with no member (E_SEMANTIC_135) offers nothing to choose.
+  if (chosen === undefined) return refused;
+  return {
+    name: param.id.name,
+    declaration: paramConstant(param, chosen),
+    from,
+    site,
+    resolver,
+    visible,
+    param,
+    refused: false,
+  };
+}
+
+/** `E_TYPE_001` / `E_TYPE_004`: a default that is no member of the enum. */
+function refuseUnfittingDefault(
+  folder: Folder,
+  param: AST.ParamDeclaration,
+  resolved: Extract<ParamEnum, { ok: true }>,
+  resolver: NameResolver,
+  site: NameSite
+): void {
+  const value = param.default as AST.MemberExpression;
+  const object = value.object;
+  const segments =
+    object.kind === 'QualifiedIdentifier'
+      ? object.parts.map((part) => part.name)
+      : object.kind === 'Identifier'
+        ? [object.name]
+        : [];
+  const found = resolver.resolve(segments, site);
+  const member = value.property.name;
+  if (found.kind !== 'enum' || found.declaration !== resolved.enum) {
+    folder.report(
+      ErrorCode.TYPE_MISMATCH,
+      `The default of parameter '${param.id.name}' is ${written(segments)}.${member}, and the parameter chooses among ${resolved.key}`,
+      `Write a member of ${resolved.key}: ${resolved.key}.${resolved.enum.members[0]?.name.name ?? 'Member'}`,
+      value.span
+    );
+    return;
+  }
+  if (!resolved.enum.members.some((entry) => entry.name.name === member)) {
+    folder.report(
+      ErrorCode.TYPE_MISSING_PROPERTY,
+      `Enum ${resolved.key} has no member '${member}'`,
+      `Its members: ${resolved.enum.members.map((entry) => entry.name.name).join(', ')}`,
+      value.property.span
+    );
+  }
+}
+
+/**
+ * `E_SEMANTIC_130`: a constant that fixes an inherited parameter (ADR-043
+ * D2) with anything but a member of the parameter's enum — a narrowing
+ * keeps the parameter's type, and never makes it a free text.
+ */
+function refuseUnfittingFix(
+  folder: Folder,
+  decl: AST.PersonaDeclaration,
+  entry: PersonaEntry,
+  previous: PersonaEntry
+): void {
+  const param = previous.param!;
+  const value = entry.declaration.value;
+  const expected =
+    previous.resolver === null
+      ? null
+      : resolveParamEnum(param, previous.resolver, previous.site);
+  if (expected === null || !expected.ok) return;
+  const segments =
+    value.kind === 'MemberExpression' && !value.optional
+      ? value.object.kind === 'QualifiedIdentifier'
+        ? value.object.parts.map((part) => part.name)
+        : value.object.kind === 'Identifier'
+          ? [value.object.name]
+          : null
+      : null;
+  const found =
+    segments === null || entry.resolver === null
+      ? null
+      : entry.resolver.resolve(segments, entry.site);
+  const member = value.kind === 'MemberExpression' ? value.property.name : '';
+  if (
+    found?.kind === 'enum' &&
+    found.declaration === expected.enum &&
+    expected.enum.members.some((candidate) => candidate.name.name === member)
+  ) {
+    return;
+  }
+  let shown: string;
+  try {
+    shown = expressionToSource(value);
+  } catch {
+    shown = value.kind;
+  }
+  folder.report(
+    ErrorCode.SEMANTIC_REDEFINITION_CHANGES_SHAPE,
+    `${decl.id.name} fixes parameter '${entry.name}' with ${shown}, and ${previous.from} declares it a choice among ${expected.key}`,
+    `Fix it with a member of ${expected.key} — const ${entry.name} = ${expected.key}.${expected.enum.members[0]?.name.name ?? 'Member'}: a descendant narrows a choice to one of its members, never to another value`,
+    entry.declaration.id.span
+  );
+}
+
 /**
  * The constants `decl` sees: its ancestors', furthest first, then its own,
  * a nearer declaration replacing a further one of the same name. Refuses an
@@ -1924,46 +2457,83 @@ function buildPersonaTable(
 
   for (const level of levels) {
     const isOwn = level.decl === decl;
-    const members = level.decl.body.members.filter(
-      (member): member is AST.ConstDeclaration =>
-        member.kind === 'ConstDeclaration'
-    );
+    const members = level.decl.body.members.filter(isNamedMember);
     for (const member of members) visible.add(member.id.name);
     const levelVisible = new Set(visible);
-    const declaredHere = new Set<string>();
+    const declaredHere = new Map<string, NamedMember>();
 
     for (const member of members) {
-      const { declaration, binding } = sourceOf(member);
+      const { declaration, binding } = namedSourceOf(member);
       const name = declaration.id.name;
-      if (isOwn && declaredHere.has(name)) {
+      const twice = declaredHere.get(name);
+      if (isOwn && twice !== undefined) {
         folder.report(
           ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
-          `Persona ${decl.id.name} declares constant '${name}' twice`,
-          `Remove one of the two: a constant names one value`,
+          twice.kind === declaration.kind
+            ? `Persona ${decl.id.name} declares ${describeNamed(declaration)} '${name}' twice`
+            : `Persona ${decl.id.name} declares '${name}' as a ${describeNamed(twice)} and as a ${describeNamed(declaration)}`,
+          twice.kind === declaration.kind
+            ? `Remove one of the two: a ${describeNamed(declaration)} names one value`
+            : 'Rename one of the two: a parameter and a constant share the names of a persona',
           declaration.id.span
         );
         continue;
       }
-      declaredHere.add(name);
+      declaredHere.set(name, declaration);
+      const entrySite = binding?.site ?? level.site ?? site;
+      const entryResolver = binding?.resolver ?? level.resolver;
+      const entryVisible = binding?.visible ?? levelVisible;
+      const overridden = isOwn ? table.entries.get(name) : undefined;
+
+      if (declaration.kind === 'ParamDeclaration') {
+        if (overridden !== undefined) {
+          // A descendant narrows a choice and never reopens one (ADR-043 D2):
+          // it fixes an inherited parameter with a constant, and redeclares
+          // neither a parameter nor a constant as a new choice.
+          folder.report(
+            ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+            `${decl.id.name} redeclares '${name}' as a parameter, and ${overridden.from} declares it as a ${overridden.param === null ? 'constant' : 'parameter'}`,
+            overridden.param === null
+              ? `A descendant changes an inherited constant's value with const ${name} = …, and never turns it into a choice`
+              : `To fix the inherited parameter, write const ${name} = E.Member with a member of its enum; to keep it open, write nothing — it is inherited`,
+            declaration.id.span
+          );
+          continue;
+        }
+        table.entries.set(
+          name,
+          paramEntry(
+            declaration,
+            level.decl.id.name,
+            entrySite,
+            entryResolver,
+            entryVisible,
+            { report: isOwn ? folder : null, member: undefined }
+          )
+        );
+        continue;
+      }
+
       const entry: PersonaEntry = {
         name,
         declaration,
         from: level.decl.id.name,
-        site: binding?.site ?? level.site ?? site,
-        resolver: binding?.resolver ?? level.resolver,
-        visible: binding?.visible ?? levelVisible,
+        site: entrySite,
+        resolver: entryResolver,
+        visible: entryVisible,
+        param: null,
+        refused: false,
       };
       if (isOwn) {
         own.set(declaration, entry);
-        const overridden = table.entries.get(name);
         const marked = (declaration.modifiers ?? []).some(
           (modifier) => modifier.type === 'override'
         );
         if (overridden === undefined && marked) {
           folder.report(
             ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
-            `'override const ${name}' redefines nothing: no ancestor of ${decl.id.name} declares a constant '${name}'`,
-            "Remove 'override' — a new constant needs no marker — or name the inherited constant it was meant to redefine",
+            `'override const ${name}' redefines nothing: no ancestor of ${decl.id.name} declares a constant or a parameter '${name}'`,
+            "Remove 'override' — a new constant needs no marker — or name the inherited constant or parameter it was meant to redefine",
             (declaration.modifiers ?? []).find(
               (modifier) => modifier.type === 'override'
             )!.span
@@ -1982,6 +2552,10 @@ function buildPersonaTable(
   }
   for (const [name, previous] of inherited) {
     const entry = table.entries.get(name)!;
+    if (previous.param !== null) {
+      refuseUnfittingFix(folder, decl, entry, previous);
+      continue;
+    }
     const mine = constantKind(
       entry.declaration,
       table.memo.get(entry)?.value ?? null
@@ -2072,6 +2646,7 @@ export function analyzeNamedValues(
     problems: fold.folder.problems,
     refusedSpans: fold.folder.refusedSpans,
     used: fold.folder.used,
+    usedParams: fold.folder.usedParams,
     constants: fold.constants,
     sites: fold.folder.sites,
   };
@@ -2092,14 +2667,56 @@ export interface EffectiveConstant {
   readonly declaration: AST.ConstDeclaration;
 }
 
+/** One member of a parameter's enum: the name a caller gives, the value read. */
+export interface ParamMember {
+  readonly name: string;
+  readonly value: AST.LiteralTypeValue | null;
+}
+
+/** One parameter of an effective persona (ADR-043 D1, D2). */
+export interface EffectiveParam {
+  readonly name: string;
+  /** The declaration as written. */
+  readonly declaration: AST.ParamDeclaration;
+  /** The ancestor declaring it, or null for the persona's own. */
+  readonly from: string | null;
+  /** The enum's canonical key; null when it does not resolve (refused). */
+  readonly enumKey: string | null;
+  readonly enumDeclaration: AST.EnumDeclaration | null;
+  /** The enum's members, in declaration order. */
+  readonly members: readonly ParamMember[];
+  /** The default's member name, or null for a required parameter. */
+  readonly default: string | null;
+  /**
+   * The member a descendant (or the persona itself) fixed it to with a
+   * constant, and who did — null while the parameter is open.
+   */
+  readonly fixed: {
+    readonly member: string | null;
+    readonly by: string | null;
+  } | null;
+  /** The member this table bound an open parameter to; null when fixed. */
+  readonly bound: string | null;
+}
+
 export interface EffectiveNamedValues {
   readonly constants: readonly EffectiveConstant[];
+  /** Every parameter the ancestry declares, open or fixed (ADR-043). */
+  readonly params: readonly EffectiveParam[];
   /** An inherited member, folded again with this persona's constants. */
   refold(member: AST.PersonaMember): AST.PersonaMember;
   /** What the folds refused (analysis); a load throws instead. */
   readonly problems: readonly NamedValueProblem[];
   /** Constants these folds read, as written (for E_SEMANTIC_064). */
   readonly used: ReadonlySet<AST.ConstDeclaration>;
+}
+
+/** A parameter's enum members, each with the literal it folds to. */
+function paramMembers(declaration: AST.EnumDeclaration): ParamMember[] {
+  return declaration.members.map((member) => ({
+    name: member.name.name,
+    value: enumMemberValue(member),
+  }));
 }
 
 /**
@@ -2110,31 +2727,70 @@ export interface EffectiveNamedValues {
  * is; one that did is folded from its source, its persona-constant names
  * looked up in this table — restricted to the names visible where it was
  * written, so a constant a descendant adds captures nothing.
+ *
+ * `bindings` names, per open parameter, the member a variant chooses
+ * (ADR-043 D4): its table folds every parameter read with that member's
+ * value. Without it, an open parameter folds with its default, or its enum's
+ * first member — a representative, never what a variant is run under.
  */
 export function effectiveNamedValues(
   levels: readonly {
     readonly decl: AST.PersonaDeclaration;
     readonly from: string | null;
   }[],
-  persona: string
+  persona: string,
+  bindings?: ReadonlyMap<string, string>
 ): EffectiveNamedValues {
   const table = new PersonaTable(persona);
   let mode: Mode = 'load';
   const fromOf = new Map<PersonaEntry, string | null>();
+  /** Each parameter, by name, as the nearest level declaring it. */
+  const declaredParams = new Map<
+    string,
+    { readonly entry: PersonaEntry; readonly from: string | null }
+  >();
   for (const level of levels) {
+    // A name declared twice in one body is refused at the second
+    // (E_SEMANTIC_104): the first stands, as in the program fold.
+    const declaredHere = new Set<string>();
     for (const member of level.decl.body.members) {
-      if (member.kind !== 'ConstDeclaration') continue;
-      const { declaration, binding } = sourceOf(member);
+      if (!isNamedMember(member)) continue;
+      const { declaration, binding } = namedSourceOf(member);
       if (binding !== undefined) mode = binding.mode;
+      const name = declaration.id.name;
+      if (declaredHere.has(name)) continue;
+      declaredHere.add(name);
+      if (declaration.kind === 'ParamDeclaration') {
+        // Redeclaring an inherited name as a parameter is refused where it
+        // is written (E_SEMANTIC_104); the inherited entry stands.
+        if (table.entries.has(name)) continue;
+        const entry = paramEntry(
+          declaration,
+          level.decl.id.name,
+          binding?.site ?? level.decl,
+          binding?.resolver ?? null,
+          binding?.visible ?? EMPTY,
+          { report: null, member: bindings?.get(name) }
+        );
+        table.entries.set(name, entry);
+        fromOf.set(entry, level.from);
+        declaredParams.set(name, { entry, from: level.from });
+        continue;
+      }
       const entry: PersonaEntry = {
-        name: declaration.id.name,
-        declaration: binding === undefined ? member : declaration,
+        name,
+        declaration:
+          binding === undefined
+            ? (member as AST.ConstDeclaration)
+            : declaration,
         from: level.decl.id.name,
         site: binding?.site ?? level.decl,
         resolver: binding?.resolver ?? null,
         visible: binding?.visible ?? EMPTY,
+        param: null,
+        refused: false,
       };
-      table.entries.set(entry.name, entry);
+      table.entries.set(name, entry);
       fromOf.set(entry, level.from);
     }
   }
@@ -2154,23 +2810,61 @@ export function effectiveNamedValues(
   };
 
   const constants = guard(() =>
-    [...table.entries.values()].map((entry) => {
-      const folded = folder.foldPersonaEntry(
-        entry,
-        table,
-        entry.declaration.span
-      );
-      return {
-        name: entry.name,
-        value: folded?.value ?? null,
-        from: fromOf.get(entry) ?? null,
-        declaration: entry.declaration,
-      };
-    })
+    [...table.entries.values()]
+      .filter((entry) => entry.param === null)
+      .map((entry) => {
+        const folded = folder.foldPersonaEntry(
+          entry,
+          table,
+          entry.declaration.span
+        );
+        return {
+          name: entry.name,
+          value: folded?.value ?? null,
+          from: fromOf.get(entry) ?? null,
+          declaration: entry.declaration,
+        };
+      })
   );
+
+  const params = [...declaredParams.values()].map(({ entry, from }) => {
+    const param = entry.param!;
+    const resolved =
+      entry.resolver === null
+        ? null
+        : resolveParamEnum(param, entry.resolver, entry.site);
+    const enumDeclaration = resolved?.ok === true ? resolved.enum : null;
+    const current = table.entries.get(entry.name)!;
+    const fixedBy =
+      current === entry
+        ? null
+        : {
+            member:
+              current.declaration.value.kind === 'MemberExpression'
+                ? current.declaration.value.property.name
+                : null,
+            by: fromOf.get(current) ?? null,
+          };
+    const boundMember =
+      fixedBy === null && !entry.refused
+        ? (entry.declaration.value as AST.MemberExpression).property.name
+        : null;
+    return {
+      name: entry.name,
+      declaration: param,
+      from,
+      enumKey: resolved?.ok === true ? resolved.key : null,
+      enumDeclaration,
+      members: enumDeclaration === null ? [] : paramMembers(enumDeclaration),
+      default: defaultMemberName(param),
+      fixed: fixedBy,
+      bound: boundMember,
+    } satisfies EffectiveParam;
+  });
 
   return {
     constants,
+    params,
     problems: folder.problems,
     used: folder.used,
     refold(member) {

@@ -38,6 +38,7 @@ function field(name: string): AST.CapabilityField {
       span: SPAN,
     },
     optional: false,
+    bound: null,
     span: SPAN,
   };
 }

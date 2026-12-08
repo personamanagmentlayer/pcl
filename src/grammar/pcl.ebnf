@@ -360,6 +360,7 @@ persona_declaration  = "persona" , name ,
 (* declared in a body is a parse error (E_SEMANTIC_126, section 12).       *)
 persona_member       = hook_declaration
                      | risk_declaration
+                     | param_declaration
                      | [ "override" ] , const_declaration
                      | ( skills_member
                        | constraints_member
@@ -376,6 +377,23 @@ persona_member       = hook_declaration
                        | cache_declaration
                        | [ "override" ] , fn_signature
                        | ( name - persona_word ) , property_tail ) ;
+
+(* --- 4.0 Parameters (ADR-043) --- *)
+
+(* A choice among the members of an enum, made per call: the caller names a *)
+(* member, the prompt receives its declared value — no caller text reaches  *)
+(* a prompt.  Read in an identity site (intent, tone, depth, verbosity,     *)
+(* output_format) or bound to a fn argument (fn f(x: E = p)), nowhere else  *)
+(* (E_SEMANTIC_150).  Its type is an enum (E_SEMANTIC_149), its default a   *)
+(* member of it (E_TYPE_001); a descendant fixes it with const p = E.M.     *)
+(* "param" is contextual: before a name it opens a parameter, "param:" is a *)
+(* property.  Several names, no type, a default that is no member         *)
+(* reference, a literal union, a reserved word as its name and override    *)
+(* are parse errors (E_SEMANTIC_152, 149), and so is a param in any body   *)
+(* but a persona's (12.5).                                                  *)
+param_declaration    = "param" , identifier , ":" , qualified_name ,
+                       [ "=" , member_reference ] , [ ";" ] ;
+member_reference     = qualified_name , "." , name ;
 
 (* Words a persona body always reads as its own member, never as a         *)
 (* property name ("persona" to refuse it, E_SEMANTIC_126).                  *)
@@ -701,7 +719,15 @@ workflow_step        = "(" , workflow_expression , ")"
                      | gate_step
                      | route_step
                      | approval_step
-                     | persona_reference - ( "if" | "loop" | "merge" | "break" | "continue" ) ;
+                     | ( persona_reference - ( "if" | "loop" | "merge" | "break" | "continue" ) ) ,
+                       [ step_arguments ] ;
+
+(* A persona step binds its parameters by name (ADR-043 D7): a member of    *)
+(* the parameter's enum, or input.field whose declared type is that enum.   *)
+(* What a step leaves open is the run's args, then the defaults.  Any other *)
+(* value, an unknown parameter or one bound twice is E_SEMANTIC_153.        *)
+step_arguments       = "(" , step_argument , { "," , step_argument } , [ "," ] , ")" ;
+step_argument        = name , ":" , ( "input" , "." , name | member_reference ) ;
 
 (* Every loop is bounded.  times N runs N times (1 to 100); while and      *)
 (* until stop at the shared limit of 100 iterations; for runs the body     *)
@@ -810,7 +836,10 @@ capability_shape     = "{" , { name , ":" , type , [ "?" ] , [ separator ] } , "
 fn_declaration       = fn_signature ;
 fn_signature         = "fn" , name , "(" , [ fn_parameter , { "," , fn_parameter } ] , ")" ,
                        "->" , type , [ ";" ] ;
-fn_parameter         = name , [ "?" ] , ":" , type , [ "?" ] ;
+(* "= p" binds the argument to the persona parameter p (ADR-043 D3): it is *)
+(* withheld from the model's tool schema and supplied per call.  Any other *)
+(* default is a value the model never produces (E_SEMANTIC_065).           *)
+fn_parameter         = name , [ "?" ] , ":" , type , [ "?" ] , [ "=" , identifier ] ;
 
 
 (* ========================================================================= *)
@@ -1162,6 +1191,8 @@ parsed_workflow_term = workflow_step
                        | "for" , name , "in" , full_expression ]
                      | "merge" , "(" , ( merge_mode | merge_configuration ) , ")"
                      | ( "break" | "continue" ) , [ identifier ]
+                     | persona_reference , "(" , name , ":" , full_expression ,
+                       { "," , name , ":" , full_expression } , [ "," ] , ")"
                      | identifier , "(" , [ full_expression , { "," , full_expression } ] , ")" ;
 
 (* Type parameters: E_SEMANTIC_125.                                         *)

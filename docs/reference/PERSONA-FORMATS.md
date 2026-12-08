@@ -462,6 +462,71 @@ Reading then writing a document gives the same document: constants at the
 three levels, a redefinition with `override`, templates in a property, a
 constraint and a skill, paths, and enum members in a property.
 
+### Persona parameters
+
+A persona's parameters (ADR-043) travel as declared, under `params:`; a bound
+capability argument and a workflow step's arguments have their own spellings.
+This is what `pcl gen --target yaml` writes for a persona with three
+parameters, a descendant that fixes one, and a workflow that binds two:
+
+```yaml
+personas:
+  Reviewer:
+    params:
+      language:
+        type: Language
+        default: Language.TypeScript
+      rigor:
+        type: Rigor # no default: a caller must name a member
+      region:
+        type: Region
+        default: Region.Eu
+    capabilities:
+      - search
+    properties:
+      intent: '`Review ${language} code with ${rigor}`'
+  PyReviewer:
+    extends: Reviewer
+    constants:
+      language: Language.Python # fixes the inherited parameter
+workflows:
+  Review:
+    input: '{ code: String, language: Language }'
+    steps:
+      type: persona
+      ref: Reviewer
+      args:
+        language: input.language
+        rigor: Rigor.Audit
+capabilities:
+  search:
+    spelling: fn
+    owner: Reviewer
+    input:
+      query: String
+      region: '"eu" | "us" = region' # bound to the parameter region
+    output:
+      hits: Array<String>
+```
+
+- **`params:`** — each entry has a `type:` (an enum name) and an optional
+  `default:` (a member reference, `Enum.Member`). Each entry is read back
+  through the grammar, as `param name: type = default`: no type, a list, an
+  unknown field, a default that is a string and a type that is not a name are
+  refused by the reader (`E_PARSE_012`); a type that is not an enum is the
+  analyzer's (`E_SEMANTIC_149`), as in a `.pcl`. JSON writes the same object.
+- **A bound argument** — a capability `input:` field written `"<type> =
+<parameter>"`. Only an argument may be bound: `= name` in `output:` is
+  refused, and so is a bound optional field.
+- **`args:`** — a persona step's arguments, each value an `Enum.Member` or
+  `input.<field>` source, read as a step argument and checked by the analyzer
+  (`E_SEMANTIC_153`).
+
+Reading then writing gives the same document, and the program read back has
+the parameters, their defaults, the fixing constant, the bound argument and the
+step's arguments exactly as the grammar builds them
+(`tests/loader/persona-params-documents.test.ts`).
+
 ---
 
 ## Export is lossless

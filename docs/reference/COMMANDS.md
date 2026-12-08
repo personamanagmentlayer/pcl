@@ -128,6 +128,15 @@ The prefix exists because a chat host strips it; PCL does not require it.
 `+A -B` in one line is refused: the order of a chat line is not a contract, so
 two commands say it plainly.
 
+A persona with identity parameters (ADR-043) runs as one instance per
+variant, each named by its members — `Reviewer[language=Python,rigor=Audit]`.
+A command that names it by its declared name addresses **every** variant:
+`+Reviewer`, `-Reviewer` and `isolate Reviewer` activate or deactivate them
+all. `spawn` is refused for it (a variant is already an instance with its own
+memory). A team command — `primary=`, `weights`, `conflict=`, `delegate` —
+names the member by its declared name and acts on the variant the team runs,
+the one its defaults make.
+
 `spawn 3xAuditor` means **three participants**: the declared instance plus
 `Auditor#2` and `Auditor#3`, addressable by those names. Each carries its own
 memory, context, facts and statistics. The count is bounded to 10 — every
@@ -322,6 +331,14 @@ entry with its decider — `role("…")` as a human holding the role,
 decides: a filter, not human oversight" — and, for a persona some `agent(P)`
 names, a `decides:` line saying whom it decides for and that it is pinned.
 The data carries the same as `approvals` and `decidesApprovalsFor`.
+
+For a persona with parameters (ADR-043), `explain Reviewer` shows the variant
+its defaults make (or its first, when a parameter has none), and adds a
+`param:` line per parameter — its enum, class (`identity`: a variant per
+member; `function`: bound per call and withheld from the model), members,
+default and this variant's member — a line per parameter a descendant fixed,
+and a `variants:` line listing every instance. `diff` and `debug inspect`
+read the same variant; `test mock` answers every variant from the script.
 
 ### Approvals and the session
 

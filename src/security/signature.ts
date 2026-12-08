@@ -60,6 +60,12 @@ import type * as AST from '../ast';
  * `2` (ADR-040): a capability declaration carries its origin, an override is
  * granted by its implementation key, and the manifest gained `capability`
  * components.
+ *
+ * ADR-043 changed no tree a declaration already produced, so the version
+ * stands: a capability field gained `bound`, which the digest omits when it
+ * is null (`digestDeclaration`) — every field signed before hashes as it did
+ * — and a parameter, a bound argument and the `parameters` component exist
+ * only in declarations no earlier version could sign.
  */
 export const AST_DIGEST_VERSION = '2';
 
@@ -122,7 +128,7 @@ export interface ManifestComponent {
    * — a `fn` added, a shape widened — changed what a signed persona does
    * while its signature still verified.
    */
-  readonly kind: 'own' | 'ancestor' | 'fragment' | 'capability';
+  readonly kind: 'own' | 'ancestor' | 'fragment' | 'capability' | 'parameters';
   readonly name: string;
   readonly digest: string;
 }
@@ -207,7 +213,15 @@ export interface VerificationResult {
 export function digestDeclaration(node: object): string {
   return createHash('sha256')
     .update(
-      JSON.stringify(node, (key, value) => (key === 'span' ? undefined : value))
+      JSON.stringify(node, (key, value) =>
+        key === 'span' ||
+        // A capability field that binds no parameter (ADR-043 D3) is the
+        // field every earlier signature hashed: the key it gained is left
+        // out, so no signature changes for a declaration that did not.
+        (key === 'bound' && value === null)
+          ? undefined
+          : value
+      )
     )
     .digest('hex');
 }
@@ -272,6 +286,12 @@ export function buildManifest(input: {
     readonly name: string;
     readonly declaration: object;
   }[];
+  /**
+   * What the persona's parameters make of it (ADR-043 D10): each one's
+   * class and the variant count. Null for a persona with none, which gains
+   * no component.
+   */
+  readonly parameters?: object | null;
 }): SignatureManifest {
   return {
     schema: SIGNATURE_SCHEMA,
@@ -298,6 +318,15 @@ export function buildManifest(input: {
         name: capability.name,
         digest: digestDeclaration(capability.declaration),
       })),
+      ...(input.parameters == null
+        ? []
+        : [
+            {
+              kind: 'parameters' as const,
+              name: input.persona,
+              digest: digestDeclaration(input.parameters),
+            },
+          ]),
     ],
   };
 }

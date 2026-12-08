@@ -86,6 +86,13 @@ import { assertNoRefusedForms } from '../compose/refused-forms';
 import { expressionToSource } from '../loader/expression-source';
 import { namedValueTrace } from '../compose/named-values';
 import {
+  classifyParams,
+  describeSite,
+  instanceKey,
+  variantBindings,
+  type PersonaParamSpace,
+} from '../compose/persona-params';
+import {
   composeFragments,
   declaredPersonaConfig,
   fragmentFromDeclaration,
@@ -352,7 +359,9 @@ const NO_LOOKUPS: CapabilityLookups = {
  */
 function effectiveFor(
   decl: AST.PersonaDeclaration,
-  context: GenerationContext | null
+  context: GenerationContext | null,
+  /** One variant of a persona with parameters (ADR-043 D4). */
+  variant?: ReadonlyMap<string, string>
 ): EffectivePersona {
   const advice =
     'Call generate(program, options), or pass a GenerationContext built with collectGenerationContext(program).';
@@ -406,7 +415,8 @@ function effectiveFor(
 
   const effective = resolveEffectivePersona(
     decl,
-    context?.lookups ?? NO_LOOKUPS
+    context?.lookups ?? NO_LOOKUPS,
+    variant
   );
 
   const problem = effective.problems[0];
@@ -655,6 +665,8 @@ class PromptGenerator {
   private output: string[] = [];
   /** The program's other declarations: parents and fragments (ADR-010 D7). */
   private context: GenerationContext | null = null;
+  /** The variant being written, for a persona with parameters (ADR-043). */
+  private variant: ReadonlyMap<string, string> | undefined = undefined;
 
   constructor(options: Required<GeneratorOptions>) {
     this.options = options;
@@ -664,8 +676,28 @@ class PromptGenerator {
     persona: AST.PersonaDeclaration,
     context: GenerationContext | null = null
   ): string {
-    this.output = [];
     this.context = context;
+    this.variant = undefined;
+    // A persona with identity parameters runs one prompt per variant
+    // (ADR-043 D4, D11): each is written, titled by its instance key — the
+    // prompt the runtime applies to that instance, never one representative.
+    const space = classifyParams(effectiveFor(persona, context));
+    if (space.identity.length === 0) return this.generateOne(persona);
+    const sections: string[] = [];
+    for (const binding of variantBindings(space)) {
+      this.variant = binding;
+      const key = instanceKey(persona.id.name, space, binding);
+      const rule = '#'.repeat(key.length + 12);
+      sections.push(
+        `${rule}\n# Variant ${key} #\n${rule}\n\n${this.generateOne(persona)}`
+      );
+    }
+    this.variant = undefined;
+    return sections.join('\n\n');
+  }
+
+  private generateOne(persona: AST.PersonaDeclaration): string {
+    this.output = [];
 
     // Extract properties
     const props = this.extractProperties(persona);
@@ -1344,7 +1376,7 @@ class PromptGenerator {
     const guidance: string[] = [];
     const tags: string[] = [];
 
-    const effective = effectiveFor(persona, this.context);
+    const effective = effectiveFor(persona, this.context, this.variant);
     const bound = boundContracts(effective, this.context);
     // The settings as `Runtime.load` reads them, by the same function: this
     // target read them on its own and never read `output_format`, so a persona
@@ -2453,11 +2485,21 @@ class JSONGenerator {
             this.workflowExprToObject(b)
           ),
         };
-      case 'WorkflowPersonaRef':
+      case 'WorkflowPersonaRef': {
+        const step = expr as AST.WorkflowPersonaRef;
+        // The parameters the step binds (ADR-043 D7), each value as its PCL
+        // source — `Rigor.Audit`, `input.language` — read back by the parser.
+        const args = step.arguments ?? [];
         return {
           type: 'persona',
-          ref: this.personaRefToString((expr as AST.WorkflowPersonaRef).ref),
+          ref: this.personaRefToString(step.ref),
+          ...(args.length > 0 && {
+            args: Object.fromEntries(
+              args.map((arg) => [arg.name.name, this.exprToString(arg.value)])
+            ),
+          }),
         };
+      }
       case 'WorkflowMergeExpr':
         return {
           type: 'merge',
@@ -3222,6 +3264,17 @@ class YAMLGenerator {
         const ref = expr as AST.WorkflowPersonaRef;
         lines.push(`${indent}type: persona`);
         lines.push(`${indent}ref: ${this.personaRefToString(ref.ref)}`);
+        // The parameters the step binds (ADR-043 D7), each value as its PCL
+        // source — as the JSON target writes them, and the reader reads both.
+        const args = ref.arguments ?? [];
+        if (args.length > 0) {
+          lines.push(`${indent}args:`);
+          for (const arg of args) {
+            lines.push(
+              `${indent}  ${arg.name.name}: ${this.formatValue(expressionToSource(arg.value))}`
+            );
+          }
+        }
         break;
       }
 
@@ -4130,6 +4183,13 @@ class TypeScriptGenerator {
   private generatePersona(decl: AST.PersonaDeclaration): void {
     const name = this.identOf(decl);
     const key = this.keyOf(decl);
+    // A persona with identity parameters is one configuration per variant
+    // (ADR-043 D11), chosen by the arguments its constructor validates.
+    const space = classifyParams(effectiveFor(decl, this.context));
+    if (space.identity.length > 0) {
+      this.generateVariantPersona(decl, name, key, space);
+      return;
+    }
 
     // The config below is the **effective** persona: a parent's values merged
     // under the child's (ADR-010 D3). No TypeScript `extends` on the class:
@@ -4401,6 +4461,217 @@ class TypeScriptGenerator {
     this.line(`export function create${name}(): ${name}Persona {`);
     this.indent();
     this.line(`return new ${name}Persona();`);
+    this.dedent();
+    this.line('}');
+  }
+
+  /** The lines of one configuration object: what `Runtime.load` builds. */
+  private configLines(
+    decl: AST.PersonaDeclaration,
+    key: string,
+    effective: EffectivePersona
+  ): string[] {
+    const context = this.context;
+    const config = composeFragments(
+      key,
+      declaredPersonaConfig(decl, effective),
+      effective,
+      {
+        resolve: (written, entry) => {
+          const skill = requiredFragment(entry, context);
+          return skill ? fragmentFromDeclaration(skill, written) : null;
+        },
+        known: () => [...(context?.skills.keys() ?? [])],
+      }
+    );
+    const lines = [...personaConfigLines(config)];
+    const capabilities = declaredCapabilityNames(effective);
+    if (capabilities.length > 0) {
+      lines.push(`capabilities: ${JSON.stringify(capabilities)},`);
+    }
+    if (effective.risk !== null) {
+      const { level, written, because, from } = effective.risk;
+      lines.push(
+        `risk: ${JSON.stringify({
+          level,
+          ...(written !== level ? { written } : {}),
+          ...(because !== null ? { because } : {}),
+          ...(from !== null ? { from } : {}),
+        })},`
+      );
+    }
+    return lines;
+  }
+
+  /**
+   * A persona with identity parameters (ADR-043 D11): its `Args` type, one
+   * configuration per variant keyed by instance key, the selector that
+   * refuses a member outside the declared set — the closed boundary of D5,
+   * in the generated code too — and a class built from the arguments.
+   */
+  private generateVariantPersona(
+    decl: AST.PersonaDeclaration,
+    name: string,
+    key: string,
+    space: PersonaParamSpace
+  ): void {
+    const member = (entry: (typeof space.identity)[number]): string =>
+      entry.param.members.map((m) => `'${m.name}'`).join(' | ');
+    this.line(
+      `/** The members that choose a variant of ${key}, by name (ADR-043). */`
+    );
+    this.line(`export type ${name}Args = {`);
+    this.indent();
+    for (const entry of space.identity) {
+      this.line(
+        `readonly ${entry.param.name}${entry.param.default === null ? '' : '?'}: ${member(entry)};`
+      );
+    }
+    this.dedent();
+    this.line('};');
+    if (space.function.length > 0) {
+      this.comment(
+        `Bound per call by the runtime, never by this class: ${space.function
+          .map((entry) => `${entry.param.name}: ${member(entry)}`)
+          .join(', ')}`
+      );
+    }
+    this.blank();
+
+    this.line(
+      `/** One configuration per variant, as \`Runtime.load\` builds each instance. */`
+    );
+    this.line(`export const ${name}Variants = {`);
+    this.indent();
+    for (const binding of variantBindings(space)) {
+      const instance = instanceKey(key, space, binding);
+      const effective = effectiveFor(decl, this.context, binding);
+      this.line(`${JSON.stringify(instance)}: {`);
+      this.indent();
+      this.line(`id: ${JSON.stringify(instance)},`);
+      this.line(`name: ${JSON.stringify(instance)},`);
+      for (const line of this.configLines(decl, instance, effective)) {
+        this.line(line);
+      }
+      this.dedent();
+      this.line('},');
+    }
+    this.dedent();
+    this.line('} as const;');
+    this.blank();
+
+    const selector = `${name.charAt(0).toLowerCase()}${name.slice(1)}Variant`;
+    this.line(
+      `/** The variant \`args\` choose; a member outside the declared set is refused, never coerced (ADR-043 D5). */`
+    );
+    this.line(
+      `export function ${selector}(args: ${name}Args): keyof typeof ${name}Variants {`
+    );
+    this.indent();
+    this.line(
+      `const members: Readonly<Record<string, readonly string[]>> = ${JSON.stringify(
+        Object.fromEntries(
+          space.identity.map((entry) => [
+            entry.param.name,
+            entry.param.members.map((m) => m.name),
+          ])
+        )
+      )};`
+    );
+    this.line(
+      `const defaults: Readonly<Record<string, string | null>> = ${JSON.stringify(
+        Object.fromEntries(
+          space.identity.map((entry) => [entry.param.name, entry.param.default])
+        )
+      )};`
+    );
+    this.line(`const given = args as Readonly<Record<string, unknown>>;`);
+    this.line(`for (const key of Object.keys(given)) {`);
+    this.indent();
+    this.line(`if (!Object.hasOwn(members, key)) {`);
+    this.indent();
+    this.line(
+      `throw new Error('${key} refused its arguments: an argument names no parameter of ${key}');`
+    );
+    this.dedent();
+    this.line('}');
+    this.dedent();
+    this.line('}');
+    this.line(`const parts = Object.keys(members).map((param) => {`);
+    this.indent();
+    this.line(`const value = given[param] ?? defaults[param];`);
+    this.line(
+      `if (typeof value !== 'string' || !members[param]!.includes(value)) {`
+    );
+    this.indent();
+    this.line(
+      `throw new Error(\`${key} refused its arguments: parameter "\${param}" is not given the exact name of a member\`);`
+    );
+    this.dedent();
+    this.line('}');
+    this.line('return `${param}=${value}`;');
+    this.dedent();
+    this.line('});');
+    this.line(
+      `return \`${key}[\${parts.join(',')}]\` as keyof typeof ${name}Variants;`
+    );
+    this.dedent();
+    this.line('}');
+    this.blank();
+
+    this.line(`export class ${name}Persona {`);
+    this.indent();
+    this.line(`private instance: ReturnType<typeof createPersona>;`);
+    this.line(`readonly variant: keyof typeof ${name}Variants;`);
+    this.blank();
+    this.line(`constructor(args: ${name}Args) {`);
+    this.indent();
+    this.line(`this.variant = ${selector}(args);`);
+    this.line(
+      `this.instance = createPersona(this.variant, this.variant, ${name}Variants[this.variant]);`
+    );
+    this.dedent();
+    this.line('}');
+    this.blank();
+    this.line(`/** Activate this variant */`);
+    this.line(`activate(): void {`);
+    this.indent();
+    this.line(`this.instance.activate();`);
+    this.dedent();
+    this.line('}');
+    this.blank();
+    this.line(`/** Get this variant's state */`);
+    this.line(`getState() {`);
+    this.indent();
+    this.line(`return this.instance.getState();`);
+    this.dedent();
+    this.line('}');
+    this.blank();
+    this.line(`/** Process a message */`);
+    this.line(`async process(message: string): Promise<string> {`);
+    this.indent();
+    this.line(`const response = await this.instance.process({`);
+    this.indent();
+    this.line(`id: \`msg-\${Date.now()}\`,`);
+    this.line(`from: null,`);
+    this.line(`to: this.variant,`);
+    this.line(`content: message,`);
+    this.line(`metadata: {},`);
+    this.line(`timestamp: new Date(),`);
+    this.dedent();
+    this.line(`});`);
+    this.line(`return response.content;`);
+    this.dedent();
+    this.line('}');
+    this.dedent();
+    this.line('}');
+    this.blank();
+    this.line(`/** Create the variant of ${key} \`args\` choose */`);
+    this.line(
+      `export function create${name}(args: ${name}Args): ${name}Persona {`
+    );
+    this.indent();
+    this.line(`return new ${name}Persona(args);`);
     this.dedent();
     this.line('}');
   }
@@ -5579,13 +5850,74 @@ class MarkdownGenerator {
       }
     }
 
+    // A persona with parameters (ADR-043 D11): its parameters — enum,
+    // default, class and the site that decided it — and its variants. An
+    // identity text is documented as written, never as one variant's.
+    const space = classifyParams(effective);
+    const varying = new Set(
+      space.identity.flatMap((entry) =>
+        entry.sites.flatMap((site) =>
+          site.kind === 'identity' ? [site.property] : []
+        )
+      )
+    );
+    const written = (property: string): string | null => {
+      const found = effective.members.find(
+        (entry) =>
+          entry.member.kind === 'PropertyDeclaration' &&
+          (entry.member as AST.PropertyDeclaration).name.name === property
+      )?.member as AST.PropertyDeclaration | undefined;
+      const value = found?.initializer;
+      const trace = value == null ? undefined : namedValueTrace(value);
+      return trace === undefined ? null : expressionToSource(trace.source);
+    };
+
     if (intent) {
-      this.line(`**Purpose:** ${intent}`);
+      const source = varying.has('intent') ? written('intent') : null;
+      this.line(
+        source === null
+          ? `**Purpose:** ${intent}`
+          : `**Purpose:** ${source} _(per variant)_`
+      );
       this.blank();
     }
 
     if (tone) {
-      this.line(`**Tone:** ${tone}`);
+      const source = varying.has('tone') ? written('tone') : null;
+      this.line(
+        source === null
+          ? `**Tone:** ${tone}`
+          : `**Tone:** ${source} _(per variant)_`
+      );
+      this.blank();
+    }
+
+    if (effective.params.length > 0) {
+      this.h4('Parameters');
+      this.line('| Parameter | Enum | Default | Class | Decided by |');
+      this.line('| --- | --- | --- | --- | --- |');
+      for (const param of effective.params) {
+        const classified = space.open.find(
+          (entry) => entry.param.name === param.name
+        );
+        const cls =
+          param.fixed !== null
+            ? `fixed${param.fixed.member === null ? '' : ` to ${param.fixed.member}`}${param.fixed.by === null ? '' : ` by ${param.fixed.by}`}`
+            : (classified?.class ?? 'unread');
+        this.line(
+          `| \`${param.name}\`${param.from === null ? '' : ` _(from ${param.from})_`} | ${param.enumKey ?? '—'} | ${param.default ?? '— (required)'} | ${cls} | ${classified?.decidedBy == null ? '—' : describeSite(classified.decidedBy)} |`
+        );
+      }
+      this.blank();
+      this.line(
+        space.identity.length === 0
+          ? '**Variants:** 1 — no identity parameter: one instance, its function parameters bound per call'
+          : `**Variants:** ${space.variantCount} — ${[...variantBindings(space)]
+              .map(
+                (binding) => `\`${instanceKey(decl.id.name, space, binding)}\``
+              )
+              .join(', ')}`
+      );
       this.blank();
     }
 

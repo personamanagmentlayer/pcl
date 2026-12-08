@@ -15,6 +15,8 @@
  * | GateFailedError                | no    | yes      | **no**   |
  * | PersonaContractError           | no    | yes      | **no**   |
  * | PersonaRequestRefusedError     | no    | no       | **no**   |
+ * | PersonaArgumentError           | no    | no       | **no**   |
+ * | WorkflowInputRefusedError      | no    | no       | **no**   |
  * | LockedPersonaError             | no    | no       | no       |
  * | HandoverRefusedError           | no    | no       | no       |
  * | ApprovalRefusedError           | no    | no       | **no**   |
@@ -48,6 +50,8 @@ export type WorkflowErrorCode =
   | 'GATE_FAILED'
   | 'PERSONA_CONTRACT'
   | 'PERSONA_REQUEST_REFUSED'
+  | 'ARGUMENT_REFUSED'
+  | 'WORKFLOW_INPUT_REFUSED'
   | 'PERSONA_LOCKED'
   | 'HANDOVER_REFUSED'
   | 'APPROVAL_REFUSED'
@@ -327,6 +331,93 @@ export class PersonaRequestRefusedError extends WorkflowError {
           ? `it is outside the scope verified by ${verifier}`
           : `its scope could not be verified by ${verifier}, and an undecided scope refuses`
       }`
+    );
+  }
+}
+
+/** Why a call's persona arguments were refused (ADR-043 D5). */
+export type ArgumentRefusal =
+  /** The arguments are not a plain object of named values. */
+  | 'not-an-object'
+  /** A key names no open parameter of the persona. */
+  | 'unknown'
+  /** A parameter without default was not given. */
+  | 'missing'
+  /** A value is not a string. */
+  | 'not-a-string'
+  /** A string that is not exactly the name of a member of the enum. */
+  | 'not-a-member';
+
+/**
+ * A call's persona arguments were refused, before any model call, memory
+ * write or audit intent (ADR-043 D5): an unknown key, a missing required
+ * parameter, a value that is not exactly a member's name.
+ *
+ * The message names the persona, the parameter and its enum — **never** the
+ * value received, which is the caller's content, and never the members: the
+ * list is published to the author by `pcl explain`, not to a caller probing
+ * for it. An unknown key is not echoed either: it is caller content too. Not
+ * retryable and never fallback-eligible — the same call is refused again, and
+ * a fallback persona would answer a call nobody may make.
+ */
+export class PersonaArgumentError extends WorkflowError {
+  readonly code = 'ARGUMENT_REFUSED' as const;
+
+  constructor(
+    /** The persona — or, for a run's arguments, the workflow — refusing. */
+    readonly persona: string,
+    /** The parameter refused; null for an unknown key or a non-object. */
+    readonly parameter: string | null,
+    /** Its enum's name; null when `parameter` is. */
+    readonly type: string | null,
+    readonly reason: ArgumentRefusal,
+    /** A run's arguments are refused by the workflow, for no persona it runs. */
+    readonly scope: 'persona' | 'workflow' = 'persona'
+  ) {
+    super(
+      scope === 'workflow'
+        ? `Workflow "${persona}" refused its arguments: ${reason === 'unknown' ? 'an argument names no parameter of a persona it runs' : describeArgumentRefusal(persona, parameter, type, reason)}`
+        : `Persona "${persona}" refused its arguments: ${describeArgumentRefusal(persona, parameter, type, reason)}`
+    );
+  }
+}
+
+function describeArgumentRefusal(
+  persona: string,
+  parameter: string | null,
+  type: string | null,
+  reason: ArgumentRefusal
+): string {
+  switch (reason) {
+    case 'not-an-object':
+      return 'arguments are an object of parameter names to member names';
+    case 'unknown':
+      return `an argument names no open parameter of ${persona}`;
+    case 'missing':
+      return `parameter "${parameter}" (${type}) has no default and was not given`;
+    case 'not-a-string':
+      return `the value of parameter "${parameter}" (${type}) is not a member name`;
+    case 'not-a-member':
+      return `the value of parameter "${parameter}" is not the exact name of a member of ${type}`;
+  }
+}
+
+/**
+ * A workflow's input is not what its `input:` declares (ADR-043 D7), refused
+ * before step 1. Each violation names its path and the expected type — never
+ * the value, which is the caller's content, and never an undeclared key's
+ * name. Not retryable and never fallback-eligible: the same input is refused
+ * again, and a fallback would run what the declaration refuses.
+ */
+export class WorkflowInputRefusedError extends WorkflowError {
+  readonly code = 'WORKFLOW_INPUT_REFUSED' as const;
+
+  constructor(
+    readonly workflow: string,
+    readonly violations: readonly string[]
+  ) {
+    super(
+      `Workflow "${workflow}" refused its input before step 1: ${violations.join('; ')}`
     );
   }
 }

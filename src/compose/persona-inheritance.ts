@@ -34,6 +34,7 @@ import { ownRisk, riskRank, type DeclaredRisk } from './risk';
 import {
   effectiveNamedValues,
   type EffectiveConstant,
+  type EffectiveParam,
   type NamedValueProblem,
 } from './named-values';
 import {
@@ -338,6 +339,18 @@ export interface EffectivePersona {
    * constants. The `const` members are read here and never as members.
    */
   readonly constants: readonly EffectiveConstant[];
+  /**
+   * The persona's parameters (ADR-043 D1, D2): its ancestors' and its own,
+   * open or fixed by a constant of a nearer level. The `param` members are
+   * read here and never as members.
+   */
+  readonly params: readonly EffectiveParam[];
+  /**
+   * The member each open parameter is bound to in this resolution: the
+   * variant's when one was asked for, else the default or the
+   * representative — never what a variant runs under unless asked.
+   */
+  readonly variant: ReadonlyMap<string, string> | null;
   /** Constants the folds of this persona read, as written (E_SEMANTIC_064). */
   readonly constantsRead: ReadonlySet<AST.ConstDeclaration>;
   readonly problems: readonly InheritanceProblem[];
@@ -370,6 +383,8 @@ const RESOLVED_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
   'PersonaCapabilitiesDeclaration',
   // `const` becomes `EffectivePersona.constants` (ADR-042 D4).
   'ConstDeclaration',
+  // `param` becomes `EffectivePersona.params` (ADR-043 D1).
+  'ParamDeclaration',
 ]);
 
 /** `autonomous: …` — a member never inherited (ADR-030 D24). */
@@ -817,7 +832,13 @@ function narrowEnforcement(
  */
 export function resolveEffectivePersona(
   decl: AST.PersonaDeclaration,
-  lookups: CapabilityLookups
+  lookups: CapabilityLookups,
+  /**
+   * One variant (ADR-043 D4): the member each open parameter is bound to.
+   * Every member that read a parameter — the persona's own included — is
+   * folded again with it.
+   */
+  variant?: ReadonlyMap<string, string>
 ): EffectivePersona {
   const { chain, problems: ancestryProblems } = resolveAncestry(
     decl,
@@ -836,8 +857,13 @@ export function resolveEffectivePersona(
       })),
       { decl, from: null },
     ],
-    decl.id.name
+    decl.id.name,
+    variant
   );
+  // Without a variant, the persona's own members are the program fold's;
+  // under one, every late-bound member is folded with its members.
+  const refoldOwn = (member: AST.PersonaMember): AST.PersonaMember =>
+    variant === undefined ? member : named.refold(member);
   for (const problem of named.problems) {
     problems.push({ kind: 'named-value', problem, span: problem.span });
   }
@@ -848,7 +874,7 @@ export function resolveEffectivePersona(
       ancestry: [],
       members: decl.body.members
         .filter((member) => !RESOLVED_MEMBER_KINDS.has(member.kind))
-        .map((member) => ({ member, from: null })),
+        .map((member) => ({ member: refoldOwn(member), from: null })),
       requires: (decl.requires ?? []).map((reference) => ({
         reference,
         from: null,
@@ -862,6 +888,8 @@ export function resolveEffectivePersona(
       approvals: ownApproval(decl)?.policy ?? null,
       capabilities,
       constants: named.constants,
+      params: named.params,
+      variant: variant ?? null,
       constantsRead: named.used,
       problems,
     };
@@ -906,7 +934,7 @@ export function resolveEffectivePersona(
       if (!own && isAutonomyMember(written)) continue;
       // An inherited member that read a persona constant reads this
       // persona's; one that read none is returned as it is.
-      const member = own ? written : named.refold(written);
+      const member = own ? refoldOwn(written) : named.refold(written);
 
       const key = memberKey(member);
       if (key === null) {
@@ -1045,6 +1073,8 @@ export function resolveEffectivePersona(
     approvals,
     capabilities,
     constants: named.constants,
+    params: named.params,
+    variant: variant ?? null,
     constantsRead: named.used,
     problems,
   };

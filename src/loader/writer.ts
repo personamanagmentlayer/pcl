@@ -74,6 +74,7 @@ export function personaToNative(
   const constraints: PlainValue[] = [];
   const sources: PlainObject = {};
   const constants: PlainObject = {};
+  const params: PlainObject = {};
 
   // The header clauses first, in the order the `.pcl` grammar writes them
   // (ADR-010). `requires` was written by the JSON and YAML targets while the
@@ -133,6 +134,13 @@ export function personaToNative(
         // ADR-042 D8: before `properties`, in declaration order.
         if (Object.keys(constants).length === 0) out.constants = constants;
         constants[member.id.name] = constantToSource(member);
+        break;
+
+      case 'ParamDeclaration':
+        // ADR-043 D11: `{ type, default? }`, each the PCL source the
+        // grammar's `param` rule reads back, in declaration order.
+        if (Object.keys(params).length === 0) out.params = params;
+        params[member.id.name] = paramToPlain(member);
         break;
 
       case 'PropertyDeclaration': {
@@ -297,6 +305,19 @@ function foldedItem(
  * after `const Name`, `[override] [Type =] value` — read back by the parser,
  * never evaluated.
  */
+/**
+ * One parameter as its document value (ADR-043 D11): its type and default as
+ * PCL source — `{ type: Language, default: Language.TypeScript }`.
+ */
+export function paramToPlain(decl: AST.ParamDeclaration): PlainObject {
+  return decl.default === null
+    ? { type: typeToSource(decl.type) }
+    : {
+        type: typeToSource(decl.type),
+        default: expressionToSource(decl.default),
+      };
+}
+
 export function constantToSource(decl: AST.ConstDeclaration): string {
   const override = decl.modifiers.some(
     (modifier) => modifier.type === 'override'
@@ -798,6 +819,9 @@ export function capabilityTypeName(field: AST.CapabilityField): string {
   const literals = literalValuesOf(field.type);
   const source =
     literals !== null ? literalSetSource(literals) : typeToSource(field.type);
+  // A bound argument (ADR-043 D3) in the PCL spelling of its `fn`: no new
+  // key, and the reader splits it back off. Never optional: always supplied.
+  if (field.bound !== null) return `${source} = ${field.bound.name}`;
   return `${source}${field.optional ? '?' : ''}`;
 }
 

@@ -24,7 +24,12 @@ import { literalValuesOf } from '../ast';
 import { parse } from '../parser';
 import type { ErrorCodeType, PCLError, Span } from '../types';
 import { CAPABILITY_SCALAR_TYPES, ErrorCode } from '../types';
-import { field, type DocMap, type DocValue } from './document';
+import {
+  field,
+  type DocMap,
+  type DocScalarValue,
+  type DocValue,
+} from './document';
 import { toIdentifier } from './persona-builder';
 import { isResourceTypeName } from '../access/shape';
 import { describeCapabilityType } from '../compose/capability-type';
@@ -152,7 +157,30 @@ export function buildCapability(
         );
         continue;
       }
-      const declared = typeOf(entry.value);
+      // `region: "Region = region"`: an input field bound to a persona
+      // parameter (ADR-043 D3), in the PCL spelling of the `fn` it came
+      // from. Only an input binds: the model never produces it, and a
+      // result is the host's.
+      const bound = boundSuffix(entry.value);
+      if (bound !== null && key === 'output') {
+        error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${key}.${entry.key}" binds a parameter, and a result field is the host's to produce`,
+          entry.value.span,
+          'Bind an argument, in input: — region: "Region = region"'
+        );
+        continue;
+      }
+      const declared = typeOf(bound === null ? entry.value : bound.type);
+      if (declared !== null && bound !== null && declared.optional) {
+        error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${key}.${entry.key}" is optional and bound: a bound argument is always supplied`,
+          entry.value.span,
+          `Remove the "?": ${entry.key}: "${String(bound.type.value).replace(/\?$/, '')} = ${bound.name}"`
+        );
+        continue;
+      }
       if (declared === null) {
         error(
           ErrorCode.PARSE_INVALID_FIELD_TYPE,
@@ -168,6 +196,10 @@ export function buildCapability(
         name: { kind: 'Identifier', name: fieldName, span: entry.keySpan },
         type: declared.type,
         optional: declared.optional,
+        bound:
+          bound === null
+            ? null
+            : { kind: 'Identifier', name: bound.name, span: entry.value.span },
         span: entry.value.span,
       });
     }
@@ -288,6 +320,23 @@ function originOf(
 }
 
 /** `String`, `Int?`, `Array<String>` -- the closed spelling of D2. */
+/**
+ * `"eu" | "us" = region` → the type text and the parameter it binds. The name
+ * is matched at the very end, outside any quote — a literal ends with `"` —
+ * so text inside a string literal is never read as a binding.
+ */
+function boundSuffix(
+  value: DocValue
+): { readonly type: DocScalarValue; readonly name: string } | null {
+  if (value.kind !== 'scalar' || typeof value.value !== 'string') return null;
+  const match = /^(.*\S)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)$/.exec(
+    value.value.trim()
+  );
+  return match === null
+    ? null
+    : { type: { ...value, value: match[1]! }, name: match[2]! };
+}
+
 function typeOf(
   value: DocValue
 ): { readonly type: AST.TypeNode; readonly optional: boolean } | null {

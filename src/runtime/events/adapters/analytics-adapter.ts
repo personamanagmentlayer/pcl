@@ -63,6 +63,8 @@ export const ANALYTICS_EVENT_NAMES: Readonly<Record<RuntimeEventType, string>> =
     'persona:requirement-bypassed': 'Persona Requirement Bypassed',
     'persona:deactivated': 'Persona Deactivated',
     'persona:spawned': 'Persona Instances Spawned',
+    'persona:variant-selected': 'Persona Variant Selected',
+    'persona:args-refused': 'Persona Arguments Refused',
     'persona:despawned': 'Persona Instances Removed',
     'persona:swapped': 'Persona Swapped',
     'persona:context-trimmed': 'Persona Context Trimmed',

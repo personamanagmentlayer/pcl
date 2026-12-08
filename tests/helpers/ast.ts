@@ -97,6 +97,7 @@ export function personaRef(name: string): AST.PersonaReference {
 export function stepRef(name: string): AST.WorkflowPersonaRef {
   return {
     kind: 'WorkflowPersonaRef',
+    arguments: [],
     ref: personaRef(name),
     span: FIXTURE_SPAN,
   };

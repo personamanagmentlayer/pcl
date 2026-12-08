@@ -31,6 +31,7 @@ import { ExpressionEvaluator } from '../../runtime/workflow/expression-evaluator
 import { SESSION_LIMITS } from '../session';
 import type { CommandContext } from '../executor';
 import { done, failed, noop, type CommandResult } from '../result';
+import { instanceForCommand } from '../target';
 
 export function executeDebug(
   context: CommandContext,
@@ -243,7 +244,7 @@ function inspect(
   const name = targetName(command);
   const { runtime } = context;
 
-  const persona = runtime.getPersona(name);
+  const persona = instanceForCommand(runtime, name);
   if (persona) {
     const state = persona.getState();
     return noop(

@@ -18,7 +18,7 @@
  * @module @pcl/commands/families/observability
  */
 
-import { personaReferenceName } from '../target';
+import { instanceForCommand, personaReferenceName } from '../target';
 import type * as AST from '../../ast';
 import { formatBytes, getProfiler } from '../../observability/profiler';
 import { SESSION_LIMITS } from '../session';
@@ -28,7 +28,7 @@ import { describeAccessSurface } from '../../access/prompt';
 import { durationText } from '../../compose/session-settings';
 import { describeDecider, type ApprovalPolicy } from '../../compose/approval';
 import type { PersonaSessionSettings } from '../../runtime/session/binding';
-import type { CapabilityProvenance } from '../../runtime';
+import type { CapabilityProvenance, PersonaInstance } from '../../runtime';
 import { CAPABILITY_IMPLEMENTATION_DIR } from '../../types';
 
 /** Event types a session may watch: the runtime's own, and session events. */
@@ -412,11 +412,12 @@ function explain(
   command: AST.ObservabilityCommand
 ): CommandResult {
   const name = personaReferenceName(command.targets[0]);
-  const persona = context.runtime.getPersona(name);
+  const persona = instanceForCommand(context.runtime, name);
   if (!persona) return unknownPersona(context, name);
 
   const state = persona.getState();
   const config = state.config;
+  const parameterLines = describeParameters(context, persona);
   const verified = config.constraints.filter((c) => c.contract !== null);
   const guidance = config.constraints.filter((c) => c.contract === null);
   const capabilities = persona.describeCapabilities();
@@ -437,6 +438,7 @@ function explain(
 
   const lines = [
     `${state.name} — ${config.intent || '(no intent declared)'}`,
+    ...parameterLines,
     `  active:      ${state.active}`,
     // The level and the autonomous mode (ADR-030): an operator must see that
     // a persona runs without the controls its level requires.
@@ -784,8 +786,8 @@ function diff(
   const [leftName, rightName] = command.targets.map((entry) =>
     personaReferenceName(entry)
   );
-  const left = context.runtime.getPersona(leftName);
-  const right = context.runtime.getPersona(rightName);
+  const left = instanceForCommand(context.runtime, leftName);
+  const right = instanceForCommand(context.runtime, rightName);
 
   if (!left) return unknownPersona(context, leftName);
   if (!right) return unknownPersona(context, rightName);
@@ -858,6 +860,50 @@ function booleanValue(command: AST.ObservabilityCommand): boolean | null {
   const value = command.value;
   if (value && value.kind === 'BooleanLiteral') return value.value;
   return null;
+}
+
+/** How many variant keys `explain` lists before it says how many more. */
+const VARIANT_DISPLAY_LIMIT = 8;
+
+/**
+ * A persona's parameters (ADR-043), as `explain` states them: each open one
+ * with its class, enum, members and default; the member each fixed one was
+ * given; this instance's variant; how many variants there are.
+ */
+function describeParameters(
+  context: CommandContext,
+  persona: PersonaInstance
+): string[] {
+  const own = persona.getParams();
+  if (own === null) return [];
+  const params = context.runtime.getPersonaParameters(own.persona);
+  const lines: string[] = [];
+  for (const spec of params?.parameters ?? []) {
+    const members = [...spec.members.keys()].join(' | ');
+    const chosen = own.identity.get(spec.name);
+    lines.push(
+      `  param:       ${spec.name}: ${spec.type} (${spec.class}) — ${members}${
+        spec.default === null ? ', required' : `, default ${spec.default}`
+      }${chosen === undefined ? '' : `; this variant: ${chosen}`}${
+        spec.class === 'function'
+          ? ' — bound per call, withheld from the model'
+          : ''
+      }`
+    );
+  }
+  for (const [parameter, member] of own.fixed) {
+    lines.push(
+      `  param:       ${parameter} fixed to ${member} — a caller cannot choose it`
+    );
+  }
+  if (params !== null && params.instances.length > 1) {
+    const shown = params.instances.slice(0, VARIANT_DISPLAY_LIMIT);
+    const more = params.instances.length - shown.length;
+    lines.push(
+      `  variants:    ${params.instances.length}, each with its own memory — ${shown.join(', ')}${more > 0 ? `, … ${more} more` : ''}`
+    );
+  }
+  return lines;
 }
 
 function unknownPersona(context: CommandContext, name: string): CommandResult {

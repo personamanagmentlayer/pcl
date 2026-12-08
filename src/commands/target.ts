@@ -14,6 +14,7 @@
  */
 
 import type * as AST from '../ast';
+import type { PersonaInstance, Runtime } from '../runtime';
 
 /** The persona name a reference denotes. Empty string for no reference. */
 export function personaReferenceName(
@@ -45,4 +46,22 @@ export function targetName(
     return personaReferenceName(target);
   }
   return target.kind === 'Identifier' ? target.name : target.value;
+}
+
+/**
+ * The instance a command reads for `name` (ADR-043 D4): the instance of that
+ * name — a variant key included — or, for a persona with identity
+ * parameters, the variant its defaults make, else its first. Null when
+ * nothing is loaded under that name.
+ */
+export function instanceForCommand(
+  runtime: Runtime,
+  name: string
+): PersonaInstance | null {
+  const own = runtime.getPersona(name);
+  if (own !== undefined) return own;
+  const params = runtime.getPersonaParameters(name);
+  if (params === null) return null;
+  const key = params.defaultInstance ?? params.instances[0];
+  return key === undefined ? null : (runtime.getPersona(key) ?? null);
 }

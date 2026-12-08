@@ -215,6 +215,19 @@ export function allEvents(): RuntimeEvent[] {
     },
     { type: 'persona:despawned', persona: 'Auditor', count: 2 },
     {
+      type: 'persona:variant-selected',
+      persona: 'Reviewer[language=Python,rigor=Audit]',
+      declared: 'Reviewer',
+      bindings: { language: 'Python', rigor: 'Audit' },
+      promptDigest: 'c'.repeat(64),
+    },
+    {
+      type: 'persona:args-refused',
+      persona: 'Reviewer',
+      parameter: 'language',
+      reason: 'not-a-member',
+    },
+    {
       type: 'persona:swapped',
       persona: 'Auditor',
       from: 'a'.repeat(64),

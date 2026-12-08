@@ -41,6 +41,32 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       });
     }
 
+    case 'persona:variant-selected':
+      return summary(
+        'info',
+        `Persona "${event.persona}" answers as its variant`,
+        {
+          persona: event.persona,
+          declared: event.declared,
+          // Member names: the closed set the file declares, never content.
+          bindings: event.bindings,
+          promptDigest: event.promptDigest,
+        }
+      );
+
+    case 'persona:args-refused':
+      // A selection outside the declared set is a security signal (ADR-043
+      // D9): the parameter and why — never the value, never an unknown key.
+      return summary(
+        'warn',
+        `Persona "${event.persona}" refused its arguments (${event.reason}${event.parameter === null ? '' : `: parameter "${event.parameter}"`})`,
+        compact({
+          persona: event.persona,
+          parameter: event.parameter ?? undefined,
+          reason: event.reason,
+        })
+      );
+
     case 'persona:spawned':
       return summary(
         'info',
@@ -81,6 +107,9 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           children: event.children,
           messagesKept: event.messagesKept,
           active: event.active,
+          // Which variants kept their state, were created, were retired
+          // (ADR-043 D10): instance keys, a closed vocabulary.
+          ...(event.instances !== undefined && { instances: event.instances }),
         }
       );
 
@@ -217,6 +246,12 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           router: event.router,
           target: event.target,
           targetKind: event.targetKind,
+          // The target as the entity the audit policy is read for (ADR-043
+          // D9): `router:selected` is journalled under the policy of who
+          // answers, so an audited persona's routing is never unlogged.
+          ...(event.targetKind === 'team'
+            ? { team: event.target }
+            : { persona: event.target }),
           rule: event.rule,
           // A workflow's `route(R)` step (ADR-019 D7): which run, which step.
           ...(event.runId !== undefined && { runId: event.runId }),
@@ -541,6 +576,9 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           argumentsDigest: event.argumentsDigest,
           resultDigest: event.resultDigest ?? undefined,
           durationMs: event.durationMs,
+          // Member names of the bound arguments (ADR-043 D9): a closed
+          // vocabulary the file declares, never content.
+          ...(event.bound !== undefined && { bound: event.bound }),
         }
       );
 

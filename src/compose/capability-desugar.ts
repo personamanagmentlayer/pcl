@@ -36,6 +36,7 @@ import {
   readCarriedType,
   type UncarriedPart,
 } from './capability-type';
+import { inputTypeSource, type InputField, type InputType } from './input-type';
 import {
   canonicalDeclarations,
   indexProgramScopes,
@@ -596,9 +597,10 @@ function field(
   name: AST.Identifier,
   type: AST.TypeNode,
   optional: boolean,
-  span: Span
+  span: Span,
+  bound: AST.Identifier | null = null
 ): AST.CapabilityField {
-  return { kind: 'CapabilityField', name, type, optional, span };
+  return { kind: 'CapabilityField', name, type, optional, bound, span };
 }
 
 /** The signature of a `fn`, whichever node carried it. */
@@ -660,7 +662,16 @@ function inputShape(
       });
       continue;
     }
-    if (parameter.initializer !== null) {
+    // `region: Region = region` binds the argument to a persona parameter
+    // (ADR-043 D3): a bare name, and nothing else. Whether it names a
+    // parameter, of the field's enum, is the analyzer's to decide
+    // (E_SEMANTIC_153). Any other default is a value the file would fix for
+    // the model, which ADR-026 refuses: the model produces the arguments.
+    const bound =
+      parameter.initializer?.kind === 'Identifier'
+        ? parameter.initializer
+        : null;
+    if (parameter.initializer !== null && bound === null) {
       problems.push({
         kind: 'parameter-not-a-field',
         name,
@@ -684,7 +695,8 @@ function inputShape(
       parameter.name as AST.Identifier,
       resolved.kind === 'resolved' ? resolved.type : parameter.type,
       parameter.optional,
-      parameter.span
+      parameter.span,
+      bound
     );
     if (resolved.kind !== 'resolved') {
       problems.push(
@@ -1242,6 +1254,246 @@ export function lookupsFromProgram(program: AST.Program): CapabilityLookups {
  *   absent means **nothing is implemented** (ADR-026 D5), which is the
  *   fail-closed reading for a `.pcl` that arrived without a project around it
  */
+/** What a workflow's `input:` type denotes for the run's check (ADR-043 D7). */
+export type InputTypeReading =
+  | { readonly ok: true; readonly type: InputType }
+  | {
+      readonly ok: false;
+      readonly message: string;
+      readonly suggestion: string;
+      /**
+       * Reported where it is written already — a name nothing declares
+       * (`E_TYPE_002`), a method in an object type (the parser's refusal) —
+       * so the analyzer adds nothing to it; a load still refuses it.
+       */
+      readonly reported: boolean;
+    };
+
+/** A part of an input type no value can be checked against. */
+class InputRefusal extends Error {
+  constructor(
+    message: string,
+    readonly reported: boolean
+  ) {
+    super(message);
+  }
+}
+
+const INPUT_SCALARS: Readonly<
+  Record<string, Extract<InputType, { kind: 'scalar' }>['name']>
+> = {
+  String: 'String',
+  Int: 'Int',
+  Float: 'Float',
+  Bool: 'Bool',
+  null: 'null',
+  Void: 'Void',
+};
+
+/**
+ * What each workflow's `input:` denotes — `type` and `enum` aliases followed
+ * where they are declared, a generic one instantiated by substitution
+ * (ADR-039 D2), a recursive one read lazily — or why no value can be checked
+ * against it: a method, a declaration that is not a type (a persona, a team),
+ * a name nothing declares. Built once per program: the alias table is
+ * indexed once, each alias read once.
+ */
+export function workflowInputReader(
+  statements: readonly AST.Statement[],
+  foreignTypes?: ForeignTypeLookup
+): (workflow: AST.WorkflowDeclaration) => InputTypeReading | null {
+  const aliasTables = collectAliases(statements, foreignTypes);
+  const plain = new WeakMap<AST.TypeDeclaration, InputType>();
+  const generic = new WeakMap<AST.TypeDeclaration, Map<string, InputType>>();
+
+  const read = (
+    node: AST.TypeNode,
+    scope: DeclarationScope<ScopedNode> | null,
+    from: AST.TypeDeclaration | null,
+    bindings: ReadonlyMap<string, InputType>
+  ): InputType => {
+    switch (node.kind) {
+      case 'ParenthesizedType':
+        return read(node.type, scope, from, bindings);
+      case 'LiteralType':
+        return { kind: 'literals', values: [node.literal.value] };
+      case 'UnionType': {
+        const members = node.types.map((type) =>
+          read(type, scope, from, bindings)
+        );
+        // A union of literals only is one set: `"a" | "b"`, an enum.
+        return members.every((member) => member.kind === 'literals')
+          ? {
+              kind: 'literals',
+              values: members.flatMap((member) =>
+                member.kind === 'literals' ? member.values : []
+              ),
+            }
+          : { kind: 'union', members };
+      }
+      case 'IntersectionType':
+        return {
+          kind: 'intersection',
+          members: node.types.map((type) => read(type, scope, from, bindings)),
+        };
+      case 'ArrayType':
+        return {
+          kind: 'array',
+          items: read(node.elementType, scope, from, bindings),
+        };
+      case 'TupleType':
+        return {
+          kind: 'tuple',
+          elements: node.elements.map((type) =>
+            read(type, scope, from, bindings)
+          ),
+        };
+      case 'ObjectType': {
+        const fields: InputField[] = [];
+        let index: InputType | null = null;
+        for (const member of node.members) {
+          if (member.kind === 'MethodSignature') {
+            // The parser refuses a method in an object type; one in an AST
+            // built by hand is refused here, at load.
+            throw new InputRefusal(
+              `a method '${member.name.name}' — a value carries no function`,
+              true
+            );
+          }
+          if (member.kind === 'IndexSignature') {
+            index = read(member.type, scope, from, bindings);
+            continue;
+          }
+          fields.push({
+            name:
+              member.name.kind === 'Identifier'
+                ? member.name.name
+                : member.name.value,
+            optional: member.optional,
+            type: read(member.type, scope, from, bindings),
+          });
+        }
+        return { kind: 'object', fields, index };
+      }
+      case 'TypeReference':
+        return reference(node, scope, from, bindings);
+    }
+  };
+
+  const reference = (
+    node: AST.TypeReference,
+    scope: DeclarationScope<ScopedNode> | null,
+    from: AST.TypeDeclaration | null,
+    bindings: ReadonlyMap<string, InputType>
+  ): InputType => {
+    const name = typeReferenceName(node);
+    const args = node.typeArguments ?? [];
+    const bound = args.length === 0 ? bindings.get(name) : undefined;
+    if (bound !== undefined) return bound;
+    if (args.length === 0 && Object.hasOwn(INPUT_SCALARS, name)) {
+      return { kind: 'scalar', name: INPUT_SCALARS[name]! };
+    }
+    if (args.length === 0 && (name === 'Any' || name === 'Unknown')) {
+      return { kind: 'any' };
+    }
+    if (args.length === 0 && name === 'Never') return { kind: 'never' };
+    if (name === 'Array' && args.length === 1) {
+      return { kind: 'array', items: read(args[0]!, scope, from, bindings) };
+    }
+
+    const alias = aliasTables.in(scope)(name, from);
+    if (alias === undefined) {
+      const declared = resolveReference(scope ?? aliasTables.scopes.file, name);
+      throw declared.ok
+        ? new InputRefusal(
+            `'${name}' names a ${declared.entry.declaration.kind.replace(/Declaration$/, '').toLowerCase()}, not a type a value can be checked against`,
+            false
+          )
+        : new InputRefusal(`'${name}' names nothing visible here`, true);
+    }
+    const parameters = alias.typeParameters;
+    if (parameters.length === 0) {
+      if (args.length > 0) {
+        throw new InputRefusal(`'${name}' takes no type argument`, false);
+      }
+      let known = plain.get(alias);
+      if (known === undefined) {
+        let target: InputType | null = null;
+        known = {
+          kind: 'alias',
+          name,
+          target: () => (target ??= read(alias.type, null, alias, new Map())),
+        };
+        plain.set(alias, known);
+        // Read now, so a refusal inside it is the workflow's at load —
+        // never deferred to the first run. A recursive reference meets the
+        // alias node above and stops there.
+        known.target();
+      }
+      return known;
+    }
+
+    const required = parameters.filter((p) => p.default == null).length;
+    if (args.length < required || args.length > parameters.length) {
+      // Its arity is the analyzer's to refuse (E_SEMANTIC_103).
+      throw new InputRefusal(
+        `'${name}' takes ${required === parameters.length ? required : `${required} to ${parameters.length}`} type argument(s)`,
+        false
+      );
+    }
+    const given = args.map((arg) => read(arg, scope, from, bindings));
+    const instance = new Map<string, InputType>();
+    parameters.forEach((parameter, index) => {
+      instance.set(
+        parameter.name.name,
+        given[index] ?? read(parameter.default!, null, alias, instance)
+      );
+    });
+    const key = [...instance.values()].map(inputTypeSource).join(', ');
+    let byArguments = generic.get(alias);
+    if (byArguments === undefined) {
+      byArguments = new Map();
+      generic.set(alias, byArguments);
+    }
+    let known = byArguments.get(key);
+    if (known === undefined) {
+      let target: InputType | null = null;
+      known = {
+        kind: 'alias',
+        name: `${name}<${key}>`,
+        target: () => (target ??= read(alias.type, null, alias, instance)),
+      };
+      byArguments.set(key, known);
+      known.target();
+    }
+    return known;
+  };
+
+  return (workflow) => {
+    const declared = workflow.body.members.find(
+      (member): member is AST.WorkflowInputDeclaration =>
+        member.kind === 'WorkflowInputDeclaration'
+    );
+    if (declared === undefined) return null;
+    const scope = aliasTables.scopes.scopeOf(workflow) ?? null;
+    try {
+      return {
+        ok: true,
+        type: read(declared.type, scope, null, new Map()),
+      };
+    } catch (error) {
+      if (!(error instanceof InputRefusal)) throw error;
+      return {
+        ok: false,
+        message: `Workflow ${workflow.id.name} takes input ${describeType(declared.type)}, and ${error.message}`,
+        suggestion:
+          'Declare the input with String, Int, Float, Bool, literals, an enum, an object { name: T, … }, T[] / Array<T>, a tuple, or a union of those — or a type alias of one',
+        reported: error.reported,
+      };
+    }
+  };
+}
+
 export function desugarCapabilities(
   program: AST.Program,
   implementations: CapabilityImplementationResolver | undefined,

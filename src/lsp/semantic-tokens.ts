@@ -61,7 +61,7 @@ import {
   SemanticTokenModifier,
   SemanticTokenType,
 } from './semantic-tokens-legend';
-import { constantTokenSites } from './named-value-assist';
+import { constantTokenSites, parameterTokenSites } from './named-value-assist';
 
 /** One classified span, in the document's own (1-based) coordinates. */
 interface RawToken {
@@ -279,6 +279,17 @@ function classify(node: AnyNode, tokens: RawToken[], at: WalkScope): void {
       break;
     }
 
+    // `param` is contextual (ADR-043): the lexer reads an identifier, so the
+    // word is a keyword only where the parser opened a parameter with it.
+    case 'ParamDeclaration':
+      tokens.push({
+        span: node.span,
+        length: 'param'.length,
+        tokenType: 'keyword',
+        tokenModifiers: [],
+      });
+      break;
+
     case 'HookDeclaration': {
       const hook = node as unknown as HookDeclaration;
       tokens.push({
@@ -345,6 +356,15 @@ function computeTokens(program: Program): RawToken[] {
       tokenModifiers: site.declares
         ? ['declaration', 'readonly']
         : ['readonly'],
+    });
+  }
+  // Persona parameters (ADR-043): a `parameter`, chosen per call.
+  for (const site of parameterTokenSites(program)) {
+    tokens.push({
+      span: site.span,
+      length: site.length,
+      tokenType: 'parameter',
+      tokenModifiers: site.declares ? ['declaration'] : [],
     });
   }
   tokens.sort((a, b) => {

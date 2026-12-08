@@ -94,9 +94,46 @@ import {
 //                              OPTIONS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/**
+ * What the runtime tells a run about persona parameters and declared inputs
+ * (ADR-043 D5, D7). The executor resolves no name and validates no member
+ * itself: one validator, the runtime's.
+ */
+export interface WorkflowParameters {
+  /** True for a persona whose open parameters a step binds. */
+  has(name: string): boolean;
+  /**
+   * The instance a step of `name` runs and the function arguments it passes:
+   * the step's own bindings, then the run's `args`, then the defaults.
+   * Throws `PersonaArgumentError` for a member outside the declared set.
+   */
+  resolve(
+    name: string,
+    step: readonly AST.WorkflowStepArgument[],
+    run: {
+      readonly input: unknown;
+      readonly args: Readonly<Record<string, unknown>> | undefined;
+    }
+  ): {
+    readonly instance: string;
+    readonly arguments: Readonly<Record<string, unknown>>;
+  };
+  /**
+   * Refuses an input the workflow `key` does not declare, before its first
+   * step (`WorkflowInputRefusedError`).
+   */
+  checkInput(key: string, input: unknown): void;
+}
+
 export interface WorkflowExecutorOptions {
   /** Host allowlist of verifiers used by `gate(...)` steps. */
   readonly verifiers?: VerifierRegistry;
+  /**
+   * Persona parameters and declared inputs (ADR-043). Absent, a step names
+   * a persona with no parameter and no input is checked — what an executor
+   * built outside a runtime does.
+   */
+  readonly parameters?: WorkflowParameters;
   /** Randomness for retry jitter (injectable for deterministic tests). */
   readonly random?: () => number;
   /** Abortable sleep used between retries (injectable for tests). */
@@ -132,6 +169,12 @@ export interface WorkflowRunOptions {
   readonly workflows?: ReadonlyMap<string, AST.WorkflowDeclaration>;
   /** Routers that `route(R)` steps dispatch through (ADR-019 D3). */
   readonly routers?: ReadonlyMap<string, AST.RouterDeclaration>;
+  /**
+   * The member each persona parameter takes for the whole run, by name
+   * (ADR-043 D7): what a step does not bind itself. Each key must be a
+   * parameter of some persona the workflow runs; validated before step 1.
+   */
+  readonly args?: Readonly<Record<string, unknown>>;
   /**
    * The caller's request metadata (ADR-019 D1). Overlaid field by field on
    * the workflow's `request { }` defaults — the caller wins where it speaks —
@@ -212,7 +255,14 @@ export class WorkflowExecutor {
    */
   private controllers: AbortController[] = [];
 
+  /** See {@link WorkflowExecutorOptions.parameters}. */
+  private readonly parameters: WorkflowParameters | undefined;
+  /** The run's own input and arguments: what a step argument reads. */
+  private runInput: unknown = undefined;
+  private runArgs: Readonly<Record<string, unknown>> | undefined = undefined;
+
   constructor(options: WorkflowExecutorOptions = {}) {
+    this.parameters = options.parameters;
     this.verifiers = options.verifiers;
     this.random = options.random ?? Math.random;
     this.sleepFn = options.sleep ?? abortableSleep;
@@ -249,6 +299,8 @@ export class WorkflowExecutor {
     };
     this.personas = personas;
     this.teams = teams;
+    this.runInput = input;
+    this.runArgs = options.args;
     this.session = options.session ?? null;
     this.workspace = options.workspace;
     this.stepSequence = 0;
@@ -794,9 +846,14 @@ export class WorkflowExecutor {
     return current;
   }
 
+  /** True for a loaded persona, its variants included (ADR-043). */
+  private isPersona(name: string): boolean {
+    return this.personas.has(name) || (this.parameters?.has(name) ?? false);
+  }
+
   /** Runs a persona, team or workflow referenced by name. */
   private executeNamed(name: string, input: unknown): Promise<unknown> {
-    if (this.personas.has(name) || this.teams.has(name)) {
+    if (this.isPersona(name) || this.teams.has(name)) {
       return this.runStep(this.stepKindOf(name), name, input, (value, stepId) =>
         this.invoke(name, value, stepId)
       );
@@ -809,15 +866,13 @@ export class WorkflowExecutor {
         )
       );
     }
-    return this.executeNestedWorkflow(nested, input);
+    return this.executeNestedWorkflow(nested, input, name);
   }
 
   /** True for a loaded persona, team or workflow. */
   private isNamedStep(name: string): boolean {
     return (
-      this.personas.has(name) ||
-      this.teams.has(name) ||
-      this.workflows.has(name)
+      this.isPersona(name) || this.teams.has(name) || this.workflows.has(name)
     );
   }
 
@@ -872,8 +927,13 @@ export class WorkflowExecutor {
    */
   private async executeNestedWorkflow(
     decl: AST.WorkflowDeclaration,
-    input: unknown
+    input: unknown,
+    /** The key the workflow is loaded under. */
+    key: string
   ): Promise<unknown> {
+    // A composed workflow's input is what its `input:` declares, checked
+    // before its first step as a run's is (ADR-043 D7).
+    this.parameters?.checkInput(key, input);
     const name = decl.id.name;
     if (this.workflowStack.includes(name)) {
       throw new WorkflowConfigurationError(
@@ -1060,8 +1120,9 @@ export class WorkflowExecutor {
     }
 
     const name = personaReferenceName(expr.ref);
+    const step = expr.arguments ?? [];
     return this.runStep(this.stepKindOf(name), name, input, (current, stepId) =>
-      this.invoke(name, current, stepId)
+      this.invoke(name, current, stepId, step)
     );
   }
 
@@ -1255,7 +1316,7 @@ export class WorkflowExecutor {
     }
 
     const target = decision.target;
-    if (!this.personas.has(target) && !this.teams.has(target)) {
+    if (!this.isPersona(target) && !this.teams.has(target)) {
       return Promise.reject(
         new WorkflowConfigurationError(
           `Router "${router}" selected '${target}', which is not a loaded persona or team`
@@ -1543,11 +1604,16 @@ export class WorkflowExecutor {
     }
   }
 
-  /** Invokes a persona or a team by name with the given input. */
+  /**
+   * Invokes a persona or a team by name with the given input — a persona
+   * with parameters through the variant the step's arguments, the run's and
+   * the defaults choose (ADR-043 D7).
+   */
   private async invoke(
     name: string,
     input: unknown,
-    stepId: string
+    stepId: string,
+    step: readonly AST.WorkflowStepArgument[] = []
   ): Promise<unknown> {
     const message: Message = {
       id: `${stepId}:msg-${++runCounter}`,
@@ -1565,14 +1631,26 @@ export class WorkflowExecutor {
       metadata: { runId: this.state!.id, stepId },
     };
 
-    const persona = this.personas.get(name);
+    const chosen =
+      this.parameters?.has(name) === true
+        ? this.parameters.resolve(name, step, {
+            input: this.runInput,
+            args: this.runArgs,
+          })
+        : null;
+    const persona = this.personas.get(chosen?.instance ?? name);
     if (persona) {
       if (!persona.getProvider()) {
         throw new WorkflowConfigurationError(
           `Persona '${name}' has no AI provider configured: set one with runtime.setDefaultProvider(), setPersonaProvider() or a tier mapping`
         );
       }
-      const response = await persona.process(message, invocation);
+      const response = await persona.process(
+        message,
+        chosen === null
+          ? invocation
+          : { ...invocation, arguments: chosen.arguments }
+      );
       return response.content;
     }
 
@@ -1598,7 +1676,7 @@ export class WorkflowExecutor {
   }
 
   private stepKindOf(name: string): StepKind {
-    if (this.personas.has(name)) return 'persona';
+    if (this.isPersona(name)) return 'persona';
     if (this.teams.has(name)) return 'team';
     throw new WorkflowConfigurationError(`Unknown persona or team: ${name}`);
   }

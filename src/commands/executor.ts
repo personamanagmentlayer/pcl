@@ -21,7 +21,7 @@
  */
 
 import type * as AST from '../ast';
-import type { Runtime } from '../runtime';
+import type { Runtime, TeamInstance } from '../runtime';
 import {
   DEPTH_BY_LEVEL,
   MERGE_MODE_SET,
@@ -236,7 +236,7 @@ export class CommandExecutor {
       this.resolve(identifierOf(t).name)
     );
 
-    const unknown = names.filter((n) => !this.runtime.getPersona(n));
+    const unknown = names.filter((n) => !this.runtime.hasPersona(n));
     if (unknown.length > 0) {
       return failed(
         `Unknown persona${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`,
@@ -245,14 +245,16 @@ export class CommandExecutor {
     }
 
     // All or nothing: half of a multi-persona activation applied is a state
-    // nobody asked for and nobody can reason about.
+    // nobody asked for and nobody can reason about. A persona with identity
+    // parameters is every one of its variants (ADR-043 D4).
     const changed: string[] = [];
     for (const name of names) {
-      const persona = this.runtime.getPersona(name)!;
-      if (persona.getState().active === active) continue;
-      if (active) persona.activate();
-      else persona.deactivate();
-      changed.push(name);
+      for (const persona of this.runtime.getPersonaInstances(name)) {
+        if (persona.getState().active === active) continue;
+        if (active) persona.activate();
+        else persona.deactivate();
+        changed.push(persona.getState().name);
+      }
     }
 
     if (changed.length === 0) {
@@ -311,7 +313,9 @@ export class CommandExecutor {
         `Between ${SPAWN_LIMITS.min} and ${SPAWN_LIMITS.max}: each instance costs a full invocation`
       );
     }
-    if (!this.runtime.getPersona(name)) {
+    // A persona with parameters is known, and the runtime refuses to spawn
+    // it with its own reason (ADR-043): it is not reported as unknown.
+    if (!this.runtime.hasPersona(name)) {
       return failed(`Unknown persona: ${name}`, this.knownPersonas());
     }
 
@@ -355,7 +359,7 @@ export class CommandExecutor {
     const names = command.targets.map((t) =>
       this.resolve(identifierOf(t).name)
     );
-    const unknown = names.filter((n) => !this.runtime.getPersona(n));
+    const unknown = names.filter((n) => !this.runtime.hasPersona(n));
     if (unknown.length > 0) {
       return failed(
         `Unknown persona: ${unknown.join(', ')}`,
@@ -363,22 +367,23 @@ export class CommandExecutor {
       );
     }
 
-    const keep = new Set(names);
+    const kept = names.flatMap((name) =>
+      this.runtime.getPersonaInstances(name)
+    );
+    const keep = new Set(kept);
     const deactivated: string[] = [];
 
     for (const persona of this.runtime.getActivePersonas()) {
-      const name = persona.getState().name;
-      if (keep.has(name)) continue;
+      if (keep.has(persona)) continue;
       persona.deactivate();
-      deactivated.push(name);
+      deactivated.push(persona.getState().name);
     }
 
     const activated: string[] = [];
-    for (const name of names) {
-      const persona = this.runtime.getPersona(name)!;
+    for (const persona of kept) {
       if (persona.getState().active) continue;
       persona.activate();
-      activated.push(name);
+      activated.push(persona.getState().name);
     }
 
     if (deactivated.length === 0 && activated.length === 0) {
@@ -566,10 +571,11 @@ export class CommandExecutor {
     switch (command.subKind) {
       case 'primary': {
         if (text === null) return failed('primary needs a persona');
-        const name = this.resolve(text);
-        if (!this.runtime.getPersona(name)) {
-          return failed(`Unknown persona: ${name}`, this.knownPersonas());
+        const written = this.resolve(text);
+        if (!this.runtime.hasPersona(written)) {
+          return failed(`Unknown persona: ${written}`, this.knownPersonas());
         }
+        const name = this.memberName(team, written) ?? written;
         if (!team.getState().members.some((m) => m.name === name)) {
           return failed(
             `${name} is not a member of ${team.getState().name}`,
@@ -627,10 +633,11 @@ export class CommandExecutor {
       case 'weights': {
         const weights = new Map<string, number>();
         for (const option of command.options) {
-          const name = this.resolve(option.name.name);
-          if (!this.runtime.getPersona(name)) {
-            return failed(`Unknown persona: ${name}`, this.knownPersonas());
+          const written = this.resolve(option.name.name);
+          if (!this.runtime.hasPersona(written)) {
+            return failed(`Unknown persona: ${written}`, this.knownPersonas());
           }
+          const name = this.memberName(team, written) ?? written;
           const literal = option.value;
           weights.set(
             name,
@@ -656,11 +663,12 @@ export class CommandExecutor {
         };
 
         for (const option of command.options) {
-          const persona = this.resolve(
+          const written = this.resolve(
             option.value && 'name' in option.value
               ? (option.value as AST.Identifier).name
               : ''
           );
+          const persona = this.memberName(team, written) ?? written;
           // A delegate that is not a member would route work outside the team,
           // which is an escalation wearing the word "delegate".
           if (!members.has(persona)) {
@@ -711,23 +719,26 @@ export class CommandExecutor {
           .split('>')
           .filter(Boolean)
           .map((name) => this.resolve(name));
+        const unknown = order.filter((n) => !this.runtime.hasPersona(n));
         if (order.length < 2) {
           return failed(
             'conflict needs an order of at least two personas',
             'e.g. conflict=Auditor>Critic'
           );
         }
-        const unknown = order.filter((n) => !this.runtime.getPersona(n));
         if (unknown.length > 0) {
           return failed(
             `Unknown persona: ${unknown.join(', ')}`,
             this.knownPersonas()
           );
         }
-        team.configure({ conflictOrder: order });
-        return done(`conflict: ${order.join(' > ')}`, {
+        const members = order.map(
+          (name) => this.memberName(team, name) ?? name
+        );
+        team.configure({ conflictOrder: members });
+        return done(`conflict: ${members.join(' > ')}`, {
           team: team.getState().name,
-          order,
+          order: members,
         });
       }
 
@@ -847,6 +858,22 @@ export class CommandExecutor {
   /** A declared alias resolves to what it names; anything else is itself. */
   private resolve(name: string): string {
     return this.session.aliases.get(name) ?? name;
+  }
+
+  /**
+   * The member of `team` a command names: the member of that name, or the
+   * variant a persona with parameters runs as in the team (ADR-043 D4).
+   */
+  private memberName(team: TeamInstance, written: string): string | null {
+    for (const member of team.getState().members) {
+      if (member.name === written) return member.name;
+      if (
+        this.runtime.getPersona(member.name)?.getParams()?.persona === written
+      ) {
+        return member.name;
+      }
+    }
+    return null;
   }
 
   private knownPersonas(): string {

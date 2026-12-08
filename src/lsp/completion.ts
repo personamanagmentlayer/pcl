@@ -28,7 +28,7 @@ import { accessCompletions } from './access-assist';
 import { inheritedFnCompletions } from './capability-assist';
 import { enumMemberCompletions } from './enum-assist';
 import { moduleMemberCompletions } from './scope-assist';
-import { templateCompletions } from './named-value-assist';
+import { paramCompletions, templateCompletions } from './named-value-assist';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { implementationsFrom } from '../capabilities/analysis-resolver';
@@ -148,6 +148,14 @@ export class CompletionProvider {
         offset
       );
       if (substitutions !== null) return substitutions;
+
+      // A persona parameter's default, a step's arguments (ADR-043).
+      const parameters = paramCompletions(
+        docInfo?.ast,
+        text.slice(0, offset),
+        offset
+      );
+      if (parameters !== null) return parameters;
 
       // After `Channel.` or `Review::Channel.`: the members of the enum the
       // analyzer reads there, and only those (ADR-041 A8).

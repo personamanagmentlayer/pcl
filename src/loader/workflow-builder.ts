@@ -59,7 +59,7 @@ const STEP_KEYS: Readonly<Record<string, readonly string[]>> = {
   sequence: ['steps'],
   parallel: ['branches'],
   choice: ['branches'],
-  persona: ['ref'],
+  persona: ['ref', 'args'],
   merge: ['mode'],
   conditional: ['condition', 'then', 'else'],
   loop: ['loopType', 'count', 'condition', 'variable', 'iterable', 'body'],
@@ -560,7 +560,10 @@ class WorkflowReader {
       case 'persona': {
         const found = need('ref');
         const ref = found ? this.referenceOf(found, `${where}.ref`) : null;
-        return ref ? { kind: 'WorkflowPersonaRef', ref, span } : null;
+        const args = this.stepArgumentsOf(fields.get('args'), `${where}.args`);
+        return ref && args
+          ? { kind: 'WorkflowPersonaRef', ref, arguments: args, span }
+          : null;
       }
       case 'route': {
         const found = need('router');
@@ -882,7 +885,55 @@ class WorkflowReader {
    * A condition, read by the PCL parser inside a fixed wrapper. Accepted only
    * when the wrapper parsed to exactly itself with no diagnostic.
    */
-  private expressionOf(value: DocValue, where: string): AST.Expression | null {
+  /**
+   * `args: { language: "input.language", rigor: "Rigor.Audit" }` — the
+   * parameters a persona step binds (ADR-043 D7), each value read by the PCL
+   * parser as the expression the `.pcl` spelling is. Whether it binds a
+   * parameter with a member of its enum is the analyzer's to decide.
+   */
+  private stepArgumentsOf(
+    value: DocValue | undefined,
+    where: string
+  ): AST.WorkflowStepArgument[] | null {
+    if (value === undefined) return [];
+    if (value.kind !== 'map') {
+      this.invalid(
+        `"${where}" must be a mapping of parameter names to values`,
+        value.span,
+        'args: { language: "Language.Python", rigor: "input.rigor" }'
+      );
+      return null;
+    }
+    const args: AST.WorkflowStepArgument[] = [];
+    for (const entry of value.entries) {
+      const name = toIdentifier(entry.key);
+      if (name === null) {
+        this.invalid(`"${entry.key}" cannot name a parameter`, entry.keySpan);
+        return null;
+      }
+      const expression = this.expressionOf(
+        entry.value,
+        `${where}.${entry.key}`,
+        'a step argument',
+        'Write an enum member or an input field, e.g. "Language.Python" or "input.language"'
+      );
+      if (expression === null) return null;
+      args.push({
+        kind: 'WorkflowStepArgument',
+        name: { kind: 'Identifier', name, span: entry.keySpan },
+        value: expression,
+        span: entry.value.span,
+      });
+    }
+    return args;
+  }
+
+  private expressionOf(
+    value: DocValue,
+    where: string,
+    what = 'a condition',
+    example = 'Write an expression over input, result or iteration, e.g. "!isEmpty(input)"'
+  ): AST.Expression | null {
     const text = this.stringOf(value, where);
     if (text === null) return null;
     const parsed = parse(
@@ -901,11 +952,7 @@ class WorkflowReader {
       condition?.kind !== 'WorkflowConditionDeclaration' ||
       members[1]?.kind !== 'WorkflowStepsDeclaration'
     ) {
-      this.invalid(
-        `"${where}" is not a condition`,
-        value.span,
-        'Write an expression over input, result or iteration, e.g. "!isEmpty(input)"'
-      );
+      this.invalid(`"${where}" is not ${what}`, value.span, example);
       return null;
     }
     return respan(condition.condition, value.span);

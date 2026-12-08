@@ -249,6 +249,10 @@ const MAY_NARROW: ReadonlySet<string> = new Set([
   // naming a persona) is content the analyzer decides.
   'E_SEMANTIC_141',
   'E_SEMANTIC_145',
+  // ADR-043: a step argument that is no member reference nor input.field is
+  // a form the grammar narrows; one of another enum, an unknown parameter or
+  // a bound argument naming none is content the analyzer decides.
+  'E_SEMANTIC_153',
 ]);
 
 interface Verdict {
@@ -451,6 +455,12 @@ const PERSONAS = 'persona A { intent: "a" }\npersona B { intent: "b" }\n';
 
 /** Forms the language accepts, one construct each. */
 const ACCEPTED: readonly (readonly [string, string])[] = [
+  // ADR-043: a parameter, read in a template, bound to a fn argument, bound
+  // by a step, fixed by a descendant.
+  [
+    'persona parameters',
+    'enum Lang { Ts = "TypeScript", Py = "Python" }\nenum Region { Eu = "eu", Us = "us" }\npersona R {\n param language: Lang = Lang.Ts\n param region: Region\n intent: `Review ${language} code`\n fn search(q: String, region: Region = region) -> { hits: Array<String> } }\npersona Py extends R { const language = Lang.Py }\nworkflow W { input: { language: Lang }\n steps: R(language: input.language, region: Region.Eu) }',
+  ],
   ['triple-quoted string', 'persona Z { intent: """multi\nline""" }'],
   ['single quotes', "persona Z { intent: 'single' }"],
   // ADR-042: a template substitutes a name, never an expression.
@@ -783,6 +793,53 @@ const UNPARSED: readonly (readonly [string, string])[] = [
   [
     'a const in a router body (E_SEMANTIC_146)',
     `${PERSONAS}router R { const x = 1\n rules: [ { topic: "x", route: A } ] fallback: B }`,
+  ],
+  // ADR-043 D1, D2: one name, one enum, one optional member, in a persona.
+  [
+    'a param in a team body (E_SEMANTIC_152)',
+    `${PERSONAS}team T { param x: E\n members: [A] }`,
+  ],
+  [
+    'a param in a workflow body (E_SEMANTIC_152)',
+    `${PERSONAS}workflow W { param x: E\n steps: A }`,
+  ],
+  [
+    'a param in a skill body (E_SEMANTIC_152)',
+    'skill S { param x: E\n instructions: "x" }',
+  ],
+  [
+    'a param in an interface body (E_SEMANTIC_152)',
+    'interface I { param x: E }',
+  ],
+  [
+    'a param in a router body (E_SEMANTIC_152)',
+    `${PERSONAS}router R { param x: E\n rules: [ { topic: "x", route: A } ] fallback: B }`,
+  ],
+  ['a param at the top of a file (E_SEMANTIC_152)', 'param x: E'],
+  ['a param in a module (E_SEMANTIC_152)', 'module M { param x: E }'],
+  [
+    'several parameters in one member (E_SEMANTIC_152)',
+    'persona P { param a, b: E\n intent: "p" }',
+  ],
+  [
+    'a param with no type (E_SEMANTIC_152)',
+    'persona P { param a\n intent: "p" }',
+  ],
+  [
+    'a param default that is no member (E_SEMANTIC_152)',
+    'persona P { param a: E = "x"\n intent: "p" }',
+  ],
+  [
+    'a param named by a reserved word (E_SEMANTIC_152)',
+    'persona P { param tone: E\n intent: "p" }',
+  ],
+  [
+    'override param (E_SEMANTIC_152)',
+    'persona P { override param a: E\n intent: "p" }',
+  ],
+  [
+    'a param typed with a literal union (E_SEMANTIC_149)',
+    'persona P { param a: "x" | "y"\n intent: "p" }',
   ],
   // ADR-042 D7: a substitution holds one name and is closed.
   ['two names in one ${…}', 'persona Z { intent: `a ${b c} d` }'],

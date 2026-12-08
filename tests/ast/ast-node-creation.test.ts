@@ -245,6 +245,7 @@ describe('AST Node Creation', () => {
               kind: 'WorkflowStepsDeclaration',
               steps: {
                 kind: 'WorkflowPersonaRef',
+                arguments: [],
                 ref: {
                   kind: 'PersonaReference',
                   ref: {
@@ -450,6 +451,7 @@ describe('AST Node Creation', () => {
         steps: [
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('A', makeSpan()) },
@@ -459,6 +461,7 @@ describe('AST Node Creation', () => {
           },
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('B', makeSpan()) },
@@ -480,6 +483,7 @@ describe('AST Node Creation', () => {
         branches: [
           {
             kind: 'WorkflowPersonaRef',
+            arguments: [],
             ref: {
               kind: 'PersonaReference',
               ref: { type: 'id', id: AST.AST.identifier('A', makeSpan()) },
@@ -501,6 +505,7 @@ describe('AST Node Creation', () => {
         kind: 'WorkflowLoopExpr',
         body: {
           kind: 'WorkflowPersonaRef',
+          arguments: [],
           ref: {
             kind: 'PersonaReference',
             ref: { type: 'id', id: AST.AST.identifier('Worker', makeSpan()) },

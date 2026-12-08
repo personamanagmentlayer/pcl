@@ -119,6 +119,27 @@ export const I = Channel.Email`);
     ]);
   });
 
+  it('a read that is refused is one diagnostic: never also E_SEMANTIC_064', () => {
+    // A constant whose own value is refused, read by an intent.
+    expect(
+      errorsOf('const C = nope\npersona P { intent: `${C}` }').map(
+        (entry) => entry.split(' ')[0]
+      )
+    ).toEqual([ErrorCode.TYPE_UNKNOWN]);
+    // A persona constant read where it may not be (E_SEMANTIC_147).
+    expect(
+      errorsOf(
+        'persona P { const k = "a"\n intent: "p"\n constraints { `never ${k}` } }'
+      ).map((entry) => entry.split(' ')[0])
+    ).toEqual([ErrorCode.SEMANTIC_PERSONA_CONSTANT_OUT_OF_PROPERTY]);
+    // A template refused for one part: the other part was read all the same.
+    expect(
+      errorsOf(
+        'const Good = "g"\nconst Bad = nope\npersona P { intent: `${Good} ${Bad}` }'
+      ).map((entry) => entry.split(' ')[0])
+    ).toEqual([ErrorCode.TYPE_UNKNOWN]);
+  });
+
   it('refuses two constants of one name, and a constant beside a persona of its name (E_SEMANTIC_104)', () => {
     expect(
       errorsOf('export const Company = "a"\nexport const Company = "b"')

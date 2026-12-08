@@ -954,3 +954,63 @@ persona Router {
                 name: (identifier))
               (template_chars))
             contract: (identifier)))))))
+
+================================================================================
+Parameters (ADR-043)
+================================================================================
+
+enum Region { Eu, Us }
+persona Analyst {
+  param region: Region = Region.Eu
+  param zone: Region
+  fn search(q: String, region: Region = region) -> { hits: Array<String> }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier))
+    (enum_member
+      name: (identifier)))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (param_declaration
+        (param_keyword)
+        name: (identifier)
+        type: (type_reference
+          (identifier))
+        default: (member_expression
+          object: (identifier)
+          property: (object_key
+            (property_name
+              (identifier)))))
+      (param_declaration
+        (param_keyword)
+        name: (identifier)
+        type: (type_reference
+          (identifier)))
+      (function_declaration
+        name: (identifier)
+        (parameter_list
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (primitive_type))
+          (parameter
+            name: (property_name
+              (identifier))
+            type: (type_reference
+              (identifier))
+            default: (identifier)))
+        return_type: (object_type
+          (type_member
+            name: (object_key
+              (property_name
+                (identifier)))
+            type: (primitive_type
+              (type_arguments
+                (primitive_type)))))))))

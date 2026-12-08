@@ -28,11 +28,14 @@
 import type * as AST from '../../ast';
 import type { Span } from '../../types';
 import { qualifiedCompositionParts } from '../../compose/scope';
+import { WorkflowConfigurationError } from './errors';
 
 /** How the runtime resolves the names of one declaration, from its scope. */
 export interface ReferenceResolver {
   /** The key a step, member or target name designates; itself when none. */
   readonly name: (written: string) => string;
+  /** The canonical key of the enum `written` names here, or null (ADR-043). */
+  readonly enumKey: (written: string) => string | null;
   readonly headIsModule: (head: string) => boolean;
   readonly headIsStep: (head: string) => boolean;
 }
@@ -95,6 +98,35 @@ function keyReference(
   }
 }
 
+/**
+ * A step argument with its enum named by key (ADR-043 D7): `Rigor.Audit`
+ * written in module Review becomes `Review::Rigor.Audit`, so the runtime
+ * compares the enum with the parameter's by key and resolves nothing. An
+ * `input.<field>` and a name that is no enum here are kept as written: the
+ * runtime refuses what names no member of the parameter's enum.
+ */
+function canonicalArgument(
+  arg: AST.WorkflowStepArgument,
+  resolver: ReferenceResolver
+): AST.WorkflowStepArgument {
+  const value = arg.value;
+  if (value.kind !== 'MemberExpression' || value.optional) return arg;
+  const object = value.object;
+  const written =
+    object.kind === 'Identifier'
+      ? object.name
+      : object.kind === 'QualifiedIdentifier'
+        ? object.parts.map((part) => part.name).join('::')
+        : null;
+  if (written === null || written === 'input') return arg;
+  const key = resolver.enumKey(written);
+  if (key === null) return arg;
+  return {
+    ...arg,
+    value: { ...value, object: identifier(key, object.span) },
+  };
+}
+
 function rewrite(node: unknown, resolver: ReferenceResolver): unknown {
   if (Array.isArray(node)) return node.map((item) => rewrite(item, resolver));
   if (typeof node !== 'object' || node === null) return node;
@@ -108,6 +140,14 @@ function rewrite(node: unknown, resolver: ReferenceResolver): unknown {
       resolver.headIsStep
     );
     if (parts !== null && step.ref.ref.type === 'qualified') {
+      // A composition runs workflows and steps by name; a parameter is a
+      // persona's. Arguments on it would bind nobody, and are refused rather
+      // than dropped (ADR-043 D7).
+      if ((step.arguments ?? []).length > 0) {
+        throw new WorkflowConfigurationError(
+          `A composition A :: B binds no parameter, and this step binds ${step.arguments.map((arg) => arg.name.name).join(', ')} (E_SEMANTIC_153): bind them on the persona step itself`
+        );
+      }
       const segments = step.ref.ref.path.parts;
       return {
         kind: 'WorkflowComposeExpr',
@@ -117,7 +157,13 @@ function rewrite(node: unknown, resolver: ReferenceResolver): unknown {
         span: step.span,
       } satisfies AST.WorkflowComposeExpr;
     }
-    return { ...step, ref: keyReference(step.ref, resolver) };
+    return {
+      ...step,
+      ref: keyReference(step.ref, resolver),
+      arguments: (step.arguments ?? []).map((arg) =>
+        canonicalArgument(arg, resolver)
+      ),
+    };
   }
   if (kind === 'PersonaReference') {
     return keyReference(node as AST.PersonaReference, resolver);

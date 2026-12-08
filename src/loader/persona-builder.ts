@@ -64,7 +64,7 @@ import {
   entry,
   field,
 } from './document';
-import { readConstants, readTemplate } from './named-value-builder';
+import { readConstants, readParams, readTemplate } from './named-value-builder';
 import { respan } from './workflow-builder';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -112,6 +112,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'hooks',
   // ADR-042 D8: the persona's constants, each as PCL source.
   'constants',
+  // ADR-043 D11: the persona's parameters, `{ type, default? }` each.
+  'params',
   // ADR-030: the level, and the file's key of the autonomous mode.
   'risk',
   'autonomous',
@@ -481,6 +483,11 @@ class PersonaBuilder {
         // ADR-042 D8: `constants: { language: '"Python"' }`, each the source
         // a `.pcl` writes after `const name =` — `override` included.
         this.members.push(...readConstants(value, 'constants', this.errors));
+        return;
+      case 'params':
+        // ADR-043 D11: `params: { language: { type: Language, default:
+        // Language.TypeScript } }`, each read by the grammar's `param` rule.
+        this.members.push(...readParams(value, this.errors));
         return;
       case 'risk': {
         // ADR-030: read into the node the grammar produces, so the analyzer

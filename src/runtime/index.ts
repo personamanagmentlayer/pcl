@@ -42,6 +42,7 @@ import {
   Err,
   Ok,
   PERSONA_TIERS,
+  PERSONA_VARIANT_LIMITS,
   WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../types';
 import { dispatchRuntimeEvent } from './events/dispatch';
@@ -87,6 +88,8 @@ import {
 import {
   desugarCapabilities,
   lookupsFromProgram,
+  workflowInputReader,
+  type InputTypeReading,
 } from '../compose/capability-desugar';
 import {
   inheritedSources,
@@ -178,12 +181,29 @@ import { fitToContextWindow } from './context-budget';
 import {
   buildCapabilityPrompt,
   describeViolation,
+  modelInputShape,
   permits,
   resultBlock,
   toolFor,
   validateShape,
   type CapabilityHandler,
 } from './capabilities';
+import { checkInput } from '../compose/input-type';
+import {
+  parameterSpecs,
+  validatePersonaArgs,
+  type ParameterSpec,
+} from './persona-args';
+import {
+  boundArgumentProblems,
+  classifyParams,
+  defaultBinding,
+  instanceKey,
+  parameterManifest,
+  variantBindings,
+  variantLimitBreach,
+  type PersonaParamSpace,
+} from '../compose/persona-params';
 import { TokenBudget, TokenBudgetError } from './token-budget';
 import {
   customMergeInput,
@@ -214,6 +234,7 @@ import {
   HandoverRefusedError,
   isRetryable,
   LockedPersonaError,
+  PersonaArgumentError,
   PersonaContractError,
   PersonaRequestRefusedError,
   ProviderInvocationError,
@@ -223,7 +244,9 @@ import {
   WorkflowCancelledError,
   WorkflowConfigurationError,
   WorkflowError,
+  WorkflowInputRefusedError,
   WorkflowTimeoutError,
+  type ArgumentRefusal,
 } from './workflow/errors';
 import { computeBackoffDelay } from './workflow/backoff';
 import type { RetryPolicy } from './workflow/policies';
@@ -395,6 +418,14 @@ export interface InvocationOptions {
   readonly signal?: AbortSignal;
   /** Correlation identifiers of the workflow run and step. */
   readonly metadata?: { readonly runId?: string; readonly stepId?: string };
+  /**
+   * The member each **function** parameter of this instance takes for this
+   * call, by name (ADR-043 D4, D5): `{ region: 'Us' }`. Validated by the
+   * instance itself against the closed set — a host calling `process`
+   * directly is held to what `Runtime.send` is. An identity parameter is the
+   * instance's own and is chosen by addressing the instance, never here.
+   */
+  readonly arguments?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -405,7 +436,37 @@ export interface InvocationOptions {
  */
 interface CallOptions extends InvocationOptions {
   readonly decision?: boolean;
+  /**
+   * The member each function parameter is bound to for this call, validated
+   * (ADR-043): what a bound capability argument reads. Per call, never on
+   * the instance — one instance serves concurrent calls.
+   */
+  readonly bindings?: ReadonlyMap<string, string>;
 }
+
+/**
+ * What a persona's parameters make of one instance (ADR-043 D4), installed by
+ * the runtime when it builds the instance.
+ */
+export interface InstanceParams {
+  /** The declared persona: its registry key. */
+  readonly persona: string;
+  /** This instance's key — `Reviewer[language=Python,rigor=Audit]`. */
+  readonly key: string;
+  /** Each identity parameter's member, fixed for this instance. */
+  readonly identity: ReadonlyMap<string, string>;
+  /** The function parameters a call binds, with their members. */
+  readonly function: readonly ParameterSpec[];
+  /** Parameters a descendant fixed with a constant: name → member. */
+  readonly fixed: ReadonlyMap<string, string>;
+  /** Every parameter's enum, open or fixed: member name → value. */
+  readonly members: ReadonlyMap<
+    string,
+    ReadonlyMap<string, AST.LiteralTypeValue | null>
+  >;
+}
+
+const NO_BINDINGS: ReadonlyMap<string, string> = new Map();
 
 /**
  * Persona instance state
@@ -727,6 +788,16 @@ export interface PersonaSwap {
   readonly children: readonly string[];
   readonly messagesKept: number;
   readonly active: boolean;
+  /**
+   * For a persona with parameters (ADR-043 D10): the instances that kept
+   * their state, those created empty, and those retired — deactivated, their
+   * state kept by `getRetiredInstances`. Absent for a persona without.
+   */
+  readonly instances?: {
+    readonly kept: readonly string[];
+    readonly created: readonly string[];
+    readonly retired: readonly string[];
+  };
 }
 
 /**
@@ -952,6 +1023,7 @@ function statsOf(state: PersonaState): HandoverStats {
  * a host never holds one.
  */
 interface PreparedSwap {
+  readonly kind: 'instance';
   readonly name: string;
   readonly decl: AST.PersonaDeclaration;
   readonly instance: PersonaInstance;
@@ -964,6 +1036,70 @@ interface PreparedSwap {
   readonly overridden: readonly string[];
   readonly messagesKept: number;
   readonly active: boolean;
+}
+
+/**
+ * The swap of a persona with parameters, before anything is installed
+ * (ADR-043 D10): one prepared rebuild per instance key the new declaration
+ * keeps or adds, and the keys it retires.
+ */
+interface PreparedVariantSwap {
+  readonly kind: 'variants';
+  /** The declared persona. */
+  readonly name: string;
+  readonly decl: AST.PersonaDeclaration;
+  /** The new parameter space, or null when the persona now has none. */
+  readonly plan: LoadedParams | null;
+  /** Every instance the new declaration runs, kept or created. */
+  readonly instances: readonly PreparedSwap[];
+  readonly kept: readonly string[];
+  readonly created: readonly string[];
+  readonly retired: readonly string[];
+  /** Teams that held a retired key: that key → the instance replacing it. */
+  readonly remap: ReadonlyMap<string, string>;
+  readonly from: string | null;
+  readonly to: string;
+  readonly changed: readonly string[];
+  readonly preserved: readonly string[];
+  readonly overridden: readonly string[];
+  readonly messagesKept: number;
+  readonly active: boolean;
+}
+
+type PreparedEntry = PreparedSwap | PreparedVariantSwap;
+
+/**
+ * A persona with open parameters, as loaded (ADR-043 D4): its parameter
+ * space, and each instance it runs as — key → its identity members, in the
+ * fixed variant order.
+ */
+interface LoadedParams {
+  readonly space: PersonaParamSpace;
+  readonly instances: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  /** Every open parameter a call may bind. */
+  readonly all: readonly ParameterSpec[];
+}
+
+/** A persona's open parameters and its instances (ADR-043), for a host to show. */
+export interface PersonaParameters {
+  readonly persona: string;
+  readonly parameters: readonly (ParameterSpec & {
+    /** Identity: a variant per member. Function: bound per call, shared. */
+    readonly class: 'identity' | 'function';
+  })[];
+  /** Every instance's key, in order — one per variant. */
+  readonly instances: readonly string[];
+  /** The instance a team, a judge or `agent(P)` runs; null with a required parameter. */
+  readonly defaultInstance: string | null;
+}
+
+/** What a caller passes to address a persona (ADR-043 D5). */
+export interface SendOptions {
+  /**
+   * The member each parameter takes, by name: `{ language: 'Python' }`.
+   * Validated against the persona's closed set before anything runs.
+   */
+  readonly args?: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -1138,6 +1274,32 @@ export type RuntimeEvent =
       instances: readonly string[];
     }
   | {
+      /**
+       * A persona that declares parameters is about to answer a message
+       * (ADR-043 D9): which instance, the member of every open parameter
+       * (member **names**, a closed vocabulary — no content), and a SHA-256
+       * of the system prompt that variant runs. Journalled at `standard`.
+       */
+      type: 'persona:variant-selected';
+      /** The instance key: `Reviewer[language=Python,rigor=Audit]`. */
+      readonly persona: string;
+      /** The declared persona. */
+      readonly declared: string;
+      readonly bindings: Readonly<Record<string, string>>;
+      readonly promptDigest: string;
+    }
+  | {
+      /**
+       * A call's persona arguments were refused (ADR-043 D9): an attempt to
+       * select outside the declared set is a security signal. The parameter
+       * and why — never the value, never an unknown key.
+       */
+      type: 'persona:args-refused';
+      readonly persona: string;
+      readonly parameter: string | null;
+      readonly reason: ArgumentRefusal;
+    }
+  | {
       /** The extra instances of a spawned persona were removed. */
       type: 'persona:despawned';
       persona: string;
@@ -1244,6 +1406,11 @@ export type RuntimeEvent =
       readonly argumentsDigest: string;
       readonly resultDigest: string | null;
       readonly durationMs: number;
+      /**
+       * The bound arguments' members, by field (ADR-043 D9): which variant
+       * of a function parameter the call ran with. Absent when none is bound.
+       */
+      readonly bound?: Readonly<Record<string, string>>;
     }
   | ({
       /**
@@ -1831,6 +1998,8 @@ export class PersonaInstance {
   private approval: ApprovalSetup | null = null;
   /** Installed at build: whether some `agent(P)` names this persona (ADR-038). */
   private approvalDutyProbe: (() => boolean) | null = null;
+  /** What its parameters make of this instance (ADR-043); null with none. */
+  private params: InstanceParams | null = null;
 
   constructor(
     id: string,
@@ -2165,6 +2334,69 @@ export class PersonaInstance {
     this.approvalDutyProbe = probe;
   }
 
+  /**
+   * Installs what the persona's parameters make of this instance (ADR-043
+   * D4). Only inside the runtime's build window: a host holding a built
+   * instance cannot rebind it to another member, nor widen what a call may
+   * bind.
+   */
+  setParams(params: InstanceParams | null): void {
+    if (!BUILDING.has(this)) {
+      throw new WorkflowConfigurationError(
+        `Persona "${this.state.name}": its parameters are installed by the runtime when it builds the instance, never afterwards (ADR-043)`
+      );
+    }
+    this.params = params;
+  }
+
+  /** What its parameters make of this instance, or null (ADR-043). */
+  getParams(): InstanceParams | null {
+    return this.params;
+  }
+
+  /**
+   * The member every function parameter takes for this call (ADR-043 D5),
+   * validated before any model call, memory write or audit intent; a refusal
+   * is journalled as `persona:args-refused` and thrown.
+   */
+  private callBindings(
+    options: InvocationOptions
+  ): ReadonlyMap<string, string> {
+    const checked = validatePersonaArgs(
+      this.params?.persona ?? this.state.name,
+      this.params?.function ?? [],
+      options.arguments
+    );
+    if (!checked.ok) {
+      this.emit({
+        type: 'persona:args-refused',
+        persona: this.state.name,
+        parameter: checked.error.parameter,
+        reason: checked.error.reason,
+      });
+      throw checked.error;
+    }
+    return checked.value.size === 0 ? NO_BINDINGS : checked.value;
+  }
+
+  /**
+   * The member a bound argument reads for this call (ADR-043 D3): the
+   * instance's identity member, the call's function member, or the member a
+   * descendant fixed. Null when the parameter is none of these — refused at
+   * load, so unreachable; never a value guessed.
+   */
+  private boundMember(
+    param: string,
+    bindings: ReadonlyMap<string, string>
+  ): string | null {
+    return (
+      this.params?.identity.get(param) ??
+      bindings.get(param) ??
+      this.params?.fixed.get(param) ??
+      null
+    );
+  }
+
   /** The pinned decider of this persona's `agent(written)` entries, or null. */
   approvalAgent(written: string): AgentDecider | null {
     return this.approval?.agents.get(written) ?? null;
@@ -2263,9 +2495,24 @@ export class PersonaInstance {
 
   private async processMessage(
     message: Message,
-    options: InvocationOptions,
+    invocation: InvocationOptions,
     startTime: number
   ): Promise<Response> {
+    // The call's arguments first (ADR-043 D5): before any model call, any
+    // memory write and any audit intent, a member outside the declared set
+    // is refused.
+    const bindings = this.callBindings(invocation);
+    const options: CallOptions = { ...invocation, bindings };
+    if (this.params !== null) {
+      this.emit({
+        type: 'persona:variant-selected',
+        persona: this.state.name,
+        declared: this.params.persona,
+        bindings: Object.fromEntries([...this.params.identity, ...bindings]),
+        promptDigest: digestEvidence(this.buildSystemPrompt()),
+      });
+    }
+
     // The request stage (ADR-015 D7): before the message is remembered and
     // before any provider call, which is the only way an out-of-scope request
     // is refused without spending one.
@@ -2318,7 +2565,7 @@ export class PersonaInstance {
   private async generateVerified(
     message: Message,
     history: readonly Message[],
-    options: InvocationOptions,
+    options: CallOptions,
     startTime: number
   ): Promise<Response> {
     const contract = this.resolveContracts();
@@ -3457,11 +3704,19 @@ export class PersonaInstance {
   private async serveCapability(
     call: ToolCall,
     declared: ReadonlyMap<string, AST.CapabilityDeclaration>,
-    options: InvocationOptions
+    options: CallOptions
   ): Promise<Message> {
     const decl = declared.get(call.name);
     const policy = this.state.config.manifestPolicy?.toolPolicy ?? null;
     const started = Date.now();
+    // The arguments a persona parameter binds (ADR-043 D3): field → member.
+    const boundMembers = decl
+      ? this.boundMembers(decl, options.bindings ?? NO_BINDINGS)
+      : null;
+    const bound =
+      boundMembers === null || boundMembers.size === 0
+        ? {}
+        : { bound: Object.fromEntries(boundMembers) };
 
     const refuse = (reason: string, outcome: string): Message => {
       this.emit({
@@ -3474,6 +3729,7 @@ export class PersonaInstance {
         argumentsDigest: digestEvidence(call.arguments),
         resultDigest: null,
         durationMs: Date.now() - started,
+        ...bound,
       });
       return this.capabilityMessage(call.name, `REFUSED: ${reason}`);
     };
@@ -3493,10 +3749,32 @@ export class PersonaInstance {
       );
     }
 
-    const badArgs = validateShape(decl.input, call.arguments);
+    // What the model produced, against what it was shown: a bound argument
+    // it supplies is an unknown field, refused like any other (ADR-043 D3).
+    const badArgs = validateShape(modelInputShape(decl), call.arguments);
     if (badArgs.length > 0) {
       return refuse(
         `arguments for "${call.name}" are invalid — ${badArgs.map(describeViolation).join('; ')}`,
+        'invalid-arguments'
+      );
+    }
+    if (boundMembers === null) {
+      return refuse(
+        `"${call.name}" binds an argument to a parameter this instance does not bind`,
+        'unbound-argument'
+      );
+    }
+    // The bound arguments join the model's under the member's declared
+    // value, and the whole is checked against the declared shape once more:
+    // the handler receives nothing the declaration does not type.
+    const args = {
+      ...(call.arguments as Readonly<Record<string, unknown>>),
+      ...this.boundValues(decl, boundMembers),
+    };
+    const badBound = validateShape(decl.input, args);
+    if (badBound.length > 0) {
+      return refuse(
+        `bound arguments for "${call.name}" are invalid — ${badBound.map(describeViolation).join('; ')}`,
         'invalid-arguments'
       );
     }
@@ -3507,7 +3785,7 @@ export class PersonaInstance {
     const authorized = await authorizeArguments({
       persona: this.state.name,
       capability: decl,
-      args: call.arguments as Readonly<Record<string, unknown>>,
+      args,
       policy: this.accessPolicy,
       resolvers: this.resolvers,
       auditValues: this.state.config.access?.auditValues ?? false,
@@ -3555,6 +3833,7 @@ export class PersonaInstance {
       // (ADR-040).
       implementation: this.capabilityImplementations.get(call.name)!.key,
       argumentsDigest: digestEvidence(call.arguments),
+      ...bound,
     });
 
     let result: unknown;
@@ -3591,9 +3870,44 @@ export class PersonaInstance {
       argumentsDigest: digestEvidence(call.arguments),
       resultDigest: digestEvidence(result as never),
       durationMs: Date.now() - started,
+      ...bound,
     });
 
     return this.capabilityMessage(call.name, null, result);
+  }
+
+  /**
+   * Field → member of every argument `decl` binds, for this call; null when
+   * one binds a parameter this instance does not bind (ADR-043 D3).
+   */
+  private boundMembers(
+    decl: AST.CapabilityDeclaration,
+    bindings: ReadonlyMap<string, string>
+  ): ReadonlyMap<string, string> | null {
+    const out = new Map<string, string>();
+    for (const field of decl.input?.fields ?? []) {
+      if (field.bound === null) continue;
+      const member = this.boundMember(field.bound.name, bindings);
+      if (member === null) return null;
+      out.set(field.name.name, member);
+    }
+    return out;
+  }
+
+  /** Field → the declared value of its bound member (ADR-043 D3). */
+  private boundValues(
+    decl: AST.CapabilityDeclaration,
+    members: ReadonlyMap<string, string>
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const field of decl.input?.fields ?? []) {
+      if (field.bound === null) continue;
+      const member = members.get(field.name.name)!;
+      out[field.name.name] = this.params?.members
+        .get(field.bound.name)
+        ?.get(member);
+    }
+    return out;
   }
 
   /**
@@ -5830,6 +6144,21 @@ export class Runtime {
   private redeclared: Set<string> | null = null;
   /** Extra instances per persona name, `Auditor` → 2 for `Auditor#2`, `#3`. */
   private readonly spawnedCounts: Map<string, number> = new Map();
+  /** Personas with open parameters (ADR-043): their space and instances. */
+  private readonly paramPersonas = new Map<string, LoadedParams>();
+  /**
+   * Instances a swap retired (ADR-043 D10): a key the new declaration no
+   * longer has, deactivated, its state kept here — never silently dropped.
+   */
+  private readonly retiredInstances = new Map<string, PersonaRestoreInput>();
+  /** Every enum the loaded programs declare, by canonical key. */
+  private readonly enumKeys = new Set<string>();
+  /** What each loaded workflow's input denotes for the run's check (D7). */
+  private readonly workflowInputs = new Map<string, InputTypeReading | null>();
+  /** Reads a workflow's `input:` against the program being loaded. */
+  private inputReader: (
+    workflow: AST.WorkflowDeclaration
+  ) => InputTypeReading | null = () => null;
   private readonly eventHandlers: Set<RuntimeEventHandler> = new Set();
   private commandExecutor: CommandExecutor | null = null;
   /**
@@ -5916,8 +6245,10 @@ export class Runtime {
    * Set a specific provider for a persona
    */
   setPersonaProvider(personaName: string, provider: AIProvider): void {
-    const persona = this.personas.get(personaName);
-    if (persona) {
+    // A persona with identity parameters is every one of its variants
+    // (ADR-043 D4): each takes the provider, and a variant built later reads
+    // it from the map by the declared name.
+    for (const persona of this.instancesOf(personaName)) {
       // An explicit provider takes precedence over the persona's tier: the
       // host now owns the model choice through that provider's default.
       persona.setProvider(provider);
@@ -6014,9 +6345,8 @@ export class Runtime {
     // D2, D8): a reload that applied the rest and then stopped would leave a
     // runtime no file describes.
     for (const name of this.personaSourceNames(program.statements, '')) {
-      if ((this.personas.get(name)?.getLock() ?? null) !== null) {
-        throw this.lockRefusal(name, 'load')!;
-      }
+      const locked = this.lockRefusal(name, 'load');
+      if (locked !== null) throw locked;
     }
     for (const name of this.teamSourceNames(program.statements, '')) {
       const team = this.teams.get(name);
@@ -6047,6 +6377,9 @@ export class Runtime {
       lookupsFromProgram(program)
     );
     this.collectPersonaSources(program.statements, '');
+    // A workflow's input is read against this program's `type` and `enum`
+    // declarations (ADR-043 D7), as the analyzer reads it.
+    this.inputReader = workflowInputReader(program.statements);
     // A persona this program re-declares is swapped on its own turn below, from
     // its own new declaration — so swapping its parent must not rebuild it from
     // the old one first, and must not claim the change as the parent's.
@@ -6120,7 +6453,9 @@ export class Runtime {
    * when `name` is not loaded or not locked.
    */
   private lockRefusal(name: string, path: string): LockedPersonaError | null {
-    const lock = this.personas.get(name)?.getLock() ?? null;
+    // Every variant runs under the one lock its declaration states (ADR-043
+    // D3): the first instance answers for the persona.
+    const lock = this.instancesOf(name)[0]?.getLock() ?? null;
     if (lock === null) return null;
     this.emit({
       type: 'persona:lock-refused',
@@ -6237,6 +6572,9 @@ export class Runtime {
     const record = (scope: DeclarationScope<ScopedNode>): void => {
       for (const name of scope.names()) {
         const entry = scope.own(name)!;
+        if (entry.declaration.kind === 'EnumDeclaration') {
+          this.enumKeys.add(canonicalKey(scope, name));
+        }
         this.scopeEntries.set(canonicalKey(scope, name), {
           parent: scope.path.join('::'),
           name,
@@ -6879,7 +7217,9 @@ export class Runtime {
         ? {}
         : {
             runJudge: async (prompt: string) => {
-              const judge = this.personas.get(judgeName);
+              const judge = this.personas.get(
+                this.defaultInstanceName(judgeName, `Persona "${name}"'s judge`)
+              );
               if (!judge) {
                 throw new WorkflowConfigurationError(
                   `Persona "${name}" fuses with judge "${judgeName}", which is not loaded`
@@ -7064,6 +7404,8 @@ export class Runtime {
           ? [{ name: capability.key, declaration: capability.declaration }]
           : []
       ),
+      // Each parameter's class and the variant count (ADR-043 D10).
+      parameters: parameterManifest(effective),
     });
   }
 
@@ -7278,6 +7620,17 @@ export class Runtime {
     const locked = this.lockRefusal(name, 'spawn');
     if (locked !== null) return Err(locked);
 
+    // A persona with open parameters already runs as its variants, each
+    // with its own memory (ADR-043 D4): a copy would be a variant nobody
+    // chose, built from no binding.
+    if (this.paramPersonas.has(name)) {
+      return Err(
+        new Error(
+          `Persona "${name}" declares parameters and runs as one instance per variant: it is not spawned. Address a variant with its arguments, or by its key`
+        )
+      );
+    }
+
     const declaration = this.personaDeclarations.get(name);
     if (!declaration) {
       return Err(
@@ -7378,6 +7731,51 @@ export class Runtime {
    */
   getPersona(name: string): PersonaInstance | undefined {
     return this.personas.get(name);
+  }
+
+  /**
+   * True for a loaded persona — one with parameters included, which has no
+   * instance under its own name (ADR-043 D4) — or an instance's key.
+   */
+  hasPersona(name: string): boolean {
+    return this.personas.has(name) || this.paramPersonas.has(name);
+  }
+
+  /**
+   * The instances `name` runs as: itself, or every variant of a persona with
+   * identity parameters (ADR-043 D4), in key order. Empty when nothing is
+   * loaded under that name.
+   */
+  getPersonaInstances(name: string): readonly PersonaInstance[] {
+    return this.instancesOf(name);
+  }
+
+  /**
+   * A persona's open parameters (ADR-043), as a caller binds them — each with
+   * its class, enum, members and default — and the key of every instance;
+   * null for a persona without parameters or an unknown name.
+   */
+  getPersonaParameters(name: string): PersonaParameters | null {
+    const loaded = this.paramPersonas.get(name);
+    if (loaded === undefined) return null;
+    const identity = new Set(
+      loaded.space.identity.map((entry) => entry.param.name)
+    );
+    let defaultInstance: string | null;
+    try {
+      defaultInstance = this.defaultInstanceName(name, 'explain');
+    } catch {
+      defaultInstance = null;
+    }
+    return {
+      persona: name,
+      parameters: loaded.all.map((spec) => ({
+        ...spec,
+        class: identity.has(spec.name) ? 'identity' : 'function',
+      })),
+      instances: [...loaded.instances.keys()],
+      defaultInstance,
+    };
   }
 
   /**
@@ -7490,7 +7888,12 @@ export class Runtime {
   async sendVia(
     routerName: string,
     content: string,
-    metadata: MessageMetadata = {}
+    metadata: MessageMetadata = {},
+    /**
+     * Arguments for the target (ADR-043 D5): validated against the persona
+     * the router chose, after the choice. The router never reads them.
+     */
+    options: SendOptions = {}
   ): Promise<Result<Response, Error>> {
     const decision = this.route(routerName, metadata);
     if (!decision.ok) return Err(decision.error);
@@ -7506,8 +7909,8 @@ export class Runtime {
     });
 
     return targetKind === 'team'
-      ? this.sendToTeam(target, content, metadata)
-      : this.send(target, content, metadata);
+      ? this.sendToTeam(target, content, metadata, options)
+      : this.send(target, content, metadata, options);
   }
 
   getTeam(name: string): TeamInstance | undefined {
@@ -7518,6 +7921,15 @@ export class Runtime {
    * Activate a persona
    */
   activate(name: string): Result<PersonaInstance, Error> {
+    // A persona with identity parameters is activated whole: every variant
+    // (ADR-043 D4). One variant is activated by its key.
+    if (!this.personas.has(name) && this.paramPersonas.has(name)) {
+      const locked = this.lockRefusal(name, 'activate');
+      if (locked !== null) return Err(locked);
+      const instances = this.instancesOf(name);
+      for (const instance of instances) instance.activate();
+      return Ok(instances[0]!);
+    }
     const persona = this.personas.get(name);
     if (!persona) {
       return Err(new Error(`Unknown persona: ${name}`));
@@ -7535,6 +7947,12 @@ export class Runtime {
    * Deactivate a persona
    */
   deactivate(name: string): Result<void, Error> {
+    if (!this.personas.has(name) && this.paramPersonas.has(name)) {
+      const locked = this.lockRefusal(name, 'deactivate');
+      if (locked !== null) return Err(locked);
+      for (const instance of this.instancesOf(name)) instance.deactivate();
+      return Ok(undefined);
+    }
     const persona = this.personas.get(name);
     if (!persona) {
       return Err(new Error(`Unknown persona: ${name}`));
@@ -7571,15 +7989,19 @@ export class Runtime {
   async send(
     personaName: string,
     content: string,
-    metadata: MessageMetadata = {}
+    metadata: MessageMetadata = {},
+    /**
+     * The member each parameter takes (ADR-043 D5): the identity members
+     * choose the instance, the function members travel with the call.
+     */
+    options: SendOptions = {}
   ): Promise<Result<Response, Error>> {
-    const persona = this.personas.get(personaName);
-    if (!persona) {
-      return Err(new Error(`Unknown persona: ${personaName}`));
-    }
+    const resolved = this.resolveCall(personaName, options.args);
+    if (!resolved.ok) return Err(resolved.error);
+    const persona = resolved.value.instance;
 
     if (!persona.getState().active) {
-      return Err(new Error(`Persona ${personaName} is not active`));
+      return Err(new Error(`Persona ${persona.getState().name} is not active`));
     }
 
     const message: Message = {
@@ -7592,7 +8014,12 @@ export class Runtime {
     };
 
     try {
-      const response = await persona.process(message);
+      const response = await persona.process(
+        message,
+        resolved.value.arguments === undefined
+          ? {}
+          : { arguments: resolved.value.arguments }
+      );
       return Ok(response);
     } catch (error) {
       return Err(error instanceof Error ? error : new Error(String(error)));
@@ -7605,12 +8032,17 @@ export class Runtime {
   async sendToTeam(
     teamName: string,
     content: string,
-    metadata: MessageMetadata = {}
+    metadata: MessageMetadata = {},
+    options: SendOptions = {}
   ): Promise<Result<Response, Error>> {
     const team = this.teams.get(teamName);
     if (!team) {
       return Err(new Error(`Unknown team: ${teamName}`));
     }
+    // A team runs its members with their defaults (ADR-043): it binds no
+    // parameter, and an argument for it is refused, never dropped.
+    const refused = validatePersonaArgs(teamName, [], options.args);
+    if (!refused.ok) return Err(refused.error);
 
     const message: Message = {
       id: generateId(),
@@ -7682,7 +8114,24 @@ export class Runtime {
       );
     }
 
+    // Before step 1 (ADR-043 D7): the input is what `input:` declares, every
+    // run argument is a parameter of a persona the workflow runs, and every
+    // persona step it names can bind its parameters — a refusal here runs
+    // nothing, calls no model and writes no memory.
+    try {
+      const key = typeof workflow === 'string' ? workflow : declaration.id.name;
+      this.checkWorkflowInput(key, input);
+      this.preflightArguments(key, executable, input, options.args);
+    } catch (error) {
+      return Err(error instanceof Error ? error : new Error(String(error)));
+    }
+
     const executor = new WorkflowExecutorImpl({
+      parameters: {
+        has: (name) => this.paramPersonas.has(name),
+        resolve: (name, step, run) => this.resolveStep(name, step, run),
+        checkInput: (key, value) => this.checkWorkflowInput(key, value),
+      },
       verifiers: this.config.verifiers,
       // `approval(...)` steps decide through the one decision point (ADR-031).
       approvals: {
@@ -7868,9 +8317,21 @@ export class Runtime {
     // same program twice used to overwrite the entry and drop its memory,
     // statistics and active state without a word (ADR-008 D1). Spawned
     // instances are excluded — they are copies, not declarations.
-    if (instanceName === undefined && this.personas.has(name)) {
+    if (
+      instanceName === undefined &&
+      (this.personas.has(name) || this.paramPersonas.has(name))
+    ) {
       const swapped = this.replacePersona(decl, namespace);
       if (!swapped.ok) throw swapped.error;
+      return;
+    }
+
+    // A persona with open parameters runs as one instance per variant, all
+    // built here, at load (ADR-043 D4): no instance appears at first use.
+    const plan =
+      instanceName === undefined ? this.variantPlan(decl, declared) : null;
+    if (plan !== null) {
+      this.loadVariants(decl, declared, plan);
       return;
     }
 
@@ -7895,6 +8356,216 @@ export class Runtime {
   }
 
   /**
+   * The instances a persona with open parameters runs as (ADR-043 D4), or
+   * null for a persona without. Checked here as the analyzer checks it — an
+   * enum for every parameter, the bound of D6 — so a program that skipped
+   * analysis is refused at load, never run with a variant nobody bounded.
+   */
+  private variantPlan(
+    decl: AST.PersonaDeclaration,
+    declared: string
+  ): LoadedParams | null {
+    const namespace = declared.split('::').slice(0, -1).join('::');
+    const lookups = this.capabilityLookups(namespace);
+    const effective = resolveEffectivePersona(decl, lookups);
+    const refused = effective.params.find(
+      (param) => param.enumDeclaration === null
+    );
+    if (refused !== undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${declared}": parameter '${refused.name}' chooses among no enum (E_SEMANTIC_149). A parameter is typed with an enum the program declares.`
+      );
+    }
+    const space = classifyParams(effective);
+    if (space.open.length === 0) return null;
+    const breach = variantLimitBreach(decl, lookups, space);
+    if (breach !== null) {
+      throw new WorkflowConfigurationError(
+        breach.kind === 'count'
+          ? `Persona "${declared}" has ${breach.count} variants (${breach.product}), beyond the bound of ${PERSONA_VARIANT_LIMITS.maxVariants} (E_SEMANTIC_151)`
+          : `The variants of persona "${declared}" fold to ${breach.size} characters of identity text, beyond the bound of ${PERSONA_VARIANT_LIMITS.maxTotalFoldedLength} (E_SEMANTIC_151)`
+      );
+    }
+    const instances = new Map<string, ReadonlyMap<string, string>>();
+    for (const binding of variantBindings(space)) {
+      instances.set(instanceKey(declared, space, binding), binding);
+    }
+    return { space, instances, all: parameterSpecs(space, 'all') };
+  }
+
+  /** Builds and installs every instance of `plan` (ADR-043 D4). */
+  private loadVariants(
+    decl: AST.PersonaDeclaration,
+    declared: string,
+    plan: LoadedParams
+  ): void {
+    if (this.personas.size + plan.instances.size > this.config.maxPersonas) {
+      throw new Error(
+        `Persona "${declared}" runs as ${plan.instances.size} instances, beyond maxPersonas (${this.config.maxPersonas})`
+      );
+    }
+    // Built whole before any is installed: one that does not build leaves
+    // the runtime as it was.
+    const built = [...plan.instances].map(([key, binding]) => ({
+      key,
+      instance: this.buildPersona(decl, key, declared, binding),
+    }));
+    for (const { key, instance } of built) {
+      BUILDING.delete(instance);
+      instance.on((event) => this.emit(event));
+      this.personas.set(key, instance);
+    }
+    this.personaDeclarations.set(declared, decl);
+    this.paramPersonas.set(declared, plan);
+    this.registerDeclaredAudit(declared, built[0]?.key ?? declared);
+  }
+
+  /**
+   * The audit policy every variant runs under, also under the declared
+   * name (ADR-043 D9): a refused argument and a routing to the persona are
+   * journalled before any instance is chosen, under the policy that governs
+   * it — identical for every variant by D3.
+   */
+  private registerDeclaredAudit(declared: string, first: string): void {
+    const policy = this.auditPolicies.get(first);
+    if (policy !== undefined) this.auditPolicies.set(declared, policy);
+    else this.auditPolicies.delete(declared);
+  }
+
+  /**
+   * What its parameters make of one instance (ADR-043 D4): its identity
+   * members, the function parameters a call binds, the parameters a
+   * descendant fixed, and every enum's members. Null for a persona that
+   * declares and inherits none.
+   */
+  private instanceParams(
+    declared: string,
+    key: string,
+    effective: EffectivePersona,
+    variant: ReadonlyMap<string, string> | undefined
+  ): InstanceParams | null {
+    if (effective.params.length === 0) return null;
+    const space = classifyParams(effective);
+    return {
+      persona: declared,
+      key,
+      identity: new Map(
+        space.identity.map((entry) => [
+          entry.param.name,
+          variant?.get(entry.param.name) ?? entry.param.bound ?? '',
+        ])
+      ),
+      function: parameterSpecs(space, 'function'),
+      fixed: new Map(
+        effective.params.flatMap((param) =>
+          param.fixed?.member != null ? [[param.name, param.fixed.member]] : []
+        )
+      ),
+      members: new Map(
+        effective.params.map((param) => [
+          param.name,
+          new Map(param.members.map((member) => [member.name, member.value])),
+        ])
+      ),
+    };
+  }
+
+  /**
+   * Every live instance a name designates: the persona itself, or each
+   * variant of a persona with identity parameters (ADR-043 D4). Empty for a
+   * name nothing holds.
+   */
+  private instancesOf(name: string): readonly PersonaInstance[] {
+    const own = this.personas.get(name);
+    if (own !== undefined) return [own];
+    const loaded = this.paramPersonas.get(name);
+    if (loaded === undefined) return [];
+    return [...loaded.instances.keys()]
+      .map((key) => this.personas.get(key))
+      .filter(
+        (instance): instance is PersonaInstance => instance !== undefined
+      );
+  }
+
+  /**
+   * The instance a context that names no member runs (ADR-043): the persona
+   * itself, or the variant its parameters' defaults make — a team member, a
+   * fusion judge, an `agent(P)` decider. A parameter without a default is
+   * refused (E_SEMANTIC_153), never run with a member guessed.
+   */
+  private defaultInstanceName(name: string, who: string): string {
+    const loaded = this.paramPersonas.get(name);
+    if (loaded === undefined) return name;
+    const binding = defaultBinding(loaded.space);
+    if (binding === null) {
+      const required = loaded.space.open
+        .filter((entry) => entry.param.default === null)
+        .map((entry) => `'${entry.param.name}'`);
+      throw new WorkflowConfigurationError(
+        `${who} runs "${name}" with its parameters' defaults, and ${required.join(', ')} ${required.length === 1 ? 'has' : 'have'} none (E_SEMANTIC_153): give each a default, or name a persona that fixes it`
+      );
+    }
+    return instanceKey(name, loaded.space, binding);
+  }
+
+  /**
+   * The instance a call addresses, and the function arguments it passes
+   * (ADR-043 D5): `args` validated against the persona's closed set by the
+   * one validator, before any model call, memory write or audit intent. A
+   * refusal is journalled as `persona:args-refused` — the parameter and why,
+   * never the value.
+   */
+  private resolveCall(
+    name: string,
+    args: Readonly<Record<string, unknown>> | undefined
+  ): Result<
+    {
+      readonly instance: PersonaInstance;
+      readonly arguments: Readonly<Record<string, unknown>> | undefined;
+    },
+    Error
+  > {
+    const loaded = this.paramPersonas.get(name);
+    if (loaded === undefined) {
+      const instance = this.personas.get(name);
+      if (instance === undefined) {
+        return Err(new Error(`Unknown persona: ${name}`));
+      }
+      // The instance validates what it is given, an unknown key included.
+      return Ok({ instance, arguments: args });
+    }
+    const checked = validatePersonaArgs(name, loaded.all, args);
+    if (!checked.ok) {
+      this.emit({
+        type: 'persona:args-refused',
+        persona: name,
+        parameter: checked.error.parameter,
+        reason: checked.error.reason,
+      });
+      return Err(checked.error);
+    }
+    const instance = this.personas.get(
+      instanceKey(name, loaded.space, checked.value)
+    );
+    if (instance === undefined) {
+      return Err(
+        new WorkflowConfigurationError(
+          `Persona "${name}" has no instance for these arguments: it was not loaded whole`
+        )
+      );
+    }
+    const functions = new Set(
+      loaded.space.function.map((entry) => entry.param.name)
+    );
+    return Ok({
+      instance,
+      arguments: Object.fromEntries(
+        [...checked.value].filter(([param]) => functions.has(param))
+      ),
+    });
+  }
+
+  /**
    * Builds one persona instance from its declaration, without registering it.
    *
    * Shared by loading and swapping, so a replaced persona is constructed by
@@ -7905,7 +8576,9 @@ export class Runtime {
   private buildPersona(
     decl: AST.PersonaDeclaration,
     name: string,
-    declaredName: string
+    declaredName: string,
+    /** The variant this instance runs (ADR-043 D4); absent without one. */
+    variant?: ReadonlyMap<string, string>
   ): PersonaInstance {
     // Extract configuration from declaration, then union in what the persona
     // requires. Composed before the contract check below, so a fragment's
@@ -7917,12 +8590,22 @@ export class Runtime {
     // runtime cannot disagree about what a declaration means.
     const effective = resolveEffectivePersona(
       decl,
-      this.capabilityLookups(namespace)
+      this.capabilityLookups(namespace),
+      variant
     );
     this.assertInheritanceSound(name, effective);
     this.assertProvidersExecutable(name, effective);
-    this.assertSignature(name, decl, effective);
+    // Signed per declaration: an instance — a variant, a spawned copy — has
+    // no signature of its own; its identity is (the persona's signature,
+    // its key) (ADR-043 D10).
+    this.assertSignature(declaredName, decl, effective);
     this.assertAuditApplicable(name, decl, effective);
+    const unbound = boundArgumentProblems(effective)[0];
+    if (unbound !== undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${declaredName}": ${unbound.message} (E_SEMANTIC_153). ${unbound.suggestion}`
+      );
+    }
 
     const config = composeFragments(
       name,
@@ -8147,6 +8830,9 @@ export class Runtime {
     );
     instance.setApprovalDutyProbe(() => this.pinnedBy(name).length > 0);
     instance.setRiskBypass(this.recordRisk(name, risk));
+    instance.setParams(
+      this.instanceParams(declaredName, name, effective, variant)
+    );
     return instance;
   }
 
@@ -8576,7 +9262,9 @@ export class Runtime {
       persona: key,
       definitionDigest: pinned,
       decide: async (request, signal) => {
-        const instance = this.personas.get(key);
+        const instance = this.personas.get(
+          this.defaultInstanceName(key, `agent(${written})`)
+        );
         if (!instance || !this.personaDeclarations.has(key)) {
           throw new Error(`"${key}" is not loaded, so it cannot decide`);
         }
@@ -8805,9 +9493,11 @@ export class Runtime {
 
   /** What every persona of a group may invoke — a group has no right of its own. */
   private groupRights(personas: readonly string[]): ReadonlySet<string> {
+    // Every variant grants what its declaration does (ADR-043 D3): the
+    // first instance answers for a persona with parameters.
     const sets = personas.map(
       (name) =>
-        this.personas.get(name)?.grantedCapabilities() ?? new Set<string>()
+        this.instancesOf(name)[0]?.grantedCapabilities() ?? new Set<string>()
     );
     const [first, ...rest] = sets;
     if (first === undefined) return new Set();
@@ -9059,13 +9749,33 @@ export class Runtime {
           // The same refusal the real swap makes, unaudited: a dry run that
           // said yes to a swap the real one refuses would be worthless
           // (ADR-008 D5).
-          const lock = this.personas.get(name)?.getLock() ?? null;
-          if (lock !== null) {
-            throw new LockedPersonaError(name, lock.reason, 'replacePersona');
+          for (const instance of this.instancesOf(name)) {
+            const lock = instance.getLock();
+            if (lock !== null) {
+              throw new LockedPersonaError(name, lock.reason, 'replacePersona');
+            }
           }
           const pinned = this.pinnedSwapRefusal(name);
           if (pinned !== null) throw pinned;
-          this.buildPersona(decl, name, declaredName);
+          if (name !== declaredName) {
+            this.buildPersona(decl, name, declaredName);
+            return null;
+          }
+          // A persona with parameters is built variant by variant, its
+          // classes compared, exactly as the swap does (ADR-043 D10).
+          const plan = this.variantPlan(decl, declaredName);
+          const old = this.paramPersonas.get(declaredName);
+          if (plan === null && old === undefined) {
+            this.buildPersona(decl, name, declaredName);
+            return null;
+          }
+          this.assertClassesKept(declaredName, old, plan);
+          for (const [key, binding] of plan?.instances ?? [
+            [declaredName, undefined] as const,
+          ]) {
+            this.buildPersona(decl, key, declaredName, binding);
+          }
+          this.retiredRemap(declaredName, old, plan);
           return null;
         });
       });
@@ -9225,7 +9935,7 @@ export class Runtime {
     for (const decl of decls) {
       const name =
         namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-      if (!this.personas.has(name)) {
+      if (!this.personas.has(name) && !this.paramPersonas.has(name)) {
         return Err(new Error(`Unknown persona: ${name}`));
       }
       if (seen.has(name)) {
@@ -9258,13 +9968,13 @@ export class Runtime {
       name: string,
       declaredName: string,
       decl: AST.PersonaDeclaration
-    ) => PreparedSwap | null
+    ) => PreparedEntry | null
   ): {
-    readonly swaps: readonly PreparedSwap[];
+    readonly swaps: readonly PreparedEntry[];
     /** Extra instances rebuilt, by the batch declaration that pulled them in. */
     readonly children: ReadonlyMap<string, readonly string[]>;
   } {
-    const swaps: PreparedSwap[] = [];
+    const swaps: PreparedEntry[] = [];
     const children = new Map<string, string[]>();
     const done = new Set([
       ...entries.map((entry) => entry.name),
@@ -9399,7 +10109,7 @@ export class Runtime {
     // declaration that does not load, or one that would leave a child of a
     // governed persona ungoverned, must leave the runtime exactly as it was
     // (ADR-008 D5, ADR-010 D2).
-    let prepared: readonly PreparedSwap[] = [];
+    let prepared: readonly PreparedEntry[] = [];
     let pulled: ReadonlyMap<string, readonly string[]> = new Map();
     let entries: readonly {
       readonly name: string;
@@ -9409,7 +10119,7 @@ export class Runtime {
       entries = this.withImplementers(batch.value, interfaces, namespace);
       const sourced = this.withSources(entries, () => {
         const walked = this.prepareBatch(entries, (name, declaredName, decl) =>
-          this.prepareSwap(name, declaredName, decl)
+          this.prepareEntry(name, declaredName, decl)
         );
         prepared = walked.swaps;
         pulled = walked.children;
@@ -9427,7 +10137,10 @@ export class Runtime {
     }
     const teams = new Map<string, Set<string>>();
     for (const swap of prepared) {
-      const touched = this.installSwap(swap);
+      const touched =
+        swap.kind === 'variants'
+          ? this.installVariantSwap(swap)
+          : this.installSwap(swap);
       teams.set(swap.name, new Set(touched));
     }
 
@@ -9453,6 +10166,13 @@ export class Runtime {
         children: [...children],
         messagesKept: self.messagesKept,
         active: self.active,
+        ...(self.kind === 'variants' && {
+          instances: {
+            kept: self.kept,
+            created: self.created,
+            retired: self.retired,
+          },
+        }),
       };
       swaps.push(swap);
       this.emit({ type: 'persona:swapped', ...swap });
@@ -10087,7 +10807,9 @@ export class Runtime {
   private prepareSwap(
     name: string,
     declaredName: string,
-    decl: AST.PersonaDeclaration
+    decl: AST.PersonaDeclaration,
+    /** The variant the instance runs (ADR-043); absent without one. */
+    variant?: ReadonlyMap<string, string>
   ): PreparedSwap {
     const old = this.personas.get(name);
     if (!old) throw new Error(`Unknown persona: ${name}`);
@@ -10101,10 +10823,12 @@ export class Runtime {
     if (pinned !== null) throw pinned;
 
     const before = old.getState();
-    const from = declarationDigest(this.personaDeclarations.get(name) ?? null);
+    const from = declarationDigest(
+      this.personaDeclarations.get(declaredName) ?? null
+    );
     const to = declarationDigest(decl)!;
 
-    const replacement = this.buildPersona(decl, name, declaredName);
+    const replacement = this.buildPersona(decl, name, declaredName, variant);
 
     // What the declaration itself changed, session settings excluded. For a
     // descendant the declaration is the same file as before, so this reports
@@ -10156,6 +10880,7 @@ export class Runtime {
     }
 
     return {
+      kind: 'instance',
       name,
       decl,
       instance: replacement,
@@ -10168,6 +10893,240 @@ export class Runtime {
       messagesKept: before.memory.shortTerm.length,
       active: before.active,
     };
+  }
+
+  /**
+   * One entry of a swap: a spawned copy or a persona without parameters is
+   * rebuilt as one instance; a persona with parameters — before or after —
+   * as the set of its variants (ADR-043 D10).
+   */
+  private prepareEntry(
+    name: string,
+    declaredName: string,
+    decl: AST.PersonaDeclaration
+  ): PreparedEntry {
+    if (name !== declaredName)
+      return this.prepareSwap(name, declaredName, decl);
+    const plan = this.variantPlan(decl, declaredName);
+    const old = this.paramPersonas.get(declaredName);
+    if (plan === null && old === undefined) {
+      return this.prepareSwap(name, declaredName, decl);
+    }
+    return this.prepareVariantSwap(declaredName, decl, plan, old);
+  }
+
+  /**
+   * Refuses a replacement that changes a parameter's class (ADR-043 D10):
+   * function → identity would copy one shared history into N identities,
+   * identity → function would merge isolated histories — and let one
+   * identity read another's. Both need a new runtime, never a swap.
+   */
+  private assertClassesKept(
+    declared: string,
+    old: LoadedParams | undefined,
+    plan: LoadedParams | null
+  ): void {
+    if (old === undefined || plan === null) return;
+    for (const entry of plan.space.open) {
+      const before = old.space.open.find(
+        (candidate) => candidate.param.name === entry.param.name
+      );
+      if (before === undefined || before.class === entry.class) continue;
+      throw new WorkflowConfigurationError(
+        `Persona "${declared}": the replacement makes parameter '${entry.param.name}' ${entry.class === 'identity' ? 'an identity' : entry.class === 'function' ? 'a function' : 'an unread'} parameter, and it was ${before.class === 'identity' ? 'an identity' : before.class === 'function' ? 'a function' : 'an unread'} one (ADR-043 D10). ` +
+          (entry.class === 'identity'
+            ? 'A swap would copy one shared memory into every variant: '
+            : "A swap would merge the variants' isolated memories into one: ") +
+          'build a new runtime from the changed file instead.'
+      );
+    }
+  }
+
+  /**
+   * Each team member a swap retires, mapped to the instance replacing it:
+   * the variant the new declaration's defaults make. A team holding a
+   * retired key keeps a member — never silently loses one — or the swap is
+   * refused when the defaults no longer make a variant (E_SEMANTIC_153).
+   */
+  private retiredRemap(
+    declared: string,
+    old: LoadedParams | undefined,
+    plan: LoadedParams | null
+  ): ReadonlyMap<string, string> {
+    const oldKeys = old !== undefined ? [...old.instances.keys()] : [declared];
+    const newKeys = new Set(plan !== null ? plan.instances.keys() : [declared]);
+    const retired = oldKeys.filter((key) => !newKeys.has(key));
+    const remap = new Map<string, string>();
+    for (const team of this.teams.values()) {
+      for (const member of team.getState().members) {
+        if (!retired.includes(member.name) || remap.has(member.name)) continue;
+        let replacement = declared;
+        if (plan !== null) {
+          const binding = defaultBinding(plan.space);
+          if (binding === null) {
+            throw new WorkflowConfigurationError(
+              `Persona "${declared}": team "${team.getState().name}" runs its default variant, and the replacement's parameters have no default to make one (E_SEMANTIC_153)`
+            );
+          }
+          replacement = instanceKey(declared, plan.space, binding);
+        }
+        remap.set(member.name, replacement);
+      }
+    }
+    return remap;
+  }
+
+  /** The swap of a persona with parameters, built whole (ADR-043 D10). */
+  private prepareVariantSwap(
+    declared: string,
+    decl: AST.PersonaDeclaration,
+    plan: LoadedParams | null,
+    old: LoadedParams | undefined
+  ): PreparedVariantSwap {
+    this.assertClassesKept(declared, old, plan);
+    const oldKeys =
+      old !== undefined
+        ? [...old.instances.keys()]
+        : this.personas.has(declared)
+          ? [declared]
+          : [];
+    for (const key of oldKeys) {
+      const locked = this.lockRefusal(key, 'replacePersona');
+      if (locked !== null) throw locked;
+    }
+    const pinned = this.pinnedSwapRefusal(declared);
+    if (pinned !== null) throw pinned;
+
+    const active =
+      oldKeys.length > 0 &&
+      oldKeys.every(
+        (key) => this.personas.get(key)?.getState().active === true
+      );
+    const entries: readonly (readonly [
+      string,
+      ReadonlyMap<string, string> | undefined,
+    ])[] = plan !== null ? [...plan.instances] : [[declared, undefined]];
+    const to = declarationDigest(decl)!;
+    const instances: PreparedSwap[] = [];
+    const kept: string[] = [];
+    const created: string[] = [];
+    for (const [key, binding] of entries) {
+      if (oldKeys.includes(key)) {
+        instances.push(this.prepareSwap(key, declared, decl, binding));
+        kept.push(key);
+        continue;
+      }
+      // A key that appears: an instance created empty (D10).
+      instances.push({
+        kind: 'instance',
+        name: key,
+        decl,
+        instance: this.buildPersona(decl, key, declared, binding),
+        declared: false,
+        from: null,
+        to,
+        changed: [],
+        preserved: [],
+        overridden: [],
+        messagesKept: 0,
+        active,
+      });
+      created.push(key);
+    }
+    const newKeys = new Set(entries.map(([key]) => key));
+    const keptSwaps = instances.filter((swap) => kept.includes(swap.name));
+    return {
+      kind: 'variants',
+      name: declared,
+      decl,
+      plan,
+      instances,
+      kept,
+      created,
+      retired: oldKeys.filter((key) => !newKeys.has(key)),
+      remap: this.retiredRemap(declared, old, plan),
+      from: declarationDigest(this.personaDeclarations.get(declared) ?? null),
+      to,
+      changed: [...new Set(keptSwaps.flatMap((swap) => swap.changed))],
+      preserved: [...new Set(keptSwaps.flatMap((swap) => swap.preserved))],
+      overridden: [...new Set(keptSwaps.flatMap((swap) => swap.overridden))],
+      messagesKept: keptSwaps.reduce((sum, swap) => sum + swap.messagesKept, 0),
+      active,
+    };
+  }
+
+  /**
+   * Installs a prepared variant swap (ADR-043 D10): each kept or created
+   * instance, then each retired one deactivated and its state kept, then
+   * the teams that held one re-pointed. Returns the teams it touched.
+   */
+  private installVariantSwap(prepared: PreparedVariantSwap): readonly string[] {
+    const touched = new Set<string>();
+    for (const swap of prepared.instances) {
+      for (const team of this.installSwap(swap)) touched.add(team);
+      if (
+        prepared.created.includes(swap.name) &&
+        prepared.active &&
+        !swap.instance.getState().active
+      ) {
+        swap.instance.activate();
+      }
+    }
+    for (const key of prepared.retired) {
+      const old = this.personas.get(key);
+      if (old === undefined) continue;
+      const state = old.getState();
+      // Deactivated where it ran (persona:deactivated names the key), then
+      // kept: a retired identity's memory is never dropped in silence.
+      old.deactivate();
+      this.retiredInstances.set(key, {
+        state: old.getState(),
+        shortTermMemory: state.memory.shortTerm,
+        contextData: Object.fromEntries(state.memory.context),
+        factsData: Object.fromEntries(state.memory.facts),
+      });
+      this.personas.delete(key);
+      this.auditPolicies.delete(key);
+    }
+    for (const team of this.teams.values()) {
+      const current = team.getState();
+      if (!current.members.some((member) => prepared.remap.has(member.name))) {
+        continue;
+      }
+      const rename = (member: string): string =>
+        prepared.remap.get(member) ?? member;
+      const members = current.members
+        .map((member) => this.personas.get(rename(member.name)))
+        .filter(
+          (instance): instance is PersonaInstance => instance !== undefined
+        );
+      asRuntime(team, () =>
+        team.setMembers(
+          members,
+          current.primary === null ? undefined : rename(current.primary.name)
+        )
+      );
+      touched.add(current.name);
+    }
+    this.personaDeclarations.set(prepared.name, prepared.decl);
+    this.personaSources.set(prepared.name, prepared.decl);
+    if (prepared.plan !== null)
+      this.paramPersonas.set(prepared.name, prepared.plan);
+    else this.paramPersonas.delete(prepared.name);
+    this.registerDeclaredAudit(
+      prepared.name,
+      prepared.instances[0]?.name ?? prepared.name
+    );
+    return [...touched];
+  }
+
+  /**
+   * The instances swaps retired (ADR-043 D10): key → the state each held
+   * when its key left the declaration. An operator restores one with
+   * `PersonaInstance.restore` or hands it over (ADR-016) — never implicitly.
+   */
+  getRetiredInstances(): ReadonlyMap<string, PersonaRestoreInput> {
+    return this.retiredInstances;
   }
 
   /** Installs a prepared rebuild. Returns the teams it had to refresh. */
@@ -10395,15 +11354,21 @@ export class Runtime {
     // (ADR-041 D3): `P` inside module A is `A::P`, an enclosing declaration
     // is visible bare, and `Review::Critic` reaches an exported member. A
     // name this runtime does not hold is kept as written, and fails below.
+    // A member with parameters runs as the variant its defaults make
+    // (ADR-043): a team names no member of an enum.
     const resolve = (member: string): string =>
-      this.resolveKey(
-        member,
-        namespace,
-        (key) =>
-          this.personas.has(key) ||
-          this.personaSources.has(key) ||
-          this.teams.has(key)
-      ) ?? member;
+      this.defaultInstanceName(
+        this.resolveKey(
+          member,
+          namespace,
+          (key) =>
+            this.personas.has(key) ||
+            this.personaSources.has(key) ||
+            this.paramPersonas.has(key) ||
+            this.teams.has(key)
+        ) ?? member,
+        `Team "${name}"`
+      );
 
     memberNames = memberNames.map(resolve);
     conflictOrder = conflictOrder.map(resolve);
@@ -10524,12 +11489,236 @@ export class Runtime {
       throw new Error(`Duplicate workflow: ${name}`);
     }
     const agents = this.assertApprovalStepsDecidable(name, namespace, decl);
+    const input = this.assertWorkflowInput(name, decl);
     this.workflowDeclarations.set(name, decl);
     this.executableWorkflows.set(
       name,
       canonicalWorkflow(decl, this.referenceResolver(namespace))
     );
     this.workflowAgents.set(name, agents);
+    this.workflowInputs.set(name, input);
+  }
+
+  /**
+   * What a workflow's input denotes for the run's check (ADR-043 D7), or a
+   * refusal at load: an input type no value can be checked against would be
+   * a check that silently does not happen (E_SEMANTIC_043).
+   */
+  private assertWorkflowInput(
+    name: string,
+    decl: AST.WorkflowDeclaration
+  ): InputTypeReading | null {
+    const reading = this.inputReader(decl);
+    if (reading !== null && !reading.ok) {
+      throw new WorkflowConfigurationError(
+        `${reading.message} (E_SEMANTIC_043). ${reading.suggestion}`
+      );
+    }
+    return reading;
+  }
+
+  /**
+   * The instance a step of a persona with parameters runs, and the function
+   * arguments it passes (ADR-043 D7): the step's bindings, then the run's
+   * `args` for what the step leaves open, then the defaults — validated by
+   * the one validator. Throws its refusal.
+   */
+  private resolveStep(
+    name: string,
+    step: readonly AST.WorkflowStepArgument[],
+    run: {
+      readonly input: unknown;
+      readonly args: Readonly<Record<string, unknown>> | undefined;
+    }
+  ): {
+    readonly instance: string;
+    readonly arguments: Readonly<Record<string, unknown>>;
+  } {
+    const loaded = this.paramPersonas.get(name);
+    if (loaded === undefined) {
+      throw new WorkflowConfigurationError(
+        `Persona "${name}" declares no parameter, and a step binds one (E_SEMANTIC_153)`
+      );
+    }
+    const given: Record<string, unknown> = {};
+    for (const arg of step) {
+      given[arg.name.name] = this.stepMember(name, loaded, arg, run.input);
+    }
+    for (const spec of loaded.all) {
+      if (Object.hasOwn(given, spec.name)) continue;
+      if (run.args !== undefined && Object.hasOwn(run.args, spec.name)) {
+        given[spec.name] = run.args[spec.name];
+      }
+    }
+    const resolved = this.resolveCall(name, given);
+    if (!resolved.ok) throw resolved.error;
+    return {
+      instance: resolved.value.instance.getState().name,
+      arguments: resolved.value.arguments ?? {},
+    };
+  }
+
+  /**
+   * The member one step argument names (ADR-043 D7): an enum member written
+   * in the step — its enum compared with the parameter's by key, which the
+   * load canonicalised — or `input.<field>`, whose value (an enum-typed
+   * input holds the enum's values, as every value of that type does) maps
+   * back to the one member that has it. Anything else is refused.
+   */
+  private stepMember(
+    name: string,
+    loaded: LoadedParams,
+    arg: AST.WorkflowStepArgument,
+    input: unknown
+  ): string {
+    const spec = loaded.all.find((entry) => entry.name === arg.name.name);
+    const refuse = (reason: ArgumentRefusal): never => {
+      this.emit({
+        type: 'persona:args-refused',
+        persona: name,
+        parameter: spec?.name ?? null,
+        reason,
+      });
+      throw new PersonaArgumentError(
+        name,
+        spec?.name ?? null,
+        spec?.type ?? null,
+        reason
+      );
+    };
+    if (spec === undefined) return refuse('unknown');
+    const value = arg.value;
+    if (value.kind !== 'MemberExpression' || value.optional) {
+      return refuse('not-a-member');
+    }
+    if (value.object.kind === 'Identifier' && value.object.name === 'input') {
+      const field =
+        typeof input === 'object' && input !== null && !Array.isArray(input)
+          ? (input as Record<string, unknown>)[value.property.name]
+          : undefined;
+      for (const [member, memberValue] of spec.members) {
+        if (memberValue === field) return member;
+      }
+      return refuse('not-a-member');
+    }
+    if (
+      value.object.kind === 'Identifier' &&
+      value.object.name === spec.type &&
+      spec.members.has(value.property.name)
+    ) {
+      return value.property.name;
+    }
+    return refuse('not-a-member');
+  }
+
+  /**
+   * A run's arguments against the personas it names (ADR-043 D7), before
+   * step 1: every key a parameter of one of them — a route target's
+   * included — and every persona step written in the workflow, or in one it
+   * composes, able to bind each of its parameters now. A route step's
+   * target is chosen at its step, and checked there, after the choice (D5).
+   */
+  private preflightArguments(
+    key: string,
+    workflow: AST.WorkflowDeclaration,
+    input: unknown,
+    args: Readonly<Record<string, unknown>> | undefined
+  ): void {
+    const steps: {
+      readonly name: string;
+      readonly step: readonly AST.WorkflowStepArgument[];
+    }[] = [];
+    const targets = new Set<string>();
+    const visited = new Set<AST.WorkflowDeclaration>();
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item);
+        return;
+      }
+      if (typeof node !== 'object' || node === null) return;
+      const kind = (node as { kind?: unknown }).kind;
+      if (kind === 'WorkflowPersonaRef') {
+        const ref = node as AST.WorkflowPersonaRef;
+        const name =
+          ref.ref.ref.type === 'id'
+            ? ref.ref.ref.id.name
+            : ref.ref.ref.type === 'spawn'
+              ? ref.ref.ref.persona.name
+              : ref.ref.ref.path.parts.map((part) => part.name).join('::');
+        steps.push({ name, step: ref.arguments ?? [] });
+        targets.add(name);
+        nested(name);
+        return;
+      }
+      if (kind === 'WorkflowRouteExpr') {
+        const router = this.executableRouters.get(
+          (node as AST.WorkflowRouteExpr).router.name
+        );
+        if (router !== undefined) {
+          for (const target of routerTargets(router)) targets.add(target);
+        }
+        return;
+      }
+      if (kind === 'WorkflowComposeExpr') {
+        for (const operand of (node as AST.WorkflowComposeExpr).workflows) {
+          if (operand.kind === 'Identifier') {
+            targets.add(operand.name);
+            nested(operand.name);
+          } else visit(operand);
+        }
+        return;
+      }
+      for (const [field, value] of Object.entries(node)) {
+        if (field !== 'span') visit(value);
+      }
+    };
+    const nested = (name: string): void => {
+      const composed = this.executableWorkflows.get(name);
+      if (composed === undefined || visited.has(composed)) return;
+      visited.add(composed);
+      visit(composed.body);
+    };
+    visited.add(workflow);
+    visit(workflow.body);
+
+    const declared = new Set(
+      [...targets].flatMap(
+        (name) =>
+          this.paramPersonas.get(name)?.all.map((spec) => spec.name) ?? []
+      )
+    );
+    for (const name of Object.keys(args ?? {}).sort()) {
+      if (declared.has(name)) continue;
+      this.emit({
+        type: 'persona:args-refused',
+        persona: key,
+        parameter: null,
+        reason: 'unknown',
+      });
+      throw new PersonaArgumentError(key, null, null, 'unknown', 'workflow');
+    }
+    for (const { name, step } of steps) {
+      if (this.paramPersonas.has(name)) {
+        this.resolveStep(name, step, { input, args });
+      } else if (step.length > 0) {
+        throw new WorkflowConfigurationError(
+          `Persona "${name}" declares no parameter, and a step of workflow "${key}" binds ${step.map((arg) => arg.name.name).join(', ')} (E_SEMANTIC_153)`
+        );
+      }
+    }
+  }
+
+  /**
+   * Refuses an input the workflow `key` does not declare (ADR-043 D7),
+   * before its first step: every violation, each by path — never the value.
+   */
+  private checkWorkflowInput(key: string, input: unknown): void {
+    const reading = this.workflowInputs.get(key) ?? null;
+    if (reading === null || !reading.ok) return;
+    const violations = checkInput(reading.type, input);
+    if (violations.length > 0) {
+      throw new WorkflowInputRefusedError(key, violations);
+    }
   }
 
   /**
@@ -10543,6 +11732,8 @@ export class Runtime {
       this.scopeEntries.has(key) || this.hasLoadedKey(key);
     return {
       name: (written) => this.resolveKey(written, namespace, holds) ?? written,
+      enumKey: (written) =>
+        this.resolveKey(written, namespace, (key) => this.enumKeys.has(key)),
       headIsModule: (head) =>
         (lookupBare(view, head)?.entry.module ?? null) !== null,
       headIsStep: (head) => {
@@ -10650,7 +11841,9 @@ export class Runtime {
     // A saved workflow names its agent deciders under the same checks a
     // loaded one does (ADR-038): pinned before anything is replaced.
     const agents = this.pinWorkflowAgents(decl.id.name, '', decl);
+    const input = this.assertWorkflowInput(decl.id.name, decl);
     const replaced = this.workflowDeclarations.has(decl.id.name);
+    this.workflowInputs.set(decl.id.name, input);
     this.workflowDeclarations.set(decl.id.name, decl);
     this.executableWorkflows.set(
       decl.id.name,
@@ -10953,11 +12146,15 @@ export class Runtime {
       sharedEntries: 0,
       cachedResponses: 0,
     };
-    for (const name of names) {
-      const instance = this.personas.get(name);
-      if (instance === undefined) {
-        return Err(new Error(`Unknown persona: ${name}`));
-      }
+    // Erasure reaches every variant of a persona with parameters (ADR-043
+    // D4): each holds its own memory, and an erasure that left one would
+    // keep what was asked to be forgotten.
+    const instances = names.map((name) => this.instancesOf(name));
+    const missing = instances.findIndex((found) => found.length === 0);
+    if (missing >= 0) {
+      return Err(new Error(`Unknown persona: ${String(names[missing])}`));
+    }
+    for (const instance of instances.flat()) {
       const erased = await instance.forget();
       totals.conversation += erased.conversation;
       totals.judgements += erased.judgements;
@@ -11031,7 +12228,17 @@ export class Runtime {
       );
     }
 
-    const unknown = memberNames.filter((member) => !this.personas.has(member));
+    let resolvedNames: readonly string[];
+    try {
+      resolvedNames = memberNames.map((member) =>
+        this.defaultInstanceName(member, `Team "${name}"`)
+      );
+    } catch (error) {
+      return Err(error as Error);
+    }
+    const unknown = memberNames.filter(
+      (_, index) => !this.personas.has(resolvedNames[index]!)
+    );
     if (unknown.length > 0) {
       return Err(new Error(`Unknown persona: ${unknown.join(', ')}`));
     }

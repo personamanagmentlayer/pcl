@@ -1417,6 +1417,40 @@ export const ErrorCode = {
    * what a reference means; it is refused instead, loudly.
    */
   SEMANTIC_CONSTANT_NAMES_A_WORD: 'E_SEMANTIC_148',
+  /**
+   * A persona parameter whose type is not an `enum` (ADR-043 D1): a union of
+   * literals, `String`, `Int`, `Boolean`, a shape. A parameter chooses among
+   * values the file declares, so the set of prompts stays listable at
+   * compile time; one closed spelling of that set, in one place.
+   */
+  SEMANTIC_PARAM_NOT_AN_ENUM: 'E_SEMANTIC_149',
+  /**
+   * A persona parameter read outside an identity site or a bound capability
+   * argument (ADR-043 D3) — in `description`, `provider`, `max_tokens`, a
+   * constraint, an ARAL section, a file constant… A runtime choice may change
+   * what a persona says, never what it may do.
+   */
+  SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY: 'E_SEMANTIC_150',
+  /**
+   * More variants than {@link PERSONA_VARIANT_LIMITS} allows (ADR-043 D6):
+   * the product of the identity parameters' enum sizes, or the total folded
+   * size of every variant's prompt, computed before anything is built.
+   */
+  SEMANTIC_PERSONA_VARIANT_LIMIT: 'E_SEMANTIC_151',
+  /**
+   * `param` outside a persona body, or in a form a parameter does not take
+   * (ADR-043 D1, D2): several names, no type, a default that is not a member
+   * reference, `override param`.
+   */
+  SEMANTIC_PARAM_MISPLACED: 'E_SEMANTIC_152',
+  /**
+   * An argument that binds a parameter with the wrong kind of value (ADR-043
+   * D3, D7): a workflow step argument naming another enum's member, a string,
+   * an `input.f` of another type, an unknown parameter, a required parameter
+   * left unbound; a bound capability argument naming no parameter, typed with
+   * another enum, or typed with a governed type.
+   */
+  SEMANTIC_PARAM_ARGUMENT_MISMATCH: 'E_SEMANTIC_153',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -1491,6 +1525,62 @@ export const NAMED_VALUE_LIMITS = {
   maxFoldedLength: 262_144,
   maxReferenceDepth: 32,
 } as const;
+
+/**
+ * Bounds on a persona's variants (ADR-043 D6). A variant is one combination
+ * of its identity parameters' members, and each is a prompt: their number is
+ * the product of the enums' sizes, and every variant is built at load (no
+ * lazy materialisation, whose first-use latency would tell one caller what
+ * another had chosen). The total folded size is summed by the fold's own
+ * arithmetic, variant by variant, and refused before the next is built.
+ */
+export const PERSONA_VARIANT_LIMITS = {
+  maxVariants: 64,
+  maxTotalFoldedLength: 4_194_304,
+} as const;
+
+/**
+ * The persona properties whose **text** reaches the executed prompt
+ * (ADR-043 D3): the only identity sites a parameter may be read in as text.
+ * A property that later comes to reach the prompt joins this list in the
+ * same change, or admits no parameter.
+ */
+export const IDENTITY_TEXT_PROPERTIES = ['intent'] as const;
+
+/**
+ * The persona properties whose closed-vocabulary **word** reaches the
+ * executed prompt (ADR-043 D3). A parameter read here must fold, for every
+ * variant, to a word of the vocabulary (D6). `outputFormat` is the older
+ * spelling `buildSystemPrompt` reads as `output_format`.
+ */
+export const IDENTITY_STYLE_PROPERTIES = [
+  'tone',
+  'depth',
+  'verbosity',
+  'output_format',
+  'outputFormat',
+] as const;
+
+/**
+ * `intent, tone, depth, verbosity or output_format` — the identity sites as a
+ * diagnostic names them, read from the two lists (the older `outputFormat`
+ * spelling is not repeated).
+ */
+export function identitySitesText(conjunction: 'or' | 'and' = 'or'): string {
+  const sites: string[] = [
+    ...IDENTITY_TEXT_PROPERTIES,
+    ...IDENTITY_STYLE_PROPERTIES.filter((name) => name !== 'outputFormat'),
+  ];
+  return `${sites.slice(0, -1).join(', ')} ${conjunction} ${sites[sites.length - 1] ?? ''}`;
+}
+
+/** True for a property a persona parameter may be read in (ADR-043 D3). */
+export function isIdentityProperty(name: string): boolean {
+  return (
+    (IDENTITY_TEXT_PROPERTIES as readonly string[]).includes(name) ||
+    (IDENTITY_STYLE_PROPERTIES as readonly string[]).includes(name)
+  );
+}
 
 /** Allowed values of `retry: N` / `retry: { count: N }` (additional attempts). */
 export const WORKFLOW_RETRY_LIMITS = { min: 0, max: 10 } as const;

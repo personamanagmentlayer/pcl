@@ -34,6 +34,7 @@ import {
   projectAnalysisOptions,
 } from '../../capabilities/analysis-resolver';
 import { resolveEffectivePersona } from '../../compose/persona-inheritance';
+import { parameterManifest } from '../../compose/persona-params';
 import { programAsLoaded } from '../../compose/loaded-program';
 import { lookupsFromProgram } from '../../compose/capability-desugar';
 import type { CapabilityLookups } from '../../compose/capability-identity';
@@ -589,6 +590,9 @@ function manifestFor(
         ? [{ name: capability.key, declaration: capability.declaration }]
         : []
     ),
+    // Each parameter's class and the variant count, as the runtime builds
+    // the same manifest (ADR-043 D10).
+    parameters: parameterManifest(effective),
   });
 }
 

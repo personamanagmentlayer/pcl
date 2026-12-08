@@ -116,6 +116,111 @@ export function constantFromSource(
   };
 }
 
+/**
+ * `language: { type: Language, default: Language.TypeScript }` as the
+ * parameter a `.pcl` declares (ADR-043 D11), or null. Read by the parser's
+ * own `param` rule inside a fixed wrapper, so every form it refuses — no
+ * type, a default that is no member reference, a literal union — is refused
+ * for a document too, never accepted by a second reader.
+ */
+export function paramFromSource(
+  name: string,
+  type: string,
+  defaultSource: string | null,
+  span: Span,
+  nameSpan: Span
+): AST.ParamDeclaration | null {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || type.trim() === '') return null;
+  const parsed = parse(
+    `persona __Document {
+param ${name}: ${type.trim()}${defaultSource === null ? '' : ` = ${defaultSource.trim()}`}
+}`
+  );
+  if (!parsed.ok || parsed.value.errors.length > 0) return null;
+  const [only, ...rest] = parsed.value.program.statements;
+  if (rest.length > 0 || only?.kind !== 'PersonaDeclaration') return null;
+  const [member, ...others] = only.body.members;
+  if (others.length > 0 || member?.kind !== 'ParamDeclaration') return null;
+  return {
+    kind: 'ParamDeclaration',
+    id: { kind: 'Identifier', name, span: nameSpan },
+    type: respan(member.type, span),
+    default: member.default === null ? null : respan(member.default, span),
+    span,
+  };
+}
+
+/**
+ * A persona document's `params:` (ADR-043 D11): each entry `{ type, default? }`,
+ * read into the node the grammar produces so the analyzer holds a document's
+ * parameter to the rules a `.pcl`'s is held to.
+ */
+export function readParams(
+  value: DocValue,
+  errors: PCLError[]
+): AST.ParamDeclaration[] {
+  const example =
+    'params: { language: { type: Language, default: Language.TypeScript }, rigor: { type: Rigor } }';
+  if (value.kind !== 'map') {
+    errors.push({
+      code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      message: `"params" must map a parameter's name to its type and default
+
+Suggestion: ${example}`,
+      span: value.span,
+    });
+    return [];
+  }
+  const out: AST.ParamDeclaration[] = [];
+  for (const item of value.entries) {
+    const entry = item.value;
+    const fields =
+      entry.kind === 'map'
+        ? new Map(entry.entries.map((field) => [field.key, field.value]))
+        : null;
+    const text = (key: string): string | null | undefined => {
+      const found = fields?.get(key);
+      if (found === undefined) return undefined;
+      return found.kind === 'scalar' && typeof found.value === 'string'
+        ? found.value
+        : null;
+    };
+    const type = text('type');
+    const fallback = text('default');
+    const unknown =
+      entry.kind === 'map'
+        ? entry.entries.find(
+            (field) => !['type', 'default'].includes(field.key)
+          )
+        : undefined;
+    const declaration =
+      fields === null ||
+      unknown !== undefined ||
+      typeof type !== 'string' ||
+      fallback === null
+        ? null
+        : paramFromSource(
+            item.key,
+            type,
+            fallback ?? null,
+            entry.span,
+            item.keySpan
+          );
+    if (declaration === null) {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"params.${item.key}" is not a parameter: { type: <enum>, default?: <member> }${unknown === undefined ? '' : ` — "${unknown.key}" is not one of its fields`}
+
+Suggestion: ${example}`,
+        span: entry.span,
+      });
+      continue;
+    }
+    out.push(declaration);
+  }
+  return out;
+}
+
 /** A template's body — between its backquotes — as a template, or null. */
 export function templateFromBody(
   body: string,

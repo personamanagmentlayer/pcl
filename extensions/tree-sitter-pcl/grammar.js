@@ -475,6 +475,25 @@ module.exports = grammar({
         optional(';')
       ),
 
+    // `param language: Language = Language.TypeScript` — a persona parameter
+    // (ADR-043): a member of an enum, chosen per call. Several names, no type
+    // or a default that is no member are parsed to be highlighted, and
+    // refused by the compiler (E_SEMANTIC_152). The word is decided
+    // lexically — `param` then blanks — because a body admits a bare
+    // property name: `param: x` stays a property, as in the compiler, where
+    // `param` is contextual.
+    param_declaration: ($) =>
+      seq(
+        ...prefix($),
+        $.param_keyword,
+        commaSep1(field('name', $.identifier)),
+        optional(seq(':', field('type', $._type))),
+        optional(seq('=', field('default', $._expression))),
+        optional(';')
+      ),
+
+    param_keyword: (_) => token(seq('param', /[ \t]+/)),
+
     module_declaration: ($) =>
       seq('module', field('name', $.identifier), '{', repeat($._statement), '}'),
 
@@ -539,6 +558,7 @@ module.exports = grammar({
       choice(
         $.function_declaration,
         $.const_declaration,
+        $.param_declaration,
         $.persona_property,
         $.skills_block,
         $.constraints_block,

@@ -738,13 +738,13 @@ function alias(
     );
   }
 
-  if (!context.runtime.getPersona(to)) {
+  if (!context.runtime.hasPersona(to)) {
     return failed(
       `Unknown persona: ${to}`,
       'An alias names something that is loaded, so a command using it cannot fail later'
     );
   }
-  if (context.runtime.getPersona(from)) {
+  if (context.runtime.hasPersona(from)) {
     // Shadowing a loaded persona would make `+Auditor` mean something other
     // than `Auditor`, which is how a session ends up governed by the wrong one.
     return failed(
@@ -997,8 +997,7 @@ function mock(
     );
   }
 
-  const persona = context.runtime.getPersona(name);
-  if (!persona) {
+  if (!context.runtime.hasPersona(name)) {
     return failed(
       `Unknown persona: ${name}`,
       `Loaded personas: ${context.runtime

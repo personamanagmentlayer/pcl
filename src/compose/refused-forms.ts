@@ -35,7 +35,8 @@ export type RefusedFormKind =
   | 'skill-reference'
   | 'interface-member'
   | 'qualified-module'
-  | 'const-form';
+  | 'const-form'
+  | 'param-form';
 
 /** One refused form: a diagnostic's code, words and place. */
 export interface RefusedForm {
@@ -273,6 +274,73 @@ export function constFormRefusal(
   }
 }
 
+/** Why a `param` is refused by form or by place (ADR-043 D1, D2). */
+export type ParamFormReason =
+  | 'several'
+  | 'no-type'
+  | 'default-form'
+  | 'override'
+  | 'misplaced'
+  | 'reserved-word';
+
+/**
+ * A `param` written in a form a parameter does not take, or outside a
+ * persona body — E_SEMANTIC_152. `where` is the body it sits in, for
+ * `misplaced`.
+ */
+export function paramFormRefusal(
+  reason: ParamFormReason,
+  name: string,
+  span: Span,
+  where = 'this body'
+): RefusedForm {
+  const base = {
+    kind: 'param-form' as const,
+    code: ErrorCode.SEMANTIC_PARAM_MISPLACED,
+    span,
+  };
+  const shape = 'one name, one enum, one optional member';
+  switch (reason) {
+    case 'several':
+      return {
+        ...base,
+        message: `\`param ${name}, …\` declares several parameters in one member`,
+        suggestion: `A parameter is ${shape}: write one \`param\` per name`,
+      };
+    case 'no-type':
+      return {
+        ...base,
+        message: `Parameter '${name}' has no type`,
+        suggestion: `A parameter is ${shape}: param ${name}: E = E.Member, with enum E { … } the values it chooses among`,
+      };
+    case 'default-form':
+      return {
+        ...base,
+        message: `The default of parameter '${name}' is not a member of its enum`,
+        suggestion: `A parameter is ${shape}: write the default as a member reference — param ${name}: E = E.Member — or none, and every call names one`,
+      };
+    case 'override':
+      return {
+        ...base,
+        message: `\`override param ${name}\`: a parameter is never redeclared`,
+        suggestion: `To fix an inherited parameter, write a constant of its name and enum — const ${name} = E.Member; a descendant narrows a choice, it never reopens one`,
+      };
+    case 'reserved-word':
+      return {
+        ...base,
+        message: `Parameter '${name}' is named by a reserved word, and a reserved word is never read as a value`,
+        suggestion: `Name it otherwise — e.g. ${name}Choice: a parameter is read by its name, bare or in \${…}`,
+      };
+    case 'misplaced':
+      return {
+        ...base,
+        message: `Parameter '${name}' is declared in ${where}, where no parameter is declared`,
+        suggestion:
+          'Declare it in a persona body: a parameter chooses, per call, among the members of an enum what that persona says. A team, a workflow, a skill, an interface, a router or a file has no prompt of its own to vary',
+      };
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //                              The walk
 // ─────────────────────────────────────────────────────────────────────────────
@@ -454,6 +522,15 @@ function refusalsOf(
     // node with `const` exists only in an AST built by hand, carrying the
     // forms the new one cannot hold (ADR-042 D1).
     found.push(constFormOf(node));
+  } else if (node.kind === 'ParamDeclaration' && parent !== PERSONA_BODY) {
+    found.push(
+      paramFormRefusal(
+        'misplaced',
+        nameOf(node.id).join('::'),
+        node.span,
+        describeHolder(parent)
+      )
+    );
   } else if (node.kind === 'ConstDeclaration' && !CONST_HOLDERS.has(parent)) {
     found.push(
       constFormRefusal(

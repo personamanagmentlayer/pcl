@@ -13,6 +13,14 @@
  * Values are folded by `compose/named-values` in analysis mode, the fold the
  * analyzer runs: the editor shows what the runtime will read, and a refused
  * site shows nothing rather than a guess.
+ *
+ * A persona parameter (ADR-043) is shown the same way: on hover its enum, its
+ * members, its default and its class as `compose/persona-params` decides it —
+ * identity (a variant per member, each with its own memory) or function
+ * (bound to a capability argument, one shared instance) — or the member a
+ * descendant fixed it to. After `param p: E = ` the members of E are offered;
+ * in a workflow step `Reviewer(` the parameters it leaves open, and after
+ * `language: ` the members of that parameter's enum.
  */
 
 import {
@@ -21,12 +29,24 @@ import {
 } from 'vscode-languageserver/node.js';
 
 import type * as AST from '../ast';
-import { lookupsFromProgram } from '../compose/capability-desugar';
-import { analyzeNamedValues, namedValueTrace } from '../compose/named-values';
-import { resolveEffectivePersona } from '../compose/persona-inheritance';
+import {
+  desugarCapabilities,
+  lookupsFromProgram,
+} from '../compose/capability-desugar';
+import {
+  analyzeNamedValues,
+  namedValueTrace,
+  type EffectiveParam,
+} from '../compose/named-values';
+import {
+  resolveEffectivePersona,
+  type EffectivePersona,
+} from '../compose/persona-inheritance';
+import { classifyParams, describeSite } from '../compose/persona-params';
 import {
   canonicalDeclarations,
   indexProgramScopes,
+  resolveDeclarationName,
   type DeclarationScope,
   type ScopedNode,
 } from '../compose/scope';
@@ -34,9 +54,10 @@ import { expressionToSource } from '../loader/expression-source';
 import type { Span } from '../types';
 import {
   nameSites,
-  personaConstants,
+  personaNames,
   scopeAtOffset,
   siteAt,
+  stepPersona,
 } from './scope-assist';
 
 /** A value shown on hover: long templates are cut, never the page. */
@@ -70,10 +91,18 @@ function personaAt(
   return null;
 }
 
-/** The folded program, as the analyzer folds it; null when it cannot be. */
+/**
+ * The folded program, as the analyzer folds it — `fn` desugared first, as the
+ * analyzer does, so a bound argument is seen — or null when it cannot be.
+ */
 function folded(program: AST.Program): AST.Program | null {
   try {
-    return analyzeNamedValues(program).program;
+    const desugared = desugarCapabilities(
+      program,
+      undefined,
+      lookupsFromProgram(program)
+    ).program;
+    return analyzeNamedValues(desugared).program;
   } catch {
     return null;
   }
@@ -92,7 +121,77 @@ export function namedValueHover(
   if (site?.declaration.kind === 'ConstDeclaration') {
     return constantHover(program, site.declaration, offset);
   }
+  if (site?.declaration.kind === 'ParamDeclaration') {
+    return paramHover(program, site.declaration, offset);
+  }
   return templateHover(program, offset);
+}
+
+/** The effective persona `persona` folds to, as the analyzer resolves it. */
+function effectiveOf(
+  after: AST.Program,
+  persona: AST.PersonaDeclaration
+): EffectivePersona | null {
+  const target = personaAt(after.statements, persona.span.start.offset);
+  return target === null
+    ? null
+    : resolveEffectivePersona(target, lookupsFromProgram(after));
+}
+
+/** How many members a hover lists before it says how many more there are. */
+const MEMBER_LIMIT = 12;
+
+function memberLines(param: EffectiveParam): string {
+  const enumName = param.enumKey ?? '?';
+  const listed = param.members.slice(0, MEMBER_LIMIT).map((member) => {
+    const value =
+      member.value === null ? '' : ` = ${JSON.stringify(member.value)}`;
+    const mark = member.name === param.default ? ' (default)' : '';
+    return `- \`${enumName}.${member.name}\`${value}${mark}`;
+  });
+  const more = param.members.length - listed.length;
+  return `${listed.join('\n')}${more > 0 ? `\n- … ${more} more` : ''}`;
+}
+
+/**
+ * A persona parameter, in the persona under the cursor — or, outside every
+ * persona (a workflow step), in the persona that declares it.
+ */
+function paramHover(
+  program: AST.Program,
+  declaration: AST.ParamDeclaration,
+  offset: number
+): string | null {
+  const after = folded(program);
+  if (after === null) return null;
+  const persona =
+    personaAt(program.statements, offset) ??
+    personaAt(program.statements, declaration.span.start.offset);
+  if (persona === null) return null;
+  const effective = effectiveOf(after, persona);
+  const param = effective?.params.find(
+    (entry) => entry.name === declaration.id.name
+  );
+  if (effective == null || param === undefined) return null;
+  const head = `**param ${param.name}**: ${typeText(declaration.type)} \`(persona parameter)\``;
+  if (param.fixed !== null) {
+    return `${head}\n\nIn ${persona.id.name}: fixed to \`${param.enumKey ?? '?'}.${param.fixed.member ?? '?'}\` by ${param.fixed.by ?? persona.id.name} — a caller cannot choose it.`;
+  }
+  const space = classifyParams(effective);
+  const classified = space.open.find(
+    (entry) => entry.param.name === param.name
+  );
+  const origin = param.from === null ? '' : ` Declared by ${param.from}.`;
+  const sites = classified?.sites.map(describeSite).join(', ') ?? '';
+  const role =
+    classified?.class === 'identity'
+      ? `Identity parameter, read by ${sites}: each member is a variant of ${persona.id.name} with its own prompt and its own memory (${space.variantCount} variant${space.variantCount === 1 ? '' : 's'}).`
+      : classified?.class === 'function'
+        ? `Function parameter, bound to ${sites}: withheld from the model and supplied per call; every call shares one instance.`
+        : 'Read nowhere — E_SEMANTIC_064.';
+  const required =
+    param.default === null ? ' Required: every call names a member.' : '';
+  return `${head}\n\n${role}${required}${origin}\n\n${memberLines(param)}`;
 }
 
 function constantHover(
@@ -112,7 +211,7 @@ function constantHover(
       : null;
   const within =
     persona !== null &&
-    personaConstants(persona, indexProgramScopes(program.statements)).get(
+    personaNames(persona, indexProgramScopes(program.statements)).get(
       declaration.id.name
     ) === declaration
       ? persona
@@ -206,13 +305,21 @@ export function templateCompletions(
 
   const persona = personaAt(program.statements, offset);
   if (persona !== null) {
-    for (const [name, declaration] of personaConstants(persona, scopes)) {
+    for (const [name, declaration] of personaNames(persona, scopes)) {
       seen.add(name);
-      items.push({
-        label: name,
-        kind: CompletionItemKind.Constant,
-        detail: `persona constant — ${shown(safeSource(declaration.value))}`,
-      });
+      items.push(
+        declaration.kind === 'ParamDeclaration'
+          ? {
+              label: name,
+              kind: CompletionItemKind.Variable,
+              detail: `persona parameter — ${typeText(declaration.type)}`,
+            }
+          : {
+              label: name,
+              kind: CompletionItemKind.Constant,
+              detail: `persona constant — ${shown(safeSource(declaration.value))}`,
+            }
+      );
     }
   }
   for (
@@ -270,5 +377,133 @@ export function constantTokenSites(program: AST.Program): readonly {
       span: site.span,
       length: site.name.length,
       declares: site.declares,
+    }));
+}
+
+/**
+ * Every persona parameter site — its declaration, its reads, a bound `fn`
+ * argument, the constant that fixes it, a step's argument name — as a
+ * semantic token: a `parameter`, `declaration` where it is declared.
+ */
+export function parameterTokenSites(program: AST.Program): readonly {
+  readonly span: Span;
+  readonly length: number;
+  readonly declares: boolean;
+}[] {
+  return nameSites(program)
+    .filter((site) => site.declaration.kind === 'ParamDeclaration')
+    .map((site) => ({
+      span: site.span,
+      length: site.name.length,
+      declares: site.declares,
+    }));
+}
+
+const IDENT = '[A-Za-z_][A-Za-z0-9_]*';
+const PATH = `${IDENT}(?:::${IDENT})*`;
+/** `param language: Language = ` with an optional partial member. */
+const PARAM_DEFAULT = new RegExp(
+  `\\bparam\\s+${IDENT}\\s*:\\s*(${PATH})\\s*=\\s*(?:${IDENT})?$`
+);
+/** `Reviewer(language: Language.Go, ` — a step's open argument list. */
+const STEP_NAMES = new RegExp(
+  `(${PATH})\\(\\s*((?:${IDENT}\\s*:\\s*[A-Za-z0-9_.:]+\\s*,\\s*)*)(?:${IDENT})?$`
+);
+/** `Reviewer(rigor: ` — a step argument's value. */
+const STEP_VALUE = new RegExp(
+  `(${PATH})\\(\\s*(?:${IDENT}\\s*:\\s*[A-Za-z0-9_.:]+\\s*,\\s*)*(${IDENT})\\s*:\\s*(?:${IDENT})?$`
+);
+
+function memberItems(
+  enumWritten: string,
+  members: readonly { readonly name: string; readonly value: string | null }[]
+): CompletionItem[] {
+  return members.map((member) => ({
+    label: `${enumWritten}.${member.name}`,
+    kind: CompletionItemKind.EnumMember,
+    detail: member.value === null ? 'member' : `= ${member.value}`,
+  }));
+}
+
+/**
+ * Persona parameters (ADR-043): after `param p: E = ` the members of E; in a
+ * workflow step `Reviewer(` the parameters it leaves open; after `name: ` in
+ * one, the members of that parameter's enum. Null anywhere else.
+ */
+export function paramCompletions(
+  program: AST.Program | undefined,
+  textBeforeCursor: string,
+  offset: number
+): CompletionItem[] | null {
+  if (!program) return null;
+  const scopes = indexProgramScopes(program.statements);
+  const scope = scopeAtOffset(scopes, program, offset);
+
+  const defaulted = PARAM_DEFAULT.exec(textBeforeCursor);
+  if (defaulted !== null) {
+    const written = defaulted[1]!;
+    const resolved = resolveDeclarationName(scope, written.split('::'));
+    const declaration = resolved.ok ? resolved.entry.declaration : null;
+    if (declaration?.kind !== 'EnumDeclaration') return null;
+    return memberItems(
+      written,
+      declaration.members.map((member) => ({
+        name: member.name.name,
+        value:
+          member.initializer === null ? null : safeSource(member.initializer),
+      }))
+    );
+  }
+
+  const value = STEP_VALUE.exec(textBeforeCursor);
+  const names = value === null ? STEP_NAMES.exec(textBeforeCursor) : null;
+  const match = value ?? names;
+  if (match === null) return null;
+  const persona = stepPersona(
+    {
+      kind: 'WorkflowPersonaRef',
+      ref: {
+        kind: 'PersonaReference',
+        ref: {
+          type: 'id',
+          id: { kind: 'Identifier', name: match[1]!, span: program.span },
+        },
+        span: program.span,
+      },
+      arguments: [],
+      span: program.span,
+    } as AST.WorkflowPersonaRef,
+    scope
+  );
+  if (persona === null) return null;
+  const after = folded(program);
+  const effective = after === null ? null : effectiveOf(after, persona);
+  if (effective == null) return null;
+  const open = effective.params.filter((param) => param.fixed === null);
+  if (open.length === 0) return null;
+
+  if (value !== null) {
+    const param = open.find((entry) => entry.name === value[2]);
+    if (param === undefined || param.enumKey === null) return null;
+    return memberItems(
+      param.enumKey,
+      param.members.map((member) => ({
+        name: member.name,
+        value: member.value === null ? null : JSON.stringify(member.value),
+      }))
+    );
+  }
+  const bound = new Set(
+    [...(names![2] ?? '').matchAll(new RegExp(`(${IDENT})\\s*:`, 'g'))].map(
+      (found) => found[1]
+    )
+  );
+  return open
+    .filter((param) => !bound.has(param.name))
+    .map((param) => ({
+      label: param.name,
+      kind: CompletionItemKind.Variable,
+      insertText: `${param.name}: `,
+      detail: `${param.enumKey ?? '?'}${param.default === null ? ' — required' : ` — default ${param.enumKey ?? '?'}.${param.default}`}`,
     }));
 }

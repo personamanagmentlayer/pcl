@@ -65,6 +65,17 @@ const inputProperty = (what: string) =>
   }) as const;
 
 /**
+ * A persona's arguments (ADR-043 D5): the member each parameter takes, by
+ * name. Checked by the runtime's one validator — exact member names, nothing
+ * unknown, nothing missing — before any model call.
+ */
+const argsProperty = {
+  type: 'object',
+  description:
+    'The member each persona parameter takes, by name, e.g. {"language": "Python"}: the exact name of a member of the enum the parameter is declared with',
+} as const;
+
+/**
  * PCL-specific MCP Server
  *
  * Registers PCL personas, teams, and workflows as MCP tools
@@ -174,13 +185,18 @@ export class PclServer extends PclMcpServer {
           properties: {
             persona: nameProperty('persona'),
             input: inputProperty('persona'),
+            args: argsProperty,
           },
           required: ['persona', 'input'],
         },
         annotations: invokes,
       },
       async (args) =>
-        this.executePersona(args.persona as string, args.input as string)
+        this.executePersona(
+          args.persona as string,
+          args.input as string,
+          args.args as Record<string, unknown> | undefined
+        )
     );
 
     this.registerTool(
@@ -212,13 +228,27 @@ export class PclServer extends PclMcpServer {
           properties: {
             workflow: nameProperty('workflow'),
             input: inputProperty('workflow'),
+            input_json: {
+              type: 'string',
+              description:
+                'The input as a JSON document, for a workflow whose input: is not a string — checked whole against that type before step 1. Give input or input_json, not both',
+              minLength: 1,
+              maxLength: MAX_INPUT,
+            },
+            args: argsProperty,
           },
-          required: ['workflow', 'input'],
+          required: ['workflow'],
         },
         annotations: invokes,
       },
       async (args, context) =>
-        this.runWorkflow(args.workflow as string, args.input as string, context)
+        this.runWorkflow(
+          args.workflow as string,
+          args.input as string | undefined,
+          args.input_json as string | undefined,
+          args.args as Record<string, unknown> | undefined,
+          context
+        )
     );
   }
 
@@ -227,15 +257,22 @@ export class PclServer extends PclMcpServer {
    */
   private async executePersona(
     name: string,
-    input: string
+    input: string,
+    args: Readonly<Record<string, unknown>> | undefined
   ): Promise<McpToolCallResult> {
-    if (!this.runtime.getPersona(name)) {
+    // A persona with parameters has no instance under its own name (ADR-043).
+    if (!this.runtime.hasPersona(name)) {
       return failure(`Persona not found: ${name}`);
     }
     const activated = this.runtime.activate(name);
     if (!activated.ok) return failure(activated.error.message);
 
-    const result = await this.runtime.send(name, input);
+    const result = await this.runtime.send(
+      name,
+      input,
+      {},
+      args === undefined ? {} : { args }
+    );
     if (!result.ok) return failure(result.error.message);
 
     // The runtime answers a persona with no provider by a placeholder. Handing
@@ -271,15 +308,32 @@ export class PclServer extends PclMcpServer {
    */
   private async runWorkflow(
     name: string,
-    input: string,
+    input: string | undefined,
+    inputJson: string | undefined,
+    args: Readonly<Record<string, unknown>> | undefined,
     context: ToolCallContext
   ): Promise<McpToolCallResult> {
     if (!this.runtime.getWorkflow(name)) {
       return failure(`Workflow not found: ${name}`);
     }
-    const result = await this.runtime.runWorkflow(name, input, {
+    if ((input === undefined) === (inputJson === undefined)) {
+      return failure(
+        `workflow_run takes input (a string) or input_json (a JSON document), exactly one`
+      );
+    }
+    let value: unknown = input;
+    if (inputJson !== undefined) {
+      try {
+        value = JSON.parse(inputJson);
+      } catch {
+        // The document is the caller's data: it is never echoed.
+        return failure('input_json is not a JSON document');
+      }
+    }
+    const result = await this.runtime.runWorkflow(name, value, {
       signal: context.signal,
       ...(this.workspace !== undefined ? { workspace: this.workspace } : {}),
+      ...(args !== undefined ? { args } : {}),
     });
     if (!result.ok) return failure(result.error.message);
     return text(
@@ -311,13 +365,27 @@ export class PclServer extends PclMcpServer {
    * Get detailed persona information
    */
   private getPersonaInfo(name: string): McpToolCallResult {
-    const persona = this.runtime.getPersona(name);
+    const persona =
+      this.runtime.getPersona(name) ??
+      this.runtime.getPersonaInstances(name)[0];
     if (!persona) return failure(`Persona not found: ${name}`);
 
     const state = persona.getState();
+    const params = this.runtime.getPersonaParameters(
+      persona.getParams()?.persona ?? name
+    );
     return text(
       [
         `**Persona**: ${state.name}`,
+        ...(params === null
+          ? []
+          : [
+              ...params.parameters.map(
+                (spec) =>
+                  `**Parameter**: ${spec.name}: ${spec.type} (${spec.class}) — ${[...spec.members.keys()].join(' | ')}${spec.default === null ? ', required' : `, default ${spec.default}`}`
+              ),
+              `**Variants**: ${params.instances.join(', ')}`,
+            ]),
         `**Status**: ${state.active ? 'Active' : 'Inactive'}`,
         `**Intent**: ${state.config.intent || 'N/A'}`,
         `**Tone**: ${state.config.tone}`,

@@ -186,6 +186,7 @@ export type PersonaMember =
   | HookDeclaration
   | RiskDeclaration
   | ConstDeclaration
+  | ParamDeclaration
   | ImperativeMember;
 
 /**
@@ -496,6 +497,13 @@ export interface CapabilityField extends ASTNode {
   readonly name: Identifier;
   readonly type: TypeNode;
   readonly optional: boolean;
+  /**
+   * `fn search(region: Region = region)`: the persona parameter this input
+   * field is bound to (ADR-043 D3) — removed from the tool schema the model
+   * sees, and supplied by the runtime from the call's binding. Null for a
+   * field the model produces.
+   */
+  readonly bound: Identifier | null;
 }
 
 /**
@@ -1235,6 +1243,21 @@ export interface WorkflowGateExpr extends ASTNode {
 export interface WorkflowPersonaRef extends ASTNode {
   readonly kind: 'WorkflowPersonaRef';
   readonly ref: PersonaReference;
+  /**
+   * `Reviewer(language: input.language, rigor: Rigor.Audit)`: the persona's
+   * parameters this step binds (ADR-043 D7). Empty for a bare step.
+   */
+  readonly arguments: readonly WorkflowStepArgument[];
+}
+
+/**
+ * One `name: value` of a workflow step (ADR-043 D7): the value is a member of
+ * the parameter's enum, or `input.<field>` whose declared type is that enum.
+ */
+export interface WorkflowStepArgument extends ASTNode {
+  readonly kind: 'WorkflowStepArgument';
+  readonly name: Identifier;
+  readonly value: Expression;
 }
 
 export interface WorkflowSequenceExpr extends ASTNode {
@@ -1540,6 +1563,32 @@ export interface FunctionDeclaration extends ASTNode {
 // ─────────────────────────────────────────────────────────────────────────────
 //                           Variable Declaration
 // ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `param language: Language = Language.TypeScript` — a persona parameter
+ * (ADR-043 D1): a name whose value is a member of a declared `enum`, chosen
+ * by the caller among the members the file declares. The caller names a
+ * member; the prompt receives its declared value, by the fold of ADR-042.
+ *
+ * Nothing in the grammar writes into a parameter: only a call binds it. The
+ * type is an `enum` (`E_SEMANTIC_149`), the default a member reference or
+ * nothing (a required parameter). Declared in a persona body only
+ * (`E_SEMANTIC_152`); a descendant fixes an inherited one with a `const` of
+ * the same name and enum.
+ */
+export interface ParamDeclaration extends ASTNode {
+  readonly kind: 'ParamDeclaration';
+  readonly id: Identifier;
+  /**
+   * As written: a reference that must name an `enum`. Any other type is kept
+   * so the parameter's read sites do not cascade into unknown names, and
+   * refused once — by the parser when its form proves it (a literal union),
+   * by the analyzer when the name resolves to something else.
+   */
+  readonly type: TypeNode;
+  /** A member reference of the parameter's enum, or null when required. */
+  readonly default: Expression | null;
+}
 
 /**
  * `const Company = "Acme"`, `const Rounds: Int = 3` — a name for a value

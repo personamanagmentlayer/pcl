@@ -2873,6 +2873,195 @@ and Markdown targets carry the folded values; Markdown lists the constants and
 `pcl explain` states each constant a persona sees and what each folded
 property read.
 
+### Persona parameters (`param`)
+
+A persona constant is fixed when the file is written; a descendant changes it
+by being another persona. A **parameter** (ADR-043) is a choice made **per
+call**: one persona template, run as several named agents.
+
+```pcl
+enum Language { TypeScript = "TypeScript", Python = "Python", Go = "Go" }
+enum Rigor { Quick = "a quick pass", Audit = "a line-by-line audit" }
+
+persona Reviewer {
+  param language: Language = Language.TypeScript
+  param rigor: Rigor = Rigor.Quick
+  intent: `Review ${language} code with ${rigor}`
+}
+```
+
+A caller **names a member**; the prompt receives the member's **declared
+value**. `send("Reviewer", text, {}, { args: { language: "Python", rigor:
+"Audit" } })` runs with the intent `Review Python code with a line-by-line
+audit`. No text the caller supplies ever reaches a prompt: the set of prompts a
+persona can run is the finite list its enums declare, built and checked at
+compile time — a parameter is a choice, never an input. A value that should
+come from the caller as free text is not a parameter.
+
+**Declaration.** `param name: Enum` or `param name: Enum = Enum.Member`, in a
+persona body and nowhere else. Its type is an enum
+([E_SEMANTIC_149](ERROR-CODES.md#e_semantic_149-parameter-not-an-enum)) — a
+`String`, a literal union or a shape is refused; its default is a member of
+that enum ([E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch)). Several
+names, no type, a default that is not a member reference, a reserved word as
+the name, `override param`, and a `param` in a team, a workflow, a skill, an
+interface, a router, a module or at the top of a file are
+[E_SEMANTIC_152](ERROR-CODES.md#e_semantic_152-parameter-misplaced).
+`param` is contextual: `param: …` is a property. A parameter shares the names
+of the persona's constants
+([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)), and
+one nothing reads is
+[E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-constant-nothing-reads).
+
+**Where a parameter is read.** A runtime choice may change what a persona
+**says**, never what it may **do**. A parameter is read in an **identity
+site** — `intent`, `tone`, `depth`, `verbosity`, `output_format` — bare or in
+a template, directly or through a persona constant that reads it; or it is
+**bound to a capability argument** (below). Anywhere else — `description`,
+`provider`, `model`, a bound, a constraint, an ARAL section, any other
+setting — is
+[E_SEMANTIC_150](ERROR-CODES.md#e_semantic_150-parameter-read-outside-identity).
+Every variant of a persona therefore has the same tools, access policy,
+approvals, contract, risk floor, lock, provider and cost bound, by
+construction.
+
+**Fixing a parameter.** A descendant narrows a choice with a constant naming
+one of the enum's members; the descendant has no parameter of that name left:
+
+```pcl
+enum Language { TypeScript = "TypeScript", Python = "Python" }
+
+persona Reviewer {
+  param language: Language = Language.TypeScript
+  intent: `Review ${language} code`
+}
+
+persona PythonReviewer extends Reviewer {
+  const language = Language.Python
+}
+```
+
+A plain value or another enum's member is refused
+([E_SEMANTIC_130](ERROR-CODES.md#e_semantic_130-redefinition-changes-the-shape));
+a descendant never reopens a choice its ancestor fixed, nor redeclares one as
+a `param` (E_SEMANTIC_104).
+
+#### Identity parameters and variants
+
+A parameter read in an identity site is an **identity parameter**: each
+combination of their members is a **variant**, with its own prompt and its own
+instance, named by its members — `Reviewer[language=Python,rigor=Audit]`, in
+declaration order. Every variant is built when the program is loaded, never
+on first use, so a variant that would not compile is refused at load, not
+mid-conversation. Variants are **isolated**: each keeps its own conversation
+memory, and nothing said to `Reviewer[language=Python,…]` reaches
+`Reviewer[language=Go,…]`.
+
+A persona may have at most **64** variants — the product of its identity
+parameters' enum sizes — and at most 4 194 304 characters of identity text
+across all of them, computed before any is built
+([E_SEMANTIC_151](ERROR-CODES.md#e_semantic_151-persona-variant-limit)).
+
+#### Bound capability arguments
+
+A parameter read **only** as a capability argument is a **function
+parameter**: it creates no variant, and every call shares one instance and one
+memory. The argument is bound with `= name`:
+
+```pcl
+// ⛔ compiles only inside a project that holds capabilities/search.ts;
+// `pcl check` reports E_SEMANTIC_061 otherwise.
+enum Region { Eu = "eu", Us = "us" }
+
+persona Analyst {
+  param region: Region = Region.Eu
+  intent: "Answer from the sales archive"
+  fn search(query: String, region: Region = region) -> { hits: Array<String> }
+}
+```
+
+A bound argument is **withheld from the model**: the tool schema the model sees
+has `query` and no `region`, the runtime supplies the member's declared value
+(`"eu"`) on every call, and a model that sends `region` itself is refused as an
+unknown field. The bound argument's type is the parameter's enum; it is never
+optional, never a governed type (`Path`, `Url`, `Endpoint`, `Host`, `Port`,
+`Protocol`, `Resource<K>`, `Topic` — those are decided by the access policy),
+and never in a `fn` outside a persona
+([E_SEMANTIC_153](ERROR-CODES.md#e_semantic_153-parameter-argument-mismatch)).
+A parameter read both in an identity site and as a bound argument is an
+identity parameter.
+
+#### Calling a persona with parameters
+
+Every entry validates the arguments against the closed set **before** any
+model call, memory write or audit intent: `send`, `sendVia` (after the router
+has chosen), `sendToTeam`, `runWorkflow`'s `args`, a workflow step, and
+`PersonaInstance.process`'s `arguments`. An argument is the **exact name** of a
+member — `"Python"`, never `"python"`, `" Python"` or the member's value; an
+unknown parameter and a missing required one are refused. The refusal is a
+`PersonaArgumentError` (`ARGUMENT_REFUSED`), journalled as
+`persona:args-refused`, naming the persona, the parameter and its enum — never
+the value received. Each accepted call emits `persona:variant-selected` with
+the instance key and the digest of the prompt applied.
+
+A **team**, a fusion judge and `agent(P)` run a member with its defaults; a
+member whose parameter has no default is E_SEMANTIC_153.
+
+#### Parameters in a workflow
+
+A persona step binds parameters by name, with a member of the parameter's
+enum or with a field of the workflow's input declared with that enum:
+
+```pcl
+enum Language { TypeScript = "TypeScript", Python = "Python" }
+enum Rigor { Quick = "a quick pass", Audit = "a line-by-line audit" }
+
+persona Reviewer {
+  param language: Language = Language.TypeScript
+  param rigor: Rigor = Rigor.Quick
+  intent: `Review ${language} code with ${rigor}`
+}
+
+workflow Review {
+  input: { language: Language, code: String }
+  steps: Reviewer(language: input.language, rigor: Rigor.Audit)
+}
+```
+
+An `input.field` argument carries the field's **value** at run time
+(`"Python"`), mapped back to its member — the enum's values are distinct, so
+the mapping is one to one. What a step leaves open is taken from the run's
+`args`, then from the defaults. A string, another enum's member, an optional
+or differently typed input field, an unknown parameter, a parameter bound
+twice or one a descendant fixed is E_SEMANTIC_153. Every step's arguments are
+checked before step 1 runs.
+
+**A workflow's input is checked whole.** Before step 1, `runWorkflow` checks
+the input against the declared `input:` type — every field, recursively:
+scalars, literals, enums, unions, intersections, arrays, tuples, object types
+and `type` aliases. A missing field, a value of another type, a value outside
+an enum and an undeclared field are refused with a `WorkflowInputRefusedError`
+(`WORKFLOW_INPUT_REFUSED`) naming each path and the expected type, never the
+value. A declared type no value can be checked against is
+[E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape).
+
+#### Hot swap
+
+Replacing a persona with parameters keeps the instances whose key survives —
+their memory included — creates the new keys empty, and retires the keys that
+disappear: their state is kept by `Runtime.getRetiredInstances()`, for an
+operator to restore or hand over, never dropped in silence. A swap that would
+turn an identity parameter into a function parameter, or back, is refused: it
+would change whether existing callers share a memory.
+
+**In a document.** JSON and YAML write a persona's parameters under `params:`
+(`params: { language: { type: Language, default: Language.TypeScript } }`), a
+bound argument in a capability's `input:` as `'"eu" | "us" = region'`, and a step's
+arguments under `args:` (`args: { language: "input.language" }`) — see
+[PERSONA-FORMATS.md](PERSONA-FORMATS.md). The prompt target writes one section
+per variant, TypeScript one typed selector per persona, Markdown a parameter
+table and the purpose of each variant.
+
 ### The language boundary
 
 PCL accepts a construct when its **worst-case cost** and its **observable

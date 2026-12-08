@@ -14,7 +14,10 @@
  * value reads it — bare, by path, inside `${…}`. A persona constant and every
  * redefinition of it down the inheritance chain designate one declaration,
  * the furthest ancestor's: renaming it renames the redefinitions and their
- * reads.
+ * reads. A persona parameter (ADR-043) is one of those names: its sites are
+ * its declaration, its reads in identity texts, the `fn` arguments bound to
+ * it, the constant a descendant fixes it with, and the argument names of the
+ * workflow steps that bind it.
  */
 
 import {
@@ -37,11 +40,14 @@ import {
   type ScopedNode,
 } from '../compose/scope';
 
+/** What a site designates: a declaration of a scope, or a persona parameter. */
+export type SiteDeclaration = ScopedNode | AST.ParamDeclaration;
+
 /** One identifier of the file and what it designates. */
 export interface NameSite {
   readonly span: Span;
   readonly name: string;
-  readonly declaration: ScopedNode;
+  readonly declaration: SiteDeclaration;
   /** True for the declaration's own name, false for a reference to it. */
   readonly declares: boolean;
 }
@@ -62,18 +68,22 @@ const NAMED_DECLARATIONS: ReadonlySet<string> = new Set([
   'ConstDeclaration',
 ]);
 
-/** Persona constants by name, each as the declaration its family shares. */
-type PersonaConstants = ReadonlyMap<string, AST.ConstDeclaration>;
+/** A persona's own names: its constants and its parameters. */
+export type PersonaName = AST.ConstDeclaration | AST.ParamDeclaration;
+
+/** Persona names by name, each as the declaration its family shares. */
+type PersonaNames = ReadonlyMap<string, PersonaName>;
 
 /**
- * The constants a persona sees — its ancestors' and its own — each mapped
- * to the **furthest** ancestor's declaration of that name: a redefinition
- * is the same parameter, given another value.
+ * The constants and parameters a persona sees — its ancestors' and its own —
+ * each mapped to the **furthest** ancestor's declaration of that name: a
+ * redefinition is the same name given another value, and the constant that
+ * fixes a parameter is that parameter.
  */
-export function personaConstants(
+export function personaNames(
   persona: AST.PersonaDeclaration,
   scopes: ProgramScopes
-): PersonaConstants {
+): PersonaNames {
   const chain: AST.PersonaDeclaration[] = [persona];
   const seen = new Set<AST.PersonaDeclaration>(chain);
   for (let current = persona; current.extends != null; ) {
@@ -88,10 +98,14 @@ export function personaConstants(
     chain.push(parent);
     current = parent;
   }
-  const roots = new Map<string, AST.ConstDeclaration>();
+  const roots = new Map<string, PersonaName>();
   for (const level of chain.reverse()) {
     for (const member of level.body.members) {
-      if (member.kind === 'ConstDeclaration' && !roots.has(member.id.name)) {
+      if (
+        (member.kind === 'ConstDeclaration' ||
+          member.kind === 'ParamDeclaration') &&
+        !roots.has(member.id.name)
+      ) {
         roots.set(member.id.name, member);
       }
     }
@@ -183,12 +197,17 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
   const constant = (
     identifier: AST.Identifier,
     scope: Scope,
-    persona: PersonaConstants | null
+    persona: PersonaNames | null
   ): void => {
     const own = persona?.get(identifier.name);
     const declaration =
       own ?? lookupBare(scope, identifier.name)?.entry.declaration;
-    if (declaration?.kind !== 'ConstDeclaration') return;
+    if (
+      declaration?.kind !== 'ConstDeclaration' &&
+      declaration?.kind !== 'ParamDeclaration'
+    ) {
+      return;
+    }
     sites.push({
       span: identifier.span,
       name: identifier.name,
@@ -201,7 +220,7 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
   const value = (
     node: AST.Expression,
     scope: Scope,
-    persona: PersonaConstants | null
+    persona: PersonaNames | null
   ): void => {
     switch (node.kind) {
       case 'Identifier':
@@ -254,10 +273,29 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
 
   /** A persona's body: its constants and their reads resolve first in it. */
   const personaBody = (persona: AST.PersonaDeclaration, scope: Scope): void => {
-    const constants = personaConstants(persona, scopes);
+    const constants = personaNames(persona, scopes);
     visit([persona.extends, persona.implements, persona.requires], scope);
     for (const member of persona.body.members) {
       switch (member.kind) {
+        case 'ParamDeclaration':
+          sites.push({
+            span: member.id.span,
+            name: member.id.name,
+            declaration: constants.get(member.id.name) ?? member,
+            declares: true,
+          });
+          visit(member.type, scope);
+          if (member.default !== null) visit(member.default, scope);
+          break;
+        case 'MethodDeclaration':
+          // `fn f(x: E = p)`: the argument bound to parameter p.
+          for (const parameter of member.parameters) {
+            if (parameter.initializer?.kind === 'Identifier') {
+              constant(parameter.initializer, scope, constants);
+            }
+          }
+          visit(member, scope);
+          break;
         case 'ConstDeclaration':
           sites.push({
             span: member.id.span,
@@ -278,6 +316,24 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
         default:
           visit(member, scope);
       }
+    }
+  };
+
+  /** `Reviewer(language: …)`: each argument names a parameter of the step's persona. */
+  const stepArguments = (step: AST.WorkflowPersonaRef, scope: Scope): void => {
+    if (step.arguments.length === 0) return;
+    const persona = stepPersona(step, scope);
+    if (persona === null) return;
+    const names = personaNames(persona, scopes);
+    for (const argument of step.arguments) {
+      const declaration = names.get(argument.name.name);
+      if (declaration?.kind !== 'ParamDeclaration') continue;
+      sites.push({
+        span: argument.name.span,
+        name: argument.name.name,
+        declaration,
+        declares: false,
+      });
     }
   };
 
@@ -368,7 +424,9 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
         break;
       }
       case 'WorkflowPersonaRef': {
-        const ref = (node as AST.WorkflowPersonaRef).ref.ref;
+        const step = node as AST.WorkflowPersonaRef;
+        stepArguments(step, scope);
+        const ref = step.ref.ref;
         if (ref.type === 'qualified') {
           const head = lookupBare(scope, ref.path.parts[0]!.name);
           resolvePath(
@@ -415,6 +473,21 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
   return sites;
 }
 
+/** The persona a workflow step names, as the scope rule resolves it. */
+export function stepPersona(
+  step: AST.WorkflowPersonaRef,
+  scope: Scope
+): AST.PersonaDeclaration | null {
+  const ref = step.ref.ref;
+  const path =
+    ref.type === 'qualified'
+      ? ref.path.parts.map((part) => part.name)
+      : (ref.type === 'id' ? ref.id : ref.persona).name.split('::');
+  const resolved = resolveDeclarationName(scope, path);
+  const declaration = resolved.ok ? resolved.entry.declaration : null;
+  return declaration?.kind === 'PersonaDeclaration' ? declaration : null;
+}
+
 function contains(span: Span, offset: number): boolean {
   return offset >= span.start.offset && offset <= span.end.offset;
 }
@@ -439,7 +512,7 @@ export function sitesOfDeclarationAt(
 /** The site of a declaration's own name. */
 export function declarationSite(
   program: AST.Program,
-  declaration: ScopedNode
+  declaration: SiteDeclaration
 ): NameSite | null {
   return (
     nameSites(program).find(
@@ -529,7 +602,10 @@ export function scopeHover(
   offset: number
 ): string | null {
   const site = siteAt(program, offset);
-  if (site === null) return null;
+  // A persona parameter is described by `namedValueHover`.
+  if (site === null || site.declaration.kind === 'ParamDeclaration') {
+    return null;
+  }
   const scopes = indexProgramScopes(program.statements);
   const key = scopes.keyOf(site.declaration) ?? declaredName(site.declaration);
   if (key === null || key === undefined) return null;

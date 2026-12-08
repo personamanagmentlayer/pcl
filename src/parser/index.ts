@@ -40,6 +40,7 @@ import {
 } from '../types';
 import {
   constFormRefusal,
+  paramFormRefusal,
   decoratorRefusal,
   nestedPersonaRefusal,
   personaLiteralRefusal,
@@ -58,6 +59,19 @@ const ANGLE_REMAINDER: ReadonlyMap<TokenType, TokenType> = new Map([
   [TokenType.GT_EQ, TokenType.EQ],
   [TokenType.GT_GT_EQ, TokenType.GT_EQ],
 ]);
+
+/**
+ * `E.Member` or `M::E.Member`: the only spelling of a parameter's default
+ * (ADR-043 D1). Which enum it names is the analyzer's to decide.
+ */
+function isMemberReference(expression: AST.Expression): boolean {
+  return (
+    expression.kind === 'MemberExpression' &&
+    !expression.optional &&
+    (expression.object.kind === 'Identifier' ||
+      expression.object.kind === 'QualifiedIdentifier')
+  );
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              PARSER OPTIONS
@@ -200,6 +214,8 @@ export class Parser {
   private comments: AST.Comment[] = [];
   /** The persona whose body is being read, for E_SEMANTIC_126. */
   private enclosingPersona: string | null = null;
+  /** How many `module { }` bodies enclose the statement being read. */
+  private moduleDepth = 0;
   /**
    * True at the top level of a `while`/`until`/`for` loop bound, where `::`
    * after the condition is the composition operator (ADR-041 A4). Any
@@ -357,6 +373,16 @@ export class Parser {
       isIdentifier(this.peekNext()!)
     ) {
       return this.parseCapabilityDeclaration(decorators, modifiers);
+    }
+
+    // `param x: E` outside a persona body (ADR-043 D2): a file or a module
+    // declares no parameter — it has no prompt of its own to vary.
+    if (this.isParamStart()) {
+      this.refuseDanglingDecorators(decorators);
+      this.refuseDanglingModifiers(modifiers, 'param');
+      return this.refuseMisplacedParam(
+        this.moduleDepth > 0 ? 'a module body' : 'the top level of a file'
+      );
     }
 
     // `router Support { … }` — contextual for the same reason, and with the
@@ -708,6 +734,117 @@ export class Parser {
     };
   }
 
+  /**
+   * `param` then a name: a persona parameter (ADR-043 D1). Contextual — the
+   * word is not reserved — and unambiguous: a property named `param` is
+   * followed by `:`, `?` or `=`, never by a name.
+   */
+  private isParamStart(): boolean {
+    const token = this.peek();
+    if (token.type !== TokenType.IDENTIFIER || token.value !== 'param') {
+      return false;
+    }
+    const next = this.peekNext();
+    return (
+      next !== undefined &&
+      (isIdentifier(next) || next.type === TokenType.KEYWORD)
+    );
+  }
+
+  /**
+   * `param Name: Enum [= Enum.Member]` (ADR-043 D1). Each form a parameter
+   * does not take is refused where it is seen (E_SEMANTIC_152); a type
+   * whose form proves it is no enum reference — a literal union, a shape —
+   * is refused here too (E_SEMANTIC_149). The declaration is kept whenever
+   * it has a name and a type, so its read sites do not cascade.
+   */
+  private parseParamDeclaration(
+    modifiers: readonly AST.Modifier[]
+  ): AST.ParamDeclaration | null {
+    const start = this.peek().span.start;
+    this.advance(); // `param`
+
+    const reserved = this.check(TokenType.KEYWORD);
+    const id = this.parseIdentifier();
+    if (reserved) {
+      this.refuse(paramFormRefusal('reserved-word', id.name, id.span));
+    }
+    const marker = modifiers.find((modifier) => modifier.type === 'override');
+    if (marker !== undefined) {
+      this.refuse(paramFormRefusal('override', id.name, marker.span));
+    }
+
+    if (this.check(TokenType.COMMA)) {
+      const extraStart = this.peek().span.start;
+      while (this.match(TokenType.COMMA)) this.parseIdentifier();
+      this.refuse(
+        paramFormRefusal(
+          'several',
+          id.name,
+          this.makeSpan(extraStart, this.previous().span.end)
+        )
+      );
+    }
+
+    if (!this.match(TokenType.COLON)) {
+      if (this.match(TokenType.EQ)) this.parseExpression();
+      this.consumeOptionalSemicolon();
+      this.refuse(
+        paramFormRefusal(
+          'no-type',
+          id.name,
+          this.makeSpan(start, this.previous().span.end)
+        )
+      );
+      return null;
+    }
+    const type = this.parseType();
+    if (type.kind !== 'TypeReference') {
+      this.refuse({
+        kind: 'param-form',
+        code: ErrorCode.SEMANTIC_PARAM_NOT_AN_ENUM,
+        message: `Parameter '${id.name}' is typed ${type.kind === 'UnionType' ? 'with a union' : 'with a type'} that is not an enum`,
+        suggestion:
+          'declare `enum E { … }` of the allowed values: a parameter chooses among declared values — enum E { A = "a", B = "b" } then param ' +
+          `${id.name}: E`,
+        span: type.span,
+      });
+    }
+
+    let defaultValue: AST.Expression | null = null;
+    if (this.match(TokenType.EQ)) {
+      const written = this.parseExpression();
+      if (isMemberReference(written)) {
+        defaultValue = written;
+      } else {
+        this.refuse(paramFormRefusal('default-form', id.name, written.span));
+      }
+    }
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'ParamDeclaration',
+      id,
+      type,
+      default: defaultValue,
+      span: this.makeSpan(start, this.previous().span.end),
+    };
+  }
+
+  /**
+   * `param` in a body that declares no parameter (ADR-043 D2): parsed whole,
+   * so the rest of the body reads, then refused where it is written
+   * (E_SEMANTIC_152) and dropped.
+   */
+  private refuseMisplacedParam(body: string): null {
+    const declaration = this.parseParamDeclaration([]);
+    const span = declaration?.span ?? this.previous().span;
+    this.refuse(
+      paramFormRefusal('misplaced', declaration?.id.name ?? '', span, body)
+    );
+    return null;
+  }
+
   // ─────────────────────────────────────────────────────────────────────────────
   //                           Declaration Parsing
   // ─────────────────────────────────────────────────────────────────────────────
@@ -827,7 +964,13 @@ export class Parser {
     this.refuseUncarriedDecorators(decorators, member);
     // A nested persona carries its modifiers into a declaration refused whole
     // (E_SEMANTIC_126); reporting them again would be a cascade.
-    if (before !== 'persona') {
+    if (before === 'param' && member?.kind === 'ParamDeclaration') {
+      // `override` was refused by the parameter itself, in its own words.
+      this.refuseDanglingModifiers(
+        modifiers.filter((modifier) => modifier.type !== 'override'),
+        before
+      );
+    } else if (before !== 'persona') {
       this.refuseUncarriedModifiers(modifiers, member, before);
     }
     return member;
@@ -873,6 +1016,11 @@ export class Parser {
     decorators: AST.Decorator[],
     modifiers: AST.Modifier[]
   ): AST.PersonaMember | null {
+    // A persona parameter (ADR-043 D1). `override` is refused by the
+    // parameter itself (E_SEMANTIC_152): a parameter is never redeclared.
+    if (this.isParamStart()) {
+      return this.parseParamDeclaration(modifiers);
+    }
     // A persona constant: a parameter a descendant may redefine, `override`
     // optional (ADR-042 D4). It carries its modifiers, so `override` is not
     // refused as dangling.
@@ -1521,6 +1669,9 @@ export class Parser {
         name,
         type,
         optional,
+        // A block names what the model produces; only a persona `fn` binds
+        // an argument to a parameter (ADR-043 D3).
+        bound: null,
         span: this.makeSpan(fieldStart, this.previous().span.end),
       });
       if (!this.match(TokenType.COMMA)) this.consumeOptionalSemicolon();
@@ -2642,6 +2793,7 @@ export class Parser {
   private parseTeamMemberAfter(
     decorators: AST.Decorator[]
   ): AST.TeamMember | null {
+    if (this.isParamStart()) return this.refuseMisplacedParam('a team body');
     if (this.isImperativeMemberStart()) {
       return this.parseImperativeMember(decorators, 'a team body');
     }
@@ -2922,6 +3074,10 @@ export class Parser {
         this.refuseMisplacedConst('a router body');
         continue;
       }
+      if (this.isParamStart()) {
+        this.refuseMisplacedParam('a router body');
+        continue;
+      }
 
       if (this.checkContextual('rules', TokenType.COLON)) {
         this.advance(); // `rules`
@@ -3119,6 +3275,9 @@ export class Parser {
   private parseWorkflowMemberAfter(
     decorators: AST.Decorator[]
   ): AST.WorkflowMember | null {
+    if (this.isParamStart()) {
+      return this.refuseMisplacedParam('a workflow body');
+    }
     if (this.isImperativeMemberStart()) {
       return this.parseImperativeMember(decorators, 'a workflow body');
     }
@@ -3679,6 +3838,7 @@ export class Parser {
               ref: { type: 'id', id: operand.callee },
               span: operand.callee.span,
             },
+            arguments: [],
             span: operand.callee.span,
           },
           bound,
@@ -3972,6 +4132,23 @@ export class Parser {
       return this.parseWorkflowApprovalStep(start);
     }
 
+    // `Reviewer(language: input.language)`: a persona step binding its
+    // parameters (ADR-043 D7). Named only — a positional `Reviewer(x)` stays
+    // the call refused below.
+    if (
+      isIdentifier(this.peek()) &&
+      this.isStepArgumentListAt(this.current + 1)
+    ) {
+      const ref = this.parsePersonaReference();
+      const args = this.parseStepArguments();
+      return {
+        kind: 'WorkflowPersonaRef',
+        ref,
+        arguments: args,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
+
     // Function call
     if (
       this.check(TokenType.IDENTIFIER) &&
@@ -3994,13 +4171,64 @@ export class Parser {
       };
     }
 
-    // Persona reference
+    // Persona reference — `Review::Reviewer(language: …)` binds too.
     const ref = this.parsePersonaReference();
+    if (this.isStepArgumentListAt(this.current)) {
+      const args = this.parseStepArguments();
+      return {
+        kind: 'WorkflowPersonaRef',
+        ref,
+        arguments: args,
+        span: this.makeSpan(start, this.previous().span.end),
+      };
+    }
     return {
       kind: 'WorkflowPersonaRef',
       ref,
+      arguments: [],
       span: ref.span,
     };
+  }
+
+  /** `(` then a name then `:` at `index`: a list of step arguments. */
+  private isStepArgumentListAt(index: number): boolean {
+    const open = this.tokens[index];
+    const name = this.tokens[index + 1];
+    const colon = this.tokens[index + 2];
+    return (
+      open?.type === TokenType.LPAREN &&
+      name !== undefined &&
+      (isIdentifier(name) || name.type === TokenType.KEYWORD) &&
+      colon?.type === TokenType.COLON
+    );
+  }
+
+  /**
+   * `(name: value, …)` after a persona step (ADR-043 D7). Every argument is
+   * named; which parameter it binds, and whether its value is a member of
+   * that parameter's enum, is the analyzer's to decide (E_SEMANTIC_153).
+   */
+  private parseStepArguments(): AST.WorkflowStepArgument[] {
+    this.expect(TokenType.LPAREN, 'Expected "("');
+    const args: AST.WorkflowStepArgument[] = [];
+    do {
+      if (this.check(TokenType.RPAREN)) break;
+      const argStart = this.peek().span.start;
+      const name = this.parseIdentifier();
+      this.expect(
+        TokenType.COLON,
+        'Expected ":" after a step argument name: a step binds a parameter by name, Reviewer(language: Language.Python)'
+      );
+      const value = this.parseExpression();
+      args.push({
+        kind: 'WorkflowStepArgument',
+        name,
+        value,
+        span: this.makeSpan(argStart, this.previous().span.end),
+      });
+    } while (this.match(TokenType.COMMA));
+    this.expect(TokenType.RPAREN, 'Expected ")" after the step arguments');
+    return args;
   }
 
   /**
@@ -6948,6 +7176,10 @@ export class Parser {
         this.refuseMisplacedConst('an interface body');
         continue;
       }
+      if (this.isParamStart()) {
+        this.refuseMisplacedParam('an interface body');
+        continue;
+      }
       const decorators = this.parseDecorators();
       const modifiers = this.parseModifiers();
       if (this.checkKeyword('fn')) {
@@ -7107,7 +7339,9 @@ export class Parser {
     const members: AST.SkillMember[] = [];
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-      if (this.isImperativeMemberStart()) {
+      if (this.isParamStart()) {
+        this.refuseMisplacedParam('a skill body');
+      } else if (this.isImperativeMemberStart()) {
         const member = this.parseImperativeMember([], 'a skill body');
         if (member !== null) members.push(member);
       } else if (this.checkContextual('items', TokenType.COLON)) {
@@ -7473,9 +7707,14 @@ export class Parser {
 
     this.expect(TokenType.LBRACE, 'Expected "{"');
     const body: AST.Statement[] = [];
-    while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-      const stmt = this.parseStatement();
-      if (stmt) body.push(stmt);
+    this.moduleDepth += 1;
+    try {
+      while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
+        const stmt = this.parseStatement();
+        if (stmt) body.push(stmt);
+      }
+    } finally {
+      this.moduleDepth -= 1;
     }
     this.expect(TokenType.RBRACE, 'Expected "}"');
 

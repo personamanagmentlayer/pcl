@@ -1434,6 +1434,7 @@ persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declar
 - a resource type (`Path<read>`, `Url`, …) inside a nested object or an array, or in a result: the access policy decides an argument by its field name at the top of the input, and one below it would reach the handler undecided;
 - inside a nested object, a method, an index signature, a quoted field name or `readonly`;
 - in an `input { }` / `output { }` block, a `type` or `enum` alias that resolves outside the vocabulary — through a generic alias (`Box<String>`), to a shape with a field that is not carried, or round a cycle (a recursive shape `type Node = { next?: Node }` included). The message names the alias written. The same alias in a `fn` signature is [E_SEMANTIC_065](#e_semantic_065-fn-signature-not-a-shape): one resolution, the code of the spelling.
+- a **workflow `input:`** no value can be checked against (ADR-043 D7) — a run's input is checked whole against its declared type before step 1, so the type must be one the check carries: it names a declaration that is not a type (`input: Reviewer`, `{ by: Reviewer }`). The workflow vocabulary is wider than a tool schema's: scalars, literals, enums, unions, intersections, `T[]` / `Array<T>`, tuples, object types with optional, quoted or readonly fields and an index signature, and `type` aliases — generic and recursive — of those. A name nothing declares is [E_TYPE_002](#e_type_002-unknown-type) instead, and a method in an object type is refused by the parser; neither is reported twice.
 
 Every refusal inside a nested shape names the exact path of the part at fault — `"meta.by"`, `"labels[].color"` — and, for one written inline, points at that part.
 
@@ -1932,7 +1933,7 @@ persona Reviewer {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A `const` no declaration reads (ADR-042, re-meaning the code ADR-025 D2 gave every variable). A file or module constant that is not exported and that nothing in its unit reads; a persona constant that neither the persona nor any persona extending it in the program reads. A constant of an exported persona is never reported — a descendant in another file may read it — and neither is an exported file or module constant. `let` and `var` are no longer reported here: they are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), with `const` as the fix.
+**Description**: A `const` no declaration reads (ADR-042, re-meaning the code ADR-025 D2 gave every variable). A file or module constant that is not exported and that nothing in its unit reads; a persona constant that neither the persona nor any persona extending it in the program reads. A constant of an exported persona is never reported — a descendant in another file may read it — and neither is an exported file or module constant. `let` and `var` are no longer reported here: they are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), with `const` as the fix. A persona **parameter** nothing reads (ADR-043) is refused the same way: no identity text (`intent`, `tone`, `depth`, `verbosity`, `output_format`) and no bound capability argument of the persona, nor of a persona extending it in the program, reads it — except for an exported persona, whose descendants elsewhere may. A name read where its read is refused — a constant whose own value is refused, a persona constant in a constraint ([E_SEMANTIC_147](#e_semantic_147-persona-constant-out-of-property)), a parameter outside an identity site ([E_SEMANTIC_150](#e_semantic_150-parameter-read-outside-identity)), the other names of a template refused for one of them — is reported once, by that refusal, and not also as unread. A constant read only by another constant nothing reads is still unread.
 
 **Example**:
 
@@ -2867,7 +2868,7 @@ type Pair = Box<String, Int>   // ⛔ E_SEMANTIC_103: 'Box' takes 1 type argumen
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A persona declares one property twice — under one spelling (`tone` twice), or under both spellings of a setting that has two (`max_tokens` and `maxTokens`, `output_format` and `outputFormat`, `max_capability_rounds` and `maxCapabilityRounds`); reported at the second name. It compiled silently, and which of the two values won depended on who read the file: the runtime kept the last, a document export kept the snake_case one and dropped the other. A **skill** member written twice — `description`, `instructions`, `items`, `category`, `tools`, `dependencies`, `examples` or `verify { }` (not `constraints { }`, which every reader composes) — is refused the same way: two `instructions:` reached the compiled prompt twice and the executed one once, and two `items:` or `verify { }` kept one in every export and both at run time. Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). An `enum` is held to the same rule as the union it denotes: a member named twice (`enum C { A, B, A }`, at the second name), and two members of one value (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`, at the second value) — `C.B` would be `C.A` under another name, and a condition comparing with one would hold for the other. The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide. A **module** is held to the rule too (ADR-041 D5): a module declared twice in one scope is refused — it is not reopened, since its members and exports would be scattered and the runtime kept one copy in silence — and so is a module sharing its name with another declaration of its scope, which would make the head of a path, and an ADR-040 key `Name::tool`, mean either. Reported at the second name. An inner declaration may still reuse an outer name: it shadows it inside its module, and the two run under different keys. A **constant** (ADR-042 D2) shares the names of its scope: two `const Company` in one scope, or a `const Critic` beside a `persona Critic`, so that a path head and a name in `${…}` are never ambiguous; a persona declaring one constant twice is refused at the second name.
+**Description**: A persona declares one property twice — under one spelling (`tone` twice), or under both spellings of a setting that has two (`max_tokens` and `maxTokens`, `output_format` and `outputFormat`, `max_capability_rounds` and `maxCapabilityRounds`); reported at the second name. It compiled silently, and which of the two values won depended on who read the file: the runtime kept the last, a document export kept the snake_case one and dropped the other. A **skill** member written twice — `description`, `instructions`, `items`, `category`, `tools`, `dependencies`, `examples` or `verify { }` (not `constraints { }`, which every reader composes) — is refused the same way: two `instructions:` reached the compiled prompt twice and the executed one once, and two `items:` or `verify { }` kept one in every export and both at run time. Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). An `enum` is held to the same rule as the union it denotes: a member named twice (`enum C { A, B, A }`, at the second name), and two members of one value (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`, at the second value) — `C.B` would be `C.A` under another name, and a condition comparing with one would hold for the other. The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide. A **module** is held to the rule too (ADR-041 D5): a module declared twice in one scope is refused — it is not reopened, since its members and exports would be scattered and the runtime kept one copy in silence — and so is a module sharing its name with another declaration of its scope, which would make the head of a path, and an ADR-040 key `Name::tool`, mean either. Reported at the second name. An inner declaration may still reuse an outer name: it shadows it inside its module, and the two run under different keys. A **constant** (ADR-042 D2) shares the names of its scope: two `const Company` in one scope, or a `const Critic` beside a `persona Critic`, so that a path head and a name in `${…}` are never ambiguous; a persona declaring one constant twice is refused at the second name. A **parameter** (ADR-043 D2) shares a persona's constant names: a `param` and a `const` of one name, a parameter declared twice, and a descendant that redeclares an inherited parameter or constant as a `param` — a descendant narrows a choice with `const name = E.Member`, and never reopens or invents one.
 
 **Example**:
 
@@ -3356,7 +3357,7 @@ persona A implements Searchable, Indexable { intent: "x" }
 
 **Description**: A persona's own `fn` has the name of one it inherits — from an interface or from its `extends` parent — so it overrides it, and an override replaces the **implementation**, never the signature. A different field, type or optionality is refused; field order and a `type` alias of the same shape are not differences. The `override` marker is optional, so this check — applied with or without it — is what tells a deliberate override from a name that collides by accident. The message names both signatures and the first field that differs.
 
-A persona constant that redefines an inherited one keeps its kind the same way (ADR-042 D4): a descendant changes a constant's value, never what kind of value it is — `const language = "Python"` may redefine `const language = "TypeScript"`, `const language = 3` may not. With an annotation, the annotations are compared.
+A persona constant that redefines an inherited one keeps its kind the same way (ADR-042 D4): a descendant changes a constant's value, never what kind of value it is — `const language = "Python"` may redefine `const language = "TypeScript"`, `const language = 3` may not. With an annotation, the annotations are compared. A constant that **fixes** an inherited parameter (ADR-043 D2) is a member of the parameter's enum — `const language = Language.Python` — and nothing else: another enum's member or a plain value (`"Python"`) is refused, naming the enum the parameter chooses among.
 
 **Example**:
 
@@ -3423,7 +3424,7 @@ persona R {
 
 **Description**: `override` is optional before a persona's `fn` that redefines one it inherits — the program is the same with or without it. Written, it is a claim about the program, and it is checked: `override fn x` where the persona inherits no `x` (from its `extends` parent or an `implements` interface, transitively) is refused, because the `fn` would silently be a **new** capability with its own implementation file (`capabilities/x.ts`, not `capabilities/<Persona>/x.ts`). A top-level `fn` and an interface `fn` never redefine anything, so `override` is refused there too. The message lists what the persona does inherit, so a misspelt name is visible.
 
-The same rule holds for a persona constant (ADR-042 D4): `override const language = …` is optional before a constant that redefines one the persona inherits, and refused when no ancestor declares one of that name. `override` before a file or module constant redefines nothing either, and is [E_SEMANTIC_106](#e_semantic_106-modifier-refused).
+The same rule holds for a persona constant (ADR-042 D4): `override const language = …` is optional before a constant that redefines one the persona inherits, and refused when no ancestor declares one of that name — a constant or a parameter (ADR-043): `override const language = Language.Python` fixes an inherited parameter and is accepted. `override` before a file or module constant redefines nothing either, and is [E_SEMANTIC_106](#e_semantic_106-modifier-refused).
 
 **Example**:
 
@@ -3793,6 +3794,142 @@ const formal = "casual"   // ⛔ E_SEMANTIC_148: a tone
 
 ---
 
+### E_SEMANTIC_149: Parameter Not An Enum
+
+**Severity**: Error · **Emitted by**: the parser (a type whose form proves it — a literal union, a shape) and the semantic analyzer (a name that resolves to something else)
+
+**Description**: A persona parameter (ADR-043 D1) is typed with something other than an `enum`: `String`, `Int`, `Bool`, a literal union, a shape, a persona. A parameter **chooses** among values the file declares — the set of prompts a persona can run stays a list known at compile time, and a caller names a member, never a value. A name that resolves to nothing is [E_TYPE_002](#e_type_002-unknown-type) instead, once.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Reviewer {
+  param language: String          // ⛔ E_SEMANTIC_149
+  param rigor: "quick" | "audit"  // ⛔ E_SEMANTIC_149: a union, not an enum
+  intent: `Review ${language} code with ${rigor}`
+}
+```
+
+**Quick Fix**: Declare the allowed values as an enum and type the parameter with it: `enum Language { TypeScript = "TypeScript", Python = "Python" }` then `param language: Language`.
+
+---
+
+### E_SEMANTIC_150: Parameter Read Outside Identity
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (the named-value fold)
+
+**Description**: A persona parameter (ADR-043 D3) is read somewhere other than an **identity site** — `intent`, `tone`, `depth`, `verbosity`, `output_format` (`IDENTITY_TEXT_PROPERTIES` and `IDENTITY_STYLE_PROPERTIES` in `src/types`) — or a **bound capability argument** (`fn f(x: E = p)`). Refused: `description`, `provider`, `model`, `temperature`, `max_tokens`, `context`, `tier`, a constraint, an ARAL section, any other setting. A runtime choice may change what a persona **says**, never what it may **do**: every variant has the same tools, access, approvals, contract, risk floor, lock, provider and cost bound, by construction. A persona constant that reads a parameter carries the restriction (the fold's trace is transitive), and so does a descendant's redefinition that makes an inherited setting read one — reported at the redefinition. A position that **names a declaration** (`tools:`, `capabilities:`, a step) reads no parameter at all.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum Language { TypeScript = "TypeScript", Python = "Python" }
+
+persona Reviewer {
+  param language: Language = Language.TypeScript
+  intent: `Review ${language} code`   // accepted: an identity text
+  description: language               // ⛔ E_SEMANTIC_150
+  constraints { `Only ${language}` }  // ⛔ E_SEMANTIC_150
+}
+```
+
+**Quick Fix**: Read the parameter in an identity site, or bind it to a capability argument. A setting that must differ between variants belongs to distinct personas — a descendant that fixes the parameter (`const language = Language.Python`) may change it.
+
+---
+
+### E_SEMANTIC_151: Persona Variant Limit
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load as well
+
+**Description**: A persona with identity parameters has too many variants (ADR-043 D6, `PERSONA_VARIANT_LIMITS` in `src/types`): more than **64** — the product of its identity parameters' enum sizes, named in the message (`A (3) × B (2) × C (12) = 72`) — or more than **4 194 304** characters of identity text across every variant. Every variant is a prompt and an instance with its own memory, built at load; the total size is computed by arithmetic from `1 + k` folds (one per identity parameter) before any variant is built. A function parameter — read only as a bound argument — creates no variant and is not counted.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum A { a1, a2, a3 }
+enum B { b1, b2 }
+enum C { c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12 }
+
+persona R {          // ⛔ E_SEMANTIC_151: A (3) × B (2) × C (12) = 72
+  param a: A
+  param b: B
+  param c: C
+  intent: `${a} ${b} ${c}`
+}
+```
+
+**Quick Fix**: Fix a parameter in a descendant (`const c = C.c1`), split the persona, read a parameter only as a capability argument, or shorten the identity texts.
+
+---
+
+### E_SEMANTIC_152: Parameter Misplaced
+
+**Severity**: Error · **Emitted by**: the parser; the semantic analyzer for an AST built by hand (`findRefusedForms`)
+
+**Description**: `param` is declared outside a persona body — a team, a workflow, a skill, an interface, a router, a module or the top of a file has no prompt of its own to vary (ADR-043 D2) — or in a form a parameter does not take: several names (`param a, b: E`), no type, a default that is not a member reference (`= "Python"`), a reserved word as its name, `override param` (a parameter is never redeclared: a descendant fixes it with a constant). `param` is contextual: a property named `param` (`param: …`) is a property.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum Language { TypeScript = "TypeScript", Python = "Python" }
+
+team Review {
+  param language: Language        // ⛔ E_SEMANTIC_152: in a team body
+  members: [Reviewer]
+}
+
+persona Reviewer {
+  param a, b: Language            // ⛔ E_SEMANTIC_152: several names
+  param c: Language = "Python"    // ⛔ E_SEMANTIC_152: not a member reference
+  intent: `${a}`
+}
+```
+
+**Quick Fix**: One name, one enum, one optional member, in a persona body: `param language: Language = Language.TypeScript`. To fix an inherited parameter: `const language = Language.Python`.
+
+---
+
+### E_SEMANTIC_153: Parameter Argument Mismatch
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load as well
+
+**Description**: Something binds a parameter with what it cannot be bound to (ADR-043 D3, D7):
+
+- a **workflow step argument** — `Reviewer(language: …)` — that is a string (a step names a member, never a value), a member of another enum, `input.<field>` whose declared type is not the parameter's enum or which is optional, `input.<field>` in a workflow that declares no input, an unknown parameter, a parameter bound twice, a parameter a descendant fixed;
+- a **bound capability argument** — `fn search(q: String, region: Region = region)` — naming no parameter of the persona, typed with another enum or a non-enum type, typed with a governed type (`Path`, `Url`, `Endpoint`, `Host`, `Port`, `Protocol`, `Resource<K>`, `Topic`: a governed argument is decided by the access policy, never fixed by a variant), declared optional (a bound argument is always supplied), or declared in a `fn` outside a persona;
+- a **team member** whose parameter has no default — a team runs its members with their defaults and names no member of an enum.
+
+A member the enum does not have is [E_TYPE_004](#e_type_004-missing-property).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum Language { TypeScript = "TypeScript", Python = "Python" }
+enum Rigor { Quick = "a quick pass", Audit = "a line-by-line audit" }
+
+persona Reviewer {
+  param language: Language = Language.TypeScript
+  param rigor: Rigor
+  intent: `Review ${language} code with ${rigor}`
+  fn note(text: String, path: Path<write> = language) -> { ok: Bool }   // ⛔ governed
+}
+
+workflow Review {
+  steps: Reviewer(language: "Python", rigor: Language.Python)   // ⛔ a string; another enum
+}
+
+team Desk { members: [Reviewer] }   // ⛔ rigor has no default
+```
+
+**Quick Fix**: Name a member of the parameter's enum — `Reviewer(language: Language.Python)` — or `input.<field>` declared with that enum; bind only an enum-typed argument (`region: Region = region`); give a team member's parameters defaults, or make the member a persona that fixes them.
+
+---
+
 ### E_SEMANTIC_010: Division By Zero
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
@@ -3820,17 +3957,19 @@ or escalates. That decision is the reason the taxonomy exists
 
 Every one extends `WorkflowError` and carries a `code`:
 
-| Class                        | `code`                   | Raised when                                                                                                                                                                                                                                 |
-| ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ProviderInvocationError`    | `PROVIDER_INVOCATION`    | a provider refused, timed out or returned nothing usable                                                                                                                                                                                    |
-| `TeamQuorumError`            | `TEAM_QUORUM`            | too few members answered for the declared quorum                                                                                                                                                                                            |
-| `TeamMemberTimeoutError`     | `TEAM_MEMBER_TIMEOUT`    | one member exceeded the team's timeout                                                                                                                                                                                                      |
-| `TeamMergeError`             | `TEAM_MERGE`             | a `merge: custom(Name)` strategy threw, timed out, or returned something other than `{ content, attribution }`. **Never retried, never bypassed by `fallback`**; escalation may address it                                                  |
-| `GateFailedError`            | `GATE_FAILED`            | a `gate(...)` verifier refused. **Never retried, never bypassed by `fallback`**                                                                                                                                                             |
-| `PersonaContractError`       | `PERSONA_CONTRACT`       | the output failed a contract the persona's `verify { }` binds                                                                                                                                                                               |
-| `WorkflowTimeoutError`       | `WORKFLOW_TIMEOUT`       | the whole run exceeded `timeout:`                                                                                                                                                                                                           |
-| `WorkflowCancelledError`     | `WORKFLOW_CANCELLED`     | the run was cancelled                                                                                                                                                                                                                       |
-| `WorkflowConfigurationError` | `WORKFLOW_CONFIGURATION` | the program is not runnable: an unregistered provider or verifier, an unresolvable parent, a quorum nobody can satisfy; a model still asking for a capability at `max_capability_rounds`, or asking for one on a persona that declares none |
+| Class                        | `code`                   | Raised when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProviderInvocationError`    | `PROVIDER_INVOCATION`    | a provider refused, timed out or returned nothing usable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `TeamQuorumError`            | `TEAM_QUORUM`            | too few members answered for the declared quorum                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `TeamMemberTimeoutError`     | `TEAM_MEMBER_TIMEOUT`    | one member exceeded the team's timeout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `TeamMergeError`             | `TEAM_MERGE`             | a `merge: custom(Name)` strategy threw, timed out, or returned something other than `{ content, attribution }`. **Never retried, never bypassed by `fallback`**; escalation may address it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `GateFailedError`            | `GATE_FAILED`            | a `gate(...)` verifier refused. **Never retried, never bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `PersonaContractError`       | `PERSONA_CONTRACT`       | the output failed a contract the persona's `verify { }` binds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `WorkflowTimeoutError`       | `WORKFLOW_TIMEOUT`       | the whole run exceeded `timeout:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `WorkflowCancelledError`     | `WORKFLOW_CANCELLED`     | the run was cancelled                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `WorkflowConfigurationError` | `WORKFLOW_CONFIGURATION` | the program is not runnable: an unregistered provider or verifier, an unresolvable parent, a quorum nobody can satisfy; a model still asking for a capability at `max_capability_rounds`, or asking for one on a persona that declares none                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `PersonaArgumentError`       | `ARGUMENT_REFUSED`       | a call's persona arguments (ADR-043 D5) — `send(…, { args })`, `sendVia`, `runWorkflow`'s `args`, a step's arguments, `PersonaInstance.process`'s `arguments` — are not a plain object, name no open parameter, leave a required one out, or give a value that is not exactly a member's name (`"python"` and `" Python"` are refused; nothing is trimmed, case-folded or defaulted over). Refused before any model call, memory write or audit intent; journalled as `persona:args-refused`. The message names the persona, the parameter and its enum — never the value, never an unknown key, never the members. **Never retried, escalated or bypassed by `fallback`** |
+| `WorkflowInputRefusedError`  | `WORKFLOW_INPUT_REFUSED` | a run's input is not what the workflow's `input:` declares (ADR-043 D7): checked whole, before step 1 — a field missing, of another type, outside an enum, or undeclared. Each violation names its path and the expected type, never the value nor an undeclared key. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                               |
 
 `ModelNotOwnedError` extends `WorkflowConfigurationError`: a persona would
 have sent a model id to a provider that does not own it.

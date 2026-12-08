@@ -39,6 +39,8 @@ import {
 } from '../compose/persona-inheritance';
 import {
   desugarCapabilities,
+  workflowInputReader,
+  type InputTypeReading,
   lookupsFromProgram,
   type FnProblem,
 } from '../compose/capability-desugar';
@@ -55,9 +57,19 @@ import {
 } from '../compose/capability-identity';
 import { hookPayloadMismatch, hookPayloadSignature } from '../compose/hooks';
 import {
+  boundArgumentProblems,
+  classifyParams,
+  defaultBinding,
+  instanceKey,
+  variantBindings,
+  variantLimitBreach,
+  type PersonaParamSpace,
+} from '../compose/persona-params';
+import {
   analyzeNamedValues,
   declarationKindWord,
   namedValueTrace,
+  paramOfUse,
   spanKey as namedValueSpanKey,
   type NameResolution,
   type NameResolver,
@@ -195,7 +207,10 @@ import {
   PERSONA_REGENERATE_LIMITS,
   PERSONA_SETTING_PROPERTIES,
   PERSONA_TIERS,
+  PERSONA_VARIANT_LIMITS,
   SKILL_MEMBERS,
+  identitySitesText,
+  isIdentityProperty,
   TEAM_CLAUSES,
   TONES,
   VERBOSITY_LEVELS,
@@ -2162,6 +2177,21 @@ export class SemanticAnalyzer {
   private namedValues: NamedValueAnalysis | null = null;
   /** Constants read by a descendant's re-fold (`resolveEffectivePersona`). */
   private readonly constantsRead = new Set<AST.ConstDeclaration>();
+  /** Parameters some persona's identity text or bound argument reads (ADR-043). */
+  private readonly paramsRead = new Set<AST.ParamDeclaration>();
+  /** Every persona's own parameters, for E_SEMANTIC_064. */
+  private readonly ownParams: {
+    readonly persona: AST.PersonaDeclaration;
+    readonly param: AST.ParamDeclaration;
+  }[] = [];
+  /** The enums the analysed file declares itself, for a span in this file. */
+  private localEnums: ReadonlySet<AST.EnumDeclaration> = new Set();
+  /** What each workflow's `input:` denotes for the run's check (ADR-043 D7). */
+  private workflowInput: (
+    workflow: AST.WorkflowDeclaration
+  ) => InputTypeReading | null = () => null;
+  /** The personas the analysed file exports (E_SEMANTIC_064 spares them). */
+  private exportedPersonas: ReadonlySet<AST.PersonaDeclaration> = new Set();
   /**
    * Values whose bare words are held to ADR-042 D3 once every position has
    * spoken (`refuseFreeWordSites`): a position's own refusal is the more
@@ -2317,6 +2347,8 @@ export class SemanticAnalyzer {
     // every check below sees the literal a constant or a template names, so
     // a constant can pass nothing a literal written in its place would not.
     const folded = this.foldNamedValues(desugared);
+    this.localEnums = collectEnums(folded.statements);
+    this.exportedPersonas = collectExportedPersonas(folded.statements);
 
     // First pass: collect declarations
     this.collecting = true;
@@ -2341,6 +2373,7 @@ export class SemanticAnalyzer {
     // every position has spoken and every persona's re-fold is known.
     this.refuseFreeWordSites();
     this.refuseUnreadConstants();
+    this.refuseUnreadParams();
 
     // Always return Ok with errors and warnings arrays
     // The caller can decide whether to treat errors as fatal
@@ -2369,6 +2402,10 @@ export class SemanticAnalyzer {
     for (const problem of problems) this.reportFnProblem(problem);
     this.programLookups = lookupsFromProgram(desugared);
     this.declaredNames = declaredNamesOf(desugared.statements);
+    this.workflowInput = workflowInputReader(
+      desugared.statements,
+      (name, from) => this.importedTypeAlias(name, from)
+    );
     return desugared;
   }
 
@@ -2837,6 +2874,481 @@ export class SemanticAnalyzer {
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
+  //                       Persona parameters (ADR-043)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A persona's parameters, on its effective persona: every bound argument
+   * names a parameter of its enum (E_SEMANTIC_153), the variants stay within
+   * their bound (E_SEMANTIC_151), and each variant's identity texts are held
+   * to every check a literal there is held to (D6).
+   */
+  private checkParams(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    for (const param of effective.params) {
+      // A parameter refused where it is declared (its enum) is not reported
+      // again as unread: nothing could read it.
+      if (param.from === null && param.enumDeclaration !== null) {
+        this.ownParams.push({ persona: decl, param: param.declaration });
+      }
+    }
+    const space = classifyParams(effective);
+    for (const entry of space.open) {
+      if (entry.class !== 'unread')
+        this.paramsRead.add(entry.param.declaration);
+    }
+    this.checkBoundArguments(effective);
+    if (space.identity.length === 0) return;
+
+    const breach = variantLimitBreach(decl, this.inheritanceLookups(), space);
+    if (breach !== null) {
+      this.error(
+        breach.kind === 'count'
+          ? `Persona ${decl.id.name} has ${breach.count} variants — ${breach.product} = ${breach.count} — beyond the bound of ${PERSONA_VARIANT_LIMITS.maxVariants}`
+          : `The variants of persona ${decl.id.name} fold to ${breach.size} characters of identity text in total, beyond the bound of ${PERSONA_VARIANT_LIMITS.maxTotalFoldedLength}`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_PERSONA_VARIANT_LIMIT,
+        breach.kind === 'count'
+          ? 'Every variant is a prompt and an instance, built at load: fix a parameter in a descendant (const p = E.Member), split the persona, or read a parameter only as a capability argument, which creates no variant'
+          : 'Shorten the identity texts or the enum values they read, or fix a parameter in a descendant: every variant is built at load'
+      );
+      return;
+    }
+    this.checkVariants(decl, space);
+  }
+
+  /** E_SEMANTIC_153 for a bound capability argument that cannot be bound. */
+  private checkBoundArguments(effective: EffectivePersona): void {
+    for (const problem of boundArgumentProblems(effective)) {
+      // A persona naming a capability it does not declare itself is told at
+      // its own grant; one declaring it, at the binding.
+      const at =
+        problem.kind === 'unknown-parameter' &&
+        problem.owner !== effective.name &&
+        problem.reference !== null
+          ? problem.reference.span
+          : problem.bound.span;
+      this.error(
+        problem.message,
+        at,
+        ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+        problem.suggestion
+      );
+    }
+  }
+
+  /**
+   * Each variant's identity texts, checked as the literal each folds to
+   * would be (D6). A refusal is reported at the enum member that causes it —
+   * `Style.Loud makes the tone of Reviewer[style=Loud] "loud": …` — once.
+   */
+  private checkVariants(
+    decl: AST.PersonaDeclaration,
+    space: PersonaParamSpace
+  ): void {
+    const lookups = this.inheritanceLookups();
+    const reported = new Set<string>();
+    for (const binding of variantBindings(space)) {
+      const variant = resolveEffectivePersona(decl, lookups, binding);
+      for (const entry of variant.members) {
+        if (entry.member.kind !== 'PropertyDeclaration') continue;
+        const property = entry.member as AST.PropertyDeclaration;
+        if (!isIdentityProperty(property.name.name)) continue;
+        const params = paramsReadBy(property);
+        if (params.length === 0) continue;
+        const errors = this.errors.length;
+        const warnings = this.warnings.length;
+        this.checkRuntimePersonaProperty(property);
+        const found = [
+          ...this.errors.splice(errors).map((d) => ({ d, error: true })),
+          ...this.warnings.splice(warnings).map((d) => ({ d, error: false })),
+        ];
+        for (const { d, error } of found) {
+          for (const param of params) {
+            const moved = this.atVariantMember(
+              decl,
+              space,
+              binding,
+              property,
+              param,
+              d
+            );
+            if (moved === null) continue;
+            const key = `${d.code}|${moved.span ? spanKeyOf(moved.span) : ''}|${property.name.name}`;
+            if (reported.has(key)) continue;
+            reported.add(key);
+            (error ? this.errors : this.warnings).push(moved);
+          }
+        }
+      }
+    }
+  }
+
+  /** A variant's diagnostic, moved to the member of `param` it was run with. */
+  private atVariantMember(
+    decl: AST.PersonaDeclaration,
+    space: PersonaParamSpace,
+    binding: ReadonlyMap<string, string>,
+    property: AST.PropertyDeclaration,
+    param: AST.ParamDeclaration,
+    found: PCLError
+  ): PCLError | null {
+    const effective = space.identity.find(
+      (entry) => entry.param.name === param.id.name
+    )?.param;
+    const memberName = binding.get(param.id.name);
+    if (effective?.enumDeclaration == null || memberName === undefined) {
+      return null;
+    }
+    const member = effective.enumDeclaration.members.find(
+      (candidate) => candidate.name.name === memberName
+    );
+    const span =
+      member !== undefined && this.localEnums.has(effective.enumDeclaration)
+        ? member.name.span
+        : param.id.span;
+    const shown = (() => {
+      if (property.initializer === null) return '';
+      try {
+        return ` ${expressionToSource(property.initializer)}`;
+      } catch {
+        // A value with no source spelling is described by the message alone.
+        return '';
+      }
+    })();
+    return createError(
+      found.code as ErrorCodeType,
+      `${effective.enumKey}.${memberName} makes the ${property.name.name} of ${instanceKey(decl.id.name, space, binding)}${shown}: ${found.message}`,
+      { span, details: found.details }
+    );
+  }
+
+  /**
+   * `E_SEMANTIC_064` for a parameter nothing reads: no identity text and no
+   * bound argument of its persona, nor of a persona extending it in this
+   * program. A parameter of an exported persona is never reported — a
+   * descendant in another file may read it.
+   */
+  private refuseUnreadParams(): void {
+    for (const { persona, param } of this.ownParams) {
+      if (
+        this.paramsRead.has(param) ||
+        this.namedValues?.usedParams.has(param) === true ||
+        this.exportedPersonas.has(persona)
+      ) {
+        continue;
+      }
+      this.error(
+        `Parameter '${persona.id.name}.${param.id.name}' is never read: no identity text (${identitySitesText()}) and no bound capability argument of ${persona.id.name}, nor of a persona that extends it, reads it`,
+        param.id.span,
+        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+        `Read it — intent: \`… \${${param.id.name}} …\` or fn f(x: E = ${param.id.name}) — or remove it`
+      );
+    }
+  }
+
+  /**
+   * The arguments of a persona step (ADR-043 D7, E_SEMANTIC_153): each names
+   * an open parameter once, with a member of its enum or an `input.<field>`
+   * the workflow types with that enum.
+   */
+  private checkStepArguments(expr: AST.WorkflowPersonaRef): void {
+    const args = expr.arguments ?? [];
+    if (args.length === 0) return;
+    const name = this.getPersonaRefName(expr.ref);
+    const persona = this.stepPersona(name);
+    if (persona === null) {
+      this.error(
+        `${name}(…) binds parameters, and ${name} is not a persona`,
+        args[0]!.span,
+        ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+        `Only a persona declares parameters: write ${name} alone`
+      );
+      return;
+    }
+    const effective = resolveEffectivePersona(
+      persona,
+      this.inheritanceLookups()
+    );
+    const seen = new Set<string>();
+    for (const arg of args) {
+      const parameter = arg.name.name;
+      const refuse = (message: string, suggestion: string, span = arg.span) =>
+        this.error(
+          message,
+          span,
+          ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+          suggestion
+        );
+      if (seen.has(parameter)) {
+        refuse(
+          `${name}(…) binds '${parameter}' twice`,
+          `Bind each parameter once: ${name}(${parameter}: …)`
+        );
+        continue;
+      }
+      seen.add(parameter);
+      const param = effective.params.find(
+        (candidate) => candidate.name === parameter
+      );
+      const open = effective.params
+        .filter((candidate) => candidate.fixed === null)
+        .map((candidate) => candidate.name);
+      if (param === undefined) {
+        refuse(
+          `${name} has no parameter '${parameter}'`,
+          open.length > 0
+            ? `${name}'s parameters: ${open.join(', ')}`
+            : `${name} declares no parameter: write ${name} alone`,
+          arg.name.span
+        );
+        continue;
+      }
+      if (param.fixed !== null) {
+        refuse(
+          `${name} fixes parameter '${parameter}'${param.fixed.member === null ? '' : ` to ${param.enumKey}.${param.fixed.member}`}: a fixed parameter is no longer a choice`,
+          open.length > 0
+            ? `Bind one of ${name}'s open parameters (${open.join(', ')}), or step through the persona that declares '${parameter}'`
+            : `Write ${name} alone`,
+          arg.name.span
+        );
+        continue;
+      }
+      if (param.enumDeclaration === null) continue; // refused where declared
+      this.checkStepArgumentValue(name, param, arg);
+    }
+  }
+
+  /**
+   * `E_SEMANTIC_043`: a workflow `input:` type no value can be checked
+   * against (ADR-043 D7). The run checks its input before step 1 — every
+   * field, not only those that feed a parameter — so the type must be one
+   * the check carries.
+   */
+  private checkWorkflowInputType(decl: AST.WorkflowDeclaration): void {
+    const reading = this.workflowInput(decl);
+    // Reported where it is written already (E_TYPE_002, a parse refusal).
+    if (reading === null || reading.ok || reading.reported) return;
+    const declared = decl.body.members.find(
+      (member): member is AST.WorkflowInputDeclaration =>
+        member.kind === 'WorkflowInputDeclaration'
+    )!;
+    this.error(
+      reading.message,
+      declared.type.span,
+      ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+      reading.suggestion
+    );
+  }
+
+  /** The persona a step name designates, plain or qualified; null otherwise. */
+  private stepPersona(name: string): AST.PersonaDeclaration | null {
+    const resolved = resolveDeclarationName(
+      declarationScopeOf(this.currentScope),
+      name.split('::')
+    );
+    if (!resolved.ok) return null;
+    const declaration = resolved.entry.declaration.declaration;
+    return declaration?.kind === 'PersonaDeclaration'
+      ? (declaration as AST.PersonaDeclaration)
+      : null;
+  }
+
+  private checkStepArgumentValue(
+    persona: string,
+    param: EffectivePersona['params'][number],
+    arg: AST.WorkflowStepArgument
+  ): void {
+    const value = arg.value;
+    const expected = param.enumKey ?? param.name;
+    const refuse = (message: string, suggestion: string) =>
+      this.error(
+        message,
+        value.span,
+        ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+        suggestion
+      );
+    const first = `${expected}.${param.members[0]?.name ?? 'Member'}`;
+    if (value.kind === 'MemberExpression' && !value.optional) {
+      if (value.object.kind === 'Identifier' && value.object.name === 'input') {
+        this.checkStepInputArgument(persona, param, arg, value.property.name);
+        return;
+      }
+      const found = this.enumOfMemberReference(value);
+      if (found === param.enumDeclaration) {
+        if (
+          !param.members.some((member) => member.name === value.property.name)
+        ) {
+          this.error(
+            `Enum ${expected} has no member '${value.property.name}'`,
+            value.property.span,
+            ErrorCode.TYPE_MISSING_PROPERTY,
+            `Its members: ${param.members.map((member) => member.name).join(', ')}`
+          );
+        }
+        return;
+      }
+      refuse(
+        found === null
+          ? `${persona}(${arg.name.name}: …) binds a value that is not a member of ${expected}`
+          : `${expressionToSource(value)} is a member of ${found.id.name}, and parameter '${arg.name.name}' of ${persona} chooses among ${expected}`,
+        `Name a member of ${expected}: ${persona}(${arg.name.name}: ${first})`
+      );
+      return;
+    }
+    if (value.kind === 'StringLiteral') {
+      const named = param.members.find(
+        (member) => member.name === value.value || member.value === value.value
+      );
+      refuse(
+        `"${value.value}" is a string, and a step binds parameter '${arg.name.name}' of ${persona} to a member of ${expected}: a step names a member, never a value`,
+        `Name the member: ${persona}(${arg.name.name}: ${named === undefined ? first : `${expected}.${named.name}`})`
+      );
+      return;
+    }
+    refuse(
+      `${persona}(${arg.name.name}: …) binds a value that is neither a member of ${expected} nor input.<field>`,
+      `Name a member — ${persona}(${arg.name.name}: ${first}) — or a field of the workflow's input typed ${expected}`
+    );
+  }
+
+  /** `input.<field>`: the workflow's input declares the field, typed with the parameter's enum. */
+  private checkStepInputArgument(
+    persona: string,
+    param: EffectivePersona['params'][number],
+    arg: AST.WorkflowStepArgument,
+    fieldName: string
+  ): void {
+    const expected = param.enumKey ?? param.name;
+    const refuse = (message: string, suggestion: string) =>
+      this.error(
+        message,
+        arg.value.span,
+        ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+        suggestion
+      );
+    const workflow = this.currentWorkflow;
+    const declared = workflow?.body.members.find(
+      (member): member is AST.WorkflowInputDeclaration =>
+        member.kind === 'WorkflowInputDeclaration'
+    );
+    if (declared === undefined) {
+      refuse(
+        `input.${fieldName} binds parameter '${arg.name.name}' of ${persona}, and the workflow declares no input type: nothing checks input.${fieldName} against ${expected}`,
+        `Declare it: input: { ${fieldName}: ${expected} }`
+      );
+      return;
+    }
+    const shape = this.objectTypeOf(declared.type);
+    const field = shape?.members.find(
+      (member): member is AST.PropertySignature =>
+        member.kind === 'PropertySignature' &&
+        member.name.kind === 'Identifier' &&
+        member.name.name === fieldName
+    );
+    if (field === undefined) {
+      refuse(
+        `input.${fieldName} binds parameter '${arg.name.name}' of ${persona}, and the workflow's input declares no field '${fieldName}'`,
+        `Declare it: input: { …, ${fieldName}: ${expected} }`
+      );
+      return;
+    }
+    const enumDeclaration =
+      field.type.kind === 'TypeReference' &&
+      field.type.typeArguments.length === 0
+        ? this.enumOfTypeName(
+            field.type.typeName.parts.map((part) => part.name)
+          )
+        : null;
+    if (enumDeclaration !== param.enumDeclaration || field.optional) {
+      refuse(
+        field.optional
+          ? `input.${fieldName} binds parameter '${arg.name.name}' of ${persona}, and the field is optional: a parameter without default needs a value on every run`
+          : `input.${fieldName} is typed ${typeNodeSource(field.type)}, and parameter '${arg.name.name}' of ${persona} chooses among ${expected}`,
+        `Type the field ${expected}: input: { ${fieldName}: ${expected} }`
+      );
+    }
+  }
+
+  /** The object type a workflow input denotes, through `type` aliases. */
+  private objectTypeOf(type: AST.TypeNode): AST.ObjectType | null {
+    let current: AST.TypeNode = type;
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (current.kind === 'ObjectType') return current as AST.ObjectType;
+      if (current.kind !== 'TypeReference') return null;
+      const resolved = resolveDeclarationName(
+        declarationScopeOf(this.currentScope),
+        current.typeName.parts.map((part) => part.name)
+      );
+      const declaration = resolved.ok
+        ? resolved.entry.declaration.declaration
+        : null;
+      if (declaration?.kind !== 'TypeDeclaration') return null;
+      current = (declaration as AST.TypeDeclaration).type;
+    }
+    return null;
+  }
+
+  /** The enum a type name denotes where it is written, or null. */
+  private enumOfTypeName(
+    segments: readonly string[]
+  ): AST.EnumDeclaration | null {
+    const resolved = resolveEnumPath(
+      declarationScopeOf(this.currentScope),
+      segments,
+      isEnumSymbol
+    );
+    return resolved.ok
+      ? (resolved.enum.declaration as AST.EnumDeclaration)
+      : null;
+  }
+
+  /** The enum `E.M` / `M::E.M` reads a member of, or null. */
+  private enumOfMemberReference(
+    expr: AST.MemberExpression
+  ): AST.EnumDeclaration | null {
+    if (expr.object.kind === 'Identifier') {
+      return this.lookupEnum(expr.object.name);
+    }
+    if (expr.object.kind === 'QualifiedIdentifier') {
+      const resolved = this.resolveValuePath(expr.object);
+      return resolved.ok
+        ? (resolved.enum.declaration as AST.EnumDeclaration)
+        : null;
+    }
+    return null;
+  }
+
+  /**
+   * A team runs a parameterised member with its defaults (ADR-043): a team
+   * has no call to name members by. A member with a parameter that has no
+   * default is refused (E_SEMANTIC_153), never run with a member guessed.
+   */
+  private checkTeamMemberParams(
+    team: string,
+    ref: AST.PersonaReference,
+    name: string
+  ): void {
+    const persona = this.stepPersona(name);
+    if (persona === null) return;
+    const space = classifyParams(
+      resolveEffectivePersona(persona, this.inheritanceLookups())
+    );
+    if (defaultBinding(space) !== null) return;
+    const required = space.open
+      .filter((entry) => entry.param.default === null)
+      .map((entry) => entry.param.name);
+    this.error(
+      `Team ${team} runs ${name} with its parameters' defaults, and ${required.map((p) => `'${p}'`).join(', ')} ${required.length === 1 ? 'has' : 'have'} none`,
+      ref.span,
+      ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+      `A team names no member of an enum: give ${required.length === 1 ? 'it' : 'each'} a default (param ${required[0] ?? 'p'}: E = E.Member), or make the member a persona that fixes ${required.length === 1 ? 'it' : 'them'} — persona X extends ${name} { const ${required[0] ?? 'p'} = E.Member }`
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
   //                           Named values (ADR-042)
   // ─────────────────────────────────────────────────────────────────────────────
 
@@ -3102,6 +3614,21 @@ export class SemanticAnalyzer {
         return at >= 0 && at < ownerAt;
       });
       if (redefinition === undefined) continue;
+      const param = trace.uses.map(paramOfUse).find((found) => found !== null);
+      if (param !== undefined && param !== null) {
+        // The redefinition made an inherited property read a parameter: a
+        // setting stays one for every variant (E_SEMANTIC_150). An identity
+        // property is checked per variant instead (D6).
+        if (!isIdentityProperty(property.name.name)) {
+          this.error(
+            `${redefinition.from}'s constant '${redefinition.name}' makes the inherited '${property.name.name}' of ${entry.from} read parameter '${param.id.name}': a runtime choice may change what a persona says, never what it may do`,
+            (redefinition.declaration as AST.ConstDeclaration).id.span,
+            ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
+            `Every variant has the same ${property.name.name}: redefine '${redefinition.name}' with a value that reads no parameter`
+          );
+        }
+        continue;
+      }
       this.reportAtRedefinition(redefinition, entry.from, property, () => {
         this.checkRuntimePersonaProperty(property);
         if (property.type !== null) this.checkPropertyTypes([property]);
@@ -3189,7 +3716,7 @@ export class SemanticAnalyzer {
       .map((use) =>
         use.from === null
           ? `constant ${use.key}`
-          : `${use.from}'s constant ${use.name}`
+          : `${use.from}'s ${paramOfUse(use) === null ? 'constant' : 'parameter'} ${use.name}`
       );
     return names.length === 0 ? null : `folded from ${names.join(', ')}`;
   }
@@ -3358,7 +3885,10 @@ export class SemanticAnalyzer {
             property: prop,
           });
         }
-        this.checkRuntimePersonaProperty(prop);
+        // A property that reads a parameter is checked once per variant
+        // (ADR-043 D6) — or was refused for reading one (E_SEMANTIC_150);
+        // its representative value is never what runs.
+        if (!readsParam(prop)) this.checkRuntimePersonaProperty(prop);
       }
     }
 
@@ -5064,6 +5594,7 @@ export class SemanticAnalyzer {
     for (const member of decl.body.members) {
       if (member.kind === 'ConstDeclaration') this.checkConstantType(member);
     }
+    this.checkParams(decl, effective);
 
     const bound = this.checkRequiredSkills(decl, effective);
     this.checkInheritedContracts(decl, effective, bound);
@@ -7543,6 +8074,9 @@ export class SemanticAnalyzer {
           }
 
           const persona = this.currentScope.lookup(personaName);
+          if (persona?.type instanceof PersonaType) {
+            this.checkTeamMemberParams(decl.id.name, ref, personaName);
+          }
           if (!persona) {
             this.error(
               `Unknown persona: ${personaName}`,
@@ -8299,6 +8833,7 @@ export class SemanticAnalyzer {
     }
 
     if (request) this.checkRequestConsumers(decl, request);
+    this.checkWorkflowInputType(decl);
     this.checkHooks(
       'workflow',
       decl.id.name,
@@ -9638,6 +10173,7 @@ export class SemanticAnalyzer {
         break;
       case 'WorkflowPersonaRef':
         this.checkNamedStep(expr, false);
+        this.checkStepArguments(expr);
         break;
       case 'WorkflowGateExpr':
         for (const gate of expr.gates) {
@@ -11064,4 +11600,85 @@ export function analyze(
 ): Result<AnalysisResult, PCLError[]> {
   const analyzer = new SemanticAnalyzer(options);
   return analyzer.analyze(program);
+}
+
+/** The parameters a folded property reads, as written, each once. */
+function paramsReadBy(
+  property: AST.PropertyDeclaration
+): AST.ParamDeclaration[] {
+  const trace =
+    property.initializer === null
+      ? undefined
+      : namedValueTrace(property.initializer);
+  const out: AST.ParamDeclaration[] = [];
+  for (const use of trace?.uses ?? []) {
+    const param = paramOfUse(use);
+    if (param !== null && !out.includes(param)) out.push(param);
+  }
+  return out;
+}
+
+/** True when a folded property read a persona parameter (ADR-043). */
+function readsParam(property: AST.PropertyDeclaration): boolean {
+  return paramsReadBy(property).length > 0;
+}
+
+/** Every enum a program declares, modules and exports included. */
+function collectEnums(
+  statements: readonly AST.Statement[]
+): Set<AST.EnumDeclaration> {
+  const out = new Set<AST.EnumDeclaration>();
+  const walk = (list: readonly AST.Statement[]): void => {
+    for (const statement of list) {
+      if (statement.kind === 'EnumDeclaration') out.add(statement);
+      else if (statement.kind === 'ModuleDeclaration') walk(statement.body);
+      else if (
+        statement.kind === 'ExportDeclaration' &&
+        statement.declaration !== null
+      ) {
+        walk([statement.declaration]);
+      }
+    }
+  };
+  walk(statements);
+  return out;
+}
+
+/** Personas a program exports — `export persona` or `pub persona`. */
+function collectExportedPersonas(
+  statements: readonly AST.Statement[]
+): Set<AST.PersonaDeclaration> {
+  const out = new Set<AST.PersonaDeclaration>();
+  const walk = (list: readonly AST.Statement[], exported: boolean): void => {
+    for (const statement of list) {
+      if (statement.kind === 'PersonaDeclaration') {
+        if (
+          exported ||
+          (statement.modifiers ?? []).some((entry) => entry.type === 'pub')
+        ) {
+          out.add(statement);
+        }
+      } else if (statement.kind === 'ModuleDeclaration') {
+        walk(statement.body, false);
+      } else if (
+        statement.kind === 'ExportDeclaration' &&
+        statement.declaration !== null
+      ) {
+        walk([statement.declaration], true);
+      }
+    }
+  };
+  walk(statements, false);
+  return out;
+}
+
+/** A type as source, for a message; its kind when it has no source. */
+function typeNodeSource(type: AST.TypeNode): string {
+  return type.kind === 'TypeReference'
+    ? type.typeName.parts.map((part) => part.name).join('::')
+    : type.kind;
+}
+
+function spanKeyOf(span: Span): string {
+  return `${span.start.offset}:${span.end.offset}`;
 }

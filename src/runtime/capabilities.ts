@@ -377,7 +377,7 @@ function objectSchema(
  */
 export function toolFor(decl: AST.CapabilityDeclaration): Tool {
   const parameters = objectSchema(
-    (decl.input?.fields ?? []).map((field) => ({
+    (modelInputShape(decl)?.fields ?? []).map((field) => ({
       name: field.name.name,
       optional: field.optional,
       type: describeCapabilityType(field.type),
@@ -387,6 +387,25 @@ export function toolFor(decl: AST.CapabilityDeclaration): Tool {
     name: decl.id.name,
     description: decl.description?.value ?? `The ${decl.id.name} capability`,
     parameters: parameters as Tool['parameters'],
+  };
+}
+
+/**
+ * The input a model produces: the declared shape without the arguments a
+ * persona parameter binds (ADR-043 D3). A model is never shown a bound
+ * argument, and one it supplies anyway is refused as an unknown field by
+ * the same shape check every argument goes through.
+ */
+export function modelInputShape(
+  decl: AST.CapabilityDeclaration
+): AST.CapabilityShape | null {
+  const input = decl.input;
+  if (input === null || input.fields.every((field) => field.bound === null)) {
+    return input;
+  }
+  return {
+    ...input,
+    fields: input.fields.filter((field) => field.bound === null),
   };
 }
 

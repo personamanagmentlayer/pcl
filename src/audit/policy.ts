@@ -9,7 +9,7 @@
  * | `audit_level` | journalled |
  * | --- | --- |
  * | `none` | nothing the persona declares asks for an entry |
- * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, workflow start and end |
+ * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, the variant a parameterised persona answers as and a refused argument (ADR-043), the target a router selects, workflow start and end |
  * | `full` | every runtime event except `error`, model invocations included |
  *
  * The host sets a floor (`createAuditLog({ level })`, `standard` by default);
@@ -54,6 +54,13 @@ export const STANDARD_EVENTS: ReadonlySet<string> = new Set([
   'persona:activated',
   'persona:deactivated',
   'persona:swapped',
+  // Which variant answered, and a selection outside the declared set
+  // (ADR-043 D9) — the second a security signal.
+  'persona:variant-selected',
+  'persona:args-refused',
+  // Which target a router chose, under the target's policy (ADR-043 D9):
+  // a routed request whose answerer is unlogged was measured on 2026-12-08.
+  'router:selected',
   'workflow:started',
   'workflow:completed',
   'workflow:failed',
