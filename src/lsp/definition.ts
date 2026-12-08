@@ -12,6 +12,7 @@ import {
 
 import { DocumentManager } from './document-manager';
 import { findSymbol } from './symbol-index';
+import { declarationSite, siteAt } from './scope-assist';
 
 /**
  * Definition provider handles textDocument/definition requests
@@ -38,6 +39,30 @@ export class DefinitionProvider {
       }
 
       const docInfo = this.documentManager.getDocumentInfo(uri);
+
+      // A name the scope rule resolves (ADR-041 D12): any segment of
+      // `Review::Critic` goes to what it designates, and `Critic` inside
+      // module Review to the module's own Critic, not a top-level one.
+      if (docInfo?.ast) {
+        const site = siteAt(docInfo.ast, document.offsetAt(position));
+        const target =
+          site === null ? null : declarationSite(docInfo.ast, site.declaration);
+        if (target !== null) {
+          return {
+            uri,
+            range: {
+              start: {
+                line: target.span.start.line - 1,
+                character: target.span.start.column - 1,
+              },
+              end: {
+                line: target.span.end.line - 1,
+                character: target.span.end.column - 1,
+              },
+            },
+          };
+        }
+      }
 
       // Get word at position
       const word = this.getWordAtPosition(document.getText(), position);

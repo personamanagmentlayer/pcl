@@ -151,7 +151,10 @@ describe('the TypeScript target', () => {
 
   it('names the capabilities and the bound in the persona config', () => {
     expect(generated).toContain('capabilities: ["Search"],');
-    expect(generated).toContain('maxCapabilityRounds: 2,');
+    // `capabilityRounds`, the key PersonaConfig has: `maxCapabilityRounds`
+    // was written here until 2026-12-07, and nothing read it.
+    expect(generated).toContain('capabilityRounds: 2,');
+    expect(generated).not.toContain('maxCapabilityRounds');
   });
 
   it('types a capability with no arguments as taking none', () => {

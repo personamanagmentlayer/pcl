@@ -279,6 +279,82 @@ export const WORKFLOW_PROPERTY_NAMES: readonly string[] = [
 ];
 
 /**
+ * The persona properties the runtime applies, each under its canonical
+ * spelling — the one the document schema writes (`E_SEMANTIC_138`). With the
+ * registry metadata (`name` and {@link REGISTRY_METADATA_KEYS}), the ARAL
+ * sections and discriminators, and the properties an implemented interface
+ * declares, they are every property a persona may declare.
+ */
+export const PERSONA_SETTING_PROPERTIES = [
+  'intent',
+  'tone',
+  'depth',
+  'verbosity',
+  'output_format',
+  'temperature',
+  'max_tokens',
+  'tier',
+  'prompt_cache',
+  'max_capability_rounds',
+  // How much conversation the persona carries; it bounds short-term memory.
+  'context',
+  'provider',
+  'lock',
+  'autonomous',
+] as const;
+
+/**
+ * The second spelling three settings accept, and the one they mean. A document
+ * writes the canonical one; a persona declaring both is declaring the setting
+ * twice (`E_SEMANTIC_104`).
+ */
+export const PERSONA_PROPERTY_ALIASES: Readonly<Record<string, string>> = {
+  outputFormat: 'output_format',
+  maxTokens: 'max_tokens',
+  maxCapabilityRounds: 'max_capability_rounds',
+};
+
+/** The registry metadata a persona may declare: its display name, then the rest. */
+export const PERSONA_PUBLISHED_PROPERTIES: readonly string[] = [
+  'name',
+  ...REGISTRY_METADATA_KEYS,
+];
+
+/**
+ * What a `team` body is made of, each written once. A team has **no**
+ * property: no reader consumes one, so any other name is `E_SEMANTIC_139`.
+ * Hooks and `risk` are members too, in their own forms.
+ */
+export const TEAM_CLAUSES = [
+  'members',
+  'primary',
+  'merge',
+  'quorum',
+  'conflict',
+  'delegate',
+  'weights',
+  'topic',
+  'timeout',
+] as const;
+
+/**
+ * What a `skill` body is made of: one property, `description` — the one
+ * `pcl skill export` and the document targets carry — and its members. Any
+ * other property is `E_SEMANTIC_140`.
+ */
+export const SKILL_MEMBERS = [
+  'description',
+  'instructions',
+  'items',
+  'category',
+  'tools',
+  'dependencies',
+  'examples',
+  'constraints',
+  'verify',
+] as const;
+
+/**
  * `MessageMetadata.priority` — declared **here** and nowhere else.
  *
  * It lived inline in `MessageMetadata`, which was fine while nothing else
@@ -926,14 +1002,16 @@ export const ErrorCode = {
    * assignment, an index or a ternary. Each parsed and was discarded in
    * silence, so a file half of which did nothing still reported
    * `✓ Check passed`. The message names the declarative form that replaces it.
+   * `let` and `var` are refused here too (ADR-042 D1): a reassignable binding
+   * is state, and PCL names a value with `const`, never a variable.
    */
   SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED: 'E_SEMANTIC_063',
   /**
-   * A `let`, `var` or `const` declaration (ADR-025 D2).
-   *
-   * No declaration in the language references one, so nothing reads it and
-   * nothing can mutate it. The day a declaration does reference one, its ADR
-   * implements constant folding, which is decidable.
+   * A `const` nothing reads (ADR-042, re-meaning ADR-025 D2's code): a file
+   * or module constant that is not exported and that no declaration of its
+   * unit reads, or a persona constant that neither the persona nor any
+   * descendant in the program reads. A constant of an exported persona is
+   * never reported — a descendant in another file may read it.
    */
   SEMANTIC_VARIABLE_WITHOUT_CONSUMER: 'E_SEMANTIC_064',
   /**
@@ -1235,6 +1313,110 @@ export const ErrorCode = {
    * is a claim, and a false one is refused rather than kept as decoration.
    */
   SEMANTIC_OVERRIDE_WITHOUT_INHERITED: 'E_SEMANTIC_133',
+  /**
+   * An `enum` member whose value is not a string, integer or boolean literal
+   * — `a = 1 + 2`, `a = [1]`, `a = 1.5`. The analyzer used to read such a
+   * member as the string of its name, in silence; a value that is not decided
+   * as written is refused, and a float with it, as in a literal type.
+   */
+  SEMANTIC_ENUM_VALUE_NOT_LITERAL: 'E_SEMANTIC_134',
+  /**
+   * `enum E { }` — an enum with no member. It was accepted and denoted the
+   * empty union: a type no value has, so every field declared with it
+   * refused every input.
+   */
+  SEMANTIC_EMPTY_ENUM: 'E_SEMANTIC_135',
+  /**
+   * `module a::b { }`: a module name is one identifier (ADR-041 D7). An
+   * implicit intermediate module would have no stated visibility and could
+   * be reopened by anyone; nest modules to build a path.
+   */
+  SEMANTIC_QUALIFIED_MODULE_NAME: 'E_SEMANTIC_136',
+  /**
+   * A path that does not resolve past its head (ADR-041 D3): a segment that
+   * is not a module (`Critic::X`), a module that declares no such member, or
+   * a member the module does not export, named from outside it.
+   */
+  SEMANTIC_PATH_UNRESOLVED: 'E_SEMANTIC_137',
+  /**
+   * A persona property outside its closed vocabulary
+   * ({@link PERSONA_SETTING_PROPERTIES}, the registry metadata, the ARAL
+   * sections and discriminators, and what an implemented interface declares).
+   * It used to compile with a warning and reach no target — `y: Int = 3` and
+   * `model: "…"` vanished from every export. The persona counterpart of
+   * `E_SEMANTIC_105`.
+   */
+  SEMANTIC_UNKNOWN_PERSONA_PROPERTY: 'E_SEMANTIC_138',
+  /**
+   * A property on a team. A team is its clauses — `members`, `primary`,
+   * `merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic`,
+   * `timeout`, hooks and `risk` — and nothing reads a team property: the
+   * v1.0.0 spelling `personas:` / `coordinator:` / `mergeMode:` compiled with a
+   * warning into a team with no members. The team counterpart of
+   * `E_SEMANTIC_138`.
+   */
+  SEMANTIC_UNKNOWN_TEAM_PROPERTY: 'E_SEMANTIC_139',
+  /**
+   * A skill property other than `description`. A skill is its members
+   * (`instructions`, `items`, `category`, `tools`, `dependencies`, `examples`,
+   * `constraints { }`, `verify { }`) and that one property; anything else
+   * compiled in silence, was written by the JSON and YAML targets and refused
+   * by the skill document reader on the way back. The skill counterpart of
+   * `E_SEMANTIC_138`.
+   */
+  SEMANTIC_UNKNOWN_SKILL_PROPERTY: 'E_SEMANTIC_140',
+  /**
+   * `${…}` holds something other than a name (ADR-042 D7): an operator, a
+   * call, a literal, a nested template, a runtime name (`input`, `result`,
+   * `iteration`), a member read into a constant, or a name that denotes a
+   * persona, a team or a type. A template is folded at compile time; it is a
+   * substitution, never a computation, and runtime data never enters a
+   * prompt's text through one — the injection boundary.
+   */
+  SEMANTIC_TEMPLATE_SUBSTITUTION_NOT_A_NAME: 'E_SEMANTIC_141',
+  /**
+   * An interpolated value that is not a scalar (ADR-042 D5): a list, an
+   * object or `null` has no single text. Interpolate one element, declared
+   * as its own constant.
+   */
+  SEMANTIC_TEMPLATE_VALUE_NOT_SCALAR: 'E_SEMANTIC_142',
+  /** A cycle among constants (ADR-042 D6): `A` reads `B`, which reads `A`. */
+  SEMANTIC_CONSTANT_CYCLE: 'E_SEMANTIC_143',
+  /**
+   * A folded value beyond {@link NAMED_VALUE_LIMITS} (ADR-042 D6): its size,
+   * computed by arithmetic before anything is built, or the depth of its
+   * chain of references. A constant that cites two others is an alias, and
+   * aliases amplify — the reason the document reader refuses YAML anchors.
+   */
+  SEMANTIC_NAMED_VALUE_LIMIT: 'E_SEMANTIC_144',
+  /**
+   * A constant whose value is not a constant expression (ADR-042 D1): an
+   * operator, a call, a runtime name, a name that denotes a persona or a
+   * team. A constant names a literal; a computation lives in the project
+   * (`fn`, ADR-026).
+   */
+  SEMANTIC_CONSTANT_NOT_CONSTANT: 'E_SEMANTIC_145',
+  /**
+   * `const` where no constant is declared (ADR-042 D1, D2) — a team, a
+   * workflow, a skill, an interface, a router, a block — or a form a
+   * constant does not take: a pattern, several declarators, no value.
+   */
+  SEMANTIC_CONSTANT_MISPLACED: 'E_SEMANTIC_146',
+  /**
+   * A persona constant read outside a property value (ADR-042 D4.3): in a
+   * constraint, a skill instruction, an ARAL section or discriminator. A
+   * child may redefine a persona constant; it may not rewrite an inherited
+   * constraint, so only what a child could already replace reads one.
+   */
+  SEMANTIC_PERSONA_CONSTANT_OUT_OF_PROPERTY: 'E_SEMANTIC_147',
+  /**
+   * A constant named like a word some position reads bare (ADR-042 D3) — a
+   * tone, a depth, a tier, a runtime condition name… — or, at a position
+   * whose bare word names a host key (`provider:`), a word that is also a
+   * visible constant. Either would let a declaration made elsewhere change
+   * what a reference means; it is refused instead, loudly.
+   */
+  SEMANTIC_CONSTANT_NAMES_A_WORD: 'E_SEMANTIC_148',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -1297,6 +1479,19 @@ export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
  */
 export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
 
+/**
+ * Bounds on a folded named value (ADR-042 D6). A constant that cites others
+ * is an alias, and ten aliases that each double their predecessor are a
+ * megabyte: the folded length is computed by arithmetic before any string is
+ * built, and a chain of references deeper than `maxReferenceDepth` is refused
+ * before the recursion could approach the stack limit — a crash is not a
+ * diagnostic. 262 144 UTF-16 units: a real persona prompt holds a few Ki.
+ */
+export const NAMED_VALUE_LIMITS = {
+  maxFoldedLength: 262_144,
+  maxReferenceDepth: 32,
+} as const;
+
 /** Allowed values of `retry: N` / `retry: { count: N }` (additional attempts). */
 export const WORKFLOW_RETRY_LIMITS = { min: 0, max: 10 } as const;
 
@@ -1353,6 +1548,55 @@ export const VERIFIER_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 /** Model classes a persona may request; hosts map them to concrete models. */
 export const PERSONA_TIERS = ['fast', 'balanced', 'deep'] as const;
 export type PersonaTier = (typeof PERSONA_TIERS)[number];
+
+/** The names a runtime condition reads (`when:`, `if`, loop bounds). */
+export const CONDITION_VALUE_NAMES = [
+  'input',
+  'output',
+  'result',
+  'iteration',
+] as const;
+
+/** The functions a runtime condition calls. */
+export const CONDITION_FUNCTION_NAMES = [
+  'length',
+  'isEmpty',
+  'isNull',
+  'isDefined',
+] as const;
+
+/**
+ * Every closed vocabulary some position reads as a **bare word** — `tone:
+ * formal`, `tier: fast`, `when: isEmpty(input)` — by position (ADR-042 D3).
+ *
+ * One list, one place: the vocabulary checks read their words from the
+ * constants named here, and `E_SEMANTIC_148` refuses a constant named after
+ * any of them, so `tone: formal` stays the word `formal` whatever the file
+ * declares. A word added to a vocabulary later that collides with an existing
+ * constant is a loud `148` on that file, never a silent change of meaning.
+ */
+export const BARE_WORD_VOCABULARIES: Readonly<
+  Record<string, readonly string[]>
+> = {
+  tone: TONES,
+  depth: DEPTH_LEVELS,
+  verbosity: VERBOSITY_LEVELS,
+  output_format: OUTPUT_FORMATS,
+  context: CONTEXT_SIZES,
+  tier: PERSONA_TIERS,
+  risk: Object.keys(RISK_SPELLINGS),
+  merge: MERGE_MODES,
+  'condition name': CONDITION_VALUE_NAMES,
+  'condition function': CONDITION_FUNCTION_NAMES,
+};
+
+/** The vocabulary a bare `word` belongs to, or null. */
+export function bareWordVocabulary(word: string): string | null {
+  for (const [vocabulary, words] of Object.entries(BARE_WORD_VOCABULARIES)) {
+    if (words.includes(word)) return vocabulary;
+  }
+  return null;
+}
 
 /**
  * `providers { order: … }` — how a fallback chain is ordered (ADR-011 D1).

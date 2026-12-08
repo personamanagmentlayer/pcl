@@ -46,21 +46,22 @@ function check(team: string) {
 //                         NOTHING IS DISCARDED IN SILENCE
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('a team property nothing reads', () => {
-  it('reports every key of the shape the old documentation taught', () => {
-    const { warnings } = check(`team CODE_REVIEW_TEAM {
+describe('a team property is refused (E_SEMANTIC_139)', () => {
+  it('refuses every key of the shape the old documentation taught', () => {
+    const { codes, warnings } = check(`team CODE_REVIEW_TEAM {
       personas: [A, B]
       coordinator: A
       mergeMode: "debate"
       config: { rounds: 3 }
     }`);
 
-    expect(warnings.map((w) => w.code)).toEqual([
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+    expect(codes).toEqual([
+      ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY,
+      ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY,
+      ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY,
+      ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY,
     ]);
+    expect(warnings).toEqual([]);
   });
 
   it.each([
@@ -69,9 +70,9 @@ describe('a team property nothing reads', () => {
     ['mergeMode: "debate"', 'merge: debate'],
     ['conflictOrder: "A"', 'conflict: A > B'],
   ])('tells the author what to write instead of %s', (written, expected) => {
-    const { warnings } = check(`team T { members: [A, B] ${written} }`);
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.message).toContain(expected);
+    const { errors } = check(`team T { members: [A, B] ${written} }`);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain(expected);
   });
 
   it('leaves the keys a team really reads alone', () => {

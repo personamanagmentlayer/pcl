@@ -384,7 +384,9 @@ describe('SemanticAnalyzer', () => {
   });
 
   describe('variable analysis', () => {
-    it('refuses typed variable declarations with E_SEMANTIC_064', () => {
+    it('refuses let and var with E_SEMANTIC_063, and a const nothing reads with E_SEMANTIC_064', () => {
+      // ADR-042: `let`/`var` are reassignable bindings, refused as constructs;
+      // `const` names a value, refused only when no declaration reads it.
       const source = `
         let x: Int = 42
         let y: String = "hello"
@@ -396,14 +398,19 @@ describe('SemanticAnalyzer', () => {
       if (!parseResult.ok) return;
 
       const refusal = (keyword: string, at: string) => ({
-        code: 'E_SEMANTIC_064',
+        code: 'E_SEMANTIC_063',
         at,
-        message: `'${keyword}' declares a variable, and no declaration in PCL reads a variable, so its value would go nowhere`,
+        message: `'${keyword}' declares a reassignable variable, and PCL holds no state: a declaration reads a name fixed at compile time, never one that changes`,
       });
       expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
         refusal('let', '2:9'),
         refusal('let', '3:9'),
-        refusal('const', '4:9'),
+        {
+          code: 'E_SEMANTIC_064',
+          at: '4:15',
+          message:
+            "Constant 'z' is never read: it is not exported, and nothing in its file reads it",
+        },
       ]);
     });
 
@@ -412,7 +419,7 @@ describe('SemanticAnalyzer', () => {
      * refused whole (ADR-025 D2): nothing reads one, so whether two share a
      * name is moot, and each declaration gets its own refusal and span.
      */
-    it('refuses every variable declaration with E_SEMANTIC_064', () => {
+    it('refuses every let declaration with E_SEMANTIC_063', () => {
       const source = `
         let x = 1
         let x = 2
@@ -428,8 +435,8 @@ describe('SemanticAnalyzer', () => {
 
       const { errors } = analysisResult.value;
       expect(errors.map((e) => e.code)).toEqual([
-        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
-        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+        ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
+        ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
       ]);
       expect(
         errors.map((e) =>

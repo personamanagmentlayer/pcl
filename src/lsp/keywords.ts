@@ -5,14 +5,20 @@
  */
 
 import {
+  CONTEXT_SIZES,
   DEPTH_LEVELS,
   MERGE_MODES,
   OUTPUT_FORMATS,
+  PERSONA_PUBLISHED_PROPERTIES,
+  PERSONA_SETTING_PROPERTIES,
   PERSONA_TIERS,
+  SKILL_MEMBERS,
+  TEAM_CLAUSES,
   TONES,
   VERBOSITY_LEVELS,
   WORKFLOW_PROPERTY_NAMES,
 } from '../types';
+import { ARAL_PERSONA_SECTIONS } from '../semantic/aral-persona';
 import { PCLKeyword, PCLKeywordCategory } from './completion-types';
 
 /**
@@ -105,7 +111,9 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
   {
     keyword: 'const',
     category: PCLKeywordCategory.Declaration,
-    documentation: 'Define a constant value',
+    documentation:
+      'Name a value fixed at compile time, never reassigned: const Company = "Acme", ' +
+      'read as Company or ${Company}. In a persona, a parameter a child may redefine.',
     detail: 'Declaration',
   },
   {
@@ -230,64 +238,35 @@ export const PCL_KEYWORDS: PCLKeyword[] = [
  * Property keywords for different declaration types
  */
 /**
- * Offered when completing inside a `persona` block. The runtime-applied
- * properties come first because they are what a persona is written for; the
- * rest are published as registry metadata. Keep this in step with
- * `checkRuntimePersonaProperty` in the semantic analyzer, which warns about a
- * property nothing reads.
+ * Offered when completing inside a `persona` block: the closed property
+ * vocabulary (E_SEMANTIC_138) — the settings the runtime applies first, then
+ * the members, the registry metadata and the ARAL sections — read from the
+ * declarations the analyzer checks against, so a name offered here is never a
+ * name it refuses.
  */
 export const PERSONA_PROPERTIES: string[] = [
-  'intent',
-  'tone',
-  'depth',
-  'verbosity',
-  'output_format',
-  'tier',
-  'temperature',
-  'max_tokens',
-  'prompt_cache',
-  'skills',
-  'constraints',
-  'tags',
-  // ADR-020: what the persona sees of the session, what it shares, its cache.
-  'memory',
-  'share',
-  'cache',
-  'name',
-  'version',
-  'description',
-  'author',
-  'license',
-  'metadata',
-  // ARAL manifest sections (aral.persona.v1). PCL parses and validates them;
-  // most are carried rather than applied, and `pcl check` says which.
-  'identity',
-  'purpose',
-  'behavior_contract',
-  'capabilities',
-  'knowledge',
-  'policies',
-  'tools',
-  'security',
-  'governance',
-  'evaluation',
-  'runtime',
-  'interoperability',
-  'audit',
-  'compliance',
-  'training',
+  ...new Set([
+    ...PERSONA_SETTING_PROPERTIES,
+    'skills',
+    'constraints',
+    'tags',
+    // ADR-020: what the persona sees of the session, what it shares, its cache.
+    'memory',
+    'share',
+    'cache',
+    ...PERSONA_PUBLISHED_PROPERTIES,
+    // ARAL manifest sections (aral.persona.v1). PCL parses and validates them;
+    // most are carried rather than applied, and `pcl check` says which.
+    ...ARAL_PERSONA_SECTIONS.keys(),
+  ]),
 ];
 
-export const TEAM_PROPERTIES: string[] = [
-  'name',
-  'version',
-  'metadata',
-  'members',
-  'primary',
-  'merge',
-  'quorum',
-  'conflict',
-];
+/**
+ * What a `team` body accepts — its clauses, read from the list the analyzer
+ * checks against. A team has no property (E_SEMANTIC_139): `name`, `version`
+ * and `metadata` were offered here and are refused there.
+ */
+export const TEAM_PROPERTIES: string[] = [...TEAM_CLAUSES];
 
 /**
  * What a workflow body accepts: its structural members and the closed
@@ -308,13 +287,12 @@ export const WORKFLOW_PROPERTIES: string[] = [
   'request',
 ];
 
-export const SKILL_PROPERTIES: string[] = [
-  'name',
-  'version',
-  'category',
-  'items',
-  'description',
-];
+/**
+ * What a `skill` body accepts — `description` and its members, read from the
+ * list the analyzer checks against (E_SEMANTIC_140). `name` and `version`
+ * were offered here; a `.pcl` skill has no spelling for either.
+ */
+export const SKILL_PROPERTIES: string[] = [...SKILL_MEMBERS];
 
 export const METADATA_PROPERTIES: string[] = [
   'category',
@@ -347,6 +325,7 @@ export const VALUE_VOCABULARIES: Readonly<Record<string, readonly string[]>> = {
   output_format: OUTPUT_FORMATS,
   outputFormat: OUTPUT_FORMATS,
   tier: PERSONA_TIERS,
+  context: CONTEXT_SIZES,
   merge: MERGE_MODES,
 };
 

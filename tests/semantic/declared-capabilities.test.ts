@@ -134,8 +134,11 @@ describe('a capability declaration carries a shape a tool schema can hold', () =
     });
   });
 
+  // `Weird` is declared, and is no field type: an undeclared name is an
+  // unknown type (E_TYPE_002), pinned in capability-shape-aliases.test.ts.
   it('refuses an input field whose type no tool schema can carry', () => {
     const source =
+      'persona Weird { intent: "w" }\n' +
       'capability Lookup {\n  input { query: Weird }\n  output { hit: Bool }\n}';
 
     expectOnly(source, {
@@ -150,6 +153,7 @@ describe('a capability declaration carries a shape a tool schema can hold', () =
 
   it('refuses it on the output side too — the result is validated in both directions', () => {
     const source =
+      'persona Weird { intent: "w" }\n' +
       'capability Lookup {\n  input { query: String }\n  output { hit: Weird }\n}';
 
     expectOnly(source, {

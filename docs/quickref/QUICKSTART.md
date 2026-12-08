@@ -206,22 +206,22 @@ Coverage report will be in `coverage/index.html`.
 
 ## Step 9: Explore Example Personas
 
-Check out `examples/showcase.pcl` for more complex examples:
+Check out `examples/showcase/showcase.pcl` for more complex examples:
 
 ```bash
-cat examples/showcase.pcl
+cat examples/showcase/showcase.pcl
 ```
 
 or
 
 ```powershell
-Get-Content examples/showcase.pcl
+Get-Content examples/showcase/showcase.pcl
 ```
 
 **Parse the showcase**:
 
 ```bash
-npm run parse examples/showcase.pcl
+npm run parse examples/showcase/showcase.pcl
 ```
 
 ---

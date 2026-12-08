@@ -61,7 +61,7 @@ const PROPERTY_DOCS: Record<string, string> = {
   cache:
     'Replays a response only for the exact same request (SHA-256 of the whole request); every hit is announced (ADR-020).\n\nExample: `cache: exact(ttl: 10m)`',
   model:
-    'Not applied by the runtime: the host application selects providers and models, and `pcl check` answers E_SEMANTIC_021 for this property.\n\nDeclare the model class instead - `tier: fast`, `balanced` or `deep` - and map tiers with `createRuntime({ tierModels })`.',
+    'Not a persona property: the host application selects providers and models, and `pcl check` refuses it (E_SEMANTIC_138).\n\nDeclare the model class instead - `tier: fast`, `balanced` or `deep` - and map tiers with `createRuntime({ tierModels })`.',
   temperature:
     'Sampling temperature, applied only when written as a number literal.\n\nRange: `0` to `2`; outside it, `pcl check` reports a type mismatch.',
   max_tokens:

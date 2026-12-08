@@ -19,6 +19,386 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added — named values: `const` and templates (ADR-042)
+
+`const Company = "Acme Corp"` names a value fixed at compile time — never
+reassigned — at the top of a file, in a module (`export const`, read as
+`Brand::Tagline`) or in a persona body. It is read bare, by path or in a
+template, `` `Review code for ${Company}` ``, and folded into the literal it
+names before the runtime, the prompt and every target read a value: the
+compiled prompt and the executed one carry the same text. A persona constant
+is a parameter a descendant redefines (`override` optional):
+`persona PythonReviewer extends Reviewer { const language = "Python" }` runs
+with the inherited intent rewritten for Python. Templates are also constraint
+sentences and skill instructions. A `${…}` holds a name, never an expression,
+so no runtime value enters a prompt's text through one. Eight diagnostics,
+`E_SEMANTIC_141`…`148` (substitution not a name, value not scalar, cycle,
+`NAMED_VALUE_LIMITS`, value not constant, `const` misplaced, persona constant
+outside a property, constant named like a vocabulary word). JSON and YAML carry
+the constants (`constants:`) and templates (`{ template: … }`) and read them
+back as themselves. `pcl explain`, the Markdown target and the language server
+(hover, `${` completion, rename across redefinitions) show them.
+
+Before this, a template was declared and inert: `` intent: `Review ${language} code` ``
+compiled with no diagnostic and the property vanished from the executed prompt
+and from every export.
+
+### Changed (BREAKING) — named values (ADR-042)
+
+- `let` and `var` are `E_SEMANTIC_063` (a construct), with `const` as the fix;
+  `E_SEMANTIC_064` now means a constant nothing reads.
+- A bare name in a value is a word of that position's closed vocabulary, a
+  constant or an enum member — never free text. `description: Acme`,
+  `intent: zqword` and a bare word inside an ARAL section's value are
+  `E_TYPE_002`; quote the text. (`intent: Acme` used to compile with a warning
+  and apply nothing; a bare word in an ARAL deny list was dropped in silence.)
+- In a persona body a bare name after `:` with no `=` is a value whatever its
+  case: `output_format: ADR` is the format, `intent: Company` the constant —
+  each was a type with no value, refused.
+- `Review::Channel` (a path with no `.member`) parses as a value and is refused
+  by the analyzer when it names no constant, rather than by the parser.
+- JSON and YAML write an enum member in a property as written
+  (`Channel.Email`), no longer as its literal (ADR-041 A7 amended).
+- `tone: "formal"`, `depth: "thorough"` (quoted) were accepted by the analyzer
+  and dropped by the runtime and the Markdown target; they are applied.
+
+### Changed (BREAKING) — a bare `Name.member` names the nearest `Name`, of any kind (ADR-041 A9)
+
+"An enum name takes precedence over any other name in `Name.member`" was a
+second visibility rule, implemented twice, and the two disagreed with the
+scope rule every other position uses. With a top-level `enum Channel` and
+`module M { export persona Channel … when: input.c == Channel.Email }`, the
+resolver named `Channel` in `M` the persona `M::Channel`, yet the analyzer
+reported 0 errors and the runtime and the five targets read the **outer**
+enum's `Email` — a condition decided by a declaration the module had hidden.
+
+A bare name now resolves by `lookupBare` alone — the nearest declaration of
+that name — in the analyzer, the loaded-program rewrite and the language
+server alike. `Name.member` is an enum member only when that declaration is
+an enum.
+
+- **What breaks**: a program that reads an outer enum's member through a name
+  that a nearer declaration of another kind shadows. It is now refused —
+  E_SEMANTIC_019 in a condition ("'Channel' is a persona here
+  (M::Channel)"), E_TYPE_004 elsewhere — instead of silently reading the
+  outer enum. **Migration**: rename the enum or the declaration that hides
+  it; a top-level declaration has no path to be named by from inside a
+  module.
+- Unchanged: an enum in a module still shadows an enum of the same name
+  outside, and in a condition an enum still wins over `input`, `result` and
+  `iteration`, which are the condition's values, not declarations.
+
+### Added — an enum member named by its path in a value, `Review::Channel.Email` (ADR-041 Addendum A)
+
+An enum exported by a module had a type outside it (`Review::Channel`) and no
+value: an expression read no `::`. A path that ends in `.member` is now a
+value wherever one is read — a property, a list, a `when:`, a step condition, a
+loop bound — and resolves by the module rule from where it is written, through
+the same resolver as every other path; each target and the runtime read the
+member's literal. The form is decided by its tokens: `Review::Channel.Email` was
+a parse error in every position before, so no accepted program changes
+meaning, and `loop A while input.ready :: B` is still the composition.
+
+- **Refused**: `Review::Channel` with no member where a value is read, and
+  `Review::Channel?.Email` (a parse error naming the member to write); a path
+  that does not resolve
+  ([E_SEMANTIC_137](docs/reference/ERROR-CODES.md#e_semantic_137-path-does-not-resolve));
+  an unknown head or a path ending at a persona (E_SEMANTIC_019 in a
+  condition, E_TYPE_002 / E_TYPE_004 elsewhere); a member the enum does not
+  declare (E_TYPE_004). A program nobody analysed carrying an unresolved path
+  fails at `Runtime.load` and at generation with the code in the message.
+- **Fixed alongside**: a type path to a module declared further down the file
+  (`interface I { c: Review::Channel }` above `module Review`) was E_TYPE_002;
+  the module is now collected when the path first needs it.
+- **Fixed alongside**: `loadProgramFile` threw on a file carrying a decorator or
+  type parameters (E_SEMANTIC_124 / 125) instead of returning the diagnostic,
+  breaking its own "never throws for a defect of the sources" contract.
+- **Language server**: completion and hover after `Channel.` or
+  `Review::Channel.` read the enum the analyzer reads at the cursor. Before,
+  `Channel.` offered the members of an enum in any module — one the analyzer
+  refuses from there — and, of two modules' `Channel`, the first. Definition,
+  references and rename reach the segments of a value path; semantic tokens
+  classify them `namespace`, `enum`, `enumMember` by resolution.
+
+### Changed (BREAKING) — a module is a unit of names: members are named by path, `export` crosses it (ADR-041)
+
+A declaration has one name outside the unit — file or module — that contains
+it: the name it runs under. From outside a module, a member is named by its
+**path**, `Review::Critic`, and only when the module exports it (`export`,
+`export { … }` or `pub`); inside a module, every enclosing declaration is
+visible bare. Every reference position takes a path — `extends`, `implements`,
+`requires(…)`, team members, `primary`, `delegate`, `conflict`, `weights`
+keys, a `fuse` judge, router targets, `route(…)`, workflow steps, types,
+`capabilities: [...]`, `agent(…)`. Before, nothing reached into a module from
+outside it, exported or not, and `export` inside a module was read by nobody.
+
+- **One resolver** (`src/compose/scope.ts`) for the analyzer, the runtime, the
+  five targets and the language server. They disagreed: `module A { persona
+Base … module B { persona X extends Base } }` passed `pcl check` and failed at
+  load (E_SEMANTIC_031); the generation context indexed module members under
+  their bare names too, so a top-level `Critic` and `Review::Critic` overwrote
+  each other. A workflow or router declared in a module now runs its own
+  module's members, and a team declared above the module holding its members
+  gets them (personas load before what names them).
+- **Every target emits modules.** JSON and YAML write a recursive `modules:`
+  section (each entry with its `exports:`, its sections and its nested
+  modules; an empty module is `Name: {}`), read back as a fixed point. The
+  TypeScript target names a member `Review$CriticPersona` and runs it as
+  `Review::Critic`; Markdown titles it `### Review::Critic` and adds a
+  `## Modules` section. The prompt target selects by the name a persona runs
+  under — `pcl gen --persona Critic` no longer selects `Review::Critic`.
+- **Refused now**: `module a::b { }`
+  ([E_SEMANTIC_136](docs/reference/ERROR-CODES.md#e_semantic_136-qualified-module-name));
+  a path that does not resolve past its head
+  ([E_SEMANTIC_137](docs/reference/ERROR-CODES.md#e_semantic_137-path-does-not-resolve));
+  a module declared twice in a scope, or sharing its name with another
+  declaration of its scope (E_SEMANTIC_104); an `import` inside a module
+  (E_SEMANTIC_114); importing a module member by name (E_SEMANTIC_113, with the
+  import that works). `module import "f.pcl" as ns` refuses a namespace that is
+  not one identifier.
+- An unknown bare name that a module declares is reported with the path to
+  write (`'Critic' is declared in module Review: write Review::Critic`).
+- **A capability declared in a module runs under its path.** A grant
+  resolved to a module's capability runs that capability's key, not the
+  spelling it was written under: `capabilities: [lookup]` inside `module Tools`
+  fetches the handler `Tools::lookup`, implemented in
+  `capabilities/Tools/lookup.ts`. The key is the module path followed by the
+  ADR-040 key, so an interface's `fn` in `module M` is `M::Searchable::search`
+  (`capabilities/M/Searchable/search.ts`) and an override there `M::P::search`.
+  Before, both `module A`'s and `module B`'s `lookup` ran the one handler
+  registered as `lookup`, and `fn lookup` in two modules was refused as a
+  collision. A host that registered a module capability's handler under its
+  bare name registers it under the module path; `pcl run` loads it from the
+  module's folder.
+- The language server's definition, hover, references, rename and completion
+  after `Review::` resolve names by the scope rule; go-to-definition lands on
+  the declaration's name.
+
+**Migration.** Nest modules instead of `module a::b`. Name a module member
+from outside it by its path, and export it from its module. Select a module
+persona on the command line by its path.
+
+### Changed (BREAKING) — a persona property outside the vocabulary is refused (E_SEMANTIC_138)
+
+A persona property is now a setting the runtime applies (`intent`, `tone`,
+`depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`,
+`prompt_cache`, `max_capability_rounds`, `context`, `provider`, `lock`,
+`autonomous`, and the spellings `outputFormat`, `maxTokens`,
+`maxCapabilityRounds`), registry
+metadata (`name`, `version`, `description`, `author`, `authorEmail`,
+`organization`, `license`, `slug`), an ARAL section or discriminator, or a
+property an interface the persona or an ancestor implements declares. **Any
+other name is an error**, reported at the name with the nearest accepted one.
+
+**Migration.** A file that declares anything else — `y: Int = 3`,
+`seniority: "lead"`, `channel: Channel.Email`, `instructions: "…"` — no longer
+compiles. These properties used to compile with at most a warning and reached
+**no** target: every export dropped them. Move free-form data into the ARAL
+`metadata: { … }` section, labels into `tags { }`, a field every implementer
+must state into an `interface` the persona implements, and prose for the model
+into `intent`. Also refused now, each with its own fix: `model:` (declare
+`tier`, or `provider`), `memory` / `share` / `cache` written as a value (use the
+block or call form), a member written as a property (`verify: "…"`), and a
+property only an expression constraint names (`budget: 5` with
+`budget <= 10`). A property declared twice — or under both spellings of one
+setting, `max_tokens` and `maxTokens` — is `E_SEMANTIC_104`.
+
+### Changed (BREAKING) — a team has no property, a skill has one (E_SEMANTIC_139, E_SEMANTIC_140)
+
+The team and skill counterparts of `E_SEMANTIC_138`. A **team** is its clauses
+— `members`, `primary`, `merge`, `quorum`, `conflict`, `delegate { }`,
+`weights { }`, `topic`, `timeout` — its hooks and its `risk`; nothing reads a
+team property, so **every** team property is an error (`E_SEMANTIC_139`). It
+used to be an `E_SEMANTIC_021` warning. A **skill** is its members —
+`instructions`, `items`, `category`, `tools`, `dependencies`, `examples`,
+`constraints { }`, `verify { }` — and one property, `description`; **any other
+property is an error** (`E_SEMANTIC_140`). It used to compile with no
+diagnostic, and the JSON and YAML targets wrote it as a key the skill document
+reader refused (`E_PARSE_011`), so the export did not re-import.
+
+Also refused now: a team clause written twice (`E_SEMANTIC_001`) — every target
+kept one of two `members:` lists while the analyzer read both — and a skill
+member other than `constraints { }` written twice (`E_SEMANTIC_104`), a skill
+`description` that is not a string (`E_SEMANTIC_007`) or marked `?`
+(`E_SEMANTIC_106`).
+
+**Migration.**
+
+- On a team: `personas: [A, B]` → `members: [A, B]`; `coordinator: A` →
+  `primary: A`; `mergeMode: debate` → `merge: debate`; `rounds: 3` and
+  `consensus_threshold: 0.7` → `merge: debate(rounds: 3, consensus: 0.7)`;
+  `weights: [0.8, 0.2]` or `weights: { … }` → `merge: weighted` with
+  `weights { A: 0.8  B: 0.2 }`; `conflictOrder:` → `conflict: A > B`;
+  `fallback:` → a workflow's `fallback:` around the team. `name:`,
+  `version:`, `description:` and `metadata:` have no team spelling: write a
+  `//` comment, or carry them on the personas the team names.
+- On a skill: the name is the identifier (`skill python_expert` is exported as
+  `python-expert`); `version`, `author`, `license`, `compatibility` and
+  `metadata` are SKILL.md frontmatter, kept in the SKILL.md that publishes the
+  skill; `input:` / `output:` have no meaning on a fragment — delete them.
+
+### Fixed — a composed skill's items reach the compiled prompt
+
+A persona composing a skill was told "Your expertise includes: …" with the
+skill's `items` at run time, and the compiled prompt (`pcl gen --target
+prompt`) left them out. The prompt target now composes fragments with the
+runtime's own `composeFragments`, as the TypeScript target does. And
+`requires(S, S)` composes `S` once in the compiled prompt and the Markdown
+document too — both stated its instructions and constraints twice.
+
+### Fixed — the editor offers only what the analyzer accepts
+
+The language server completed `name`, `version` and `metadata` inside a team
+and `name`, `version` inside a skill — all refused — and its snippets inserted
+`config: { model: … }`, `prompts: { … }` (refused persona properties),
+`merge: Primary` / `merge: Consensus` (refused merge modes), a workflow
+`name:` (`E_SEMANTIC_105`) and a `metadata` block inside a team. The team and
+skill completions now read the analyzer's lists (`TEAM_CLAUSES`,
+`SKILL_MEMBERS`), block clauses complete as blocks, and every snippet is
+expanded and analyzed by a test. The `config` and `prompts` snippets are
+replaced by `settings` (`tier`, `temperature`, `max_tokens`) and `intent`.
+
+### Added — `context:` is a persona setting
+
+`context: minimal | compact | standard | full` — how much conversation a
+persona carries, which bounds its short-term memory — was documented as a file
+setting and only a session command (`/persona context=…`) could set it. It is
+read from the file now, by the analyzer (an unknown size is `E_SEMANTIC_007`),
+the runtime, the document reader and writer, and the TypeScript and Markdown
+targets.
+
+### Fixed — the optional marker on a persona property is refused (E_SEMANTIC_106)
+
+`tone?: direct` and `intent?: "…"` compiled, the value applied regardless and
+no document could carry the marker. A persona states the properties it has;
+"optional" is what an interface says (`label?: String`).
+
+### Fixed — every persona property reaches every target that carries it
+
+- **TypeScript** builds `PersonaConfig` with the function `Runtime.load` calls
+  (`src/runtime/persona-config.ts`). It used to read `outputFormat` and
+  `maxTokens` but not `output_format` and `max_tokens`, never wrote `tier`,
+  `prompt_cache`, `verify`, `on_violation` or `on_stream` (a governed persona
+  ran ungoverned), wrote constraints as strings, wrote `maxCapabilityRounds`
+  where the runtime reads `capabilityRounds`, and filled what a persona did not
+  say with `outputFormat: 'text'` and `verbosity: 'balanced'` — values outside
+  both vocabularies. Undeclared keys are now left to the runtime's defaults. A
+  persona declaring `provider:` or `providers { }` gets a required `provider`
+  constructor parameter, and interface-declared values are emitted as
+  `export const <Persona>Properties`.
+- **Prompt** states the declared `output_format` in every dialect, in the
+  sentence the runtime's system prompt uses — the compiled prompt asked for no
+  format at all.
+- **JSON / YAML** write and read back `provider`, the registry metadata, the
+  three aliases (under their canonical key) and, under a new `properties:` key
+  as PCL source, every property an interface declares or a plain value cannot
+  carry. A persona exported that way used to come back no longer implementing
+  its interface.
+- **Markdown** documents the settings, the contract, the providers, the
+  published metadata, the ARAL sections and the interface-declared properties;
+  it documented the intent and the tone only.
+
+### Added — a capability field may be a nested object, to any depth (ADR-013 D2, amendment A1)
+
+`fn tagWith(l: Label)` with `type Label = { name: String, color: String }` was
+refused (`E_SEMANTIC_065`, and `E_SEMANTIC_043` in a `capability` block): a
+field carried scalars, arrays of scalars, literal sets and resource types only.
+A field may now be an object `{ name: T, other?: U }` of carried fields, nested
+to any depth, written inline or through `type` aliases, and `Array<T>` takes any
+carried item — `Array<{ … }>`, `Array<"a" | "b">`, `Array<Array<Int>>`.
+
+- **One reading of the vocabulary**, `src/compose/capability-type.ts`
+  (`readCarriedType`): the alias resolution, the analyzer, the runtime, the
+  tool schema, the TypeScript and Markdown targets and the document reader all
+  walk the same tree, where each re-parsed type names before. Aliases are
+  followed at every depth, so `fn` and `capability { }` resolve one field to
+  one AST — asserted node for node, positions aside.
+- **The tool schema** offers a nested object as `{ type: "object",
+properties, required }`, the form of the shape around it, and an array as
+  `{ type: "array", items }` of any carried item.
+- **The runtime** validates a nested value field by field at every depth, and
+  every violation names its exact path: `"l.name" is number, expected String`,
+  `"l[1].inner.x" is string, expected Int`, an undeclared `"l.extra"` refused
+  rather than dropped. An array violation now names the element
+  (`"tags[1]" is number, expected String`) instead of the whole array.
+- **Documents**: a nested field is written as its PCL source
+  (`l: "{ name: String, color?: String }"`) and read back through the PCL
+  parser inside the same fixed wrapper a literal set uses; JSON and YAML are a
+  byte-identical fixed point.
+- **The TypeScript target** types the handler against the nested shape:
+  `readonly l: { readonly name: string; readonly color?: string }`.
+- **Refused, by the path of the part at fault**: a declared non-type at any
+  depth (`E_SEMANTIC_043`, `"meta.by"`), an unknown name at any depth
+  (`E_TYPE_002`), a recursive shape (`type Node = { next?: Node }`, an alias
+  cycle), a generic alias inside a shape, and inside a nested object a method,
+  an index signature, a quoted field name, a duplicate field or `readonly`. A
+  resource type inside an object or an array is refused: the access policy
+  decides an argument by its field name, and a nested one would reach the
+  handler undecided — the runtime refuses such a value as well, for an AST that
+  skipped the analyzer (`ungoverned-resource`).
+- `readonly` on a `fn` result field (`-> { readonly a: T }`) is now refused
+  with `E_SEMANTIC_065`; it was dropped in silence.
+- A refused generic `fn sort<T>(items: Array<T>)` now reports `items[]` naming
+  unknown type `T` (`E_TYPE_002`), as a bare `items: T` already did, instead of
+  `E_SEMANTIC_043` on the whole array.
+
+### Fixed — a `capability` block resolves `type` and `enum` aliases exactly as a `fn` signature does
+
+The two spellings of one capability checked their fields against two different
+vocabularies. `capability c { input { l: Mode } … }` with `type Mode = "fast" |
+"deep"` (or an `enum`, or an alias of one) was refused with `E_SEMANTIC_043`,
+while `fn c(l: Mode) -> …` accepted it; conversely a `fn` refused a resource type
+(`Path<read>`) with `E_SEMANTIC_065` that the block accepted. There is now one
+vocabulary (`describeCapabilityType`, now in `src/compose/capability-type.ts`)
+and one alias resolution, shared by both spellings, the analyzer, the runtime
+and the five targets: the same alias produces the same tool schema either way.
+
+- An alias that does not resolve to a field type — a generic alias, a cycle, a
+  shape with a field that is not carried — is refused in both spellings, naming
+  the alias written: `E_SEMANTIC_065` in a `fn`, `E_SEMANTIC_043` in a block.
+  An alias of a shape is itself a field type since ADR-013 amendment A1 (see
+  the entry above).
+- A field naming something nothing declares is now `E_TYPE_002` (unknown type)
+  in both spellings, instead of `E_SEMANTIC_043` in a block and `E_SEMANTIC_065`
+  in a `fn`. A declared name that is no field type (a persona) stays
+  `E_SEMANTIC_043`.
+- An imported `type` or `enum` resolves in a capability shape; before, the
+  analyzer refused it in both spellings while the loaded program carried it.
+  An imported alias's own body resolves in its file, never seeing a name it
+  hides.
+- A refused `fn` parameter is kept in the rewritten declaration with its type as
+  written, rather than dropped: a consumer past the analyzer never emits a
+  capability with a field silently missing. `Runtime.load` refuses the program,
+  block or `fn`, as before.
+
+### Added — `enum` is a specified construct, and `Enum.Member` is a value
+
+- **`Channel.Sms` is the member's literal**, accepted wherever a literal is: a
+  property value (typed or not, in a list or an object — of a property the
+  persona may declare, E_SEMANTIC_138), a workflow `when:`, a
+  step condition and a loop condition. It is typed against the declared type —
+  a member of another enum compared with a `Channel` input is `E_TYPE_003`, an
+  undeclared member `E_TYPE_004` with the members listed — and replaced by its
+  value before the runtime or any target reads the program, so a run decides
+  on `"text"`, never on the name `Sms`. It used to be a parse error in a
+  property and `E_SEMANTIC_019` in a condition.
+- **An enum in a `fn` signature** stands for its literal union: the model is
+  offered `{ "type": "string", "enum": [...] }` and the runtime refuses any
+  other argument or result. It used to be `E_SEMANTIC_065`.
+- **Editor support**: an enum's name and members are coloured, `Channel.`
+  completes to its members with their values, and hovering a member shows the
+  value it denotes.
+
+### Changed — enum declarations the analyzer used to accept are refused
+
+- `enum E { }` — **`E_SEMANTIC_135`**: it denoted a type no value has.
+- A member named twice (`enum C { A, B, A }`) and two members of one value
+  (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`) —
+  **`E_SEMANTIC_104`**, as a union listing one literal twice: `C.B` was `C.A`
+  under another name.
+- A float value (`A = 1.5`) — **`E_SEMANTIC_134`**, as a float literal type is
+  refused: an enum value is a string, an integer or a boolean.
+
 ### Added — an interface's `fn` is inherited, and an implementer may override it (ADR-040)
 
 - **An interface may declare `fn`s.** Every persona that `implements` it may

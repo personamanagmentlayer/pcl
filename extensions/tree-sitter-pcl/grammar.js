@@ -35,7 +35,10 @@
  *     is outside the grammar: only declarations are top-level;
  *   - the legacy postfix bound, `A <-> B (3)`, is an ERROR node here (the
  *     parser accepts it with warning E_PARSE_006);
- *   - template literals are one opaque token: `${ }` is not parsed.
+ *   - a `$` written last in a template, right before the closing backquote, is
+ *     an ERROR node here (the lexer reads it as text): write `\$` there;
+ *   - a `${ }` holding anything but a name is an ERROR node here, as it is
+ *     refused by the analyzer (E_SEMANTIC_141, ADR-042 D7).
  *
  * The keyword lists below are checked against `KEYWORDS` in `src/lexer` by
  * `tests/editors/editor-keyword-coverage.test.ts`: a lexer keyword missing here
@@ -182,7 +185,6 @@ const KEY_KEYWORDS = [
  */
 const REFUSED_KEYWORDS = [
   'let',
-  'const',
   'var',
   'return',
   'yield',
@@ -344,6 +346,7 @@ module.exports = grammar({
         $.interface_declaration,
         $.enum_declaration,
         $.function_declaration,
+        $.const_declaration,
         $.import_statement,
         $.export_statement,
         $.module_declaration,
@@ -361,7 +364,8 @@ module.exports = grammar({
         $.type_declaration,
         $.interface_declaration,
         $.enum_declaration,
-        $.function_declaration
+        $.function_declaration,
+        $.const_declaration
       ),
 
     // ---------------------------------------------------------------------
@@ -457,6 +461,20 @@ module.exports = grammar({
         optional(choice($.block, ';'))
       ),
 
+    // `const Company = "Acme"` — a name for a value fixed at compile time
+    // (ADR-042): at the top of a file, in a module, and in a persona body,
+    // where `override const` redefines an inherited one. Never reassigned.
+    const_declaration: ($) =>
+      seq(
+        ...prefix($),
+        'const',
+        field('name', $.identifier),
+        optional(seq(':', field('type', $._type))),
+        '=',
+        field('value', $._expression),
+        optional(';')
+      ),
+
     module_declaration: ($) =>
       seq('module', field('name', $.identifier), '{', repeat($._statement), '}'),
 
@@ -488,7 +506,8 @@ module.exports = grammar({
         seq('export', 'default', choice($._declaration, $._expression), optional(';')),
         seq('export', '*', optional(seq('as', $.identifier)), 'from', $.string, optional(';')),
         seq('export', $.named_exports, optional(seq('from', $.string)), optional(';')),
-        seq('export', $._declaration)
+        seq('export', $._declaration),
+        seq('export', $.module_declaration)
       ),
 
     named_exports: ($) => seq('{', commaSep($.import_specifier), optional(','), '}'),
@@ -508,7 +527,7 @@ module.exports = grammar({
       seq('requires', '(', commaSep($.declaration_reference), ')'),
 
     declaration_reference: ($) =>
-      seq($.identifier, repeat(seq('.', $.identifier))),
+      seq($.identifier, repeat(seq(choice('.', '::'), $.identifier))),
 
     // ---------------------------------------------------------------------
     // Bodies and members
@@ -519,6 +538,7 @@ module.exports = grammar({
     _member: ($) =>
       choice(
         $.function_declaration,
+        $.const_declaration,
         $.persona_property,
         $.skills_block,
         $.constraints_block,
@@ -589,13 +609,20 @@ module.exports = grammar({
       choice(
         $.bound_constraint,
         $.string,
+        // ADR-042 D7: the same sentence, folded from constants.
+        $.template_string,
         $.comparison_constraint,
         ',',
         ';'
       ),
 
-    // `"never invent a source" -> grounded`
-    bound_constraint: ($) => seq($.string, '->', field('contract', $.identifier)),
+    // `"never invent a source" -> grounded`, `` `Cite ${Policy}` -> cites ``
+    bound_constraint: ($) =>
+      seq(
+        choice($.string, $.template_string),
+        '->',
+        field('contract', $.identifier)
+      ),
 
     // `maxResponseTime <= 5s`
     comparison_constraint: ($) =>
@@ -851,7 +878,7 @@ module.exports = grammar({
     type_reference: ($) =>
       seq(
         $.identifier,
-        repeat(seq('.', $.identifier)),
+        repeat(seq(choice('.', '::'), $.identifier)),
         optional($.type_arguments)
       ),
 
@@ -924,7 +951,29 @@ module.exports = grammar({
         $.null,
         $.merge_mode,
         $.input_output,
+        $.path_member,
+        $.path_expression,
         $.identifier
+      ),
+
+    // `Review::Critic`: a declaration inside a module, named by its path
+    // (ADR-041). In a workflow, `A :: B` is the composition operator instead:
+    // after a loop bound — `loop A while ready :: B`, the one place an
+    // expression may be followed by `::` — the bound ends at `ready`, so this
+    // rule ranks below the reduction (ADR-041 A3).
+    path_expression: ($) =>
+      prec(-1, seq($.identifier, repeat1(seq('::', $.identifier)))),
+
+    // `Review::Channel.Email`: an enum member named by its path in a value
+    // (ADR-041 A). One token, decided by its characters as the compiler
+    // decides by its tokens — a path in a value always ends in `.member` —
+    // so it is read after a loop bound too, and `ready :: B` is not.
+    path_member: (_) =>
+      token(
+        prec(
+          1,
+          /[a-zA-Z_$][a-zA-Z0-9_$]*(::[a-zA-Z_$][a-zA-Z0-9_$]*)+\.[a-zA-Z_$][a-zA-Z0-9_$]*/
+        )
       ),
 
     binary_expression: ($) => {
@@ -1165,7 +1214,28 @@ module.exports = grammar({
         )
       ),
 
-    template_string: (_) => token(/`([^`\\]|\\[\s\S])*`/),
+    // A template (ADR-042 D7): text and `${name}` substitutions — a constant
+    // or an enum member, bare or by path. Folded at compile time, so a
+    // substitution names; it never computes.
+    template_string: ($) =>
+      seq(
+        '`',
+        repeat(choice($.template_chars, $.template_substitution)),
+        token.immediate('`')
+      ),
+
+    template_chars: (_) =>
+      token.immediate(prec(1, /([^`\\$]|\\[\s\S]|\$[^{`])+/)),
+
+    template_substitution: ($) =>
+      seq(
+        token.immediate('${'),
+        field(
+          'name',
+          choice($.path_member, $.path_expression, $.member_expression, $.identifier)
+        ),
+        '}'
+      ),
 
     // A duration is a number with its unit attached: 500ms 10s 5m 2h 7d.
     duration: (_) => token(prec(1, /[0-9][0-9_]*(\.[0-9][0-9_]*)?(ms|s|m|h|d)/)),

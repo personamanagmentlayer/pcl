@@ -32,12 +32,18 @@ import {
 } from '../types';
 import { ownRisk, riskRank, type DeclaredRisk } from './risk';
 import {
+  effectiveNamedValues,
+  type EffectiveConstant,
+  type NamedValueProblem,
+} from './named-values';
+import {
   narrowApproval,
   ownApproval,
   type ApprovalPolicy,
   type RelaxedApproval,
 } from './approval';
 import {
+  capabilityRunKey,
   describeSignature,
   implementationKey,
   shapeDifference,
@@ -80,8 +86,10 @@ export interface CapabilitySource {
  * One capability a persona may invoke, after inheritance (ADR-040).
  *
  * `tool` is what the model, the tool policy, `access`, `approval` and the audit
- * read; `key` is which implementation runs — they differ exactly when an
- * interface declares the capability or the persona overrides one.
+ * read; `key` is which implementation runs — the run key (`runKey`), whose
+ * enclosing modules and owner precede the tool: `Tools::lookup` for a
+ * module's capability, `Searchable::search` for an interface's `fn`,
+ * `M::P::search` for an override declared in module M.
  */
 export interface EffectiveCapability {
   readonly tool: string;
@@ -114,6 +122,8 @@ export interface EffectiveMember {
 export interface EffectiveRequire {
   readonly reference: AST.TypeReference;
   readonly from: string | null;
+  /** The persona whose clause wrote it: where its name resolves (ADR-041 D3). */
+  readonly declaredBy: AST.PersonaDeclaration;
 }
 
 /** A contract name an ancestor binds, which the child must bind too (D2). */
@@ -258,6 +268,16 @@ export type InheritanceProblem =
       readonly key: string;
       readonly declaredBy: string;
       readonly span: Span;
+    }
+  /**
+   * A persona constant the persona's own redefinitions make unfoldable
+   * (ADR-042 D4, D6): a cycle a redefinition closes, a value past the bound.
+   * Carries the fold's own code (`E_SEMANTIC_143`, `144`, …).
+   */
+  | {
+      readonly kind: 'named-value';
+      readonly problem: NamedValueProblem;
+      readonly span: Span;
     };
 
 /** What a persona is, after inheritance. Contracts are never inherited (D2). */
@@ -312,6 +332,14 @@ export interface EffectivePersona {
    * reading, so no consumer can count a grant twice or miss an inherited one.
    */
   readonly capabilities: readonly EffectiveCapability[];
+  /**
+   * The persona's constants (ADR-042 D4): its ancestors' and its own, the
+   * nearest declaration of a name winning, each folded with this persona's
+   * constants. The `const` members are read here and never as members.
+   */
+  readonly constants: readonly EffectiveConstant[];
+  /** Constants the folds of this persona read, as written (E_SEMANTIC_064). */
+  readonly constantsRead: ReadonlySet<AST.ConstDeclaration>;
   readonly problems: readonly InheritanceProblem[];
 }
 
@@ -340,6 +368,8 @@ const CONTRACT_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
  */
 const RESOLVED_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
   'PersonaCapabilitiesDeclaration',
+  // `const` becomes `EffectivePersona.constants` (ADR-042 D4).
+  'ConstDeclaration',
 ]);
 
 /** `autonomous: …` — a member never inherited (ADR-030 D24). */
@@ -795,6 +825,22 @@ export function resolveEffectivePersona(
   );
   const problems: InheritanceProblem[] = [...ancestryProblems];
   const capabilities = resolveEffectiveCapabilities(decl, lookups, problems);
+  // The persona's constants, and an inherited member that read one folded
+  // again with them (ADR-042 D4): `PythonReviewer` inherits the intent of
+  // `Reviewer` with its own `language`.
+  const named = effectiveNamedValues(
+    [
+      ...[...chain].reverse().map((ancestor) => ({
+        decl: ancestor,
+        from: ancestor.id.name as string | null,
+      })),
+      { decl, from: null },
+    ],
+    decl.id.name
+  );
+  for (const problem of named.problems) {
+    problems.push({ kind: 'named-value', problem, span: problem.span });
+  }
 
   if (chain.length === 0) {
     return {
@@ -806,6 +852,7 @@ export function resolveEffectivePersona(
       requires: (decl.requires ?? []).map((reference) => ({
         reference,
         from: null,
+        declaredBy: decl,
       })),
       inheritedContracts: [],
       enforcement: extractAralEnforcement(decl),
@@ -814,6 +861,8 @@ export function resolveEffectivePersona(
       risk: ownRisk(decl.body.members),
       approvals: ownApproval(decl)?.policy ?? null,
       capabilities,
+      constants: named.constants,
+      constantsRead: named.used,
       problems,
     };
   }
@@ -849,12 +898,15 @@ export function resolveEffectivePersona(
   for (const level of levels) {
     const own = level.from === null;
 
-    for (const member of level.decl.body.members) {
-      if (RESOLVED_MEMBER_KINDS.has(member.kind)) continue;
-      if (!own && CONTRACT_MEMBER_KINDS.has(member.kind)) continue;
+    for (const written of level.decl.body.members) {
+      if (RESOLVED_MEMBER_KINDS.has(written.kind)) continue;
+      if (!own && CONTRACT_MEMBER_KINDS.has(written.kind)) continue;
       // `autonomous` is one of two keys, turned by the persona that runs —
       // never inherited (ADR-030 D24).
-      if (!own && isAutonomyMember(member)) continue;
+      if (!own && isAutonomyMember(written)) continue;
+      // An inherited member that read a persona constant reads this
+      // persona's; one that read none is returned as it is.
+      const member = own ? written : named.refold(written);
 
       const key = memberKey(member);
       if (key === null) {
@@ -868,7 +920,7 @@ export function resolveEffectivePersona(
       const name = referenceName(reference);
       if (requiredNames.has(name)) continue;
       requiredNames.add(name);
-      requires.push({ reference, from: level.from });
+      requires.push({ reference, from: level.from, declaredBy: level.decl });
     }
 
     if (!own) {
@@ -992,6 +1044,8 @@ export function resolveEffectivePersona(
     risk,
     approvals,
     capabilities,
+    constants: named.constants,
+    constantsRead: named.used,
     problems,
   };
 }
@@ -1159,7 +1213,7 @@ function resolveInterfaceFns(
     checkRedefinition(name, own, candidates, own.span, problems);
     result.set(tool, {
       tool,
-      key: implementationKey(own),
+      key: capabilityRunKey(own, lookups),
       reference: null,
       declaration: own,
       from: { kind: 'interface', name },
@@ -1399,14 +1453,16 @@ function grantOwn(
   const written = referenceName(reference);
   const declaration = lookups.capability(written, decl);
   const origin = declaration?.origin ?? { kind: 'file' as const };
-  // An owned key — an interface's `fn`, an override — is `Owner::name`; any
-  // other entry keeps the spelling it was granted under, module path included.
-  const ownedKey =
+  // An owned key — an interface's `fn`, an override — is `Owner::name`.
+  const owned =
     declaration !== null &&
-    implementationKey(declaration) !== declaration.id.name
-      ? implementationKey(declaration)
-      : null;
-  const key = ownedKey ?? written;
+    implementationKey(declaration) !== declaration.id.name;
+  // What runs is the declaration's run key, never the spelling it was granted
+  // under: `lookup` granted inside `module Tools` is `Tools::lookup`, and a
+  // second module's `lookup` is another handler. An unresolved name keeps its
+  // spelling, which is refused where it is reported.
+  const key =
+    declaration === null ? written : capabilityRunKey(declaration, lookups);
   const tool = toolNameOf(key);
   const candidates = table.of(tool);
   const inheritsKey = candidates.some((entry) => entry.capability.key === key);
@@ -1416,7 +1472,7 @@ function grantOwn(
     // An own `fn` resolves every inherited one of its name — if it keeps the
     // shape of each; a conflict it settles is not a conflict.
     checkRedefinition(owner, declaration, candidates, reference.span, problems);
-  } else if (ownedKey !== null && !inheritsKey && origin.kind !== 'file') {
+  } else if (owned && !inheritsKey && origin.kind !== 'file') {
     problems.push({
       kind: 'unowned-capability',
       owner,
@@ -1581,6 +1637,44 @@ export function checkImplementedInterfaces(
   }
 
   return problems;
+}
+
+/**
+ * Property names the interfaces of `decl` and of each of its ancestors
+ * declare, through every interface `extends` — optional ones included.
+ *
+ * What makes a property outside the settings vocabulary a declared one
+ * (`E_SEMANTIC_138`): an interface asking for `score: Int` is the declaration,
+ * and the persona's `score: 3` its value. A cycle in either chain is reported
+ * where it is declared; here it only stops the walk.
+ */
+export function interfacePropertyNames(
+  decl: AST.PersonaDeclaration,
+  persona: PersonaLookup,
+  lookup: InterfaceLookup
+): ReadonlySet<string> {
+  const names = new Set<string>();
+  const seen = new Set<AST.PersonaDeclaration>();
+  let current: AST.PersonaDeclaration | null = decl;
+  while (current !== null && !seen.has(current)) {
+    seen.add(current);
+    for (const reference of current.implements ?? []) {
+      const declaration = lookup(referenceName(reference), current);
+      if (!declaration) continue;
+      for (const { member } of requirementsOf(declaration, lookup)) {
+        if (member.kind !== 'PropertySignature') continue;
+        names.add(
+          member.name.kind === 'Identifier'
+            ? member.name.name
+            : member.name.value
+        );
+      }
+    }
+    current = current.extends
+      ? persona(referenceName(current.extends), current)
+      : null;
+  }
+  return names;
 }
 
 /** Every member an interface and its ancestors require, each with its owner. */

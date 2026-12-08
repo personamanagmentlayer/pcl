@@ -182,9 +182,19 @@ describe('pcl gen to a document target', () => {
   // `fn` was the example once — it is a capability now, carried by every
   // document target — and then a nested persona, which no longer compiles:
   // E_SEMANTIC_126, see the test below.)
-  const WITH_METHOD = `persona Assistant {
+  // A property something reads, with a value no document can spell: a
+  // template. (An unknown property no longer compiles — E_SEMANTIC_138 — so it
+  // can no longer be the example of a loss.)
+  // A template has a document spelling since ADR-042 (D8): it is written,
+  // not reported. An operator in a workflow property still has none.
+  const WITH_METHOD = `const who = "everyone"
+persona Assistant {
   intent: "help"
-  favourite_colour: "blue"
+  description: \`for \${who}\`
+}
+workflow Release {
+  version: 1 + 2
+  steps: Assistant
 }
 `;
 
@@ -209,8 +219,13 @@ describe('pcl gen to a document target', () => {
       );
 
       expect(run.code).toBe(0);
-      expect(run.stderr).toContain('property favourite_colour');
+      expect(run.stderr).toContain(
+        'workflow Release declares property version'
+      );
       expect(run.stderr).toContain(`${label} has no spelling for`);
+      // The template travels as itself (ADR-042 D8), never reported as lost.
+      expect(run.stderr).not.toContain('property description');
+      expect(run.stdout).toContain('${who}');
       // On stderr, never stdout: the output is piped into files and tools.
       expect(run.stdout).not.toContain('warning');
     },

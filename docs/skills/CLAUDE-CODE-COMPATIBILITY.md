@@ -14,34 +14,37 @@ PCL Skills are designed to be **fully compatible** with Claude Code's SKILL.md f
 
 ## Format Mapping
 
+A `.pcl` skill declares its identifier, `description`, `instructions`,
+`items`, `category`, `tools`, `dependencies`, `examples`, `constraints { }`
+and `verify { }` — and nothing else: any other property is refused
+([E_SEMANTIC_140](../reference/ERROR-CODES.md#e_semantic_140-unknown-skill-property)).
+`version`, `author`, `license`, `compatibility`, `model`, `context`, `agent`
+and `user-invocable` are SKILL.md frontmatter with no `.pcl` spelling: they
+live in the SKILL.md, and `pcl skill export --format pcl` names each one it
+leaves out rather than dropping it in silence.
+
 ### PCL Skill → Claude Code SKILL.md
 
-| PCL Field          | Claude Code Field   | Mapping                  |
-| ------------------ | ------------------- | ------------------------ |
-| `name`             | `name`              | Direct 1:1               |
-| `description`      | `description`       | Direct 1:1               |
-| `version`          | _(custom metadata)_ | Added as comment         |
-| `category`         | _(custom metadata)_ | Added as comment         |
-| `instructions`     | Markdown body       | Converted to markdown    |
-| `examples`         | Markdown examples   | Formatted as code blocks |
-| `tools`            | `allowed-tools`     | Direct array mapping     |
-| `dependencies`     | _(custom metadata)_ | Added as comment         |
-| `metadata.author`  | _(custom metadata)_ | Added as comment         |
-| `metadata.license` | _(custom metadata)_ | Added as comment         |
+| PCL member     | Claude Code Field | Mapping                                    |
+| -------------- | ----------------- | ------------------------------------------ |
+| identifier     | `name`            | `python_expert` is written `python-expert` |
+| `description`  | `description`     | Direct 1:1                                 |
+| `instructions` | Markdown body     | Converted to markdown                      |
+| `examples`     | Markdown examples | Formatted as code blocks                   |
+| `tools`        | `allowed-tools`   | Direct array mapping                       |
+| `category`     | PCL comment       | Kept in the trailing PCL comment           |
+| `dependencies` | PCL comment       | Kept in the trailing PCL comment           |
 
 ### Claude Code SKILL.md → PCL Skill
 
-| Claude Code Field | PCL Field                 | Mapping                    |
-| ----------------- | ------------------------- | -------------------------- |
-| `name`            | `name`                    | Direct 1:1                 |
-| `description`     | `description`             | Direct 1:1                 |
-| `allowed-tools`   | `tools`                   | Direct array mapping       |
-| `model`           | `config.model`            | Mapped to persona config   |
-| `context`         | _(workflow property)_     | `fork` → isolated workflow |
-| `agent`           | _(workflow property)_     | Agent type selection       |
-| `user-invocable`  | `metadata.user_invocable` | Boolean flag               |
-| Markdown body     | `instructions`            | Triple-quoted string       |
-| Code examples     | `examples`                | Extracted and structured   |
+| Claude Code Field                                                   | PCL member     | Mapping                                     |
+| ------------------------------------------------------------------- | -------------- | ------------------------------------------- |
+| `name`                                                              | identifier     | `python-expert` is declared `python_expert` |
+| `description`                                                       | `description`  | Direct 1:1                                  |
+| `allowed-tools`                                                     | `tools`        | Direct array mapping                        |
+| Markdown body                                                       | `instructions` | Triple-quoted string                        |
+| Code examples                                                       | `examples`     | Extracted and structured                    |
+| `model`, `context`, `agent`, `user-invocable`, `version`, `license` | —              | No `.pcl` spelling: kept in the SKILL.md    |
 
 ---
 
@@ -50,17 +53,9 @@ PCL Skills are designed to be **fully compatible** with Claude Code's SKILL.md f
 ### PCL Format (`python-expert.skill.pcl`)
 
 ```pcl
-skill PythonExpert {
-  name: "Python Expert"
-  version: "1.0.0"
+skill python_expert {
   description: "Expert-level Python programming with PEP 8 standards. Use when writing Python code, debugging Python, or explaining Python concepts."
-
-  metadata: {
-    author: "PCL Standard Library"
-    license: "MIT"
-    category: "programming"
-    user_invocable: true
-  }
+  category: "programming"
 
   instructions: """
   # Python Expertise
@@ -96,9 +91,12 @@ skill PythonExpert {
   ]
 
   tools: ["Read", "Write", "Bash(python:*)"]
-  dependencies: []
 }
 ```
+
+The version, the author and the license have no `.pcl` spelling: they are
+written in the SKILL.md below (the PCL comment at its end), never in the
+skill declaration.
 
 ### Claude Code Format (`SKILL.md`)
 
@@ -221,25 +219,20 @@ pcl skill import ~/.claude/skills/ -o skills/
 
 **PCL Approach:**
 
+A `.pcl` skill has no `files:` member: it cannot reference or bundle other
+files, and nothing in PCL reads `@import(…)` inside instructions. The files
+beside it are the directory's, as they are for a SKILL.md:
+
 ```pcl
-skill ComplexSkill {
-  name: "complex-skill"
+skill complex_skill {
   description: "Multi-file skill example"
 
   instructions: """
   # Main Instructions
 
-  See also:
-  - @import(reference.md) for detailed API docs
-  - @import(examples.md) for more examples
+  See also reference.md for detailed API docs and examples.md for more
+  examples, in this skill's directory.
   """
-
-  // PCL can reference external files
-  files: [
-    "reference.md",
-    "examples.md",
-    "scripts/helper.py"
-  ]
 }
 ```
 

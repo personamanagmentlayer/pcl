@@ -208,9 +208,9 @@ const REFUSED_UNARY: Readonly<Partial<Record<string, Reason>>> = {
 const REFUSED_ELSEWHERE: ReadonlySet<string> = new Set(['CommandStatement']);
 
 const VARIABLE_REASON =
-  'no declaration in PCL reads a variable, so its value would go nowhere';
+  'PCL holds no state: a declaration reads a name fixed at compile time, never one that changes';
 const VARIABLE_FIX =
-  'Write the value in the property that uses it (`tone: "formal"`), or name a shape with `type`';
+  'Write `const Name = …`: PCL names a value, it never reassigns one (ADR-042). Read it as `${Name}` in a template, or as `Name` where a value is written';
 
 /**
  * The refusal a node receives, or null when the node is accepted.
@@ -221,6 +221,10 @@ function imperativeRefusal(node: {
 }): ImperativeRefusal | null {
   if (node.kind === 'VariableDeclaration') {
     const declaration = node as AST.VariableDeclaration;
+    // `const` is a `ConstDeclaration` once parsed; the old node carrying
+    // `const` exists only in an AST built by hand, and `findRefusedForms`
+    // refuses its form (E_SEMANTIC_146).
+    if (declaration.declarationKind === 'const') return null;
     return {
       kind: 'variable',
       construct: declaration.declarationKind,

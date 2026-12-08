@@ -141,11 +141,12 @@ describe('the language server over the protocol', () => {
     });
 
     it('separates a warning from an error by severity', async () => {
-      // `thinking_style` is not read by the runtime: E_SEMANTIC_021, a warning.
+      // A temperature that is not a literal is not applied: E_SEMANTIC_021, a
+      // warning. (A property nothing reads at all is E_SEMANTIC_138, an error.)
       const uri = 'file:///fixtures/warned.pcl';
       const published = await session.open(
         uri,
-        'persona P {\n  intent: "x"\n  thinking_style: "analytical"\n}\n'
+        'persona P {\n  intent: "x"\n  temperature: 0.1 + 0.1\n}\n'
       );
 
       const warnings = published.filter(
@@ -285,11 +286,14 @@ describe('the language server over the protocol', () => {
       const location = await session.definition(URI, 11, 14);
 
       expect(location).not.toBeNull();
+      // The declaration's **name**, Reviewer in `pub persona Reviewer {`:
+      // the range used to start at the declaration and run for the name's
+      // length, covering `persona ` instead (ADR-041 D12 resolves names).
       expect(location).toEqual({
         uri: URI,
         range: {
-          start: { line: 0, character: 4 },
-          end: { line: 0, character: 12 },
+          start: { line: 0, character: 12 },
+          end: { line: 0, character: 20 },
         },
       });
     });

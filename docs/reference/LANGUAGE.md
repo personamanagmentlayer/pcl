@@ -33,7 +33,7 @@ page does not copy it. What matters when reading or writing a file:
 
 ```
 persona   team   workflow   skill   type   interface   enum   fn
-import    export module
+const     import export module
 ```
 
 `capability` and `router` also open a declaration, but they are recognised by
@@ -44,10 +44,13 @@ parses. So are the property words listed under
 **Words that are refused when written as a statement**
 
 ```
-let   const   var
+let   var
 if    for     while   loop   match   try   catch   throw
 return   break   continue   await   yield
 ```
+
+`const` is not among them: it names a value fixed at compile time — see
+[Named values](#named-values-const).
 
 They parse, so that the refusal can point at the exact construct, and the
 analyzer rejects every one (see [The language boundary](#the-language-boundary)).
@@ -204,8 +207,8 @@ Statement ::=
 parse — the refusal has to have a construct to point at — and the analyzer
 rejects each of them: see [The language boundary](#the-language-boundary). This
 page specifies `interface` under _Persona Declaration_ and `import` under
-[Imports](#imports); `enum` and `module` are accepted by the parser and are not
-specified here.
+[Imports](#imports), `enum` under [Enum](#enum), and `module` under
+[Modules and `export`](#modules-and-export).
 
 ### Persona Declaration
 
@@ -249,6 +252,35 @@ ArrayValue           ::= '[' (Value (',')?)* ']'
 Value                ::= StringLiteral | Number | Boolean
                        | ObjectValue | ArrayValue
 ```
+
+#### Properties a persona may declare
+
+The `Assignment` above takes a name from a **closed vocabulary**. A name
+outside it is refused ([E_SEMANTIC_138](ERROR-CODES.md#e_semantic_138-unknown-persona-property)),
+with the nearest accepted name:
+
+| Kind                     | Names                                                                                                                                                                                                                                                                     | Read by                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Settings                 | `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context` (`minimal`, `compact`, `standard`, `full` — how much conversation the persona carries), `provider`, `lock`, `autonomous` | the runtime                      |
+| Second spellings         | `outputFormat`, `maxTokens`, `maxCapabilityRounds` — the same settings; declaring both spellings is `E_SEMANTIC_104`                                                                                                                                                      | the runtime                      |
+| Registry metadata        | `name` (the display name), `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug`                                                                                                                                                           | `pcl registry create`            |
+| ARAL                     | the sections and discriminators of [ARAL manifest sections](#aral-manifest-sections)                                                                                                                                                                                      | the analyzer, partly the runtime |
+| Declared by an interface | any property an interface the persona or an ancestor implements lists, through `extends` too                                                                                                                                                                              | the analyzer (`implements`)      |
+
+Every one of them reaches every target that carries it: the settings the
+runtime's system prompt states (`intent`, `tone`, `depth`, `verbosity`,
+`output_format`) reach `--target prompt`; every setting reaches the TypeScript
+`PersonaConfig`, built by the function `Runtime.load` calls; everything is
+documented by `--target markdown`; and JSON and YAML write each property and
+read it back. A property a plain document value cannot carry — one an interface
+declares, an enum member, a typed value — travels under `properties:` as its PCL
+source (`properties: { score: "Int = 3" }`).
+
+Free-form data has a home: the ARAL `metadata: { … }` section, which every
+document export carries; a label goes in `tags { }`; a field every implementer
+must state belongs in an `interface`. `model:` is refused — the host maps a
+model class (`tier`) to a model — and so are `memory`, `share` and `cache`
+written as a value: each is applied only in its block or call form.
 
 `requires(...)` **composes** skill fragments into the persona: each named
 `skill` contributes its `instructions`, `items`, `constraints` and `verify`
@@ -340,6 +372,13 @@ The model, the tool policy, `access`, `approval` and hooks see the tool name
 decides which file runs and is recorded in the audit log as `implementation`.
 `/persona explain` shows both, with where the capability came from.
 
+Inside a `module`, the module's path comes first, and each segment is a
+folder: an interface `Searchable` declared in `module M` gives
+`M::Searchable::search`, in `capabilities/M/Searchable/search.ts`, and an
+override by a persona `P` of `M` gives `M::P::search`, in
+`capabilities/M/P/search.ts`. A segment is never both a module and an owner: a
+scope cannot hold a module and another declaration of one name.
+
 An interface body holds properties, `verify { }` and `fn` only: an index
 signature, a bare method `search(q): T` and `readonly` are refused
 (`E_SEMANTIC_131`), and `fn x(): T` is a parse error — a `fn` returns a shape with
@@ -356,15 +395,18 @@ persona Assistant {
 ```
 
 **Structured values.** After a colon, `{` and `[` open a _value_ when their
-contents are values, and a _type_ when their contents are types. Both spellings
-remain available:
+contents are values, and a _type_ when their contents are types. A value is
+what an ARAL section holds; a type is what an interface asks for:
 
 ```pcl
-persona Reviewer {
-  shape: { id: String; count: Int }        // object type
-  domain: { primary: "security" }          // object value
-  pair: [String, Int]                      // tuple type
-  regions: ["eu-west-1", "eu-central-1"]   // array value
+interface Regional {
+  regions: Array<String>                   // a type
+}
+
+persona Reviewer implements Regional {
+  intent: "review cloud changes"
+  metadata: { id: "reviewer", name: "Reviewer", version: "1.0.0" }   // object value
+  regions: ["eu-west-1", "eu-central-1"]                             // array value
 }
 ```
 
@@ -492,11 +534,34 @@ SkillMember ::=
   | 'dependencies' ':' '[' StringLiteral* ']'
   | ConstraintBlock
   | PersonaVerify
-  | Assignment
+  | 'description'  ':' StringLiteral
 ```
 
 `constraints { }` and `verify { }` are the persona's own blocks, parsed by the
 same code: what a skill shares can be **checked**, not only described.
+
+**A skill is these members and one property, `description`, and nothing
+else.** `description` is the text `pcl skill export` and every document target
+carry. Any other property — `name`, `version`, `author`, `license`, `input:`,
+`output:`, `metadata: { … }`, `files: [ … ]` — is refused
+([E_SEMANTIC_140](ERROR-CODES.md#e_semantic_140-unknown-skill-property)): it
+compiled in silence, the JSON and YAML targets wrote it, and the skill document
+reader refused it on the way back. A skill's name is its identifier; a version,
+an author and a license are SKILL.md frontmatter, with no `.pcl` spelling. Every
+member but `constraints { }` is written once
+([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)): two
+`instructions:` reached the compiled prompt twice and the executed one once.
+
+What each member reaches:
+
+| Member                                                | Runtime (the composing persona)              | Prompt          | JSON / YAML | TypeScript / Markdown      |
+| ----------------------------------------------------- | -------------------------------------------- | --------------- | ----------- | -------------------------- |
+| `instructions`                                        | `From the S skill: …`                        | yes, attributed | yes         | via the composing persona  |
+| `items`                                               | joined to the persona's skills               | yes             | yes         | via the composing persona  |
+| `constraints`                                         | added, bound ones verified                   | yes             | yes         | via the composing persona  |
+| `verify`                                              | contracts the persona gains                  | —               | yes         | via the composing persona  |
+| `tools`                                               | composition refused if the policy denies one | —               | yes         | —                          |
+| `description`, `category`, `dependencies`, `examples` | —                                            | —               | yes         | — (and `pcl skill export`) |
 
 **Example:**
 
@@ -608,7 +673,8 @@ TeamMember ::=
   | 'weights'  '{' WeightEntry* '}'
   | 'topic'    ':' StringLiteral        (* read by merge: debate *)
   | 'timeout'  ':' DurationLiteral      (* one member attempt, 1ms–24h *)
-  | Assignment
+  | Hook                                (* @beforeMerge(Cap), ADR-027 *)
+  | Risk                                (* risk: high because "…", ADR-030 *)
 
 WeightEntry ::= Identifier ':' NumberLiteral   (* 0 < w <= 1 *)
 
@@ -798,11 +864,17 @@ member" written in a way nothing says out loud. The weights are **not** required
 to sum to 1, unlike provider fusion weights: no quorum counts a share of team
 weight, so normalising would be a constraint with no consumer.
 
-**A team reads `members`, `primary`, `merge`, `weights { }`, `quorum`,
-`conflict`, `delegate { }`, `topic` and `timeout`, and nothing else.** Any other property is
-reported (`E_SEMANTIC_021`) rather than dropped: `personas:`, `coordinator:`,
-`mergeMode:` and `config:` each used to compile clean and produce a team with
-no members.
+**A team is `members`, `primary`, `merge`, `weights { }`, `quorum`,
+`conflict`, `delegate { }`, `topic`, `timeout`, its hooks and its `risk`, and
+nothing else: a team has no property.** Any property is refused
+([E_SEMANTIC_139](ERROR-CODES.md#e_semantic_139-unknown-team-property)) with
+the clause that does what it meant: `personas:`, `coordinator:`, `mergeMode:`
+and `config:` each used to compile — with a warning since ADR-024, clean
+before — and produce a team with no members; `name:`, `version:` and
+`description:` reached no target. A note for a reader is a `//` comment. Each
+clause is written once
+([E_SEMANTIC_001](ERROR-CODES.md#e_semantic_001-duplicate-team-member)): every
+export kept one of two `members:` lists, and the analyzer read both.
 
 **Example:**
 
@@ -1603,7 +1675,7 @@ and a `capability` of the same name are refused
 ```pcl
 capability Search {
   description: "Search the corpus"          // reaches the model as the tool description
-  input  { query: String, limit: Int? }     // scalars and arrays of scalars
+  input  { query: String, limit: Int? }     // scalars, arrays, nested objects
   output { results: Array<String>, total: Int }
 }
 
@@ -1615,10 +1687,81 @@ persona Researcher {
 }
 ```
 
-A shape carries `String`, `Int`, `Float`, `Bool` and `Array<T>` of those, each
-optional with `?`. Nothing else: a shape has to be convertible to a tool schema
-and checkable in both directions, and a type that is "mostly" checked is a check
-that silently does not happen.
+A field carries:
+
+- `String`, `Int`, `Float`, `Bool`;
+- a set of literals (`"fast" | "deep"`);
+- a resource type (`Path<read>`, `Url`, … — see
+  [Resource authorization](#resource-authorization)), as an argument only: at
+  the top of an `input` shape, never in a result and never inside an object or
+  an array;
+- `Array<T>`, where `T` is any of these but a resource type —
+  `Array<String>`, `Array<"a" | "b">`, `Array<{ name: String }>`;
+- an object `{ name: T, other?: U }` whose fields are any of these but a
+  resource type, nested to any depth, with `?` after a field name for an
+  optional one.
+
+A field is optional with a `?` after its type (`limit: Int?`). A field may also
+name a `type` or an `enum` that resolves to one of those, through any number of
+aliases, declared in the file or imported — inside an object or an array too:
+
+```pcl
+enum Severity { Low = "low", High = "high" }
+type Mode = "fast" | "deep"
+type Depth = Mode
+
+capability Triage {
+  input  { severity: Severity, depth: Depth }   // offered as enum ["low","high"], ["fast","deep"]
+  output { ok: Bool }
+}
+```
+
+A nested shape is a field like any other:
+
+```pcl
+type Label = { name: String, color?: String }
+type Batch = { labels: Array<Label>, origin: { repo: String, pr: Int } }
+
+capability tagAll {
+  input  { batch: Batch }
+  output { applied: Array<{ name: String, ok: Bool }> }
+}
+```
+
+and, in a project that implements it, the same `Label` in a signature:
+
+```pcl
+fn tagWith(l: Label) -> { ok: Bool }
+```
+
+The model is offered `l` as a JSON Schema object —
+`{ "type": "object", "properties": { "name": …, "color": … }, "required": ["name"] }`
+— and the runtime checks a nested value field by field, at every depth: a
+violation names its exact path (`"l.name" is number, expected String`,
+`"batch.labels[2].name" is missing`), and an undeclared nested key is refused
+rather than dropped, as at the top. The TypeScript target types the handler
+against the same tree (`readonly l: { readonly name: string; readonly color?: string }`).
+
+Aliases are resolved by the same function for a `capability` block and a `fn`
+signature, so both spellings of one capability produce the same shape and the
+same tool schema. Nothing outside this vocabulary is carried: a shape has to be
+convertible to a tool schema and checkable in both directions, and a type that
+is "mostly" checked is a check that silently does not happen. Refused, each
+naming the path to the part at fault, with
+[E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape) (or
+`E_SEMANTIC_065` for an alias in a `fn` signature): a declared non-type
+(`who: SomePersona`, or `{ by: SomePersona }`), a generic alias (`Box<String>`:
+a schema has no type parameters), an alias cycle — a recursive shape
+(`type Node = { next?: Node }`) included, since a schema has a fixed depth — a
+resource type inside an object or an array, and, inside an object, a method, an
+index signature, a quoted field name, a field declared twice or `readonly`
+(which would change nothing the runtime checks). A name that nothing declares,
+at any depth, is [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type), not
+`E_SEMANTIC_043`: the fix is to declare it, not to change its kind.
+
+An optional field is written `limit: Int?` in an `input { }` / `output { }`
+block and in a `fn` parameter, and `color?: String` inside an object type — the
+object type's own spelling, the one `type Label = { … }` and `-> { … }` use.
 
 #### Writing a `fn`
 
@@ -1630,17 +1773,21 @@ type Report = { findings: Array<String>, riskScore: Int }
 fn analyze(target: String, depth: Int?) -> Report
 ```
 
-| Written                                         | Becomes                                                                  |
-| ----------------------------------------------- | ------------------------------------------------------------------------ |
-| `name: Type`                                    | a required `input` field                                                 |
-| `name: Type?`                                   | an optional `input` field                                                |
-| no parameters                                   | an empty `input` shape                                                   |
-| `-> { a: T, b: U? }`                            | the `output` shape; fields are separated by commas or by newlines        |
-| `-> Name`, with `type Name = { … }` in the file | the same `output` shape; an alias of an alias is followed                |
-| `type Id = String`, then `name: Id`             | a `String` field: an alias that resolves into the vocabulary is accepted |
+| Written                                                  | Becomes                                                                  |
+| -------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `name: Type`                                             | a required `input` field                                                 |
+| `name: Type?`                                            | an optional `input` field                                                |
+| no parameters                                            | an empty `input` shape                                                   |
+| `-> { a: T, b: U? }`                                     | the `output` shape; fields are separated by commas or by newlines        |
+| `-> Name`, with `type Name = { … }` in the file          | the same `output` shape; an alias of an alias is followed                |
+| `type Id = String`, then `name: Id`                      | a `String` field: an alias that resolves into the vocabulary is accepted |
+| `enum Sev { Low = "low", High = "high" }`, then `s: Sev` | a field of the literal set `"low" \| "high"`                             |
 
-The vocabulary is the one a `capability` shape has: `String`, `Int`, `Float`,
-`Bool` and `Array<T>` of those. Inside a persona, a `fn` declares the capability
+The vocabulary is the one a `capability` shape has — the scalars, a set of
+literals, a resource type, `Array<T>`, a nested object `{ … }`, or a `type` /
+`enum` resolving to one — and an alias resolves through the same function for
+both spellings, so `fn tagWith(l: Label)` and `input { l: Label }` declare the
+same field. Inside a persona, a `fn` declares the capability
 **and grants it** — it is a capability declaration plus an entry in that
 persona's `capabilities: [...]`. At file level it only declares; each persona
 that may call it lists it. Either way the persona's tool policy decides whether
@@ -1649,17 +1796,20 @@ rounds.
 
 What a signature cannot say is refused, each with its own code:
 
-| Written                                                                                       | Diagnostic                                                                                                                                 |
-| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| a body `{ … }`                                                                                | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body), names the file to create                                                |
-| no implementation file in the project                                                         | [E_SEMANTIC_061](ERROR-CODES.md#e_semantic_061-fn-without-implementation), lists every path looked for                                     |
-| two implementation files for one name, or a `fn` and a `capability` (or two `fn`) of one name | [E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)                                                                    |
-| no `-> …`                                                                                     | `E_SEMANTIC_043`: nothing would validate the result                                                                                        |
-| a parameter or field that is itself a shape (`x: { z: Int }`, or a `type` alias of one)       | `E_SEMANTIC_043`                                                                                                                           |
-| `-> Int`, `-> Array<String>`, a type outside the vocabulary (`Map<…>`, an undeclared name)    | [E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)                                                                   |
-| a default value, `...rest`, a destructured or untyped parameter, a cyclic `type` alias        | `E_SEMANTIC_065`                                                                                                                           |
-| `async`, a modifier                                                                           | `E_SEMANTIC_065`                                                                                                                           |
-| a type parameter, a decorator — refused on every declaration alike (ADR-039)                  | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused), [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) |
+| Written                                                                                                                                                                  | Diagnostic                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| a body `{ … }`                                                                                                                                                           | [E_SEMANTIC_060](ERROR-CODES.md#e_semantic_060-fn-carries-a-body), names the file to create                                                |
+| no implementation file in the project                                                                                                                                    | [E_SEMANTIC_061](ERROR-CODES.md#e_semantic_061-fn-without-implementation), lists every path looked for                                     |
+| two implementation files for one name, or a `fn` and a `capability` (or two `fn`) of one name                                                                            | [E_SEMANTIC_062](ERROR-CODES.md#e_semantic_062-fn-capability-collision)                                                                    |
+| no `-> …`                                                                                                                                                                | `E_SEMANTIC_043`: nothing would validate the result                                                                                        |
+| a declared non-type, at any depth (`x: SomePersona`, `x: { by: SomePersona }`), a resource type inside an object or an array, `readonly` or a duplicate inside an object | `E_SEMANTIC_043`, naming the path (`x.by`)                                                                                                 |
+| an undeclared name, or a reserved one (`x: Nope`, `x: Map<String, Int>`)                                                                                                 | [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type)                                                                                       |
+| `-> Int`, `-> Array<String>`                                                                                                                                             | [E_SEMANTIC_065](ERROR-CODES.md#e_semantic_065-fn-signature-not-a-shape)                                                                   |
+| a `type` alias that resolves outside the vocabulary (a generic alias, a shape with a field that is not carried) or is cyclic                                             | `E_SEMANTIC_065`, naming the path — the same alias in an `input { }` / `output { }` block is `E_SEMANTIC_043`                              |
+| `-> { readonly a: T }`                                                                                                                                                   | `E_SEMANTIC_065`: `readonly` would change nothing the runtime checks                                                                       |
+| a default value, `...rest`, a destructured or untyped parameter                                                                                                          | `E_SEMANTIC_065`                                                                                                                           |
+| `async`, a modifier                                                                                                                                                      | `E_SEMANTIC_065`                                                                                                                           |
+| a type parameter, a decorator — refused on every declaration alike (ADR-039)                                                                                             | [E_SEMANTIC_125](ERROR-CODES.md#e_semantic_125-type-parameters-refused), [E_SEMANTIC_124](ERROR-CODES.md#e_semantic_124-decorator-refused) |
 
 #### Where a `fn` is implemented
 
@@ -2394,9 +2544,73 @@ type Titles = Page<String>        // { head: String, rest: Array<String> }
 
 ### Modules and `export`
 
-`export` is a **visibility**. It does not change what a declaration means: an
-exported declaration is checked, loaded by the runtime and emitted by every
-target exactly as if it were not exported (ADR-035).
+`export` is a **visibility**: it decides whether a declaration can be named
+from outside the unit that contains it, and nothing else. An exported
+declaration is checked, loaded and emitted exactly as an unexported one.
+
+A **unit** is a file or a module. Inside its unit a declaration is named
+bare. Outside it, it is named by the name it runs under:
+
+- a top-level declaration of another file, by its bare name, brought in by
+  `import` — see [Imports](#imports);
+- a declaration inside a module, by its **path**: `Review::Critic`. This is
+  the name the runtime loads it under, `pcl gen --persona` selects and
+  events carry.
+
+```pcl
+persona Top { intent: "Chair the review" }
+
+module Review {
+  export persona Critic { intent: "Find the weak argument" }
+  persona Helper { intent: "Private to Review" }
+  team Panel { members: [Critic, Helper, Top] }  // bare inside; Top from outside is visible
+}
+
+team Board { members: [Top, Review::Critic] }    // Review::Helper would be refused
+```
+
+- A module member is reachable by path from outside the module only if it is
+  exported (`export`, `export { … }`, or `pub`). Inside a module, every
+  enclosing declaration is visible bare, and every member of an enclosing
+  module is visible, exported or not.
+- A path goes through modules only: `Critic::X`, where `Critic` is a persona,
+  names nothing. In a workflow step, `A :: B` between two personas is still
+  the composition operator.
+- A bare name never reaches into a module: write the path.
+- A module name is one identifier; nest modules to build a path
+  (`module a { export module b { … } }`). One name, one declaration per
+  scope: a module cannot be reopened, and cannot share its name with another
+  declaration of its scope. An inner declaration may reuse an outer name: it
+  shadows it inside the module, and the two run under different names.
+- `import` is written at the top of a file. `export module Review` makes the
+  module importable; import the module, then write `Review::Critic`.
+- Visibility organises source references; it is not access control. A host
+  — the CLI, the runtime API, a command — selects any loaded declaration by
+  the name it runs under.
+- The JSON and YAML targets write a module under `modules:`, with its
+  `exports:` and its own sections; the TypeScript target names a member
+  `Review$Critic…`; Markdown and the prompt target title it `Review::Critic`.
+- A capability or a `fn` declared in a module runs under its path, however a
+  persona grants it: `capabilities: [lookup]` inside `module Tools` runs
+  `Tools::lookup` — the key a host registers its handler under, implemented in
+  `capabilities/Tools/lookup.ts`. Two modules declaring `lookup` declare two
+  capabilities, with two handlers and two files; the model sees the tool
+  `lookup` in both.
+- Every reference position takes a path: `extends`, `implements`,
+  `requires(…)`, `members`, `primary`, `delegate`, `conflict`, `weights`
+  keys, a `fuse` judge, a router's targets and fallback, `route(…)`, a
+  workflow step, a type (`input: Review::Report`), `capabilities: [...]`,
+  an interface's `extends` and `agent(…)`.
+
+Diagnostics: a qualified module name is
+[E_SEMANTIC_136](ERROR-CODES.md#e_semantic_136-qualified-module-name); a path
+that does not resolve past its head — through something that is not a
+module, to a name the module does not declare, or to one it does not export —
+is [E_SEMANTIC_137](ERROR-CODES.md#e_semantic_137-path-does-not-resolve); a
+reopened module, or one sharing its name, is
+[E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration).
+
+The spellings of `export` at the top level of a file:
 
 ```pcl
 export persona Writer {
@@ -2407,12 +2621,6 @@ persona Editor {
   intent: "Tighten prose"
 }
 export { Editor }          // names a declaration that already exists
-
-module Review {
-  export persona Critic {  // exported inside a module: checked and loaded too
-    intent: "Find the weak argument"
-  }
-}
 ```
 
 - `export <declaration>` wraps one declaration — a persona, a team, a
@@ -2461,7 +2669,11 @@ team Review {
   [E_SEMANTIC_111](ERROR-CODES.md#e_semantic_111-import-outside-the-project).
 - **Only exports are visible**: a top-level declaration written with `export`,
   named in `export { … }`, or marked `pub`. A declaration inside a `module` is
-  not importable. A name the file does not export is
+  not imported by name: import the module (it must be exported) and write its
+  path — `import { Review } from "./lib.pcl"`, then `Review::Critic`. An
+  `import` is written at the top of the file, never inside a module
+  ([E_SEMANTIC_114](ERROR-CODES.md#e_semantic_114-import-form-refused)). A
+  name the file does not export is
   [E_SEMANTIC_113](ERROR-CODES.md#e_semantic_113-name-not-exported). What an
   imported declaration names itself — its parent, its `requires`, its
   capabilities — is resolved in its own file, so it may name declarations
@@ -2482,6 +2694,184 @@ team Review {
   target emits the file's own personas, and `--persona` may name an imported
   one. A program with no file around it — sent over HTTP, published to a
   registry — cannot import (`E_SEMANTIC_110`).
+
+### Named values (`const`)
+
+A `const` is a **name for a value fixed at compile time** (ADR-042). It is
+never reassigned and never mutated; before anything reads a value, the
+compiler replaces each read by the literal it names. A constant can therefore
+pass nothing a literal written in its place would not: every check that
+applies to a literal at a position — a tone's vocabulary, a bound, a type —
+applies to the constant's value there.
+
+```pcl
+const Company = "Acme Corp"
+export const Rounds: Int = 3
+const Greeting = `Welcome to ${Company}`
+
+persona Concierge {
+  intent: Greeting
+  description: `Front desk of ${Company}`
+}
+```
+
+A constant's value is a **constant expression**: a string, a number (a
+negative one included), a boolean, `null`, a duration, a template, another
+constant, an enum member, or a list or mapping of them. No operator and no
+call — a computation lives in the project, declared with `fn`
+([E_SEMANTIC_145](ERROR-CODES.md#e_semantic_145-constant-value-not-constant)).
+`const X: Type = …` checks the value against the type
+([E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch)). One name, one value:
+`const { a } = x`, `const a = 1, b = 2` and `const a` are refused
+([E_SEMANTIC_146](ERROR-CODES.md#e_semantic_146-constant-misplaced)).
+
+**Where a constant is declared.** At the top of a file, in a module, and in a
+persona body. Anywhere else — a team, a workflow, a skill, an interface, a
+router — is E_SEMANTIC_146.
+
+| Declared in    | Visible                                                                                  |
+| -------------- | ---------------------------------------------------------------------------------------- |
+| a file         | in the file; `export const` makes it importable: `import { Company } from "./brand.pcl"` |
+| a module       | in the module; `export const` makes it reachable by path: `Brand::Tagline`               |
+| a persona body | in the persona and its descendants — a parameter a descendant may redefine (below)       |
+
+A file or module constant shares the names of its scope: `const Critic` beside
+`persona Critic` is [E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration).
+A constant no declaration reads, and that is not exported, is
+[E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-constant-nothing-reads).
+
+**Where a constant is read.** In every value position — a property's value,
+a constraint's bound, a workflow condition, a merge argument — bare (`Company`)
+or by path (`Brand::Tagline`), and in every template. Positions that **name a
+declaration** read no constant: `extends`, `requires`, `members`, `tools`,
+`capabilities`, a step, `<->(N)`, `loop A times N`. `provider:` names a host
+registry key, as `providers { }` does, and reads no constant either; a bare key
+there that is also a visible constant is refused rather than guessed
+([E_SEMANTIC_148](ERROR-CODES.md#e_semantic_148-constant-names-a-word)). At the
+root of a loop bound `M::Max :: B` composes; write `(M::Max)` to read the path.
+
+**A bare word is never free text.** In a value, a bare name is a word of the
+position's closed vocabulary (`tone: formal`), a constant, or an enum member.
+Anything else is [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type) — quote
+the text (`description: "Acme"`). A constant cannot be named like a word some
+position reads bare — a tone, a depth, a tier, `input`, `isEmpty` …
+([E_SEMANTIC_148](ERROR-CODES.md#e_semantic_148-constant-names-a-word)), so
+`tone: formal` stays the word `formal` whatever a file declares. In a persona
+body a bare name after `:` with no `=` is a value whatever its case:
+`intent: Company` reads the constant, `output_format: ADR` the format. In an
+interface body `key: Name` is still a type.
+
+```pcl
+module Brand {
+  export const Tagline = "Acme, reviewed"
+}
+
+persona Assistant {
+  intent: Brand::Tagline
+  output_format: ADR
+}
+```
+
+#### Templates
+
+A template is a string between backquotes whose `${…}` substitutions are
+folded at compile time. Each substitution is **a name** — a constant or an enum
+member, bare or by path — never an expression: `${1 + 2}`, `${length(x)}`,
+`${"text"}` and a nested template are refused, and so is a runtime value such
+as `${input.topic}`: a template is the injection boundary, and no runtime data
+enters a prompt's text through one
+([E_SEMANTIC_141](ERROR-CODES.md#e_semantic_141-template-substitution-not-a-name)).
+A list, a mapping or `null` has no single text
+([E_SEMANTIC_142](ERROR-CODES.md#e_semantic_142-template-value-not-scalar));
+a number interpolates as written, a duration as `30s`.
+
+A template is written wherever a string is a value, and also as a constraint's
+sentence — bound to a contract or not — and as a skill's `instructions`. `\``
+is a backquote and `\$`a dollar sign; a`$`not followed by`{` is text.
+
+```pcl
+const Lang = "TypeScript"
+enum Channel { Email, Sms }
+
+skill StyleGuide {
+  description: "The house style"
+  instructions: `Follow the ${Lang} style guide`
+}
+
+persona Reviewer requires(StyleGuide) {
+  intent: `Review ${Lang} code; answer by ${Channel.Email}`
+  verify { secrets: "output.no-secrets" }
+  constraints {
+    `Only review ${Lang} code`
+    `Never paste a ${Lang} secret` -> secrets
+  }
+}
+```
+
+**Bounds.** A constant that cites others is an alias, and aliases amplify. The
+folded size of a value is computed before anything is built, and refused past
+262 144 characters; a chain of references deeper than 32 is refused too
+([E_SEMANTIC_144](ERROR-CODES.md#e_semantic_144-named-value-limit)), and a
+constant that reads itself, directly or not, is
+[E_SEMANTIC_143](ERROR-CODES.md#e_semantic_143-constant-cycle).
+
+#### Persona constants: a parameter a descendant redefines
+
+A constant declared in a persona body is a **parameter** of the persona. A
+descendant redefines it — `override` is optional, and refused when nothing is
+inherited ([E_SEMANTIC_133](ERROR-CODES.md#e_semantic_133-override-without-inherited))
+— and every property the ancestor wrote with it is read again with the
+descendant's value:
+
+```pcl
+const Company = "Acme Corp"
+
+persona Reviewer {
+  const language = "TypeScript"
+  intent: `Review ${language} code for ${Company}`
+  description: `Senior ${language} reviewer`
+}
+
+persona PythonReviewer extends Reviewer {
+  const language = "Python"
+}
+
+persona JavaReviewer extends Reviewer {
+  override const language = "Java"
+}
+```
+
+`PythonReviewer` runs with the intent `Review Python code for Acme Corp`, in
+the prompt the runtime sends and in every target. The rules that keep this
+safe:
+
+1. **A name binds where it is written.** In a persona body a name is first a
+   persona constant — its own or inherited — then a file or module one. Which
+   it is is decided in the persona that writes the member: a name it read from
+   the file stays the file's in every descendant, so a child that adds a
+   `const Company` captures nothing of its parent.
+2. **Only a property's value reads a persona constant.** A child could already
+   replace a property whole; it cannot remove an inherited constraint, so a
+   constraint, a skill's instructions or an ARAL section may not read a
+   persona constant
+   ([E_SEMANTIC_147](ERROR-CODES.md#e_semantic_147-persona-constant-out-of-property)):
+   declare the value at file or module level.
+3. **A redefinition keeps the type** of the constant it redefines
+   ([E_SEMANTIC_130](ERROR-CODES.md#e_semantic_130-redefinition-changes-the-shape)),
+   and the inherited properties it changes are checked for the descendant: a
+   redefinition that makes an inherited `tone` invalid is refused at the
+   redefinition, naming the ancestor.
+
+**In a document.** The JSON and YAML targets write the program **as declared**:
+`constants:` at the root, in a module entry and in a persona entry, each value
+the PCL source after the colon (`'"Acme Corp"'`, `'Int = 3'`,
+`'override "Python"'`); a property that reads a constant or a template under
+`properties:`; a template constraint or skill instruction as
+`{ template: "…" }`. They read back as the same program — see
+[PERSONA-FORMATS.md](PERSONA-FORMATS.md#named-values). The prompt, TypeScript
+and Markdown targets carry the folded values; Markdown lists the constants and
+`pcl explain` states each constant a persona sees and what each folded
+property read.
 
 ### The language boundary
 
@@ -2505,7 +2895,7 @@ written:
 
 | Written                                                             | Refused as                                                                                |
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `let`, `const`, `var`                                               | [E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-variable-without-consumer)                 |
+| `let`, `var` — a reassignable binding (write `const`)               | [E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused)              |
 | `try`/`catch`, `throw`, `return`, `match`                           | [E_SEMANTIC_063](ERROR-CODES.md#e_semantic_063-imperative-construct-refused)              |
 | `if`, `for`, `while`, `loop { }` as statements, `break`, `continue` | E_SEMANTIC_063                                                                            |
 | anonymous and arrow functions, object methods                       | E_SEMANTIC_063                                                                            |
@@ -2522,14 +2912,17 @@ repetition; a `router` for selection; `fn` with an implementation in the
 project's `capabilities/` folder for computation (ADR-026).
 
 ```pcl
-let defaultTone = "formal"   // ⛔ E_SEMANTIC_064: nothing reads a variable
+let defaultTone = "formal"   // ⛔ E_SEMANTIC_063: a reassignable binding
 ```
 
-Write the value where it is used instead:
+Write the value where it is used, or name it once with `const`
+([Named values](#named-values-const)):
 
 ```pcl
+const Company = "Acme Corp"
+
 persona Reviewer {
-  intent: "Review pull requests"
+  intent: `Review pull requests for ${Company}`
   tone: formal
 }
 ```
@@ -2615,6 +3008,132 @@ ObjectType ::= '{' (Identifier ':' Type '?'? (',' | ';' | newline)?)* '}'
 ```pcl
 { name: String, age: Int? }
 ```
+
+An object type lists **fields only**. A method signature
+(`{ f(x: String): Int }`) or an index signature (`{ [k: String]: Int }`) in one
+is refused by the parser ([E_PARSE_003](ERROR-CODES.md#e_parse_003-invalid-syntax)):
+each used to parse and be skipped, so the shape compiled without it.
+
+#### Enum
+
+```ebnf
+EnumDeclaration ::= 'enum' Identifier '{' EnumMember (','? EnumMember)* ','? '}'
+EnumMember      ::= Identifier ('=' EnumValue)?
+EnumValue       ::= StringLiteral | '-'? IntegerLiteral | BooleanLiteral
+EnumReference   ::= (Identifier '::')* Identifier '.' Identifier
+                    (* a value: Channel.Sms, or Review::Channel.Sms through modules *)
+```
+
+An `enum` is a **closed set of named literals**: the named form of a literal
+union. A member with no value has its own name as value:
+`enum Channel { Email, Sms = "text", Fax = 3 }` admits exactly `"Email"`,
+`"text"` and `3`, and is interchangeable with `"Email" | "text" | 3` wherever a
+type is written. It is structural: the literal `"text"` is a `Channel` as much
+as `Channel.Sms` is.
+
+**What is refused**, each at the place it is written:
+
+| Written                                                 | Refused as                                                                               | Why                                                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `enum C { }`                                            | [E_SEMANTIC_135](ERROR-CODES.md#e_semantic_135-empty-enum)                               | a type no value has: every field declared with it would refuse every input                       |
+| `enum C { A = 1 + 2 }`, `A = [1]`, `A = other`          | [E_SEMANTIC_134](ERROR-CODES.md#e_semantic_134-enum-value-not-a-literal)                 | a value is decided as written; nothing is computed                                               |
+| `enum C { A = 1.5 }`                                    | [E_SEMANTIC_134](ERROR-CODES.md#e_semantic_134-enum-value-not-a-literal)                 | a literal type is a string, an integer or a boolean; an exact float does not survive JSON        |
+| `enum C { A, B, A }`                                    | [E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration), at the second `A` | `C.A` must name one value                                                                        |
+| `enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }` | [E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration), at the value      | two members of one value are one member under two names: a comparison with either holds for both |
+
+`"1"` and `1` are two values, as they are two JSON values.
+
+```pcl
+enum Channel { Email, Sms = "text", Fax = 3 }
+
+interface Notifier {
+  preferred: Channel
+}
+
+persona Sender implements Notifier {
+  intent: "Send notices"
+  preferred: Channel = Channel.Sms
+}
+
+workflow Notify {
+  input: { channel: Channel, body: String }
+  when: input.channel != Channel.Fax
+  steps: if input.channel == Channel.Sms then Sender else Sender
+}
+```
+
+**`Enum.Member` is a value** — the member's literal, written by its name. It is
+accepted wherever a literal is: a property value (`channel: Channel.Sms`, typed
+or not, in a list or an object — of a property the persona may declare, such as
+one an interface asks for), a workflow `when:`, a step condition
+(`if input.channel == Channel.Email then …`) and a loop condition. The analyzer
+types it as the member's literal, so `input.channel == Other.Zed` against a
+`Channel` input is refused as a comparison that never holds
+([E_TYPE_003](ERROR-CODES.md#e_type_003-type-not-assignable)), and
+`Channel.Fax` when `Channel` declares no `Fax` is refused at the member, with
+the members listed ([E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property)).
+Before the runtime or any target reads the program, each reference is replaced
+by its literal — the condition evaluator sees `input.channel == "text"`, so a
+run decides on the member's value, never on its name.
+
+**Scope.** An enum declared in a `module` is visible inside it and shadows an
+enum of the same name outside. From outside its module, an exported enum is
+named by its path in a type (`input: { channel: Review::Channel }`), and its
+member by its path in a value: `when: input.channel == Review::Channel.Email`.
+The path resolves by the [module rule](#modules-and-export) from where the value is
+written — each segment but the last a module, exported or visible from there
+— and must end at an enum declaring the member. Inside `Review`, `Channel.Email`
+and `Review::Channel.Email` are the same literal, and neither is warned about.
+
+A path in a value always ends in `.member`: `Review::Channel` alone is no
+value, and is refused by the parser where a value is read (`when: input ==
+Review::Channel`, inside a list or a call), naming the member to write; so is
+`Review::Channel?.Email` — a member is read with `.`. After a loop bound, `x ::
+B` is still the composition operator: `loop A while input.ready :: B` composes
+`B` after the loop, and `loop A while input.c == Review::Channel.Email :: B`
+writes the value and the composition on one line. A property written
+`channel: Review::Channel` is a typed property, as before — a type, not a value.
+
+| Written in a value                        | Refused as                                                                                                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Review::Hidden.X`, `Hidden` not exported | [E_SEMANTIC_137](ERROR-CODES.md#e_semantic_137-path-does-not-resolve), at the path                                                                                                          |
+| `Review::Ghost.X`, `Critic::search.x`     | [E_SEMANTIC_137](ERROR-CODES.md#e_semantic_137-path-does-not-resolve) — a path goes through modules only                                                                                    |
+| `Ghost::Channel.X`, `Ghost` unknown       | [E_SEMANTIC_019](ERROR-CODES.md#e_semantic_019-invalid-failure-policy-or-runtime-condition) in a condition, [E_TYPE_002](ERROR-CODES.md#e_type_002-unknown-type) elsewhere, at the head     |
+| `Review::Critic.X`, `Critic` a persona    | [E_SEMANTIC_019](ERROR-CODES.md#e_semantic_019-invalid-failure-policy-or-runtime-condition) in a condition, [E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property) elsewhere, at the path |
+| `Review::Channel.Fax`, no member `Fax`    | [E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property), at the member, members listed                                                                                                     |
+
+A bare name in `Name.member` follows the one scope rule: it names the
+**nearest** declaration of that name, of any kind. When that declaration is an
+enum, `Name.member` is its member; when it is something else — a persona
+`Channel` declared in the module, shadowing a top-level `enum Channel` — it is
+no enum member, and is refused as what it is
+([E_SEMANTIC_019](ERROR-CODES.md#e_semantic_019-invalid-failure-policy-or-runtime-condition)
+in a condition: "'Channel' is a persona here (M::Channel)";
+[E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property) elsewhere). Rename one
+of the two: a top-level declaration has no path to name it from inside a
+module. In a condition an enum still wins over `input`, `result` and
+`iteration`, which are the condition's values, not declarations. An `export enum` is
+imported like any declaration (`import { Channel } from "./channels.pcl"`); one
+that is not exported is refused at the import
+([E_SEMANTIC_113](ERROR-CODES.md#e_semantic_113-name-not-exported)).
+
+**In a `fn` signature** an enum stands for its literal union: `fn notify(channel:
+Channel) -> { ok: Bool, via: Channel }` offers the model the JSON Schema
+`{ "type": "string", "enum": ["Email", "text"] }` for `channel`, exactly as
+`channel: "Email" | "text"` would, and the runtime refuses an argument or a
+result outside the set. (A `capability { input { … } }` block takes the shape
+vocabulary written inline, and names neither an enum nor a `type` alias.)
+
+**Targets.** TypeScript emits a value and a type of one name —
+`export const Channel = { Email: "Email", Sms: "text" } as const;` and
+`export type Channel = (typeof Channel)[keyof typeof Channel];` — rather than a
+TypeScript `enum`, which is nominal and would refuse the literal `"text"` that
+PCL accepts. The JSON and YAML documents carry it under `enums:`, each member
+with its value or `null` when it has none
+([program documents](PERSONA-FORMATS.md#several-personas-in-one-file)); a
+condition naming a member is written with the literal it denotes, and a
+hand-written document may name the member instead. Markdown lists it under
+_Types_ as written. An enum changes no persona's compiled prompt.
 
 #### Literal types
 
@@ -2708,9 +3227,10 @@ type Profile = {
 
 ```text
 persona PersonaName {
-  // Property assignments
-  property1 = value1
-  property2: Type = value2
+  // Property assignments — a closed vocabulary (see "Properties a persona
+  // may declare"); any other name is E_SEMANTIC_138
+  intent = "what it is for"
+  max_tokens: Int = 4096
 
   // Skills block
   skills {
@@ -2739,7 +3259,7 @@ persona PersonaName {
 - `extends` clause (a single parent; the contract is never inherited)
 - `implements` clause (shapes to satisfy)
 - `requires(...)` clause (skill fragments to compose)
-- Property assignments
+- Property assignments, from the [closed vocabulary](#properties-a-persona-may-declare)
 - `lock: "reason"` or `lock: true` ([the lock](#the-lock))
 - Skills block
 - Constraints block
@@ -2754,7 +3274,7 @@ intent = "Description"
 // With type annotation
 maxTokens: Int = 4096
 
-// Expression
+// A setting is applied only as a literal: this compiles with E_SEMANTIC_021
 temperature = 0.5 + 0.2
 ```
 
@@ -2959,13 +3479,12 @@ persona Test {
 persona SecurityExpert {
   // Basic properties
   intent = "Provide comprehensive security analysis"
-  id = "SEC-001"
   version = "1.0.0"
+  tier = deep
 
   // Numeric configuration
-  maxTokens: Int = 4096
-  temperature: Float = 0.7
-  topP: Float = 0.9
+  maxTokens = 4096
+  temperature = 0.7
 
   // Skills
   skills {
@@ -2989,8 +3508,6 @@ persona SecurityExpert {
     maxTokens >= 1000
     temperature >= 0.0
     temperature <= 1.0
-    topP >= 0.0
-    topP <= 1.0
   }
 }
 ```
@@ -3047,23 +3564,25 @@ persona DataExpert {
 
 ### Expression Constraints
 
+An expression constraint compares a property's declared literal with a bound,
+at compile time: a violated one does not compile, and one that cannot be
+decided is reported as not enforced. It constrains a property something reads —
+a setting, or one an interface declares:
+
 ```pcl
-persona RateLimitedAssistant {
-  // Configuration
-  maxRequests: Int = 100
-  requestWindow: Int = 60  // seconds
-  maxConcurrent: Int = 5
+interface Budgeted {
+  budget_eur: Int
+}
+
+persona CostAwareAssistant implements Budgeted {
+  intent: "Plan cloud spend"
+  budget_eur: 500
+  max_tokens: 2000
 
   constraints {
-    // Rate limiting
-    maxRequests >= 10
-    maxRequests <= 1000
-    requestWindow >= 1
-    requestWindow <= 3600
-
-    // Concurrency
-    maxConcurrent >= 1
-    maxConcurrent <= 10
+    budget_eur >= 100
+    budget_eur <= 1000
+    max_tokens <= 4000
   }
 }
 ```

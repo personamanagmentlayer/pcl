@@ -21,6 +21,9 @@ import {
 import { findSymbol } from './symbol-index';
 import { accessHover } from './access-assist';
 import { capabilityHover } from './capability-assist';
+import { enumHover } from './enum-assist';
+import { scopeHover } from './scope-assist';
+import { namedValueHover } from './named-value-assist';
 
 /**
  * Hover provider handles textDocument/hover requests
@@ -100,6 +103,44 @@ export class HoverProvider {
       if (hookDoc) {
         return {
           contents: { kind: MarkupKind.Markdown, value: hookDoc },
+          range,
+        };
+      }
+
+      // An enum, or `Channel.Sms`: its declaration, or the member's value.
+      const enumDoc = enumHover(
+        docInfo?.ast,
+        word,
+        (lines[position.line] ?? '').slice(0, range.start.character),
+        document.offsetAt(range.start)
+      );
+      if (enumDoc) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: enumDoc },
+          range,
+        };
+      }
+
+      // A constant or a template: the value it folds to here (ADR-042 D10).
+      const valueDoc = namedValueHover(
+        docInfo?.ast,
+        document.offsetAt(range.start)
+      );
+      if (valueDoc) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: valueDoc },
+          range,
+        };
+      }
+
+      // A module, or a segment naming a module member: the name it runs
+      // under and whether its module exports it (ADR-041 D12).
+      const scopeDoc = docInfo?.ast
+        ? scopeHover(docInfo.ast, document.offsetAt(range.start))
+        : null;
+      if (scopeDoc) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: scopeDoc },
           range,
         };
       }

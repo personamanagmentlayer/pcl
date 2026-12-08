@@ -176,6 +176,8 @@ const DECLARATION_KINDS = new Set([
   'InterfaceDeclaration',
   'EnumDeclaration',
   'FunctionDeclaration',
+  // A named value (ADR-042): a declaration, modelled at the top level.
+  'ConstDeclaration',
   'ImportDeclaration',
   'ExportDeclaration',
   'ModuleDeclaration',
@@ -191,6 +193,9 @@ const ANALYZER_REFUSED_FORMS = new Set([
   'E_SEMANTIC_124',
   'E_SEMANTIC_125',
   'E_SEMANTIC_131',
+  // A `${…}` holding anything but a name (ADR-042 D7): the grammar's
+  // template substitution takes a name only.
+  'E_SEMANTIC_141',
 ]);
 
 /** True when the real parser accepts `text` and it is made of declarations. */

@@ -53,6 +53,9 @@ export function symbolKindFor(kind: string, mutable?: boolean): SymbolKind {
       return SymbolKind.Variable;
     case 'variable':
       return mutable === false ? SymbolKind.Constant : SymbolKind.Variable;
+    // A named value (ADR-042): never reassigned.
+    case 'constant':
+      return SymbolKind.Constant;
     default:
       return SymbolKind.Variable;
   }

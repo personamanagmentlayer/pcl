@@ -216,14 +216,15 @@ const FORM_REFUSALS: ReadonlySet<string> = new Set([
   'E_SEMANTIC_022', // break, continue in a workflow
   'E_SEMANTIC_026', // a command in a file
   'E_SEMANTIC_060', // a fn body
-  'E_SEMANTIC_063', // an imperative construct
-  'E_SEMANTIC_064', // let, const, var
+  'E_SEMANTIC_063', // an imperative construct, let and var included
   'E_SEMANTIC_075', // a hook body
   'E_SEMANTIC_106', // a modifier other than pub
   'E_SEMANTIC_114', // an import or export form
   'E_SEMANTIC_124', // a decorator (ADR-039 D1)
   'E_SEMANTIC_125', // type parameters outside a type alias, type arguments on a name (D2)
   'E_SEMANTIC_131', // an index signature, a bare method, readonly in an interface (ADR-040 D5)
+  'E_SEMANTIC_134', // an enum value that is not a literal, a float included
+  'E_SEMANTIC_135', // an enum with no member
 ]);
 
 /**
@@ -242,6 +243,12 @@ const MAY_NARROW: ReadonlySet<string> = new Set([
   // `override fn` in a persona is in the language and refused only when
   // nothing is inherited; before a top-level or interface fn it is a form.
   'E_SEMANTIC_133',
+  // ADR-042: a `${…}` holding something other than a name, and a constant
+  // whose value is not a constant expression, are forms the grammar leaves
+  // out — and a name that is not a constant (`${input}`, `const X = A`
+  // naming a persona) is content the analyzer decides.
+  'E_SEMANTIC_141',
+  'E_SEMANTIC_145',
 ]);
 
 interface Verdict {
@@ -446,13 +453,64 @@ const PERSONAS = 'persona A { intent: "a" }\npersona B { intent: "b" }\n';
 const ACCEPTED: readonly (readonly [string, string])[] = [
   ['triple-quoted string', 'persona Z { intent: """multi\nline""" }'],
   ['single quotes', "persona Z { intent: 'single' }"],
-  ['template', 'persona Z { intent: `hello ${1}` }'],
+  // ADR-042: a template substitutes a name, never an expression.
+  ['template', 'const Name = "z"\npersona Z { intent: `hello ${Name}` }'],
+  [
+    'constants: file, typed, exported, read bare and in a template',
+    'const Company = "Acme"\nconst Rounds: Int = 3\nexport const Max = -1\nconst Tags = ["a", Company]\nconst Limits = { a: Company, b: 2 }\npersona Z { intent: `For ${Company}`\n description: Company\n metadata: { rounds: Rounds, max: Max, tags: Tags, limits: Limits } }',
+  ],
+  [
+    'a module constant read by path',
+    'const Company = "Acme"\nmodule Brand { export const Tagline = `${Company}, reviewed` }\npersona Z { intent: Brand::Tagline\n description: `${Brand::Tagline}` }',
+  ],
+  [
+    'a persona constant redefined by a child, override optional',
+    'persona R { const language = "TypeScript"\n intent: `Review ${language} code` }\npersona P extends R { const language = "Python" }\npersona J extends R { override const language = "Java" }',
+  ],
+  [
+    'templates in constraints and skill instructions',
+    'const Lang = "TypeScript"\nskill S { description: "s"\n instructions: `Use ${Lang}` }\npersona Z requires(S) { intent: "z"\n verify { secrets: "no-secrets" }\n constraints { `Only ${Lang}` `No ${Lang} secrets` -> secrets } }',
+  ],
+  [
+    'an enum member in a constant and a template',
+    'enum Channel { Email, Sms = "text" }\nconst Main = Channel.Sms\npersona Z { intent: `Answer by ${Channel.Email} or ${Main}` }',
+  ],
+  [
+    'an uppercase bare name in a persona is a value (ADR-042 D3)',
+    'const Company = "Acme"\npersona Z { intent: Company\n output_format: ADR }',
+  ],
   ['hex number', 'persona Z { intent: "z"\n max_tokens: 0x10 }'],
   ['property with =', 'persona Z { intent = "z" }'],
   ['pub', 'pub persona Q { intent: "q" }'],
   ['export a declaration', 'export persona Q { intent: "q" }'],
   ['export a list', `${PERSONAS}export { A, B }`],
-  ['module', 'module ns::sub { persona M { intent: "m" } }'],
+  ['module', 'module ns { export module sub { persona M { intent: "m" } } }'],
+  [
+    'module path',
+    'module R { export persona C { intent: "c" } }\nteam T { members: [R::C] }',
+  ],
+  // ADR-041 A: a path in a value, P1/P2 of the addendum.
+  [
+    'a path in a value (when, if)',
+    `module Review { export enum Channel { Email, Sms } }\n${PERSONAS}workflow W { input: { c: Review::Channel }\n when: input.c != Review::Channel.Sms\n steps: if input.c == Review::Channel.Email then A else B }`,
+  ],
+  [
+    'a path in a value through nested modules',
+    `module Outer { export module Inner { export enum Channel { Email } } }\n${PERSONAS}workflow W { when: input == Outer::Inner::Channel.Email steps: A }`,
+  ],
+  // P3: after a loop bound, `::` is still the composition operator.
+  ...[
+    'loop A while input.ready :: B',
+    'loop A until iteration > 2 :: B',
+    'loop A for x in input.items :: B',
+    'loop A while input.c == Review::Channel.Email :: B',
+  ].map(
+    (steps) =>
+      [
+        `a loop bound then "::" (${steps})`,
+        `module Review { export enum Channel { Email } }\n${PERSONAS}workflow W { steps: ${steps} }`,
+      ] as const
+  ),
   ['type alias', 'type Out = { a: String, b: Int? }'],
   ['literal union', 'type Mode = "draft" | "final"'],
   ['generic alias', 'type Box<T> = { value: T }'],
@@ -460,6 +518,14 @@ const ACCEPTED: readonly (readonly [string, string])[] = [
   ['tuple and array', 'type T = [String, Int]\ntype U = (String | Int)[]'],
   ['interface', 'interface Reviewer { intent: String\n verify { secrets } }'],
   ['enum', 'enum Level { Low, High }'],
+  [
+    'enum values',
+    'enum Channel { email, sms = "text", fax = 3, low = -1, on = true }',
+  ],
+  [
+    'object type fields',
+    'type N = { readonly id: Int, "x-y": Bool, lang?: String }',
+  ],
   [
     'capability',
     'capability Search { description: "s"\n input { q: String }\n output { hits: Array<String> } }',
@@ -551,7 +617,25 @@ persona R {
 const REFUSED: readonly (readonly [string, string, string])[] = [
   ['if statement', 'if (a) { b() }', 'E_SEMANTIC_063'],
   ['try/catch', 'try { a() } catch (e) { b() }', 'E_SEMANTIC_063'],
-  ['let', 'let x = 1', 'E_SEMANTIC_064'],
+  ['let', 'let x = 1', 'E_SEMANTIC_063'],
+  ['var', 'var x = 1', 'E_SEMANTIC_063'],
+  // ADR-042: a template substitutes a name; a constant names a literal.
+  ['a literal in ${…}', 'persona Z { intent: `hello ${1}` }', 'E_SEMANTIC_141'],
+  [
+    'an operator in ${…}',
+    'const A = "a"\npersona Z { intent: `hello ${A + A}` }',
+    'E_SEMANTIC_141',
+  ],
+  [
+    'a call in ${…}',
+    'persona Z { intent: `hello ${length(input)}` }',
+    'E_SEMANTIC_141',
+  ],
+  [
+    'an operator in a constant',
+    'const X = 1 + 2\npersona Z { intent: "z"\n max_tokens: X }',
+    'E_SEMANTIC_145',
+  ],
   ['bare expression', 'f(1)', 'E_SEMANTIC_063'],
   [
     'ternary value',
@@ -658,6 +742,8 @@ const REFUSED: readonly (readonly [string, string, string])[] = [
     `${PERSONAS}persona Q extends A<String> { intent: "q" }`,
     'E_SEMANTIC_125',
   ],
+  ['a computed enum value', 'enum E { a = 1 + 2 }', 'E_SEMANTIC_134'],
+  ['a named enum value', 'enum E { a = other }', 'E_SEMANTIC_134'],
   [
     'type arguments on requires',
     'skill S { instructions: "x" }\npersona Q requires(S<Int>) { intent: "q" }',
@@ -667,10 +753,47 @@ const REFUSED: readonly (readonly [string, string, string])[] = [
 
 /** Token sequences the parser refuses outright. */
 const UNPARSED: readonly (readonly [string, string])[] = [
+  // Read whole by the parser and refused there, E_SEMANTIC_136 (ADR-041 D7).
+  ['a qualified module name', 'module a::b { }'],
   ['a second parent', 'persona A extends B, C { intent: "a" }'],
+  // ADR-042 D1, D2: one name, one value, in a file, a module or a persona.
+  ['a const pattern (E_SEMANTIC_146)', 'const { a } = x'],
+  ['several constants in one statement (E_SEMANTIC_146)', 'const a = 1, b = 2'],
+  ['a const with no value (E_SEMANTIC_146)', 'const a'],
+  [
+    'a const named by a reserved word, never readable as a value (E_SEMANTIC_146)',
+    'const Map = { a: 1 }',
+  ],
+  [
+    'a const in a team body (E_SEMANTIC_146)',
+    `${PERSONAS}team T { members: [A]\n const x = 1 }`,
+  ],
+  [
+    'a const in a workflow body (E_SEMANTIC_146)',
+    `${PERSONAS}workflow W { steps: A\n const x = 1 }`,
+  ],
+  [
+    'a const in a skill body (E_SEMANTIC_146)',
+    'skill S { instructions: "x"\n const x = 1 }',
+  ],
+  [
+    'a const in an interface body (E_SEMANTIC_146)',
+    'interface I { const x = 1 }',
+  ],
+  [
+    'a const in a router body (E_SEMANTIC_146)',
+    `${PERSONAS}router R { const x = 1\n rules: [ { topic: "x", route: A } ] fallback: B }`,
+  ],
+  // ADR-042 D7: a substitution holds one name and is closed.
+  ['two names in one ${…}', 'persona Z { intent: `a ${b c} d` }'],
   ['a function type', 'type F = (x: Int) -> String'],
   ['keyof', 'type K = keyof Config'],
   ['a float literal type', 'type F = 1.5'],
+  ['a method in an object type', 'type F = { f(x: String): Int }'],
+  [
+    'an index signature in an object type',
+    'type M = { a: String, [k: String]: Int }',
+  ],
   [
     'is as a constraint operator',
     'persona P { intent: "p"\n constraints { tone is "x" } }',

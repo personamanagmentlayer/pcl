@@ -38,12 +38,47 @@ describe('declaredCapabilityNames', () => {
     ]);
   });
 
-  it('finds a capability declared inside a module, by its bare name', () => {
+  it('finds a capability declared inside a module, by its module path (ADR-041 D3)', () => {
     const program = programOf(`module tools {
   ${CAPABILITY('Lookup')}
 }`);
 
-    expect(declaredCapabilityNames(program)).toEqual(['Lookup']);
+    expect(declaredCapabilityNames(program)).toEqual(['tools::Lookup']);
+  });
+
+  it('keeps two modules’ capabilities of one name apart, and a nested one under its whole path', () => {
+    const program = programOf(`module A {
+  ${CAPABILITY('lookup')}
+}
+module B {
+  ${CAPABILITY('lookup')}
+  export module C {
+    fn lookup(q: String) -> { r: String }
+  }
+}
+${CAPABILITY('lookup')}`);
+
+    expect(declaredCapabilityNames(program)).toEqual([
+      'A::lookup',
+      'B::C::lookup',
+      'B::lookup',
+      'lookup',
+    ]);
+  });
+
+  it('puts the module path before an owned key (ADR-040 under ADR-041)', () => {
+    const program = programOf(`module M {
+  interface Searchable { fn search(q: String) -> { hits: Array<String> } }
+  persona P implements Searchable {
+    intent: "p"
+    fn search(q: String) -> { hits: Array<String> }
+  }
+}`);
+
+    expect(declaredCapabilityNames(program)).toEqual([
+      'M::P::search',
+      'M::Searchable::search',
+    ]);
   });
 
   it('finds a top-level fn', () => {
@@ -82,10 +117,10 @@ persona OPS {
 }`);
 
     expect(declaredCapabilityNames(program)).toEqual([
-      'Lookup',
       'Search',
       'analyze',
       'scan',
+      'tools::Lookup',
     ]);
   });
 

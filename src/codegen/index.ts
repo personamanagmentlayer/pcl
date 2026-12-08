@@ -16,30 +16,48 @@
  */
 
 import type * as AST from '../ast';
-import { literalSetSource, literalValuesOf } from '../ast';
-import { constraintText, skillItemName } from '../ast';
+import { enumMemberValue, literalSetSource, literalValuesOf } from '../ast';
+import { constraintText, skillItemName, unfoldedNamedValue } from '../ast';
 import { stringify as stringifyYAML } from 'yaml';
 // The loader's writer is the single mapping a persona document uses, in
 // both directions. Sharing it is what keeps the round trip a fixed point.
 import {
   capabilityToNative,
+  constantsToPlain,
+  constraintToPlain,
+  enumToNative,
   expressionToPlain,
   hooksToPlain,
+  instructionsToPlain,
+  textToPlain,
   interfaceToNative,
   riskToPlain,
   personaToNative,
   type PlainObject,
   type PlainValue,
+  typeAliasToNative,
+  typeParameterToSource,
+  typeToSource,
   workflowPropertiesToPlain,
 } from '../loader/writer';
 import {
   describeCapabilityProblem,
+  effectiveProviders,
+  interfacePropertyNames,
   isCapabilityInheritanceProblem,
   resolveEffectivePersona,
   type EffectiveCapability,
   type EffectivePersona,
+  type EffectiveRequire,
 } from '../compose/persona-inheritance';
 import { ownAutonomy } from '../compose/risk';
+import {
+  canonicalDeclarations,
+  declaredName,
+  exportsOf,
+  indexProgramScopes,
+  resolveInProgram,
+} from '../compose/scope';
 import {
   desugarPersona,
   lookupsFromProgram,
@@ -59,8 +77,21 @@ import {
   readSessionSettings,
   SHARE_KNOWLEDGE_TOOL,
 } from '../compose/session-settings';
-import { programAsLoaded } from '../compose/loaded-program';
+import { programAsDeclared, programAsLoaded } from '../compose/loaded-program';
+import {
+  describeCapabilityType,
+  type CarriedType,
+} from '../compose/capability-type';
 import { assertNoRefusedForms } from '../compose/refused-forms';
+import { expressionToSource } from '../loader/expression-source';
+import { namedValueTrace } from '../compose/named-values';
+import {
+  composeFragments,
+  declaredPersonaConfig,
+  fragmentFromDeclaration,
+  outputFormatGuidance,
+} from '../runtime/persona-config';
+import type { PersonaConfig } from '../runtime';
 import { buildToolPolicyPrompt } from '../verifiers/tool-allowlist';
 import { buildCapabilityPrompt, permits } from '../runtime/capabilities';
 import { buildAccessPrompt, describeAccessSurface } from '../access/prompt';
@@ -75,7 +106,11 @@ import {
   CAPABILITY_IMPLEMENTATION_DIR,
   CAPABILITY_ROUND_LIMITS,
   durationToMs,
+  PERSONA_PROPERTY_ALIASES,
+  PERSONA_PUBLISHED_PROPERTIES,
+  PERSONA_SETTING_PROPERTIES,
 } from '../types';
+import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              GENERATOR OPTIONS
@@ -132,8 +167,21 @@ const DEFAULT_OPTIONS: Required<GeneratorOptions> = {
  * applied them (ADR-010 D7.3).
  */
 export interface GenerationContext {
+  /** By canonical key: `Top`, `Review::Critic` (ADR-041 D3) — never a bare alias. */
   readonly personas: ReadonlyMap<string, AST.PersonaDeclaration>;
   readonly skills: ReadonlyMap<string, AST.SkillDeclaration>;
+  /**
+   * What a name written in `from` designates, resolved where `from` is
+   * declared (ADR-041 D3) — `Careful` inside module Review is
+   * `Review::Careful`; null `from` resolves from the top level. Absent in a
+   * context built by hand: names are then read as keys.
+   */
+  readonly resolveName?: (
+    written: string,
+    from: object | null
+  ) => { readonly key: string; readonly declaration: AST.Statement } | null;
+  /** The canonical key a declaration of the program runs under. */
+  readonly keyOf?: (declaration: object) => string | undefined;
   /**
    * The program's parents, interfaces and capabilities as inheritance reads
    * them (ADR-040): what a persona inherits through `implements` is emitted
@@ -148,39 +196,39 @@ export interface GenerationContext {
   readonly approvalDeciders?: ReadonlySet<string>;
 }
 
-/** Indexes a program's personas and skills, modules included. */
+/**
+ * Indexes a program's personas and skills, modules included, each under its
+ * canonical key only (ADR-041 D4). A module member used to be indexed under
+ * its bare name too, so a top-level `Critic` and `Review::Critic` overwrote
+ * each other, and a target resolved `extends Helper` that the analyzer
+ * refuses.
+ */
 export function collectGenerationContext(
   program: AST.Program
 ): GenerationContext {
   const personas = new Map<string, AST.PersonaDeclaration>();
   const skills = new Map<string, AST.SkillDeclaration>();
 
-  const walk = (statements: readonly AST.Statement[], namespace: string) => {
-    for (const stmt of statements) {
-      if (stmt.kind === 'PersonaDeclaration') {
-        const decl = stmt as AST.PersonaDeclaration;
-        const name =
-          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-        personas.set(name, decl);
-        if (namespace !== '') personas.set(decl.id.name, decl);
-      } else if (stmt.kind === 'SkillDeclaration') {
-        const decl = stmt as AST.SkillDeclaration;
-        const name =
-          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
-        skills.set(name, decl);
-        if (namespace !== '') skills.set(decl.id.name, decl);
-      } else if (stmt.kind === 'ModuleDeclaration') {
-        const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
-        walk(module.body, namespace === '' ? name : `${namespace}::${name}`);
-      }
-    }
-  };
-
   // The personas as the runtime knows them: a persona's `fn` is a grant
   // (ADR-026 D3), and a parent resolved from here must carry it to a child.
   const loaded = programAsLoaded(program);
-  walk(loaded.statements, '');
+  const scopes = indexProgramScopes(loaded.statements);
+  for (const { key, declaration } of canonicalDeclarations(scopes)) {
+    if (declaration.kind === 'PersonaDeclaration') {
+      personas.set(key, declaration as AST.PersonaDeclaration);
+    } else if (declaration.kind === 'SkillDeclaration') {
+      skills.set(key, declaration as AST.SkillDeclaration);
+    }
+  }
+  const resolveName = (
+    written: string,
+    from: object | null
+  ): { key: string; declaration: AST.Statement } | null => {
+    const resolved = resolveInProgram(scopes, from, written);
+    return resolved.ok
+      ? { key: resolved.key, declaration: resolved.entry.declaration }
+      : null;
+  };
   const approvalDeciders = new Set(
     agentDesignationsIn(loaded.statements).map(
       (designation) => designation.agent
@@ -189,9 +237,84 @@ export function collectGenerationContext(
   return {
     personas,
     skills,
+    resolveName,
+    keyOf: (declaration) => scopes.keyOf(declaration),
     lookups: lookupsFromProgram(loaded),
     approvalDeciders,
   };
+}
+
+/**
+ * A module's exports — however they were written, `export <declaration>`,
+ * `export { … }` or `pub` (ADR-041 D2), read by the scope index every
+ * consumer shares — as a document lists them: in the order the document
+ * reader declares the module's members — its sections in reader order, each
+ * in written order — so that writing what was read gives the same text
+ * (ADR-006 D6). The reader places a nested module before the personas;
+ * declaration order would put it wherever the source did.
+ */
+function documentExports(module: AST.ModuleDeclaration): readonly string[] {
+  const scope = indexProgramScopes([module]).moduleScope(module);
+  if (scope === undefined) return [];
+  const rank = (name: string): number =>
+    READER_SECTION_ORDER.indexOf(scope.own(name)!.declaration.kind);
+  return exportsOf(scope)
+    .map((name, index) => ({ name, index }))
+    .sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index)
+    .map(({ name }) => name);
+}
+
+/** The kinds a document reader declares, in the order it declares them. */
+const READER_SECTION_ORDER: readonly string[] = [
+  'TypeDeclaration',
+  'EnumDeclaration',
+  'ConstDeclaration',
+  'CapabilityDeclaration',
+  'InterfaceDeclaration',
+  'SkillDeclaration',
+  'ModuleDeclaration',
+  'PersonaDeclaration',
+  'TeamDeclaration',
+  'RouterDeclaration',
+  'WorkflowDeclaration',
+];
+
+/** The fragment a `requires(...)` entry names, resolved where it was written. */
+function requiredFragment(
+  entry: EffectiveRequire,
+  context: GenerationContext | null
+): AST.SkillDeclaration | null {
+  if (context === null) return null;
+  const written = entry.reference.typeName.parts
+    .map((part) => part.name)
+    .join('::');
+  if (context.resolveName) {
+    const found = context.resolveName(written, entry.declaredBy);
+    return found?.declaration.kind === 'SkillDeclaration'
+      ? (found.declaration as AST.SkillDeclaration)
+      : null;
+  }
+  return context.skills.get(written) ?? null;
+}
+
+/**
+ * The key a name written in `from` designates, or the name as written when
+ * the context resolves nothing — a builtin type, a context built by hand. A
+ * spawn (`2xScribe`) keeps its count before the key.
+ */
+function keyFor(
+  written: string,
+  from: object | null,
+  context: GenerationContext | null
+): string {
+  const spawn = /^([0-9]+x)(.+)$/.exec(written);
+  if (spawn) return spawn[1]! + keyFor(spawn[2]!, from, context);
+  return context?.resolveName?.(written, from)?.key ?? written;
+}
+
+/** A canonical key as a TypeScript identifier: `Review::Critic` → `Review$Critic` (ADR-041 D11). */
+function typeScriptIdentifier(key: string): string {
+  return key.split('::').join('$');
 }
 
 /** Refuses a generation context carrying a form ADR-039 refuses. */
@@ -216,6 +339,7 @@ const NO_LOOKUPS: CapabilityLookups = {
   interface: () => null,
   interfaceCapabilities: () => [],
   capability: () => null,
+  capabilityKey: () => null,
 };
 
 /**
@@ -310,7 +434,9 @@ function effectiveFor(
                     ? `it declares risk ${problem.level} under ${problem.parent}, which is ${problem.parentLevel} (E_SEMANTIC_092)`
                     : problem.kind === 'relaxed-approval'
                       ? `its approval of ${problem.relaxed.kind} ${problem.relaxed.target} ${problem.relaxed.reason === 'longer' ? 'waits longer than' : problem.relaxed.reason === 'other-role' ? 'names another role than' : 'names a weaker decider than'} ${problem.relaxed.parent}'s (E_SEMANTIC_096)`
-                      : `it relaxes ${problem.key}, which its ancestor ${problem.parent} forbids (E_SEMANTIC_034)`;
+                      : problem.kind === 'named-value'
+                        ? `${problem.problem.message} (${problem.problem.code})`
+                        : `it relaxes ${problem.key}, which its ancestor ${problem.parent} forbids (E_SEMANTIC_034)`;
     throw new Error(
       `Cannot generate persona ${decl.id.name}: ${detail}. Run pcl check for the diagnostic with its span.`
     );
@@ -396,22 +522,27 @@ function fragmentContributions(
   const constraints: ContributedConstraint[] = [];
   const verify: (Contribution & { contract: string })[] = [];
 
+  // Each fragment once, as `composeFragments` composes it.
+  const composed = new Set<AST.SkillDeclaration>();
   for (const entry of effective.requires) {
     const from = entry.reference.typeName.parts
       .map((part) => part.name)
       .join('::');
-    const fragment = context?.skills.get(from);
-    if (!fragment) continue;
+    const fragment = requiredFragment(entry, context);
+    if (!fragment || composed.has(fragment)) continue;
+    composed.add(fragment);
 
     for (const member of fragment.body.members) {
       switch (member.kind) {
-        case 'SkillInstructionsDeclaration':
-          instructions.push({
-            from,
-            text: (member as AST.SkillInstructionsDeclaration).instructions
-              .value,
-          });
+        case 'SkillInstructionsDeclaration': {
+          const declared = (member as AST.SkillInstructionsDeclaration)
+            .instructions;
+          if (declared.kind === 'TemplateLiteral') {
+            throw unfoldedNamedValue(`the instructions of ${from}`);
+          }
+          instructions.push({ from, text: declared.value });
           break;
+        }
 
         case 'SkillItemsDeclaration':
           for (const item of (member as AST.SkillItemsDeclaration).items) {
@@ -452,14 +583,6 @@ function fragmentContributions(
   }
 
   return { skills, instructions, constraints, verify };
-}
-
-/** A composed fragment's prose, attributed to the fragment (ADR-009 D3). */
-function fragmentInstructionsOf(
-  effective: EffectivePersona,
-  context: GenerationContext | null
-): { from: string; text: string }[] {
-  return [...fragmentContributions(effective, context).instructions];
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -588,12 +711,13 @@ class PromptGenerator {
     // already do. This dialect is the default one, and it stated the tone and
     // **never** the declared verbosity or depth: a persona asking for concise,
     // thorough answers was compiled into a prompt that asked for neither.
-    if (props.tone || props.verbosity || props.depth) {
+    if (props.tone || props.verbosity || props.depth || props.formatGuidance) {
       this.blank();
       this.section('COMMUNICATION STYLE');
       if (props.tone) this.line(`Tone: ${props.tone}`);
       if (props.verbosity) this.line(`Verbosity: ${props.verbosity}`);
       if (props.depth) this.line(`Depth: ${props.depth}`);
+      if (props.formatGuidance) this.line(props.formatGuidance);
     }
 
     // Skills
@@ -751,7 +875,7 @@ class PromptGenerator {
     //
     // Opened by any of the three, not by the tone alone: a persona declaring a
     // verbosity and a depth but no tone had both dropped from the prompt.
-    if (props.tone || props.verbosity || props.depth) {
+    if (props.tone || props.verbosity || props.depth || props.formatGuidance) {
       this.line('<style>');
       if (props.tone) {
         this.line(`Tone: ${props.tone}`);
@@ -761,6 +885,9 @@ class PromptGenerator {
       }
       if (props.depth) {
         this.line(`Depth: ${props.depth}`);
+      }
+      if (props.formatGuidance) {
+        this.line(props.formatGuidance);
       }
       this.line('</style>');
       this.blank();
@@ -812,7 +939,7 @@ class PromptGenerator {
     }
 
     // Communication style
-    if (props.tone || props.verbosity || props.depth) {
+    if (props.tone || props.verbosity || props.depth || props.formatGuidance) {
       this.line('## Communication Style');
       this.blank();
       if (props.tone) {
@@ -823,6 +950,9 @@ class PromptGenerator {
       }
       if (props.depth) {
         this.line(`- Provide ${props.depth} explanations`);
+      }
+      if (props.formatGuidance) {
+        this.line(`- ${props.formatGuidance}`);
       }
       this.blank();
     }
@@ -920,7 +1050,7 @@ class PromptGenerator {
     }
 
     // Communication preferences
-    if (props.tone || props.verbosity || props.depth) {
+    if (props.tone || props.verbosity || props.depth || props.formatGuidance) {
       this.line('Communication Preferences:');
       if (props.tone) {
         this.line(`• Tone: ${props.tone}`);
@@ -930,6 +1060,9 @@ class PromptGenerator {
       }
       if (props.depth) {
         this.line(`• Explanation depth: ${props.depth}`);
+      }
+      if (props.formatGuidance) {
+        this.line(`• ${props.formatGuidance}`);
       }
       this.blank();
     }
@@ -1154,6 +1287,8 @@ class PromptGenerator {
     tone: string | null;
     depth: string | null;
     verbosity: string | null;
+    /** What `output_format` asks of the answer, in the runtime's words. */
+    formatGuidance: string | null;
     skills: string[];
     /** Every constraint, verified or not, in declaration order. */
     constraints: string[];
@@ -1203,10 +1338,6 @@ class PromptGenerator {
      */
     approvalDutyPrompt: string | null;
   } {
-    let intent: string | null = null;
-    let tone: string | null = null;
-    let depth: string | null = null;
-    let verbosity: string | null = null;
     const skills: string[] = [];
     const constraints: string[] = [];
     const verified: string[] = [];
@@ -1215,47 +1346,15 @@ class PromptGenerator {
 
     const effective = effectiveFor(persona, this.context);
     const bound = boundContracts(effective, this.context);
-    let capabilityRounds: number | null = null;
+    // The settings as `Runtime.load` reads them, by the same function: this
+    // target read them on its own and never read `output_format`, so a persona
+    // asking for JSON compiled into a prompt that asked for nothing.
+    const declared = declaredPersonaConfig(persona, effective);
+    const capabilityRounds = declared.capabilityRounds ?? null;
 
     for (const entry of effective.members) {
       const member = entry.member;
       switch (member.kind) {
-        case 'PropertyDeclaration': {
-          const prop = member;
-          if (
-            prop.name.name === 'intent' &&
-            prop.initializer?.kind === 'StringLiteral'
-          ) {
-            intent = (prop.initializer as AST.StringLiteral).value;
-          }
-          if (
-            prop.name.name === 'tone' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            tone = prop.initializer.name;
-          }
-          if (
-            prop.name.name === 'depth' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            depth = prop.initializer.name;
-          }
-          if (
-            (prop.name.name === 'max_capability_rounds' ||
-              prop.name.name === 'maxCapabilityRounds') &&
-            prop.initializer?.kind === 'NumberLiteral'
-          ) {
-            capabilityRounds = (prop.initializer as AST.NumberLiteral).value;
-          }
-          if (
-            prop.name.name === 'verbosity' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            verbosity = prop.initializer.name;
-          }
-          break;
-        }
-
         case 'SkillBlock': {
           const block = member;
           for (const item of block.items) {
@@ -1302,13 +1401,13 @@ class PromptGenerator {
     // A composed fragment's constraints are part of the persona the runtime
     // builds (ADR-009 D4), so they are part of the prompt a target compiles.
     // Left out, `--target prompt` would omit the very sentences a fragment was
-    // required for — which is the defect this pass found.
+    // required for — which is the defect this pass found. Each fragment once,
+    // as `composeFragments` does: `requires(A, A)` composes A once.
+    const composedFragments = new Set<AST.SkillDeclaration>();
     for (const entry of effective.requires) {
-      const fragmentName = entry.reference.typeName.parts
-        .map((part) => part.name)
-        .join('::');
-      const fragment = this.context?.skills.get(fragmentName);
-      if (!fragment) continue;
+      const fragment = requiredFragment(entry, this.context);
+      if (!fragment || composedFragments.has(fragment)) continue;
+      composedFragments.add(fragment);
       for (const member of fragment.body.members) {
         if (member.kind !== 'ConstraintBlock') continue;
         for (const item of (member as AST.ConstraintBlock).items) {
@@ -1337,18 +1436,41 @@ class PromptGenerator {
 
     const toolPolicy = effective.enforcement.toolPolicy;
 
+    // A fragment's `items` join the persona's skills in the runtime's
+    // composition ("Your expertise includes: …"), and the compiled prompt left
+    // them out. Composed by the runtime's own function, as the TypeScript
+    // target is, so the two cannot disagree about which items join, in which
+    // order, or how a fragment named twice counts.
+    const context = this.context;
+    const composed = composeFragments(
+      persona.id.name,
+      { ...declared, skills },
+      effective,
+      {
+        resolve: (written, entry) => {
+          const skill = requiredFragment(entry, context);
+          return skill ? fragmentFromDeclaration(skill, written) : null;
+        },
+        known: () => [...(context?.skills.keys() ?? [])],
+      }
+    );
+
     return {
-      intent,
-      tone,
-      depth,
-      verbosity,
-      skills,
+      intent: declared.intent ?? null,
+      tone: declared.tone ?? null,
+      depth: declared.depth ?? null,
+      verbosity: declared.verbosity ?? null,
+      formatGuidance: outputFormatGuidance(declared.outputFormat ?? 'prose'),
+      skills: [...(composed.skills ?? skills)],
       constraints,
       verified,
       guidance,
       tags,
       ancestry: [...effective.ancestry],
-      fragments: fragmentInstructionsOf(effective, this.context),
+      fragments: (composed.fragmentInstructions ?? []).map((fragment) => ({
+        from: fragment.from,
+        text: fragment.text,
+      })),
       toolPolicy: toolPolicy
         ? buildToolPolicyPrompt({
             allowlist: toolPolicy.allowlist,
@@ -1546,10 +1668,46 @@ export function generateJSON(
   options: Partial<GeneratorOptions> = {}
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'json' as const };
-  const generator = new JSONGenerator(opts);
+  const generator = new JSONGenerator(opts, foldedCounterparts(program));
   // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
-  // declaration exactly as an unexported one (ADR-035).
-  return generator.generate(programAsLoaded(program));
+  // declaration exactly as an unexported one (ADR-035). Named values as
+  // written (ADR-042 D8): the document carries the constants and templates.
+  return generator.generate(programAsDeclared(program));
+}
+
+/** The folded declaration of each declared one, `programAsLoaded`'s. */
+type Folded = <T extends AST.Statement>(declared: T) => T;
+
+/**
+ * Maps each statement of `programAsDeclared(program)` to its counterpart in
+ * `programAsLoaded(program)` (ADR-042 D8). The fold rewrites in place, one
+ * statement for one, so the two programs align by position, modules
+ * included. A document writes the declared program, and reads a folded value
+ * where it has no spelling for a reference: a team's merge argument, a
+ * workflow property, the bound of an expression constraint.
+ */
+function foldedCounterparts(program: AST.Program): Folded {
+  const declared = programAsDeclared(program);
+  const loaded = programAsLoaded(program);
+  const map = new WeakMap<object, AST.Statement>();
+  const align = (
+    left: readonly AST.Statement[],
+    right: readonly AST.Statement[]
+  ): void => {
+    left.forEach((statement, index) => {
+      const counterpart = right[index];
+      if (counterpart === undefined || counterpart.kind !== statement.kind) {
+        return;
+      }
+      map.set(statement, counterpart);
+      if (statement.kind === 'ModuleDeclaration') {
+        align(statement.body, (counterpart as AST.ModuleDeclaration).body);
+      }
+    });
+  };
+  align(declared.statements, loaded.statements);
+  return <T extends AST.Statement>(node: T): T =>
+    (map.get(node) as T | undefined) ?? node;
 }
 
 /**
@@ -1592,7 +1750,10 @@ function personaRefName(ref: AST.PersonaReference): string {
  * A skill is a contract fragment, so its two blocks are spelled the way the
  * persona writer spells them: one grammar, one document spelling.
  */
-function skillToNative(decl: AST.SkillDeclaration): PlainObject {
+function skillToNative(
+  decl: AST.SkillDeclaration,
+  folded: AST.SkillDeclaration = decl
+): PlainObject {
   // Only what the skill declares, in the order it declares it — as
   // `personaToNative` does. An unconditional `items: []` came back from the
   // reader as an empty items *block* the source never had, so the declaration
@@ -1600,7 +1761,7 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
   const out: PlainObject = { id: decl.id.name };
   const constraints: PlainValue[] = [];
 
-  for (const member of decl.body.members) {
+  decl.body.members.forEach((member, memberAt) => {
     switch (member.kind) {
       case 'SkillItemsDeclaration':
         out.items = (member as AST.SkillItemsDeclaration).items.map(
@@ -1613,9 +1774,9 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
         break;
 
       case 'SkillInstructionsDeclaration':
-        out.instructions = (
-          member as AST.SkillInstructionsDeclaration
-        ).instructions.value;
+        out.instructions = instructionsToPlain(
+          (member as AST.SkillInstructionsDeclaration).instructions
+        );
         break;
 
       case 'SkillToolsDeclaration':
@@ -1640,8 +1801,18 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
         break;
 
       case 'ConstraintBlock':
-        for (const item of (member as AST.ConstraintBlock).items) {
-          constraints.push(constraintToPlainValue(item));
+        for (const [at, item] of (
+          member as AST.ConstraintBlock
+        ).items.entries()) {
+          const counterpart = folded.body.members[memberAt];
+          constraints.push(
+            constraintToPlain(
+              item,
+              counterpart?.kind === 'ConstraintBlock'
+                ? counterpart.items[at]
+                : undefined
+            )
+          );
         }
         out.constraints = constraints;
         break;
@@ -1659,7 +1830,9 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
       case 'PropertyDeclaration': {
         const property = member as AST.PropertyDeclaration;
         if (property.initializer) {
-          out[property.name.name] = expressionToPlain(property.initializer);
+          // `description` is text: a template or a constant travels as
+          // `{ template }`, never as its name (ADR-042 D8).
+          out[property.name.name] = textToPlain(property.initializer);
         }
         break;
       }
@@ -1667,7 +1840,7 @@ function skillToNative(decl: AST.SkillDeclaration): PlainObject {
       default:
         break;
     }
-  }
+  });
 
   return out;
 }
@@ -1853,25 +2026,6 @@ function weightEntries(
   return weights;
 }
 
-/**
- * A constraint as the document spells it — the arrow included.
- *
- * The same three shapes `personaToNative` writes: a bound constraint keeps the
- * contract it binds, because the sentence without the arrow is prose and the
- * arrow is the enforcement.
- */
-function constraintToPlainValue(item: AST.ConstraintItem): PlainValue {
-  if (item.kind === 'StringConstraint') return item.value;
-  if (item.kind === 'BoundConstraint') {
-    return { text: item.value, contract: item.contract.name };
-  }
-  return {
-    field: item.field.name,
-    op: item.op,
-    value: expressionToPlain(item.value),
-  };
-}
-
 function delegateEntries(
   declaration: AST.TeamDelegateDeclaration,
   refToString: (ref: AST.PersonaReference) => string
@@ -1887,15 +2041,46 @@ function delegateEntries(
 
 class JSONGenerator {
   private readonly options: Required<GeneratorOptions>;
+  private readonly folded: Folded;
 
-  constructor(options: Required<GeneratorOptions>) {
+  constructor(options: Required<GeneratorOptions>, folded: Folded) {
     this.options = options;
+    this.folded = folded;
   }
 
   generate(program: AST.Program): string {
     const config: any = {
       $schema: 'https://pcl-lang.org/schema/v1.json',
       version: '1.0.0',
+      ...this.sections(program.statements),
+    };
+
+    return this.options.minify
+      ? JSON.stringify(config)
+      : JSON.stringify(config, null, this.options.indentSize);
+  }
+
+  /**
+   * One module as a document entry (ADR-041 D10): `exports` first — the
+   * names its canonical `export { … }` lists (D9) — then the sections a
+   * document root has, nested modules last. An empty module is still
+   * written, `{}`: it is a declaration that reserves a name.
+   */
+  private moduleEntry(module: AST.ModuleDeclaration): Record<string, unknown> {
+    const exports = documentExports(module);
+    return {
+      ...(exports.length > 0 ? { exports } : {}),
+      ...this.sections(module.body),
+    };
+  }
+
+  /** The sections of a document root or a module entry, empty ones left out. */
+  private sections(statements: readonly AST.Statement[]): Record<string, any> {
+    const config: any = {
+      types: {},
+      enums: {},
+      // ADR-042 D8: after the enums a constant may read.
+      constants: constantsToPlain(statements),
       personas: {},
       teams: {},
       workflows: {},
@@ -1903,15 +2088,16 @@ class JSONGenerator {
       interfaces: {},
       capabilities: {},
       routers: {},
+      modules: {},
     };
 
-    for (const stmt of program.statements) {
+    for (const stmt of statements) {
       switch (stmt.kind) {
         case 'PersonaDeclaration':
           this.addPersona(config.personas, stmt);
           break;
         case 'TeamDeclaration':
-          this.addTeam(config.teams, stmt);
+          this.addTeam(config.teams, this.folded(stmt));
           break;
         case 'RouterDeclaration': {
           const router = routerToPlain(stmt as AST.RouterDeclaration, (ref) =>
@@ -1921,7 +2107,7 @@ class JSONGenerator {
           break;
         }
         case 'WorkflowDeclaration':
-          this.addWorkflow(config.workflows, stmt);
+          this.addWorkflow(config.workflows, this.folded(stmt));
           break;
         case 'SkillDeclaration':
           this.addSkill(config.skills, stmt);
@@ -1943,10 +2129,27 @@ class JSONGenerator {
           config.interfaces[(stmt as AST.InterfaceDeclaration).id.name] =
             interfaceToNative(stmt as AST.InterfaceDeclaration);
           break;
+        case 'TypeDeclaration':
+          // A workflow `input` naming the alias re-imported as E_TYPE_002
+          // while the document carried no type (ADR-006 D6).
+          config.types[(stmt as AST.TypeDeclaration).id.name] =
+            typeAliasToNative(stmt as AST.TypeDeclaration);
+          break;
+        case 'EnumDeclaration':
+          config.enums[(stmt as AST.EnumDeclaration).id.name] = enumToNative(
+            stmt as AST.EnumDeclaration
+          );
+          break;
+        case 'ModuleDeclaration': {
+          const module = stmt as AST.ModuleDeclaration;
+          config.modules[module.id.name] = this.moduleEntry(module);
+          break;
+        }
       }
     }
 
-    // Clean up empty objects
+    // Clean up empty sections. A module entry is never one of them: an empty
+    // module is `Name: {}` inside a non-empty `modules`.
     for (const key of Object.keys(config)) {
       if (
         typeof config[key] === 'object' &&
@@ -1955,10 +2158,7 @@ class JSONGenerator {
         delete config[key];
       }
     }
-
-    return this.options.minify
-      ? JSON.stringify(config)
-      : JSON.stringify(config, null, this.options.indentSize);
+    return config;
   }
 
   /**
@@ -1975,7 +2175,7 @@ class JSONGenerator {
     // and read back by the document loader (ADR-010): a document keeps the
     // persona's **structure**, not a flattened copy of its parent, so a JSON
     // export re-imports as the same persona rather than as an orphan.
-    target[decl.id.name] = personaToNative(decl);
+    target[decl.id.name] = personaToNative(decl, this.folded(decl));
   }
 
   private addTeam(target: any, decl: AST.TeamDeclaration): void {
@@ -2168,7 +2368,7 @@ class JSONGenerator {
   }
 
   private addSkill(target: any, decl: AST.SkillDeclaration): void {
-    target[decl.id.name] = skillToNative(decl);
+    target[decl.id.name] = skillToNative(decl, this.folded(decl));
   }
 
   private extractValue(expr: AST.Expression | null): unknown {
@@ -2359,55 +2559,6 @@ function requestBlockToObject(
   );
 }
 
-/**
- * A type as PCL source, read back by the document loader with the PCL parser.
- *
- * Exhaustive over `TypeNode`. It used to cover five kinds and write every
- * other one as the word `Unknown`: a workflow declaring
- * `input: { text: String }` exported `input: Unknown`, and the export read
- * back as a different workflow. A member with no document form throws rather
- * than writing a placeholder.
- */
-function typeToSource(type: AST.TypeNode): string {
-  switch (type.kind) {
-    case 'TypeReference': {
-      const name = type.typeName.parts.map((p) => p.name).join('::');
-      return type.typeArguments.length > 0
-        ? `${name}<${type.typeArguments.map(typeToSource).join(', ')}>`
-        : name;
-    }
-    case 'UnionType':
-      return type.types.map(typeToSource).join(' | ');
-    case 'IntersectionType':
-      return type.types.map(typeToSource).join(' & ');
-    case 'ArrayType':
-      return `${typeToSource(type.elementType)}[]`;
-    case 'TupleType':
-      return `[${type.elements.map(typeToSource).join(', ')}]`;
-    case 'ParenthesizedType':
-      return `(${typeToSource(type.type)})`;
-    case 'ObjectType':
-      return `{ ${type.members.map(objectMemberToSource).join(', ')} }`;
-    case 'LiteralType':
-      return type.literal.kind === 'StringLiteral'
-        ? JSON.stringify(type.literal.value)
-        : String(type.literal.value);
-  }
-}
-
-function objectMemberToSource(member: AST.InterfaceMember): string {
-  if (member.kind !== 'PropertySignature') {
-    throw new Error(
-      `A ${member.kind} has no document form: only properties are written for an object type`
-    );
-  }
-  const name =
-    member.name.kind === 'Identifier'
-      ? member.name.name
-      : JSON.stringify(member.name.value);
-  return `${member.readonly ? 'readonly ' : ''}${name}${member.optional ? '?' : ''}: ${typeToSource(member.type)}`;
-}
-
 /** `hooks:` as YAML lines, the mapping the JSON target writes (ADR-027 D8). */
 function yamlHooks(members: readonly AST.ASTNode[], indent: string): string[] {
   const hooks = hooksToPlain(members);
@@ -2457,48 +2608,6 @@ function hooksLine(members: readonly AST.ASTNode[]): string | null {
     .join(', ');
 }
 
-/** Renders the expression subset used by workflow conditions as PCL source. */
-function expressionToSource(expr: AST.Expression): string {
-  switch (expr.kind) {
-    case 'StringLiteral':
-      return JSON.stringify((expr as AST.StringLiteral).value);
-    case 'NumberLiteral':
-      return String((expr as AST.NumberLiteral).value);
-    case 'BooleanLiteral':
-      return String((expr as AST.BooleanLiteral).value);
-    case 'NullLiteral':
-      return 'null';
-    case 'Identifier':
-      return (expr as AST.Identifier).name;
-    case 'ParenthesizedExpression':
-      return `(${expressionToSource((expr as AST.ParenthesizedExpression).expression)})`;
-    case 'UnaryExpression': {
-      const unary = expr as AST.UnaryExpression;
-      return `${unary.operator}${expressionToSource(unary.argument)}`;
-    }
-    case 'BinaryExpression': {
-      const binary = expr as AST.BinaryExpression;
-      return `${expressionToSource(binary.left)} ${binary.operator} ${expressionToSource(binary.right)}`;
-    }
-    case 'MemberExpression': {
-      const member = expr as AST.MemberExpression;
-      return `${expressionToSource(member.object)}.${member.property.name}`;
-    }
-    case 'CallExpression': {
-      const call = expr as AST.CallExpression;
-      return `${expressionToSource(call.callee)}(${call.arguments.map(expressionToSource).join(', ')})`;
-    }
-    case 'ArrayExpression':
-      return `[${(expr as AST.ArrayExpression).elements
-        .map((element) =>
-          element ? expressionToSource(element as AST.Expression) : ''
-        )
-        .join(', ')}]`;
-    default:
-      return `<${expr.kind}>`;
-  }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              YAML GENERATOR
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2511,18 +2620,21 @@ export function generateYAML(
   options: Partial<GeneratorOptions> = {}
 ): string {
   const opts = { ...DEFAULT_OPTIONS, ...options, target: 'yaml' as const };
-  const generator = new YAMLGenerator(opts);
+  const generator = new YAMLGenerator(opts, foldedCounterparts(program));
   // `fn` is emitted exactly as `capability` is (ADR-026 D2), and an exported
-  // declaration exactly as an unexported one (ADR-035).
-  return generator.generate(programAsLoaded(program));
+  // declaration exactly as an unexported one (ADR-035). Named values as
+  // written (ADR-042 D8).
+  return generator.generate(programAsDeclared(program));
 }
 
 class YAMLGenerator {
   private readonly options: Required<GeneratorOptions>;
+  private readonly folded: Folded;
   private indentLevel = 0;
 
-  constructor(options: Required<GeneratorOptions>) {
+  constructor(options: Required<GeneratorOptions>, folded: Folded) {
     this.options = options;
+    this.folded = folded;
   }
 
   generate(program: AST.Program): string {
@@ -2542,32 +2654,68 @@ class YAMLGenerator {
     }
     lines.push('');
 
+    lines.push(...this.sections(program.statements));
+
+    return lines.join('\n').trim() + '\n';
+  }
+
+  /**
+   * The sections of a document root or a module entry, at the current
+   * indentation — the same mappings the JSON target writes (ADR-006 D6),
+   * nested modules last (ADR-041 D10).
+   */
+  private sections(statements: readonly AST.Statement[]): string[] {
+    const lines: string[] = [];
+    const pad = this.getIndent();
+    // Types and enums first, before anything that names them; the same
+    // mappings the JSON target writes (ADR-006 D6).
+    const types: PlainObject = {};
+    const enums: PlainObject = {};
+    for (const statement of statements) {
+      if (statement.kind === 'TypeDeclaration') {
+        const alias = statement as AST.TypeDeclaration;
+        types[alias.id.name] = typeAliasToNative(alias);
+      } else if (statement.kind === 'EnumDeclaration') {
+        const declaration = statement as AST.EnumDeclaration;
+        enums[declaration.id.name] = enumToNative(declaration);
+      }
+    }
+    for (const [key, section] of [
+      ['types', types],
+      ['enums', enums],
+      // ADR-042 D8: after the enums a constant may read.
+      ['constants', constantsToPlain(statements)],
+    ] as const) {
+      if (Object.keys(section).length === 0) continue;
+      lines.push(...this.indented({ [key]: section }), '');
+    }
+
     // Collect declarations by type
-    const personas = program.statements.filter(
+    const personas = statements.filter(
       (s) => s.kind === 'PersonaDeclaration'
     ) as AST.PersonaDeclaration[];
-    const teams = program.statements.filter(
+    const teams = statements.filter(
       (s) => s.kind === 'TeamDeclaration'
     ) as AST.TeamDeclaration[];
-    const workflows = program.statements.filter(
+    const workflows = statements.filter(
       (s) => s.kind === 'WorkflowDeclaration'
     ) as AST.WorkflowDeclaration[];
-    const skills = program.statements.filter(
+    const skills = statements.filter(
       (s) => s.kind === 'SkillDeclaration'
     ) as AST.SkillDeclaration[];
-    const capabilities = program.statements.filter(
+    const capabilities = statements.filter(
       (s) => s.kind === 'CapabilityDeclaration'
     ) as AST.CapabilityDeclaration[];
-    const interfaces = program.statements.filter(
+    const interfaces = statements.filter(
       (s) => s.kind === 'InterfaceDeclaration'
     ) as AST.InterfaceDeclaration[];
-    const routers = program.statements.filter(
+    const routers = statements.filter(
       (s) => s.kind === 'RouterDeclaration'
     ) as AST.RouterDeclaration[];
 
     // Generate sections
     if (personas.length > 0) {
-      lines.push('personas:');
+      lines.push(`${pad}personas:`);
       this.indentLevel++;
       for (const persona of personas) {
         lines.push(...this.generatePersona(persona));
@@ -2577,17 +2725,17 @@ class YAMLGenerator {
     }
 
     if (teams.length > 0) {
-      lines.push('teams:');
+      lines.push(`${pad}teams:`);
       this.indentLevel++;
       for (const team of teams) {
-        lines.push(...this.generateTeam(team));
+        lines.push(...this.generateTeam(this.folded(team)));
       }
       this.indentLevel--;
       lines.push('');
     }
 
     if (routers.length > 0) {
-      lines.push('routers:');
+      lines.push(`${pad}routers:`);
       this.indentLevel++;
       for (const router of routers) {
         const plain = routerToPlain(router, (ref) =>
@@ -2618,17 +2766,17 @@ class YAMLGenerator {
     }
 
     if (workflows.length > 0) {
-      lines.push('workflows:');
+      lines.push(`${pad}workflows:`);
       this.indentLevel++;
       for (const workflow of workflows) {
-        lines.push(...this.generateWorkflow(workflow));
+        lines.push(...this.generateWorkflow(this.folded(workflow)));
       }
       this.indentLevel--;
       lines.push('');
     }
 
     if (skills.length > 0) {
-      lines.push('skills:');
+      lines.push(`${pad}skills:`);
       this.indentLevel++;
       for (const skill of skills) {
         lines.push(...this.generateSkill(skill));
@@ -2638,7 +2786,7 @@ class YAMLGenerator {
     }
 
     if (interfaces.length > 0) {
-      lines.push('interfaces:');
+      lines.push(`${pad}interfaces:`);
       this.indentLevel++;
       for (const declaration of interfaces) {
         lines.push(
@@ -2652,7 +2800,7 @@ class YAMLGenerator {
     }
 
     if (capabilities.length > 0) {
-      lines.push('capabilities:');
+      lines.push(`${pad}capabilities:`);
       this.indentLevel++;
       for (const capability of capabilities) {
         lines.push(...this.generateCapability(capability));
@@ -2661,7 +2809,43 @@ class YAMLGenerator {
       lines.push('');
     }
 
-    return lines.join('\n').trim() + '\n';
+    lines.push(...this.modules(statements));
+    return lines;
+  }
+
+  /**
+   * `modules:` — each module with its `exports` and its own sections, nested
+   * modules last (ADR-041 D10). An empty module is written `Name: {}`.
+   */
+  private modules(statements: readonly AST.Statement[]): string[] {
+    const modules = statements.filter(
+      (statement) => statement.kind === 'ModuleDeclaration'
+    ) as AST.ModuleDeclaration[];
+    if (modules.length === 0) return [];
+    const lines = [`${this.getIndent()}modules:`];
+    this.indentLevel++;
+    for (const module of modules) {
+      const entry = this.getIndent();
+      this.indentLevel++;
+      const exports = documentExports(module);
+      const inner = [
+        ...(exports.length > 0
+          ? [`${this.getIndent()}exports: [${exports.join(', ')}]`]
+          : []),
+        ...this.sections(module.body),
+      ];
+      this.indentLevel--;
+      while (inner.length > 0 && inner[inner.length - 1] === '') inner.pop();
+      lines.push(
+        inner.length === 0
+          ? `${entry}${module.id.name}: {}`
+          : `${entry}${module.id.name}:`,
+        ...inner
+      );
+    }
+    this.indentLevel--;
+    lines.push('');
+    return lines;
   }
 
   /** A mapping as YAML lines at the current indentation. */
@@ -2697,7 +2881,7 @@ class YAMLGenerator {
    * uses (ADR-006 D6) and the document reader accepts back.
    */
   private generatePersona(decl: AST.PersonaDeclaration): string[] {
-    const persona: PlainObject = personaToNative(decl);
+    const persona: PlainObject = personaToNative(decl, this.folded(decl));
     const indent = this.getIndent();
     const body = stringifyYAML(
       { [decl.id.name]: persona },
@@ -2982,7 +3166,7 @@ class YAMLGenerator {
   private generateSkill(decl: AST.SkillDeclaration): string[] {
     const indent = this.getIndent();
     return stringifyYAML(
-      { [decl.id.name]: skillToNative(decl) },
+      { [decl.id.name]: skillToNative(decl, this.folded(decl)) },
       { indent: this.options.indentSize || 2, lineWidth: 0 }
     )
       .trimEnd()
@@ -3287,21 +3471,45 @@ class YAMLGenerator {
  * generated types to stop matching what the runtime validates.
  */
 function capabilityFieldType(field: AST.CapabilityField): string {
-  // A literal set is the same union in TypeScript: the handler is typed
-  // against exactly the values the runtime admits.
-  const literals = literalValuesOf(field.type);
-  if (literals !== null) return literalSetSource(literals);
-  const reference = field.type as AST.TypeReference;
-  const name = reference.typeName.parts.map((part) => part.name).join('::');
-  if (name !== 'Array') return scalarFieldType(name);
-  const [item] = reference.typeArguments ?? [];
-  const inner =
-    item && item.kind === 'TypeReference'
-      ? (item as AST.TypeReference).typeName.parts
-          .map((part) => part.name)
-          .join('::')
-      : 'String';
-  return `${scalarFieldType(inner)}[]`;
+  const carried = describeCapabilityType(field.type);
+  // Unreachable past the analyzer (E_SEMANTIC_043); `unknown` claims
+  // nothing about a value the runtime will refuse.
+  return carried === null ? 'unknown' : carriedTsType(carried);
+}
+
+/**
+ * A carried type as TypeScript, at any depth (ADR-013 D2, amendment A1): a
+ * nested object is an object type of `readonly` fields, as the shape around
+ * it is an interface of them. Read from the carried tree, not from the
+ * general `typeToString`: a field's type is the **wire** type the runtime
+ * validates — `Path<read>` arrives as a `string`, `Port` as a `number` — and
+ * not a name for the module to declare.
+ */
+function carriedTsType(type: CarriedType): string {
+  switch (type.kind) {
+    case 'literals':
+      // The same union in TypeScript: the handler is typed against exactly
+      // the values the runtime admits.
+      return literalSetSource(type.values);
+    case 'scalar':
+    case 'resource':
+      return scalarFieldType(type.name);
+    case 'array': {
+      const items = carriedTsType(type.items);
+      return type.items.kind === 'literals' && type.items.values.length > 1
+        ? `(${items})[]`
+        : `${items}[]`;
+    }
+    case 'object':
+      return type.fields.length === 0
+        ? 'Record<string, never>'
+        : `{ ${type.fields
+            .map(
+              (field) =>
+                `readonly ${field.name}${field.optional ? '?' : ''}: ${carriedTsType(field.type)}`
+            )
+            .join('; ')} }`;
+  }
 }
 
 function scalarFieldType(declared: string): string {
@@ -3319,9 +3527,58 @@ function scalarFieldType(declared: string): string {
   }
 }
 
+/** `type Box<T> = { value: T }`, `enum Channel { email, sms = "text" }`. */
+function typeDeclarationSource(
+  declaration: AST.TypeDeclaration | AST.EnumDeclaration
+): string {
+  if (declaration.kind === 'TypeDeclaration') {
+    const parameters =
+      declaration.typeParameters.length > 0
+        ? `<${declaration.typeParameters.map(typeParameterToSource).join(', ')}>`
+        : '';
+    return `type ${declaration.id.name}${parameters} = ${typeToSource(declaration.type)}`;
+  }
+  const members = declaration.members.map((member) => {
+    if (member.initializer === null) return member.name.name;
+    const value = enumMemberValue(member);
+    if (value === null) {
+      throw new Error(
+        `Cannot document enum ${declaration.id.name}: member ${member.name.name} has a value that is not a literal (E_SEMANTIC_134)`
+      );
+    }
+    return `${member.name.name} = ${literalSetSource([value])}`;
+  });
+  return `enum ${declaration.id.name} { ${members.join(', ')} }`;
+}
+
 /** `Searchable::search` → `searchablesearch`, a Markdown heading anchor. */
+/** How the Modules section names what a module declares. */
+const MODULE_MEMBER_KINDS: Readonly<Record<string, string>> = {
+  PersonaDeclaration: 'persona',
+  TeamDeclaration: 'team',
+  WorkflowDeclaration: 'workflow',
+  RouterDeclaration: 'router',
+  SkillDeclaration: 'skill',
+  TypeDeclaration: 'type',
+  EnumDeclaration: 'enum',
+  InterfaceDeclaration: 'interface',
+  CapabilityDeclaration: 'capability',
+  ModuleDeclaration: 'module',
+};
+
 function anchorOf(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+}
+
+/**
+ * PCL source as a Markdown table cell: code-spanned, its pipes escaped and
+ * its line breaks folded, so a template holding `|` or a newline cannot
+ * break the table it sits in.
+ */
+function markdownCell(source: string): string {
+  const flat = source.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|');
+  const fence = flat.includes('`') ? '``' : '`';
+  return `${fence}${fence === '``' ? ' ' : ''}${flat}${fence === '``' ? ' ' : ''}${fence}`;
 }
 
 /** Where a persona's capability comes from, for a reader (ADR-040). */
@@ -3345,6 +3602,245 @@ function capabilityOriginText(capability: EffectiveCapability): string {
  * included — interfaces' and overrides' too (ADR-040) — in the order the
  * runtime offers them.
  */
+/**
+ * The `PersonaConfig` keys a declaration can produce, in the order the
+ * generated config lists them. A key `declaredPersonaConfig` produces and this
+ * list lacks is refused rather than dropped from the generated file.
+ */
+const PERSONA_CONFIG_KEYS: readonly (keyof PersonaConfig)[] = [
+  'intent',
+  'tone',
+  'depth',
+  'verbosity',
+  'outputFormat',
+  'contextSize',
+  'maxTokens',
+  'temperature',
+  'tier',
+  'promptCache',
+  'capabilityRounds',
+  'skills',
+  'constraints',
+  'tags',
+  'verify',
+  'onViolation',
+  'onStream',
+  'manifestPolicy',
+  'inheritedFrom',
+  // ADR-042 D9: the constants and folded properties `explain` states.
+  'constants',
+  'foldedProperties',
+  'composedFrom',
+  'fragmentInstructions',
+  'access',
+  'lock',
+  'approvals',
+];
+
+/** Keys a closed vocabulary fills, written `as const` to keep the literal type. */
+const LITERAL_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'tone',
+  'depth',
+  'verbosity',
+  'outputFormat',
+  'contextSize',
+  'tier',
+  'onStream',
+]);
+
+/** The declared configuration as the lines of a generated TypeScript object. */
+function personaConfigLines(config: Partial<PersonaConfig>): string[] {
+  for (const key of Object.keys(config)) {
+    if (!(PERSONA_CONFIG_KEYS as readonly string[]).includes(key)) {
+      throw new Error(
+        `PersonaConfig.${key} has no spelling in the TypeScript target: add it to PERSONA_CONFIG_KEYS`
+      );
+    }
+  }
+  const lines: string[] = [];
+  for (const key of PERSONA_CONFIG_KEYS) {
+    const value = config[key];
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    if (key === 'approvals') {
+      // Positions in the source file mean nothing in generated code.
+      const approvals = value as NonNullable<PersonaConfig['approvals']>;
+      lines.push(
+        `approvals: ${JSON.stringify({
+          entries: approvals.entries.map(({ span: _span, ...entry }) => entry),
+        })},`
+      );
+      continue;
+    }
+    // A word from a closed vocabulary, quoted as such; anything else — an AST
+    // that never went through the analyzer — through JSON, so no value can
+    // close the literal and write code.
+    lines.push(
+      typeof value === 'string' && LITERAL_CONFIG_KEYS.has(key)
+        ? `${key}: ${/^[A-Za-z0-9_-]+$/.test(value) ? `'${value}'` : JSON.stringify(value)} as const,`
+        : `${key}: ${JSON.stringify(value)},`
+    );
+  }
+  return lines;
+}
+
+/**
+ * A property value as a TypeScript expression: a bare word (`level: high`) is
+ * the string it stands for, an enum member (`Channel.Email`) the generated
+ * enum constant's member, and a literal, list or mapping itself.
+ */
+function typeScriptValue(expression: AST.Expression): string {
+  switch (expression.kind) {
+    case 'Identifier':
+      return JSON.stringify(expression.name);
+    case 'ArrayExpression':
+      return `[${expression.elements
+        .map((element) => {
+          if (element === null || element.kind === 'SpreadElement') {
+            throw new Error('A list hole or spread has no TypeScript value');
+          }
+          return typeScriptValue(element);
+        })
+        .join(', ')}]`;
+    case 'ObjectExpression':
+      return `{ ${expression.properties
+        .map((property) => {
+          if (property.kind !== 'ObjectKeyValueProperty') {
+            throw new Error(`${property.kind} has no TypeScript value`);
+          }
+          const key =
+            property.key.kind === 'Identifier'
+              ? property.key.name
+              : JSON.stringify(
+                  property.key.kind === 'StringLiteral'
+                    ? property.key.value
+                    : property.key.raw
+                );
+          return `${key}: ${typeScriptValue(property.value)}`;
+        })
+        .join(', ')} }`;
+    case 'DurationLiteral':
+      return JSON.stringify(`${expression.value}${expression.unit}`);
+    case 'StringLiteral':
+    case 'NumberLiteral':
+    case 'BooleanLiteral':
+    case 'NullLiteral':
+    case 'MemberExpression':
+    case 'UnaryExpression':
+    case 'ParenthesizedExpression':
+      return expressionToSource(expression);
+    // The target reads the folded program (ADR-042 D9): a template or a
+    // constant path here was never folded, and is refused, not printed.
+    case 'TemplateLiteral':
+    case 'PathExpression':
+      throw unfoldedNamedValue(`${expression.kind} in a TypeScript value`);
+    default:
+      throw new Error(
+        `${expression.kind} has no TypeScript value: a declared property's value is a literal, a word, an enum member, a list or a mapping`
+      );
+  }
+}
+
+/** A setting the runtime applies or metadata the registry publishes. */
+function isSettingOrPublished(name: string): boolean {
+  return (
+    (PERSONA_SETTING_PROPERTIES as readonly string[]).includes(name) ||
+    Object.hasOwn(PERSONA_PROPERTY_ALIASES, name) ||
+    PERSONA_PUBLISHED_PROPERTIES.includes(name)
+  );
+}
+
+/** The documented settings, each only when the persona declares it. */
+function settingRows(
+  config: Partial<PersonaConfig>,
+  providers: AST.PersonaProvidersDeclaration | null
+): [string, string][] {
+  const rows: [string, string][] = [];
+  const add = (label: string, value: unknown): void => {
+    if (value !== undefined && value !== null) {
+      rows.push([label, `\`${String(value)}\``]);
+    }
+  };
+  add('Depth', config.depth);
+  add('Verbosity', config.verbosity);
+  add('Context', config.contextSize);
+  if (config.outputFormat !== undefined) {
+    const guidance = outputFormatGuidance(config.outputFormat);
+    rows.push([
+      'Output format',
+      `\`${config.outputFormat}\`${guidance === null ? '' : ` — ${guidance}`}`,
+    ]);
+  }
+  add('Temperature', config.temperature);
+  add('Max tokens', config.maxTokens);
+  add('Tier', config.tier);
+  add('Prompt cache', config.promptCache);
+  add('Capability rounds', config.capabilityRounds);
+  if (providers !== null) rows.push(['Providers', providerText(providers)]);
+  return rows;
+}
+
+/** `anthropic, openai (0.3) — order sequential, retries 2` */
+function providerText(block: AST.PersonaProvidersDeclaration): string {
+  const sources = block.sources
+    .map((source) =>
+      source.weight === null
+        ? `\`${source.name.name}\``
+        : `\`${source.name.name}\` (${source.weight.value})`
+    )
+    .join(', ');
+  const keys = [
+    block.order ? `order ${block.order.value.name}` : null,
+    block.retries ? `retries ${block.retries.value}` : null,
+    block.route ? `route ${block.route.value.name}` : null,
+    block.quorum !== null ? `quorum ${block.quorum.value}` : null,
+    block.fuse === null
+      ? null
+      : block.fuse.kind === 'PersonaFusionJudge'
+        ? `fuse judge(${block.fuse.judge.typeName.parts.map((part) => part.name).join('::')})`
+        : `fuse weighted_vote(${block.fuse.options.map((option) => option.name).join(', ')})`,
+  ].filter((key): key is string => key !== null);
+  return keys.length === 0 ? sources : `${sources} — ${keys.join(', ')}`;
+}
+
+/** The persona's own contract (ADR-005), as a reader needs it. */
+function contractLines(config: Partial<PersonaConfig>): string[] {
+  const lines = (config.verify ?? []).map(
+    (binding) =>
+      `\`${binding.name}\` — verified by \`${binding.verifier}\`; an answer it rejects never reaches anyone`
+  );
+  if (config.onViolation !== undefined) {
+    lines.push(
+      config.onViolation.kind === 'regenerate'
+        ? `On violation: regenerate, at most ${config.onViolation.attempts} attempt(s), then fail`
+        : 'On violation: fail'
+    );
+  }
+  if (config.onStream !== undefined) {
+    lines.push(`On stream: \`${config.onStream}\``);
+  }
+  return lines;
+}
+
+/** A property's value and declared type as written: `` `3` (`Int`) ``. */
+function propertyValueText(prop: AST.PropertyDeclaration): string {
+  const value =
+    prop.initializer === null ? null : expressionToSource(prop.initializer);
+  const type = prop.type === null ? null : typeToSource(prop.type);
+  if (value !== null && type !== null) return `\`${value}\` (\`${type}\`)`;
+  return `\`${value ?? type ?? ''}\``;
+}
+
+/** The sources a persona declares it runs on, as the generated JSDoc names them. */
+function declaredProviderSpelling(
+  block: AST.PersonaProvidersDeclaration
+): string {
+  const names = block.sources.map((source) => source.name.name);
+  return names.length === 1
+    ? `the declaration (${names[0]})`
+    : `the declaration's sources (${names.join(', ')})`;
+}
+
 function declaredCapabilityNames(effective: EffectivePersona): string[] {
   const names = effective.capabilities.map((capability) => capability.tool);
   // `share { publish }` offers the governed `share_knowledge` tool exactly as
@@ -3439,12 +3935,26 @@ export function generateTypeScript(
   return generator.generate(programAsLoaded(program));
 }
 
+/** The PCL builtin types under their TypeScript names. */
+const TS_BUILTIN_TYPES: Readonly<Record<string, string>> = {
+  String: 'string',
+  Int: 'number',
+  Float: 'number',
+  Bool: 'boolean',
+  Void: 'void',
+  Any: 'any',
+  Unknown: 'unknown',
+  Never: 'never',
+};
+
 class TypeScriptGenerator {
   private readonly options: Required<GeneratorOptions>;
   private output: string[] = [];
   private indentLevel = 0;
   /** The program's other declarations, for `extends` (ADR-010 D7). */
   private context: GenerationContext | null = null;
+  /** The declaration being emitted: where the names it writes resolve. */
+  private current: AST.Statement | null = null;
 
   constructor(options: Required<GeneratorOptions>) {
     this.options = options;
@@ -3467,15 +3977,15 @@ class TypeScriptGenerator {
     // made **every generated TypeScript artefact unbuildable** — the module
     // does not exist on npm. `tests/codegen/generated-imports.test.ts` holds
     // the emitted specifier to a subpath `package.json` actually declares.
-    const bindsSession = program.statements.some(
-      (stmt) =>
-        stmt.kind === 'PersonaDeclaration' &&
-        (stmt as AST.PersonaDeclaration).body.members.some(
-          (member) =>
-            member.kind === 'PersonaMemoryDeclaration' ||
-            member.kind === 'PersonaShareDeclaration' ||
-            member.kind === 'PersonaCacheDeclaration'
-        )
+    // Every persona, a module's included: one binding a session in a module
+    // needs the import as much as one at the top level.
+    const bindsSession = [...this.context.personas.values()].some((persona) =>
+      persona.body.members.some(
+        (member) =>
+          member.kind === 'PersonaMemoryDeclaration' ||
+          member.kind === 'PersonaShareDeclaration' ||
+          member.kind === 'PersonaCacheDeclaration'
+      )
     );
     this.line(
       bindsSession
@@ -3484,13 +3994,52 @@ class TypeScriptGenerator {
     );
     this.blank();
 
-    // Generate declarations
-    for (const stmt of program.statements) {
-      this.generateStatement(stmt);
-      this.blank();
-    }
+    // Generate declarations — a module's members too, each under its
+    // canonical key, its identifiers spelled with `$` (ADR-041 D11). A
+    // module's `export { … }` is visibility, which no artefact carries.
+    const visit = (statements: readonly AST.Statement[]): void => {
+      for (const stmt of statements) {
+        if (stmt.kind === 'ModuleDeclaration') {
+          visit((stmt as AST.ModuleDeclaration).body);
+          continue;
+        }
+        if (stmt.kind === 'ExportDeclaration') continue;
+        this.current = stmt;
+        this.generateStatement(stmt);
+        this.blank();
+      }
+    };
+    visit(program.statements);
+    this.current = null;
 
     return this.output.join('\n');
+  }
+
+  /** The key a declaration runs under: `Review::Critic`, or its name. */
+  private keyOf(decl: AST.Statement): string {
+    return this.context?.keyOf?.(decl) ?? declaredName(decl) ?? '';
+  }
+
+  /**
+   * The identifier a declaration's artefacts are named from: its module path
+   * and its own name, joined by `$` — a character no PCL name holds, so the
+   * encoding never meets a top-level name (ADR-041 D11). A capability keeps
+   * its own name: its owner is not part of the TypeScript name.
+   */
+  private identOf(
+    decl: AST.Statement & { readonly id: AST.Identifier }
+  ): string {
+    const key = this.keyOf(decl);
+    const declared = declaredName(decl) ?? decl.id.name;
+    const path = key.slice(0, Math.max(0, key.length - declared.length - 2));
+    return typeScriptIdentifier(
+      path === '' ? decl.id.name : `${path}::${decl.id.name}`
+    );
+  }
+
+  /** A name written by the declaration being emitted, as its key. */
+  private refKey(written: string): string {
+    return keyFor(written, this.current, this.context);
   }
 
   private generateStatement(stmt: AST.Statement): void {
@@ -3509,6 +4058,9 @@ class TypeScriptGenerator {
         break;
       case 'TypeDeclaration':
         this.generateTypeDeclaration(stmt as AST.TypeDeclaration);
+        break;
+      case 'EnumDeclaration':
+        this.generateEnum(stmt as AST.EnumDeclaration);
         break;
       case 'InterfaceDeclaration':
         this.generateInterface(stmt as AST.InterfaceDeclaration);
@@ -3530,7 +4082,7 @@ class TypeScriptGenerator {
    * whole point of declaring the shape in the language.
    */
   private generateCapability(decl: AST.CapabilityDeclaration): void {
-    const name = decl.id.name;
+    const name = this.identOf(decl);
     if (decl.description) this.comment(decl.description.value);
 
     this.generateCapabilityShape(`${name}Input`, decl.input);
@@ -3576,20 +4128,8 @@ class TypeScriptGenerator {
   }
 
   private generatePersona(decl: AST.PersonaDeclaration): void {
-    const name = decl.id.name;
-
-    // Extract config
-    const skills: string[] = [];
-    const constraints: string[] = [];
-    const tags: string[] = [];
-    let intent = '';
-    let tone = 'balanced';
-    let depth = 'standard';
-    let verbosity = 'balanced';
-    let outputFormat = 'text';
-    let maxTokens = 4096;
-    let temperature = 0.7;
-    let capabilityRounds: number | null = null;
+    const name = this.identOf(decl);
+    const key = this.keyOf(decl);
 
     // The config below is the **effective** persona: a parent's values merged
     // under the child's (ADR-010 D3). No TypeScript `extends` on the class:
@@ -3598,97 +4138,25 @@ class TypeScriptGenerator {
     // declaration. The ancestry is stated in a comment instead, because a reader
     // of the generated file cannot otherwise tell where a value came from.
     const effective = effectiveFor(decl, this.context);
-    const parentName: string | null = null;
 
-    for (const entry of effective.members) {
-      const member = entry.member;
-      if (member.kind === 'PropertyDeclaration') {
-        const prop = member as AST.PropertyDeclaration;
-        if (
-          prop.name.name === 'intent' &&
-          prop.initializer?.kind === 'StringLiteral'
-        ) {
-          intent = (prop.initializer as AST.StringLiteral).value;
-        }
-        if (
-          prop.name.name === 'tone' &&
-          prop.initializer?.kind === 'Identifier'
-        ) {
-          tone = (prop.initializer as AST.Identifier).name;
-        }
-        if (
-          prop.name.name === 'depth' &&
-          prop.initializer?.kind === 'Identifier'
-        ) {
-          depth = (prop.initializer as AST.Identifier).name;
-        }
-        if (
-          prop.name.name === 'verbosity' &&
-          prop.initializer?.kind === 'Identifier'
-        ) {
-          verbosity = (prop.initializer as AST.Identifier).name;
-        }
-        if (
-          prop.name.name === 'outputFormat' &&
-          prop.initializer?.kind === 'Identifier'
-        ) {
-          outputFormat = (prop.initializer as AST.Identifier).name;
-        }
-        if (
-          prop.name.name === 'maxTokens' &&
-          prop.initializer?.kind === 'NumberLiteral'
-        ) {
-          maxTokens = (prop.initializer as AST.NumberLiteral).value;
-        }
-        if (
-          prop.name.name === 'temperature' &&
-          prop.initializer?.kind === 'NumberLiteral'
-        ) {
-          temperature = (prop.initializer as AST.NumberLiteral).value;
-        }
-        if (
-          (prop.name.name === 'max_capability_rounds' ||
-            prop.name.name === 'maxCapabilityRounds') &&
-          prop.initializer?.kind === 'NumberLiteral'
-        ) {
-          capabilityRounds = (prop.initializer as AST.NumberLiteral).value;
-        }
+    // The configuration `Runtime.load` builds from the same declaration, by
+    // the same function, composed with the same fragments: a key this target
+    // read on its own was a key it could forget, and it forgot `output_format`,
+    // `max_tokens`, `tier`, `prompt_cache` and the whole contract.
+    const context = this.context;
+    const config = composeFragments(
+      key,
+      declaredPersonaConfig(decl, effective),
+      effective,
+      {
+        resolve: (written, entry) => {
+          const skill = requiredFragment(entry, context);
+          return skill ? fragmentFromDeclaration(skill, written) : null;
+        },
+        known: () => [...(context?.skills.keys() ?? [])],
       }
-      if (member.kind === 'SkillBlock') {
-        // Both spellings. The grammar accepts `skills { review }` as well as
-        // `skills { "review" }`, and the identifier form was dropped: a persona
-        // written that way compiled to `skills: []`, so the generated config
-        // declared none of the skills its source declares.
-        for (const item of (member as AST.SkillBlock).items) {
-          skills.push(skillItemName(item));
-        }
-      }
-      if (member.kind === 'ConstraintBlock') {
-        for (const item of (member as AST.ConstraintBlock).items) {
-          const text = constraintText(item);
-          if (text !== null) constraints.push(text);
-        }
-      }
-      if (member.kind === 'TagBlock') {
-        for (const item of (member as AST.TagBlock).items) {
-          const name = tagItemName(item);
-          if (name !== null) tags.push(name);
-        }
-      }
-    }
+    );
 
-    // What the fragments contribute, which the comment below used to *name*
-    // while the config said `skills: []` and `constraints: []` — a composition
-    // declared and not applied, in the file a host imports, with the verified
-    // constraint missing from it (ADR-009 D4).
-    //
-    // Appended after the persona's own, because composition is a union in which
-    // a later contribution never replaces an earlier one.
-    const contributed = fragmentContributions(effective, this.context);
-    for (const entry of contributed.skills) skills.push(entry.text);
-    for (const entry of contributed.constraints) constraints.push(entry.text);
-
-    // Generate persona configuration
     if (effective.ancestry.length > 0) {
       this.comment(
         `Effective configuration: inherits from ${effective.ancestry.join(', ')} (ADR-010)`
@@ -3709,18 +4177,9 @@ class TypeScriptGenerator {
     }
     this.line(`export const ${name}Config = {`);
     this.indent();
-    this.line(`id: '${name}',`);
-    this.line(`name: '${name}',`);
-    this.line(`intent: ${JSON.stringify(intent)},`);
-    this.line(`tone: '${tone}' as const,`);
-    this.line(`depth: '${depth}' as const,`);
-    this.line(`verbosity: '${verbosity}' as const,`);
-    this.line(`outputFormat: '${outputFormat}' as const,`);
-    this.line(`maxTokens: ${maxTokens},`);
-    this.line(`temperature: ${temperature},`);
-    this.line(`skills: ${JSON.stringify(skills)},`);
-    this.line(`constraints: ${JSON.stringify(constraints)},`);
-    this.line(`tags: ${JSON.stringify(tags)},`);
+    this.line(`id: '${key}',`);
+    this.line(`name: '${key}',`);
+    for (const line of personaConfigLines(config)) this.line(line);
     // A capability the generated config did not name would be a persona that
     // declares a tool in its file and is offered none when it runs.
     const capabilities = declaredCapabilityNames(effective);
@@ -3738,33 +4197,6 @@ class TypeScriptGenerator {
           )},`
         );
       }
-      if (capabilityRounds !== null) {
-        this.line(`maxCapabilityRounds: ${capabilityRounds},`);
-      }
-    }
-    // The effective access policy, as the runtime's `PersonaConfig.access`
-    // reads it (ADR-015): a generated config without it would build a persona
-    // whose every resource argument is refused — or, read by a host as the
-    // whole configuration, one that looks ungoverned.
-    if (effective.access !== null) {
-      this.line(`access: ${JSON.stringify(effective.access)},`);
-    }
-    // The seal, as `PersonaConfig.lock` reads it (ADR-016): a generated config
-    // that dropped it would build the same persona unsealed.
-    if (effective.lock !== null) {
-      this.line(`lock: ${JSON.stringify(effective.lock)},`);
-    }
-    // What waits for a human (ADR-031), as `PersonaConfig.approvals` reads it:
-    // a generated config without it would build a persona that runs Deploy
-    // with nobody asked.
-    if (effective.approvals !== null) {
-      this.line(
-        `approvals: ${JSON.stringify({
-          entries: effective.approvals.entries.map(
-            ({ span: _span, ...entry }) => entry
-          ),
-        })},`
-      );
     }
     // ADR-027 D8: the capabilities the hooks trigger, as values.
     {
@@ -3795,21 +4227,59 @@ class TypeScriptGenerator {
     this.line('} as const;');
     this.blank();
 
+    // What the interfaces it implements ask for, with this persona's values
+    // (ADR-040): not configuration the runtime reads, and not dropped either.
+    const asked = interfacePropertyNames(
+      decl,
+      context?.lookups.persona ?? (() => null),
+      context?.lookups.interface ?? (() => null)
+    );
+    const values = effective.members
+      .map((entry) => entry.member)
+      .filter(
+        (member): member is AST.PropertyDeclaration =>
+          member.kind === 'PropertyDeclaration' &&
+          asked.has(member.name.name) &&
+          member.initializer !== null
+      );
+    if (values.length > 0) {
+      this.line(
+        `/** What the interfaces ${name} implements declare, with ${name}'s values. */`
+      );
+      this.line(`export const ${name}Properties = {`);
+      this.indent();
+      for (const prop of values) {
+        this.line(`${prop.name.name}: ${typeScriptValue(prop.initializer!)},`);
+      }
+      this.dedent();
+      this.line('} as const;');
+      this.blank();
+    }
+
     // Generate persona class
-    const extendsClause = parentName ? ` extends ${parentName}Persona` : '';
-    this.line(`export class ${name}Persona${extendsClause} {`);
+    this.line(`export class ${name}Persona {`);
     this.indent();
     this.line(`private instance: ReturnType<typeof createPersona>;`);
     this.blank();
 
-    // Constructor
-    this.line(`constructor() {`);
-    this.indent();
-    if (parentName) {
-      this.line(`super();`);
+    // Constructor. A persona that declares where it runs (`provider:` or
+    // `providers { }`, ADR-011, ADR-023) cannot be built without that
+    // provider: the parameter is required, so a host that forgets it fails to
+    // compile instead of running the persona on nothing.
+    const providers = effectiveProviders(effective);
+    if (providers !== null) {
+      this.line(
+        `/** @param provider what ${declaredProviderSpelling(providers)} names — the host's provider, or the chain it built from those sources. */`
+      );
+      this.line(
+        `constructor(provider: NonNullable<Parameters<typeof createPersona>[3]>) {`
+      );
+    } else {
+      this.line(`constructor() {`);
     }
+    this.indent();
     this.line(
-      `this.instance = createPersona('${name}', '${name}', ${name}Config);`
+      `this.instance = createPersona('${key}', '${key}', ${name}Config${providers !== null ? ', provider' : ''});`
     );
     {
       // ADR-020: what the persona sees, shares and caches, bound as the
@@ -3819,7 +4289,7 @@ class TypeScriptGenerator {
       const own = readSessionSettings(decl.body.members);
       if (own.memory !== null || own.share !== null || own.cache !== null) {
         this.line(
-          `this.instance.bindSession(createSessionBinding('${name}', ${JSON.stringify(
+          `this.instance.bindSession(createSessionBinding('${key}', ${JSON.stringify(
             { memory: own.memory, share: own.share, cache: own.cache },
             // Positions in the source file mean nothing in generated code.
             (key, value) => (key === 'span' ? undefined : value)
@@ -3863,7 +4333,7 @@ class TypeScriptGenerator {
     this.indent();
     this.line(`id: \`msg-\${Date.now()}\`,`);
     this.line(`from: null,`);
-    this.line(`to: '${name}',`);
+    this.line(`to: '${key}',`);
     this.line(`content: message,`);
     this.line(`metadata: {},`);
     this.line(`timestamp: new Date(),`);
@@ -3937,10 +4407,12 @@ class TypeScriptGenerator {
 
   /** The dispatch table, as data: selection is decided by the runtime. */
   private generateRouter(decl: AST.RouterDeclaration): void {
-    const plain = routerToPlain(decl, personaRefName);
-    this.line(`export const ${plain.id}Router = {`);
+    const plain = routerToPlain(decl, (ref) =>
+      this.refKey(personaRefName(ref))
+    );
+    this.line(`export const ${this.identOf(decl)}Router = {`);
     this.indent();
-    this.line(`id: '${plain.id}',`);
+    this.line(`id: '${this.keyOf(decl)}',`);
     this.line(`rules: ${JSON.stringify(plain.rules)},`);
     this.line(`fallback: ${JSON.stringify(plain.fallback)},`);
     this.dedent();
@@ -3949,7 +4421,8 @@ class TypeScriptGenerator {
   }
 
   private generateTeam(decl: AST.TeamDeclaration): void {
-    const name = decl.id.name;
+    const name = this.identOf(decl);
+    const key = this.keyOf(decl);
     const members: string[] = [];
     let primary: string | null = null;
     let mergeMode = 'primary';
@@ -3973,12 +4446,12 @@ class TypeScriptGenerator {
         // (`3 x Auditor`) from the list while keeping it in the conflict order,
         // so one emitted team disagreed with itself about who was in it.
         for (const ref of (member as AST.TeamMembersDeclaration).members) {
-          members.push(personaRefName(ref));
+          members.push(this.refKey(personaRefName(ref)));
         }
       }
       if (member.kind === 'TeamPrimaryDeclaration') {
-        primary = personaRefName(
-          (member as AST.TeamPrimaryDeclaration).primary
+        primary = this.refKey(
+          personaRefName((member as AST.TeamPrimaryDeclaration).primary)
         );
       }
       if (member.kind === 'TeamMergeDeclaration') {
@@ -3998,17 +4471,21 @@ class TypeScriptGenerator {
       }
       if (member.kind === 'TeamConflictDeclaration') {
         conflictOrder = (member as AST.TeamConflictDeclaration).order.map(
-          personaRefName
+          (ref) => this.refKey(personaRefName(ref))
         );
       }
       if (member.kind === 'TeamDelegateDeclaration') {
         delegates = delegateEntries(
           member as AST.TeamDelegateDeclaration,
-          personaRefName
+          (ref) => this.refKey(personaRefName(ref))
         );
       }
       if (member.kind === 'TeamWeightsDeclaration') {
-        weights = weightEntries(member as AST.TeamWeightsDeclaration);
+        weights = Object.fromEntries(
+          Object.entries(
+            weightEntries(member as AST.TeamWeightsDeclaration)
+          ).map(([written, weight]) => [this.refKey(written), weight])
+        );
       }
       if (member.kind === 'TeamQuorumDeclaration') {
         const q = member as AST.TeamQuorumDeclaration;
@@ -4026,8 +4503,8 @@ class TypeScriptGenerator {
 
     this.line(`export const ${name}Config = {`);
     this.indent();
-    this.line(`id: '${name}',`);
-    this.line(`name: '${name}',`);
+    this.line(`id: '${key}',`);
+    this.line(`name: '${key}',`);
     this.line(`members: ${JSON.stringify(members)},`);
     if (primary) {
       this.line(`primary: '${primary}',`);
@@ -4098,7 +4575,7 @@ class TypeScriptGenerator {
     this.line(
       `const members = ${name}Config.members.map(m => ${name}Team.member(personas, m));`
     );
-    this.line(`this.instance = createTeam('${name}', '${name}', members, {`);
+    this.line(`this.instance = createTeam('${key}', '${key}', members, {`);
     this.indent();
     this.line(`mergeMode: ${name}Config.mergeMode,`);
     if (mergeStrategy !== null) {
@@ -4158,7 +4635,7 @@ class TypeScriptGenerator {
     this.indent();
     this.line(`id: \`msg-\${Date.now()}\`,`);
     this.line(`from: null,`);
-    this.line(`to: '${name}',`);
+    this.line(`to: '${key}',`);
     this.line(`content: message,`);
     this.line(`metadata: {},`);
     this.line(`timestamp: new Date(),`);
@@ -4230,7 +4707,8 @@ class TypeScriptGenerator {
   }
 
   private generateWorkflow(decl: AST.WorkflowDeclaration): void {
-    const name = decl.id.name;
+    const name = this.identOf(decl);
+    const key = this.keyOf(decl);
     let inputType = 'any';
     let outputType = 'any';
     let steps: AST.WorkflowExpression | null = null;
@@ -4254,8 +4732,8 @@ class TypeScriptGenerator {
     // Generate workflow configuration
     this.line(`export const ${name}WorkflowConfig = {`);
     this.indent();
-    this.line(`id: '${name}',`);
-    this.line(`name: '${name}',`);
+    this.line(`id: '${key}',`);
+    this.line(`name: '${key}',`);
     if (steps) {
       this.line(`steps: ${JSON.stringify(this.workflowExprToArray(steps))},`);
     } else {
@@ -4377,28 +4855,64 @@ class TypeScriptGenerator {
   }
 
   private generateTypeDeclaration(decl: AST.TypeDeclaration): void {
-    const name = decl.id.name;
-    this.line(`export type ${name} = ${this.typeToString(decl.type)};`);
+    const name = this.identOf(decl);
+    const parameters =
+      decl.typeParameters.length > 0
+        ? `<${decl.typeParameters.map((parameter) => this.typeParameterToString(parameter)).join(', ')}>`
+        : '';
+    this.line(
+      `export type ${name}${parameters} = ${this.typeToString(decl.type)};`
+    );
+  }
+
+  private typeParameterToString(parameter: AST.TypeParameter): string {
+    return (
+      parameter.name.name +
+      (parameter.constraint
+        ? ` extends ${this.typeToString(parameter.constraint)}`
+        : '') +
+      (parameter.default ? ` = ${this.typeToString(parameter.default)}` : '')
+    );
+  }
+
+  /**
+   * An enum as a value and a type of one name, the members the analyzer reads:
+   * each member's literal, its own name when it has none. A workflow `input`
+   * naming the enum referred to a type the module never declared.
+   */
+  private generateEnum(decl: AST.EnumDeclaration): void {
+    const name = this.identOf(decl);
+    const members = decl.members.map((member) => {
+      const value = enumMemberValue(member);
+      if (value === null) {
+        throw new Error(
+          `Cannot generate enum ${name}: member ${member.name.name} has a value that is not a literal (E_SEMANTIC_134)`
+        );
+      }
+      return `${member.name.name}: ${literalSetSource([value])}`;
+    });
+    this.line(`export const ${name} = { ${members.join(', ')} } as const;`);
+    this.line(`export type ${name} = (typeof ${name})[keyof typeof ${name}];`);
+  }
+
+  /** `readonly name?: T` — one property, of an interface or an object type. */
+  private propertyToString(prop: AST.PropertySignature): string {
+    const name =
+      prop.name.kind === 'Identifier'
+        ? prop.name.name
+        : JSON.stringify(prop.name.value);
+    return `${prop.readonly ? 'readonly ' : ''}${name}${prop.optional ? '?' : ''}: ${this.typeToString(prop.type)}`;
   }
 
   private generateInterface(decl: AST.InterfaceDeclaration): void {
-    const name = decl.id.name;
+    const name = this.identOf(decl);
 
     this.line(`export interface ${name} {`);
     this.indent();
 
     for (const member of decl.members) {
       if (member.kind === 'PropertySignature') {
-        const prop = member as AST.PropertySignature;
-        const propName =
-          typeof prop.name === 'string'
-            ? prop.name
-            : (prop.name as AST.Identifier).name;
-        const opt = prop.optional ? '?' : '';
-        const readonly = prop.readonly ? 'readonly ' : '';
-        this.line(
-          `${readonly}${propName}${opt}: ${this.typeToString(prop.type)};`
-        );
+        this.line(`${this.propertyToString(member)};`);
       }
     }
 
@@ -4414,7 +4928,7 @@ class TypeScriptGenerator {
           Object.fromEntries(
             provided.map((capability) => [
               capability.id.name,
-              implementationKey(capability),
+              this.keyOf(capability),
             ])
           )
         )} as const;`
@@ -4422,52 +4936,63 @@ class TypeScriptGenerator {
     }
   }
 
+  /**
+   * A PCL type as TypeScript. Exhaustive over `TypeNode`: it had a default
+   * that wrote `unknown`, so `type Notice = { body: String }` was generated as
+   * `export type Notice = unknown` — every object shape, in silence.
+   */
   private typeToString(type: AST.TypeNode): string {
     switch (type.kind) {
       case 'TypeReference': {
-        const ref = type as AST.TypeReference;
-        const name = ref.typeName.parts.map((p) => p.name).join('.');
-        const builtins: Record<string, string> = {
-          String: 'string',
-          Int: 'number',
-          Float: 'number',
-          Bool: 'boolean',
-          Void: 'void',
-          Any: 'any',
-          Unknown: 'unknown',
-          Never: 'never',
-        };
-        const tsName = builtins[name] ?? name;
-        if (ref.typeArguments.length > 0) {
-          return `${tsName}<${ref.typeArguments.map((a) => this.typeToString(a)).join(', ')}>`;
+        const name = type.typeName.parts.map((p) => p.name).join('.');
+        const tsName = TS_BUILTIN_TYPES[name] ?? this.declaredTypeName(type);
+        if (type.typeArguments.length > 0) {
+          return `${tsName}<${type.typeArguments.map((a) => this.typeToString(a)).join(', ')}>`;
         }
         return tsName;
       }
       case 'UnionType':
-        return (type as AST.UnionType).types
-          .map((t) => this.typeToString(t))
-          .join(' | ');
+        return type.types.map((t) => this.typeToString(t)).join(' | ');
       case 'IntersectionType':
-        return (type as AST.IntersectionType).types
-          .map((t) => this.typeToString(t))
-          .join(' & ');
+        return type.types.map((t) => this.typeToString(t)).join(' & ');
       case 'ArrayType':
-        return `${this.typeToString((type as AST.ArrayType).elementType)}[]`;
+        return `${this.typeToString(type.elementType)}[]`;
       case 'TupleType':
-        return `[${(type as AST.TupleType).elements.map((e) => this.typeToString(e)).join(', ')}]`;
-      case 'LiteralType': {
-        const lit = type as AST.LiteralType;
-        if (lit.literal.kind === 'StringLiteral')
-          return `'${(lit.literal as AST.StringLiteral).value}'`;
-        if (lit.literal.kind === 'NumberLiteral')
-          return String((lit.literal as AST.NumberLiteral).value);
-        if (lit.literal.kind === 'BooleanLiteral')
-          return String((lit.literal as AST.BooleanLiteral).value);
-        return 'unknown';
-      }
-      default:
-        return 'unknown';
+        return `[${type.elements.map((e) => this.typeToString(e)).join(', ')}]`;
+      case 'ParenthesizedType':
+        return `(${this.typeToString(type.type)})`;
+      case 'ObjectType':
+        return type.members.length === 0
+          ? 'Record<string, never>'
+          : `{ ${type.members.map((member) => this.objectMemberToString(member)).join('; ')} }`;
+      case 'LiteralType':
+        return literalSetSource([type.literal.value]);
     }
+  }
+
+  /**
+   * A type the program declares, by the identifier it is emitted under:
+   * `Report` inside module Review, or `Review::Report` outside it, is
+   * `Review$Report` (ADR-041 D11). A name nothing declares is kept as written.
+   */
+  private declaredTypeName(type: AST.TypeReference): string {
+    const written = type.typeName.parts.map((part) => part.name).join('::');
+    const found = this.context?.resolveName?.(written, this.current) ?? null;
+    if (found === null || found.declaration.kind === 'ModuleDeclaration') {
+      return type.typeName.parts.map((part) => part.name).join('.');
+    }
+    return this.identOf(
+      found.declaration as AST.Statement & { readonly id: AST.Identifier }
+    );
+  }
+
+  private objectMemberToString(member: AST.InterfaceMember): string {
+    if (member.kind !== 'PropertySignature') {
+      throw new Error(
+        `Cannot generate a ${member.kind} in an object type: only properties are`
+      );
+    }
+    return this.propertyToString(member);
   }
 
   private exprToString(expr: AST.Expression): string {
@@ -4631,11 +5156,34 @@ class MarkdownGenerator {
     const routers: AST.RouterDeclaration[] = [];
     const capabilities: AST.CapabilityDeclaration[] = [];
     const interfaces: AST.InterfaceDeclaration[] = [];
+    const types: (AST.TypeDeclaration | AST.EnumDeclaration)[] = [];
+    const constants: AST.ConstDeclaration[] = [];
+    const modules: AST.ModuleDeclaration[] = [];
 
-    for (const stmt of program.statements) {
+    // A module's members are documented with the declarations of their kind,
+    // each under the name it runs under (ADR-041 D11); the modules themselves
+    // in a section of their own.
+    const statements: AST.Statement[] = [];
+    const visit = (list: readonly AST.Statement[]): void => {
+      for (const stmt of list) {
+        if (stmt.kind === 'ModuleDeclaration') {
+          modules.push(stmt as AST.ModuleDeclaration);
+          visit((stmt as AST.ModuleDeclaration).body);
+        } else {
+          statements.push(stmt);
+        }
+      }
+    };
+    visit(program.statements);
+
+    for (const stmt of statements) {
       switch (stmt.kind) {
         case 'PersonaDeclaration':
           personas.push(stmt as AST.PersonaDeclaration);
+          break;
+        case 'TypeDeclaration':
+        case 'EnumDeclaration':
+          types.push(stmt as AST.TypeDeclaration | AST.EnumDeclaration);
           break;
         case 'InterfaceDeclaration':
           interfaces.push(stmt as AST.InterfaceDeclaration);
@@ -4652,43 +5200,64 @@ class MarkdownGenerator {
         case 'CapabilityDeclaration':
           capabilities.push(stmt as AST.CapabilityDeclaration);
           break;
+        case 'ConstDeclaration':
+          constants.push(stmt as AST.ConstDeclaration);
+          break;
       }
     }
 
     if (personas.length > 0) {
       this.line('- [Personas](#personas)');
       for (const p of personas) {
-        this.line(`  - [${p.id.name}](#${p.id.name.toLowerCase()})`);
+        this.line(`  - [${this.titleOf(p)}](#${anchorOf(this.titleOf(p))})`);
       }
     }
 
     if (teams.length > 0) {
       this.line('- [Teams](#teams)');
       for (const t of teams) {
-        this.line(`  - [${t.id.name}](#${t.id.name.toLowerCase()})`);
+        this.line(`  - [${this.titleOf(t)}](#${anchorOf(this.titleOf(t))})`);
       }
     }
 
     if (workflows.length > 0) {
       this.line('- [Workflows](#workflows)');
       for (const w of workflows) {
-        this.line(`  - [${w.id.name}](#${w.id.name.toLowerCase()})`);
+        this.line(`  - [${this.titleOf(w)}](#${anchorOf(this.titleOf(w))})`);
       }
     }
 
     if (interfaces.length > 0) {
       this.line('- [Interfaces](#interfaces)');
       for (const i of interfaces) {
-        this.line(`  - [${i.id.name}](#${i.id.name.toLowerCase()})`);
+        this.line(`  - [${this.titleOf(i)}](#${anchorOf(this.titleOf(i))})`);
       }
     }
 
     if (capabilities.length > 0) {
       this.line('- [Capabilities](#capabilities)');
       for (const c of capabilities) {
-        const key = implementationKey(c);
+        const key = this.titleOf(c);
         this.line(`  - [${key}](#${anchorOf(key)})`);
       }
+    }
+
+    if (modules.length > 0) {
+      this.line('- [Modules](#modules)');
+      for (const m of modules) {
+        this.line(`  - [${this.titleOf(m)}](#${anchorOf(this.titleOf(m))})`);
+      }
+    }
+
+    if (types.length > 0) {
+      this.line('- [Types](#types)');
+      for (const t of types) {
+        this.line(`  - [${this.titleOf(t)}](#${anchorOf(this.titleOf(t))})`);
+      }
+    }
+
+    if (constants.length > 0) {
+      this.line('- [Constants](#constants)');
     }
 
     this.blank();
@@ -4753,7 +5322,79 @@ class MarkdownGenerator {
       }
     }
 
+    // Types section: what a workflow's `input` or an interface property names.
+    if (types.length > 0) {
+      this.h2('Types');
+      this.blank();
+
+      for (const declaration of types) {
+        this.h3(this.titleOf(declaration));
+        this.blank();
+        this.code('pcl', typeDeclarationSource(declaration));
+        this.blank();
+      }
+    }
+
+    // Constants (ADR-042 D9): each under the name it runs under, its folded
+    // value, and the template or name it was folded from.
+    if (constants.length > 0) {
+      this.h2('Constants');
+      this.blank();
+      this.line('| Constant | Type | Value | Written as |');
+      this.line('| --- | --- | --- | --- |');
+      for (const constant of constants) {
+        const trace = namedValueTrace(constant.value);
+        this.line(
+          `| \`${this.titleOf(constant)}\` | ${constant.type === null ? '—' : `\`${typeToSource(constant.type)}\``} | ${markdownCell(expressionToSource(constant.value))} | ${trace === undefined || trace.uses.length === 0 ? '—' : markdownCell(expressionToSource(trace.source))} |`
+        );
+      }
+      this.blank();
+    }
+
+    if (modules.length > 0) {
+      this.h2('Modules');
+      this.blank();
+      for (const module of modules) this.generateModuleDoc(module);
+    }
+
     return this.output.join('\n');
+  }
+
+  /** The name a declaration runs under — its heading and its anchor. */
+  private titleOf(decl: AST.Statement): string {
+    return this.context?.keyOf?.(decl) ?? declaredName(decl) ?? '';
+  }
+
+  /**
+   * One module: its path, what it exports, and what it declares (ADR-041
+   * D11). A member's own documentation is in the section of its kind, under
+   * the path it runs under; visibility is what this section adds.
+   */
+  private generateModuleDoc(module: AST.ModuleDeclaration): void {
+    const path = this.titleOf(module);
+    this.h3(path);
+    this.blank();
+    const scope = indexProgramScopes([module]).moduleScope(module);
+    const exported = scope === undefined ? [] : exportsOf(scope);
+    this.line(
+      exported.length > 0
+        ? `**Exports:** ${exported.map((name) => `\`${path}::${name}\``).join(', ')}`
+        : '**Exports:** nothing — its members are named from inside it only'
+    );
+    this.blank();
+    const members = scope === undefined ? [] : scope.names();
+    if (members.length > 0) {
+      this.h4('Members');
+      for (const name of members) {
+        const declaration = scope!.own(name)!.declaration;
+        this.line(
+          `- \`${path}::${name}\` — ${MODULE_MEMBER_KINDS[declaration.kind] ?? declaration.kind}`
+        );
+      }
+      this.blank();
+    }
+    this.line('---');
+    this.blank();
   }
 
   /**
@@ -4765,7 +5406,8 @@ class MarkdownGenerator {
    * expected to do the thing (ADR-013 D1).
    */
   private generateCapabilityDoc(decl: AST.CapabilityDeclaration): void {
-    const key = implementationKey(decl);
+    // The run key: what the host registers and the folder path (ADR-041 D3).
+    const key = this.titleOf(decl);
     this.h3(key);
     this.blank();
 
@@ -4802,7 +5444,7 @@ class MarkdownGenerator {
 
   /** One interface: what it extends, requires and provides (ADR-040). */
   private generateInterfaceDoc(decl: AST.InterfaceDeclaration): void {
-    this.h3(decl.id.name);
+    this.h3(this.titleOf(decl));
     this.blank();
     const plain = interfaceToNative(decl);
     if (Array.isArray(plain.extends) && plain.extends.length > 0) {
@@ -4829,8 +5471,9 @@ class MarkdownGenerator {
     if (provided.length > 0) {
       this.h4('Provides');
       for (const capability of provided) {
+        const key = this.titleOf(capability);
         this.line(
-          `- \`${capability.id.name}\` — \`${implementationKey(capability)}\`, implemented in \`${CAPABILITY_IMPLEMENTATION_DIR}/${decl.id.name}/${capability.id.name}.ts\`; an implementer may redefine it with the same signature`
+          `- \`${capability.id.name}\` — \`${key}\`, implemented in \`${CAPABILITY_IMPLEMENTATION_DIR}/${key.split('::').join('/')}.ts\`; an implementer may redefine it with the same signature`
         );
       }
       this.blank();
@@ -4860,7 +5503,7 @@ class MarkdownGenerator {
   }
 
   private generatePersonaDoc(decl: AST.PersonaDeclaration): void {
-    this.h3(decl.id.name);
+    this.h3(this.titleOf(decl));
     this.blank();
     // ADR-027 D8: what each hook triggers, for a reader.
     {
@@ -4900,11 +5543,14 @@ class MarkdownGenerator {
           ) {
             intent = (prop.initializer as AST.StringLiteral).value;
           }
-          if (
-            prop.name.name === 'tone' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            tone = (prop.initializer as AST.Identifier).name;
+          // Bare or quoted, as the analyzer and the runtime read it: a
+          // constant read at `tone:` folds to the quoted form (ADR-042).
+          if (prop.name.name === 'tone') {
+            if (prop.initializer?.kind === 'Identifier') {
+              tone = (prop.initializer as AST.Identifier).name;
+            } else if (prop.initializer?.kind === 'StringLiteral') {
+              tone = (prop.initializer as AST.StringLiteral).value;
+            }
           }
           break;
         }
@@ -4940,6 +5586,18 @@ class MarkdownGenerator {
 
     if (tone) {
       this.line(`**Tone:** ${tone}`);
+      this.blank();
+    }
+
+    // The persona's constants (ADR-042 D4), each with its value for this
+    // persona and the ancestor that declared it.
+    if (effective.constants.length > 0) {
+      this.h4('Constants');
+      for (const constant of effective.constants) {
+        this.line(
+          `- \`${constant.name}\` = ${constant.value === null ? '—' : `\`${expressionToSource(constant.value)}\``}${constant.from === null ? '' : ` _(from ${constant.from})_`}`
+        );
+      }
       this.blank();
     }
 
@@ -5145,6 +5803,8 @@ class MarkdownGenerator {
       if ((effective.access?.subjects.length ?? 0) > 0) this.blank();
     }
 
+    this.documentDeclaredProperties(decl, effective);
+
     if (constraints.length > 0 || contributed.constraints.length > 0) {
       this.h4('Constraints');
       for (const constraint of constraints) {
@@ -5170,8 +5830,84 @@ class MarkdownGenerator {
     this.blank();
   }
 
+  /**
+   * Every property the persona declares that the sections above do not show:
+   * the settings the runtime applies, the contract, where it runs, what the
+   * registry publishes, the ARAL sections, and what an interface asks for.
+   * This page documented the intent and the tone only, so a persona sealed to
+   * JSON output on a deep tier, bound to a verifier, read as a plain one.
+   */
+  private documentDeclaredProperties(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const config = declaredPersonaConfig(decl, effective);
+    const rows = settingRows(config, effectiveProviders(effective));
+    if (rows.length > 0) {
+      this.h4('Settings');
+      this.line('| Setting | Value |');
+      this.line('| --- | --- |');
+      for (const [setting, value] of rows) {
+        this.line(`| ${setting} | ${value.replace(/\|/g, '\\|')} |`);
+      }
+      this.blank();
+    }
+
+    const contract = contractLines(config);
+    if (contract.length > 0) {
+      this.h4('Contract');
+      for (const line of contract) this.line(`- ${line}`);
+      this.blank();
+    }
+
+    const own = decl.body.members.filter(
+      (member): member is AST.PropertyDeclaration =>
+        member.kind === 'PropertyDeclaration'
+    );
+    const published = own.filter((prop) =>
+      PERSONA_PUBLISHED_PROPERTIES.includes(prop.name.name)
+    );
+    if (published.length > 0) {
+      this.h4('Published Metadata');
+      for (const prop of published) {
+        this.line(`- **${prop.name.name}:** ${propertyValueText(prop)}`);
+      }
+      this.blank();
+    }
+
+    const sections = own.filter(
+      (prop) =>
+        isAralSection(prop.name.name) || isAralDiscriminator(prop.name.name)
+    );
+    if (sections.length > 0) {
+      this.h4('Manifest Sections');
+      for (const prop of sections) {
+        this.line(`- \`${prop.name.name}\`: ${propertyValueText(prop)}`);
+      }
+      this.blank();
+    }
+
+    // What an interface asks for — the effective value, inherited included.
+    const declared = effective.members
+      .map((entry) => entry.member)
+      .filter(
+        (member): member is AST.PropertyDeclaration =>
+          member.kind === 'PropertyDeclaration' &&
+          !isSettingOrPublished(member.name.name) &&
+          !isAralSection(member.name.name) &&
+          !isAralDiscriminator(member.name.name)
+      );
+    if (declared.length > 0) {
+      this.h4('Properties');
+      for (const prop of declared) {
+        this.line(`- \`${prop.name.name}\`: ${propertyValueText(prop)}`);
+      }
+      this.blank();
+    }
+  }
+
   private generateTeamDoc(decl: AST.TeamDeclaration): void {
-    this.h3(decl.id.name);
+    this.h3(this.titleOf(decl));
     this.blank();
     // ADR-027 D8: what each hook triggers, for a reader.
     {
@@ -5337,7 +6073,7 @@ class MarkdownGenerator {
    * row on purpose — that is when it fires.
    */
   private generateRouterDoc(decl: AST.RouterDeclaration): void {
-    this.h3(decl.id.name);
+    this.h3(this.titleOf(decl));
     this.blank();
 
     const plain = routerToPlain(decl, personaRefName);
@@ -5368,7 +6104,7 @@ class MarkdownGenerator {
   }
 
   private generateWorkflowDoc(decl: AST.WorkflowDeclaration): void {
-    this.h3(decl.id.name);
+    this.h3(this.titleOf(decl));
     this.blank();
     // ADR-027 D8: what each hook triggers, for a reader.
     {
@@ -5858,13 +6594,12 @@ class MarkdownGenerator {
     return fallback;
   }
 
+  /**
+   * A type as the reader wrote it. It used to write `Unknown` for anything
+   * but a name, so `input: { channel: Channel }` was documented as `Unknown`.
+   */
   private typeToString(type: AST.TypeNode): string {
-    if (type.kind === 'TypeReference') {
-      return (type as AST.TypeReference).typeName.parts
-        .map((p) => p.name)
-        .join('::');
-    }
-    return 'Unknown';
+    return typeToSource(type);
   }
 
   private h1(text: string): void {

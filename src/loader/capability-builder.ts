@@ -10,10 +10,11 @@
  * would turn every persona that declares a capability into one that cannot be
  * loaded at all.
  *
- * A shape carries scalars and arrays of scalars (D2), so the type spelling is
- * small and closed: `String`, `Int`, `Float`, `Bool`, `Array<T>`, each with an
- * optional `?`. Anything else is refused here rather than built into an AST the
- * analyzer would then have to reject -- the error says what a shape may carry.
+ * A field's type is written as PCL source with an optional trailing `?`: a
+ * scalar, `Array<T>`, a resource type, a literal set, or a nested object
+ * `{ name: T, … }` (D2, amendment A1). Anything the vocabulary does not carry
+ * is refused here rather than built into an AST the analyzer would then have
+ * to reject -- the error says what a shape may carry.
  *
  * @module @pcl/loader/capability-builder
  */
@@ -26,6 +27,7 @@ import { CAPABILITY_SCALAR_TYPES, ErrorCode } from '../types';
 import { field, type DocMap, type DocValue } from './document';
 import { toIdentifier } from './persona-builder';
 import { isResourceTypeName } from '../access/shape';
+import { describeCapabilityType } from '../compose/capability-type';
 
 /** Keys a capability document carries. */
 export const CAPABILITY_KEYS: readonly string[] = [
@@ -156,7 +158,7 @@ export function buildCapability(
           ErrorCode.PARSE_INVALID_FIELD_TYPE,
           `"${key}.${entry.key}" is not a type a capability shape can carry`,
           entry.value.span,
-          `A shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')} and Array<T> of them, or a resource type (Path, Url, Host, Port, Protocol, Endpoint, Resource<K>, Topic), with "?" for optional`
+          `A shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')}, a set of literals, a resource type (Path, Url, Host, Port, Protocol, Endpoint, Resource<K>, Topic), Array<T> of a carried type and an object { name: T, … } of carried fields, with "?" for optional`
         );
         continue;
       }
@@ -342,16 +344,50 @@ function typeOf(
   const literals = literalSetType(bare, span);
   if (literals !== null) return { type: literals, optional };
 
+  // A nested shape or an array of anything but a scalar (ADR-013 D2,
+  // amendment A1): `{ name: String, color?: String }`, `Array<{ … }>`. Read by
+  // the same parser inside the same fixed wrapper, and accepted only when the
+  // vocabulary carries the whole tree — a name the document cannot resolve,
+  // since a written shape names no alias, is refused here.
+  const nested = carriedTypeFromSource(bare, span);
+  if (nested !== null) return { type: nested, optional };
+
   return null;
 }
 
-function literalSetType(text: string, span: Span): AST.TypeNode | null {
-  if (!/^["0-9tf]/.test(text)) return null;
+/** The one type `text` spells, or null when it spells anything else. */
+function typeFromSource(text: string): AST.TypeNode | null {
   const parsed = parse(`type __Document = ${text}`);
   if (!parsed.ok || parsed.value.errors.length > 0) return null;
   const [only, ...rest] = parsed.value.program.statements;
   if (rest.length > 0 || only?.kind !== 'TypeDeclaration') return null;
-  const values = literalValuesOf(only.type);
+  return only.type;
+}
+
+function carriedTypeFromSource(text: string, span: Span): AST.TypeNode | null {
+  if (!text.startsWith('{') && !text.startsWith('Array<')) return null;
+  const type = typeFromSource(text);
+  if (type === null || describeCapabilityType(type) === null) return null;
+  // Every node at the document value: the wrapper's offsets mean nothing in
+  // the document, and a diagnostic must point where the author can look.
+  return withSpan(type, span);
+}
+
+function withSpan<T>(node: T, span: Span): T {
+  if (Array.isArray(node)) return node.map((item) => withSpan(item, span)) as T;
+  if (node === null || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    out[key] = key === 'span' ? span : withSpan(value, span);
+  }
+  return out as T;
+}
+
+function literalSetType(text: string, span: Span): AST.TypeNode | null {
+  if (!/^["0-9tf]/.test(text)) return null;
+  const type = typeFromSource(text);
+  if (type === null) return null;
+  const values = literalValuesOf(type);
   if (values === null) return null;
   const literal = (value: AST.LiteralTypeValue): AST.LiteralType => ({
     kind: 'LiteralType',

@@ -479,7 +479,11 @@ function describeExpression(expression: AST.Expression): string {
     case 'Identifier':
       return expression.name;
     case 'MemberExpression':
-      return `${describeExpression(expression.object)}.${expression.property.name}`;
+      return `${
+        expression.object.kind === 'QualifiedIdentifier'
+          ? expression.object.parts.map((part) => part.name).join('::')
+          : describeExpression(expression.object)
+      }.${expression.property.name}`;
     case 'NumberLiteral':
       return String(expression.value);
     case 'StringLiteral':

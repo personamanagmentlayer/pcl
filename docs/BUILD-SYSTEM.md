@@ -264,28 +264,15 @@ Generates individual `.prompt.txt` files for each persona.
 persona PYTHON_EXPERT {
   name: "Python Expert"
   version: "1.0.0"
-
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.7
-  }
-
-  prompts: {
-    system: """
-    You are an expert Python developer.
-    """
-  }
+  intent: "You are an expert Python developer."
+  tier: deep
+  temperature: 0.7
 }
 
 persona CODE_REVIEWER {
   name: "Code Reviewer"
   version: "1.0.0"
-
-  prompts: {
-    system: """
-    You are a code review specialist.
-    """
-  }
+  intent: "You are a code review specialist."
 }
 ```
 
@@ -300,41 +287,58 @@ Generates JSON representation of the entire program.
 
 **Output** (`dist/expert.json`):
 
+The PCL-native document, which `pcl` reads back as it wrote it
+([Persona definition formats](reference/PERSONA-FORMATS.md)):
+
 ```json
 {
-  "statements": [
-    {
-      "kind": "PersonaDeclaration",
-      "name": "PYTHON_EXPERT",
-      "config": {
-        "model": "claude-sonnet-4",
-        "temperature": 0.7
-      },
-      "prompts": {
-        "system": "You are an expert Python developer."
-      }
+  "$schema": "https://pcl-lang.org/schema/v1.json",
+  "version": "1.0.0",
+  "personas": {
+    "PYTHON_EXPERT": {
+      "display_name": "Python Expert",
+      "version": "1.0.0",
+      "intent": "You are an expert Python developer.",
+      "tier": "deep",
+      "temperature": 0.7
+    },
+    "CODE_REVIEWER": {
+      "display_name": "Code Reviewer",
+      "version": "1.0.0",
+      "intent": "You are a code review specialist."
     }
-  ]
+  }
 }
 ```
 
 ### TypeScript Target
 
-Generates TypeScript types from PCL definitions.
+Generates, for each persona, the `PersonaConfig` the runtime builds from the
+same declaration — what it does not declare is left to the runtime's defaults —
+and a class around `createPersona`.
 
-**Output** (`dist/expert.ts`):
+**Output** (`dist/expert.ts`, excerpt):
 
 ```typescript
-export interface PythonExpert {
-  name: string;
-  version: string;
-  config: {
-    model: string;
-    temperature: number;
-  };
-  prompts: {
-    system: string;
-  };
+export const PYTHON_EXPERTConfig = {
+  id: 'PYTHON_EXPERT',
+  name: 'PYTHON_EXPERT',
+  intent: 'You are an expert Python developer.',
+  temperature: 0.7,
+  tier: 'deep' as const,
+} as const;
+
+export class PYTHON_EXPERTPersona {
+  private instance: ReturnType<typeof createPersona>;
+
+  constructor() {
+    this.instance = createPersona(
+      'PYTHON_EXPERT',
+      'PYTHON_EXPERT',
+      PYTHON_EXPERTConfig
+    );
+  }
+  // activate, deactivate, process, …
 }
 ```
 

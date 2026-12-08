@@ -10,6 +10,9 @@
  *   - the declared name of a persona, team, workflow, skill or interface,
  *     and every place that name is referenced back (`extends`, `implements`,
  *     `requires`, team membership, a fusion judge, a workflow step);
+ *   - an `enum`'s name and members, `Channel.Email`, `Review::Channel.Email`
+ *     and a type naming an enum — each as the scope rule resolves it from
+ *     where it is written (ADR-041 A8), never by matching a name;
  *   - a `risk: <level>` declaration's level word;
  *   - an approval decider's keyword (`role`, `agent`, `requester` — ADR-038);
  *   - a lifecycle hook's `@onX` name (ADR-027).
@@ -27,9 +30,12 @@ import {
 
 import type {
   ApprovalAgent,
+  EnumDeclaration,
   HookDeclaration,
   Identifier,
   InterfaceDeclaration,
+  MemberExpression,
+  ModuleDeclaration,
   PersonaDeclaration,
   PersonaReference,
   Program,
@@ -42,11 +48,20 @@ import type {
 } from '../ast';
 import type { Span } from '../types';
 import {
+  indexProgramScopes,
+  lookupBareEnum,
+  resolveDeclarationName,
+  type DeclarationScope,
+  type ProgramScopes,
+  type ScopedNode,
+} from '../compose/scope';
+import {
   SEMANTIC_TOKEN_MODIFIERS,
   SEMANTIC_TOKEN_TYPES,
   SemanticTokenModifier,
   SemanticTokenType,
 } from './semantic-tokens-legend';
+import { constantTokenSites } from './named-value-assist';
 
 /** One classified span, in the document's own (1-based) coordinates. */
 interface RawToken {
@@ -62,6 +77,38 @@ const TOKEN_TYPE_INDEX = new Map<SemanticTokenType, number>(
 const TOKEN_MODIFIER_BIT = new Map<SemanticTokenModifier, number>(
   SEMANTIC_TOKEN_MODIFIERS.map((modifier, index) => [modifier, 1 << index])
 );
+
+/** Where the walk is: the program's scopes, and the one being read. */
+interface WalkScope {
+  readonly scopes: ProgramScopes;
+  readonly scope: DeclarationScope<ScopedNode>;
+}
+
+const isEnum = (declaration: ScopedNode): boolean =>
+  declaration.kind === 'EnumDeclaration';
+
+/**
+ * A path's segments as what each names: every module segment `namespace`,
+ * the last `enum` when the path resolves to one, `class` otherwise — or null
+ * when the path does not resolve.
+ */
+function pathTokenTypes(
+  parts: readonly Identifier[],
+  at: WalkScope
+): SemanticTokenType[] | null {
+  const resolved = resolveDeclarationName(
+    at.scope,
+    parts.map((part) => part.name)
+  );
+  if (!resolved.ok) return null;
+  return parts.map((_, index) =>
+    index < parts.length - 1
+      ? 'namespace'
+      : isEnum(resolved.entry.declaration)
+        ? 'enum'
+        : 'class'
+  );
+}
 
 /** A node this walker recognises: anything with `kind` and `span`. */
 interface AnyNode {
@@ -131,7 +178,7 @@ function pushPersonaReference(
  * Classifies one node by its `kind`. Every other node is left to the
  * generic walk below, which recurses into it without emitting a token.
  */
-function classify(node: AnyNode, tokens: RawToken[]): void {
+function classify(node: AnyNode, tokens: RawToken[], at: WalkScope): void {
   switch (node.kind) {
     case 'PersonaDeclaration':
     case 'TeamDeclaration':
@@ -149,11 +196,48 @@ function classify(node: AnyNode, tokens: RawToken[]): void {
     }
 
     case 'TypeReference': {
-      pushQualified(
-        tokens,
-        (node as unknown as TypeReference).typeName,
-        'class'
-      );
+      const { typeName } = node as unknown as TypeReference;
+      const types = pathTokenTypes(typeName.parts, at);
+      if (types === null) {
+        pushQualified(tokens, typeName, 'class');
+      } else {
+        typeName.parts.forEach((part, index) =>
+          pushIdentifier(tokens, part, types[index]!)
+        );
+      }
+      break;
+    }
+
+    case 'EnumDeclaration': {
+      const decl = node as unknown as EnumDeclaration;
+      pushIdentifier(tokens, decl.id, 'enum', ['declaration']);
+      for (const member of decl.members) {
+        pushIdentifier(tokens, member.name, 'enumMember', ['declaration']);
+      }
+      break;
+    }
+
+    // `Channel.Email`, `Review::Channel.Email`: the modules, the enum and
+    // its member, as the analyzer reads them.
+    case 'MemberExpression': {
+      const { object, property, optional } =
+        node as unknown as MemberExpression;
+      if (object.kind === 'QualifiedIdentifier') {
+        const types = pathTokenTypes(object.parts, at);
+        if (types?.[types.length - 1] === 'enum') {
+          object.parts.forEach((part, index) =>
+            pushIdentifier(tokens, part, types[index]!)
+          );
+          pushIdentifier(tokens, property, 'enumMember');
+        }
+      } else if (
+        !optional &&
+        object.kind === 'Identifier' &&
+        lookupBareEnum(at.scope, object.name, isEnum) !== null
+      ) {
+        pushIdentifier(tokens, object, 'enum');
+        pushIdentifier(tokens, property, 'enumMember');
+      }
       break;
     }
 
@@ -211,18 +295,30 @@ function classify(node: AnyNode, tokens: RawToken[]): void {
 }
 
 /** Recurses into every array and every AST node reachable from `value`. */
-function walk(value: unknown, tokens: RawToken[]): void {
+function walk(value: unknown, tokens: RawToken[], at: WalkScope): void {
   if (Array.isArray(value)) {
-    for (const item of value) walk(item, tokens);
+    for (const item of value) walk(item, tokens, at);
     return;
   }
   if (!isNode(value)) return;
 
-  classify(value, tokens);
+  classify(value, tokens, at);
+  // An enum's names were classified above; its members hold nothing else.
+  if (value.kind === 'EnumDeclaration') return;
 
+  // A module's body is read from the scope it opens.
+  const inner =
+    value.kind === 'ModuleDeclaration'
+      ? {
+          ...at,
+          scope:
+            at.scopes.moduleScope(value as unknown as ModuleDeclaration) ??
+            at.scope,
+        }
+      : at;
   for (const key of Object.keys(value)) {
     if (key === 'kind' || key === 'span') continue;
-    walk(value[key], tokens);
+    walk(value[key], tokens, inner);
   }
 }
 
@@ -237,7 +333,20 @@ function encodeModifiers(modifiers: readonly SemanticTokenModifier[]): number {
 /** The document's tokens, sorted the way `SemanticTokensBuilder` requires. */
 function computeTokens(program: Program): RawToken[] {
   const tokens: RawToken[] = [];
-  walk(program, tokens);
+  const scopes = indexProgramScopes(program.statements);
+  walk(program, tokens, { scopes, scope: scopes.file });
+  // Constants (ADR-042 D10): a `variable` that is `readonly`, at its
+  // declaration and at every read the scope rule resolves to it.
+  for (const site of constantTokenSites(program)) {
+    tokens.push({
+      span: site.span,
+      length: site.length,
+      tokenType: 'variable',
+      tokenModifiers: site.declares
+        ? ['declaration', 'readonly']
+        : ['readonly'],
+    });
+  }
   tokens.sort((a, b) => {
     if (a.span.start.line !== b.span.start.line) {
       return a.span.start.line - b.span.start.line;

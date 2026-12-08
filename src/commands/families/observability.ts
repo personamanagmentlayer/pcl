@@ -455,6 +455,23 @@ function explain(
           `  locked:      ${lock.reason ?? '(no reason given)'}${lock.from !== null ? ` [inherited from ${lock.from}]` : ''} — every change is refused; a different file lifts it`,
         ]
       : []),
+    // Named values (ADR-042 D9): applied — each constant this persona sees
+    // and each property folded from one, with what it read.
+    ...((config.constants ?? []).length > 0
+      ? [
+          `  constants:   ${(config.constants ?? [])
+            .map(
+              (constant) =>
+                `${constant.name} = ${constant.value}${constant.from !== null ? ` (from ${constant.from})` : ''}`
+            )
+            .join(', ')} — applied`,
+        ]
+      : []),
+    ...(config.foldedProperties ?? []).map(
+      (folded) =>
+        `  ${folded.property}:`.padEnd(15) +
+        `${folded.source} ← ${folded.bindings.join(', ')}`
+    ),
     `  tone/depth:  ${config.tone} / ${config.depth}, verbosity ${config.verbosity}`,
     `  output:      ${config.outputFormat}${config.language ? `, in ${config.language}` : ''}`,
     `  context:     ${config.contextSize}, ${state.memory.shortTerm.length} message(s) held`,

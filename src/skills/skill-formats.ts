@@ -28,6 +28,8 @@
  */
 
 import type * as AST from '../ast';
+import { unfoldedNamedValue } from '../ast';
+import { programAsLoaded } from '../compose/loaded-program';
 import { KEYWORDS, RESERVED } from '../lexer';
 import { parse } from '../parser';
 import { analyze } from '../semantic';
@@ -209,7 +211,9 @@ export function readPclSkill(source: string, origin: string): ReadSkill {
     );
   }
 
-  const skills = parsed.value.program.statements.filter(
+  // Folded (ADR-042): a SKILL.md carries the text a template names, never
+  // the template, and a constant read by `description:` is its value.
+  const skills = programAsLoaded(parsed.value.program).statements.filter(
     (statement): statement is AST.SkillDeclaration =>
       statement.kind === 'SkillDeclaration'
   );
@@ -225,6 +229,9 @@ export function readPclSkill(source: string, origin: string): ReadSkill {
 function readMember(member: AST.SkillMember, into: Partial<PCLSkill>): boolean {
   switch (member.kind) {
     case 'SkillInstructionsDeclaration':
+      if (member.instructions.kind === 'TemplateLiteral') {
+        throw unfoldedNamedValue('a skill instruction template');
+      }
       into.instructions = member.instructions.value;
       return true;
     case 'SkillCategoryDeclaration':

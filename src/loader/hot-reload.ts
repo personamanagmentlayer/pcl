@@ -25,7 +25,7 @@ import { readFile } from 'node:fs/promises';
 import type * as AST from '../ast';
 import type { InterfaceReplacement, PersonaSwap, Runtime } from '../runtime';
 import { lookupsFromProgram } from '../compose/capability-desugar';
-import { implementationKey } from '../compose/capability-identity';
+import { runKey } from '../compose/capability-identity';
 import type { PCLError } from '../types';
 import { formatOf, parseFile } from './index';
 import { loadProgramFile } from './program-loader';
@@ -280,16 +280,29 @@ function changedInterfaces(
 ): readonly InterfaceReplacement[] {
   const lookups = lookupsFromProgram(program);
   const changed: InterfaceReplacement[] = [];
-  const walk = (statements: readonly AST.Statement[]): void => {
+  const walk = (
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void => {
     for (const statement of statements) {
       if (statement.kind === 'ModuleDeclaration') {
-        walk((statement as AST.ModuleDeclaration).body);
+        const name = (statement as AST.ModuleDeclaration).id.name;
+        walk(
+          (statement as AST.ModuleDeclaration).body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
         continue;
       }
       if (statement.kind !== 'InterfaceDeclaration') continue;
       const declaration = statement as AST.InterfaceDeclaration;
       const capabilities = lookups.interfaceCapabilities(declaration);
-      const loaded = runtime.getInterface(declaration.id.name);
+      // By canonical key: a module's interface is not the top-level one of
+      // its name (ADR-041 D4).
+      const loaded = runtime.getInterface(
+        namespace === ''
+          ? declaration.id.name
+          : `${namespace}::${declaration.id.name}`
+      );
       if (
         loaded !== null &&
         comparable([loaded.declaration, loaded.capabilities]) ===
@@ -300,7 +313,7 @@ function changedInterfaces(
       changed.push({ declaration, capabilities });
     }
   };
-  walk(program.statements);
+  walk(program.statements, '');
   return changed;
 }
 
@@ -323,7 +336,7 @@ function capabilityDrift(
   for (const statement of statements) {
     if (statement.kind === 'ModuleDeclaration') {
       const module = statement as AST.ModuleDeclaration;
-      const name = module.id.parts.map((part) => part.name).join('::');
+      const name = module.id.name;
       const inner = capabilityDrift(
         runtime,
         module.body,
@@ -337,8 +350,7 @@ function capabilityDrift(
     const decl = statement as AST.CapabilityDeclaration;
     // By implementation key: an interface's `search` and an override of it
     // are two declarations, either of which may be new (ADR-040).
-    const key = implementationKey(decl);
-    const name = namespace === '' ? key : `${namespace}::${key}`;
+    const name = runKey(namespace === '' ? [] : namespace.split('::'), decl);
     const loaded = runtime.getCapabilityDeclaration(name);
     const spelled = decl.spelling === 'fn' ? 'fn' : 'capability';
     if (loaded === null) {

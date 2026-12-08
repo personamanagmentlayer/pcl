@@ -167,6 +167,32 @@ describe('an import resolves a file of the project', () => {
 });
 
 describe('refusals, each with its code and span', () => {
+  // Measured 2026-12-08: these threw out of loadProgramFile — the loaded form
+  // of the closure was built, and refused, whatever its diagnostics.
+  it.each([
+    [
+      'a decorator',
+      '@deprecated("x") persona A { intent: "a" }',
+      'E_SEMANTIC_124',
+      '@deprecated("x")',
+    ],
+    ['type parameters', 'persona A<T> { intent: "a" }', 'E_SEMANTIC_125', 'T'],
+    [
+      'a path in a value naming no enum member',
+      'module Review { enum Channel { Email } }\npersona A { intent: "a" }\nworkflow W { when: input == Review::Channel.Email steps: A }\n',
+      'E_SEMANTIC_137',
+      'Review::Channel',
+    ],
+  ])('%s is a diagnostic, never a throw', (_case, source, code, text) => {
+    let loaded: LoadedProgram | undefined;
+    expect(() => {
+      loaded = load('main.pcl', source);
+    }).not.toThrow();
+    expect(loaded!.ok).toBe(false);
+    const error = onlyError(loaded!);
+    expect(`${error.code} ${error.text}`).toBe(`${code} ${text}`);
+  });
+
   it('E_SEMANTIC_110 — an absent file', () => {
     const error = onlyError(
       load('main.pcl', 'import { X } from "./nope.pcl"\n')

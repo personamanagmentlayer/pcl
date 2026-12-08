@@ -218,6 +218,49 @@ describe('module', () => {
     expect(runtime.getPersona('security::Scanner')).toBeDefined();
   });
 
+  it('imports a file whose team names a member bare, all under the namespace (ADR-041 scenario 18)', async () => {
+    const { runtime } = await build();
+    const file = `${WORK}/crew.pcl`;
+    writeFileSync(
+      join(process.cwd(), file),
+      'persona Lead { intent: "lead" }\nteam Crew { members: [Lead] }\n',
+      'utf8'
+    );
+
+    const result = await run(
+      runtime,
+      `/persona module import "${file}" as ops`
+    );
+
+    expect(result.ok).toBe(true);
+    // The team's bare `Lead` resolves inside the synthesised module.
+    expect(
+      runtime
+        .getTeam('ops::Crew')!
+        .getState()
+        .members.map((member) => member.name)
+    ).toEqual(['ops::Lead']);
+  });
+
+  it('refuses a namespace that is not one identifier (ADR-041 D7)', async () => {
+    const { runtime } = await build();
+    const file = `${WORK}/nested.pcl`;
+    writeFileSync(
+      join(process.cwd(), file),
+      'persona Scanner { intent: "scan" }\n',
+      'utf8'
+    );
+
+    const result = await run(
+      runtime,
+      `/persona module import "${file}" as security::inner`
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain('is not a module name');
+    expect(runtime.getPersona('security::inner::Scanner')).toBeUndefined();
+  });
+
   it('a declared module loads its contents, which used to be dropped', async () => {
     const { runtime } = await build(`
 module infra {

@@ -12,7 +12,6 @@
 
 ```pcl
 pub persona ARCHI {
-  id: "ARCHI"
   name: "Software Architect"
   intent: "Design robust, scalable systems"
   tone: analytical
@@ -91,14 +90,23 @@ pub team ArchitectureReview {
 }
 ```
 
-### Team Properties
+### Team Clauses
+
+A team is made of these clauses and nothing else — any other name is refused
+([E_SEMANTIC_139](reference/ERROR-CODES.md#e_semantic_139-unknown-team-property)),
+and each clause is written once:
 
 - **members**: List of personas
 - **primary**: Lead persona (optional)
 - **merge**: Strategy for combining outputs
-- **quorum**: Minimum agreement threshold
-- **timeout**: Maximum execution time
-- **fallback**: Backup persona if team fails
+- **quorum**: How many members must answer, `required/total`
+- **conflict**: Precedence when a merge has to pick one answer
+- **delegate { }**: Subjects routed to one member
+- **weights { }**: What `merge: weighted` weighs
+- **topic**: The subject `merge: debate` presents
+- **timeout**: The budget of one member attempt
+
+A backup when the team fails is a workflow's `fallback:`, not a team's.
 
 ### Advanced Team
 
@@ -108,7 +116,10 @@ pub team SecurityReview {
   primary: SEC
   merge: debate
   conflict: SEC > AUDIT > ARCHI > CRITIC
+}
 
+pub workflow GuardedReview {
+  steps: SecurityReview
   fallback: SIMPLIFY
 }
 ```
@@ -211,17 +222,30 @@ Use when: All voices should be heard equally
 
 ### Majority
 
-**Weighted voting**
+**The most confident answer wins**
 
 ```pcl
 team DecisionMakers {
   members: [PM, TECH, BUSINESS]
   merge: majority
-  weights: [0.4, 0.3, 0.3]
 }
 ```
 
 Use when: Democratic decision-making needed
+
+### Weighted
+
+**Weight × confidence**
+
+```pcl
+team WeightedDecision {
+  members: [PM, TECH, BUSINESS]
+  merge: weighted
+  weights { PM: 0.4  TECH: 0.3  BUSINESS: 0.3 }
+}
+```
+
+Use when: Some members' judgement should count for more
 
 ### Debate
 
@@ -272,8 +296,7 @@ Use when: Output of each feeds to next
 
 ```pcl
 skill CodeReview {
-  input: CodeFile
-  output: ReviewReport
+  description: "Reviews a change for quality and bugs"
 
   instructions: """
     1. Check code quality
@@ -437,10 +460,16 @@ persona SpecializedAgent extends BaseAgent {
 
 ### Composition
 
+A persona composes **skill fragments** with `requires(...)`: each contributes
+its instructions, items, constraints and contract bindings, attributed to it.
+
 ```pcl
-persona FullStack {
-  includes: [Frontend, Backend, Database]
-  // Combines capabilities from all three
+skill Frontend { instructions: "Build accessible user interfaces." }
+skill Backend { instructions: "Design APIs that fail closed." }
+skill Database { instructions: "Model data before writing queries." }
+
+persona FullStack requires(Frontend, Backend, Database) {
+  intent: "Deliver a feature end to end"
 }
 ```
 

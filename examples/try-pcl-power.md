@@ -90,7 +90,7 @@ through the documented API.
 
 ### Feature 2: Team Collaboration
 
-Create teams of personas with 7 merge strategies:
+Create teams of personas with twelve merge modes:
 
 ```bash
 # Create a code review team
@@ -136,8 +136,7 @@ Reusable instruction blocks:
 
 ```pcl
 skill CodeReview {
-  input: CodeFile
-  output: ReviewReport
+  description: "Reviews a change for security, performance and quality"
 
   instructions: """
     Review the code for:
@@ -150,10 +149,18 @@ skill CodeReview {
   """
 }
 
-persona Developer {
-  skills: [CodeReview, Testing, Documentation]
+// `requires(...)` composes a declared skill — its instructions, constraints
+// and contracts; `skills { }` lists descriptive labels.
+persona Developer requires(CodeReview) {
+  intent: "write and review application code"
+  skills { "testing" "documentation" }
 }
 ```
+
+A skill is its members — `instructions`, `items`, `category`, `tools`,
+`dependencies`, `examples`, `constraints { }`, `verify { }` — and one
+property, `description`. Anything else (`input:`, `output:`, `version:`) is
+refused (`E_SEMANTIC_140`).
 
 ### Feature 4: Dynamic Routing
 
@@ -207,17 +214,17 @@ for await (const chunk of persona.processStream(message)) {
 ```pcl
 persona Researcher {
   name: "Research Specialist"
-  instructions: "Gather comprehensive information on topics"
+  intent: "Gather comprehensive information on topics"
 }
 
 persona Analyzer {
   name: "Data Analyst"
-  instructions: "Analyze research findings and extract insights"
+  intent: "Analyze research findings and extract insights"
 }
 
 persona Writer {
   name: "Technical Writer"
-  instructions: "Write clear, well-structured reports"
+  intent: "Write clear, well-structured reports"
 }
 
 team ResearchPipeline {
@@ -232,7 +239,7 @@ team ResearchPipeline {
 
 ```pcl
 persona SecurityReviewer {
-  instructions: """
+  intent: """
     Review for OWASP Top 10 vulnerabilities.
     Use CVSS scoring for severity.
     Block merges if critical issues found.
@@ -240,7 +247,7 @@ persona SecurityReviewer {
 }
 
 persona PerformanceReviewer {
-  instructions: """
+  intent: """
     Analyze computational complexity.
     Check for memory leaks and resource exhaustion.
     Suggest optimizations with benchmarks.
@@ -248,7 +255,7 @@ persona PerformanceReviewer {
 }
 
 persona StyleReviewer {
-  instructions: """
+  intent: """
     Enforce team coding standards.
     Check for code smells and anti-patterns.
     Suggest refactoring opportunities.
@@ -257,9 +264,7 @@ persona StyleReviewer {
 
 team CodeQualityGate {
   members: [SecurityReviewer, PerformanceReviewer, StyleReviewer]
-  merge: debate
-  rounds: 2
-  consensus_threshold: 0.8
+  merge: debate(rounds: 2, consensus: 0.8)
 }
 ```
 
@@ -269,7 +274,7 @@ team CodeQualityGate {
 
 ```pcl
 persona TriageAgent {
-  instructions: """
+  intent: """
     Classify support tickets:
     - Priority (P0/P1/P2/P3)
     - Category (billing, technical, account)
@@ -279,11 +284,11 @@ persona TriageAgent {
 }
 
 persona TechnicalSupport {
-  instructions: "Resolve technical issues with step-by-step guidance"
+  intent: "Resolve technical issues with step-by-step guidance"
 }
 
 persona BillingSupport {
-  instructions: "Handle billing inquiries and payment issues"
+  intent: "Handle billing inquiries and payment issues"
 }
 
 router SupportRouter {

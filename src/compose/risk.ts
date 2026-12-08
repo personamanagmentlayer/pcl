@@ -231,7 +231,7 @@ export function autonomousPersonasIn(
       }
     } else if (statement.kind === 'ModuleDeclaration') {
       const module = statement as AST.ModuleDeclaration;
-      const name = module.id.parts.map((part) => part.name).join('::');
+      const name = module.id.name;
       out.push(
         ...autonomousPersonasIn(
           module.body,

@@ -302,13 +302,15 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
   /**
    * The paths that would have matched, whether or not they exist.
    *
-   * A key `Owner::name` (an interface's `fn`, an override — ADR-040) is
-   * `<dir>/<Owner>/<name>.<ext>`: its segments are folders, each checked
-   * before it becomes one.
+   * A key's segments before the last are folders, each checked before it
+   * becomes one: `Owner::name` (an interface's `fn`, an override — ADR-040)
+   * is `<dir>/<Owner>/<name>.<ext>`, and a capability declared in `module
+   * Tools` is `<dir>/Tools/<name>.<ext>` (ADR-041 D3) — `Tools::Owner::name`
+   * when it is owned too.
    */
   candidates(name: string): readonly string[] {
-    const { owner, base } = this.requireKey(name);
-    const folder = owner === null ? this.dir : join(this.dir, owner);
+    const { folders, base } = this.requireKey(name);
+    const folder = join(this.dir, ...folders);
     return ALL_SUFFIXES.map((suffix) => join(folder, `${base}${suffix}`));
   }
 
@@ -332,11 +334,11 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
    * the declaration's rather than the file's.
    */
   resolve(name: string): readonly string[] {
-    const { owner, base } = this.requireKey(name);
+    const { folders, base } = this.requireKey(name);
     return this.resolveEntries(
       name,
       ALL_SUFFIXES.map((suffix) => `${base}${suffix}`),
-      owner
+      folders
     );
   }
 
@@ -388,8 +390,8 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
   private resolveEntries(
     name: string,
     wanted: readonly string[],
-    /** The owner subfolder of a key `Owner::name` (ADR-040), or null. */
-    owner: string | null = null
+    /** The subfolders a key's leading segments name: modules, then an owner. */
+    folders: readonly string[] = []
   ): readonly string[] {
     let realDir: string;
     let entries: ReadonlySet<string>;
@@ -413,15 +415,16 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
       );
     }
 
-    // An owner's subfolder is held to the folder's own rule (D7): an exact
-    // entry — `Searchable` is not `searchable` on any platform — whose real
-    // path stays inside the implementation folder. A subfolder that is a link
-    // out of it would be the door D7 closes, one level down.
+    // Each subfolder is held to the folder's own rule (D7): an exact entry —
+    // `Searchable` is not `searchable` on any platform — whose real path
+    // stays inside the implementation folder. A subfolder that is a link out
+    // of it would be the door D7 closes, one level down; checked at every
+    // level, so a link two levels down is refused as one at the first.
     let folder = this.dir;
     let realFolder = realDir;
-    if (owner !== null) {
-      if (!entries.has(owner)) return [];
-      folder = join(this.dir, owner);
+    for (const segment of folders) {
+      if (!entries.has(segment)) return [];
+      folder = join(folder, segment);
       try {
         realFolder = realpathSync(folder);
         entries = new Set(readdirSync(realFolder));
@@ -433,7 +436,7 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
           'outside-folder',
           name,
           `"${name}" cannot be resolved: ${folder} resolves to ${realFolder}, which is outside the implementation folder ${realDir} — ` +
-            `an owner's folder is held inside it like every implementation`,
+            `an owner's or a module's folder is held inside it like every implementation`,
           { file: folder }
         );
       }
@@ -512,34 +515,30 @@ export class ProjectCapabilityResolver implements CapabilityImplementationResolv
   }
 
   /**
-   * A key's segments, each refused **before** it touches the disk: one or two
-   * identifiers (`name`, `Owner::name`, ADR-040), none a Windows device name
-   * — `nul.ts` or `con/search.ts` would open a device, not a file.
+   * A key's segments, each refused **before** it touches the disk:
+   * identifiers — `name`, `Owner::name` (ADR-040), with the path of the
+   * modules declaring it in front (ADR-041 D3) — none a Windows device name:
+   * `nul.ts` or `con/search.ts` would open a device, not a file.
    */
   private requireKey(key: string): {
-    readonly owner: string | null;
+    readonly folders: readonly string[];
     readonly base: string;
   } {
     const segments = key.split('::');
-    const valid =
-      segments.length >= 1 &&
-      segments.length <= 2 &&
-      segments.every(
-        (segment) =>
-          CAPABILITY_NAME.test(segment) &&
-          !WINDOWS_DEVICE_NAMES.test(segment.toLowerCase())
-      );
+    const valid = segments.every(
+      (segment) =>
+        CAPABILITY_NAME.test(segment) &&
+        !WINDOWS_DEVICE_NAMES.test(segment.toLowerCase())
+    );
     if (!valid) {
       throw new CapabilityImplementationError(
         'invalid-name',
         key,
-        `"${key}" is not a capability key — an identifier, or Owner::name, none of them a Windows device name — ` +
+        `"${key}" is not a capability key — identifiers joined by :: (name, Owner::name, Module::Owner::name), none of them a Windows device name — ` +
           `so it is not resolved to a file at all: a capability is found by its declared name, never by a path`
       );
     }
-    return segments.length === 2
-      ? { owner: segments[0]!, base: segments[1]! }
-      : { owner: null, base: segments[0]! };
+    return { folders: segments.slice(0, -1), base: segments.at(-1)! };
   }
 }
 

@@ -437,7 +437,6 @@ persona PreciseAssistant {
 
   maxTokens = 4096
   temperature = 0.7
-  topP = 0.9
 
   constraints {
     "Be precise"
@@ -445,8 +444,6 @@ persona PreciseAssistant {
     maxTokens >= 1000         // Min tokens constraint
     temperature >= 0.0        // Temperature range
     temperature <= 1.0
-    topP >= 0.0
-    topP <= 1.0
   }
 }
 ```
@@ -808,13 +805,17 @@ constraints {
 
 ✅ **Add validation:**
 
+An expression constraint checks a setting's declared value at compile time —
+a violated bound does not compile:
+
 ```pcl
-persona RateLimited {
-  maxRequests = 100
+persona Bounded {
+  intent = "Answer within a budget"
+  max_tokens = 2000
 
   constraints {
-    maxRequests <= 1000
-    maxRequests >= 10
+    max_tokens <= 4000
+    max_tokens >= 500
   }
 }
 ```

@@ -29,18 +29,29 @@
  */
 
 import type * as AST from '../ast';
+import { enumLiteralType } from '../ast';
 import { assertNoRefusedForms } from './refused-forms';
+import {
+  describeCapabilityType,
+  readCarriedType,
+  type UncarriedPart,
+} from './capability-type';
+import {
+  canonicalDeclarations,
+  indexProgramScopes,
+  resolveReference,
+  type DeclarationScope,
+  type ProgramScopes,
+  type ScopedNode,
+} from './scope';
 import {
   implementationKey,
   inheritedToolNames,
   keyOf,
+  runKey,
   type CapabilityLookups,
 } from './capability-identity';
-import {
-  CAPABILITY_SCALAR_TYPES,
-  type CapabilityImplementationResolver,
-  type Span,
-} from '../types';
+import type { CapabilityImplementationResolver, Span } from '../types';
 
 /**
  * Why a `fn` could not become a capability.
@@ -107,14 +118,16 @@ export type FnProblem =
       readonly span: Span;
     }
   /** A `type` alias that refers to itself, directly or through others. */
-  | {
+  | ({
       readonly kind: 'type-cycle';
       readonly name: string;
       readonly alias: string;
+      /** Where in the field the alias is named: `[]` for the field itself. */
+      readonly path: readonly string[];
       readonly span: Span;
-    }
+    } & AliasSite)
   /** An alias that resolves outside the shape vocabulary — named, not approximated. */
-  | {
+  | ({
       readonly kind: 'alias-outside-vocabulary';
       readonly name: string;
       readonly alias: string;
@@ -125,6 +138,23 @@ export type FnProblem =
        * different fix from "use a scalar".
        */
       readonly generic: string | null;
+      /**
+       * Where in the field the uncarried part sits, alias expanded: `[]` for
+       * the field itself, `['tag', 'color']` for `tag: { … }` whose `color`
+       * names an alias, or whose alias has a field, that is not carried.
+       */
+      readonly path: readonly string[];
+      readonly span: Span;
+    } & AliasSite)
+  /**
+   * A parameter of a `fn` whose result could not be built, typed with
+   * something no field carries. Whether the name is unknown (`E_TYPE_002`) or
+   * declared and uncarried (`E_SEMANTIC_043`) is the analyzer's to say.
+   */
+  | {
+      readonly kind: 'field-not-carried';
+      readonly name: string;
+      readonly field: AST.CapabilityField;
       readonly span: Span;
     }
   /** A `fn` and a `capability` of one name — `E_SEMANTIC_062`. */
@@ -137,7 +167,7 @@ export type FnProblem =
   | {
       readonly kind: 'no-implementation';
       readonly name: string;
-      /** The implementation key, `name` or `Owner::name` (ADR-040). */
+      /** The run key: modules, then `name` or `Owner::name` (ADR-040, ADR-041). */
       readonly key: string;
       readonly candidates: readonly string[];
       /**
@@ -162,14 +192,51 @@ export type FnProblem =
       readonly span: Span;
     };
 
+/**
+ * Where an alias failed to resolve. Both spellings resolve through one
+ * `resolveType`; the spelling only picks the code an author reads —
+ * `E_SEMANTIC_065` for a signature, `E_SEMANTIC_043` for an `input { }` /
+ * `output { }` block. `field` is the field kept in the rewritten declaration
+ * with the type as written, so the analyzer reports it once and a consumer
+ * past the analyzer never sees a field silently dropped; null when the alias
+ * is a `fn`'s return type, which has no field of its own.
+ */
+interface AliasSite {
+  readonly spelling: AST.CapabilityDeclaration['spelling'];
+  readonly field: AST.CapabilityField | null;
+}
+
 /** The rewritten program, and every reason a `fn` was refused. */
 export interface CapabilityDesugarResult {
   readonly program: AST.Program;
   readonly problems: readonly FnProblem[];
 }
 
-/** `type X = …` declarations a signature may name, by name. */
-type AliasTable = ReadonlyMap<string, AST.TypeDeclaration>;
+/**
+ * A `type` or `enum` the program does not declare itself — one a file
+ * imports (ADR-037) — as `from` names it: `from` is the alias whose body
+ * names it, null for a field. Null when nothing of that name is visible there.
+ *
+ * Supplied only by the analyzer, which holds the import closure. A runtime or
+ * a target is handed the loaded program, which already carries every
+ * declaration it names, so they omit it.
+ */
+export type ForeignTypeLookup = (
+  name: string,
+  from: AST.TypeDeclaration | null
+) => AST.TypeDeclaration | AST.EnumDeclaration | null;
+
+/**
+ * The alias a name denotes, read where `from` sits — the field (null) or the
+ * alias whose body names it; undefined when the name is no alias there.
+ */
+type AliasTable = (
+  name: string,
+  from: AST.TypeDeclaration | null
+) => AST.TypeDeclaration | undefined;
+
+/** No alias at all: what a caller holding one persona, and no program, sees. */
+const NO_ALIASES: AliasTable = () => undefined;
 
 /** The name a declaration is known by, for a message and for a lookup. */
 function typeReferenceName(reference: AST.TypeReference): string {
@@ -197,108 +264,331 @@ function describeType(type: AST.TypeNode): string {
 }
 
 /**
- * Collects every `type X = …` a signature may name.
+ * Collects every `type X = …` and every `enum X { … }` a signature may name.
  *
  * Generic aliases are collected too, so that a signature naming one is
  * refused **as** generic: a shape is a JSON schema, and a schema has no type
  * parameters. `resolveType` never follows one.
+ *
+ * An enum is collected as the literal union it denotes (`enumLiteralType`),
+ * so a field typed with it carries the same `enum` schema and the same runtime
+ * check as one typed with the union written out. One whose member has no
+ * literal value is not: the analyzer refused it (E_SEMANTIC_134).
  */
-function collectAliases(statements: readonly AST.Statement[]): AliasTable {
-  const table = new Map<string, AST.TypeDeclaration>();
-  const walk = (list: readonly AST.Statement[]): void => {
-    for (const statement of list) {
-      if (statement.kind === 'TypeDeclaration') {
-        const decl = statement as AST.TypeDeclaration;
-        if (!table.has(decl.id.name)) {
-          table.set(decl.id.name, decl);
-        }
-        continue;
-      }
-      if (statement.kind === 'ModuleDeclaration') {
-        walk((statement as AST.ModuleDeclaration).body);
-        continue;
-      }
-      if (statement.kind === 'ExportDeclaration') {
-        const inner = (statement as AST.ExportDeclaration).declaration;
-        if (inner) walk([inner]);
-      }
+function collectAliases(
+  statements: readonly AST.Statement[],
+  foreign: ForeignTypeLookup | undefined
+): {
+  readonly scopes: ProgramScopes;
+  /** The aliases a field written in `scope` sees (null: the file's). */
+  readonly in: (scope: DeclarationScope<ScopedNode> | null) => AliasTable;
+} {
+  // Each name resolves where it is written, by the one scope rule (ADR-041
+  // D3): a field in module Review sees Review's `Report` before a top-level
+  // one, `Review::Report` from outside, and never a module member bare. A
+  // flat table let the first `Report` met anywhere answer for every module.
+  const scopes = indexProgramScopes(statements);
+  const aliases = new WeakMap<AST.Statement, AST.TypeDeclaration | null>();
+  const origins = new WeakMap<AST.TypeDeclaration, AST.Statement>();
+  const aliasOf = (
+    decl: AST.TypeDeclaration | AST.EnumDeclaration
+  ): AST.TypeDeclaration | null => {
+    if (!aliases.has(decl)) {
+      const alias = asAlias(decl);
+      aliases.set(decl, alias);
+      if (alias !== null) origins.set(alias, decl);
     }
+    return aliases.get(decl) ?? null;
   };
-  walk(statements);
-  return table;
+  const resolveIn = (
+    scope: DeclarationScope<ScopedNode>,
+    name: string
+  ): AST.TypeDeclaration | null => {
+    const resolved = resolveReference(scope, name);
+    if (!resolved.ok) return null;
+    const declaration = resolved.entry.declaration;
+    return declaration.kind === 'TypeDeclaration' ||
+      declaration.kind === 'EnumDeclaration'
+      ? aliasOf(declaration as AST.TypeDeclaration | AST.EnumDeclaration)
+      : null;
+  };
+
+  return {
+    scopes,
+    in: (scope) => (name, from) => {
+      // A field resolves from where it is written; an alias's body from
+      // where that alias is declared. An imported alias's body names what
+      // its own file sees, never this one — it has no scope here.
+      const origin = from === null ? null : (origins.get(from) ?? null);
+      const where =
+        from === null
+          ? (scope ?? scopes.file)
+          : origin === null
+            ? null
+            : (scopes.scopeOf(origin) ?? null);
+      if (where !== null) {
+        const local = resolveIn(where, name);
+        if (local !== null) return local;
+      }
+      const imported = foreign?.(name, from) ?? null;
+      return imported === null ? undefined : (aliasOf(imported) ?? undefined);
+    },
+  };
 }
 
-/** Whether a type is one a tool schema can carry (ADR-013 D2's vocabulary). */
-function isShapeVocabulary(type: AST.TypeNode): boolean {
-  if (type.kind !== 'TypeReference') return false;
-  const reference = type as AST.TypeReference;
-  const name = typeReferenceName(reference);
-  const scalars = CAPABILITY_SCALAR_TYPES as readonly string[];
-  if (scalars.includes(name)) return true;
-  if (name !== 'Array') return false;
-  const [item] = reference.typeArguments ?? [];
-  if (!item || item.kind !== 'TypeReference') return false;
-  return scalars.includes(typeReferenceName(item as AST.TypeReference));
+/** A `type` as itself; an `enum` as the literal union it denotes, or null. */
+function asAlias(
+  decl: AST.TypeDeclaration | AST.EnumDeclaration
+): AST.TypeDeclaration | null {
+  if (decl.kind === 'TypeDeclaration') return decl;
+  const type = enumLiteralType(decl);
+  if (type === null) return null;
+  return {
+    kind: 'TypeDeclaration',
+    decorators: [],
+    modifiers: decl.modifiers,
+    id: decl.id,
+    typeParameters: [],
+    type,
+    span: decl.span,
+  };
 }
 
 type Resolution =
   | { readonly kind: 'resolved'; readonly type: AST.TypeNode }
-  | { readonly kind: 'cycle'; readonly alias: string }
+  | {
+      readonly kind: 'cycle';
+      readonly alias: string;
+      /** Where in the field the alias closing the loop is named. */
+      readonly path: readonly string[];
+    }
   | {
       readonly kind: 'outside';
       readonly alias: string;
       readonly resolved: string;
       readonly generic: string | null;
+      /**
+       * Where in the field the uncarried part sits: `[]` when the alias
+       * itself is what the vocabulary does not carry, `['color']` when the
+       * shape `Label` stands for has a field that is not.
+       */
+      readonly path: readonly string[];
     };
 
+function under(
+  segment: string,
+  resolution: Exclude<Resolution, { kind: 'resolved' }>
+): Resolution {
+  return { ...resolution, path: [segment, ...resolution.path] };
+}
+
 /**
- * Follows `type` aliases until a type the vocabulary carries, or a shape.
+ * Follows `type` and `enum` aliases until a type that is not one — at the
+ * top only. A `fn`'s return type goes through it: a result **is** a shape,
+ * and each of its fields is then resolved by {@link resolveFieldType}.
  *
  * Cycles terminate by the visited set rather than by a depth limit: a limit
  * would make a deep-but-finite alias chain fail for the wrong reason, and the
- * refusal has to name the alias that closes the loop.
+ * refusal has to name the alias that closes the loop. The set holds names:
+ * a chain crossing files reaches one declaration per name, the merged
+ * namespace of ADR-037 D7.
  */
-function resolveType(
+function followAliases(
   type: AST.TypeNode,
   aliases: AliasTable,
-  seen: ReadonlySet<string> = new Set()
+  seen: ReadonlySet<string> = new Set(),
+  from: AST.TypeDeclaration | null = null
 ): Resolution {
   if (type.kind !== 'TypeReference') return { kind: 'resolved', type };
+  if (describeCapabilityType(type) !== null) return { kind: 'resolved', type };
 
   const name = typeReferenceName(type as AST.TypeReference);
-  if (isShapeVocabulary(type)) return { kind: 'resolved', type };
-
-  const alias = aliases.get(name);
-  if (!alias) {
-    return {
-      kind: 'outside',
-      alias: name,
-      resolved: describeType(type),
-      generic: null,
-    };
-  }
+  const alias = aliases(name, from);
+  if (!alias) return { kind: 'resolved', type };
   if (alias.typeParameters.length > 0) {
     return {
       kind: 'outside',
       alias: name,
       resolved: describeType(type),
       generic: name,
+      path: [],
     };
   }
-  if (seen.has(name)) return { kind: 'cycle', alias: name };
+  if (seen.has(name)) return { kind: 'cycle', alias: name, path: [] };
 
-  const next = resolveType(alias.type, aliases, new Set([...seen, name]));
-  if (next.kind === 'outside') {
-    // The alias is the name the author wrote, so it is the name the message
-    // carries — not the innermost type they never mentioned.
+  const next = followAliases(
+    alias.type,
+    aliases,
+    new Set([...seen, name]),
+    alias
+  );
+  // The alias is the name the author wrote, so it is the name the message
+  // carries — not the innermost type they never mentioned.
+  return next.kind === 'outside' ? { ...next, alias: name } : next;
+}
+
+/**
+ * A field type with every alias followed, **at every depth** (ADR-013 D2,
+ * amendment A1): `Label`, `Array<Label>`, `{ tag: Label }` and the fields of
+ * `Label` itself. The result names no alias, so the runtime, the tool schema
+ * and the targets read one tree and never a scope.
+ *
+ * A name that is no alias is returned as written: whether the vocabulary
+ * carries it, and whether it names anything at all, is the analyzer's shape
+ * check to say — it holds the scope, this pure rewrite does not.
+ *
+ * An alias whose expansion the vocabulary does not carry is refused **as that
+ * alias**, with the path to the part that is not carried — the message names
+ * what the author wrote (`Label`, at `color`), not the tree it hides. The
+ * visited set travels down one path only, so `{ a: Label, b: Label }` is two
+ * uses of one alias, and `type Node = { next: Node }` is a cycle.
+ */
+function resolveType(
+  type: AST.TypeNode,
+  aliases: AliasTable,
+  seen: ReadonlySet<string>,
+  from: AST.TypeDeclaration | null
+): Resolution {
+  if (type.kind === 'ObjectType') {
+    return resolveObject(type as AST.ObjectType, aliases, seen, from);
+  }
+  if (type.kind !== 'TypeReference') return { kind: 'resolved', type };
+
+  const reference = type as AST.TypeReference;
+  const name = typeReferenceName(reference);
+  const args = reference.typeArguments ?? [];
+
+  if (name === 'Array' && args.length === 1) {
+    const item = resolveType(args[0]!, aliases, seen, from);
+    if (item.kind !== 'resolved') return under('[]', item);
+    return item.type === args[0]
+      ? { kind: 'resolved', type }
+      : {
+          kind: 'resolved',
+          type: { ...reference, typeArguments: [item.type] },
+        };
+  }
+  if (describeCapabilityType(type) !== null) return { kind: 'resolved', type };
+
+  const alias = aliases(name, from);
+  if (!alias) return { kind: 'resolved', type };
+  if (alias.typeParameters.length > 0) {
     return {
       kind: 'outside',
       alias: name,
-      resolved: next.resolved,
-      generic: next.generic,
+      resolved: describeType(type),
+      generic: name,
+      path: [],
     };
   }
-  return next;
+  if (seen.has(name)) return { kind: 'cycle', alias: name, path: [] };
+
+  const next = resolveType(
+    alias.type,
+    aliases,
+    new Set([...seen, name]),
+    alias
+  );
+  if (next.kind === 'cycle') return next;
+  if (next.kind === 'outside') return { ...next, alias: name };
+
+  const reading = readCarriedType(next.type);
+  if (reading.ok) return next;
+  return {
+    kind: 'outside',
+    alias: name,
+    resolved: describePart(reading),
+    generic: null,
+    path: reading.path,
+  };
+}
+
+function resolveObject(
+  type: AST.ObjectType,
+  aliases: AliasTable,
+  seen: ReadonlySet<string>,
+  from: AST.TypeDeclaration | null
+): Resolution {
+  let changed = false;
+  const members: AST.ObjectTypeMember[] = [];
+  for (const member of type.members) {
+    // Anything but a named property is the vocabulary's to refuse, with
+    // its own reason, once the tree is read.
+    if (member.kind !== 'PropertySignature') {
+      members.push(member);
+      continue;
+    }
+    const property = member as AST.PropertySignature;
+    const inner = resolveType(property.type, aliases, seen, from);
+    if (inner.kind !== 'resolved') {
+      const segment =
+        property.name.kind === 'Identifier'
+          ? property.name.name
+          : property.name.value;
+      return under(segment, inner);
+    }
+    if (inner.type === property.type) {
+      members.push(member);
+      continue;
+    }
+    changed = true;
+    members.push({ ...property, type: inner.type });
+  }
+  return { kind: 'resolved', type: changed ? { ...type, members } : type };
+}
+
+/** What a refused part is, for a message naming it. */
+function describePart(part: UncarriedPart): string {
+  switch (part.reason) {
+    case 'type':
+      return describeType(part.node as AST.TypeNode);
+    case 'member-kind':
+      return `a ${part.node.kind === 'MethodSignature' ? 'method' : 'index signature'} in a shape`;
+    case 'quoted-name':
+      return 'a quoted field name';
+    case 'readonly':
+      return 'a readonly field';
+    case 'duplicate':
+      return 'a field declared twice';
+    case 'array-arity':
+      return 'an Array without exactly one item type';
+  }
+}
+
+/**
+ * A field's type with its aliases followed — the same resolution for a `fn`
+ * parameter, a `fn` result property and an `input { }` / `output { }` field.
+ */
+function resolveFieldType(type: AST.TypeNode, aliases: AliasTable): Resolution {
+  return resolveType(type, aliases, new Set(), null);
+}
+
+/** The problem an unresolved field alias becomes, wherever it was written. */
+function aliasProblem(
+  resolution: Exclude<Resolution, { kind: 'resolved' }>,
+  name: string,
+  site: AliasSite,
+  span: Span
+): FnProblem {
+  return resolution.kind === 'cycle'
+    ? {
+        kind: 'type-cycle',
+        name,
+        alias: resolution.alias,
+        path: resolution.path,
+        span,
+        ...site,
+      }
+    : {
+        kind: 'alias-outside-vocabulary',
+        name,
+        alias: resolution.alias,
+        resolved: resolution.resolved,
+        generic: resolution.generic,
+        path: resolution.path,
+        span,
+        ...site,
+      };
 }
 
 /** One `name: Type` field of a shape, built from a parameter or a property. */
@@ -347,7 +637,7 @@ function inputShape(
   signature: Signature,
   aliases: AliasTable,
   problems: FnProblem[]
-): AST.CapabilityShape | null {
+): AST.CapabilityShape {
   const name = signature.id.name;
   const fields: AST.CapabilityField[] = [];
 
@@ -389,36 +679,24 @@ function inputShape(
       continue;
     }
 
-    const resolved = resolveType(parameter.type, aliases);
-    if (resolved.kind === 'cycle') {
-      problems.push({
-        kind: 'type-cycle',
-        name,
-        alias: resolved.alias,
-        span: parameter.span,
-      });
-      continue;
-    }
-    if (resolved.kind === 'outside') {
-      problems.push({
-        kind: 'alias-outside-vocabulary',
-        name,
-        alias: resolved.alias,
-        resolved: resolved.resolved,
-        generic: resolved.generic,
-        span: parameter.span,
-      });
-      continue;
-    }
-
-    fields.push(
-      field(
-        parameter.name as AST.Identifier,
-        resolved.type,
-        parameter.optional,
-        parameter.span
-      )
+    const resolved = resolveFieldType(parameter.type, aliases);
+    const built = field(
+      parameter.name as AST.Identifier,
+      resolved.kind === 'resolved' ? resolved.type : parameter.type,
+      parameter.optional,
+      parameter.span
     );
+    if (resolved.kind !== 'resolved') {
+      problems.push(
+        aliasProblem(
+          resolved,
+          name,
+          { spelling: 'fn', field: built },
+          parameter.span
+        )
+      );
+    }
+    fields.push(built);
   }
 
   // A capability with no arguments has an empty shape, not an absent one:
@@ -448,31 +726,21 @@ function outputShape(
     return null;
   }
 
-  let target: AST.TypeNode = signature.returnType;
-  if (target.kind === 'TypeReference' && !isShapeVocabulary(target)) {
-    const resolved = resolveType(target, aliases);
-    if (resolved.kind === 'cycle') {
-      problems.push({
-        kind: 'type-cycle',
+  // The return type itself may be an alias of a shape: followed, but not
+  // checked against the field vocabulary — a result **is** a shape.
+  const returned = followAliases(signature.returnType, aliases);
+  if (returned.kind !== 'resolved') {
+    problems.push(
+      aliasProblem(
+        returned,
         name,
-        alias: resolved.alias,
-        span: signature.returnType.span,
-      });
-      return null;
-    }
-    if (resolved.kind === 'outside') {
-      problems.push({
-        kind: 'alias-outside-vocabulary',
-        name,
-        alias: resolved.alias,
-        resolved: resolved.resolved,
-        generic: resolved.generic,
-        span: signature.returnType.span,
-      });
-      return null;
-    }
-    target = resolved.type;
+        { spelling: 'fn', field: null },
+        signature.returnType.span
+      )
+    );
+    return null;
   }
+  const target = returned.type;
 
   if (target.kind !== 'ObjectType') {
     problems.push({
@@ -505,40 +773,93 @@ function outputShape(
       });
       continue;
     }
-
-    const resolved = resolveType(property.type, aliases);
-    if (resolved.kind === 'cycle') {
+    // `readonly` would change nothing the runtime checks: dropped, it would
+    // vanish in silence. Refused here as one level down (`readCarriedType`).
+    if (property.readonly) {
       problems.push({
-        kind: 'type-cycle',
+        kind: 'return-type-not-a-shape',
         name,
-        alias: resolved.alias,
-        span: property.span,
-      });
-      continue;
-    }
-    if (resolved.kind === 'outside') {
-      problems.push({
-        kind: 'alias-outside-vocabulary',
-        name,
-        alias: resolved.alias,
-        resolved: resolved.resolved,
-        generic: resolved.generic,
+        described: 'a readonly field',
         span: property.span,
       });
       continue;
     }
 
-    fields.push(
-      field(
-        property.name as AST.Identifier,
-        resolved.type,
-        property.optional,
-        property.span
-      )
+    const resolved = resolveFieldType(property.type, aliases);
+    const built = field(
+      property.name as AST.Identifier,
+      resolved.kind === 'resolved' ? resolved.type : property.type,
+      property.optional,
+      property.span
     );
+    if (resolved.kind !== 'resolved') {
+      problems.push(
+        aliasProblem(
+          resolved,
+          name,
+          { spelling: 'fn', field: built },
+          property.span
+        )
+      );
+    }
+    fields.push(built);
   }
 
   return { kind: 'CapabilityShape', fields, span: signature.returnType.span };
+}
+
+/**
+ * An `input { }` / `output { }` block with its aliases followed, by the same
+ * `resolveFieldType` a `fn` signature goes through: one resolution, so the two
+ * spellings of one capability produce one tool schema. The shape is returned
+ * unchanged — same object — when no field named an alias.
+ */
+function resolveBlockShape(
+  decl: AST.CapabilityDeclaration,
+  shape: AST.CapabilityShape,
+  aliases: AliasTable,
+  problems: FnProblem[]
+): AST.CapabilityShape {
+  let changed = false;
+  const fields = shape.fields.map((written) => {
+    const resolved = resolveFieldType(written.type, aliases);
+    if (resolved.kind !== 'resolved') {
+      problems.push(
+        aliasProblem(
+          resolved,
+          decl.id.name,
+          { spelling: decl.spelling, field: written },
+          written.span
+        )
+      );
+      return written;
+    }
+    if (resolved.type === written.type) return written;
+    changed = true;
+    return { ...written, type: resolved.type };
+  });
+  return changed ? { ...shape, fields } : shape;
+}
+
+/**
+ * A capability declaration with its fields' aliases followed; the same object
+ * when none named one. Applied whatever the spelling — a `fn` read back from a
+ * document arrives already a declaration — and idempotent, since a resolved
+ * field names no alias.
+ */
+function resolveBlockAliases(
+  decl: AST.CapabilityDeclaration,
+  aliases: AliasTable,
+  problems: FnProblem[]
+): AST.CapabilityDeclaration {
+  const input = decl.input
+    ? resolveBlockShape(decl, decl.input, aliases, problems)
+    : null;
+  const output = decl.output
+    ? resolveBlockShape(decl, decl.output, aliases, problems)
+    : null;
+  if (input === decl.input && output === decl.output) return decl;
+  return { ...decl, input, output };
 }
 
 /**
@@ -605,6 +926,30 @@ function checkOverride(
 }
 
 /**
+ * The parameters of a `fn` that will not become a declaration, whose type the
+ * vocabulary does not carry. A built declaration has them checked by the
+ * analyzer's shape check; an unbuilt one never reaches it, and one pass must
+ * still name everything the author has to fix.
+ */
+function uncarriedInputs(
+  name: string,
+  input: AST.CapabilityShape,
+  reportedSoFar: readonly FnProblem[],
+  out: FnProblem[]
+): void {
+  const reported = new Set<AST.CapabilityField>();
+  for (const problem of reportedSoFar) {
+    if ('field' in problem && problem.field) reported.add(problem.field);
+  }
+  for (const field of input.fields) {
+    if (reported.has(field) || describeCapabilityType(field.type) !== null) {
+      continue;
+    }
+    out.push({ kind: 'field-not-carried', name, field, span: field.span });
+  }
+}
+
+/**
  * The capability a `fn` declares, or null when the signature is not one.
  *
  * Null is returned only when the shapes could not be built: a refused modifier
@@ -636,8 +981,15 @@ function capabilityFrom(
   refusedModifiers(signature, problems);
 
   const input = inputShape(signature, aliases, problems);
+  const beforeOutput = problems.length;
   const output = outputShape(signature, aliases, problems);
-  if (output === null) return null;
+  if (output === null) {
+    // Reported where the parameters are, before the result, in source order.
+    const uncarried: FnProblem[] = [];
+    uncarriedInputs(signature.id.name, input, problems, uncarried);
+    problems.splice(beforeOutput, 0, ...uncarried);
+    return null;
+  }
 
   return {
     kind: 'CapabilityDeclaration',
@@ -788,7 +1140,7 @@ export function desugarPersona(
   // asked here: a refused form fails closed rather than vanish from the
   // prompt (ADR-039).
   assertNoRefusedForms(decl, 'Prompt generation');
-  return rewritePersona(decl, new Map(), [], [], lookups, true);
+  return rewritePersona(decl, NO_ALIASES, [], [], lookups, true);
 }
 
 /**
@@ -822,66 +1174,63 @@ function rewriteInterface(
 
 /**
  * The lookups a single program answers by itself: its personas, interfaces
- * and capabilities, modules included — a module's declaration under its
- * qualified name and its bare one, as the runtime resolves them.
+ * and capabilities, modules included, each name resolved where the
+ * declaration naming it is written — by the one scope rule (ADR-041 D3, D4):
+ * a bare name up the enclosing scopes, `Review::Critic` through an exported
+ * member. A module member is never also found under its bare name: that
+ * alias let a top-level `Critic` and `Review::Critic` stand for each other.
  *
  * For a caller holding one loaded program (the runtime's input, a target's,
  * `pcl run`'s); the analyzer builds its own, which also follows `import`.
  */
 export function lookupsFromProgram(program: AST.Program): CapabilityLookups {
-  const personas = new Map<string, AST.PersonaDeclaration>();
-  const interfaces = new Map<string, AST.InterfaceDeclaration>();
-  const capabilities = new Map<string, AST.CapabilityDeclaration>();
-  const owned = new Map<string, AST.CapabilityDeclaration[]>();
-
-  const walk = (list: readonly AST.Statement[], namespace: string): void => {
-    const set = <T>(map: Map<string, T>, name: string, value: T): void => {
-      if (!map.has(name)) map.set(name, value);
-      if (namespace !== '') map.set(`${namespace}::${name}`, value);
-    };
-    for (const statement of list) {
-      switch (statement.kind) {
-        case 'PersonaDeclaration': {
-          const decl = statement as AST.PersonaDeclaration;
-          set(personas, decl.id.name, decl);
-          break;
-        }
-        case 'InterfaceDeclaration': {
-          const decl = statement as AST.InterfaceDeclaration;
-          set(interfaces, decl.id.name, decl);
-          break;
-        }
-        case 'CapabilityDeclaration': {
-          const decl = statement as AST.CapabilityDeclaration;
-          set(capabilities, implementationKey(decl), decl);
-          if (decl.origin.kind === 'interface') {
-            const list = owned.get(decl.origin.name.name) ?? [];
-            list.push(decl);
-            owned.set(decl.origin.name.name, list);
-          }
-          break;
-        }
-        case 'ExportDeclaration': {
-          const inner = (statement as AST.ExportDeclaration).declaration;
-          if (inner) walk([inner], namespace);
-          break;
-        }
-        case 'ModuleDeclaration': {
-          const module = statement as AST.ModuleDeclaration;
-          const name = module.id.parts.map((part) => part.name).join('::');
-          walk(module.body, namespace === '' ? name : `${namespace}::${name}`);
-          break;
-        }
-      }
-    }
+  const scopes = indexProgramScopes(program.statements);
+  const find = <T extends AST.Statement>(
+    written: string,
+    from: object | null,
+    kind: T['kind']
+  ): T | null => {
+    const resolved = resolveReference(
+      (from && scopes.scopeOf(from)) || scopes.file,
+      written
+    );
+    return resolved.ok && resolved.entry.declaration.kind === kind
+      ? (resolved.entry.declaration as T)
+      : null;
   };
-  walk(program.statements, '');
+
+  // An interface's `fn`s, by the interface they belong to: its bare name is
+  // resolved from where the capability was hoisted, which is beside it.
+  const owned = new Map<
+    AST.InterfaceDeclaration,
+    AST.CapabilityDeclaration[]
+  >();
+  for (const { declaration } of canonicalDeclarations(scopes)) {
+    if (declaration.kind !== 'CapabilityDeclaration') continue;
+    const capability = declaration as AST.CapabilityDeclaration;
+    if (capability.origin.kind !== 'interface') continue;
+    const iface = find<AST.InterfaceDeclaration>(
+      capability.origin.name.name,
+      capability,
+      'InterfaceDeclaration'
+    );
+    if (iface === null) continue;
+    const list = owned.get(iface) ?? [];
+    list.push(capability);
+    owned.set(iface, list);
+  }
 
   return {
-    persona: (name) => personas.get(name) ?? null,
-    interface: (name) => interfaces.get(name) ?? null,
-    interfaceCapabilities: (decl) => owned.get(decl.id.name) ?? [],
-    capability: (key) => capabilities.get(key) ?? null,
+    persona: (name, from) =>
+      find<AST.PersonaDeclaration>(name, from, 'PersonaDeclaration'),
+    interface: (name, from) =>
+      find<AST.InterfaceDeclaration>(name, from, 'InterfaceDeclaration'),
+    interfaceCapabilities: (decl) => owned.get(decl) ?? [],
+    capability: (key, from) =>
+      find<AST.CapabilityDeclaration>(key, from, 'CapabilityDeclaration'),
+    // The scope index keys a capability by its implementation key under its
+    // modules' path: the run key.
+    capabilityKey: (decl) => scopes.keyOf(decl) ?? null,
   };
 }
 
@@ -902,41 +1251,77 @@ export function desugarCapabilities(
    * no `fn` could be known to override, and an override keyed by its bare
    * name runs the parent's code under the child's name.
    */
-  lookups: CapabilityLookups
+  lookups: CapabilityLookups,
+  /**
+   * The `type` and `enum` declarations a file imports — the analyzer's, which
+   * checks one file against its import closure. Absent for a loaded program,
+   * which carries them as statements.
+   */
+  foreignTypes?: ForeignTypeLookup
 ): CapabilityDesugarResult {
-  const aliases = collectAliases(program.statements);
+  const aliasTables = collectAliases(program.statements, foreignTypes);
   const problems: FnProblem[] = [];
+
+  // Every check below is by run key (ADR-041 D3 over ADR-040): `fn lookup`
+  // in `module A` and in `module B` are two capabilities, `A::lookup` and
+  // `B::lookup`, implemented in two files — not a collision, and not one file.
+  const runKeys = new Map<AST.CapabilityDeclaration, string>();
+  const keyed = (
+    capability: AST.CapabilityDeclaration,
+    path: readonly string[]
+  ): string => {
+    const key = runKey(path, capability);
+    runKeys.set(capability, key);
+    return key;
+  };
 
   const declared = new Set<string>();
   // A `fn` that arrived already a declaration — read from a document, which
   // writes `spelling: fn` — promises a file in the project exactly as one
   // rewritten here does (ADR-026 D5), so its implementation is asked too.
   const declaredFn: AST.CapabilityDeclaration[] = [];
-  const collectDeclared = (list: readonly AST.Statement[]): void => {
+  const collectDeclared = (
+    list: readonly AST.Statement[],
+    path: readonly string[]
+  ): void => {
     for (const statement of list) {
       if (statement.kind === 'CapabilityDeclaration') {
         const capability = statement as AST.CapabilityDeclaration;
-        declared.add(implementationKey(capability));
+        declared.add(keyed(capability, path));
         if (capability.spelling === 'fn') declaredFn.push(capability);
       } else if (statement.kind === 'ModuleDeclaration') {
-        collectDeclared((statement as AST.ModuleDeclaration).body);
+        const module = statement as AST.ModuleDeclaration;
+        collectDeclared(module.body, [...path, module.id.name]);
       } else if (statement.kind === 'ExportDeclaration') {
         const inner = (statement as AST.ExportDeclaration).declaration;
-        if (inner) collectDeclared([inner]);
+        if (inner) collectDeclared([inner], path);
       }
     }
   };
-  collectDeclared(program.statements);
+  collectDeclared(program.statements, []);
 
   const fromFn: AST.CapabilityDeclaration[] = [];
-  // Whether any `fn` was met, rewritten or refused. A refused one leaves the
-  // program too — its body must not survive into a consumer that walks it — so
-  // "nothing was rewritten" is not "nothing changed".
-  let metFn = false;
+  const hoistedFrom = (
+    capability: AST.CapabilityDeclaration,
+    path: readonly string[]
+  ): void => {
+    keyed(capability, path);
+    fromFn.push(capability);
+  };
+  // Whether any `fn` was met, rewritten or refused, or a `capability` block
+  // had an alias followed. A refused `fn` leaves the program too — its body
+  // must not survive into a consumer that walks it — so "nothing was
+  // rewritten" is not "nothing changed".
+  let changed = false;
 
   const rewrite = (
-    list: readonly AST.Statement[]
+    list: readonly AST.Statement[],
+    scope: DeclarationScope<ScopedNode> | null,
+    /** The modules `list` sits in — what a capability's run key starts with. */
+    path: readonly string[]
   ): readonly AST.Statement[] => {
+    // The aliases a field written in this list sees (ADR-041 D3).
+    const aliases = aliasTables.in(scope);
     const out: AST.Statement[] = [];
     for (const statement of list) {
       switch (statement.kind) {
@@ -950,7 +1335,7 @@ export function desugarCapabilities(
             out.push(statement);
             break;
           }
-          const inner = rewrite([exported.declaration]);
+          const inner = rewrite([exported.declaration], scope, path);
           if (inner.length === 1 && inner[0] === exported.declaration) {
             out.push(statement);
             break;
@@ -964,7 +1349,7 @@ export function desugarCapabilities(
           break;
         }
         case 'FunctionDeclaration': {
-          metFn = true;
+          changed = true;
           const capability = capabilityFrom(
             statement as AST.FunctionDeclaration,
             aliases,
@@ -972,7 +1357,7 @@ export function desugarCapabilities(
             { kind: 'file' }
           );
           if (capability) {
-            fromFn.push(capability);
+            hoistedFrom(capability, path);
             out.push(capability);
           }
           break;
@@ -986,11 +1371,11 @@ export function desugarCapabilities(
             hoisted,
             lookups
           );
-          if (persona !== statement) metFn = true;
+          if (persona !== statement) changed = true;
           // Before the persona, so a reader meets the declaration before the
           // grant, and so `capabilities: [...]` resolves in a single pass.
           for (const capability of hoisted) {
-            fromFn.push(capability);
+            hoistedFrom(capability, path);
             out.push(capability);
           }
           out.push(persona);
@@ -1004,19 +1389,37 @@ export function desugarCapabilities(
             problems,
             hoisted
           );
-          if (rewritten !== statement) metFn = true;
+          if (rewritten !== statement) changed = true;
           // Before the interface, as a persona's are: what an implementer
           // inherits is met before the clause that names it.
           for (const capability of hoisted) {
-            fromFn.push(capability);
+            hoistedFrom(capability, path);
             out.push(capability);
           }
           out.push(rewritten);
           break;
         }
+        case 'CapabilityDeclaration': {
+          const resolved = resolveBlockAliases(
+            statement as AST.CapabilityDeclaration,
+            aliases,
+            problems
+          );
+          if (resolved !== statement) changed = true;
+          keyed(resolved, path);
+          out.push(resolved);
+          break;
+        }
         case 'ModuleDeclaration': {
           const module = statement as AST.ModuleDeclaration;
-          out.push({ ...module, body: rewrite(module.body) });
+          out.push({
+            ...module,
+            body: rewrite(
+              module.body,
+              aliasTables.scopes.moduleScope(module) ?? scope,
+              [...path, module.id.name]
+            ),
+          });
           break;
         }
         default:
@@ -1026,7 +1429,7 @@ export function desugarCapabilities(
     return out;
   };
 
-  const statements = rewrite(program.statements);
+  const statements = rewrite(program.statements, null, []);
 
   // Collisions and implementations are checked once, on the result: a `fn`
   // hoisted out of a persona collides with a top-level `capability` exactly as
@@ -1039,7 +1442,7 @@ export function desugarCapabilities(
   // and two personas each overriding one are two more.
   const implementable: AST.CapabilityDeclaration[] = [...declaredFn];
   for (const capability of fromFn) {
-    const key = implementationKey(capability);
+    const key = runKeys.get(capability)!;
     if (declared.has(key) || seen.has(key)) {
       problems.push({ kind: 'collision', name: key, span: capability.span });
       refused.add(capability);
@@ -1051,17 +1454,21 @@ export function desugarCapabilities(
 
   for (const capability of implementable) {
     const name = capability.id.name;
-    const key = implementationKey(capability);
+    const key = runKeys.get(capability)!;
     const found = implementations?.resolve(key) ?? [];
     if (found.length === 0) {
       const origin = capability.origin;
-      const owned = key !== name && origin.kind !== 'file';
+      const owned =
+        origin.kind !== 'file' && implementationKey(capability) !== name;
+      // The bare name in the same modules: the file an owned key moved from.
+      const unowned =
+        key.slice(0, key.length - implementationKey(capability).length) + name;
       problems.push({
         kind: 'no-implementation',
         name,
         key,
         candidates: implementations?.candidates(key) ?? [],
-        stale: owned ? (implementations?.resolve(name) ?? []) : [],
+        stale: owned ? (implementations?.resolve(unowned) ?? []) : [],
         owner: owned ? { kind: origin.kind, name: origin.name.name } : null,
         span: capability.span,
       });
@@ -1075,7 +1482,7 @@ export function desugarCapabilities(
     }
   }
 
-  if (!metFn) return { program, problems };
+  if (!changed) return { program, problems };
   return {
     // A colliding `fn` leaves: kept, it would be a second declaration of the
     // name, and every consumer would report the same defect again under its

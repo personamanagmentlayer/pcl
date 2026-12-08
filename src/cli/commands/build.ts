@@ -332,6 +332,7 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
       for (const target of targets) {
         await buildTarget(
           loaded.program,
+          loaded.declared,
           relativePath,
           target,
           cwd,
@@ -389,6 +390,7 @@ function isImportFailure(code: string): boolean {
  */
 async function buildTarget(
   program: any,
+  declared: any,
   relativePath: string,
   target: BuildTarget,
   cwd: string,
@@ -448,13 +450,14 @@ async function buildTarget(
       // `build.minify` was declared in the package format and read by nobody:
       // a build with it on produced a byte-identical file. The JSON emitter
       // has honoured `minify` all along; nothing passed it.
-      output = generateJSON(program, { minify: options.minify === true });
+      // As declared (ADR-042 D8): constants and templates travel.
+      output = generateJSON(declared, { minify: options.minify === true });
       extension = '.json';
       break;
 
     case 'yaml':
       // Generate YAML (using JSON as base for now)
-      output = generateJSON(program);
+      output = generateJSON(declared);
       extension = '.yaml';
       break;
 

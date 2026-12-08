@@ -938,7 +938,7 @@ class WorkflowReader {
  * the document value's: a diagnostic must point into the document, not into a
  * wrapper nobody wrote.
  */
-function respan<T>(node: T, span: Span): T {
+export function respan<T>(node: T, span: Span): T {
   if (Array.isArray(node)) return node.map((item) => respan(item, span)) as T;
   if (node === null || typeof node !== 'object') return node;
   const copy: Record<string, unknown> = {};

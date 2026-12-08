@@ -96,6 +96,25 @@ const PERSONA_MEMBER_SNIPPETS: Readonly<Record<string, string>> = {
   cache: 'cache: exact(ttl: ${1:10m})',
 };
 
+/** A team clause or skill member written as a block or a list, not `name: `. */
+const BLOCK_MEMBER_SNIPPETS: Readonly<
+  Record<string, Readonly<Record<string, string>>>
+> = {
+  team: {
+    members: 'members: [${1:A}, ${2:B}]',
+    delegate: 'delegate {\n\t${1:subject}: ${2:Member}\n}',
+    weights: 'weights {\n\t${1:A}: ${2:0.6}\n\t${3:B}: ${4:0.4}\n}',
+  },
+  skill: {
+    items: 'items: ["${1:item}"]',
+    tools: 'tools: ["${1:tool.id}"]',
+    dependencies: 'dependencies: ["${1:skill}"]',
+    examples: 'examples: [{ description: "${1:…}", code: "${2:…}" }]',
+    constraints: 'constraints {\n\t"${1:…}"\n}',
+    verify: 'verify {\n\t${1:name}: "${2:verifier.id}"\n}',
+  },
+};
+
 /**
  * Generate completion items for properties
  */
@@ -109,10 +128,11 @@ export function generatePropertyCompletions(
   }
 
   const properties = getPropertiesForType(context.declarationType);
+  const kind = context.declarationType.toLowerCase();
   const snippets: Readonly<Record<string, string | undefined>> =
-    context.declarationType.toLowerCase() === 'persona'
+    kind === 'persona'
       ? PERSONA_MEMBER_SNIPPETS
-      : {};
+      : (BLOCK_MEMBER_SNIPPETS[kind] ?? {});
 
   for (const property of properties) {
     const snippet = Object.hasOwn(snippets, property)
@@ -289,6 +309,15 @@ function getPropertyDocumentation(
       temperature: 'Sampling temperature, 0 to 2',
       max_tokens: 'Maximum tokens of one response',
       prompt_cache: 'Cache the system prompt across calls of this persona',
+      context:
+        'How much conversation the persona carries — minimal, compact, standard or full; it bounds short-term memory',
+      max_capability_rounds:
+        'Rounds of capability invocation one send may take, 1 to 10 (default 1)',
+      provider:
+        "The host's registry key of the one provider this persona runs on, e.g. anthropic; providers { } for several",
+      lock: 'lock: "reason" — seals the persona against every change at run time (ADR-016)',
+      autonomous:
+        'autonomous: "reason" — the file key of the autonomous mode, which waives controls the risk level requires (ADR-030)',
       skills: 'skills { "..." } block listing what the persona brings',
       constraints:
         'constraints { "..." } block added to the system prompt; "..." -> name binds one to a verify contract, which enforces it',
@@ -303,7 +332,10 @@ function getPropertyDocumentation(
       version: 'Semantic version (e.g., "1.0.0")',
       description: 'Short description published to the registry',
       author: 'Author published to the registry',
+      authorEmail: "Author's address published to the registry",
+      organization: 'Organization published to the registry',
       license: 'License published to the registry',
+      slug: 'Registry slug of the published persona',
       metadata:
         'ARAL manifest metadata; name, version, description, author, license and slug reach the registry',
       identity: 'ARAL: role, mission, domain, seniority — carried, not applied',
@@ -327,17 +359,25 @@ function getPropertyDocumentation(
         'ARAL: auditability — applied: audit_level ("none", "standard", "full") and record_tool_calls decide what the sealed audit log journals (ADR-029); the rest of the section is carried',
       compliance: 'ARAL: profile and claims — documentary',
       training: 'ARAL: fine-tuning readiness — documentary',
+      documentation: 'ARAL: documentation references — documentary',
+      distribution:
+        'ARAL: packaging and channels — documentary; pcl registry publishes independently',
+      examples: 'ARAL: example interactions — documentary',
+      annexes: 'ARAL: annexes — documentary',
     },
+    // A team has no property (E_SEMANTIC_139): these are its clauses.
     team: {
-      name: 'Display name of the team',
-      version: 'Semantic version (e.g., "1.0.0")',
-      metadata: 'Metadata block with category, description, tags, etc.',
       members: 'Array of persona references that are team members',
       primary: 'Primary persona for decision-making',
       merge:
-        'Strategy for merging responses (Primary, Consensus, Voting, etc.)',
-      quorum: 'Required number of members for consensus (e.g., 2/3)',
-      conflict: 'Priority order for conflict resolution',
+        'How member answers become one: primary, consensus, majority, weighted, debate, … or custom(Name)',
+      quorum: 'How many members must answer, required/total (e.g., 2/3)',
+      conflict: 'Precedence when a merge must pick one answer, e.g. A > B',
+      delegate:
+        'delegate { subject: Member } — routes a message whose metadata.topic matches to that member',
+      weights: 'weights { A: 0.6  B: 0.4 } — what merge: weighted weighs',
+      topic: 'The subject merge: debate presents its positions under',
+      timeout: 'The budget of one member attempt, 1ms to 24h (default 30s)',
     },
     workflow: {
       version: 'Semantic version (e.g., "1.0.0"), published to the registry',
@@ -362,12 +402,21 @@ function getPropertyDocumentation(
       request:
         'request { topic, tags, priority } — defaults a route(R) step reads; the caller wins, frozen for the run',
     },
+    // A skill's one property and its members (E_SEMANTIC_140).
     skill: {
-      name: 'Display name of the skill',
-      version: 'Semantic version (e.g., "1.0.0")',
-      category: 'Skill category (Technical, Domain, etc.)',
-      items: 'List of skill items',
-      description: 'Detailed skill description',
+      description:
+        'What the skill adds; carried by pcl skill export and every document',
+      instructions:
+        'Prose a persona composing the skill is told, attributed to the skill',
+      items: 'Expertise labels joined to the composing persona’s skills',
+      category: 'Skill category (technical, domain, …)',
+      tools: 'Tools the fragment needs; composition never widens a tool policy',
+      dependencies: 'Other skills this one is meant to be used with',
+      examples: 'examples: [{ description, code }]',
+      constraints:
+        'constraints { "..." } — added to the composing persona; "..." -> name binds one to a contract',
+      verify:
+        'verify { name: "verifier.id" } — contracts the composing persona gains',
     },
     metadata: {
       category: 'Category classification',

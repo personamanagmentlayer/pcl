@@ -229,64 +229,52 @@ const cli = {
 
 ```pcl
 persona TYPESCRIPT_EXPERT {
+  intent: "Review TypeScript changes"
   description: "Expert in TypeScript development"
-  skills: [
-    "typescript-advanced",
-    "type-system-design",
-    "compiler-api",
+  skills {
+    "typescript-advanced"
+    "type-system-design"
+    "compiler-api"
     "testing-frameworks"
-  ]
-  provider: "anthropic:claude-3-5-sonnet"
+  }
+  tier: deep              // a model class the host maps: createRuntime({ tierModels })
   temperature: 0.7
-  maxTokens: 4096
+  max_tokens: 4096
 }
+
+persona SECURITY_EXPERT { intent: "Find security defects" }
+persona PERFORMANCE_EXPERT { intent: "Find performance defects" }
 ```
+
+A persona property is one something reads (`E_SEMANTIC_138`): `model:` is
+refused — declare `tier` and let the host map it.
 
 ### Team Composition
 
 ```pcl
 team CODE_REVIEW_TEAM {
-  description: "Comprehensive code review team"
-  personas: [
-    TYPESCRIPT_EXPERT,
-    SECURITY_EXPERT,
-    PERFORMANCE_EXPERT
-  ]
-  mergeMode: "consensus"
-  weights: {
-    TYPESCRIPT_EXPERT: 0.5,
-    SECURITY_EXPERT: 0.3,
+  members: [TYPESCRIPT_EXPERT, SECURITY_EXPERT, PERFORMANCE_EXPERT]
+  merge: weighted
+  weights {
+    TYPESCRIPT_EXPERT: 0.5
+    SECURITY_EXPERT: 0.3
     PERFORMANCE_EXPERT: 0.2
   }
 }
 ```
+
+A team has no properties (`E_SEMANTIC_139`): it is `members`, `primary`,
+`merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic` and
+`timeout`, each written once. `personas:`, `mergeMode:`, `description:` and a
+`weights: { … }` property are refused, naming the clause that works.
 
 ### Workflow Orchestration
 
 ```pcl
 workflow CODE_REVIEW_WORKFLOW {
   description: "Automated code review process"
-
-  step ANALYZE {
-    persona: TYPESCRIPT_EXPERT
-    input: file("src/components/Button.tsx")
-    output: "analysis"
-  }
-
-  step SECURITY_CHECK {
-    persona: SECURITY_EXPERT
-    input: $analysis
-    output: "security_report"
-  }
-
-  step FINAL_REVIEW {
-    team: CODE_REVIEW_TEAM
-    input: {
-      analysis: $analysis,
-      security: $security_report
-    }
-    output: "final_verdict"
-  }
+  steps: TYPESCRIPT_EXPERT -> SECURITY_EXPERT -> CODE_REVIEW_TEAM
+  timeout: 5m
 }
 ```
 
@@ -294,21 +282,24 @@ workflow CODE_REVIEW_WORKFLOW {
 
 ```pcl
 skill RUST_EXPERT {
-  name: "rust-expert"
-  version: "1.0.0"
-  category: "languages"
   description: "Expert in Rust programming"
-
-  capabilities: [
+  category: "languages"
+  items: [
     "memory-safety",
     "concurrency",
     "zero-cost-abstractions",
     "trait-system"
   ]
-
+  instructions: "Prefer ownership over shared state; justify every unsafe block."
   tools: ["Read", "Write", "Execute", "Debug"]
 }
+
+persona RUST_REVIEWER requires(RUST_EXPERT) { intent: "Review Rust changes" }
 ```
+
+A skill is its members and one property, `description` (`E_SEMANTIC_140`).
+`name` is the identifier; `version`, `author` and `license` are SKILL.md
+frontmatter, with no `.pcl` spelling.
 
 ## Anti-Patterns
 

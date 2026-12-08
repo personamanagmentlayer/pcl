@@ -151,7 +151,7 @@ describe.each(PAGES)('%s', (relative) => {
 
 describe('the counter-example in SYNTAX.md', () => {
   it('still shows a shape the compiler reports', () => {
-    // The page claims `config:` and `prompts:` compile and apply nothing.
+    // The page claims `config:` and `prompts:` are refused, naming each.
     // If that stopped being true, the warning on the page would be the stale
     // part — so the claim is checked, not only the working examples.
     const blocks = snippets(
@@ -165,8 +165,11 @@ describe('the counter-example in SYNTAX.md', () => {
     const result = analyze(parsed.value.program);
     if (!result.ok) throw new Error('analyze() is expected to return Ok');
 
-    const reported = result.value.warnings.map((w) => w.message).join('\n');
-    expect(reported).toContain("'config'");
-    expect(reported).toContain("'prompts'");
+    const reported = result.value.errors
+      .filter((e) => e.code === 'E_SEMANTIC_138')
+      .map((e) => e.message)
+      .join('\n');
+    expect(reported).toContain('"config"');
+    expect(reported).toContain('"prompts"');
   });
 });

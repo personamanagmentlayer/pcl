@@ -19,11 +19,22 @@
  */
 
 import type * as AST from '../../ast';
+import { unfoldedNamedValue } from '../../ast';
+import { CONDITION_FUNCTION_NAMES } from '../../types';
 import { WorkflowConfigurationError } from './errors';
 
 export type ConditionContext = Readonly<Record<string, unknown>>;
 
-const FUNCTIONS: Readonly<Record<string, (args: unknown[]) => unknown>> = {
+type ConditionFunction = (typeof CONDITION_FUNCTION_NAMES)[number];
+
+/**
+ * Keyed by the closed list `src/types` declares — the list a constant may
+ * not be named after (ADR-042 D3) — so a function added here and not there,
+ * or the reverse, does not compile.
+ */
+const FUNCTIONS: Readonly<
+  Record<ConditionFunction, (args: unknown[]) => unknown>
+> = {
   length: ([value]) =>
     typeof value === 'string' || Array.isArray(value) ? value.length : 0,
   isEmpty: ([value]) =>
@@ -97,8 +108,23 @@ export class ExpressionEvaluator {
         }
       }
 
+      // Folded by `Runtime.load` into the literal each names (ADR-042 D5): one
+      // reaching here was never folded, and is refused rather than read.
+      case 'TemplateLiteral':
+      case 'PathExpression':
+        throw new WorkflowConfigurationError(
+          unfoldedNamedValue(`${expr.kind} in a ${position} condition`).message
+        );
+
       case 'MemberExpression': {
         const member = expr as AST.MemberExpression;
+        // `Runtime.load` replaces `Review::Channel.Email` by its literal
+        // (ADR-041 A5): a path reaching here was never resolved.
+        if (member.object.kind === 'QualifiedIdentifier') {
+          throw new WorkflowConfigurationError(
+            `Unresolved path '${member.object.parts.map((part) => part.name).join('::')}.${member.property.name}' in a ${position} condition: the program was not loaded through resolveNamedValues`
+          );
+        }
         const object = this.evaluate(member.object, context, position);
         if (object === null || object === undefined) return null;
         const property = member.property.name;
@@ -116,7 +142,7 @@ export class ExpressionEvaluator {
             : null;
         const fn =
           name !== null && Object.prototype.hasOwnProperty.call(FUNCTIONS, name)
-            ? FUNCTIONS[name]
+            ? FUNCTIONS[name as ConditionFunction]
             : null;
         if (!fn) {
           throw unsupported(

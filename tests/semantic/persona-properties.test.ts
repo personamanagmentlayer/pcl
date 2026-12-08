@@ -43,31 +43,39 @@ const headlines = (diagnostics: readonly PCLError[]) =>
 
 describe('Persona properties', () => {
   describe('properties nothing reads', () => {
-    it('reports a property the runtime does not apply', () => {
+    // A warning until 2026-12-07: the property compiled, and no target
+    // carried it — every export dropped it. It is refused now
+    // (E_SEMANTIC_138); tests/semantic/persona-property-vocabulary.test.ts
+    // holds the spans and the did-you-mean.
+    it('refuses a property nothing reads', () => {
       const { errors, warnings } = persona('  seniority: "principal"');
 
-      expect(errors).toEqual([]);
-      expect(codes(warnings)).toEqual([
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
       ]);
-      expect(headlines(warnings)[0]).toContain(
-        "'seniority' is not read by the runtime or published to the registry"
+      expect(headlines(errors)[0]).toContain(
+        'declares "seniority", which nothing reads'
       );
+      expect(warnings).toEqual([]);
     });
 
-    it('names both consumers, so the author knows where to look', () => {
-      const { warnings } = persona('  autonomy_profile: "high"');
+    it('names every kind of consumer, so the author knows where to look', () => {
+      const { errors } = persona('  autonomy_profile: "high"');
 
-      expect(warnings[0].message).toContain('The runtime applies');
-      expect(warnings[0].message).toContain('the registry publishes');
+      expect(errors[0]!.message).toContain('a setting the runtime applies');
+      expect(errors[0]!.message).toContain('registry metadata');
+      expect(errors[0]!.message).toContain('an interface it implements');
     });
 
-    it('reports every unread property, not just the first', () => {
-      const { warnings } = persona(
+    it('refuses every unread property, not just the first', () => {
+      const { errors } = persona(
         '  intent: "x"\n  seniority: "principal"\n  archetype: "architect"'
       );
 
-      expect(warnings).toHaveLength(2);
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+      ]);
     });
 
     it('stays quiet on what the runtime applies', () => {
@@ -104,41 +112,28 @@ describe('Persona properties', () => {
       expect(warnings).toEqual([]);
     });
 
-    it('stays quiet on a field a constraint verifies against', () => {
-      // The analyzer reads it even though the runtime does not.
-      const { warnings } = persona(
+    // A constraint compared the field's literal with a literal: it checked a
+    // value nothing else reads, so it no longer makes the field one.
+    it('refuses a field only a constraint reads', () => {
+      const { errors } = persona(
         '  style: "terse"\n  constraints { style == "terse" }'
       );
 
-      expect(codes(warnings)).not.toContain(
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
-      );
-    });
-
-    it('still reports a field no constraint mentions', () => {
-      const { warnings } = persona(
-        '  style: "terse"\n  cadence: "slow"\n  constraints { style == "terse" }'
-      );
-
-      expect(headlines(warnings)).toContainEqual(
-        expect.stringContaining("'cadence' is not read")
-      );
-      expect(headlines(warnings)).not.toContainEqual(
-        expect.stringContaining("'style' is not read")
-      );
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+      ]);
     });
 
     // A typed field with no value was "a field a host supplies", and nothing
-    // supplies or reads one. It follows the rule a property with a value
-    // follows: an unknown key is not read; a key the runtime reads gets
-    // nothing from a type, and is refused.
-    it('reports a typed field with no value as not read', () => {
+    // supplies or reads one: refused by name like any unread key, and a key
+    // the runtime reads gets nothing from a type either.
+    it('refuses a typed field with no value', () => {
       const { errors, warnings } = persona('  budget: Int');
 
-      expect(errors).toEqual([]);
-      expect(codes(warnings)).toEqual([
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
       ]);
+      expect(warnings).toEqual([]);
     });
 
     it.each(['temperature: Float', 'maxTokens: Int', 'version: String'])(
@@ -221,15 +216,14 @@ describe('Persona properties', () => {
       expect(errors).toEqual([]);
     });
 
-    it('catches an uppercase value read as a type', () => {
+    it('reads an uppercase value as the value it is (ADR-042 D3)', () => {
       // `ADR`, `RFC`, `PRD` and `C4` are output formats whose name is
-      // uppercase; unquoted, the parser reads them as a type reference and the
-      // setting would never reach the runtime.
+      // uppercase. Unquoted, the parser used to read them as a type reference
+      // and the analyzer refused the setting; in a persona body a bare name
+      // with no `=` is now always a value, so the setting is the format.
       const { errors } = persona('  output_format: ADR');
 
-      expect(codes(errors)).toContain(ErrorCode.SEMANTIC_TYPE_MISMATCH);
-      expect(errors[0].message).toContain('declares a field of type ADR');
-      expect(errors[0].message).toContain('output_format: "ADR"');
+      expect(errors).toEqual([]);
     });
 
     it('accepts the quoted form of an uppercase value', () => {

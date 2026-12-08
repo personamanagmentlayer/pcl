@@ -90,7 +90,10 @@ describe('Code Generation Edge Cases', () => {
     });
 
     it('should handle template literals', () => {
-      const input = 'persona Test { msg: `Hello ${name}!` }';
+      // `description`: a persona property is one something reads (E_SEMANTIC_138).
+      // `${name}` reads a constant (ADR-042): it is declared.
+      const input =
+        'const name = "World"\npersona Test { description: `Hello ${name}!` }';
       const parseResult = parse(input);
       expect(diagnosticsOf(parseResult)).toEqual([]);
 
@@ -110,8 +113,11 @@ describe('Code Generation Edge Cases', () => {
 
   describe('Code Optimization', () => {
     it('should optimize constant folding', () => {
+      // Interface-declared: a persona property is one something reads.
       const input = `
-      persona Test {
+      interface Folded { value?: Int
+        result?: Int }
+      persona Test implements Folded {
         value: 2 + 3 * 4
         result: 100 / 10 - 5
       }`;
@@ -584,7 +590,7 @@ describe('Code Generation Edge Cases', () => {
       const input = `
       persona Test {
         intent: "test"
-        value: -undefined_symbol
+        description: -undefined_symbol
       }`;
       const parseResult = parse(input);
       expect(diagnosticsOf(parseResult)).toEqual([]);
@@ -593,7 +599,7 @@ describe('Code Generation Edge Cases', () => {
       expect(diagnosticsOf(analyze(parseResult.value.program))).toEqual([
         {
           code: 'E_TYPE_002',
-          at: '4:17',
+          at: '4:23',
           message: 'Unknown identifier: undefined_symbol',
         },
       ]);
@@ -643,7 +649,10 @@ describe('Code Generation Edge Cases', () => {
 
   describe('Performance', () => {
     it('should handle large persona definitions efficiently', () => {
-      let input = 'persona Large {\n';
+      // Each property declared by an interface: one something reads.
+      const names = Array.from({ length: 100 }, (_, i) => `prop${i}`);
+      let input = `interface Wide { ${names.map((n) => `${n}: String`).join('\n  ')} }\n`;
+      input += 'persona Large implements Wide {\n';
       for (let i = 0; i < 100; i++) {
         input += `  prop${i}: "value${i}"\n`;
       }

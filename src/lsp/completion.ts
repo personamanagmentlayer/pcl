@@ -26,6 +26,9 @@ import {
 import { CompletionContext, SymbolInfo } from './completion-types';
 import { accessCompletions } from './access-assist';
 import { inheritedFnCompletions } from './capability-assist';
+import { enumMemberCompletions } from './enum-assist';
+import { moduleMemberCompletions } from './scope-assist';
+import { templateCompletions } from './named-value-assist';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { implementationsFrom } from '../capabilities/analysis-resolver';
@@ -127,6 +130,33 @@ export class CompletionProvider {
         const hooks = hookCompletions(context.declarationType);
         if (hooks !== null) return hooks;
       }
+
+      // After `Review::`: what that module offers from here — its exports, or
+      // every member when the cursor is inside it (ADR-041 D12).
+      const offset = document.offsetAt(position);
+      const scoped = moduleMemberCompletions(
+        docInfo?.ast,
+        text.slice(0, offset),
+        offset
+      );
+      if (scoped !== null) return scoped;
+
+      // After `${`: the constants and enums visible here (ADR-042 D10).
+      const substitutions = templateCompletions(
+        docInfo?.ast,
+        text.slice(0, offset),
+        offset
+      );
+      if (substitutions !== null) return substitutions;
+
+      // After `Channel.` or `Review::Channel.`: the members of the enum the
+      // analyzer reads there, and only those (ADR-041 A8).
+      const members = enumMemberCompletions(
+        docInfo?.ast,
+        context.lineText.slice(0, position.character),
+        offset
+      );
+      if (members !== null) return members;
 
       // Collect completion items
       const items: CompletionItem[] = [];

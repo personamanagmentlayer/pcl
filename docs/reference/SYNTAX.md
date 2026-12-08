@@ -91,7 +91,8 @@ A persona's system prompt is **built** from what it declares. There is no key
 that carries prompt text, and model settings are top-level properties:
 
 ```pcl
-// ⛔ compiles, applies nothing — both keys are reported as unread
+// ⛔ refused — neither is a persona property (E_SEMANTIC_138): it used to
+// compile with a warning and reach no target
 persona Wrong {
   config:  { model: "claude-sonnet-4", temperature: 0.3 }
   prompts: { system: """You are an expert reviewer.""" }
@@ -297,7 +298,7 @@ This section exists because the page it replaces taught several of these.
 | `try` / `catch`          | failure is declarative: `on_failure: fail \| escalate(P, N) \| fallback` (ADR-003)                                                                                                                                                                          |
 | `if` / `else` statements | a workflow `when:` precondition, an `if <condition> then A else B` step, `\|` choice, `gate()`                                                                                                                                                              |
 | `fn` with a body         | a `fn` is a signature, and its code is a file in the project's `capabilities/` folder (`E_SEMANTIC_060`); a `capability` is the same declaration implemented by the host (ADR-013, ADR-026). See [Declared capabilities](LANGUAGE.md#declared-capabilities) |
-| `let` / `const` / `var`  | no declaration reads a variable (`E_SEMANTIC_064`); write the value where it is used                                                                                                                                                                        |
+| `let` / `var`            | a reassignable binding (`E_SEMANTIC_063`): write `const Name = …` — a value fixed at compile time and read by name, never reassigned. See [Named values](LANGUAGE.md#named-values-const)                                                                    |
 | A command or path to run | a `.pcl` file never names something to execute. `gate: "npm test"` was rejected for exactly this                                                                                                                                                            |
 | Unbounded loops          | every iterative construct carries a bound                                                                                                                                                                                                                   |
 | Decorators `@name`       | nothing reads an annotation (`E_SEMANTIC_124`); a property carries what a consumer reads. `@onActivate(capability)` is a hook, a member of its own                                                                                                          |

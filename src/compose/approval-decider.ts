@@ -223,7 +223,7 @@ export function agentDesignationsIn(
       }
     } else if (unwrapped.kind === 'ModuleDeclaration') {
       const module = unwrapped as AST.ModuleDeclaration;
-      const name = module.id.parts.map((part) => part.name).join('::');
+      const name = module.id.name;
       out.push(...agentDesignationsIn(module.body, qualify(name)));
     }
   }

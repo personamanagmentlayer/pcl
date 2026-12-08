@@ -16,10 +16,7 @@ import {
   desugarCapabilities,
   lookupsFromProgram,
 } from '../compose/capability-desugar';
-import {
-  canonicalType,
-  implementationKey,
-} from '../compose/capability-identity';
+import { canonicalType } from '../compose/capability-identity';
 import {
   resolveEffectivePersona,
   type EffectiveCapability,
@@ -183,6 +180,6 @@ export function inheritedFnCompletions(
     .map((capability) => ({
       label: `fn ${capability.tool}`,
       insertText: signatureSource(capability.declaration!),
-      detail: `redefine ${implementationKey(capability.declaration!)} (from ${capability.from.kind} ${capability.from.name})`,
+      detail: `redefine ${capability.key} (from ${capability.from.kind} ${capability.from.name})`,
     }));
 }

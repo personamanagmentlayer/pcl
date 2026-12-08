@@ -18,6 +18,7 @@
 
 import { parse as parseYAML } from 'yaml';
 import { parse } from '../../src/parser';
+import { analyze } from '../../src/semantic';
 import { canRoundTrip, parseSource, unwritableMembers } from '../../src/loader';
 import {
   collectGenerationContext,
@@ -508,21 +509,17 @@ persona Worker {
   });
 });
 
-describe('a property the document schema cannot read', () => {
+describe('a property outside the vocabulary, in a document', () => {
   /**
-   * The `.pcl` grammar is looser than the document schema:
-   * `PersonaMember ::= Assignment` lets a persona declare any property, and the
-   * analyzer keeps it with a warning saying to remove it or keep it knowingly
-   * as documentation. The document reader has a closed key list and refuses
-   * what it does not know — deliberately, so the schema never depends on
-   * guesswork.
+   * `examples/personas/simple-assistant.pcl` once exported to JSON and failed
+   * to re-read (four E_PARSE_011), for a source that checked clean; the writer
+   * then dropped such properties and named them in `unwritableMembers`. Both
+   * were losses: `provider:` — applied since ADR-023 — was among them.
    *
-   * Writing such a property therefore produced a document PCL refuses:
-   * `examples/personas/simple-assistant.pcl`, the file the getting-started path
-   * opens with, exported to JSON and failed to re-read with four E_PARSE_011
-   * errors, for a source that checks clean. The two sides meet in the writer
-   * now: the property is not written, and `unwritableMembers` names it exactly
-   * as it names a method or a hook.
+   * Now a property nothing reads does not compile (E_SEMANTIC_138), `provider`
+   * is a document key, and an AST that skipped the analyzer is still written in
+   * full — under `properties:` — so the refusal travels with the document
+   * instead of the property vanishing from it.
    */
   const CUSTOM = `
 persona Worker {
@@ -533,35 +530,41 @@ persona Worker {
 }
 `;
 
-  it('is not written to a document that could not read it back', () => {
-    const emitted = generateJSON(programOf(CUSTOM));
+  it('writes provider as the key the reader reads, and the rest as source', () => {
+    const emitted = JSON.parse(generateJSON(programOf(CUSTOM))) as {
+      personas: { Worker: Record<string, unknown> };
+    };
 
-    expect(emitted).not.toContain('provider');
-    expect(emitted).not.toContain('model');
-    expect(emitted).not.toContain('config');
-    // What the schema does know is still there.
-    expect(emitted).toContain('"intent": "work"');
+    expect(emitted.personas.Worker).toEqual({
+      intent: 'work',
+      provider: 'claude',
+      properties: {
+        model: '"claude-sonnet-4.5"',
+        config: '{ retries: 3 }',
+      },
+    });
   });
 
-  it('is named by unwritableMembers, so the loss is reported and not silent', () => {
+  it('loses nothing, so nothing is reported as lost', () => {
     const persona = personaNamed(programOf(CUSTOM), 'Worker');
 
-    expect(unwritableMembers(persona)).toEqual([
-      'property provider',
-      'property model',
-      'property config',
-    ]);
-    expect(canRoundTrip(persona)).toBe(false);
+    expect(unwritableMembers(persona)).toEqual([]);
+    expect(canRoundTrip(persona)).toBe(true);
   });
 
-  it('leaves a document the reader accepts, which is the point', () => {
+  it('re-reads to the same persona, which the analyzer refuses as the source', () => {
     const reread = parseSource(generateJSON(programOf(CUSTOM)), {
       file: 'program.json',
     });
     if (!reread.ok) throw new Error('parseSource is expected to return Ok');
-
     expect(reread.value.errors).toEqual([]);
-    expect(reread.value.program.statements).toHaveLength(1);
+
+    const analysis = analyze(reread.value.program);
+    if (!analysis.ok) throw new Error('analyze is expected to return Ok');
+    expect(analysis.value.errors.map((error) => error.code)).toEqual([
+      'E_SEMANTIC_138',
+      'E_SEMANTIC_138',
+    ]);
   });
 
   it('keeps every ARAL section and discriminator writable', () => {
@@ -611,29 +614,50 @@ workflow W { steps: if (${condition}) then A else B }
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('a declaration inside a module', () => {
+  // `module std::core` is refused now (E_SEMANTIC_136): modules nest, and a
+  // member runs under its path (ADR-041 D7, D3).
   const MODULE = `
-module std::core {
-  persona Helper { intent: "help" }
-  skill Careful { instructions: "verify" }
+module std {
+  export module core {
+    export persona Helper { intent: "help" }
+    export skill Careful { instructions: "verify" }
+  }
 }
 persona Top { intent: "top" }
 `;
 
-  it('is indexed by the generation context, under both names', () => {
-    // So inheritance and composition across a module boundary resolve.
+  it('is indexed by the generation context under its canonical key only', () => {
+    // A bare alias let `Top` and `Review::Top` overwrite each other, and let
+    // a target resolve `extends Helper` that the analyzer refuses (ADR-041
+    // D4, scenario 29).
     const context = collectGenerationContext(programOf(MODULE));
 
     expect([...context.personas.keys()].sort()).toEqual(
-      ['Helper', 'Top', 'std::core::Helper'].sort()
+      ['Top', 'std::core::Helper'].sort()
     );
-    expect([...context.skills.keys()].sort()).toEqual(
-      ['Careful', 'std::core::Careful'].sort()
+    expect([...context.skills.keys()]).toEqual(['std::core::Careful']);
+  });
+
+  it('keeps a top-level declaration and a module member of one name apart', () => {
+    const context = collectGenerationContext(
+      programOf(`
+persona Critic { intent: "top" }
+module Review { persona Critic { intent: "inner" } }
+`)
     );
+
+    expect(context.personas.get('Critic')?.body.members).not.toEqual(
+      context.personas.get('Review::Critic')?.body.members
+    );
+    expect([...context.personas.keys()].sort()).toEqual([
+      'Critic',
+      'Review::Critic',
+    ]);
   });
 
   it('resolves a parent declared inside a module', () => {
     const program = programOf(`
-module std::core { persona Base { intent: "base" tone: formal } }
+module std { export module core { export persona Base { intent: "base" tone: formal } } }
 persona Child extends std::core::Base { intent: "child" }
 `);
 
@@ -647,25 +671,13 @@ persona Child extends std::core::Base { intent: "child" }
   });
 
   /**
-   * …but is emitted by no target.
-   *
-   * `ModuleDeclaration` appears in `src/codegen/index.ts` exactly once, in
-   * `collectGenerationContext`. Every target's top-level loop switches on the
-   * statement kind and has no case for it, so a persona, skill, team, workflow
-   * or capability declared inside `module X { }` is absent from all five
-   * artefacts — and a file whose declarations are all namespaced generates an
-   * empty document, with no diagnostic.
-   *
-   * Pinned rather than fixed: the fix needs a decision this suite cannot take
-   * on its own. A namespaced persona has to be written under *some* key, and
-   * `std::core::Helper` is not an identifier the document reader accepts, so
-   * emitting module members would break the ADR-006 D6 fixed point that
-   * `document-fixed-point.test.ts` now enforces. The document spelling of a
-   * namespace is a language decision; this test records the loss until it is
-   * taken, and will fail the moment a target starts emitting modules — which is
-   * the point.
+   * Every target emits a module's members (ADR-041 D10, D11, scenario 26).
+   * Until ADR-041 none did: each target's loop had no case for a module, so a
+   * namespaced declaration was absent from all five artefacts. JSON and YAML
+   * write it under `modules:`, TypeScript names it `std$core$Helper…`, and
+   * Markdown titles it `std::core::Helper`.
    */
-  it('is in no artefact, which is a recorded defect and not a decision', () => {
+  it('is in every artefact', () => {
     const program = programOf(MODULE);
 
     for (const emitted of [
@@ -675,18 +687,36 @@ persona Child extends std::core::Base { intent: "child" }
       generateMarkdown(program),
     ]) {
       expect(emitted).toContain('Top');
-      expect(emitted).not.toContain('Helper');
-      expect(emitted).not.toContain('Careful');
+      expect(emitted).toContain('Helper');
     }
+    // A skill is emitted by the targets that carry skills at all; the
+    // TypeScript target composes it into the persona that requires it.
+    for (const emitted of [
+      generateJSON(program),
+      generateYAML(program),
+      generateMarkdown(program),
+    ]) {
+      expect(emitted).toContain('Careful');
+    }
+    expect(generateTypeScript(program)).toContain(
+      'export class std$core$HelperPersona'
+    );
+    expect(generateMarkdown(program)).toContain('### std::core::Helper');
   });
 
-  it('produces a document with nothing in it when every persona is namespaced', () => {
+  it('produces a document whose modules section holds them', () => {
     const document = JSON.parse(
       generateJSON(programOf('module m { persona Only { intent: "o" } }'))
     ) as Record<string, unknown>;
 
-    // No `personas` key at all — the empty-object cleanup removes it.
-    expect(Object.keys(document).sort()).toEqual(['$schema', 'version']);
+    expect(Object.keys(document).sort()).toEqual([
+      '$schema',
+      'modules',
+      'version',
+    ]);
+    expect(document.modules).toEqual({
+      m: { personas: { Only: { intent: 'o' } } },
+    });
   });
 });
 

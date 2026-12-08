@@ -40,7 +40,8 @@
 
 import * as AST from '../ast';
 import type { ComparisonOp, ErrorCodeType, PCLError, Span } from '../types';
-import { ErrorCode } from '../types';
+import { ErrorCode, REGISTRY_METADATA_KEYS } from '../types';
+import { parse } from '../parser';
 import {
   ARAL_DISCRIMINATORS,
   isAralDiscriminator,
@@ -59,9 +60,12 @@ import {
   CAPABILITY_LIST_KEY,
   CONSTRAINT_BLOCK_KEY,
   DISPLAY_NAME_KEY,
+  PROPERTY_SOURCE_KEY,
   entry,
   field,
 } from './document';
+import { readConstants, readTemplate } from './named-value-builder';
+import { respan } from './workflow-builder';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              THE PCL-NATIVE SCHEMA
@@ -82,6 +86,7 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'tone',
   'depth',
   'verbosity',
+  'context',
   'output_format',
   'temperature',
   'max_tokens',
@@ -95,6 +100,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'on_stream',
   'capabilities',
   'max_capability_rounds',
+  // ADR-023: the one-source spelling of `providers { }`.
+  'provider',
   'providers',
   'access',
   'approval',
@@ -103,14 +110,20 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'cache',
   'lock',
   'hooks',
+  // ADR-042 D8: the persona's constants, each as PCL source.
+  'constants',
   // ADR-030: the level, and the file's key of the autonomous mode.
   'risk',
   'autonomous',
+  // The registry metadata `pcl registry create` publishes; `name` is the
+  // persona's identity in a document, so its display name is DISPLAY_NAME_KEY.
+  ...REGISTRY_METADATA_KEYS,
   // The document-only spellings a `constraints` / `capabilities` collision
   // moves the PCL construct to, so the reader accepts what the writer emits.
   CONSTRAINT_BLOCK_KEY,
   CAPABILITY_LIST_KEY,
   DISPLAY_NAME_KEY,
+  PROPERTY_SOURCE_KEY,
 ];
 
 /** Native keys whose value is a plain scalar property of the persona. */
@@ -122,13 +135,27 @@ const SCALAR_KEYS: ReadonlyMap<
   ['tone', 'word'],
   ['depth', 'word'],
   ['verbosity', 'word'],
+  ['context', 'word'],
   ['output_format', 'word'],
   ['temperature', 'number'],
   ['max_tokens', 'number'],
   ['tier', 'word'],
   ['prompt_cache', 'boolean'],
   ['max_capability_rounds', 'number'],
+  ...REGISTRY_METADATA_KEYS.map((key) => [key, 'string'] as const),
 ]);
+
+/**
+ * Native keys read back as a persona **property** with a plain value — what the
+ * writer may put at the top level. Every other property travels under
+ * `properties:` as PCL source.
+ */
+export const PLAIN_PROPERTY_KEYS: readonly string[] = [
+  ...SCALAR_KEYS.keys(),
+  'provider',
+  'lock',
+  'autonomous',
+];
 
 const COMPARISON_OPERATORS: readonly string[] = [
   '==',
@@ -450,6 +477,11 @@ class PersonaBuilder {
         // grammar produces so the analyzer holds it to a `.pcl`'s rules.
         this.members.push(...buildHooks(value, this.errors));
         return;
+      case 'constants':
+        // ADR-042 D8: `constants: { language: '"Python"' }`, each the source
+        // a `.pcl` writes after `const name =` — `override` included.
+        this.members.push(...readConstants(value, 'constants', this.errors));
+        return;
       case 'risk': {
         // ADR-030: read into the node the grammar produces, so the analyzer
         // holds a document's level to the rules a `.pcl` level is held to.
@@ -457,6 +489,26 @@ class PersonaBuilder {
         if (risk) this.members.push(risk);
         return;
       }
+      case 'provider': {
+        // A registry key: `anthropic` is a word in `.pcl`, `"azure-openai"`
+        // a string, and the analyzer reads both (ADR-023).
+        if (value.kind === 'scalar' && typeof value.value === 'string') {
+          const word = toIdentifier(value.value) === value.value;
+          const expression = this.scalarProperty(
+            key,
+            value,
+            word ? 'word' : 'string'
+          );
+          if (expression)
+            this.members.push(this.property(key, expression, keySpan));
+          return;
+        }
+        this.errorType(key, 'a provider name', value);
+        return;
+      }
+      case PROPERTY_SOURCE_KEY:
+        this.readPropertySources(value);
+        return;
       case 'autonomous': {
         // ADR-030 D24: a reason string, as in `.pcl` — never a boolean, so
         // the key cannot be turned without saying why.
@@ -689,6 +741,9 @@ class PersonaBuilder {
   private constraintEntry(item: DocMap): AST.ConstraintItem | null {
     const text = field(item, 'text');
     const fieldName = field(item, 'field');
+    if (field(item, 'template') !== undefined) {
+      return this.templateConstraint(item);
+    }
 
     if (text !== undefined && fieldName !== undefined) {
       this.error(
@@ -711,6 +766,47 @@ class PersonaBuilder {
       'Write { text: "…" } or { text: "…", contract: name } or { field: temperature, op: "<=", value: 1.0 }'
     );
     return null;
+  }
+
+  /** `{ template: "…" [, contract: name] }` — a template constraint (ADR-042 D8). */
+  private templateConstraint(item: DocMap): AST.ConstraintItem | null {
+    this.rejectUnknown(item, ['template', 'contract'], 'a template constraint');
+    const contractValue = field(item, 'contract');
+    const body: DocMap = {
+      ...item,
+      entries: item.entries.filter((entry) => entry.key === 'template'),
+    };
+    const template = readTemplate(body, 'constraints[]', this.errors);
+    if (template === null) return null;
+    if (contractValue === undefined) {
+      return {
+        kind: 'TemplateConstraint',
+        template,
+        contract: null,
+        span: item.span,
+      };
+    }
+    const name = this.asString(contractValue, 'constraints[].contract');
+    const identifier = name === null ? null : toIdentifier(name);
+    if (identifier === null) {
+      this.error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        `"${name ?? ''}" cannot name a contract`,
+        contractValue.span,
+        'A contract name is an identifier declared in the verify block, e.g. secrets'
+      );
+      return null;
+    }
+    return {
+      kind: 'TemplateConstraint',
+      template,
+      contract: {
+        kind: 'Identifier',
+        name: identifier,
+        span: contractValue.span,
+      },
+      span: item.span,
+    };
   }
 
   private proseConstraint(
@@ -1366,6 +1462,46 @@ class PersonaBuilder {
     };
   }
 
+  /**
+   * `properties: { score: "Int = 3", channel: "Channel.Email" }` — each entry
+   * the property's PCL source after the colon, read through the parser and
+   * never evaluated, as an interface's property types are. What it declares is
+   * then held by the analyzer to the persona vocabulary (`E_SEMANTIC_138`).
+   */
+  private readPropertySources(value: DocValue): void {
+    if (value.kind !== 'map') {
+      this.errorType(
+        PROPERTY_SOURCE_KEY,
+        'a mapping of name to PCL source',
+        value
+      );
+      return;
+    }
+    for (const item of value.entries) {
+      const text =
+        item.value.kind === 'scalar' && typeof item.value.value === 'string'
+          ? item.value.value.trim()
+          : null;
+      const declared =
+        toIdentifier(item.key) === item.key && text !== null && text !== ''
+          ? propertyFromSource(item.key, text)
+          : null;
+      if (declared === null) {
+        this.error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          `"${PROPERTY_SOURCE_KEY}.${item.key}" is not a property's PCL source`,
+          item.value.span,
+          `Write the source after the colon as a string, e.g. ${PROPERTY_SOURCE_KEY}: { score: "3" } or { level: "Int = 3" }`
+        );
+        continue;
+      }
+      this.members.push({
+        ...respan(declared, item.value.span),
+        name: { kind: 'Identifier', name: item.key, span: item.keySpan },
+      });
+    }
+  }
+
   private schemaLabel(): string {
     return this.schema === 'aral' ? 'aral.persona.v1' : 'PCL-native';
   }
@@ -1413,6 +1549,32 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export function toIdentifier(text: string): string | null {
   return IDENTIFIER.test(text) ? text : null;
+}
+
+/**
+ * One persona property from its source after the colon, or null when the text
+ * is not exactly one plain property — a decorator, a modifier or a second
+ * member smuggled into the string is refused, not read.
+ */
+function propertyFromSource(
+  name: string,
+  text: string
+): AST.PropertyDeclaration | null {
+  const parsed = parse(`persona __Document {\n${name}: ${text}\n}`);
+  if (!parsed.ok || parsed.value.errors.length > 0) return null;
+  const [only, ...rest] = parsed.value.program.statements;
+  if (rest.length > 0 || only?.kind !== 'PersonaDeclaration') return null;
+  const [member, ...others] = (only as AST.PersonaDeclaration).body.members;
+  if (others.length > 0 || member?.kind !== 'PropertyDeclaration') return null;
+  const property = member as AST.PropertyDeclaration;
+  if (
+    property.name.name !== name ||
+    property.decorators.length > 0 ||
+    property.modifiers.length > 0
+  ) {
+    return null;
+  }
+  return property;
 }
 
 /** Exported for the round-trip writers of ADR-006 D6. */

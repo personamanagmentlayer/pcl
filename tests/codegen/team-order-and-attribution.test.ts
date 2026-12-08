@@ -470,7 +470,12 @@ describe('every target applies the composition it names', () => {
 
     expect(emitted).toContain('// Composes: Careful');
     expect(emitted).toContain('skills: ["' + ITEM + '"],');
-    expect(emitted).toContain('constraints: ["' + SENTENCE + '"],');
+    // The runtime's PersonaConstraint, contract and origin included: the
+    // config `Runtime.load` builds, by the same composition.
+    expect(emitted).toContain(
+      `constraints: [{"text":"${SENTENCE}","contract":"honest","from":"Careful","kind":"rule"}],`
+    );
+    expect(emitted).toContain('composedFrom: ["Careful"],');
   });
 
   it('Markdown attributes each contribution to the fragment it came from', () => {
@@ -505,7 +510,7 @@ persona Child extends Base { intent: "child" }
 `;
 
     expect(generateTypeScript(programOf(inherited))).toContain(
-      'constraints: ["cite what you checked"],'
+      '"text":"cite what you checked","contract":"honest"'
     );
     expect(generateMarkdown(programOf(inherited))).toContain(
       'cite what you checked'
@@ -514,14 +519,18 @@ persona Child extends Base { intent: "child" }
 
   it('invents nothing when the fragment cannot be seen', () => {
     // A persona naming a fragment the program does not declare is the
-    // analyzer's to refuse, not the writer's to fill in.
+    // analyzer's to refuse, not the writer's to fill in. The document keeps
+    // the reference; the TypeScript config — the persona `Runtime.load` would
+    // build — is refused as `Runtime.load` refuses it, rather than written as a
+    // persona composed of nothing.
     const dangling = programOf(
       'persona Lonely requires(Missing) { intent: "x" }'
     );
 
     expect(generateJSON(dangling)).toContain('Missing');
-    expect(generateTypeScript(dangling)).toContain('// Composes: Missing');
-    expect(generateTypeScript(dangling)).toContain('constraints: [],');
+    expect(() => generateTypeScript(dangling)).toThrow(
+      /requires skill "Missing", which is not declared/
+    );
   });
 });
 

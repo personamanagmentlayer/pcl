@@ -171,7 +171,7 @@ describe('pcl run', () => {
   it('fails on warnings with --strict', async () => {
     const file = write(
       'warn.pcl',
-      `persona Writer {\n  intent: "Write"\n  model: "x"\n}\nworkflow W {\n  steps: Writer\n}\n`
+      `persona Writer {\n  intent: "Write"\n  temperature: 0.1 + 0.1\n}\nworkflow W {\n  steps: Writer\n}\n`
     );
     expect(await runCommand(file, { strict: true }, deps({}))).toBe(
       RUN_EXIT.FAILED
@@ -193,7 +193,7 @@ describe('pcl run', () => {
   it('renders a diagnostic once, not once per renderer', async () => {
     const file = write(
       'once.pcl',
-      `persona Writer {\n  intent: "Write"\n  model: "x"\n}\nworkflow W {\n  steps: Writer\n}\n`
+      `persona Writer {\n  intent: "Write"\n  temperature: 0.1 + 0.1\n}\nworkflow W {\n  steps: Writer\n}\n`
     );
 
     await runCommand(file, {}, deps({ Writer: [{ content: 'ok' }] }));

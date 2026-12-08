@@ -625,36 +625,37 @@ describe('the identity and the display name are different things', () => {
   });
 });
 
-describe('a property the document schema has no spelling for', () => {
-  // The `.pcl` grammar is looser: `PersonaMember ::= Assignment`. The document
-  // reader has a closed key list and refuses what it does not know — which is
-  // deliberate, so the schema never depends on guesswork. The two meet in the
-  // writer: the property is not written and the loss is reported, exactly as it
-  // is for a method or a hook.
+describe('a property beyond the top-level keys', () => {
+  // `provider` was a property the writer dropped (and named in
+  // unwritableMembers) while the runtime applied it: an export ran on the host
+  // default. It is a document key now, and a property no top-level key spells
+  // — `model`, which the analyzer refuses (E_SEMANTIC_138), for an AST that
+  // skipped it — travels as PCL source under `properties:`, so the document
+  // re-reads to the declaration it was written from. (`provider: claude`, the
+  // word: a document has one spelling for a provider name and reads a word back
+  // as the word, as it does `tone` — `provider: "claude"` re-reads as the same
+  // provider, spelled as a word.)
   const CUSTOM = `
 persona Worker {
   intent: "work"
-  provider: "claude"
+  provider: claude
   model: "claude-sonnet-4.5"
 }
 `;
 
-  it('is reported by unwritableMembers rather than written', () => {
+  it('is written, so nothing is reported lost', () => {
     const persona = programOf(CUSTOM).statements[0] as AST.PersonaDeclaration;
 
-    expect(unwritableMembers(persona)).toEqual([
-      'property provider',
-      'property model',
-    ]);
-    expect(canRoundTrip(persona)).toBe(false);
+    expect(unwritableMembers(persona)).toEqual([]);
+    expect(canRoundTrip(persona)).toBe(true);
   });
 
-  it('leaves a document the reader accepts', () => {
-    // Before 2026-10-10 this document carried `provider` and `model` and failed
-    // to re-read with two E_PARSE_011 errors, for a source that checks clean.
-    const reread = rereadProgram(generateJSON(programOf(CUSTOM)), 'p.json');
+  it('re-reads to the same declaration', () => {
+    const source = programOf(CUSTOM);
+    const reread = rereadProgram(generateJSON(source), 'p.json');
 
     expect(reread.statements).toHaveLength(1);
+    expect(shape(reread.statements[0])).toEqual(shape(source.statements[0]));
   });
 
   it('still refuses a known member of the wrong shape', () => {

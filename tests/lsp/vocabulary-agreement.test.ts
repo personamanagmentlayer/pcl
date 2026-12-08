@@ -30,6 +30,7 @@
 
 import { InsertTextFormat } from 'vscode-languageserver/node.js';
 import { KEYWORDS } from '../../src/lexer';
+import { ARAL_PERSONA_SECTIONS } from '../../src/semantic/aral-persona';
 import {
   getPropertyValueCompletions,
   generatePropertyCompletions,
@@ -124,6 +125,7 @@ describe('→ the editor offers every value the language declares', () => {
     // editor stays silent exactly where the compiler is strictest.
     expect(Object.keys(VALUE_VOCABULARIES).sort()).toEqual(
       [
+        'context',
         'depth',
         'merge',
         'outputFormat',
@@ -241,7 +243,7 @@ describe('← the editor offers nothing the compiler refuses', () => {
     ['share', 'block'],
     ['cache', 'call'],
   ])(
-    'refuses %s written as a plain value with E_SEMANTIC_021 on its span',
+    'refuses %s written as a plain value with E_SEMANTIC_138 on its span',
     (property, form) => {
       const source = `persona P {\n  intent: "i"\n  ${property}: "x"\n}\n`;
       const parsed = parse(source, { source: 'agreement.pcl' });
@@ -250,14 +252,16 @@ describe('← the editor offers nothing the compiler refuses', () => {
         source: 'agreement.pcl',
       });
       if (!analysed.ok) throw new Error('analyzer threw');
-      const found = analysed.value.warnings.filter(
-        (w) => w.code === ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
+      // Not a warning any more: a property nothing reads reaches no target,
+      // so it does not compile (E_SEMANTIC_138), and the fix names the form.
+      const found = analysed.value.errors.filter(
+        (e) => e.code === ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY
       );
       expect(found).toHaveLength(1);
-      const warning = found[0]!;
-      expect(warning.message).toContain(`applied only in its ${form} form`);
-      expect(warning.span?.start).toMatchObject({ line: 3, column: 3 });
-      expect(warning.message).toContain(
+      const error = found[0]!;
+      expect(error.message).toContain(`applied only in its ${form} form`);
+      expect(error.span?.start).toMatchObject({ line: 3, column: 3 });
+      expect(error.message).toContain(
         property === 'cache' ? 'cache: exact(ttl: 10m)' : `${property} {`
       );
     }
@@ -396,23 +400,13 @@ describe('← the editor offers nothing the compiler refuses', () => {
  * `identity { … }` is a **parse error** (E_PARSE_001, measured 2026-10-10),
  * which is why the completion catalogue inserts `identity: `.
  */
-const ARAL_SECTIONS = new Set([
-  'metadata',
-  'identity',
-  'purpose',
-  'behavior_contract',
-  'knowledge',
-  'policies',
-  'tools',
-  'security',
-  'governance',
-  'evaluation',
-  'runtime',
-  'interoperability',
-  'audit',
-  'compliance',
-  'training',
-]);
+// `capabilities` and `constraints` are left out: written as a list or a block
+// they are PCL constructs, not sections, and are tested as such above.
+const ARAL_SECTIONS = new Set(
+  [...ARAL_PERSONA_SECTIONS.keys()].filter(
+    (section) => section !== 'capabilities' && section !== 'constraints'
+  )
+);
 
 /**
  * A snippet as the editor leaves it when the author accepts every default:
@@ -461,6 +455,8 @@ function personaWith(property: string): string {
         return 'output_format: "markdown"';
       case 'tier':
         return 'tier: fast';
+      case 'context':
+        return 'context: standard';
       case 'temperature':
         return 'temperature: 0.2';
       case 'max_tokens':
@@ -470,7 +466,12 @@ function personaWith(property: string): string {
       case 'version':
         return 'version: "1.0.0"';
       case 'intent':
-        return 'intent: "i"';
+        // The fixture declares it already: a second would be E_SEMANTIC_104.
+        return '';
+      case 'max_capability_rounds':
+        return 'capabilities: [Search]\n  max_capability_rounds: 2';
+      case 'autonomous':
+        return 'risk: high\n  autonomous: "x"';
       default:
         return `${property}: "x"`;
     }
@@ -483,7 +484,7 @@ function personaWith(property: string): string {
   // declares a complete one: the fixture must isolate the property under
   // test, never introduce a second diagnostic of its own.
   const prelude =
-    property === 'capabilities'
+    property === 'capabilities' || property === 'max_capability_rounds'
       ? 'capability Search {\n  input { query: String }\n  output { hit: Bool }\n}\n'
       : '';
 

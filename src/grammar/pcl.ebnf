@@ -20,9 +20,10 @@
 (*  - pcl_file (sections 2 to 11) is the language: every form a file may     *)
 (*    contain and compile.  It is declarative.  There is no statement, no    *)
 (*    variable, no assignment, no function body, no exception handling and   *)
-(*    no unbounded loop.  Every iteration declares its bound (ADR-002,       *)
-(*    ADR-025): a workflow's worst-case number of model calls is known       *)
-(*    before it runs.                                                        *)
+(*    no unbounded loop.  A const names a value fixed at compile time and is *)
+(*    never reassigned (ADR-042).  Every iteration declares its bound        *)
+(*    (ADR-002, ADR-025): a workflow's worst-case number of model calls is   *)
+(*    known before it runs.                                                  *)
 (*                                                                           *)
 (*  - parsed_file (section 12) adds the forms the parser still reads only    *)
 (*    so that the analyzer can refuse them with their exact span and the     *)
@@ -273,7 +274,36 @@ entity_declaration   = [ "pub" ] ,
                        | fn_declaration
                        | type_declaration
                        | interface_declaration
-                       | enum_declaration ) ;
+                       | enum_declaration
+                       | const_declaration ) ;
+
+(* --- 3.2 Named values (ADR-042) --- *)
+
+(* A name for a value fixed at compile time: never reassigned, never       *)
+(* mutated, folded into the literal it names before anything reads it.  A *)
+(* file or module constant shares the names of its scope (E_SEMANTIC_104) *)
+(* and is exported like any declaration; a persona constant (4) is a       *)
+(* parameter a descendant may redefine.  Its value is a constant          *)
+(* expression: no operator, no call, no runtime name (E_SEMANTIC_145).    *)
+(* A pattern, several names or no value are parse errors (E_SEMANTIC_146, *)
+(* 12.5), and so is a const in a team, workflow, skill, interface or      *)
+(* router body.  A constant named like a word a position reads bare — a   *)
+(* tone, a tier, input — is E_SEMANTIC_148.  Its name is an identifier,   *)
+(* never a keyword (`const Map`): a value position reads no keyword as a  *)
+(* name, so the constant could never be read (E_SEMANTIC_146).            *)
+const_declaration    = "const" , identifier , [ ":" , type ] , "=" , constant_expression , [ ";" ] ;
+constant_expression  = string_literal
+                     | duration_literal
+                     | [ "-" ] , number_literal
+                     | boolean_literal
+                     | null_literal
+                     | template_literal
+                     | path_member
+                     | value_path
+                     | identifier , [ "." , name ]
+                     | "[" , { constant_expression , [ "," ] } , "]"
+                     | "{" , { ( string_literal | decimal_integer | name ) , ":" ,
+                               constant_expression , [ "," ] } , "}" ;
 
 (* --- 3.1 Modules, imports, exports (ADR-035) --- *)
 
@@ -285,10 +315,21 @@ entity_declaration   = [ "pub" ] ,
 import_declaration   = "import" , "{" , [ name , { [ "," ] , name } , [ "," ] ] , "}" ,
                        "from" , string_literal , [ ";" ] ;
 
-export_declaration   = "export" , ( entity_declaration | export_list ) ;
+(* `export module M` makes the module importable, and reachable by path    *)
+(* from outside the module that contains it (ADR-041 D2, D8).               *)
+export_declaration   = "export" , ( entity_declaration | module_declaration | export_list ) ;
 export_list          = "{" , [ name , { [ "," ] , name } , [ "," ] ] , "}" , [ ";" ] ;
 
-module_declaration   = "module" , qualified_name , "{" , { ";" | declaration } , "}" ;
+(* A module is a unit of names (ADR-041).  Its name is one identifier;     *)
+(* modules nest to build a path.  Inside a module a declaration is named    *)
+(* bare; outside it, by its path Review::Critic, and only when the module   *)
+(* exports it (export, export { }, pub).  No reference rule changes: every  *)
+(* reference position already takes a qualified_name.  A module is not      *)
+(* reopened and shares its name with no other declaration of its scope      *)
+(* (E_SEMANTIC_104); `import` is a statement of the file, not of a module   *)
+(* (E_SEMANTIC_114).  A path that names nothing past its head is            *)
+(* E_SEMANTIC_137.                                                          *)
+module_declaration   = "module" , name , "{" , { ";" | declaration } , "}" ;
 
 (* Five forms used to be accepted here and consumed by nothing: a           *)
 (* decorator, type parameters outside a type alias (and type arguments on a *)
@@ -319,6 +360,7 @@ persona_declaration  = "persona" , name ,
 (* declared in a body is a parse error (E_SEMANTIC_126, section 12).       *)
 persona_member       = hook_declaration
                      | risk_declaration
+                     | [ "override" ] , const_declaration
                      | ( skills_member
                        | constraints_member
                        | tags_member
@@ -374,7 +416,9 @@ skill_item           = string_literal | name ;
 (* path or a call is a parse error.                                         *)
 constraints_member   = "constraints" , "{" , { constraint_item , [ "," ] } , "}"
                      | "constraints" , ":" , string_list ;
-constraint_item      = string_literal , [ "->" , name ]
+(* A template (ADR-042 D7) is the same sentence, folded from file and     *)
+(* module constants; a persona constant is not read here (E_SEMANTIC_147). *)
+constraint_item      = ( string_literal | template_literal ) , [ "->" , name ]
                      | name , comparison_operator , expression ;
 comparison_operator  = "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" | "matches" ;
 
@@ -523,6 +567,8 @@ team_member          = hook_declaration
                        | ( name - team_word ) , property_tail ) ;
 
 (* "topic" and "timeout" are properties only when no ":" follows them.     *)
+(* A property parses and is refused (E_SEMANTIC_139): a team has none, and *)
+(* each clause above is written once (E_SEMANTIC_001).                     *)
 team_word            = "members" | "primary" | "merge" | "quorum" | "conflict"
                      | "delegate" | "topic" | "timeout" ;
 
@@ -689,7 +735,9 @@ approval_step        = "approval" , "(" , string_literal ,
 (* (src/runtime/workflow/expression-evaluator.ts); anything else in a      *)
 (* condition is refused at compile time (E_SEMANTIC_019).  The names       *)
 (* available are input (when); input and result (if, for); input, result  *)
-(* and iteration (while, until).                                           *)
+(* and iteration (while, until).  An enum member (Channel.Sms, or        *)
+(* Review::Channel.Sms through modules, ADR-041 A) is a literal: it is     *)
+(* replaced by its value before the evaluator reads it.                    *)
 condition            = condition_and , { "||" , condition_and } ;
 condition_and        = condition_equality , { "&&" , condition_equality } ;
 condition_equality   = condition_relation , { ( "==" | "!=" ) , condition_relation } ;
@@ -702,7 +750,9 @@ condition_member     = condition_primary , { ( "." | "?." ) , name } ;
 condition_primary    = string_literal | number_literal | boolean_literal | null_literal
                      | "(" , condition , ")"
                      | condition_function , "(" , [ condition , { "," , condition } ] , ")"
-                     | "input" | "result" | "iteration" ;
+                     | "input" | "result" | "iteration"
+                     | enum_member_reference ;
+enum_member_reference = [ name , "::" , { name , "::" } ] , name , "." , name ;
 condition_function   = "length" | "isEmpty" | "isNull" | "isDefined" ;
 
 
@@ -714,7 +764,7 @@ condition_function   = "length" | "isEmpty" | "isNull" | "isDefined" ;
 (* own constraints and verify blocks, with the same meaning.  A skill body *)
 (* reads no decorator, hook or risk.                                        *)
 skill_declaration    = "skill" , name , "{" , { skill_member } , "}" ;
-skill_member         = "instructions" , ":" , string_literal , [ ";" ]
+skill_member         = "instructions" , ":" , ( string_literal | template_literal ) , [ ";" ]
                      | "category" , ":" , string_literal , [ ";" ]
                      | "items" , ":" , string_list
                      | "tools" , ":" , string_list
@@ -725,6 +775,8 @@ skill_member         = "instructions" , ":" , string_literal , [ ";" ]
                      | ( name - skill_word ) , property_tail ;
 
 (* Each is a property only when no ":" follows it; "constraints" never is. *)
+(* The one property is description: "..." (E_SEMANTIC_140 refuses any     *)
+(* other), and every member but constraints is written once (E_SEMANTIC_104).*)
 skill_word           = "instructions" | "category" | "items" | "tools"
                      | "dependencies" | "examples" | "constraints" ;
 skill_example        = "{" , "description" , ":" , string_literal , [ "," ] ,
@@ -782,7 +834,14 @@ interface_declaration = "interface" , name ,
 interface_property   = ( name | string_literal ) , [ "?" ] , ":" , type , [ "?" ] , [ ";" ] ;
 interface_contracts  = "verify" , "{" , { name , [ separator ] } , "}" , [ ";" ] ;
 
-enum_declaration     = "enum" , name , "{" , { name , [ "=" , expression ] , [ "," ] } , "}" ;
+(* A member with no value has its own name as value.  A value is a       *)
+(* string, integer or boolean literal; any other initializer, a float      *)
+(* included, is E_SEMANTIC_134.  An empty enum is E_SEMANTIC_135, a member  *)
+(* named twice or two members of one value E_SEMANTIC_104 (section 12.4).  *)
+(* A member is read as a value by expression_postfix: Channel.Sms.         *)
+enum_declaration     = "enum" , name , "{" , enum_member , { [ "," ] , enum_member } , [ "," ] , "}" ;
+enum_member          = name , [ "=" , enum_value ] ;
+enum_value           = string_literal | [ "-" ] , integer_literal | boolean_literal ;
 
 (* A PCL type is written out, never computed from another: function        *)
 (* types, keyof, typeof, infer, conditional, mapped and template literal   *)
@@ -794,7 +853,7 @@ type_postfix         = type_atom , { "[" , "]" } ;
 (* [T] is an array of T; [T, U] is a tuple.                                 *)
 type_atom            = "(" , type , ")"
                      | "[" , type , { "," , type } , "]"
-                     | "{" , { type_member , [ "," ] } , "}"
+                     | "{" , { object_field , [ "," ] } , "}"
                      | literal_type
                      | type_reference ;
 
@@ -806,7 +865,13 @@ literal_type         = string_literal | integer_literal | boolean_literal ;
 (* token, which the parser splits.                                          *)
 type_reference       = qualified_name , [ "<" , type , { "," , type } , ">" ] ;
 
-(* name: T? and name?: T are both optional.                                *)
+(* An object type lists fields; name: T? and name?: T are both optional.   *)
+object_field         = [ "readonly" ] , ( name | string_literal ) , [ "?" ] ,
+                       ":" , type , [ "?" ] , [ ";" ] ;
+
+(* What the parser reads as a member of an object type or an interface     *)
+(* body.  Beyond object_field, an object type refuses each form at parse    *)
+(* (12.5) and an interface body at analysis (12.4, E_SEMANTIC_131).        *)
 type_member          = [ "readonly" ] ,
                        ( "[" , name , ":" , type , "]" , ":" , type
                        | "fn" , name , [ type_parameters ] , parameter_list , [ ( "->" | ":" ) , type ]
@@ -850,9 +915,12 @@ expression_postfix   = expression_primary , { ( "." | "?." ) , name
                                             | "(" , [ argument , { "," , argument } ] , ")" } ;
 argument             = [ "..." ] , expression ;
 
-(* A bare word is a value (tone: formal), not a reference.  A keyword is   *)
-(* not a value, except input and output.  A number followed by a duration  *)
-(* unit on the same line is a duration (b: 100ms).                         *)
+(* A bare word is a word of the position's closed vocabulary (tone:        *)
+(* formal), a constant, or an enum member: never free text (ADR-042 D3,    *)
+(* E_TYPE_002).  In a persona body a bare name after ":" with no "=" is a  *)
+(* value whatever its case.  A keyword is not a value, except input and    *)
+(* output.  A number followed by a duration unit on the same line is a     *)
+(* duration (b: 100ms).                                                    *)
 expression_primary   = string_literal
                      | duration_literal
                      | number_literal
@@ -862,12 +930,29 @@ expression_primary   = string_literal
                      | array_value
                      | object_value
                      | "(" , expression , ")"
+                     | path_member
+                     | value_path
                      | identifier
                      | "input"
                      | "output" ;
 
+(* A path in a value names an enum member through modules (ADR-041 A),    *)
+(* ending in "." name, or a constant a module exports (ADR-042 D3):        *)
+(* Brand::Company.  After a loop bound (while, until, for … in) "x :: B"   *)
+(* stays the composition operator; parenthesize a path there.  A segment  *)
+(* is a name other than a keyword opening a workflow step (if, loop,      *)
+(* merge, break, continue).                                               *)
+path_member          = name , "::" , name , { "::" , name } , "." , name ;
+value_path           = name , "::" , name , { "::" , name } ;
+
+(* A template is folded at compile time (ADR-042 D7): each substitution is *)
+(* a name — a constant or an enum member, bare or by path — never an       *)
+(* expression, so no runtime value enters a prompt's text (E_SEMANTIC_141, *)
+(* 12.3).  An escaped \` or \$ is text, and so is a $ not followed by {.    *)
 template_literal     = template_whole
-                     | template_head , expression , { template_middle , expression } , template_tail ;
+                     | template_head , template_reference ,
+                       { template_middle , template_reference } , template_tail ;
+template_reference   = name , { "::" , name } , [ "." , name ] ;
 
 (* Commas between elements are optional; a lone comma is a hole.            *)
 array_value          = "[" , { array_element } , "]" ;
@@ -910,6 +995,7 @@ parsed_statement     = { decorator } , { modifier } ,
                        | type_declaration
                        | interface_declaration_parsed
                        | enum_declaration_parsed
+                       | const_declaration_parsed
                        | variable_declaration )
                      | { modifier } ,
                        ( import_declaration_parsed
@@ -931,7 +1017,7 @@ modifier             = "pub" | "priv" | "mut" | "async" | "static" | "abstract" 
 (* hook: @onActivate(capability) is a member of its own, never a decorator. *)
 decorator            = "@" , qualified_name , [ "(" , [ full_expression , { "," , full_expression } ] , ")" ] ;
 
-(* --- 12.2 Statements: E_SEMANTIC_063, variables E_SEMANTIC_064, commands *)
+(* --- 12.2 Statements: E_SEMANTIC_063, let and var included, commands     *)
 (*      E_SEMANTIC_026 --- *)
 
 refused_statement    = variable_declaration
@@ -940,8 +1026,11 @@ refused_statement    = variable_declaration
                      | block_statement
                      | expression_statement ;
 
-(* let/const/var: no declaration reads a variable.                         *)
-variable_declaration = ( "let" | "const" | "var" ) , variable_binding , { "," , variable_binding } , [ ";" ] ;
+(* let/var: a reassignable binding, and PCL has none — write const         *)
+(* (ADR-042).  A const whose value is not a constant expression is read    *)
+(* whole and refused by the analyzer (E_SEMANTIC_145).                      *)
+variable_declaration = ( "let" | "var" ) , variable_binding , { "," , variable_binding } , [ ";" ] ;
+const_declaration_parsed = "const" , name , [ ":" , type ] , "=" , full_expression , [ ";" ] ;
 variable_binding     = ( name | pattern ) , [ ":" , type ] , [ "=" , full_expression ] ;
 
 control_statement    = "if" , full_expression , block_statement , [ "else" , ( control_statement | block_statement ) ]
@@ -997,6 +1086,7 @@ parsed_postfix       = parsed_primary , { ( "." | "?." ) , name
                                         | "++" | "--" } ;
 parsed_argument      = [ "..." ] , full_expression ;
 parsed_primary       = expression_primary
+                     | parsed_template
                      | "fn" , [ identifier ] , [ type_parameters ] , parameter_list , [ "->" , type ] , block_statement
                      | "async" , ( "fn" , [ identifier ] , [ type_parameters ] , parameter_list , [ "->" , type ] , block_statement
                                  | arrow_function )
@@ -1005,6 +1095,11 @@ parsed_primary       = expression_primary
                      | "match" , full_expression , "{" , { match_case } , "}"
                      | "@" , ? a command body ? ;
 arrow_function       = ( identifier | parameter_list , [ ":" , type ] ) , "=>" , ( block_statement | full_expression ) ;
+
+(* A substitution that is not a name — a literal, an operator, a call, a   *)
+(* member read into a constant: E_SEMANTIC_141 (ADR-042 D7).                *)
+parsed_template      = template_head , full_expression ,
+                       { template_middle , full_expression } , template_tail ;
 
 (* --- 12.4 Declarations with refused parts --- *)
 
@@ -1024,6 +1119,7 @@ refused_member       = "@" , hook_name , [ parameter_list ] , block_statement
                      | { decorator } , { modifier } ,
                        ( fn_parsed
                        | variable_declaration
+                       | const_declaration_parsed
                        | "merge" , ":" , merge_configuration , [ ";" ]
                        | property_declaration_parsed )
                      | { modifier } , control_statement
@@ -1083,6 +1179,7 @@ fn_parsed            = [ "async" ] , "fn" , name , [ type_parameters ] , "(" ,
 fn_parameter_parsed  = { decorator } , [ "..." ] , ( name | pattern ) , [ "?" ] ,
                        [ ":" , type , [ "?" ] ] , [ "=" , full_expression ] ;
 
+(* An initializer that is not a literal: E_SEMANTIC_134.                  *)
 enum_declaration_parsed = "enum" , name , "{" , { name , [ "=" , full_expression ] , [ "," ] } , "}" ;
 
 (* import X from, import * as N from, import type { ... }, import { A as B }*)
@@ -1100,6 +1197,8 @@ export_declaration_parsed = "export" ,
                        | "{" , { name , [ "as" , name ] , [ "," ] } , "}" , [ "from" , string_literal ] , [ ";" ]
                        | parsed_statement ) ;
 
+(* A qualified module name is read whole and refused, E_SEMANTIC_136: the  *)
+(* module is kept under its first segment so its body is still analysed.  *)
 module_declaration_parsed = "module" , qualified_name , "{" , { ";" | parsed_statement } , "}" ;
 
 (* Type parameters, and type arguments on a name it extends: E_SEMANTIC_125.*)
@@ -1129,6 +1228,14 @@ interface_declaration_parsed = "interface" , name , [ type_parameters ] ,
 (*   "}", import, export, module, or a                    words, from the    *)
 (*   member such as skills { } or                         parser             *)
 (*   members: [ ]                                                            *)
+(*   type F = { f(x: String): Int }       E_PARSE_003     an object type     *)
+(*   type M = { [k: String]: Int }                        lists fields only  *)
+(*   const { a } = x   const a = 1, b = 2 E_SEMANTIC_146  one name, one      *)
+(*   const a           a const in a team,                 value, declared    *)
+(*   workflow, skill, interface or router                 in a file, a       *)
+(*   body                                                 module or a persona *)
+(*   `${a` never closed, `${a b}`         E_PARSE_001     one name per       *)
+(*                                                        substitution       *)
 (*                                                                          *)
 (* An "@" at statement level that no declaration follows is a command       *)
 (* (12.2), never a decorator.                                               *)

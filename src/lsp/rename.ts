@@ -14,6 +14,7 @@ import type {
 } from 'vscode-languageserver';
 import type * as AST from '../ast/index.js';
 import { parse } from '../parser/index.js';
+import { siteAt, sitesOfDeclarationAt } from './scope-assist.js';
 
 export interface RenameConflict {
   /** Conflicting symbol */
@@ -186,12 +187,20 @@ export class RenameProvider {
 
     const ast = parseResult.value.program;
 
-    // Find all references in current file
-    const currentReferences = this.findAllReferences(
-      ast,
-      symbol.name,
-      currentSource
-    );
+    // Find all references in current file: by the scope rule when the
+    // symbol is a name it resolves — the module's own `Critic` and a
+    // top-level `Critic` are two symbols, and renaming a member rewrites every
+    // path that names it, renaming a module every path head (ADR-041 D12).
+    const scoped =
+      symbol.offset === undefined
+        ? []
+        : sitesOfDeclarationAt(ast, symbol.offset).map(
+            (site) => ({ kind: 'Identifier', span: site.span }) as AST.ASTNode
+          );
+    const currentReferences =
+      scoped.length > 0
+        ? scoped
+        : this.findAllReferences(ast, symbol.name, currentSource);
     const currentEdits: TextEdit[] = [];
 
     for (const ref of currentReferences) {
@@ -274,6 +283,19 @@ export class RenameProvider {
     source: string
   ): SymbolInfo | null {
     const offset = this.positionToOffset(position, source);
+
+    // A name the scope rule resolves — a declaration's own name, or any
+    // segment of `Review::Critic` (ADR-041 D12).
+    const site = siteAt(ast, offset);
+    if (site !== null) {
+      return {
+        name: site.name,
+        node: { kind: 'Identifier', span: site.span } as AST.ASTNode,
+        kind: site.declares ? 'declaration' : 'reference',
+        type: site.declaration.kind,
+        offset,
+      };
+    }
 
     for (const stmt of ast.statements) {
       const symbol = this.findSymbolInNode(stmt, offset);
@@ -398,6 +420,27 @@ export class RenameProvider {
     source: string
   ): AST.ASTNode[] {
     const references: AST.ASTNode[] = [];
+
+    // Another file names a module member by its path (`Review::Critic`,
+    // after `import { Review }`): each segment is an identifier of the path.
+    const segments = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(segments);
+        return;
+      }
+      if (typeof node !== 'object' || node === null) return;
+      const value = node as { kind?: unknown; parts?: unknown };
+      if (value.kind === 'QualifiedIdentifier' && Array.isArray(value.parts)) {
+        for (const part of value.parts as AST.Identifier[]) {
+          if (part.name === symbolName) references.push(part);
+        }
+        return;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (key !== 'span') segments(child);
+      }
+    };
+    segments(ast.statements);
 
     const visit = (node: AST.ASTNode) => {
       // Check if this node is a reference to the symbol
@@ -758,4 +801,6 @@ interface SymbolInfo {
   kind: 'declaration' | 'reference' | 'import';
   /** Node type */
   type: string;
+  /** Where it sits, when the scope rule resolved it (ADR-041 D12). */
+  offset?: number;
 }

@@ -17,11 +17,18 @@
  */
 
 import type * as AST from '../ast';
-import { literalSetSource, literalValuesOf, skillItemName } from '../ast';
+import {
+  enumInitializerValue,
+  literalSetSource,
+  literalValuesOf,
+  skillItemName,
+} from '../ast';
 import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
 import { assertNoRefusedForms } from '../compose/refused-forms';
 import { implementationKey } from '../compose/capability-identity';
-import { NATIVE_PERSONA_KEYS } from './persona-builder';
+import { PLAIN_PROPERTY_KEYS } from './persona-builder';
+import { expressionToSource, templateBodyToSource } from './expression-source';
+import { PERSONA_PROPERTY_ALIASES } from '../types';
 import {
   settingEntriesToPlain,
   settingValueToPlain,
@@ -30,6 +37,7 @@ import {
   CAPABILITY_LIST_KEY,
   CONSTRAINT_BLOCK_KEY,
   DISPLAY_NAME_KEY,
+  PROPERTY_SOURCE_KEY,
 } from './document';
 
 /** A plain JSON-compatible value: what a YAML or JSON serialiser takes. */
@@ -54,13 +62,18 @@ export { CAPABILITY_LIST_KEY, CONSTRAINT_BLOCK_KEY, DISPLAY_NAME_KEY };
  * caller decides whether the name is a `name:` field (a standalone document) or
  * the key it sits under (a program document).
  */
-export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
+export function personaToNative(
+  decl: AST.PersonaDeclaration,
+  folded: AST.PersonaDeclaration = decl
+): PlainObject {
   // A document has no spelling for the five forms ADR-039 refuses, and a
   // writer that skipped them would export a persona its source does not
   // describe. Refused, as `Runtime.load` and the targets refuse them.
   assertNoRefusedForms(decl, 'Document export');
   const out: PlainObject = {};
   const constraints: PlainValue[] = [];
+  const sources: PlainObject = {};
+  const constants: PlainObject = {};
 
   // The header clauses first, in the order the `.pcl` grammar writes them
   // (ADR-010). `requires` was written by the JSON and YAML targets while the
@@ -114,28 +127,30 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
   const risk = riskToPlain(decl.body.members);
   if (risk !== null) out.risk = risk;
 
-  for (const member of decl.body.members) {
+  decl.body.members.forEach((member, index) => {
     switch (member.kind) {
+      case 'ConstDeclaration':
+        // ADR-042 D8: before `properties`, in declaration order.
+        if (Object.keys(constants).length === 0) out.constants = constants;
+        constants[member.id.name] = constantToSource(member);
+        break;
+
       case 'PropertyDeclaration': {
+        // A plain value under the key the reader reads it from; anything else
+        // — a property an interface declares, a type annotation, an enum
+        // member, an expression — as its PCL source under `properties:`. The
+        // `.pcl` grammar is looser than a plain document value, and a property
+        // dropped here once came back as a persona that no longer satisfied
+        // the interface it implements. Only what has neither spelling is left
+        // out, and `unwritableMembers` names it.
         const prop = member as AST.PropertyDeclaration;
-        const value = prop.initializer;
-        if (!value) break;
-        // Only what the document schema can read back. The `.pcl` grammar is
-        // looser than the document one — `PersonaMember ::= Assignment` lets a
-        // persona declare any property — and writing such a property produced a
-        // document PCL refuses: `examples/personas/simple-assistant.pcl`
-        // exported to JSON and failed to re-read with four E_PARSE_011 errors,
-        // for a source that checks clean.
-        //
-        // So it is not written, and `unwritableMembers` names it, exactly as it
-        // names a method or a hook. A reported loss is the contract here; a
-        // document that cannot be re-read is not.
-        if (!isWritableProperty(prop.name.name)) break;
-        // ARAL sections and discriminators travel as-is; a native scalar is
-        // written as the scalar the reader expects back. `name` is the one
-        // property whose own spelling is taken by the persona's identity.
-        out[prop.name.name === 'name' ? DISPLAY_NAME_KEY : prop.name.name] =
-          expressionToPlain(value);
+        const plain = plainProperty(prop);
+        if (plain !== null) {
+          out[plain.key] = plain.value;
+          break;
+        }
+        const source = propertySource(prop);
+        if (source !== null) sources[prop.name.name] = source;
         break;
       }
 
@@ -166,9 +181,11 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
           sawConstraintBlock = true;
           out[constraintsKey] = constraints;
         }
-        for (const item of (member as AST.ConstraintBlock).items) {
-          constraints.push(constraintToPlain(item));
-        }
+        (member as AST.ConstraintBlock).items.forEach((item, at) => {
+          constraints.push(
+            constraintToPlain(item, foldedItem(folded, index, at))
+          );
+        });
         break;
 
       case 'PersonaVerifyDeclaration': {
@@ -259,9 +276,172 @@ export function personaToNative(decl: AST.PersonaDeclaration): PlainObject {
       default:
         break;
     }
-  }
+  });
 
+  if (Object.keys(sources).length > 0) out[PROPERTY_SOURCE_KEY] = sources;
   return out;
+}
+
+/** The folded counterpart of a constraint item, by position. */
+function foldedItem(
+  folded: AST.PersonaDeclaration | AST.SkillDeclaration,
+  member: number,
+  item: number
+): AST.ConstraintItem | undefined {
+  const block = folded.body.members[member];
+  return block?.kind === 'ConstraintBlock' ? block.items[item] : undefined;
+}
+
+/**
+ * A constant as a document's `constants:` entry (ADR-042 D8): the PCL source
+ * after `const Name`, `[override] [Type =] value` — read back by the parser,
+ * never evaluated.
+ */
+export function constantToSource(decl: AST.ConstDeclaration): string {
+  const override = decl.modifiers.some(
+    (modifier) => modifier.type === 'override'
+  )
+    ? 'override '
+    : '';
+  const type = decl.type === null ? '' : `${typeToSource(decl.type)} = `;
+  return `${override}${type}${expressionToSource(decl.value)}`;
+}
+
+/** File or module constants as a `constants:` section, in declaration order. */
+export function constantsToPlain(
+  statements: readonly AST.Statement[]
+): PlainObject {
+  const out: PlainObject = {};
+  for (const statement of statements) {
+    if (statement.kind === 'ConstDeclaration') {
+      out[statement.id.name] = constantToSource(statement);
+    }
+  }
+  return out;
+}
+
+/**
+ * True when `expression` reads a named value — a bare name, a path, a
+ * template, an enum member (ADR-042): its plain document value would be the
+ * name as text, which reads back as text.
+ */
+function readsName(expression: AST.Expression): boolean {
+  switch (expression.kind) {
+    case 'Identifier':
+    case 'PathExpression':
+    case 'TemplateLiteral':
+    case 'MemberExpression':
+      return true;
+    case 'ArrayExpression':
+      return expression.elements.some(
+        (element) =>
+          element !== null &&
+          element.kind !== 'SpreadElement' &&
+          readsName(element)
+      );
+    case 'ObjectExpression':
+      return expression.properties.some(
+        (property) =>
+          property.kind === 'ObjectKeyValueProperty' &&
+          readsName(property.value)
+      );
+    default:
+      return false;
+  }
+}
+
+/**
+ * Keys whose plain value the reader turns back into a bare word — the
+ * closed vocabularies and the host key `provider` — so an `Identifier`
+ * written plain there comes back an `Identifier`.
+ */
+const WORD_KEYS: ReadonlySet<string> = new Set([
+  'tone',
+  'depth',
+  'verbosity',
+  'context',
+  'output_format',
+  'tier',
+  'provider',
+]);
+
+/**
+ * A text-valued member — a skill's instructions or description — as a
+ * document spells it: the text, or `{ template: "…" }` for a template or a
+ * constant (`${Name}`), so the reference travels (ADR-042 D8).
+ */
+export function textToPlain(expression: AST.Expression): PlainValue {
+  switch (expression.kind) {
+    case 'TemplateLiteral':
+      return { template: templateBodyToSource(expression) };
+    case 'Identifier':
+    case 'PathExpression':
+      return { template: `\${${expressionToSource(expression)}}` };
+    default:
+      return expressionToPlain(expression);
+  }
+}
+
+/**
+ * A property as the top-level key and plain value the reader reads back, or
+ * null when it has none: an alias is written under its canonical key, `name`
+ * under the display-name key, an ARAL section or discriminator as itself.
+ */
+function plainProperty(
+  prop: AST.PropertyDeclaration
+): { readonly key: string; readonly value: PlainValue } | null {
+  if (
+    prop.initializer === null ||
+    prop.type !== null ||
+    prop.optional ||
+    prop.decorators.length > 0 ||
+    prop.modifiers.length > 0
+  ) {
+    return null;
+  }
+  const name = prop.name.name;
+  const canonical = Object.hasOwn(PERSONA_PROPERTY_ALIASES, name)
+    ? PERSONA_PROPERTY_ALIASES[name]!
+    : name;
+  const key =
+    canonical === 'name'
+      ? DISPLAY_NAME_KEY
+      : PLAIN_PROPERTY_KEYS.includes(canonical) ||
+          isAralSection(canonical) ||
+          isAralDiscriminator(canonical)
+        ? canonical
+        : null;
+  if (key === null) return null;
+  // A bare word is plain only where the reader turns it back into one; any
+  // other named value travels as source, or `description: Company` would
+  // come back as the text "Company" (ADR-042 D8).
+  const word = WORD_KEYS.has(key) && prop.initializer.kind === 'Identifier';
+  if (!word && readsName(prop.initializer)) return null;
+  try {
+    return { key, value: expressionToPlain(prop.initializer) };
+  } catch {
+    return null;
+  }
+}
+
+/** `Int = 3`, `Channel.Email` — the property after its colon, or null. */
+function propertySource(prop: AST.PropertyDeclaration): string | null {
+  if (
+    prop.optional ||
+    prop.decorators.length > 0 ||
+    prop.modifiers.length > 0 ||
+    (prop.type === null && prop.initializer === null)
+  ) {
+    return null;
+  }
+  try {
+    const type = prop.type === null ? '' : typeToSource(prop.type);
+    const value =
+      prop.initializer === null ? '' : expressionToSource(prop.initializer);
+    return type !== '' && value !== '' ? `${type} = ${value}` : type + value;
+  } catch {
+    return null;
+  }
 }
 
 /** `previous` then each new name not already in it, in order; nulls skipped. */
@@ -481,7 +661,7 @@ export function interfaceToNative(decl: AST.InterfaceDeclaration): PlainObject {
           ? member.name.name
           : member.name.value;
       properties[name] =
-        `${typeSource(member.type)}${member.optional ? '?' : ''}`;
+        `${typeToSource(member.type)}${member.optional ? '?' : ''}`;
     } else if (member.kind === 'InterfaceContractDeclaration') {
       for (const contract of member.contracts) {
         if (!verify.includes(contract.name)) verify.push(contract.name);
@@ -497,42 +677,102 @@ export function interfaceToNative(decl: AST.InterfaceDeclaration): PlainObject {
   return out;
 }
 
-/** A type as PCL source, for a document that reads it back with the parser. */
-function typeSource(type: AST.TypeNode): string {
+/**
+ * A type as PCL source, read back by the document loader with the PCL parser.
+ *
+ * Exhaustive over `TypeNode`, and the only one: the JSON and YAML targets, the
+ * Markdown target and this writer all spell a type through it. It used to
+ * exist twice, and each copy lacked kinds the other had — a workflow declaring
+ * `input: { text: String }` once exported `input: Unknown`. A member with no
+ * document form throws rather than writing a placeholder.
+ */
+export function typeToSource(type: AST.TypeNode): string {
   switch (type.kind) {
     case 'TypeReference': {
       const name = type.typeName.parts.map((part) => part.name).join('::');
       const args = type.typeArguments ?? [];
       return args.length === 0
         ? name
-        : `${name}<${args.map(typeSource).join(', ')}>`;
+        : `${name}<${args.map(typeToSource).join(', ')}>`;
     }
-    case 'ArrayType':
-      return `${typeSource(type.elementType)}[]`;
     case 'UnionType':
-      return type.types.map(typeSource).join(' | ');
+      return type.types.map(typeToSource).join(' | ');
+    case 'IntersectionType':
+      return type.types.map(typeToSource).join(' & ');
+    case 'ArrayType':
+      return `${typeToSource(type.elementType)}[]`;
+    case 'TupleType':
+      return `[${type.elements.map(typeToSource).join(', ')}]`;
     case 'ParenthesizedType':
-      return `(${typeSource(type.type)})`;
-    case 'LiteralType':
-      return type.literal.kind === 'StringLiteral'
-        ? JSON.stringify(type.literal.value)
-        : String(type.literal.value);
+      return `(${typeToSource(type.type)})`;
     case 'ObjectType':
-      return `{ ${type.members
-        .map((member) => {
-          if (member.kind !== 'PropertySignature') {
-            throw new Error(`A ${member.kind} has no document form`);
-          }
-          const name =
-            member.name.kind === 'Identifier'
-              ? member.name.name
-              : JSON.stringify(member.name.value);
-          return `${name}${member.optional ? '?' : ''}: ${typeSource(member.type)}`;
-        })
-        .join(', ')} }`;
-    default:
-      throw new Error(`A ${type.kind} type has no document form`);
+      return `{ ${type.members.map(objectMemberToSource).join(', ')} }`;
+    case 'LiteralType':
+      return literalSetSource([type.literal.value]);
   }
+}
+
+function objectMemberToSource(member: AST.InterfaceMember): string {
+  if (member.kind !== 'PropertySignature') {
+    throw new Error(
+      `A ${member.kind} has no document form: only properties are written for an object type`
+    );
+  }
+  const name =
+    member.name.kind === 'Identifier'
+      ? member.name.name
+      : JSON.stringify(member.name.value);
+  return `${member.readonly ? 'readonly ' : ''}${name}${member.optional ? '?' : ''}: ${typeToSource(member.type)}`;
+}
+
+/**
+ * A `type` alias as a program document's `types:` entry: its type as PCL
+ * source, or `{ parameters, type }` when it is generic. Without it, a workflow
+ * whose `input` named the alias re-imported as E_TYPE_002 (ADR-006 D6).
+ */
+export function typeAliasToNative(decl: AST.TypeDeclaration): PlainValue {
+  assertNoRefusedForms(decl, 'Document export');
+  const type = typeToSource(decl.type);
+  if (decl.typeParameters.length === 0) return type;
+  return {
+    parameters: decl.typeParameters.map(typeParameterToSource),
+    type,
+  };
+}
+
+/** `T`, `T extends String`, `T = String` — one parameter as PCL source. */
+export function typeParameterToSource(parameter: AST.TypeParameter): string {
+  return (
+    parameter.name.name +
+    (parameter.constraint
+      ? ` extends ${typeToSource(parameter.constraint)}`
+      : '') +
+    (parameter.default ? ` = ${typeToSource(parameter.default)}` : '')
+  );
+}
+
+/**
+ * An `enum` as a program document's `enums:` entry: each member by name, with
+ * its literal value or `null` when it has none. An initializer that is not a
+ * literal has no document form, and the analyzer refuses it (E_SEMANTIC_134).
+ */
+export function enumToNative(decl: AST.EnumDeclaration): PlainObject {
+  assertNoRefusedForms(decl, 'Document export');
+  const out: PlainObject = {};
+  for (const member of decl.members) {
+    if (member.initializer === null) {
+      out[member.name.name] = null;
+      continue;
+    }
+    const value = enumInitializerValue(member.initializer);
+    if (value === null) {
+      throw new Error(
+        `Enum ${decl.id.name}: member ${member.name.name} has a value that is not a literal, and no document form`
+      );
+    }
+    out[member.name.name] = value;
+  }
+  return out;
 }
 
 function shapeToPlain(shape: AST.CapabilityShape): PlainObject {
@@ -544,28 +784,21 @@ function shapeToPlain(shape: AST.CapabilityShape): PlainObject {
 }
 
 /**
- * `String`, `Array<String>`, `Path<read>`, `Resource<ticket>`, and `?` when the
- * field is optional. Every type argument is written: a `Path<write>` exported as
- * `Path` would re-import as a path the capability may both read and write —
- * a wider grant than the file made (ADR-015 D1).
+ * `String`, `Array<String>`, `Path<read>`, `Resource<ticket>`,
+ * `{ name: String, color?: String }`, `Array<{ name: String }>`, and `?` when
+ * the field is optional — the type as PCL source, through {@link typeToSource},
+ * read back by the capability builder with the PCL parser. Every type argument
+ * is written: a `Path<write>` exported as `Path` would re-import as a path the
+ * capability may both read and write — a wider grant than the file made
+ * (ADR-015 D1).
  */
 export function capabilityTypeName(field: AST.CapabilityField): string {
-  // A literal set is written as its PCL source, `"a" | "b"`, and read back by
-  // the capability builder through the PCL parser.
+  // A top-level literal set is written without its parentheses, as before:
+  // `"a" | "b"?` is what earlier documents carry.
   const literals = literalValuesOf(field.type);
-  if (literals !== null) {
-    return `${literalSetSource(literals)}${field.optional ? '?' : ''}`;
-  }
-  const reference = field.type as AST.TypeReference;
-  const name = reference.typeName.parts.map((part) => part.name).join('::');
-  const [item] = reference.typeArguments ?? [];
-  const inner =
-    item && item.kind === 'TypeReference'
-      ? `<${(item as AST.TypeReference).typeName.parts
-          .map((part) => part.name)
-          .join('::')}>`
-      : '';
-  return `${name}${inner}${field.optional ? '?' : ''}`;
+  const source =
+    literals !== null ? literalSetSource(literals) : typeToSource(field.type);
+  return `${source}${field.optional ? '?' : ''}`;
 }
 
 /** A persona or interface reference as the document spells it. */
@@ -601,30 +834,16 @@ export function unwritableMembers(decl: AST.PersonaDeclaration): string[] {
       lost.push(`a @${(member as AST.HookDeclaration).hookType} body`);
     } else if (
       member.kind === 'PropertyDeclaration' &&
-      !isWritableProperty((member as AST.PropertyDeclaration).name.name)
+      plainProperty(member as AST.PropertyDeclaration) === null &&
+      propertySource(member as AST.PropertyDeclaration) === null
     ) {
-      // A property the `.pcl` grammar allows and the document schema has no
-      // spelling for. Named here rather than written, because a document
-      // carrying it is one PCL refuses to read back.
+      // A property with neither a plain value nor a PCL source form — an
+      // optional marker, a value no source printer spells. Named here rather
+      // than written as something else.
       lost.push(`property ${(member as AST.PropertyDeclaration).name.name}`);
     }
   }
   return lost;
-}
-
-/**
- * True when a persona property has a document spelling the reader accepts.
- *
- * The native keys, the ARAL sections and the ARAL discriminators — the three
- * sets `./persona-builder` dispatches on. Anything else is an unwritable
- * member, not a silent one.
- */
-function isWritableProperty(name: string): boolean {
-  return (
-    NATIVE_PERSONA_KEYS.includes(name) ||
-    isAralSection(name) ||
-    isAralDiscriminator(name)
-  );
 }
 
 /**
@@ -745,16 +964,55 @@ export function canRoundTrip(decl: AST.PersonaDeclaration): boolean {
 //                              VALUES
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function constraintToPlain(item: AST.ConstraintItem): PlainValue {
-  if (item.kind === 'StringConstraint') return item.value;
-  if (item.kind === 'BoundConstraint') {
-    return { text: item.value, contract: item.contract.name };
+/**
+ * A constraint as a document spells it, persona and skill alike: a sentence,
+ * `{ text, contract }` when bound, `{ field, op, value }` for an expression,
+ * and `{ template[, contract] }` for a template (ADR-042 D8) — its body as PCL
+ * source, so a plain string stays text, `${` included.
+ */
+export function constraintToPlain(
+  item: AST.ConstraintItem,
+  folded: AST.ConstraintItem = item
+): PlainValue {
+  switch (item.kind) {
+    case 'StringConstraint':
+      return item.value;
+    case 'BoundConstraint':
+      return { text: item.value, contract: item.contract.name };
+    case 'ExprConstraint': {
+      // The bound is a value with no source spelling here: one that reads a
+      // constant is written folded — equal in meaning — never as its name,
+      // which would read back as text.
+      const value =
+        folded.kind === 'ExprConstraint' ? folded.value : item.value;
+      if (readsName(value)) {
+        throw new Error(
+          `Constraint on ${item.field.name}: its bound was not folded — write the program programAsLoaded() folds as the counterpart`
+        );
+      }
+      return {
+        field: item.field.name,
+        op: item.op,
+        value: expressionToPlain(value),
+      };
+    }
+    case 'TemplateConstraint':
+      return item.contract === null
+        ? { template: templateBodyToSource(item.template) }
+        : {
+            template: templateBodyToSource(item.template),
+            contract: item.contract.name,
+          };
   }
-  return {
-    field: item.field.name,
-    op: item.op,
-    value: expressionToPlain(item.value),
-  };
+}
+
+/** A skill's instructions as a document spells them: text, or `{ template }`. */
+export function instructionsToPlain(
+  instructions: AST.StringLiteral | AST.TemplateLiteral
+): PlainValue {
+  return instructions.kind === 'StringLiteral'
+    ? instructions.value
+    : { template: templateBodyToSource(instructions) };
 }
 
 /**

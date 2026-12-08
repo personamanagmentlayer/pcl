@@ -108,6 +108,7 @@ export type Declaration =
   | EnumDeclaration
   | FunctionDeclaration
   | VariableDeclaration
+  | ConstDeclaration
   | ImportDeclaration
   | ExportDeclaration
   | ModuleDeclaration
@@ -184,6 +185,7 @@ export type PersonaMember =
   | PersonaCacheDeclaration
   | HookDeclaration
   | RiskDeclaration
+  | ConstDeclaration
   | ImperativeMember;
 
 /**
@@ -361,7 +363,20 @@ export type ConstraintItem =
       readonly op: ComparisonOp;
       readonly value: Expression;
       readonly span: Span;
-    };
+    }
+  | TemplateConstraint;
+
+/**
+ * `` `Only review ${Lang} code` `` (ADR-042 D7), bound to a contract or not.
+ * The fold (`compose/named-values`) rewrites it into a `StringConstraint` or a
+ * `BoundConstraint`: no consumer past it meets one, and {@link constraintText}
+ * throws on one rather than drop its sentence from a prompt.
+ */
+export interface TemplateConstraint extends ASTNode {
+  readonly kind: 'TemplateConstraint';
+  readonly template: TemplateLiteral;
+  readonly contract: Identifier | null;
+}
 
 /**
  * The sentence a constraint item carries, or null for an expression constraint
@@ -373,9 +388,28 @@ export type ConstraintItem =
  * the day the kind was added.
  */
 export function constraintText(item: ConstraintItem): string | null {
-  return item.kind === 'StringConstraint' || item.kind === 'BoundConstraint'
-    ? item.value
-    : null;
+  switch (item.kind) {
+    case 'StringConstraint':
+    case 'BoundConstraint':
+      return item.value;
+    case 'ExprConstraint':
+      return null;
+    case 'TemplateConstraint':
+      throw unfoldedNamedValue('a template constraint');
+  }
+}
+
+/**
+ * The error every value consumer throws on a form only the named-value fold
+ * may hold (ADR-042 D5): a template, a constant path, a template constraint.
+ * Reaching one means the program skipped `programAsLoaded` / `Runtime.load`,
+ * and reading it as anything — or skipping it — would emit a value nobody
+ * wrote.
+ */
+export function unfoldedNamedValue(what: string): Error {
+  return new Error(
+    `Unfolded named value (${what}): the program was not loaded through resolveNamedValues — load it with programAsLoaded() or Runtime.load()`
+  );
 }
 
 export interface TagBlock extends ASTNode {
@@ -1507,6 +1541,26 @@ export interface FunctionDeclaration extends ASTNode {
 //                           Variable Declaration
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * `const Company = "Acme"`, `const Rounds: Int = 3` — a name for a value
+ * fixed at compile time (ADR-042 D1). Nothing in the grammar writes into a
+ * name: it is never reassigned and never mutated, and every reader sees the
+ * literal it names, folded by `compose/named-values`.
+ *
+ * Declared at the top of a file, in a module, or in a persona body, where it
+ * is a parameter a descendant may redefine (`override` optional, ADR-040).
+ * `let` and `var` stay a {@link VariableDeclaration}, which only carries
+ * their refusal (`E_SEMANTIC_063`).
+ */
+export interface ConstDeclaration extends ASTNode {
+  readonly kind: 'ConstDeclaration';
+  /** `override` (persona body only) and `pub` (the older `export`). */
+  readonly modifiers: readonly Modifier[];
+  readonly id: Identifier;
+  readonly type: TypeNode | null;
+  readonly value: Expression;
+}
+
 export interface VariableDeclaration extends ASTNode {
   readonly kind: 'VariableDeclaration';
   readonly declarationKind: 'let' | 'const' | 'var';
@@ -1576,9 +1630,15 @@ export interface ExportSpecifier extends ASTNode {
 //                           Module Declaration
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * `module Review { … }` — a unit of names (ADR-041). Its name is one
+ * identifier: `module a::b` is refused (E_SEMANTIC_136), and modules nest to
+ * build a path. A member is named bare inside it and `Review::Critic` from
+ * outside, where only an exported member is reachable.
+ */
 export interface ModuleDeclaration extends ASTNode {
   readonly kind: 'ModuleDeclaration';
-  readonly id: QualifiedIdentifier;
+  readonly id: Identifier;
   readonly body: readonly Statement[];
 }
 
@@ -1627,7 +1687,11 @@ export interface SkillCategoryDeclaration extends ASTNode {
 
 export interface SkillInstructionsDeclaration extends ASTNode {
   readonly kind: 'SkillInstructionsDeclaration';
-  readonly instructions: StringLiteral; // Markdown or plain text
+  /**
+   * Markdown or plain text. A template (ADR-042 D7) is folded into a
+   * `StringLiteral` before any consumer reads it.
+   */
+  readonly instructions: StringLiteral | TemplateLiteral;
 }
 
 export interface SkillExamplesDeclaration extends ASTNode {
@@ -1745,11 +1809,23 @@ export type Expression =
   | CommandExpression
   | ParenthesizedExpression
   | SpreadElement
-  | TemplateLiteral;
+  | TemplateLiteral
+  | PathExpression;
 
 export interface Identifier extends ASTNode {
   readonly kind: 'Identifier';
   readonly name: string;
+}
+
+/**
+ * `Brand::Company` in a value position: a constant named by its path
+ * (ADR-042 D3, amending ADR-041 A3). Folded into the literal it names before
+ * any consumer reads a value; every consumer's exhaustive switch throws on
+ * one it meets.
+ */
+export interface PathExpression extends ASTNode {
+  readonly kind: 'PathExpression';
+  readonly path: QualifiedIdentifier;
 }
 
 export interface QualifiedIdentifier extends ASTNode {
@@ -1880,7 +1956,11 @@ export interface CallExpression extends ASTNode {
 
 export interface MemberExpression extends ASTNode {
   readonly kind: 'MemberExpression';
-  readonly object: Expression;
+  /**
+   * A `QualifiedIdentifier` only for a path in a value, `Review::Channel.Email`
+   * (ADR-041 A): never part of the `Expression` union, so every reader decides.
+   */
+  readonly object: Expression | QualifiedIdentifier;
   readonly property: Identifier;
   readonly optional: boolean;
 }
@@ -2606,6 +2686,83 @@ export function literalValuesOf(
     default:
       return null;
   }
+}
+
+/**
+ * The value an `enum` member's initializer gives it — `"text"`, `3`, `-1`,
+ * `true` — or null when the initializer is not a string, integer or boolean
+ * literal.
+ *
+ * One reading for the analyzer (the enum's union of literals), the TypeScript
+ * target and the document writer. `a = 1 + 2` was once read as the string
+ * `"a"` by the analyzer, in silence; it is refused now (E_SEMANTIC_134). A
+ * float is refused with it: an enum is the named form of a literal union, and
+ * a literal type is a string, an integer or a boolean.
+ */
+export function enumInitializerValue(
+  initializer: Expression
+): LiteralTypeValue | null {
+  switch (initializer.kind) {
+    case 'StringLiteral':
+    case 'BooleanLiteral':
+      return initializer.value;
+    case 'NumberLiteral':
+      return Number.isInteger(initializer.value) ? initializer.value : null;
+    case 'UnaryExpression':
+      return initializer.operator === '-' &&
+        initializer.argument.kind === 'NumberLiteral' &&
+        Number.isInteger(initializer.argument.value)
+        ? -initializer.argument.value
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** A member's value: its initializer's, or its own name when it has none. */
+export function enumMemberValue(member: EnumMember): LiteralTypeValue | null {
+  return member.initializer === null
+    ? member.name.name
+    : enumInitializerValue(member.initializer);
+}
+
+/** A literal value as the expression node the parser builds for it. */
+export function literalExpressionOf(
+  value: LiteralTypeValue,
+  span: Span
+): StringLiteral | NumberLiteral | BooleanLiteral {
+  if (typeof value === 'string') {
+    return { kind: 'StringLiteral', value, raw: JSON.stringify(value), span };
+  }
+  if (typeof value === 'number') {
+    return { kind: 'NumberLiteral', value, raw: String(value), span };
+  }
+  return { kind: 'BooleanLiteral', value, span };
+}
+
+/**
+ * An enum as the literal union it denotes — `enum C { A, B = 2 }` is
+ * `"A" | 2` — or null when a member has no literal value (E_SEMANTIC_134).
+ *
+ * What lets an enum stand wherever a literal union does — a `fn` signature,
+ * a capability shape — through the one reading those positions already have
+ * (`literalValuesOf`), instead of a second one for enums.
+ */
+export function enumLiteralType(decl: EnumDeclaration): TypeNode | null {
+  const types: LiteralType[] = [];
+  for (const member of decl.members) {
+    const value = enumMemberValue(member);
+    if (value === null) return null;
+    types.push({
+      kind: 'LiteralType',
+      literal: literalExpressionOf(value, member.span),
+      span: member.span,
+    });
+  }
+  if (types.length === 0) return null;
+  return types.length === 1
+    ? types[0]!
+    : { kind: 'UnionType', types, span: decl.span };
 }
 
 /** A literal set as PCL source: `"a" | "b"`, `404`, `true | false`. */

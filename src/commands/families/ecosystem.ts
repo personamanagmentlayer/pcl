@@ -423,6 +423,9 @@ function listModules(context: CommandContext): CommandResult {
   );
 }
 
+/** A module name as a `.pcl` writes one: a single identifier (ADR-041 D7). */
+const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /**
  * `module import "personas/security.pcl" [as security]`.
  *
@@ -456,6 +459,14 @@ async function importModule(
   if ('error' in checked) return checked.error;
 
   const prefix = command.alias?.name ?? context.session.namespace;
+  // The file is wrapped in a module named `prefix`, and a module name is one
+  // identifier (ADR-041 D7): `as a::b` would build a module no file can write.
+  if (prefix !== null && !MODULE_NAME.test(prefix)) {
+    return failed(
+      `"${prefix}" is not a module name: a namespace is one identifier (E_SEMANTIC_136)`,
+      'Write a name of letters, digits and underscores, e.g. as security'
+    );
+  }
   const program: AST.Program =
     prefix === null
       ? checked.program
@@ -465,19 +476,13 @@ async function importModule(
             {
               kind: 'ModuleDeclaration',
               id: {
-                kind: 'QualifiedIdentifier',
-                parts: [
-                  {
-                    kind: 'Identifier',
-                    name: prefix,
-                    span: checked.program.span,
-                  },
-                ],
+                kind: 'Identifier',
+                name: prefix,
                 span: checked.program.span,
               },
               body: checked.program.statements,
               span: checked.program.span,
-            } as AST.ModuleDeclaration,
+            } satisfies AST.ModuleDeclaration,
           ],
         };
 
@@ -701,6 +706,12 @@ function namespace(
     });
   }
 
+  if (!MODULE_NAME.test(name)) {
+    return failed(
+      `"${name}" is not a module name: a namespace is one identifier (E_SEMANTIC_136)`,
+      'Write a name of letters, digits and underscores, e.g. module namespace security'
+    );
+  }
   session.namespace = name;
   return done(`Namespace: ${name}; imports load as ${name}::<name>`, {
     namespace: name,

@@ -326,3 +326,121 @@ workflow Crowd {
           (spawn_expression
             (number)
             (identifier)))))))
+
+================================================================================
+A path in a value: when and if
+================================================================================
+
+workflow Routed {
+  when: input.c != Review::Channel.Sms
+  steps: if input.c == Review::Channel.Email then A else B
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (binary_expression
+          left: (member_expression
+            object: (input_output)
+            property: (object_key
+              (property_name
+                (identifier))))
+          right: (path_member)))
+      (steps_declaration
+        value: (workflow_conditional
+          condition: (binary_expression
+            left: (member_expression
+              object: (input_output)
+              property: (object_key
+                (property_name
+                  (identifier))))
+            right: (path_member))
+          then: (workflow_reference
+            (identifier))
+          else: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+A loop bound then :: composes
+================================================================================
+
+workflow Looped {
+  steps: loop A while input.ready :: B
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_loop
+            body: (workflow_reference
+              (identifier))
+            (member_expression
+              object: (input_output)
+              property: (object_key
+                (property_name
+                  (identifier)))))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+A bare loop bound then :: composes
+================================================================================
+
+workflow Looped {
+  steps: loop A while ready :: B
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_loop
+            body: (workflow_reference
+              (identifier))
+            (identifier))
+          right: (workflow_reference
+            (identifier)))))))
+
+================================================================================
+A path in a loop bound, then ::
+================================================================================
+
+workflow Looped {
+  steps: loop A while input.c == Review::Channel.Email :: B
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_loop
+            body: (workflow_reference
+              (identifier))
+            (binary_expression
+              left: (member_expression
+                object: (input_output)
+                property: (object_key
+                  (property_name
+                    (identifier))))
+              right: (path_member)))
+          right: (workflow_reference
+            (identifier)))))))

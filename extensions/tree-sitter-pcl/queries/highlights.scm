@@ -29,6 +29,8 @@
 (type_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
 (enum_member name: (identifier) @constant)
+; `Review::Channel.Email`: an enum member named by its path (ADR-041 A).
+(path_member) @constant
 (capability_declaration name: (identifier) @function)
 (function_declaration name: (identifier) @function)
 (method_signature name: (property_name) @function.method)
@@ -154,6 +156,10 @@
 
 (string) @string
 (template_string) @string
+(template_chars) @string
+(template_substitution "${" @punctuation.special "}" @punctuation.special)
+(template_substitution name: (identifier) @constant)
+(const_declaration name: (identifier) @constant)
 (number) @number
 (duration) @number
 (boolean) @boolean

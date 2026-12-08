@@ -91,14 +91,16 @@ describe('pcl check', () => {
 
   it('passes with warnings by default and fails on them with --strict', () => {
     const file = writeSource(
-      // A key nothing reads: `maxTokens: Int` with no value is an error now,
-      // since the runtime reads `maxTokens` only from a value.
-      'persona Assistant {\n  budget: Int\n  constraints { budget <= 8000 }\n}\n'
+      // A setting whose value is not a literal: the constraint on it cannot
+      // be decided, which is a warning (a custom field is refused now).
+      'persona Assistant {\n  max_tokens: 4000 + 4000\n  constraints { max_tokens <= 8000 }\n}\n'
     );
 
     expect(checkCommand(file)).toBe(0);
     expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_014]');
-    expect(stdout.join('\n')).toContain('(1 warning)');
+    // And E_SEMANTIC_021: the non-literal max_tokens is not applied either.
+    expect(stderr.join('\n')).toContain('warning[E_SEMANTIC_021]');
+    expect(stdout.join('\n')).toContain('(2 warnings)');
 
     stderr.length = 0;
     expect(checkCommand(file, { strict: true })).toBe(1);

@@ -155,7 +155,11 @@ export function renderExpression(expression: AST.Expression): string {
     case 'UnaryExpression':
       return `${expression.operator}${renderExpression(expression.argument)}`;
     case 'MemberExpression':
-      return `${renderExpression(expression.object)}.${expression.property.name}`;
+      return `${
+        expression.object.kind === 'QualifiedIdentifier'
+          ? expression.object.parts.map((part) => part.name).join('::')
+          : renderExpression(expression.object)
+      }.${expression.property.name}`;
     case 'CallExpression':
       return `${renderExpression(expression.callee)}(${expression.arguments.map(renderExpression).join(', ')})`;
     case 'ParenthesizedExpression':

@@ -18,7 +18,24 @@ import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ErrorCode, type PCLError } from '../../src/types';
 
-function analysisOf(source: string) {
+/**
+ * A persona property is one something reads (E_SEMANTIC_138): the properties
+ * these cases type are declared by an interface the persona implements. Its
+ * members are optional, so the interface asks nothing and the persona's own
+ * annotation is what gets checked.
+ */
+const FIELDS =
+  '\ninterface Fields { y?: String\n x?: String\n both?: String\n value?: String\n helper?: String\n map?: String\n final?: Bool }';
+
+function withFields(source: string): string {
+  return /persona [TP] \{/.test(source)
+    ? source.replace(/persona ([TP]) \{/g, 'persona $1 implements Fields {') +
+        FIELDS
+    : source;
+}
+
+function analysisOf(written: string) {
+  const source = withFields(written);
   const parsed = parse(source);
   if (!parsed.ok) throw new Error('parse() is expected to return Ok');
   expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
@@ -43,8 +60,10 @@ function propertiesOf(program: AST.Program): AST.PropertyDeclaration[] {
   );
 }
 
-const errorsOf = (source: string): string[] =>
-  analysisOf(source).errors.map((e) => at(source, e));
+const errorsOf = (written: string): string[] => {
+  const source = withFields(written);
+  return analysisOf(written).errors.map((e) => at(source, e));
+};
 
 describe('a typed property value is checked against its type', () => {
   it.each([
@@ -90,14 +109,16 @@ describe('a typed property value is checked against its type', () => {
     ).toEqual([`${ErrorCode.TYPE_UNKNOWN}:undefined_variable`]);
   });
 
-  it('checks a team and a skill property the same way', () => {
+  it('refuses a team or skill property by its name, once (E_SEMANTIC_139, 140)', () => {
+    // Nothing reads either property, so its value is not checked as well: a
+    // second diagnostic would be about a value no reader would ever see.
     expect(
       errorsOf(
         'persona A { intent: "x" }\nteam T { members: [A]\n y: Int = "no" }'
       )
-    ).toEqual([`${ErrorCode.TYPE_NOT_ASSIGNABLE}:"no"`]);
+    ).toEqual([`${ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY}:y`]);
     expect(errorsOf('skill S { instructions: "x"\n y: Int = "no" }')).toEqual([
-      `${ErrorCode.TYPE_NOT_ASSIGNABLE}:"no"`,
+      `${ErrorCode.SEMANTIC_UNKNOWN_SKILL_PROPERTY}:y`,
     ]);
   });
 
@@ -112,17 +133,27 @@ describe('a typed property value is checked against its type', () => {
    * written (`tone: friendly`). `value = word` and `value: word` produce the
    * same tree, so refusing one would refuse `tone = friendly`.
    */
-  it('keeps an untyped bare name a word', () => {
+  it('keeps a bare word of a closed vocabulary a word, and refuses any other (ADR-042 D3)', () => {
+    // `tone: friendly` is a word of the tone vocabulary. An untyped property
+    // that takes no vocabulary reads a bare name as a constant or nothing:
+    // a free word there would change meaning the day a constant of that
+    // name is declared.
+    expect(errorsOf('persona T {\n tone: friendly\n}')).toEqual([]);
     expect(
       errorsOf('persona T {\n tone: friendly\n value = some_word\n}')
+    ).toEqual([`${ErrorCode.TYPE_UNKNOWN}:some_word`]);
+    expect(
+      errorsOf(
+        'const some_word = "w"\npersona T {\n tone: friendly\n value = some_word\n}'
+      )
     ).toEqual([]);
   });
 });
 
 describe('a property annotation is resolved like any other type', () => {
   it.each([
-    ['an unknown name', 'helper: Helperzz', 'Helperzz'],
-    ['a reserved word that is not a type', 'map: Map<String, Int>', 'Map'],
+    ['an unknown name', 'helper: Helperzz = 1', 'Helperzz'],
+    ['a reserved word that is not a type', 'map: Map<String, Int> = 1', 'Map'],
   ])('reports %s (E_TYPE_002)', (_case, member, name) => {
     expect(errorsOf(`persona T {\n ${member}\n}`)).toEqual([
       `${ErrorCode.TYPE_UNKNOWN}:${name}`,
@@ -133,7 +164,7 @@ describe('a property annotation is resolved like any other type', () => {
     for (const source of [
       'type X = Helperzz',
       'workflow W { input: Helperzz }',
-      'persona T {\n helper: Helperzz\n}',
+      'persona T {\n helper: Helperzz = 1\n}',
     ]) {
       expect(errorsOf(source)).toEqual([`${ErrorCode.TYPE_UNKNOWN}:Helperzz`]);
     }
@@ -141,7 +172,9 @@ describe('a property annotation is resolved like any other type', () => {
 
   it('resolves a type or a persona declared later in the file', () => {
     expect(
-      errorsOf('persona T {\n helper: Helper\n}\ntype Helper = { a: Int }')
+      errorsOf(
+        'persona T {\n helper: Helper = { a: 1 }\n}\ntype Helper = { a: Int }'
+      )
     ).toEqual([]);
   });
 
@@ -151,12 +184,14 @@ describe('a property annotation is resolved like any other type', () => {
     ]);
   });
 
-  it('leaves an uppercase enum value to its own diagnostic', () => {
+  it('reads an uppercase vocabulary word as the value it is (ADR-042 D3)', () => {
+    // `output_format: ADR` was parsed as the type `ADR` with no value and
+    // refused; in a persona body a bare name with no `=` is a value.
     expect(
       analysisOf('persona T {\n output_format: ADR\n}').errors.map(
         (e) => e.code
       )
-    ).toEqual([ErrorCode.SEMANTIC_TYPE_MISMATCH]);
+    ).toEqual([]);
   });
 });
 
@@ -243,7 +278,8 @@ describe('a modifier on a body member is refused (E_SEMANTIC_106)', () => {
     candidates: () => [],
   };
 
-  const codesAt = (source: string): string[] => {
+  const codesAt = (written: string): string[] => {
+    const source = withFields(written);
     const parsed = parse(source);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     expect(parsed.value.errors.map((e) => e.message)).toEqual([]);
@@ -254,24 +290,25 @@ describe('a modifier on a body member is refused (E_SEMANTIC_106)', () => {
     return analysis.value.errors.map((e) => at(source, e));
   };
 
-  it.each([
-    [
-      'a team property',
-      'persona A { intent: "x" }\nteam T { members: [A]\n static note: String = "x" }',
-      'static',
-    ],
-    [
-      'a skill property',
-      'skill S { instructions: "x"\n final level: Int = 1 }',
-      'final',
-    ],
-    // A nested persona property is no longer a site: the nested persona is
-    // refused at parse (E_SEMANTIC_126, ADR-039) and dropped with its body.
-  ])('on %s', (_where, source, modifier) => {
-    expect(codesAt(source)).toEqual([
-      `${ErrorCode.SEMANTIC_MODIFIER_REFUSED}:${modifier}`,
+  it('on a team property, beside the property itself (E_SEMANTIC_139)', () => {
+    expect(
+      codesAt(
+        'persona A { intent: "x" }\nteam T { members: [A]\n static note: String = "x" }'
+      )
+    ).toEqual([
+      `${ErrorCode.SEMANTIC_MODIFIER_REFUSED}:static`,
+      `${ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY}:note`,
     ]);
   });
+
+  it('on a skill property', () => {
+    // `description`, the one property a skill has (E_SEMANTIC_140).
+    expect(
+      codesAt('skill S { instructions: "x"\n final description: "d" }')
+    ).toEqual([`${ErrorCode.SEMANTIC_MODIFIER_REFUSED}:final`]);
+  });
+  // A nested persona property is no longer a site: the nested persona is
+  // refused at parse (E_SEMANTIC_126, ADR-039) and dropped with its body.
 
   it('still reads `final:` as a property name, not a modifier', () => {
     expect(codesAt('persona P { intent: "x"\n final: true }')).toEqual([]);

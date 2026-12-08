@@ -509,8 +509,21 @@ describe('every bare specifier src/lsp imports resolves under Node ESM', () => {
   it('and names the files that import a specifier, not just the specifier', () => {
     // So a failure says which files to fix — 19 of them, last time; 20 since
     // `access-assist.ts` (ADR-015) imports the completion item types too; 21
-    // since `semantic-tokens.ts` imports the builder and request param types.
-    expect(specifiers.get('vscode-languageserver/node.js')).toHaveLength(21);
+    // since `semantic-tokens.ts` imports the builder and request param types;
+    // 22 since `enum-assist.ts` builds enum member completion items; 23 since
+    // `scope-assist.ts` completes the members of a module after `Review::`
+    // (ADR-041 D12); 24 since `named-value-assist.ts` completes the names
+    // after `${` (ADR-042 D10).
+    expect(specifiers.get('vscode-languageserver/node.js')).toHaveLength(24);
+    expect(specifiers.get('vscode-languageserver/node.js')).toContain(
+      'named-value-assist.ts'
+    );
+    expect(specifiers.get('vscode-languageserver/node.js')).toContain(
+      'scope-assist.ts'
+    );
+    expect(specifiers.get('vscode-languageserver/node.js')).toContain(
+      'enum-assist.ts'
+    );
     expect(specifiers.get('vscode-languageserver/node.js')).toContain(
       'access-assist.ts'
     );

@@ -1,0 +1,558 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * PCL — A persona declaration, as the configuration a persona instance runs
+ * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * One reading of a declaration into a `PersonaConfig`, shared by `Runtime.load`
+ * and the TypeScript target. The target used to re-read the declaration on its
+ * own: it knew `outputFormat` and `maxTokens` but not `output_format` and
+ * `max_tokens` (the spellings the documentation and the document schema use),
+ * never wrote `tier`, `prompt_cache`, `verify`, `on_violation` or `on_stream`,
+ * and filled what a persona left unsaid with values of its own invention —
+ * `outputFormat: 'text'` and `verbosity: 'balanced'`, which are in neither
+ * vocabulary. A generated persona was a different persona from the one the
+ * runtime builds from the same file, and a governed one ran ungoverned.
+ *
+ * Pure: no runtime state, no provider, no verifier — what the host supplies is
+ * resolved by the runtime after this, and refused there when it is missing.
+ *
+ * @module @pcl/runtime/persona-config
+ */
+
+import type * as AST from '../ast';
+import { skillItemName, unfoldedNamedValue } from '../ast';
+import {
+  assertFoldedExpression,
+  namedValueTrace,
+} from '../compose/named-values';
+import { expressionToSource } from '../loader/expression-source';
+import {
+  CAPABILITY_ROUND_LIMITS,
+  PERSONA_TIERS,
+  type ContextSize,
+  type Depth,
+  type OutputFormat,
+  type PersonaTier,
+  type Tone,
+  type Verbosity,
+} from '../types';
+import type {
+  EffectivePersona,
+  EffectiveRequire,
+} from '../compose/persona-inheritance';
+import { WorkflowConfigurationError } from './workflow/errors';
+import type {
+  FoldedProperty,
+  FragmentInstruction,
+  PersonaConfig,
+  PersonaConstraint,
+  PersonaContractBinding,
+  SkillFragment,
+} from './index';
+
+/**
+ * Reads a `constraints { }` block, whether it sits in a persona or in a skill.
+ *
+ * One reader, because it is one block with one meaning (ADR-009 D3). An
+ * expression constraint is decided by the analyzer against the declared value,
+ * not by the model, so it contributes no prompt text.
+ */
+export function constraintsFromBlock(
+  block: AST.ConstraintBlock,
+  from: string | null
+): PersonaConstraint[] {
+  const constraints: PersonaConstraint[] = [];
+  for (const item of block.items) {
+    switch (item.kind) {
+      case 'StringConstraint':
+      case 'BoundConstraint':
+        constraints.push({
+          text: item.value,
+          contract: item.kind === 'BoundConstraint' ? item.contract.name : null,
+          from,
+          kind: 'rule',
+        });
+        break;
+      case 'ExprConstraint':
+        break;
+      case 'TemplateConstraint':
+        // Never skipped: a sentence the file wrote would vanish from the
+        // prompt (ADR-042 D5).
+        throw unfoldedNamedValue('a template constraint');
+    }
+  }
+  return constraints;
+}
+
+/** Reads a skill declaration as the fragment `requires(...)` will compose. */
+export function fragmentFromDeclaration(
+  decl: AST.SkillDeclaration,
+  name: string
+): SkillFragment {
+  let instructions: string | null = null;
+  const items: string[] = [];
+  const constraints: PersonaConstraint[] = [];
+  const verify: PersonaContractBinding[] = [];
+  const tools: string[] = [];
+
+  for (const member of decl.body.members) {
+    switch (member.kind) {
+      case 'SkillInstructionsDeclaration':
+        if (member.instructions.kind === 'TemplateLiteral') {
+          throw unfoldedNamedValue(`the instructions of skill ${name}`);
+        }
+        instructions = member.instructions.value;
+        break;
+      case 'SkillItemsDeclaration':
+        items.push(...member.items.map((item) => item.value));
+        break;
+      case 'SkillToolsDeclaration':
+        tools.push(...member.tools.map((tool) => tool.value));
+        break;
+      case 'ConstraintBlock':
+        constraints.push(...constraintsFromBlock(member, name));
+        break;
+      case 'PersonaVerifyDeclaration':
+        verify.push(
+          ...member.bindings.map((binding) => ({
+            name: binding.name.name,
+            verifier: binding.verifier.value,
+            from: name,
+          }))
+        );
+        break;
+    }
+  }
+
+  return { name, instructions, items, constraints, verify, tools };
+}
+
+type MutableConfig = {
+  -readonly [K in keyof PersonaConfig]?: PersonaConfig[K] extends readonly (infer T)[]
+    ? T[]
+    : PersonaConfig[K];
+};
+
+/**
+ * What a persona declares, as configuration: its effective properties and
+ * blocks (ADR-010 D3), its contract (D2 — never inherited), and its ARAL
+ * enforcement narrowed across the ancestry (D5).
+ *
+ * Keys the declaration says nothing about are absent, so the defaults of
+ * `createPersona` — the runtime's — fill them, and nothing else does.
+ */
+export function declaredPersonaConfig(
+  decl: AST.PersonaDeclaration,
+  effective: EffectivePersona
+): Partial<PersonaConfig> {
+  const config: MutableConfig = {};
+
+  config.inheritedFrom = [...effective.ancestry];
+  // Named values (ADR-042 D9): what each constant is for this persona, and
+  // where each folded property's text came from — the bindings `explain`
+  // states, read off the fold's trace rather than recomputed.
+  if (effective.constants.length > 0) {
+    config.constants = effective.constants.map((constant) => ({
+      name: constant.name,
+      value: constant.value === null ? '' : expressionToSource(constant.value),
+      from: constant.from,
+    }));
+  }
+  const folded = foldedProperties(effective);
+  if (folded.length > 0) config.foldedProperties = folded;
+  // The seal, resolved across the ancestry by the same function the analyzer
+  // reads (ADR-016 D3): a child of a locked parent is locked.
+  config.lock = effective.lock;
+  // What needs a human (ADR-031), narrowed across the ancestry.
+  config.approvals = effective.approvals;
+  // Narrowed across the ancestry by the one resolution the analyzer and the
+  // targets also call (ADR-015 D8).
+  config.access = effective.access;
+
+  // The **effective** members: an inherited property, skill, tag or constraint
+  // is applied here exactly as an own one is (ADR-010 D3), and a contract
+  // member only ever comes from the persona itself (D2) because the resolution
+  // does not carry an ancestor's.
+  for (const entry of effective.members) {
+    const member = entry.member;
+    switch (member.kind) {
+      case 'PropertyDeclaration':
+        applyProperty(decl, member as AST.PropertyDeclaration, config);
+        break;
+
+      case 'SkillBlock': {
+        // Union, not assignment: a parent's block and the child's both
+        // contribute (ADR-010 D3), and a persona may declare several.
+        const skills = config.skills ?? [];
+        for (const item of (member as AST.SkillBlock).items) {
+          const name = skillItemName(item);
+          if (!skills.includes(name)) skills.push(name);
+        }
+        config.skills = skills;
+        break;
+      }
+
+      case 'ConstraintBlock':
+        // `from` carries the parent's name for an inherited block: `explain`
+        // and `security audit` state where every control comes from (D3).
+        config.constraints = [
+          ...(config.constraints ?? []),
+          ...constraintsFromBlock(member as AST.ConstraintBlock, entry.from),
+        ];
+        break;
+
+      case 'TagBlock': {
+        const tags = config.tags ?? [];
+        for (const item of (member as AST.TagBlock).items) {
+          const tag =
+            item.kind === 'StringTag'
+              ? (item as { value: string }).value
+              : (item as { name: AST.Identifier }).name.name;
+          if (!tags.includes(tag)) tags.push(tag);
+        }
+        config.tags = tags;
+        break;
+      }
+
+      case 'PersonaVerifyDeclaration':
+        config.verify = (member as AST.PersonaVerifyDeclaration).bindings.map(
+          (binding) => ({
+            name: binding.name.name,
+            verifier: binding.verifier.value,
+          })
+        );
+        break;
+
+      case 'PersonaOnStreamDeclaration':
+        config.onStream = (member as AST.PersonaOnStreamDeclaration).mode;
+        break;
+
+      case 'PersonaOnViolationDeclaration': {
+        const policy = (member as AST.PersonaOnViolationDeclaration).policy;
+        // The analyzer refuses a regeneration without a literal bound; a
+        // declaration that reached here without one is still refused rather
+        // than defaulted, so no path produces an unbounded policy.
+        config.onViolation =
+          policy.kind === 'ViolationPolicyRegenerate' && policy.attempts
+            ? { kind: 'regenerate', attempts: policy.attempts.value }
+            : { kind: 'fail' };
+        break;
+      }
+    }
+  }
+
+  // The ARAL manifest sections, folded into the same machinery as the PCL
+  // blocks: a `hard_constraints` description is a constraint, an allowlist is
+  // a contract (ADR-005 D8). Narrowed across the inheritance chain (D5).
+  const aral = effective.enforcement;
+  if (aral.constraints.length > 0) {
+    config.constraints = [
+      ...(config.constraints ?? []),
+      ...aral.constraints.map((constraint) => ({
+        text: constraint.text,
+        contract: null,
+        kind:
+          constraint.kind === 'hard'
+            ? ('rule' as const)
+            : constraint.kind === 'soft'
+              ? ('guidance' as const)
+              : ('prohibition' as const),
+      })),
+    ];
+  }
+  if (aral.toolPolicy || aral.forbidCredentialExposure) {
+    config.manifestPolicy = {
+      toolPolicy: aral.toolPolicy,
+      forbidCredentialExposure: aral.forbidCredentialExposure,
+    };
+  }
+
+  return config as Partial<PersonaConfig>;
+}
+
+/** Every effective property folded from named values, with its bindings. */
+function foldedProperties(effective: EffectivePersona): FoldedProperty[] {
+  const out: FoldedProperty[] = [];
+  for (const entry of effective.members) {
+    if (entry.member.kind !== 'PropertyDeclaration') continue;
+    const property = entry.member as AST.PropertyDeclaration;
+    const trace =
+      property.initializer === null
+        ? undefined
+        : namedValueTrace(property.initializer);
+    // A template or a constant (ADR-042 D9): an enum member alone is the
+    // literal it names, with nothing a reader needs traced.
+    if (
+      trace === undefined ||
+      (trace.source.kind !== 'TemplateLiteral' &&
+        !trace.uses.some((use) => use.declaration.kind === 'ConstDeclaration'))
+    ) {
+      continue;
+    }
+    out.push({
+      property: property.name.name,
+      source: expressionToSource(trace.source),
+      bindings: trace.uses.map(
+        (use) =>
+          `${use.name} = ${expressionToSource(use.value)} (${use.from ?? (use.key.includes('::') ? use.key.slice(0, use.key.lastIndexOf('::')) : 'file')})`
+      ),
+    });
+  }
+  return out;
+}
+
+/**
+ * One property into the configuration. A value of the wrong form is left out
+ * here, as the analyzer reports it; the two checks below are repeated because
+ * a runtime can be handed an AST that never went through the analyzer.
+ */
+function applyProperty(
+  decl: AST.PersonaDeclaration,
+  prop: AST.PropertyDeclaration,
+  config: MutableConfig
+): void {
+  const value = prop.initializer;
+  if (value !== null) {
+    assertFoldedExpression(
+      value,
+      `property ${prop.name.name} of ${decl.id.name}`
+    );
+  }
+  // A vocabulary word is written bare or quoted, and the analyzer accepts
+  // both (`checkEnumProperty`); a constant read there folds to the quoted
+  // form. Reading the bare form only dropped `tone: "formal"` in silence.
+  const word =
+    value?.kind === 'Identifier'
+      ? (value as AST.Identifier).name
+      : value?.kind === 'StringLiteral'
+        ? (value as AST.StringLiteral).value
+        : null;
+  const number =
+    value?.kind === 'NumberLiteral' ? (value as AST.NumberLiteral).value : null;
+
+  switch (prop.name.name) {
+    case 'intent':
+      if (value?.kind === 'StringLiteral') config.intent = word!;
+      return;
+    case 'tone':
+      if (word !== null) config.tone = word as Tone;
+      return;
+    case 'depth':
+      if (word !== null) config.depth = word as Depth;
+      return;
+    case 'verbosity':
+      if (word !== null) config.verbosity = word as Verbosity;
+      return;
+    case 'context':
+      if (word !== null) config.contextSize = word as ContextSize;
+      return;
+    case 'output_format':
+    case 'outputFormat':
+      if (word !== null) config.outputFormat = word as OutputFormat;
+      return;
+    case 'temperature':
+      if (number !== null) config.temperature = number;
+      return;
+    case 'max_tokens':
+    case 'maxTokens':
+      if (number !== null) config.maxTokens = number;
+      return;
+    case 'prompt_cache':
+      if (value?.kind === 'BooleanLiteral') {
+        config.promptCache = (value as AST.BooleanLiteral).value;
+      }
+      return;
+    case 'tier':
+      config.tier = checkedTier(decl, value);
+      return;
+    case 'max_capability_rounds':
+    case 'maxCapabilityRounds':
+      if (number !== null)
+        config.capabilityRounds = checkedRounds(decl, number);
+      return;
+  }
+}
+
+function checkedTier(
+  decl: AST.PersonaDeclaration,
+  value: AST.Expression | null
+): PersonaTier {
+  const tier =
+    value?.kind === 'Identifier' ? (value as AST.Identifier).name : null;
+  if (!tier || !(PERSONA_TIERS as readonly string[]).includes(tier)) {
+    throw new WorkflowConfigurationError(
+      `Persona ${decl.id.name}: invalid tier${tier ? ` '${tier}'` : ''}, expected one of ${PERSONA_TIERS.join(', ')} (E_SEMANTIC_020)`
+    );
+  }
+  return tier as PersonaTier;
+}
+
+/**
+ * A bound outside the limits is a loop whose worst-case cost nobody stated
+ * (ADR-013 D4), so it is refused here too, not only by the analyzer.
+ */
+function checkedRounds(decl: AST.PersonaDeclaration, rounds: number): number {
+  if (
+    !Number.isInteger(rounds) ||
+    rounds < CAPABILITY_ROUND_LIMITS.min ||
+    rounds > CAPABILITY_ROUND_LIMITS.max
+  ) {
+    throw new WorkflowConfigurationError(
+      `Persona ${decl.id.name}: invalid max_capability_rounds ${rounds}, ` +
+        `expected an integer between ${CAPABILITY_ROUND_LIMITS.min} and ${CAPABILITY_ROUND_LIMITS.max} (E_SEMANTIC_044)`
+    );
+  }
+  return rounds;
+}
+
+/**
+ * The sentence the system prompt carries for an `output_format`, or null for
+ * `prose` — the default, which asks for nothing. Written by the runtime's
+ * prompt and by the prompt target, so the compiled prompt and the executed
+ * one ask for the same format: the target used to ask for none.
+ */
+export function outputFormatGuidance(format: string): string | null {
+  return Object.hasOwn(OUTPUT_FORMAT_GUIDANCE, format)
+    ? OUTPUT_FORMAT_GUIDANCE[format as OutputFormat]!
+    : null;
+}
+
+const OUTPUT_FORMAT_GUIDANCE: Readonly<Partial<Record<OutputFormat, string>>> =
+  {
+    markdown: 'Format your response using Markdown syntax.',
+    json: 'Format your response as valid JSON.',
+    yaml: 'Format your response as valid YAML.',
+    code: 'Format your response as code.',
+    table: 'Format your response as a table.',
+    RFC: 'Format your response as an RFC document.',
+    PRD: 'Format your response as a Product Requirements Document.',
+    ADR: 'Format your response as an Architecture Decision Record.',
+    C4: 'Format your response as a C4 architecture diagram description.',
+    mermaid: 'Format your response as a Mermaid diagram.',
+    plantuml: 'Format your response as a PlantUML diagram.',
+    openapi: 'Format your response as an OpenAPI specification.',
+    executive: 'Format your response as an executive summary.',
+    minimal: 'Format your response in minimal style.',
+  };
+
+/** Where `composeFragments` finds a fragment, and what it can name if none. */
+export interface FragmentSource {
+  /** `name` as written, `entry` for where it is written (ADR-041). */
+  resolve(name: string, entry: EffectiveRequire): SkillFragment | null;
+  known(): readonly string[];
+}
+
+/**
+ * Unions the fragments a persona requires into its configuration
+ * (ADR-009 D4).
+ *
+ * Monotonic on checks: a fragment can add a contract binding, never replace
+ * one. Two different verifiers under one contract name is a conflict PCL can
+ * decide, so it is refused (D5) rather than resolved by declaration order —
+ * "last one wins" is how a check quietly stops being the check that runs.
+ */
+export function composeFragments(
+  personaName: string,
+  config: Partial<PersonaConfig>,
+  effective: EffectivePersona,
+  fragments: FragmentSource
+): Partial<PersonaConfig> {
+  if (effective.requires.length === 0) return config;
+
+  const composedFrom: string[] = [];
+  const fragmentInstructions: FragmentInstruction[] = [];
+  const skills: string[] = [...(config.skills ?? [])];
+  const constraints: PersonaConstraint[] = [...(config.constraints ?? [])];
+  const bindings = new Map<string, PersonaContractBinding>();
+  for (const own of config.verify ?? []) {
+    bindings.set(own.name, { ...own, from: own.from ?? null });
+  }
+
+  // The effective fragments: a parent's `requires(...)` is inherited
+  // (ADR-010 D4). Safe by ADR-009 D4 — composition is monotonic on checks, so
+  // an inherited fragment can only make this persona more constrained.
+  for (const entry of effective.requires) {
+    const name = entry.reference.typeName.parts
+      .map((part) => part.name)
+      .join('::');
+
+    const fragment = fragments.resolve(name, entry);
+    if (!fragment) {
+      // Fail closed: a `requires` that resolved to nothing would be a
+      // persona composed of nothing, reported as composed.
+      const known = fragments.known();
+      throw new WorkflowConfigurationError(
+        `Persona "${personaName}" requires skill "${name}", which is not declared in the program and was not supplied as RuntimeConfig.skills. ` +
+          (known.length > 0
+            ? `Available fragments: ${known.join(', ')}.`
+            : 'No skill fragment is available.')
+      );
+    }
+
+    // `requires(A, A)` composes A once: the second mention adds nothing, and
+    // duplicating its constraints would double every prompt line.
+    if (composedFrom.includes(fragment.name)) continue;
+    composedFrom.push(fragment.name);
+
+    if (fragment.instructions !== null) {
+      fragmentInstructions.push({
+        from: fragment.name,
+        text: fragment.instructions,
+      });
+    }
+    for (const item of fragment.items) {
+      if (!skills.includes(item)) skills.push(item);
+    }
+    constraints.push(
+      ...fragment.constraints.map((constraint) => ({
+        ...constraint,
+        from: fragment.name,
+      }))
+    );
+
+    for (const binding of fragment.verify) {
+      const existing = bindings.get(binding.name);
+      if (existing && existing.verifier !== binding.verifier) {
+        throw new WorkflowConfigurationError(
+          `Persona "${personaName}" cannot compose "${fragment.name}": contract "${binding.name}" is already bound to verifier "${existing.verifier}" ` +
+            `${existing.from === null || existing.from === undefined ? 'by the persona itself' : `by "${existing.from}"`}, and "${fragment.name}" binds it to "${binding.verifier}". ` +
+            `Rename one of the contracts, or require only one of the two fragments — a composed persona never keeps one of two checks silently (E_SEMANTIC_028).`
+        );
+      }
+      if (!existing) bindings.set(binding.name, { ...binding });
+    }
+
+    assertFragmentToolsAllowed(personaName, fragment, config);
+  }
+
+  return {
+    ...config,
+    skills,
+    constraints,
+    verify: [...bindings.values()],
+    composedFrom,
+    fragmentInstructions,
+  };
+}
+
+/** Composition never widens a tool policy (ADR-009 D5). */
+function assertFragmentToolsAllowed(
+  personaName: string,
+  fragment: SkillFragment,
+  config: Partial<PersonaConfig>
+): void {
+  const policy = config.manifestPolicy?.toolPolicy;
+  if (!policy || fragment.tools.length === 0) return;
+
+  for (const tool of fragment.tools) {
+    const denied = policy.denylist.includes(tool);
+    const outside =
+      policy.allowlist !== null && !policy.allowlist.includes(tool);
+    if (denied || outside) {
+      throw new WorkflowConfigurationError(
+        `Persona "${personaName}" cannot compose "${fragment.name}": the fragment declares tool "${tool}", which the persona's tool policy ${denied ? 'denies' : 'does not allow'}. ` +
+          `Composition never widens a tool policy: allow the tool on "${personaName}" if it should have it, or drop the fragment.`
+      );
+    }
+  }
+}

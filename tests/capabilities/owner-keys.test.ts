@@ -101,8 +101,9 @@ describe("an owned key resolves in its owner's folder (T16)", () => {
   it.each([
     ['a path in the owner', '../x::search'],
     ['a path in the name', 'Searchable::../search'],
-    ['three segments', 'A::B::search'],
     ['an empty owner', '::search'],
+    ['an empty module segment', 'A::::search'],
+    ['a path in a module segment', 'Tools::..::search'],
   ])('refuses %s before any disk access', (_, key) => {
     const project = makeProject();
     const error = refusal(() => resolverFor(project).resolve(key));
@@ -132,7 +133,9 @@ describe("an owned key resolves in its owner's folder (T16)", () => {
         resolverFor(project).resolve('Searchable::search')
       );
       expect(error.reason).toBe('outside-folder');
-      expect(error.message).toContain("an owner's folder is held inside it");
+      expect(error.message).toContain(
+        "an owner's or a module's folder is held inside it"
+      );
     }
   );
 

@@ -39,9 +39,11 @@ import {
   RISK_SPELLINGS,
 } from '../types';
 import {
+  constFormRefusal,
   decoratorRefusal,
   nestedPersonaRefusal,
   personaLiteralRefusal,
+  qualifiedModuleRefusal,
   skillReferenceRefusal,
   type RefusedForm,
 } from '../compose/refused-forms';
@@ -170,6 +172,26 @@ function identifierFromString(value: string): string {
   return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
+/** Keywords that open a workflow step, so never continue a path after `::`. */
+const STEP_KEYWORDS: ReadonlySet<string> = new Set([
+  'if',
+  'loop',
+  'merge',
+  'break',
+  'continue',
+]);
+
+/**
+ * A segment of a path after `::` (or after the `.` of a path in a value): a
+ * name, or a keyword other than one that opens a workflow step — `A :: if …`
+ * is a composition, never `A::if`.
+ */
+function isNameSegment(token: Token | undefined): boolean {
+  if (token === undefined) return false;
+  if (isIdentifier(token)) return true;
+  return token.type === TokenType.KEYWORD && !STEP_KEYWORDS.has(token.value);
+}
+
 export class Parser {
   private tokens: Token[] = [];
   private current: number = 0;
@@ -178,6 +200,12 @@ export class Parser {
   private comments: AST.Comment[] = [];
   /** The persona whose body is being read, for E_SEMANTIC_126. */
   private enclosingPersona: string | null = null;
+  /**
+   * True at the top level of a `while`/`until`/`for` loop bound, where `::`
+   * after the condition is the composition operator (ADR-041 A4). Any
+   * grouping inside the condition clears it: `::` composes nothing there.
+   */
+  private loopConditionLevel = false;
 
   private readonly source: string;
   private readonly preserveComments: boolean;
@@ -372,8 +400,13 @@ export class Parser {
           this.refuseDanglingDecorators(decorators);
           this.error('Expected "fn" after "async"');
           return null;
-        case 'let':
         case 'const':
+          // A name for a value fixed at compile time (ADR-042 D1). `pub`
+          // is its older `export`; `override` is the analyzer's to refuse
+          // outside a persona body.
+          this.refuseDanglingDecorators(decorators);
+          return this.parseConstDeclaration(modifiers);
+        case 'let':
         case 'var':
           this.refuseDanglingModifiers(modifiers, keyword);
           return this.parseVariableDeclaration(decorators);
@@ -535,9 +568,7 @@ export class Parser {
     if (token.type !== TokenType.KEYWORD) return false;
 
     const next = this.peekNext();
-    if (VARIABLE_KEYWORDS.has(token.value)) {
-      return next !== undefined && isIdentifier(next);
-    }
+    if (VARIABLE_KEYWORDS.has(token.value)) return this.isBindingStart();
     if (!CONTROL_STATEMENT_KEYWORDS.has(token.value)) return false;
     return (
       next === undefined ||
@@ -548,17 +579,133 @@ export class Parser {
   }
 
   /**
+   * `let`/`const`/`var` then a name. A keyword is a name too — `parseIdentifier`
+   * reads one, so `const lang = …` is a constant like `const Lang = …` — when
+   * what follows it can only continue a declaration (`=`, `:`); `const: 1` is
+   * a property named `const`.
+   */
+  private isBindingStart(): boolean {
+    const next = this.peekNext();
+    if (next === undefined) return false;
+    if (isIdentifier(next)) return true;
+    const after = this.peekAhead(2)?.type;
+    return (
+      next.type === TokenType.KEYWORD &&
+      (after === TokenType.EQ || after === TokenType.COLON)
+    );
+  }
+
+  /**
    * The statement {@link isImperativeMemberStart} found, kept as a member so
    * the analyzer refuses it with its span (ADR-025 D2).
    */
   private parseImperativeMember(
-    decorators: AST.Decorator[]
-  ): AST.ImperativeMember {
+    decorators: AST.Decorator[],
+    body: string
+  ): AST.ImperativeMember | null {
     const keyword = this.peek().value;
+    if (keyword === 'const') return this.refuseMisplacedConst(body);
     if (VARIABLE_KEYWORDS.has(keyword)) {
       return this.parseVariableDeclaration(decorators);
     }
     return this.parseControlStatement(keyword);
+  }
+
+  /**
+   * `const` in a body that declares no constant — a team, a workflow, a
+   * skill, an interface, a router (ADR-042 D2): parsed whole, so the rest of
+   * the body reads, then refused where it is written (E_SEMANTIC_146) and
+   * dropped. None of these is a unit of names, and none has a descendant a
+   * constant could parameterise.
+   */
+  private refuseMisplacedConst(body: string): null {
+    const declaration = this.parseConstDeclaration([]);
+    const span = declaration?.span ?? this.previous().span;
+    this.refuse(
+      constFormRefusal('misplaced', declaration?.id.name ?? '', span, body)
+    );
+    return null;
+  }
+
+  /**
+   * `const Name [: Type] = value` (ADR-042 D1). One name, one value: a
+   * pattern, several declarators or a missing value is refused here, where
+   * it is seen (E_SEMANTIC_146) — a pattern and a missing value drop the
+   * declaration, extra declarators are dropped and the first one kept, so a
+   * reference to it does not cascade into an unknown name.
+   */
+  private parseConstDeclaration(
+    modifiers: AST.Modifier[]
+  ): AST.ConstDeclaration | null {
+    const start = this.peek().span.start;
+    this.expectKeyword('const');
+
+    if (this.check(TokenType.LBRACE) || this.check(TokenType.LBRACKET)) {
+      this.parsePattern();
+      if (this.match(TokenType.COLON)) this.parseType();
+      if (this.match(TokenType.EQ)) this.parseExpression();
+      this.consumeOptionalSemicolon();
+      this.refuse(
+        constFormRefusal(
+          'pattern',
+          '',
+          this.makeSpan(start, this.previous().span.end)
+        )
+      );
+      return null;
+    }
+
+    const reserved = this.check(TokenType.KEYWORD);
+    const id = this.parseIdentifier();
+    if (reserved) {
+      // `const lang = …` would declare a name no value position can read:
+      // a reserved word is never an identifier in an expression.
+      this.refuse(constFormRefusal('reserved-word', id.name, id.span));
+    }
+    const type = this.match(TokenType.COLON) ? this.parseType() : null;
+    if (!this.match(TokenType.EQ)) {
+      this.consumeOptionalSemicolon();
+      this.refuse(
+        constFormRefusal(
+          'no-value',
+          id.name,
+          this.makeSpan(start, this.previous().span.end)
+        )
+      );
+      return null;
+    }
+    const value = this.parseExpression();
+    const end = this.previous().span.end;
+
+    if (this.check(TokenType.COMMA)) {
+      const extraStart = this.peek().span.start;
+      while (this.match(TokenType.COMMA)) {
+        if (this.check(TokenType.LBRACE) || this.check(TokenType.LBRACKET)) {
+          this.parsePattern();
+        } else {
+          this.parseIdentifier();
+        }
+        if (this.match(TokenType.COLON)) this.parseType();
+        if (this.match(TokenType.EQ)) this.parseExpression();
+      }
+      this.refuse(
+        constFormRefusal(
+          'several',
+          id.name,
+          this.makeSpan(extraStart, this.previous().span.end)
+        )
+      );
+    }
+    this.consumeOptionalSemicolon();
+
+    return {
+      kind: 'ConstDeclaration',
+      modifiers,
+      id,
+      type,
+      value,
+      span: this.makeSpan(start, end),
+    };
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -726,8 +873,14 @@ export class Parser {
     decorators: AST.Decorator[],
     modifiers: AST.Modifier[]
   ): AST.PersonaMember | null {
+    // A persona constant: a parameter a descendant may redefine, `override`
+    // optional (ADR-042 D4). It carries its modifiers, so `override` is not
+    // refused as dangling.
+    if (this.checkKeyword('const') && this.isImperativeMemberStart()) {
+      return this.parseConstDeclaration(modifiers);
+    }
     if (this.isImperativeMemberStart()) {
-      return this.parseImperativeMember(decorators);
+      return this.parseImperativeMember(decorators, 'a persona body');
     }
 
     // `skills`, `constraints` and `tags` are blocks — `skills { "a" }` — and
@@ -846,7 +999,7 @@ export class Parser {
     }
 
     // Property
-    return this.parseValuedProperty(decorators, modifiers);
+    return this.parseValuedProperty(decorators, modifiers, true);
   }
 
   /**
@@ -860,9 +1013,14 @@ export class Parser {
    */
   private parseValuedProperty(
     decorators: AST.Decorator[],
-    modifiers: AST.Modifier[]
+    modifiers: AST.Modifier[],
+    valueBody = false
   ): AST.PropertyDeclaration {
-    const property = this.parsePropertyDeclaration(decorators, modifiers);
+    const property = this.parsePropertyDeclaration(
+      decorators,
+      modifiers,
+      valueBody
+    );
     if (
       property.type === null &&
       property.initializer === null &&
@@ -881,9 +1039,23 @@ export class Parser {
     return property;
   }
 
+  /**
+   * `name: value`, `name: Type`, `name: Type = value`.
+   *
+   * `valueBody`: in a persona, skill or workflow body a bare name after the
+   * colon with no `=` after it is always a **value** (ADR-042 D3) — the case
+   * of its first letter no longer decides. None of those bodies declares a
+   * type without a value: `intent: Company` was read as the type `Company`
+   * and refused (E_SEMANTIC_007), and so was a skill's `description:` and a
+   * workflow's property (E_SEMANTIC_007 since ADR-042); the rule makes
+   * `intent: Company` read the constant `Company`, and `output_format: ADR`
+   * the format it names. A type keyword (`String`) or a type with arguments
+   * stays a type; in an interface `key: Name` is a shape.
+   */
   private parsePropertyDeclaration(
     decorators: AST.Decorator[],
-    modifiers: AST.Modifier[]
+    modifiers: AST.Modifier[],
+    valueBody = false
   ): AST.PropertyDeclaration {
     const start = this.peek().span.start;
 
@@ -928,9 +1100,15 @@ export class Parser {
       if (
         this.isTypeStart() &&
         !this.looksLikeStructuredValue() &&
+        !this.memberValueAt(this.current) &&
         !(this.check(TokenType.LPAREN) && this.parenthesisOpensValue())
       ) {
+        const first = this.peek();
         type = this.parseType();
+        if (valueBody && isIdentifier(first) && !this.check(TokenType.EQ)) {
+          initializer = this.bareNameAsValue(type);
+          if (initializer !== null) type = null;
+        }
       } else {
         initializer = this.parseExpression();
       }
@@ -952,6 +1130,23 @@ export class Parser {
       initializer,
       span: this.makeSpan(start, this.previous().span.end),
     };
+  }
+
+  /**
+   * The value a bare name parsed as a type denotes in a persona body
+   * (ADR-042 D3): `Company` as an `Identifier`, `Brand::Company` as a
+   * `PathExpression`. Null for a type that is not a bare name.
+   */
+  private bareNameAsValue(type: AST.TypeNode): AST.Expression | null {
+    if (type.kind !== 'TypeReference' || type.typeArguments.length > 0) {
+      return null;
+    }
+    const parts = type.typeName.parts;
+    if (parts.length === 1) {
+      const only = parts[0]!;
+      return { kind: 'Identifier', name: only.name, span: type.span };
+    }
+    return { kind: 'PathExpression', path: type.typeName, span: type.span };
   }
 
   private parseMethodDeclaration(
@@ -1060,7 +1255,26 @@ export class Parser {
     const items: AST.ConstraintItem[] = [];
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-      if (this.check(TokenType.STRING)) {
+      if (
+        this.check(TokenType.TEMPLATE_LITERAL) ||
+        this.check(TokenType.TEMPLATE_HEAD)
+      ) {
+        // `Only review ${Lang} code` (ADR-042 D7): the same sentence,
+        // folded from file and module constants, bound or not.
+        const template = this.grouped(() => this.parseTemplateLiteral());
+        const contract = this.match(TokenType.ARROW)
+          ? this.parseIdentifier()
+          : null;
+        items.push({
+          kind: 'TemplateConstraint',
+          template,
+          contract,
+          span: this.makeSpan(
+            template.span.start,
+            (contract ?? template).span.end
+          ),
+        });
+      } else if (this.check(TokenType.STRING)) {
         const token = this.advance();
         // `"…" -> contract` binds the sentence to a `verify { }` contract, so
         // the runtime enforces it instead of only asking the model for it
@@ -2429,7 +2643,7 @@ export class Parser {
     decorators: AST.Decorator[]
   ): AST.TeamMember | null {
     if (this.isImperativeMemberStart()) {
-      return this.parseImperativeMember(decorators);
+      return this.parseImperativeMember(decorators, 'a team body');
     }
 
     if (this.checkKeyword('members')) {
@@ -2654,7 +2868,8 @@ export class Parser {
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
       const entryStart = this.peek().span.start;
-      const member = this.parseIdentifier();
+      // A member may be named by its path, as in `members:` (ADR-041 D3).
+      const member = this.parseReferenceName();
       this.expect(TokenType.COLON, 'Expected ":" after the weighted member');
       const weight = this.parseNumberLiteral();
       entries.push({
@@ -2702,6 +2917,11 @@ export class Parser {
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
       const memberStart = this.peek().span.start;
+
+      if (this.checkKeyword('const') && this.isBindingStart()) {
+        this.refuseMisplacedConst('a router body');
+        continue;
+      }
 
       if (this.checkContextual('rules', TokenType.COLON)) {
         this.advance(); // `rules`
@@ -2900,7 +3120,7 @@ export class Parser {
     decorators: AST.Decorator[]
   ): AST.WorkflowMember | null {
     if (this.isImperativeMemberStart()) {
-      return this.parseImperativeMember(decorators);
+      return this.parseImperativeMember(decorators, 'a workflow body');
     }
 
     if (this.checkKeyword('input')) {
@@ -2948,7 +3168,7 @@ export class Parser {
     }
 
     // Property
-    const property = this.parsePropertyDeclaration(decorators, []);
+    const property = this.parsePropertyDeclaration(decorators, [], true);
 
     // A workflow property with neither a type nor a value carries no
     // information: it is a bare identifier left over from a malformed step
@@ -3674,15 +3894,15 @@ export class Parser {
         count = this.parseNumberLiteral();
       } else if (this.matchKeyword('while')) {
         loopType = 'while';
-        condition = this.parseExpression();
+        condition = this.parseLoopBound();
       } else if (this.matchKeyword('until')) {
         loopType = 'until';
-        condition = this.parseExpression();
+        condition = this.parseLoopBound();
       } else if (this.matchKeyword('for')) {
         loopType = 'for';
         variable = this.parseIdentifier();
         this.expectKeyword('in');
-        iterable = this.parseExpression();
+        iterable = this.parseLoopBound();
       }
 
       return {
@@ -3803,7 +4023,8 @@ export class Parser {
     if (!isIdentifier(this.peek())) {
       this.error(`${oneRouter}; expected a router name`);
     }
-    const router = this.parseIdentifier();
+    // `route(Review::Support)`: a router declared in a module (ADR-041 D3).
+    const router = this.parseReferenceName();
     if (this.check(TokenType.COMMA)) {
       this.errorAt(oneRouter, this.makeSpan(start, this.peek().span.end));
     }
@@ -3865,6 +4086,31 @@ export class Parser {
     return this.parseAssignment();
   }
 
+  /**
+   * A loop bound: a value with no closing delimiter, so `::` after it is the
+   * composition operator — `loop A while ready :: B` (ADR-041 A3).
+   */
+  private parseLoopBound(): AST.Expression {
+    const saved = this.loopConditionLevel;
+    this.loopConditionLevel = true;
+    try {
+      return this.parseExpression();
+    } finally {
+      this.loopConditionLevel = saved;
+    }
+  }
+
+  /** `parse` read inside a grouping, where `::` composes nothing. */
+  private grouped<T>(parse: () => T): T {
+    const saved = this.loopConditionLevel;
+    this.loopConditionLevel = false;
+    try {
+      return parse();
+    } finally {
+      this.loopConditionLevel = saved;
+    }
+  }
+
   private parseAssignment(): AST.Expression {
     const expr = this.parseConditional();
 
@@ -3888,7 +4134,7 @@ export class Parser {
     const expr = this.parseBinary(3);
 
     if (this.match(TokenType.QUESTION)) {
-      const consequent = this.parseExpression();
+      const consequent = this.grouped(() => this.parseExpression());
       this.expect(TokenType.COLON, 'Expected ":" in conditional expression');
       const alternate = this.parseConditional();
 
@@ -3984,7 +4230,7 @@ export class Parser {
           span: this.makeSpan(expr.span.start, property.span.end),
         };
       } else if (this.match(TokenType.LBRACKET)) {
-        const index = this.parseExpression();
+        const index = this.grouped(() => this.parseExpression());
         this.expect(TokenType.RBRACKET, 'Expected "]"');
         expr = {
           kind: 'IndexExpression',
@@ -3994,21 +4240,7 @@ export class Parser {
           span: this.makeSpan(expr.span.start, this.previous().span.end),
         };
       } else if (this.match(TokenType.LPAREN)) {
-        const args: AST.Expression[] = [];
-        if (!this.check(TokenType.RPAREN)) {
-          do {
-            if (this.match(TokenType.DOT_DOT_DOT)) {
-              const argument = this.parseExpression();
-              args.push({
-                kind: 'SpreadElement',
-                argument,
-                span: this.makeSpan(argument.span.start, argument.span.end),
-              });
-            } else {
-              args.push(this.parseExpression());
-            }
-          } while (this.match(TokenType.COMMA));
-        }
+        const args = this.grouped(() => this.parseCallArguments());
         this.expect(TokenType.RPAREN, 'Expected ")"');
         expr = {
           kind: 'CallExpression',
@@ -4038,7 +4270,66 @@ export class Parser {
     return expr;
   }
 
+  private parseCallArguments(): AST.Expression[] {
+    const args: AST.Expression[] = [];
+    if (this.check(TokenType.RPAREN)) return args;
+    do {
+      if (this.match(TokenType.DOT_DOT_DOT)) {
+        const argument = this.parseExpression();
+        args.push({
+          kind: 'SpreadElement',
+          argument,
+          span: this.makeSpan(argument.span.start, argument.span.end),
+        });
+      } else {
+        args.push(this.parseExpression());
+      }
+    } while (this.match(TokenType.COMMA));
+    return args;
+  }
+
   private parsePrimary(): AST.Expression {
+    return this.grouping() ?? this.parseUngroupedPrimary();
+  }
+
+  /**
+   * A primary that opens a grouping — a list, an object, parentheses, a
+   * template, a function or a conditional form — read with the loop-condition
+   * level cleared (ADR-041 A4). Null when the next token opens none.
+   */
+  private grouping(): AST.Expression | null {
+    const start = this.peek().span.start;
+    if (
+      this.check(TokenType.TEMPLATE_LITERAL) ||
+      this.check(TokenType.TEMPLATE_HEAD)
+    ) {
+      return this.grouped(() => this.parseTemplateLiteral());
+    }
+    if (this.match(TokenType.LBRACKET)) {
+      return this.grouped(() => this.parseArrayExpression(start));
+    }
+    if (this.match(TokenType.LBRACE)) {
+      return this.grouped(() => this.parseObjectExpression(start));
+    }
+    if (this.match(TokenType.LPAREN)) {
+      return this.grouped(() => this.parseParenthesizedOrArrow(start));
+    }
+    if (this.checkKeyword('fn')) {
+      return this.grouped(() => this.parseFunctionExpression());
+    }
+    if (this.checkKeyword('async')) {
+      return this.grouped(() => this.parseAsyncExpression());
+    }
+    if (this.checkKeyword('if')) {
+      return this.grouped(() => this.parseIfExpression());
+    }
+    if (this.checkKeyword('match')) {
+      return this.grouped(() => this.parseMatchExpression());
+    }
+    return null;
+  }
+
+  private parseUngroupedPrimary(): AST.Expression {
     const start = this.peek().span.start;
 
     // Literals
@@ -4079,49 +4370,6 @@ export class Parser {
       };
     }
 
-    // Template literal
-    if (
-      this.check(TokenType.TEMPLATE_LITERAL) ||
-      this.check(TokenType.TEMPLATE_HEAD)
-    ) {
-      return this.parseTemplateLiteral();
-    }
-
-    // Array literal
-    if (this.match(TokenType.LBRACKET)) {
-      return this.parseArrayExpression(start);
-    }
-
-    // Object literal
-    if (this.match(TokenType.LBRACE)) {
-      return this.parseObjectExpression(start);
-    }
-
-    // Parenthesized or arrow function
-    if (this.match(TokenType.LPAREN)) {
-      return this.parseParenthesizedOrArrow(start);
-    }
-
-    // Function expression
-    if (this.checkKeyword('fn')) {
-      return this.parseFunctionExpression();
-    }
-
-    // Async function or arrow
-    if (this.checkKeyword('async')) {
-      return this.parseAsyncExpression();
-    }
-
-    // If expression
-    if (this.checkKeyword('if')) {
-      return this.parseIfExpression();
-    }
-
-    // Match expression
-    if (this.checkKeyword('match')) {
-      return this.parseMatchExpression();
-    }
-
     // `#A` is refused by `parseIdentifier` (E_SEMANTIC_127) and read as `A`,
     // so a value position says what a reference position says.
     if (this.check(TokenType.HASH)) {
@@ -4141,6 +4389,20 @@ export class Parser {
     // `x => …`, refused by the analyzer as an arrow function (ADR-025 D2)
     if (this.isBareArrowStart()) {
       return this.parseArrowFunction(start, false);
+    }
+
+    // `Review::Channel.Email` names an enum member (ADR-041 A3);
+    // `Brand::Company` names a constant (ADR-042 D3) — everywhere but at the
+    // root of a loop bound, where `x :: B` stays a composition (A4).
+    if (this.pathMemberAt(this.current)) {
+      return this.parsePathMember();
+    }
+    if (
+      this.qualifiedNameLengthAt(this.current) > 0 &&
+      !this.loopConditionLevel
+    ) {
+      const path = this.parseQualifiedIdentifier();
+      return { kind: 'PathExpression', path, span: path.span };
     }
 
     // Identifier
@@ -4571,58 +4833,58 @@ export class Parser {
     };
   }
 
+  /**
+   * `text` or `text ${a} text ${b} text` between backquotes (ADR-042 D7).
+   *
+   * Each substitution is parsed as an expression, whatever it holds: that
+   * `${…}` may hold only a name is the analyzer's refusal (E_SEMANTIC_141),
+   * with the exact span of what was written. The shape is kept exact — one
+   * more text part than substitutions — so a substitution that is not closed
+   * (`${a b}`) or a template that never ends is refused here rather than
+   * read as a template it is not.
+   */
   private parseTemplateLiteral(): AST.TemplateLiteral {
     const start = this.peek().span.start;
-    const quasis: AST.TemplateElement[] = [];
-    const expressions: AST.Expression[] = [];
+    const element = (token: Token, tail: boolean): AST.TemplateElement => ({
+      kind: 'TemplateElement',
+      value: token.value,
+      raw: token.raw ?? token.value,
+      tail,
+      span: token.span,
+    });
 
     if (this.check(TokenType.TEMPLATE_LITERAL)) {
       const token = this.advance();
-      quasis.push({
-        kind: 'TemplateElement',
-        value: token.value,
-        raw: token.raw ?? token.value,
-        tail: true,
+      return {
+        kind: 'TemplateLiteral',
+        quasis: [element(token, true)],
+        expressions: [],
         span: token.span,
-      });
-    } else {
-      // Template with expressions
-      // This is simplified - full implementation would handle nested templates
-      const head = this.advance();
-      quasis.push({
-        kind: 'TemplateElement',
-        value: head.value,
-        raw: head.raw ?? head.value,
-        tail: false,
-        span: head.span,
-      });
+      };
+    }
 
-      // For now, just parse until we hit the template tail
-      // Full implementation would recursively handle template expressions
-      while (!this.check(TokenType.TEMPLATE_TAIL) && !this.isAtEnd()) {
-        expressions.push(this.parseExpression());
-        if (this.check(TokenType.TEMPLATE_MIDDLE)) {
-          const middle = this.advance();
-          quasis.push({
-            kind: 'TemplateElement',
-            value: middle.value,
-            raw: middle.raw ?? middle.value,
-            tail: false,
-            span: middle.span,
-          });
-        }
+    const quasis: AST.TemplateElement[] = [element(this.advance(), false)];
+    const expressions: AST.Expression[] = [];
+    for (;;) {
+      if (this.isAtEnd()) {
+        this.errorAt(
+          'Unterminated template: a `${` is never closed by `}`, or the closing backquote is missing',
+          this.makeSpan(start, this.previous().span.end)
+        );
       }
-
+      expressions.push(this.parseExpression());
+      if (this.check(TokenType.TEMPLATE_MIDDLE)) {
+        quasis.push(element(this.advance(), false));
+        continue;
+      }
       if (this.check(TokenType.TEMPLATE_TAIL)) {
-        const tail = this.advance();
-        quasis.push({
-          kind: 'TemplateElement',
-          value: tail.value,
-          raw: tail.raw ?? tail.value,
-          tail: true,
-          span: tail.span,
-        });
+        quasis.push(element(this.advance(), true));
+        break;
       }
+      this.errorAt(
+        'Expected `}` to close the template substitution: `${…}` holds one name',
+        this.peek().span
+      );
     }
 
     return {
@@ -4842,6 +5104,28 @@ export class Parser {
     };
   }
 
+  /**
+   * A reference that a position stores as one `Identifier` — `route(R)`, a
+   * `weights` key — read as a name or a path `Review::R` (ADR-041 D3), the
+   * name being the reference as written, as `agent(ns::P)` already was.
+   */
+  private parseReferenceName(): AST.Identifier {
+    const first = this.parseIdentifier();
+    if (!this.check(TokenType.COLON_COLON)) return first;
+    let name = first.name;
+    let end = first.span.end;
+    while (this.match(TokenType.COLON_COLON)) {
+      const part = this.parseIdentifier();
+      name = `${name}::${part.name}`;
+      end = part.span.end;
+    }
+    return {
+      kind: 'Identifier',
+      name,
+      span: this.makeSpan(first.span.start, end),
+    };
+  }
+
   private parseQualifiedIdentifier(): AST.QualifiedIdentifier {
     const start = this.peek().span.start;
     const parts: AST.Identifier[] = [];
@@ -4913,24 +5197,48 @@ export class Parser {
 
   /** True when the next `::` continues a qualified reference. */
   private isQualifiedNameContinuation(): boolean {
-    if (!this.check(TokenType.COLON_COLON)) {
-      return false;
-    }
-    const next = this.peekNext();
-    if (!next) {
-      return false;
-    }
-    if (
-      next.type === TokenType.IDENTIFIER ||
-      next.type === TokenType.PERSONA_ID
+    return this.check(TokenType.COLON_COLON) && isNameSegment(this.peekNext());
+  }
+
+  /**
+   * The number of tokens of `name (:: segment)+` starting at `at`, or 0 when
+   * no qualified name starts there.
+   */
+  private qualifiedNameLengthAt(at: number): number {
+    const head = this.tokens[at];
+    if (head === undefined || !isIdentifier(head)) return 0;
+    let end = at + 1;
+    while (
+      this.tokens[end]?.type === TokenType.COLON_COLON &&
+      isNameSegment(this.tokens[end + 1])
     ) {
-      return true;
+      end += 2;
     }
-    // Keywords stay valid name segments, except those starting a workflow step.
+    return end === at + 1 ? 0 : end - at;
+  }
+
+  /** Whether `name (:: segment)+ . segment` — a path in a value — starts at `at`. */
+  private pathMemberAt(at: number): boolean {
+    const length = this.qualifiedNameLengthAt(at);
     return (
-      next.type === TokenType.KEYWORD &&
-      !['if', 'loop', 'merge', 'break', 'continue'].includes(next.value)
+      length > 0 &&
+      this.tokens[at + length]?.type === TokenType.DOT &&
+      isNameSegment(this.tokens[at + length + 1])
     );
+  }
+
+  /** `Review::Channel.Email`: a member of the enum the path names (ADR-041 A4). */
+  private parsePathMember(): AST.MemberExpression {
+    const path = this.parseQualifiedIdentifier();
+    this.expect(TokenType.DOT, 'Expected "." after the path');
+    const property = this.parseIdentifier();
+    return {
+      kind: 'MemberExpression',
+      object: path,
+      property,
+      optional: false,
+      span: this.makeSpan(path.span.start, property.span.end),
+    };
   }
 
   private parseMergeMode(): AST.MergeModeNode {
@@ -5538,12 +5846,16 @@ export class Parser {
       this.peekNext()?.type === TokenType.LBRACKET
     ) {
       const brace = this.current;
+      // `{ [k: String]: T }` is an index signature, not a mapped type: the
+      // token after the name says which, and the message names what was
+      // written.
+      const indexSignature = this.tokens[brace + 3]?.type === TokenType.COLON;
       this.advance();
       this.advance();
       this.refuseTypeForm(
         start,
         brace,
-        'A mapped type',
+        indexSignature ? 'An index signature' : 'A mapped type',
         'Write the object type out, one field per key: { name: String, size: Int }'
       );
     }
@@ -5612,7 +5924,9 @@ export class Parser {
       const members: AST.ObjectTypeMember[] = [];
 
       while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
-        members.push(this.parseTypeObjectMember());
+        const member = this.parseTypeObjectMember();
+        this.refuseObjectTypeMember(member);
+        members.push(member);
         // `{ a: String, b: Int }` — commas, as in `output { }`: a `fn` return
         // type and a `type` naming one are that shape (ADR-026 D1), and two
         // spellings of one shape would make the comma a trap in one of them.
@@ -5758,6 +6072,34 @@ export class Parser {
     );
     this.errors.push(error);
     throw error;
+  }
+
+  /**
+   * An object type is a list of fields (E_PARSE_003). A method or an index
+   * signature parsed into a node the analyzer skipped, so
+   * `type F = { f(x: String): Int }` compiled as `{}`. In an interface body
+   * the same nodes are refused by name instead (E_SEMANTIC_131).
+   */
+  private refuseObjectTypeMember(member: AST.ObjectTypeMember): void {
+    if (member.kind === 'PropertySignature') return;
+    const [what, replacement] =
+      member.kind === 'MethodSignature'
+        ? [
+            `A method signature, \`${member.name.name}(…)\`,`,
+            'PCL has no methods: a capability is declared with `fn name(arg: Type) -> { field: Type }`',
+          ]
+        : [
+            'An index signature',
+            'Name each field the shape has: `{ name: Type }`',
+          ];
+    this.errors.push(
+      createError(
+        ErrorCode.PARSE_INVALID_SYNTAX,
+        `${what} is not a member of an object type at ${member.span.start.line}:${member.span.start.column}\n\n` +
+          `Suggestion: An object type lists fields, \`name: Type\`. ${replacement}`,
+        { span: member.span }
+      )
+    );
   }
 
   private parseTypeReference(): AST.TypeReference {
@@ -5914,11 +6256,29 @@ export class Parser {
     return false;
   }
 
+  /**
+   * Whether `Name.member` starts at `at`: a value, read as a member of `Name`
+   * (`Channel.Email`, a member of an enum). A type never holds a `.` — a
+   * qualified type name is written `A::B` — so this is never a type.
+   */
+  private memberValueAt(at: number): boolean {
+    const property = this.tokens[at + 2]?.type;
+    return (
+      (this.tokens[at]?.type === TokenType.IDENTIFIER &&
+        this.tokens[at + 1]?.type === TokenType.DOT &&
+        (property === TokenType.IDENTIFIER ||
+          property === TokenType.KEYWORD)) ||
+      // `Review::Channel.Email`: the same member, named by its path.
+      this.pathMemberAt(at)
+    );
+  }
+
   private bracketHoldsValues(at: number): boolean {
     const next = this.tokens[at + 1];
     if (!next) return false;
     // `[]` is an empty list; an empty tuple type says nothing.
     if (next.type === TokenType.RBRACKET) return true;
+    if (this.memberValueAt(at + 1)) return true;
     // A nested opener is decided on its own contents.
     if (next.type === TokenType.LBRACE || next.type === TokenType.LBRACKET) {
       return this.looksLikeStructuredValue(at + 1);
@@ -5946,7 +6306,7 @@ export class Parser {
     if (after.type === TokenType.LBRACE || after.type === TokenType.LBRACKET) {
       return this.looksLikeStructuredValue(at + 3);
     }
-    return !this.isTypeStartToken(after);
+    return !this.isTypeStartToken(after) || this.memberValueAt(at + 3);
   }
 
   private isTypeStart(): boolean {
@@ -6584,6 +6944,10 @@ export class Parser {
       // inherits (ADR-040 D1), parsed by the one `fn` rule a persona body uses
       // so every `fn` check applies unchanged. `fn x(): T` is therefore a
       // parse error here, as it is in a persona.
+      if (this.checkKeyword('const') && this.isBindingStart()) {
+        this.refuseMisplacedConst('an interface body');
+        continue;
+      }
       const decorators = this.parseDecorators();
       const modifiers = this.parseModifiers();
       if (this.checkKeyword('fn')) {
@@ -6744,7 +7108,8 @@ export class Parser {
 
     while (!this.check(TokenType.RBRACE) && !this.isAtEnd()) {
       if (this.isImperativeMemberStart()) {
-        members.push(this.parseImperativeMember([]));
+        const member = this.parseImperativeMember([], 'a skill body');
+        if (member !== null) members.push(member);
       } else if (this.checkContextual('items', TokenType.COLON)) {
         const itemsStart = this.peek().span.start;
         this.advance();
@@ -6783,7 +7148,12 @@ export class Parser {
         const instrStart = this.peek().span.start;
         this.advance();
         this.expect(TokenType.COLON, 'Expected ":"');
-        const instructions = this.parseStringLiteral();
+        // A template reads file and module constants (ADR-042 D7).
+        const instructions =
+          this.check(TokenType.TEMPLATE_LITERAL) ||
+          this.check(TokenType.TEMPLATE_HEAD)
+            ? this.grouped(() => this.parseTemplateLiteral())
+            : this.parseStringLiteral();
         this.consumeOptionalSemicolon();
         members.push({
           kind: 'SkillInstructionsDeclaration',
@@ -6872,7 +7242,7 @@ export class Parser {
           span: this.makeSpan(depsStart, this.previous().span.end),
         });
       } else {
-        members.push(this.parseValuedProperty([], this.parseModifiers()));
+        members.push(this.parseValuedProperty([], this.parseModifiers(), true));
       }
     }
 
@@ -7087,7 +7457,19 @@ export class Parser {
   private parseModuleDeclaration(): AST.ModuleDeclaration {
     const start = this.peek().span.start;
     this.expectKeyword('module');
-    const id = this.parseQualifiedIdentifier();
+    // A module name is one identifier (ADR-041 D7). `module a::b` is read
+    // whole so the refusal spans what was written, then kept under its first
+    // segment so its body is still parsed and analysed.
+    const written = this.parseQualifiedIdentifier();
+    const id = written.parts[0]!;
+    if (written.parts.length > 1) {
+      this.refuse(
+        qualifiedModuleRefusal(
+          written.parts.map((part) => part.name),
+          written.span
+        )
+      );
+    }
 
     this.expect(TokenType.LBRACE, 'Expected "{"');
     const body: AST.Statement[] = [];

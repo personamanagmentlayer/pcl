@@ -837,3 +837,120 @@ skill CodeReview {
           (identifier))
         value: (array_expression
           (string))))))
+
+================================================================================
+Constants (ADR-042)
+================================================================================
+
+const Company = "Acme"
+const Rounds: Int = 3
+export const Max = -1
+module Brand {
+  export const Tagline = `${Company}, reviewed`
+}
+persona Reviewer {
+  const language = "TypeScript"
+  intent: `Review ${language} code for ${Brand::Tagline}`
+}
+persona PythonReviewer extends Reviewer {
+  override const language = "Python"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    name: (identifier)
+    value: (string))
+  (const_declaration
+    name: (identifier)
+    type: (primitive_type)
+    value: (number))
+  (export_statement
+    (const_declaration
+      name: (identifier)
+      value: (unary_expression
+        argument: (number))))
+  (module_declaration
+    name: (identifier)
+    (export_statement
+      (const_declaration
+        name: (identifier)
+        value: (template_string
+          (template_substitution
+            name: (identifier))
+          (template_chars)))))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (const_declaration
+        name: (identifier)
+        value: (string))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (identifier))
+          (template_chars)
+          (template_substitution
+            name: (path_expression
+              (identifier)
+              (identifier)))))))
+  (persona_declaration
+    name: (identifier)
+    (extends_clause
+      (declaration_reference
+        (identifier)))
+    body: (body
+      (const_declaration
+        (modifier)
+        name: (identifier)
+        value: (string)))))
+
+================================================================================
+Template substitutions (ADR-042)
+================================================================================
+
+enum Channel { Email, Sms }
+persona Router {
+  intent: `Answer by ${Channel.Email}, never by $5 or \${raw}`
+  constraints {
+    `Only ${Lang} code` -> lang_only
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (enum_member
+      name: (identifier))
+    (enum_member
+      name: (identifier)))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (member_expression
+              object: (identifier)
+              property: (object_key
+                (property_name
+                  (identifier)))))
+          (template_chars)))
+      (constraints_block
+        (constraint_body
+          (bound_constraint
+            (template_string
+              (template_chars)
+              (template_substitution
+                name: (identifier))
+              (template_chars))
+            contract: (identifier)))))))

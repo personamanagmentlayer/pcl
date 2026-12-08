@@ -32,11 +32,8 @@ Try these commands in the REPL:
 persona Helper {
   name: "Friendly Assistant"
   description: "A helpful AI assistant"
-  instructions: "Be friendly and concise"
+  intent: "Be friendly and concise"
 }
-
-// Use the persona
-Helper.process("Hello!")
 ```
 
 ### Option 2: Parse and Validate PCL Files
@@ -145,10 +142,11 @@ persona MyAssistant {
   name: "My Custom Assistant"
   description: "A personalized AI helper"
 
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  // A model class: the host maps it to a provider and a model with
+  // createRuntime({ tierModels }). `model:` is refused (E_SEMANTIC_138).
+  tier: balanced
 
-  instructions: """
+  intent: """
     You are a helpful assistant with these qualities:
     - Always be polite and professional
     - Provide clear, concise answers
@@ -196,32 +194,30 @@ Create `code-review-team.pcl`:
 ```pcl
 persona SecurityExpert {
   name: "Security Reviewer"
-  instructions: "Review code for security vulnerabilities"
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  intent: "Review code for security vulnerabilities"
 }
 
 persona PerformanceExpert {
   name: "Performance Reviewer"
-  instructions: "Analyze code for performance issues"
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  intent: "Analyze code for performance issues"
 }
 
 persona StyleExpert {
   name: "Style Reviewer"
-  instructions: "Check code style and best practices"
-  provider: "claude"
-  model: "claude-sonnet-4.5"
+  intent: "Check code style and best practices"
 }
 
+// Two rounds of debate, ending early once 70% of the team give the same answer.
 team CodeReviewTeam {
   members: [SecurityExpert, PerformanceExpert, StyleExpert]
-  merge: debate
-  rounds: 2
-  consensus_threshold: 0.7
+  merge: debate(rounds: 2, consensus: 0.7)
 }
 ```
+
+A team is made of its clauses — `members`, `primary`, `merge`, `quorum`,
+`conflict`, `delegate { }`, `weights { }`, `topic`, `timeout` — and has no
+properties: `rounds: 2` or `consensus_threshold: 0.7` written as properties
+are refused (`E_SEMANTIC_139`), with the clause that does what was meant.
 
 Use the team:
 
@@ -247,28 +243,30 @@ console.log(review.content);
 
 ## Advanced: Try Different Merge Strategies
 
-PCL supports 7 merge strategies for teams:
+PCL supports twelve merge modes for teams, and `custom(Name)` for one your
+project implements — see [Merge modes](../docs/reference/LANGUAGE.md#merge-modes).
+Seven of them:
 
-### 1. **Primary** (Use first member's response)
+### 1. **Primary** (Use the primary member's response)
 
 ```pcl
 team SimpleTeam {
   members: [Expert1, Expert2]
+  primary: Expert1
   merge: primary
 }
 ```
 
-### 2. **Consensus** (Combine similar responses)
+### 2. **Consensus** (Every answer, under a consensus header)
 
 ```pcl
 team ConsensusTeam {
   members: [Expert1, Expert2, Expert3]
   merge: consensus
-  threshold: 0.7
 }
 ```
 
-### 3. **Majority** (Most common response)
+### 3. **Majority** (Highest confidence; `conflict:` breaks a tie)
 
 ```pcl
 team VotingTeam {
@@ -277,13 +275,12 @@ team VotingTeam {
 }
 ```
 
-### 4. **Append** (Concatenate all responses)
+### 4. **Append** (Every answer, each labelled with its member)
 
 ```pcl
 team BrainstormTeam {
   members: [Creative1, Creative2, Creative3]
   merge: append
-  separator: "\n\n---\n\n"
 }
 ```
 
@@ -292,8 +289,8 @@ team BrainstormTeam {
 ```pcl
 team DebateTeam {
   members: [Optimist, Pessimist, Realist]
-  merge: debate
-  rounds: 3
+  merge: debate(rounds: 3)
+  topic: "should we ship on Friday?"
 }
 ```
 
@@ -306,13 +303,13 @@ team PipelineTeam {
 }
 ```
 
-### 7. **Weighted** (Weighted combination)
+### 7. **Weighted** (Highest weight × confidence)
 
 ```pcl
 team ExpertTeam {
   members: [Senior, Junior]
   merge: weighted
-  weights: [0.8, 0.2]
+  weights { Senior: 0.8  Junior: 0.2 }
 }
 ```
 

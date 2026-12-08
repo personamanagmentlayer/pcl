@@ -279,19 +279,24 @@ describe('parallel width', () => {
 });
 
 /**
- * The vehicle is an enum initializer: a `let` used to carry these cases, and a
- * `let` is now refused whole (`E_SEMANTIC_064`, ADR-025 D2), so its
- * initializer is no longer inferred. An enum initializer still is — in the
- * collection pass and again when checked, which is what the last case guards.
+ * The vehicle is a workflow condition. A `let` carried these cases until it
+ * was refused whole (`E_SEMANTIC_064`, ADR-025 D2); an enum initializer did
+ * until an enum value had to be a literal (`E_SEMANTIC_134`). A condition is
+ * an expression the analyzer still infers, which is where a constant divisor
+ * can still be written.
  */
+const condition = (expression: string): string =>
+  `persona P { intent: "x" }
+workflow W { input: { n: Int } when: ${expression} steps: P }`;
+
 describe('a constant zero divisor', () => {
   it('warns on division by a literal zero', () => {
-    const source = 'enum Ratio { Half = 1 / 0 }';
+    const source = condition('input.n / 0 > 1');
     const { errors, warnings } = analysisOf(source);
 
     expect(errors).toEqual([]);
     expect(codes(warnings)).toEqual([ErrorCode.SEMANTIC_DIVISION_BY_ZERO]);
-    expect(warnings[0].span?.start.offset).toBe(source.indexOf('1 / 0'));
+    expect(warnings[0].span?.start.offset).toBe(source.indexOf('input.n / 0'));
     expect(warnings[0].message).toContain(
       'Division by zero: this expression is always invalid'
     );
@@ -299,7 +304,7 @@ describe('a constant zero divisor', () => {
   });
 
   it('warns on modulo by a literal zero, naming the operation', () => {
-    const { errors, warnings } = analysisOf('enum Rest { One = 1 % 0 }');
+    const { errors, warnings } = analysisOf(condition('input.n % 0 == 1'));
 
     expect(errors).toEqual([]);
     expect(codes(warnings)).toEqual([ErrorCode.SEMANTIC_DIVISION_BY_ZERO]);
@@ -309,21 +314,21 @@ describe('a constant zero divisor', () => {
   });
 
   it('says nothing about a non-zero divisor', () => {
-    const { errors, warnings } = analysisOf('enum Ratio { Half = 1 / 2 }');
+    const { errors, warnings } = analysisOf(condition('input.n / 2 > 1'));
 
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
   });
 
   /**
-   * Regression guard. An initializer is type-inferred twice — once while
-   * collecting declarations and once while checking them — so every
-   * diagnostic on the inference path was reported twice. The assertions above
+   * Regression guard. An expression inferred in more than one analyzer pass
+   * reported every diagnostic on the inference path once per pass, as enum
+   * initializers once did. The assertions above
    * use `toEqual([code])` precisely so that a return of the duplication fails
    * them; this one states the property directly.
    */
   it('reports one finding once, not once per analyzer pass', () => {
-    const { warnings } = analysisOf('enum Ratio { Half = 1 / 0 }');
+    const { warnings } = analysisOf(condition('input.n / 0 > 1'));
 
     expect(warnings).toHaveLength(1);
   });

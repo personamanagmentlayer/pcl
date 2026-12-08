@@ -33,6 +33,7 @@ import type { ErrorCodeType, PCLError, Span } from '../types';
 import { ErrorCode } from '../types';
 import { field, type DocMap, type DocValue } from './document';
 import { readSharedBlocks, toIdentifier } from './persona-builder';
+import { readTemplate } from './named-value-builder';
 
 /**
  * Keys a skill document carries — the same table `skillToNative` writes, so a
@@ -138,6 +139,20 @@ export function buildSkill(
     span,
   });
 
+  // Text, or `{ template: "…" }` reading file and module constants
+  // (ADR-042 D8) — what `textToPlain` writes for instructions and
+  // description.
+  const textOf = (
+    value: DocValue,
+    label: string
+  ): AST.StringLiteral | AST.TemplateLiteral | null => {
+    if (value.kind === 'map' && field(value, 'template') !== undefined) {
+      return readTemplate(value, label, errors);
+    }
+    const text = stringOf(value, label);
+    return text === null ? null : literal(text, value.span);
+  };
+
   // The two blocks a fragment shares with a persona, read by the persona's own
   // readers and keyed so they can be re-inserted in document order below.
   const shared = readSharedBlocks(root);
@@ -203,11 +218,11 @@ export function buildSkill(
         continue;
 
       case 'instructions': {
-        const text = stringOf(value, 'instructions');
-        if (text !== null) {
+        const instructions = textOf(value, 'instructions');
+        if (instructions !== null) {
           members.push({
             kind: 'SkillInstructionsDeclaration',
-            instructions: literal(text, value.span),
+            instructions,
             span: value.span,
           });
         }
@@ -229,8 +244,8 @@ export function buildSkill(
       case 'description': {
         // No dedicated node: it is the property a `.pcl` skill writes, and
         // `skillToNative` reads it back off the same property.
-        const text = stringOf(value, 'description');
-        if (text !== null) {
+        const description = textOf(value, 'description');
+        if (description !== null) {
           members.push({
             kind: 'PropertyDeclaration',
             decorators: [],
@@ -242,7 +257,7 @@ export function buildSkill(
             },
             optional: false,
             type: null,
-            initializer: literal(text, value.span),
+            initializer: description,
             span: value.span,
           });
         }

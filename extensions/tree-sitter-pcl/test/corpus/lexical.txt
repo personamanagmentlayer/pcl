@@ -51,7 +51,8 @@ triple quoted
       (property_declaration
         name: (property_name
           (identifier))
-        value: (template_string)))))
+        value: (template_string
+          (template_chars))))))
 
 ================================================================================
 Numbers and durations

@@ -105,7 +105,7 @@ describe('CompletionProvider', () => {
       // Should include property completions
       const labels = items.map((item) => item.label);
       expect(labels).toContain('name');
-      expect(labels).toContain('config');
+      expect(labels).toContain('settings');
     });
 
     it('should handle completion at empty line', async () => {
@@ -252,8 +252,11 @@ describe('CompletionProvider', () => {
 
       const labels = items.map((item) => item.label);
       expect(labels).toContain('name');
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('settings');
+      expect(labels).toContain('intent');
+      // Snippets that inserted refused persona properties (E_SEMANTIC_138).
+      expect(labels).not.toContain('config');
+      expect(labels).not.toContain('prompts');
     });
 
     it('should detect team block context', async () => {

@@ -75,8 +75,12 @@ function project(buildConfig: object, source: string): string {
 }
 
 const CLEAN = 'persona A {\n  intent: "x"\n}\n';
-/** `model:` warns; the team is a hard error (ADR-024). */
-const WARNS = 'persona A {\n  intent: "x"\n  model: "gpt"\n}\n';
+/**
+ * A temperature that is not a literal warns (E_SEMANTIC_021: not applied);
+ * the team is a hard error (ADR-024). (`model:` warned here until it was
+ * refused — E_SEMANTIC_138.)
+ */
+const WARNS = 'persona A {\n  intent: "x"\n  temperature: 0.1 + 0.1\n}\n';
 const FAILS = `${WARNS}team T { members: [A] merge: weighted }\n`;
 
 describe('build.minify', () => {
@@ -118,7 +122,7 @@ describe('semantic analysis during a build', () => {
     async () => {
       const run = await build(project({}, WARNS));
       expect(run.code).toBe(0);
-      expect(run.stderr).toContain('model');
+      expect(run.stderr).toContain('temperature');
     },
     TIMEOUT
   );

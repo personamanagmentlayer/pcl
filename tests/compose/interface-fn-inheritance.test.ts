@@ -691,6 +691,12 @@ persona A implements Searchable { intent: "x" override fn serch(q: String) -> { 
   );
 
   it('keeps `override` usable as a property name', () => {
-    expect(errorsOf('persona A { override: "x" intent: "y" }')).toEqual([]);
+    // A persona property is one something reads (E_SEMANTIC_138): here, an
+    // interface declares it.
+    expect(
+      errorsOf(
+        'interface Marked { override: String }\npersona A implements Marked { override: "x" intent: "y" }'
+      )
+    ).toEqual([]);
   });
 });

@@ -156,18 +156,10 @@ Instructions here...
 ### PCL → Agent Skills
 
 ```pcl
-// PCL Skill
-skill DataAnalysis {
-  name: "data-analysis"
+// PCL Skill — the identifier is the name, `data_analysis` for "data-analysis"
+skill data_analysis {
   description: "Analyze datasets with pandas, matplotlib, seaborn"
-
-  metadata: {
-    author: "data-team"
-    version: "2.1.0"
-    category: "analytics"
-    license: "MIT"
-    compatibility: "Requires Python 3.8+, pandas, matplotlib"
-  }
+  category: "analytics"
 
   tools: ["Read", "Write", "Bash(python:*)"]
 
@@ -179,17 +171,18 @@ skill DataAnalysis {
 }
 ```
 
+A `.pcl` skill has no spelling for `license`, `compatibility`, an author or a
+version — any property other than `description` is refused
+([E_SEMANTIC_140](../reference/ERROR-CODES.md#e_semantic_140-unknown-skill-property)).
+They belong to the SKILL.md, added there once it is exported.
+
 **Exported SKILL.md (Agent Skills format):**
 
 ```markdown
 ---
 name: data-analysis
 description: Analyze datasets with pandas, matplotlib, seaborn
-license: MIT
-compatibility: Requires Python 3.8+, pandas, matplotlib
 metadata:
-  author: data-team
-  version: '2.1.0'
   category: analytics
 allowed-tools: Read Write Bash(python:*)
 ---
@@ -268,8 +261,9 @@ persona DEVELOPER {
     "@agentskills/data-analysis"      // ~/.agentskills/data-analysis/
   ]
 
-  prompts: {
-    system: """
+  // The system prompt is built from what the persona declares: its intent
+  // opens it (there is no `prompts:` key — E_SEMANTIC_138).
+  intent: """
     You have access to specialized skills:
 
     <available_skills>
@@ -282,8 +276,7 @@ persona DEVELOPER {
 
     To use a skill: cat <location>
     To run scripts: bash <location>/scripts/script.sh
-    """
-  }
+  """
 }
 ```
 

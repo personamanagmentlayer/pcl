@@ -26,6 +26,7 @@ import {
   describeCapabilityProblem,
   effectiveProperty,
   effectiveProviders,
+  interfacePropertyNames,
   isCapabilityInheritanceProblem,
   isEnsemble,
   ownLock,
@@ -42,10 +43,29 @@ import {
   type FnProblem,
 } from '../compose/capability-desugar';
 import {
+  nestedResourcePaths,
+  pathSource,
+  readCarriedType,
+  type UncarriedPart,
+} from '../compose/capability-type';
+import {
   implementationKey,
+  runKey,
   type CapabilityLookups,
 } from '../compose/capability-identity';
 import { hookPayloadMismatch, hookPayloadSignature } from '../compose/hooks';
+import {
+  analyzeNamedValues,
+  declarationKindWord,
+  namedValueTrace,
+  spanKey as namedValueSpanKey,
+  type NameResolution,
+  type NameResolver,
+  type NameSite,
+  type NamedValueAnalysis,
+  type NamedValueTrace,
+  type NamedValueUse,
+} from '../compose/named-values';
 import {
   REQUIREMENT_FIX,
   highestRisk,
@@ -83,10 +103,66 @@ import {
   type RefusedFormKind,
 } from '../compose/refused-forms';
 import { nearestName } from '../utils/nearest-name';
+import { expressionToSource } from '../loader/expression-source';
+import {
+  bareNameHint,
+  describePathRefusal,
+  lookupBare,
+  lookupBareEnum,
+  modulePathsDeclaring,
+  qualifiedCompositionParts,
+  resolveDeclarationName,
+  resolveEnumPath,
+  resolveReference,
+  type DeclarationResolution,
+  type DeclarationScope,
+  type EnumPathResolution,
+} from '../compose/scope';
+
+/**
+ * Where a name met while following an imported declaration resolves: the
+ * scope of the file that declared it (ADR-037 D6), as a fold site.
+ */
+class ForeignSite implements NameSite {
+  constructor(readonly scope: DeclarationScope<Symbol>) {}
+}
+
+/**
+ * Persona keys whose bare word is read by a rule of its own: a closed
+ * vocabulary (`tone`, `depth`, `verbosity`, `context`, `output_format`,
+ * `tier`), a host key (`provider`, ADR-023), or a value whose own check
+ * refuses a word (`lock`, `autonomous`, `prompt_cache`, the round bound).
+ * Every other key refuses a bare word that names no constant (ADR-042 D3).
+ */
+const PERSONA_WORD_KEYS: ReadonlySet<string> = new Set([
+  'tone',
+  'depth',
+  'verbosity',
+  'context',
+  'output_format',
+  'outputFormat',
+  'tier',
+  'provider',
+  'lock',
+  'autonomous',
+  'prompt_cache',
+  'max_capability_rounds',
+  'maxCapabilityRounds',
+]);
+
+/** How a position reads a path (ADR-041 D3, D6; ADR-040; A5 for a value). */
+type PathContext = 'reference' | 'capability' | 'step' | 'value';
+
+const isEnumSymbol = (symbol: Symbol): boolean => symbol.kind === 'enum';
+
+/** "a persona", "an interface" — what a symbol is, for a sentence. */
+function describeSymbolKind(symbol: Symbol): string {
+  return `${/^[aeiou]/.test(symbol.kind) ? 'an' : 'a'} ${symbol.kind}`;
+}
 import { checkPersonaAccess, type GrantedCapability } from './access';
 import { accessPolicyFromDeclaration } from '../access/from-ast';
 import { kindsGoverned } from '../access/governed';
-import { isResourceTypeName, resourceTypeProblem } from '../access/shape';
+import { resourceTypeProblem } from '../access/shape';
 import type {
   CapabilityImplementationResolver,
   ComparisonOp,
@@ -99,6 +175,7 @@ import {
   CAPABILITY_IMPLEMENTATION_DIR,
   CAPABILITY_ROUND_LIMITS,
   CAPABILITY_SCALAR_TYPES,
+  CONTEXT_SIZES,
   DEPTH_LEVELS,
   durationToMs,
   ErrorCode,
@@ -113,8 +190,13 @@ import {
   PROVIDER_WEIGHT_EPSILON,
   OUTPUT_FORMATS,
   PCLError as createError,
+  PERSONA_PROPERTY_ALIASES,
+  PERSONA_PUBLISHED_PROPERTIES,
   PERSONA_REGENERATE_LIMITS,
+  PERSONA_SETTING_PROPERTIES,
   PERSONA_TIERS,
+  SKILL_MEMBERS,
+  TEAM_CLAUSES,
   TONES,
   VERBOSITY_LEVELS,
   SUPPORTED_BACKOFF_STRATEGIES,
@@ -166,6 +248,39 @@ const RUNTIME_BINARY_OPERATORS: ReadonlySet<string> = new Set([
   '%',
 ]);
 const RUNTIME_UNARY_OPERATORS: ReadonlySet<string> = new Set(['!', '-', '+']);
+
+/** Why a part of a nested capability shape is refused, and the fix. */
+const UNCARRIED_REASON: Readonly<
+  Record<
+    UncarriedPart['reason'],
+    { readonly nested: string; readonly fix?: string }
+  >
+> = {
+  type: { nested: 'has a type a tool schema cannot carry' },
+  'member-kind': {
+    nested: 'contains a method or an index signature',
+    fix: 'A nested shape declares named fields only — name: Type — because a tool schema validates named fields',
+  },
+  'quoted-name': {
+    nested: 'contains a quoted field name',
+    fix: 'Name the field with an identifier: it is a key the model writes and the handler reads',
+  },
+  readonly: {
+    nested: 'is marked readonly',
+    fix: 'Remove readonly: a capability shape describes the JSON a model or a host produces, and the keyword would change nothing the runtime checks',
+  },
+  duplicate: {
+    nested: 'is declared twice',
+    fix: 'Two fields of one name have two types and one slot',
+  },
+  'array-arity': {
+    nested: 'is an Array without exactly one item type',
+    fix: 'Write Array<T> with one carried item type: Array<String>, Array<{ name: String }>',
+  },
+};
+
+/** What a capability field may be typed with (ADR-013 D2, amendment A1). */
+const CARRIED_VOCABULARY_HINT = `A model produces JSON: a field carries ${CAPABILITY_SCALAR_TYPES.join(', ')}, a set of literals ("fast" | "deep"), a resource type (an argument only), Array<T> of a carried type, an object { name: T, … } of carried fields, or a \`type\` / \`enum\` resolving to one`;
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TYPE SYSTEM
@@ -910,6 +1025,20 @@ export const BuiltinTypes = {
   Null: new NullType(),
 } as const;
 
+/** `"a"` → `"a"` of String, `3` → of Int, `2.5` → of Float, `true` → of Bool. */
+function literalTypeOf(value: AST.LiteralTypeValue): LiteralType {
+  if (typeof value === 'string') {
+    return new LiteralType(value, BuiltinTypes.String);
+  }
+  if (typeof value === 'boolean') {
+    return new LiteralType(value, BuiltinTypes.Bool);
+  }
+  return new LiteralType(
+    value,
+    Number.isInteger(value) ? BuiltinTypes.Int : BuiltinTypes.Float
+  );
+}
+
 function parameter(name: string, type: Type): FunctionParameter {
   return { name, type, optional: false, rest: false };
 }
@@ -1147,6 +1276,9 @@ export class TypeChecker {
   }
 }
 
+/** Widens a constant's literal type to what a reference to it has. */
+const CONSTANT_TYPES = new TypeChecker();
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              SYMBOL TABLE
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1165,6 +1297,8 @@ export const SymbolKind = {
   Module: 'module',
   /** A `capability` declaration (ADR-013 D1): a shape, never an implementation. */
   Capability: 'capability',
+  /** A `const` (ADR-042): a name for a value fixed at compile time. */
+  Constant: 'constant',
 } as const;
 
 export type SymbolKind = (typeof SymbolKind)[keyof typeof SymbolKind];
@@ -1185,6 +1319,12 @@ export class Scope {
   symbols = new Map<string, Symbol>();
   types = new Map<string, Type>();
   declaration?: AST.ASTNode;
+  /**
+   * The module path this scope opens — `['Review']` for `module Review` —
+   * or null when it opens none (a file, a persona body). What a canonical
+   * key is built from (ADR-041 D3).
+   */
+  modulePath: readonly string[] | null = null;
 
   constructor(
     public kind: string,
@@ -1195,12 +1335,26 @@ export class Scope {
     return this.symbols.has(name);
   }
 
+  /**
+   * A bare name walks the enclosing scopes; a path `Review::Critic` resolves
+   * through the shared resolver (ADR-041 D4), visibility included. A path
+   * that does not resolve is undefined here: the analyzer reports why
+   * (E_SEMANTIC_137) where the path is written.
+   */
   lookup(name: string): Symbol | undefined {
+    if (name.includes('::')) return lookupReference(this, name);
     return this.symbols.get(name) || this.parent?.lookup(name);
   }
 
-  define(symbol: Symbol): void {
+  /**
+   * `binding` is true for a name an `import` binds: the declaration belongs
+   * to the scope of the file that declared it, not to the importer's.
+   */
+  define(symbol: Symbol, binding = false): void {
     this.symbols.set(symbol.name, symbol);
+    if (symbol.declaration && !binding) {
+      DECLARED_IN.set(symbol.declaration, this);
+    }
   }
 
   defineType(name: string, type: Type): void {
@@ -1285,7 +1439,7 @@ export class SymbolTable {
   }
 
   define(symbol: Symbol): void {
-    this.currentScope.symbols.set(symbol.name, symbol);
+    this.currentScope.define(symbol);
   }
 
   defineType(name: string, type: Type): void {
@@ -1293,13 +1447,7 @@ export class SymbolTable {
   }
 
   lookup(name: string): Symbol | undefined {
-    let scope: Scope | null = this.currentScope;
-    while (scope) {
-      const symbol = scope.symbols.get(name);
-      if (symbol) return symbol;
-      scope = scope.parent;
-    }
-    return undefined;
+    return this.currentScope.lookup(name);
   }
 
   lookupType(name: string): Type | undefined {
@@ -1343,6 +1491,99 @@ export class SymbolTable {
       (s) => s.exported
     );
   }
+}
+
+/**
+ * A reference a position keeps as one `Identifier` whose name is a path
+ * (`route(Review::R)`), as the path it is: every segment spans the whole
+ * reference, which is the only place the source gives.
+ */
+function asPath(identifier: AST.Identifier): AST.QualifiedIdentifier {
+  return {
+    kind: 'QualifiedIdentifier',
+    parts: identifier.name
+      .split('::')
+      .map((name) => ({ kind: 'Identifier', name, span: identifier.span })),
+    span: identifier.span,
+  };
+}
+
+/** A span as a set key: where it starts and ends in its source. */
+function spanKey(span: Span): string {
+  const { start, end } = span;
+  return `${start.line}:${start.column}:${start.offset}-${end.line}:${end.column}:${end.offset}`;
+}
+
+/**
+ * The scope each declaration was defined in — across analyzers, so that an
+ * imported declaration is resolved where its own file declared it.
+ */
+const DECLARED_IN = new WeakMap<object, Scope>();
+
+/** The analyzer scope a declaration was defined in, if any. */
+export function scopeOfDeclaration(declaration: object): Scope | undefined {
+  return DECLARED_IN.get(declaration);
+}
+
+const DECLARATION_SCOPES = new WeakMap<Scope, DeclarationScope<Symbol>>();
+
+/**
+ * An analyzer scope as the shared resolver reads it (ADR-041 D4): its own
+ * symbols, its parent, and — for a module symbol — the scope the module
+ * opened, carried on the symbol so an imported module is entered in the file
+ * that declared it. Cached per scope: `isWithin` compares scopes by identity.
+ */
+export function declarationScopeOf(scope: Scope): DeclarationScope<Symbol> {
+  const known = DECLARATION_SCOPES.get(scope);
+  if (known) return known;
+  let path: readonly string[] = [];
+  for (let s: Scope | null = scope; s !== null; s = s.parent) {
+    if (s.modulePath !== null) {
+      path = s.modulePath;
+      break;
+    }
+  }
+  const view: DeclarationScope<Symbol> = {
+    parent: scope.parent === null ? null : declarationScopeOf(scope.parent),
+    path,
+    own: (name) => {
+      const symbol = scope.symbols.get(name);
+      if (!symbol) return undefined;
+      return {
+        name,
+        declaration: symbol,
+        exported: symbol.exported === true,
+        module:
+          symbol.kind === SymbolKind.Module && symbol.scope
+            ? declarationScopeOf(symbol.scope)
+            : null,
+      };
+    },
+    names: () =>
+      [...scope.symbols.values()]
+        .filter((symbol) => symbol.declaration)
+        .map((symbol) => symbol.name),
+  };
+  DECLARATION_SCOPES.set(scope, view);
+  return view;
+}
+
+/**
+ * The run key of a capability this analyzer — or the one that analysed the
+ * file it was imported from — declared: the module path of the scope it was
+ * defined in, then its implementation key. Null for one no analyzer defined.
+ */
+function analyzedRunKey(decl: AST.CapabilityDeclaration): string | null {
+  const scope = scopeOfDeclaration(decl);
+  return scope === undefined
+    ? null
+    : runKey(declarationScopeOf(scope).path, decl);
+}
+
+/** `Review::Critic` or an owned capability key, looked up from `scope`. */
+function lookupReference(scope: Scope, name: string): Symbol | undefined {
+  const resolved = resolveReference(declarationScopeOf(scope), name);
+  return resolved.ok ? resolved.entry.declaration : undefined;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1527,6 +1768,51 @@ function exportFormRefusal(
  * The `type` aliases a statement list declares, by name — the first of each,
  * so a duplicate is still reported where it stands (`E_SEMANTIC_104`).
  */
+/** Every name a statement list declares, modules and exports included. */
+function declaredNamesOf(statements: readonly AST.Statement[]): Set<string> {
+  const names = new Set<string>();
+  const walk = (list: readonly AST.Statement[]): void => {
+    for (const statement of list) {
+      if (statement.kind === 'ExportDeclaration') {
+        const inner = (statement as AST.ExportDeclaration).declaration;
+        if (inner) walk([inner]);
+        continue;
+      }
+      if (statement.kind === 'ModuleDeclaration') {
+        walk((statement as AST.ModuleDeclaration).body);
+        continue;
+      }
+      const id = (statement as { readonly id?: unknown }).id;
+      if (
+        typeof id === 'object' &&
+        id !== null &&
+        (id as AST.ASTNode).kind === 'Identifier'
+      ) {
+        names.add((id as AST.Identifier).name);
+      }
+    }
+  };
+  walk(statements);
+  return names;
+}
+
+/** The modules a statement list declares, the first of each name. */
+function indexModules(
+  statements: readonly AST.Statement[]
+): ReadonlyMap<string, AST.ModuleDeclaration> {
+  const index = new Map<string, AST.ModuleDeclaration>();
+  for (const statement of statements) {
+    const stmt =
+      statement.kind === 'ExportDeclaration'
+        ? ((statement as AST.ExportDeclaration).declaration ?? statement)
+        : statement;
+    if (stmt.kind !== 'ModuleDeclaration') continue;
+    const decl = stmt as AST.ModuleDeclaration;
+    if (!index.has(decl.id.name)) index.set(decl.id.name, decl);
+  }
+  return index;
+}
+
 function indexAliases(
   statements: readonly AST.Statement[]
 ): ReadonlyMap<string, AST.TypeDeclaration> {
@@ -1580,29 +1866,51 @@ function objectFields(
 }
 
 /**
- * Persona properties the runtime applies (`Runtime.load`). Blocks — `skills`,
- * `constraints`, `tags` — are members, not properties, and are handled apart.
+ * Persona properties the runtime applies (`Runtime.load`), under both
+ * spellings of the three that have two. Blocks — `skills`, `constraints`,
+ * `tags` — are members, not properties, and are handled apart.
  */
 const PERSONA_RUNTIME_PROPERTIES: ReadonlySet<string> = new Set([
-  'intent',
-  'tone',
-  'depth',
-  'verbosity',
-  'output_format',
-  'outputFormat',
-  'temperature',
-  'max_tokens',
-  'maxTokens',
-  'tier',
-  'prompt_cache',
-  // ADR-013 D4: read by the invocation loop, so it is applied like the rest.
-  'max_capability_rounds',
-  'maxCapabilityRounds',
-  // ADR-016 D1: the seal, enforced by every mutation path of the runtime.
-  'lock',
-  // ADR-030 D24: one of the two keys of the autonomous mode, read at load.
-  'autonomous',
+  ...PERSONA_SETTING_PROPERTIES,
+  ...Object.keys(PERSONA_PROPERTY_ALIASES),
 ]);
+
+/** Persona properties `pcl registry create` publishes as artifact metadata. */
+const PERSONA_REGISTRY_PROPERTIES: ReadonlySet<string> = new Set(
+  PERSONA_PUBLISHED_PROPERTIES
+);
+
+/** A name some part of PCL reads, whatever the persona implements. */
+function isPersonaVocabulary(name: string): boolean {
+  return (
+    PERSONA_RUNTIME_PROPERTIES.has(name) ||
+    PERSONA_REGISTRY_PROPERTIES.has(name) ||
+    isAralSection(name) ||
+    isAralDiscriminator(name)
+  );
+}
+
+/**
+ * The words that open a persona's structural members, as the parser reads
+ * them. Offered by the did-you-mean of `E_SEMANTIC_138`: a member written with
+ * the wrong punctuation (`verify: …`, `skill: [...]`) is parsed as a property.
+ */
+const PERSONA_MEMBER_KEYWORDS: readonly string[] = [
+  'skills',
+  'constraints',
+  'tags',
+  'verify',
+  'on_violation',
+  'on_stream',
+  'capabilities',
+  'providers',
+  'access',
+  'approval',
+  'memory',
+  'share',
+  'cache',
+  'risk',
+];
 
 /** The applied spelling of each ADR-020 session setting, as a fix. */
 const PERSONA_SESSION_SETTING_FORMS: Readonly<
@@ -1615,71 +1923,74 @@ const PERSONA_SESSION_SETTING_FORMS: Readonly<
   cache: 'Write the call: cache: exact(ttl: 10m) — a ttl from 1s to 24h',
 };
 
+/** Each `TEAM_CLAUSES` entry by the node the parser builds for it. */
+const TEAM_CLAUSE_OF_KIND: Readonly<
+  Partial<Record<string, (typeof TEAM_CLAUSES)[number]>>
+> = {
+  TeamMembersDeclaration: 'members',
+  TeamPrimaryDeclaration: 'primary',
+  TeamMergeDeclaration: 'merge',
+  TeamQuorumDeclaration: 'quorum',
+  TeamConflictDeclaration: 'conflict',
+  TeamDelegateDeclaration: 'delegate',
+  TeamWeightsDeclaration: 'weights',
+  TeamTopicDeclaration: 'topic',
+  TeamTimeoutDeclaration: 'timeout',
+};
+
+/** Team property spellings older documents taught, and the clause each meant. */
+const TEAM_PROPERTY_NEAR_MISSES: Readonly<Record<string, string>> = {
+  personas: 'members: [A, B]',
+  member: 'members: [A, B]',
+  coordinator: 'primary: A',
+  lead: 'primary: A',
+  mergeMode: 'merge: debate',
+  merge_mode: 'merge: debate',
+  strategy: 'merge: debate',
+  weights: 'a block: weights { A: 0.6  B: 0.4 }',
+  conflictOrder: 'conflict: A > B',
+  delegates: 'a block: delegate { subject: Member }',
+  rounds: 'merge: debate(rounds: 3)',
+  config: 'each setting as its own clause at the top of the team body',
+};
+
+/**
+ * Each `SKILL_MEMBERS` entry by the node the parser builds for it, but
+ * `description` (a property) and `constraints { }`, which may repeat.
+ */
+const SKILL_MEMBER_OF_KIND: Readonly<
+  Partial<Record<string, (typeof SKILL_MEMBERS)[number]>>
+> = {
+  SkillInstructionsDeclaration: 'instructions',
+  SkillItemsDeclaration: 'items',
+  SkillCategoryDeclaration: 'category',
+  SkillToolsDeclaration: 'tools',
+  SkillDependenciesDeclaration: 'dependencies',
+  SkillExamplesDeclaration: 'examples',
+  PersonaVerifyDeclaration: 'verify',
+};
+
+/** Skill property names that are metadata a SKILL.md carries and a `.pcl` skill does not. */
+const SKILL_MD_ONLY_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'version',
+  'author',
+  'license',
+  'compatibility',
+  'complexity',
+  'conflicts',
+  'metadata',
+  'model',
+  'context',
+  'agent',
+]);
+
 /**
  * Tool names of the capabilities a persona grants, inherited ones included —
  * what `approval { }`, `access { }` and hooks name (ADR-040).
  */
 function effectiveCapabilityNames(effective: EffectivePersona): string[] {
   return effective.capabilities.map((capability) => capability.tool);
-}
-
-/** Persona properties `pcl registry create` publishes as artifact metadata. */
-const PERSONA_PUBLISHED_PROPERTIES: ReadonlySet<string> = new Set([
-  'name',
-  'version',
-  'description',
-  'author',
-  'authorEmail',
-  'organization',
-  'license',
-  'slug',
-]);
-
-/**
- * The schema type a capability field declares, or null when a tool schema
- * cannot carry it (ADR-013 D2).
- *
- * A model produces JSON, so the set is what JSON can express and a provider can
- * validate: the scalars, and an array of them. Anything else — a persona type,
- * a function, a map with a non-string key — is refused by name rather than
- * approximated, because a shape that is "mostly" checked is a check that
- * silently does not happen.
- */
-function describeCapabilityType(
-  type: AST.TypeNode
-): { readonly schema: string; readonly items?: string } | null {
-  // A literal set — `"draft" | "final"`, `1 | 2`, `true` — is a JSON
-  // `enum` / `const`: a schema carries it, and the runtime checks membership.
-  const literals = AST.literalValuesOf(type);
-  if (literals !== null) return { schema: AST.literalSetSource(literals) };
-  if (type.kind !== 'TypeReference') return null;
-  const reference = type as AST.TypeReference;
-  const name = reference.typeName.parts.map((part) => part.name).join('::');
-  const scalars = CAPABILITY_SCALAR_TYPES as readonly string[];
-
-  if (scalars.includes(name)) {
-    return { schema: name };
-  }
-
-  // A resource type is carried as a string (a number for `Port`) and decided
-  // by the persona's access policy before the handler runs (ADR-015 D1). Its
-  // own spelling — `Path<read>`, `Resource<K>` — is checked where the field is.
-  if (isResourceTypeName(name)) {
-    return { schema: name };
-  }
-
-  if (name === 'Array') {
-    const [item] = reference.typeArguments ?? [];
-    if (!item || item.kind !== 'TypeReference') return null;
-    const itemName = (item as AST.TypeReference).typeName.parts
-      .map((part) => part.name)
-      .join('::');
-    return scalars.includes(itemName)
-      ? { schema: 'Array', items: itemName }
-      : null;
-  }
-
-  return null;
 }
 
 /** A persona's own property declaration under any of `names`, or null. */
@@ -1823,21 +2134,6 @@ function subsumesRouterRule(a: RouterRuleShape, b: RouterRuleShape): boolean {
 }
 
 export class SemanticAnalyzer {
-  /**
-   * Router names, so a target can be told from a router before the symbol
-   * table says anything else about it — `route: SomeRouter` has its own
-   * sentence, because "not a persona or a team" would not explain why.
-   */
-  private readonly routerNames = new Set<string>();
-  /**
-   * Router declarations by name, so a `route(R)` step can tell which request
-   * fields its router reads (`E_SEMANTIC_054`) without a second lookup path.
-   */
-  private readonly routerDeclarations = new Map<
-    string,
-    AST.RouterDeclaration
-  >();
-
   private symbolTable: SymbolTable;
   private globalScope: Scope;
   private currentScope: Scope;
@@ -1851,6 +2147,33 @@ export class SemanticAnalyzer {
    * one named a member nobody declared and passed (ADR-035).
    */
   private readonly moduleScopes = new Map<AST.ModuleDeclaration, Scope>();
+  /**
+   * Spans of references already refused for their path (E_SEMANTIC_137):
+   * the position that wrote one would otherwise report the same name again
+   * as unknown, under its own code — one mistake, two diagnostics.
+   */
+  private readonly refusedPathSpans = new Set<string>();
+  /**
+   * Spans of value sites the named-value fold refused (ADR-042): the site
+   * stays as written, and no later position reports it again.
+   */
+  private readonly refusedValueSpans = new Set<string>();
+  /** The fold of this program's named values, for E_SEMANTIC_064 and notes. */
+  private namedValues: NamedValueAnalysis | null = null;
+  /** Constants read by a descendant's re-fold (`resolveEffectivePersona`). */
+  private readonly constantsRead = new Set<AST.ConstDeclaration>();
+  /**
+   * Values whose bare words are held to ADR-042 D3 once every position has
+   * spoken (`refuseFreeWordSites`): a position's own refusal is the more
+   * precise one, and a property refused as unknown is not refused twice.
+   */
+  private readonly freeWordSites: {
+    readonly value: AST.Expression;
+    readonly key: string;
+    readonly property: AST.PropertyDeclaration;
+  }[] = [];
+  /** Properties refused by name (E_SEMANTIC_105, 138): their value is moot. */
+  private readonly unknownProperties = new WeakSet<AST.PropertyDeclaration>();
   private readonly source: string; // Source file path
   private readonly strict: boolean;
   /** What this project implements, for `fn` (ADR-026 D5). Never read twice. */
@@ -1859,13 +2182,19 @@ export class SemanticAnalyzer {
   private readonly hostResolverIds: readonly string[];
   private readonly approvalDefaultWithinMs: number | null | undefined;
 
-  // Fields the persona being collected constrains (`constraints { style == … }`).
-  // Such a property is the reference value the analyzer verifies against, so it
-  // is read even though the runtime never applies it.
-  private constrainedFields: ReadonlySet<string> = new Set();
-
   /** Names the file's `import`s bind, resolved or not (see checkPropertyTypes). */
   private importedNames: ReadonlySet<string> = new Set();
+  /** The scope a runtime condition is written in, for its enum references. */
+  private conditionOuterScope: Scope | null = null;
+  /** True while declarations are collected: not every module is named yet. */
+  private collecting = false;
+  /** `Review::Channel.Email` met while collecting (ADR-041 A5). */
+  private readonly deferredValuePaths: {
+    readonly expr: AST.MemberExpression;
+    readonly path: AST.QualifiedIdentifier;
+    readonly scope: Scope;
+    readonly inCondition: boolean;
+  }[] = [];
 
   /**
    * Persona declarations of the statement list being collected, by name.
@@ -1891,6 +2220,14 @@ export class SemanticAnalyzer {
    * so a name means one declaration. Consulted only by `followingLookup`.
    */
   private readonly foreignClosure = new Map<string, Symbol>();
+  /** Capability fields the alias resolution already refused, reported once. */
+  private readonly reportedShapeFields = new Set<AST.CapabilityField>();
+  /**
+   * Every name the analysed program declares, at any depth, whatever its
+   * order: a shape field naming one that is not a field type is "not carried"
+   * (E_SEMANTIC_043), one naming nothing is an unknown type (E_TYPE_002).
+   */
+  private declaredNames: ReadonlySet<string> = new Set();
   /** Declarations that came in through an `import`. */
   private readonly foreignDeclarations = new WeakSet<AST.ASTNode>();
   /** `import`s collected before `fn` is rewritten (ADR-040 phase 1). */
@@ -1917,9 +2254,13 @@ export class SemanticAnalyzer {
   private pendingAliases: {
     readonly scope: Scope;
     readonly aliases: ReadonlyMap<string, AST.TypeDeclaration>;
+    /** The modules of the same list, collected ahead when a path needs one. */
+    readonly modules: ReadonlyMap<string, AST.ModuleDeclaration>;
   }[] = [];
   private readonly collectedAliases = new WeakSet<AST.TypeDeclaration>();
   private readonly aliasesBeingResolved: AST.TypeDeclaration[] = [];
+  /** Enums collected ahead of the statements that may name them. */
+  private readonly collectedEnums = new WeakSet<AST.EnumDeclaration>();
 
   private readonly genericAliasParameters = new WeakMap<
     AST.TypeDeclaration,
@@ -1972,14 +2313,34 @@ export class SemanticAnalyzer {
       });
     }
 
+    // Named values are folded before anything reads a value (ADR-042 D3):
+    // every check below sees the literal a constant or a template names, so
+    // a constant can pass nothing a literal written in its place would not.
+    const folded = this.foldNamedValues(desugared);
+
     // First pass: collect declarations
-    this.collectDeclarations(desugared);
+    this.collecting = true;
+    try {
+      this.collectDeclarations(folded);
+    } finally {
+      this.collecting = false;
+    }
+
+    // Every path is resolved where it is written, before any position
+    // reports on the name it designates (ADR-041 D3).
+    this.checkPathReferences(folded);
+    this.typeDeferredValuePaths();
 
     // Second pass: resolve types and check
-    this.checkProgram(desugared);
+    this.checkProgram(folded);
 
     // Third pass: detect circular team references (must be after all teams are checked)
-    this.detectAllCircularReferences(desugared);
+    this.detectAllCircularReferences(folded);
+
+    // Last: a bare word no position took, and a constant nothing read, once
+    // every position has spoken and every persona's re-fold is known.
+    this.refuseFreeWordSites();
+    this.refuseUnreadConstants();
 
     // Always return Ok with errors and warnings arrays
     // The caller can decide whether to treat errors as fatal
@@ -2002,11 +2363,32 @@ export class SemanticAnalyzer {
     const { program: desugared, problems } = desugarCapabilities(
       program,
       this.capabilityImplementations,
-      this.desugarLookups(program)
+      this.desugarLookups(program),
+      (name, from) => this.importedTypeAlias(name, from)
     );
     for (const problem of problems) this.reportFnProblem(problem);
     this.programLookups = lookupsFromProgram(desugared);
+    this.declaredNames = declaredNamesOf(desugared.statements);
     return desugared;
+  }
+
+  /**
+   * An imported `type` or `enum`, for a capability shape that names one: read
+   * in this file's scope for a field or a local alias, in the imported file's
+   * closure for an imported alias's own body — never a name its file hides
+   * (ADR-037 D6).
+   */
+  private importedTypeAlias(
+    name: string,
+    from: AST.TypeDeclaration | null
+  ): AST.TypeDeclaration | AST.EnumDeclaration | null {
+    const symbol = this.lookupFrom(from, name);
+    const declaration = symbol?.declaration;
+    if (!declaration || !this.foreignDeclarations.has(declaration)) return null;
+    return declaration.kind === 'TypeDeclaration' ||
+      declaration.kind === 'EnumDeclaration'
+      ? (declaration as AST.TypeDeclaration | AST.EnumDeclaration)
+      : null;
   }
 
   /**
@@ -2022,14 +2404,11 @@ export class SemanticAnalyzer {
       from: AST.ASTNode,
       kind: string
     ): T | null => {
-      const symbol = this.foreignDeclarations.has(from)
-        ? this.followingLookup(name)
-        : this.currentScope.lookup(name);
+      const symbol = this.lookupFrom(from, name);
       const declaration = symbol?.declaration;
       return declaration?.kind === kind ? (declaration as T) : null;
     };
-    const foreign = (from: AST.ASTNode): boolean =>
-      this.foreignDeclarations.has(from);
+    const foreign = (from: AST.ASTNode): boolean => this.isForeign(from);
     return {
       persona: (name, from) =>
         (foreign(from) ? null : local.persona(name, from)) ??
@@ -2041,6 +2420,8 @@ export class SemanticAnalyzer {
       capability: (key, from) =>
         (foreign(from) ? null : local.capability(key, from)) ??
         bound<AST.CapabilityDeclaration>(key, from, 'CapabilityDeclaration'),
+      capabilityKey: (decl) =>
+        local.capabilityKey(decl) ?? analyzedRunKey(decl),
     };
   }
 
@@ -2055,14 +2436,13 @@ export class SemanticAnalyzer {
       interface: (name, from) => this.lookupInterfaceDeclaration(name, from),
       interfaceCapabilities: (decl) => this.interfaceCapabilitiesOf(decl),
       capability: (key, from) => {
-        const symbol = this.foreignDeclarations.has(from)
-          ? this.followingLookup(key)
-          : this.currentScope.lookup(key);
+        const symbol = this.lookupFrom(from, key);
         const declaration = symbol?.declaration;
         return declaration?.kind === 'CapabilityDeclaration'
           ? (declaration as AST.CapabilityDeclaration)
           : null;
       },
+      capabilityKey: analyzedRunKey,
     };
   }
 
@@ -2093,9 +2473,7 @@ export class SemanticAnalyzer {
     name: string,
     from: AST.PersonaDeclaration | AST.InterfaceDeclaration
   ): AST.InterfaceDeclaration | null {
-    const symbol = this.foreignDeclarations.has(from)
-      ? this.followingLookup(name)
-      : this.currentScope.lookup(name);
+    const symbol = this.lookupFrom(from, name);
     if (symbol?.kind !== 'interface') return null;
     const declaration = symbol.declaration;
     return declaration?.kind === 'InterfaceDeclaration'
@@ -2139,6 +2517,66 @@ export class SemanticAnalyzer {
       problem.span,
       ErrorCode.SEMANTIC_OVERRIDE_WITHOUT_INHERITED,
       `Remove 'override': a top-level fn declares a capability. A redefinition is a persona's own fn of a name it inherits from its parent or an interface`
+    );
+  }
+
+  /**
+   * An alias in a capability shape that does not resolve to a field type.
+   *
+   * One resolution serves both spellings; the code follows the spelling the
+   * author wrote — `E_SEMANTIC_065` for a `fn` signature, `E_SEMANTIC_043`
+   * for an `input { }` / `output { }` block — and the field is remembered so
+   * the shape check does not refuse it a second time.
+   */
+  private reportAliasProblem(
+    problem: Extract<
+      FnProblem,
+      { kind: 'type-cycle' | 'alias-outside-vocabulary' }
+    >
+  ): void {
+    if (problem.field) this.reportedShapeFields.add(problem.field);
+    const code =
+      problem.spelling === 'fn'
+        ? ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE
+        : ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE;
+    const where =
+      problem.spelling === 'fn' || problem.field === null
+        ? `"${problem.name}"`
+        : `Capability "${problem.name}" field "${problem.field.name.name}"`;
+    // `l.tag.color`: the exact place in a nested shape, from the field.
+    const nested =
+      problem.path.length === 0 || problem.field === null
+        ? null
+        : pathSource([problem.field.name.name, ...problem.path]);
+    const at = nested === null ? '' : ` at "${nested}"`;
+
+    if (problem.kind === 'type-cycle') {
+      this.error(
+        `${where} names type "${problem.alias}"${at}, which refers to itself`,
+        problem.span,
+        code,
+        'A shape is a JSON schema of fixed depth, so an alias cycle has no expansion — a recursive shape such as type Node = { next: Node } included'
+      );
+      return;
+    }
+    if (problem.generic !== null) {
+      this.error(
+        `${where} names "${problem.alias}"${at}, which is ${problem.resolved}: "${problem.generic}" is a generic type, and a tool schema has no type parameters`,
+        problem.span,
+        code,
+        `Declare the shape without parameters — type ${problem.generic}Of = { … } with the concrete field types — and name that ${problem.spelling === 'fn' ? 'in the signature' : 'in the field'}`
+      );
+      return;
+    }
+    // The alias is named as the author wrote it; when it stands for a shape,
+    // the refused part inside it is named by its full path.
+    this.error(
+      nested === null
+        ? `${where} names "${problem.alias}", which is ${problem.resolved} — a type a tool schema cannot carry`
+        : `${where} names "${problem.alias}", and "${nested}" is ${problem.resolved} — a type a tool schema cannot carry`,
+      problem.span,
+      code,
+      CARRIED_VOCABULARY_HINT
     );
   }
 
@@ -2202,34 +2640,16 @@ export class SemanticAnalyzer {
           `"${problem.name}" has a parameter that cannot become a field — ${reason}`,
           problem.span,
           ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
-          `Write each argument as \`name: Type\`, with \`?\` for an optional one. Types a shape carries: ${CAPABILITY_SCALAR_TYPES.join(', ')}, or an Array of one of them`
+          `Write each argument as \`name: Type\`, with \`?\` for an optional one. ${CARRIED_VOCABULARY_HINT}`
         );
         return;
       }
       case 'type-cycle':
-        this.error(
-          `"${problem.name}" names type "${problem.alias}", which refers to itself`,
-          problem.span,
-          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
-          'A shape is a JSON schema of fixed depth, so an alias cycle has no expansion'
-        );
-        return;
       case 'alias-outside-vocabulary':
-        if (problem.generic !== null) {
-          this.error(
-            `"${problem.name}" names "${problem.alias}", which is ${problem.resolved}: "${problem.generic}" is a generic type, and a tool schema has no type parameters`,
-            problem.span,
-            ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
-            `Declare the shape without parameters — type ${problem.generic}Of = { … } with the concrete field types — and name that in the signature`
-          );
-          return;
-        }
-        this.error(
-          `"${problem.name}" names "${problem.alias}", which is ${problem.resolved} — a type a tool schema cannot carry`,
-          problem.span,
-          ErrorCode.SEMANTIC_FN_SIGNATURE_NOT_A_SHAPE,
-          `A model produces JSON: a shape carries ${CAPABILITY_SCALAR_TYPES.join(', ')}, an Array of one of them, or a \`type\` resolving to one`
-        );
+        this.reportAliasProblem(problem);
+        return;
+      case 'field-not-carried':
+        this.refuseUncarriedField(problem.name, problem.field);
         return;
       case 'collision':
         this.error(
@@ -2282,9 +2702,9 @@ export class SemanticAnalyzer {
     for (const refusal of findImperativeConstructs(program)) {
       if (refusal.kind === 'variable') {
         this.error(
-          `'${refusal.construct}' declares a variable, and ${refusal.reason}`,
+          `'${refusal.construct}' declares a reassignable variable, and ${refusal.reason}`,
           refusal.span,
-          ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
           refusal.replacement
         );
       } else {
@@ -2352,11 +2772,17 @@ export class SemanticAnalyzer {
    * team or skill property, a persona `fn`. Members were
    * not walked, so `priv mut counter: Int = 0` in a persona analyzed clean.
    */
-  private refuseModifiersOn(node: AST.ASTNode): void {
+  private refuseModifiersOn(node: AST.ASTNode, inPersona = false): void {
     const body = (node as { body?: { members?: readonly AST.ASTNode[] } }).body;
-    for (const member of body?.members ?? []) this.refuseModifiersOn(member);
+    for (const member of body?.members ?? []) {
+      this.refuseModifiersOn(member, node.kind === 'PersonaDeclaration');
+    }
 
     if (!('modifiers' in node)) return;
+    if (node.kind === 'ConstDeclaration') {
+      this.refuseConstantModifiers(node as AST.ConstDeclaration, inPersona);
+      return;
+    }
     const isFn =
       node.kind === 'FunctionDeclaration' || node.kind === 'MethodDeclaration';
     const what = node.kind.replace(/Declaration$/, '').toLowerCase();
@@ -2383,6 +2809,391 @@ export class SemanticAnalyzer {
     }
   }
 
+  /**
+   * A constant's modifiers (ADR-042 D2, D4): `override` marks a persona
+   * constant that redefines an inherited one, `pub` exports a file or module
+   * constant; each means nothing in the other place, and every other
+   * modifier means nothing on a constant.
+   */
+  private refuseConstantModifiers(
+    decl: AST.ConstDeclaration,
+    inPersona: boolean
+  ): void {
+    for (const modifier of decl.modifiers) {
+      if (modifier.type === (inPersona ? 'override' : 'pub')) continue;
+      const fix =
+        modifier.type === 'override'
+          ? `Remove 'override': it marks a persona constant that redefines one the persona inherits, and a file or module constant redefines nothing`
+          : modifier.type === 'pub'
+            ? `Remove 'pub': a persona constant is a parameter of the persona, read in its body and redefined by its descendants — it is never exported`
+            : `Remove '${modifier.type}': a constant is never reassigned, so nothing reads it`;
+      this.error(
+        `'${modifier.type}' has no meaning on ${inPersona ? 'a persona constant' : 'a constant'}`,
+        modifier.span,
+        ErrorCode.SEMANTIC_MODIFIER_REFUSED,
+        fix
+      );
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                           Named values (ADR-042)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Folds every constant, template and constant path of the program, and
+   * reports what the fold refuses (`E_SEMANTIC_141`…`148`, `E_TYPE_002`,
+   * `E_SEMANTIC_137`, `104`, `130`, `133`). The fold is `compose/named-values`
+   * — the one `programAsLoaded` and `Runtime.load` run — given this file's
+   * scopes and what its imports bind.
+   */
+  private foldNamedValues(program: AST.Program): AST.Program {
+    const analysis = analyzeNamedValues(program, (own) =>
+      this.importAwareResolver(own)
+    );
+    this.namedValues = analysis;
+    for (const problem of analysis.problems) {
+      this.error(
+        problem.message,
+        problem.span,
+        problem.code,
+        problem.suggestion
+      );
+    }
+    // Reported once: a refused site stays as written, and the positions that
+    // read it must not report it a second time under their own code.
+    for (const problem of analysis.problems) {
+      this.refusedValueSpans.add(spanKey(problem.span));
+    }
+    for (const key of analysis.refusedSpans) {
+      this.refusedValueSpans.add(`nv:${key}`);
+    }
+    this.programLookups = lookupsFromProgram(analysis.program);
+    return analysis.program;
+  }
+
+  /**
+   * The program's own scopes, then what its imports bind (ADR-037): an
+   * imported constant, module or parent persona, resolved in the file that
+   * declared it.
+   */
+  private importAwareResolver(own: NameResolver): NameResolver {
+    const sites = new WeakMap<Scope, ForeignSite>();
+    const foreign = (scope: Scope): ForeignSite => {
+      let site = sites.get(scope);
+      if (site === undefined) {
+        site = new ForeignSite(declarationScopeOf(scope));
+        sites.set(scope, site);
+      }
+      return site;
+    };
+    const fromSymbols = (
+      segments: readonly string[],
+      from: DeclarationScope<Symbol>
+    ): NameResolution => {
+      const resolved = resolveDeclarationName(from, segments);
+      if (!resolved.ok) {
+        if (resolved.reason === 'unknown-head') {
+          return { kind: 'unknown', hint: null };
+        }
+        const diagnostic = describePathRefusal(resolved);
+        return diagnostic === null
+          ? { kind: 'unknown', hint: null }
+          : { kind: 'refused', ...diagnostic };
+      }
+      const declaration = resolved.entry.declaration.declaration;
+      if (declaration?.kind === 'ConstDeclaration') {
+        const scope = scopeOfDeclaration(declaration);
+        return {
+          kind: 'const',
+          key: resolved.key,
+          declaration: declaration as AST.ConstDeclaration,
+          site: scope === undefined ? new ForeignSite(from) : foreign(scope),
+        };
+      }
+      if (declaration?.kind === 'EnumDeclaration') {
+        return {
+          kind: 'enum',
+          key: resolved.key,
+          declaration: declaration as AST.EnumDeclaration,
+        };
+      }
+      return {
+        kind: 'other',
+        key: resolved.key,
+        what: declarationKindWord(declaration?.kind ?? ''),
+      };
+    };
+    const imports = (): DeclarationScope<Symbol> =>
+      declarationScopeOf(this.globalScope);
+
+    const resolver: NameResolver = {
+      resolve: (segments, site) => {
+        if (site instanceof ForeignSite)
+          return fromSymbols(segments, site.scope);
+        const found = own.resolve(segments, site);
+        if (found.kind !== 'unknown') return found;
+        const imported = fromSymbols(segments, imports());
+        return imported.kind === 'unknown' ? found : imported;
+      },
+      parent: (persona, site) => {
+        if (!(site instanceof ForeignSite)) {
+          const local = own.parent(persona, site);
+          if (local !== null) return { ...local, resolver };
+        }
+        if (persona.extends == null) return null;
+        const segments = persona.extends.typeName.parts.map(
+          (part) => part.name
+        );
+        const from = site instanceof ForeignSite ? site.scope : imports();
+        const resolved = resolveDeclarationName(from, segments);
+        const declaration = resolved.ok
+          ? resolved.entry.declaration.declaration
+          : null;
+        if (declaration?.kind !== 'PersonaDeclaration') return null;
+        const scope = scopeOfDeclaration(declaration);
+        return {
+          declaration: declaration as AST.PersonaDeclaration,
+          site: scope === undefined ? new ForeignSite(from) : foreign(scope),
+          resolver,
+        };
+      },
+    };
+    return resolver;
+  }
+
+  /** A file or module constant, in the scope it is declared in (ADR-042 D2). */
+  private collectConstant(decl: AST.ConstDeclaration): void {
+    const name = decl.id.name;
+    if (this.currentScope.hasLocal(name)) {
+      const existing = this.currentScope.symbols.get(name);
+      this.error(
+        `Duplicate declaration: ${name}`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+        existing?.kind === SymbolKind.Constant
+          ? `Rename one of the two constants '${name}': a name in a scope names one value`
+          : `'${name}' is already declared here as ${describeSymbolKind(existing!)}: a constant shares the names of its scope, so a reference or a \${…} is never ambiguous. Rename one of the two`
+      );
+      return;
+    }
+    this.currentScope.define({
+      name,
+      kind: SymbolKind.Constant,
+      // A value the fold refused stays as written: it is not typed again.
+      type: this.isRefusedValueSite(decl.value.span)
+        ? BuiltinTypes.Any
+        : CONSTANT_TYPES.widenType(this.inferExpressionType(decl.value)),
+      declaration: decl,
+      span: decl.span,
+      exported: this.hasModifier(decl.modifiers, 'pub'),
+      mutable: false,
+    });
+  }
+
+  /** `const X: T = …` — the folded value has the declared type (E_TYPE_001). */
+  private checkConstantType(decl: AST.ConstDeclaration): void {
+    if (decl.type === null || this.isRefusedValueSite(decl.value.span)) return;
+    const declared = this.resolveTypeNode(decl.type);
+    const actual = this.inferExpressionType(decl.value);
+    if (actual.isAssignableTo(declared)) return;
+    this.error(
+      `Constant '${decl.id.name}' is declared ${declared.toString()}, and its value is ${actual.toString()}`,
+      decl.value.span,
+      ErrorCode.TYPE_MISMATCH,
+      `Write a value of type ${declared.toString()}, or change the declared type. PCL converts nothing: "3" is not 3, and 3.14 is not an Int`
+    );
+  }
+
+  /**
+   * A bare word where no closed vocabulary reads one (ADR-042 D3).
+   *
+   * Every bare name in a value is a word of that position's closed
+   * vocabulary (`tone: formal`), a constant or an enum member, or an error —
+   * never free text. A position that took any word as text would change
+   * meaning the day a constant of that name is declared anywhere visible;
+   * the probe of ADR-042 found sixteen persona keys, the workflow properties
+   * and every nested value doing so. The fold already replaced every
+   * constant, so a name left here names nothing.
+   */
+  private refuseFreeWordSites(): void {
+    const spoken = new Set(
+      this.errors
+        .filter((error) => error.span !== undefined)
+        .map((error) => spanKey(error.span!))
+    );
+    for (const site of this.freeWordSites) {
+      if (this.unknownProperties.has(site.property)) continue;
+      this.refuseFreeWords(site.value, site.key, spoken);
+    }
+  }
+
+  private refuseFreeWords(
+    value: AST.Expression,
+    key: string,
+    spoken: ReadonlySet<string>
+  ): void {
+    switch (value.kind) {
+      case 'Identifier': {
+        const name = value.name;
+        const at = spanKey(value.span);
+        if (spoken.has(at)) return;
+        // The warning a position gives a value it cannot apply says less
+        // than the refusal: one diagnostic per value.
+        this.warnings = this.warnings.filter(
+          (warning) =>
+            warning.span === undefined || spanKey(warning.span) !== at
+        );
+        this.error(
+          `'${name}' is not a value: no constant or enum member '${name}' is visible here, and '${key}' reads no bare word`,
+          value.span,
+          ErrorCode.TYPE_UNKNOWN,
+          `Quote the text — ${key}: "${name}" — or declare the constant: const ${name} = "…"`,
+          { kind: 'unknown-value', name }
+        );
+        return;
+      }
+      case 'ArrayExpression':
+        for (const element of value.elements) {
+          if (element !== null && element.kind !== 'SpreadElement') {
+            this.refuseFreeWords(element, key, spoken);
+          }
+        }
+        return;
+      case 'ObjectExpression':
+        for (const property of value.properties) {
+          if (property.kind === 'ObjectKeyValueProperty') {
+            this.refuseFreeWords(property.value, key, spoken);
+          }
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  /**
+   * A property a persona inherits and reads with its own constants, checked
+   * for this persona (ADR-042 D4.4): the redefinition is what changed the
+   * value, so a refusal is reported there, naming the ancestor whose
+   * property it rewrites.
+   */
+  private checkInheritedLateValues(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    for (const constant of effective.constantsRead) {
+      this.constantsRead.add(constant);
+    }
+    const chain = [decl.id.name, ...effective.ancestry];
+    for (const entry of effective.members) {
+      if (entry.from === null || entry.member.kind !== 'PropertyDeclaration') {
+        continue;
+      }
+      const property = entry.member as AST.PropertyDeclaration;
+      const trace =
+        property.initializer === null
+          ? undefined
+          : namedValueTrace(property.initializer);
+      if (trace === undefined) continue;
+      const ownerAt = chain.indexOf(entry.from);
+      const redefinition = trace.uses.find((use) => {
+        const at = use.from === null ? -1 : chain.indexOf(use.from);
+        return at >= 0 && at < ownerAt;
+      });
+      if (redefinition === undefined) continue;
+      this.reportAtRedefinition(redefinition, entry.from, property, () => {
+        this.checkRuntimePersonaProperty(property);
+        if (property.type !== null) this.checkPropertyTypes([property]);
+      });
+    }
+  }
+
+  /** Runs `check` and moves what it reports to the redefinition that caused it. */
+  private reportAtRedefinition(
+    use: NamedValueUse,
+    owner: string,
+    property: AST.PropertyDeclaration,
+    check: () => void
+  ): void {
+    const errors = this.errors.length;
+    const warnings = this.warnings.length;
+    check();
+    const declaration = use.declaration as AST.ConstDeclaration;
+    let value = '';
+    try {
+      value = property.initializer
+        ? ` ${expressionToSource(property.initializer)}`
+        : '';
+    } catch {
+      value = '';
+    }
+    const move = (found: PCLError): PCLError =>
+      createError(
+        found.code as ErrorCodeType,
+        `${use.from}'s constant '${use.name}' makes the inherited '${property.name.name}' of ${owner}${value}: ${found.message}`,
+        { span: declaration.id.span, details: found.details }
+      );
+    this.errors
+      .splice(errors)
+      .forEach((found) => this.errors.push(move(found)));
+    this.warnings
+      .splice(warnings)
+      .forEach((found) => this.warnings.push(move(found)));
+  }
+
+  /**
+   * `E_SEMANTIC_064`: a constant nothing reads — a file or module constant
+   * that is not exported, a persona constant neither the persona nor a
+   * descendant in this program reads. A constant of an exported persona is
+   * never reported: a descendant in another file may read it.
+   */
+  private refuseUnreadConstants(): void {
+    const analysis = this.namedValues;
+    if (analysis === null) return;
+    for (const constant of analysis.constants) {
+      if (constant.exported) continue;
+      const declaration = constant.declaration;
+      if (
+        analysis.used.has(declaration) ||
+        this.constantsRead.has(declaration)
+      ) {
+        continue;
+      }
+      this.error(
+        constant.persona === null
+          ? `Constant '${constant.key}' is never read: it is not exported, and nothing in its ${constant.key.includes('::') ? 'module' : 'file'} reads it`
+          : `Persona constant '${constant.key}' is never read: no property of ${constant.persona.id.name}, nor of a persona that extends it, reads it`,
+        declaration.id.span,
+        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+        constant.persona === null
+          ? `Read it — \${${declaration.id.name}} in a template, or ${declaration.id.name} as a value — export it, or remove it`
+          : `Read it in a property of the persona — intent: \`… \${${declaration.id.name}} …\` — or remove it`
+      );
+    }
+  }
+
+  /**
+   * What a diagnostic at a folded value adds (ADR-042 D3): the constants it
+   * was folded from, so `tone: T` refused for `T = "bogus"` says where the
+   * value came from.
+   */
+  private namedValueNote(span: Span | undefined): string | null {
+    if (span === undefined || this.namedValues === null) return null;
+    const trace: NamedValueTrace | undefined = this.namedValues.sites.get(
+      namedValueSpanKey(span)
+    );
+    if (trace === undefined || trace.uses.length === 0) return null;
+    const names = trace.uses
+      .filter((use) => use.declaration.kind === 'ConstDeclaration')
+      .map((use) =>
+        use.from === null
+          ? `constant ${use.key}`
+          : `${use.from}'s constant ${use.name}`
+      );
+    return names.length === 0 ? null : `folded from ${names.join(', ')}`;
+  }
+
   // ─────────────────────────────────────────────────────────────────────────────
   //                           Declaration Collection
   // ─────────────────────────────────────────────────────────────────────────────
@@ -2393,7 +3204,9 @@ export class SemanticAnalyzer {
     this.pendingAliases.push({
       scope: this.currentScope,
       aliases: indexAliases(program.statements),
+      modules: indexModules(program.statements),
     });
+    this.collectEnumsFirst(program.statements);
     for (const stmt of program.statements) {
       this.collectStatement(stmt);
     }
@@ -2441,6 +3254,9 @@ export class SemanticAnalyzer {
       case 'ModuleDeclaration':
         this.collectModule(stmt as AST.ModuleDeclaration);
         break;
+      case 'ConstDeclaration':
+        this.collectConstant(stmt as AST.ConstDeclaration);
+        break;
     }
   }
 
@@ -2480,19 +3296,6 @@ export class SemanticAnalyzer {
     const constraints: string[] = [];
     const exprConstraints: ConstraintExpression[] = [];
     let intent = '';
-
-    // Which fields the constraints talk about, before any property is checked:
-    // a constrained property is read by the analyzer even when the runtime
-    // ignores it, so it must not be reported as unread.
-    const constrained = new Set<string>();
-    for (const member of decl.body.members) {
-      if (member.kind !== 'ConstraintBlock') continue;
-      for (const item of (member as AST.ConstraintBlock).items) {
-        if (item.kind === 'ExprConstraint') constrained.add(item.field.name);
-      }
-    }
-    const previousConstrainedFields = this.constrainedFields;
-    this.constrainedFields = constrained;
 
     for (const member of decl.body.members) {
       if (member.kind === 'SkillBlock') {
@@ -2544,11 +3347,20 @@ export class SemanticAnalyzer {
           this.checkExpression(prop.initializer);
         }
 
+        if (
+          prop.initializer !== null &&
+          prop.type === null &&
+          !PERSONA_WORD_KEYS.has(prop.name.name)
+        ) {
+          this.freeWordSites.push({
+            value: prop.initializer,
+            key: prop.name.name,
+            property: prop,
+          });
+        }
         this.checkRuntimePersonaProperty(prop);
       }
     }
-
-    this.constrainedFields = previousConstrainedFields;
 
     const type = new PersonaType(
       name,
@@ -2698,6 +3510,9 @@ export class SemanticAnalyzer {
       case 'verbosity':
         this.checkEnumProperty(prop, VERBOSITY_LEVELS, 'verbosity', 'error');
         return;
+      case 'context':
+        this.checkEnumProperty(prop, CONTEXT_SIZES, 'context', 'error');
+        return;
       case 'output_format':
       case 'outputFormat':
         this.checkEnumProperty(prop, OUTPUT_FORMATS, 'output_format', 'error');
@@ -2729,35 +3544,10 @@ export class SemanticAnalyzer {
         }
         return;
 
-      // `model:` stays unapplied, and that is a decision rather than a gap: a
-      // model id in a file pins a persona to one vendor's catalogue, while
-      // `tier` names a model **class** the host maps. ADR-011's tier mapping
-      // is the supported spelling.
-      case 'model':
-        this.warning(
-          `'model' is not applied by the runtime: the host maps a model class to a concrete model`,
-          prop.span,
-          ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-          `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels }); to choose the provider, write "provider: anthropic"`
-        );
-        return;
-
-      // `memory { }`, `share { }` and `cache: exact(…)` are applied (ADR-020),
-      // but the parser routes them on the brace or the call: written as a plain
-      // value they become a property nothing reads, so the fix names the form.
-      case 'memory':
-      case 'share':
-      case 'cache':
-        this.warning(
-          `'${name}' is applied only in its ${name === 'cache' ? 'call' : 'block'} form; written as a value, nothing reads it`,
-          prop.span,
-          ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-          PERSONA_SESSION_SETTING_FORMS[name]
-        );
-        return;
-
+      // Every other name is checked in the checking pass, where the
+      // interfaces it implements are known (`checkPersonaPropertyNames`).
       default:
-        this.checkUnreadPersonaProperty(prop);
+        return;
     }
   }
 
@@ -2773,8 +3563,8 @@ export class SemanticAnalyzer {
    * nothing supplies or reads one: it passed with no diagnostic at all. It now
    * follows the rule a property with a value follows. A key the runtime or the
    * registry reads gets nothing from a type, so it is refused — the setting
-   * would be silently dropped, as `output_format: ADR` would; any other key is
-   * reported as not read (E_SEMANTIC_021).
+   * would be silently dropped, as `output_format: ADR` would. Any other name
+   * is held to the closed vocabulary by `checkPersonaPropertyNames`.
    */
   private checkPropertyWithoutValue(prop: AST.PropertyDeclaration): void {
     if (this.enumValueMistakenForType(prop) !== null) {
@@ -2785,7 +3575,7 @@ export class SemanticAnalyzer {
     const name = prop.name.name;
     if (
       PERSONA_RUNTIME_PROPERTIES.has(name) ||
-      PERSONA_PUBLISHED_PROPERTIES.has(name)
+      PERSONA_REGISTRY_PROPERTIES.has(name)
     ) {
       this.error(
         `Property '${name}' has a type and no value: nothing is applied`,
@@ -2795,8 +3585,6 @@ export class SemanticAnalyzer {
       );
       return;
     }
-
-    this.checkUnreadPersonaProperty(prop);
   }
 
   private checkEnumValueMistakenForType(prop: AST.PropertyDeclaration): void {
@@ -2822,6 +3610,7 @@ export class SemanticAnalyzer {
       output_format: OUTPUT_FORMATS,
       outputFormat: OUTPUT_FORMATS,
       tier: PERSONA_TIERS,
+      context: CONTEXT_SIZES,
     };
     const allowed = enums[prop.name.name];
     if (!allowed || prop.type?.kind !== 'TypeReference') return null;
@@ -2953,36 +3742,6 @@ export class SemanticAnalyzer {
       value?.span ?? prop.span,
       ErrorCode.SEMANTIC_TYPE_MISMATCH,
       `Write one of the accepted values, e.g. ${label}: ${allowed[0]}`
-    );
-  }
-
-  /**
-   * A persona property nothing reads. The grammar accepts any name, so without
-   * this an ARAL-style manifest — `seniority`, `autonomy_profile`, whole
-   * governance blocks — compiles green while the runtime applies none of it.
-   * A warning rather than an error: a file may legitimately carry fields for a
-   * host that reads the AST itself, and `--strict` turns it into a failure.
-   */
-  private checkUnreadPersonaProperty(prop: AST.PropertyDeclaration): void {
-    const name = prop.name.name;
-    if (
-      PERSONA_RUNTIME_PROPERTIES.has(name) ||
-      PERSONA_PUBLISHED_PROPERTIES.has(name) ||
-      this.constrainedFields.has(name) ||
-      isAralSection(name) ||
-      isAralDiscriminator(name)
-    ) {
-      // An ARAL manifest section is a declaration, not a stray property. It is
-      // validated below and summarised once per persona, rather than reported
-      // property by property.
-      return;
-    }
-
-    this.warning(
-      `'${name}' is not read by the runtime or published to the registry`,
-      prop.span,
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      `The runtime applies intent, tone, depth, verbosity, output_format, temperature, max_tokens, tier and prompt_cache, plus the skills, constraints and tags blocks; the registry publishes name, version, description, author, authorEmail, organization, license and slug. Remove it, or keep it knowingly as documentation`
     );
   }
 
@@ -3250,8 +4009,29 @@ export class SemanticAnalyzer {
     this.currentScope.defineType(name, type);
   }
 
+  /**
+   * Every enum of a statement list, before anything else in it. An enum names
+   * nothing — its members are literals (E_SEMANTIC_134) — so it can always be
+   * collected first, and a type, an interface or a workflow `input` naming
+   * one declared further down is no longer `E_TYPE_002`, as an alias is not.
+   */
+  private collectEnumsFirst(statements: readonly AST.Statement[]): void {
+    for (const statement of statements) {
+      const declaration =
+        statement.kind === 'ExportDeclaration'
+          ? (statement as AST.ExportDeclaration).declaration
+          : statement;
+      if (declaration?.kind === 'EnumDeclaration') {
+        this.collectEnum(declaration as AST.EnumDeclaration);
+      }
+    }
+  }
+
   private collectEnum(decl: AST.EnumDeclaration): void {
     const name = decl.id.name;
+
+    if (this.collectedEnums.has(decl)) return;
+    this.collectedEnums.add(decl);
 
     if (this.currentScope.hasLocal(name)) {
       this.error(
@@ -3263,19 +4043,17 @@ export class SemanticAnalyzer {
       return;
     }
 
-    // Create a union of literal types for the enum
-    const memberTypes: Type[] = decl.members.map((member) => {
-      if (member.initializer) {
-        const initType = this.inferExpressionType(member.initializer);
-        if (initType instanceof LiteralType) {
-          return initType;
-        }
-        return new LiteralType(member.name.name, BuiltinTypes.String);
-      }
-      return new LiteralType(member.name.name, BuiltinTypes.String);
-    });
+    if (decl.members.length === 0) {
+      this.error(
+        `Enum '${name}' declares no member`,
+        decl.span,
+        ErrorCode.SEMANTIC_EMPTY_ENUM,
+        `List the values it admits, e.g. enum ${name} { First, Second }. An enum with no member is a type no value has: every field declared with it would refuse every input`
+      );
+    }
 
-    const type = UnionType.create(memberTypes);
+    const memberTypes = this.enumMemberTypes(decl);
+    const type = UnionType.create([...memberTypes.values()]);
 
     this.currentScope.define({
       name,
@@ -3289,19 +4067,11 @@ export class SemanticAnalyzer {
 
     this.currentScope.defineType(name, type);
 
-    // Also add each enum member
-    for (const member of decl.members) {
-      const memberName = `${name}.${member.name.name}`;
-      let memberType: Type;
-
-      if (member.initializer) {
-        memberType = this.inferExpressionType(member.initializer);
-      } else {
-        memberType = new LiteralType(member.name.name, BuiltinTypes.String);
-      }
-
+    // Each member, as `Enum.Member`: what a qualified reference resolves to.
+    // A member named twice was refused; its second spelling defines nothing.
+    for (const [member, memberType] of memberTypes) {
       this.currentScope.define({
-        name: memberName,
+        name: `${name}.${member.name.name}`,
         kind: 'variable',
         type: memberType,
         declaration: member,
@@ -3310,6 +4080,67 @@ export class SemanticAnalyzer {
         mutable: false,
       });
     }
+  }
+
+  /**
+   * Each member's type: the literal of its value. A value that is not a
+   * string, integer or boolean literal is refused, never read as the member's
+   * name (E_SEMANTIC_134). A member named twice, or two members of one value,
+   * are refused at the second (E_SEMANTIC_104), as a union listing one literal
+   * twice is: `enum C { A, B = "A" }` made `C.B` the same value as `C.A`, so
+   * a condition comparing with one held for the other.
+   */
+  private enumMemberTypes(
+    decl: AST.EnumDeclaration
+  ): Map<AST.EnumMember, Type> {
+    const name = decl.id.name;
+    const memberTypes = new Map<AST.EnumMember, Type>();
+    const names = new Set<string>();
+    const values = new Map<AST.LiteralTypeValue, string>();
+    for (const member of decl.members) {
+      const memberName = member.name.name;
+      if (names.has(memberName)) {
+        this.error(
+          `Enum '${name}' declares the member '${memberName}' twice`,
+          member.name.span,
+          ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+          `Remove one '${memberName}', or rename it: ${name}.${memberName} must name one value`
+        );
+        continue;
+      }
+      names.add(memberName);
+
+      const value = AST.enumMemberValue(member);
+      if (value === null) {
+        // `a = c ? 1 : 2` is refused as imperative (E_SEMANTIC_063), once.
+        if (member.initializer && isRefusedImperative(member.initializer)) {
+          memberTypes.set(member, BuiltinTypes.Any);
+          continue;
+        }
+        this.error(
+          `Enum member '${name}.${memberName}' has a value that is not a string, integer or boolean literal`,
+          member.initializer?.span ?? member.span,
+          ErrorCode.SEMANTIC_ENUM_VALUE_NOT_LITERAL,
+          `Write a literal, e.g. ${memberName} = "${memberName}" or ${memberName} = 1, or no value to use the name itself. An enum value is decided as written: nothing is computed, and a float is not a literal type`
+        );
+        memberTypes.set(member, BuiltinTypes.Any);
+        continue;
+      }
+
+      const holder = values.get(value);
+      if (holder !== undefined) {
+        this.error(
+          `Enum '${name}' gives '${memberName}' the value ${AST.literalSetSource([value])}, which '${holder}' already has`,
+          member.initializer?.span ?? member.name.span,
+          ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+          `Give each member its own value: two members of one value are one member under two names, and a comparison with either holds for both`
+        );
+      } else {
+        values.set(value, memberName);
+      }
+      memberTypes.set(member, literalTypeOf(value));
+    }
+    return memberTypes;
   }
 
   private collectSkill(decl: AST.SkillDeclaration): void {
@@ -3422,11 +4253,11 @@ export class SemanticAnalyzer {
         // A declared but private name is still bound: the refusal above is
         // the mistake, and every use of the name must not repeat it.
         if (symbol?.declaration) {
-          this.currentScope.define({ ...symbol, exported: false });
+          this.currentScope.define({ ...symbol, exported: false }, true);
         }
         continue;
       }
-      this.currentScope.define({ ...symbol, exported: false });
+      this.currentScope.define({ ...symbol, exported: false }, true);
     }
   }
 
@@ -3450,6 +4281,30 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    // A member of a module is not imported by name: the local name would
+    // differ from the one it runs under, the renaming ADR-037 D1 refuses
+    // (ADR-041 D8). The module is imported, and the member named by path.
+    const [inModule] = modulePathsDeclaring(
+      declarationScopeOf(file.scope),
+      name
+    );
+    if (inModule !== undefined) {
+      const module = inModule.path.slice(0, inModule.path.indexOf('::'));
+      const exportedModule = file.exports.has(module);
+      this.error(
+        `'${name}' is declared in module ${inModule.path.slice(0, inModule.path.lastIndexOf('::'))} of ${file.display}: a module member is not imported by name`,
+        span,
+        ErrorCode.SEMANTIC_IMPORT_NOT_EXPORTED,
+        `Write import { ${module} } from "…" and name it ${inModule.path}` +
+          (exportedModule
+            ? ''
+            : `; module ${module} must be exported first (export module ${module})`) +
+          (inModule.exported
+            ? ''
+            : `; '${name}' must be exported from its module`)
+      );
+      return;
+    }
     this.error(
       `${file.display} declares no '${name}'`,
       span,
@@ -3470,6 +4325,31 @@ export class SemanticAnalyzer {
    */
   private followingLookup(name: string): Symbol | undefined {
     return this.currentScope.lookup(name) ?? this.foreignClosure.get(name);
+  }
+
+  /**
+   * True for a declaration another file declared: imported by name, or a
+   * member of a module imported — a module's members are reached through the
+   * module, never bound here (ADR-041 D8).
+   */
+  private isForeign(declaration: object): boolean {
+    if (this.foreignDeclarations.has(declaration as AST.ASTNode)) return true;
+    let scope = scopeOfDeclaration(declaration) ?? null;
+    if (scope === null) return false;
+    while (scope.parent !== null) scope = scope.parent;
+    return scope !== this.globalScope;
+  }
+
+  /**
+   * A name written by `from`, resolved where `from` is declared when another
+   * file declared it — paths through its modules included (ADR-037 D6,
+   * ADR-041 D8) — and in the current scope otherwise.
+   */
+  private lookupFrom(from: object | null, name: string): Symbol | undefined {
+    if (from === null || !this.isForeign(from)) {
+      return this.currentScope.lookup(name);
+    }
+    return scopeOfDeclaration(from)?.lookup(name) ?? this.followingLookup(name);
   }
 
   private collectExport(decl: AST.ExportDeclaration): void {
@@ -3525,10 +4405,34 @@ export class SemanticAnalyzer {
   }
 
   private collectModule(decl: AST.ModuleDeclaration): void {
-    const name = decl.id.parts.map((p) => p.name).join('::');
+    const name = decl.id.name;
+    // Collected ahead of its statement when a path named it first.
+    if (this.moduleScopes.has(decl)) return;
+
+    // One name, one declaration per scope, a module included (ADR-041 D5): a
+    // reopened module would scatter its members and exports, and the runtime
+    // kept one copy in silence; a module sharing its name with another
+    // declaration makes a path's head — and an ADR-040 key `Name::tool` —
+    // mean either. The body is still collected, in a scope of its own, so
+    // what is wrong inside it is reported too.
+    const clash = this.currentScope.symbols.get(name);
+    if (clash) {
+      this.error(
+        clash.kind === SymbolKind.Module
+          ? `Duplicate declaration: module ${name} is declared twice in this scope`
+          : `Duplicate declaration: module ${name} shares its name with ${clash.kind} ${name}`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+        clash.kind === SymbolKind.Module
+          ? `A module is not reopened: merge the two bodies into one module ${name} { … }`
+          : `Rename the module or the ${clash.kind}: a path ${name}::X must name one thing`
+      );
+    }
 
     // Create module scope
     const moduleScope = this.createScope(this.currentScope, name);
+    const outerPath = declarationScopeOf(this.currentScope).path;
+    moduleScope.modulePath = [...outerPath, name];
     this.moduleScopes.set(decl, moduleScope);
     const savedScope = this.currentScope;
     this.currentScope = moduleScope;
@@ -3536,30 +4440,210 @@ export class SemanticAnalyzer {
     // Collect module contents. A module's personas inherit within the module:
     // `extends` resolves against the enclosing scope, so the index is the
     // module's own statement list.
+    //
+    // The module is named before its body is collected, so a path through it
+    // (`A::B::Y` written inside `B`) resolves during collection too. It
+    // carries the scope it opens: an importer enters the module through its
+    // symbol, in the file that declared it.
+    if (!clash) {
+      savedScope.define({
+        name,
+        kind: SymbolKind.Module,
+        type: BuiltinTypes.Any,
+        declaration: decl,
+        span: decl.span,
+        scope: moduleScope,
+        exported: false,
+        mutable: false,
+      });
+    }
+
     const previousPending = this.pendingPersonas;
     this.pendingPersonas = indexPersonas(decl.body);
     this.pendingAliases.push({
       scope: moduleScope,
       aliases: indexAliases(decl.body),
+      modules: indexModules(decl.body),
     });
+    this.collectEnumsFirst(decl.body);
     for (const stmt of decl.body) {
+      if (stmt.kind === 'ImportDeclaration') {
+        // `import` is a statement of a file (ADR-041 D8): what a file imports
+        // is visible in every module of it, the file scope being their parent.
+        this.error(
+          `'import' inside module ${name}: an import is written at the top of the file`,
+          stmt.span,
+          ErrorCode.SEMANTIC_IMPORT_FORM_REFUSED,
+          `Move it to the top of the file: the members of module ${name} see every name the file imports`
+        );
+        continue;
+      }
       this.collectStatement(stmt);
     }
     this.pendingAliases.pop();
     this.pendingPersonas = previousPending;
 
     this.currentScope = savedScope;
+  }
 
-    // Add module symbol
-    this.currentScope.define({
-      name,
-      kind: 'module',
-      type: BuiltinTypes.Any, // Module type would be more complex
-      declaration: decl,
-      span: decl.span,
-      exported: false,
-      mutable: false,
-    });
+  /**
+   * Every path a program writes, resolved in the scope it is written in
+   * (ADR-041 D3, D4). One that does not resolve past its head is
+   * E_SEMANTIC_137, spanning the path up to the segment that names nothing;
+   * an unknown head is left to the position, whose code it is.
+   *
+   * Structural, like the refused-forms walk, so no reference position can be
+   * forgotten: a path is a `QualifiedIdentifier` wherever the grammar lets
+   * one be written. Two positions read `::` otherwise — a `capabilities:`
+   * entry whose head is a persona or an interface is an owned key (ADR-040),
+   * and a workflow step whose head is a persona, team or workflow is the
+   * composition `A :: B` (D6).
+   */
+  private checkPathReferences(program: AST.Program): void {
+    type Context = PathContext;
+    const visit = (node: unknown, scope: Scope, context: Context): void => {
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item, scope, context);
+        return;
+      }
+      if (typeof node !== 'object' || node === null) return;
+      // A plain object is walked through too: `PersonaReference.ref` is
+      // `{ type: 'qualified', path }`, with no kind of its own.
+      const kind = (node as { kind?: unknown }).kind;
+      switch (kind) {
+        case 'ModuleDeclaration': {
+          const module = node as AST.ModuleDeclaration;
+          visit(module.body, this.moduleScopes.get(module) ?? scope, context);
+          return;
+        }
+        // A decorator and `@lib::x` are refused whole (ADR-039).
+        case 'Decorator':
+        case 'RefSkill':
+          return;
+        case 'PersonaCapabilitiesDeclaration':
+          visit(
+            (node as AST.PersonaCapabilitiesDeclaration).capabilities,
+            scope,
+            'capability'
+          );
+          return;
+        case 'WorkflowPersonaRef':
+          visit((node as AST.WorkflowPersonaRef).ref, scope, 'step');
+          return;
+        case 'TypeReference': {
+          const reference = node as AST.TypeReference;
+          visit(reference.typeName, scope, context);
+          visit(reference.typeArguments, scope, 'reference');
+          return;
+        }
+        case 'QualifiedIdentifier':
+          this.checkPath(node as AST.QualifiedIdentifier, scope, context);
+          return;
+        // `Review::Channel.Email`: a path in a value (ADR-041 A5).
+        case 'MemberExpression': {
+          const member = node as AST.MemberExpression;
+          if (member.object.kind === 'QualifiedIdentifier') {
+            this.checkPath(member.object, scope, 'value');
+            return;
+          }
+          break;
+        }
+        // A position that keeps the reference as one Identifier, its name the
+        // path as written: route(Review::R), a weights key, agent(Review::P).
+        case 'WorkflowRouteExpr':
+          this.checkPath(
+            asPath((node as AST.WorkflowRouteExpr).router),
+            scope,
+            'reference'
+          );
+          return;
+        case 'TeamWeightEntry':
+          this.checkPath(
+            asPath((node as AST.TeamWeightEntry).member),
+            scope,
+            'reference'
+          );
+          return;
+        case 'ApprovalAgent':
+          this.checkPath(
+            asPath((node as AST.ApprovalAgent).persona),
+            scope,
+            'reference'
+          );
+          return;
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'span' || key === 'comments') continue;
+        visit(value, scope, context);
+      }
+    };
+    visit(program.statements, this.globalScope, 'reference');
+  }
+
+  private checkPath(
+    path: AST.QualifiedIdentifier,
+    scope: Scope,
+    context: PathContext
+  ): void {
+    if (path.parts.length < 2) return;
+    const from = declarationScopeOf(scope);
+    const written = path.parts.map((part) => part.name);
+    // A value is no owned key (ADR-040): `Critic::search.x` is a path.
+    if (context === 'value') {
+      this.reportPathRefusal(path, resolveDeclarationName(from, written));
+      return;
+    }
+    if (context === 'step') {
+      const head = lookupBare(from, written[0]!);
+      if (head !== null && head.entry.module === null) {
+        const type = head.entry.declaration.type;
+        const composed =
+          type instanceof PersonaType ||
+          type instanceof TeamType ||
+          type instanceof WorkflowType;
+        if (composed) return;
+      }
+    }
+    const resolved = resolveReference(from, written.join('::'));
+    // A head that is a persona or an interface makes an owned key (ADR-040);
+    // one the capability rules do not know is theirs to report.
+    if (
+      !resolved.ok &&
+      context === 'capability' &&
+      resolved.reason === 'not-a-module'
+    ) {
+      return;
+    }
+    this.reportPathRefusal(path, resolved);
+  }
+
+  /** E_SEMANTIC_137 at the path up to the failing segment; nothing when it resolved. */
+  private reportPathRefusal(
+    path: AST.QualifiedIdentifier,
+    resolved: DeclarationResolution<Symbol>
+  ): void {
+    if (resolved.ok) return;
+    const diagnostic = describePathRefusal(resolved);
+    if (diagnostic === null) return;
+    const failing = path.parts[resolved.segment] ?? path.parts[0]!;
+    const span: Span = { ...path.span, end: failing.span.end };
+    const refused = new Set([spanKey(path.span), spanKey(span)]);
+    for (const key of refused) this.refusedPathSpans.add(key);
+    // A position resolved during collection — a workflow's `input` type —
+    // may already have reported the name as unknown: that report is the
+    // same mistake seen without its cause, and is withdrawn.
+    this.errors = this.errors.filter(
+      (error) =>
+        error.span === undefined ||
+        error.code === ErrorCode.SEMANTIC_PATH_UNRESOLVED ||
+        !refused.has(spanKey(error.span))
+    );
+    this.error(
+      diagnostic.message,
+      span,
+      diagnostic.code,
+      diagnostic.suggestion
+    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -3594,7 +4678,7 @@ export class SemanticAnalyzer {
         this.checkRouter(stmt as AST.RouterDeclaration);
         break;
       case 'SkillDeclaration':
-        this.checkPropertyTypes((stmt as AST.SkillDeclaration).body.members);
+        this.checkSkillMembers(stmt as AST.SkillDeclaration);
         break;
       case 'InterfaceDeclaration':
         this.checkInterface(stmt as AST.InterfaceDeclaration);
@@ -3610,6 +4694,9 @@ export class SemanticAnalyzer {
       // A module is checked in the scope it was collected in.
       case 'ModuleDeclaration':
         this.checkModule(stmt as AST.ModuleDeclaration);
+        break;
+      case 'ConstDeclaration':
+        this.checkConstantType(stmt as AST.ConstDeclaration);
         break;
       // Variables, control statements, blocks and bare expressions have no
       // arm: each was refused with its span before this pass (ADR-025 D2),
@@ -3662,7 +4749,7 @@ export class SemanticAnalyzer {
     // it in the wrong scope would resolve its names against the file's.
     if (!scope) {
       throw new Error(
-        `Module "${decl.id.parts.map((p) => p.name).join('::')}" was not collected before it was checked`
+        `Module "${decl.id.name}" was not collected before it was checked`
       );
     }
     const savedScope = this.currentScope;
@@ -3973,6 +5060,10 @@ export class SemanticAnalyzer {
     // function on the same declaration.
     const effective = resolveEffectivePersona(decl, this.inheritanceLookups());
     this.reportInheritanceProblems(decl, effective);
+    this.checkInheritedLateValues(decl, effective);
+    for (const member of decl.body.members) {
+      if (member.kind === 'ConstDeclaration') this.checkConstantType(member);
+    }
 
     const bound = this.checkRequiredSkills(decl, effective);
     this.checkInheritedContracts(decl, effective, bound);
@@ -3998,6 +5089,7 @@ export class SemanticAnalyzer {
     this.checkRiskDeclarations(decl.body.members);
     this.checkPersonaRisk(decl, effective);
 
+    this.checkPersonaPropertyNames(decl);
     this.checkPropertyTypes(decl.body.members);
 
     // Validate constraints
@@ -4005,6 +5097,239 @@ export class SemanticAnalyzer {
     if (symbol?.type instanceof PersonaType) {
       this.validateConstraints(decl, symbol.type);
     }
+  }
+
+  /**
+   * `E_SEMANTIC_138`: a persona property outside the closed vocabulary — and
+   * `E_SEMANTIC_104`: one declared twice, under one spelling or under both
+   * spellings of a setting that has two (`max_tokens` and `maxTokens`).
+   *
+   * The vocabulary is what something reads: the runtime's settings, the
+   * registry's metadata, the ARAL sections and discriminators, and what an
+   * interface the persona or an ancestor implements declares. A name outside it
+   * compiled with a warning and reached no target — `y: Int = 3` vanished from
+   * every export — so it is refused, as a workflow's is (`E_SEMANTIC_105`).
+   * Checked here rather than at collection: an interface declared later in the
+   * file is known by now.
+   */
+  private checkPersonaPropertyNames(decl: AST.PersonaDeclaration): void {
+    const declaredByInterface = interfacePropertyNames(
+      decl,
+      (name, from) => this.lookupPersonaDeclaration(name, from),
+      (name, from) => this.lookupInterfaceDeclaration(name, from)
+    );
+    const seen = new Map<string, AST.PropertyDeclaration>();
+
+    for (const member of decl.body.members) {
+      if (member.kind !== 'PropertyDeclaration') continue;
+      const prop = member as AST.PropertyDeclaration;
+      const name = prop.name.name;
+      const setting = Object.hasOwn(PERSONA_PROPERTY_ALIASES, name)
+        ? PERSONA_PROPERTY_ALIASES[name]!
+        : name;
+
+      const first = seen.get(setting);
+      // Two locks have their own refusal, which says what a lock is
+      // (E_SEMANTIC_073); a second diagnostic would say less.
+      if (first !== undefined && setting !== 'lock') {
+        this.reportDuplicatePersonaProperty(decl, prop, first, setting);
+        continue;
+      }
+      seen.set(setting, prop);
+
+      if (prop.optional) {
+        this.error(
+          `Persona "${decl.id.name}" marks '${name}' optional with '?', and nothing reads the marker`,
+          prop.name.span,
+          ErrorCode.SEMANTIC_MODIFIER_REFUSED,
+          `Remove the '?'. A persona states the properties it has; "optional" is what an interface says of a property its implementers may leave out (label?: String)`
+        );
+      }
+
+      if (isPersonaVocabulary(name)) continue;
+      if (declaredByInterface.has(name)) {
+        if (!prop.initializer) {
+          this.error(
+            `Property '${name}' has a type and no value: the interface that declares it is satisfied by nothing`,
+            prop.span,
+            ErrorCode.SEMANTIC_TYPE_MISMATCH,
+            `Write \`${name}: value\` — an interface declares the type, and the persona states the value`
+          );
+        }
+        continue;
+      }
+      this.reportUnknownPersonaProperty(decl, prop, declaredByInterface);
+    }
+  }
+
+  private reportDuplicatePersonaProperty(
+    decl: AST.PersonaDeclaration,
+    prop: AST.PropertyDeclaration,
+    first: AST.PropertyDeclaration,
+    setting: string
+  ): void {
+    const spellings =
+      first.name.name === prop.name.name
+        ? ''
+        : ` — as '${first.name.name}' and as '${prop.name.name}', two spellings of one setting`;
+    this.error(
+      `Persona "${decl.id.name}" declares '${setting}' twice${spellings}`,
+      prop.name.span,
+      ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+      `Keep one declaration. A setting has one value, and two would leave the runtime and an export to pick a different one each`
+    );
+  }
+
+  private reportUnknownPersonaProperty(
+    decl: AST.PersonaDeclaration,
+    prop: AST.PropertyDeclaration,
+    declaredByInterface: ReadonlySet<string>
+  ): void {
+    const name = prop.name.name;
+    const where = `Persona "${decl.id.name}" declares "${name}"`;
+    // Refused by name: what its value holds is not reported a second time.
+    this.unknownProperties.add(prop);
+
+    // Three names a reader would expect to work, each with its own fix.
+    if (name === 'model') {
+      this.error(
+        `${where}, which nothing reads: the host maps a model class to a concrete model`,
+        prop.name.span,
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+        `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels }); to choose the provider, write "provider: anthropic"`
+      );
+      return;
+    }
+    if (name === 'memory' || name === 'share' || name === 'cache') {
+      this.error(
+        `${where} as a value; it is applied only in its ${name === 'cache' ? 'call' : 'block'} form`,
+        prop.name.span,
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+        PERSONA_SESSION_SETTING_FORMS[name]
+      );
+      return;
+    }
+    if (PERSONA_MEMBER_KEYWORDS.includes(name)) {
+      this.error(
+        `${where} as a property; '${name}' is a member with its own form`,
+        prop.name.span,
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+        `Write it in its form — e.g. verify { name: "verifier.id" }, skills { "…" }, tags { … }, providers { … }, access { … }, approval { … }, on_violation: fail, capabilities: [Name] — see the persona grammar in LANGUAGE.md`
+      );
+      return;
+    }
+
+    const nearest = nearestName(name, [
+      ...PERSONA_SETTING_PROPERTIES,
+      ...Object.keys(PERSONA_PROPERTY_ALIASES),
+      ...PERSONA_PUBLISHED_PROPERTIES,
+      ...declaredByInterface,
+      ...PERSONA_MEMBER_KEYWORDS,
+      ...ARAL_PERSONA_SECTIONS.keys(),
+    ]);
+    this.error(
+      `${where}, which nothing reads` +
+        (nearest ? ` — did you mean "${nearest}"?` : ''),
+      prop.name.span,
+      ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
+      `A persona property is a setting the runtime applies (${PERSONA_SETTING_PROPERTIES.join(', ')}), registry metadata (${PERSONA_PUBLISHED_PROPERTIES.join(', ')}), an ARAL section, or one an interface it implements declares. ` +
+        `Free-form metadata goes in the ARAL metadata: { … } section, which every document export carries; a label goes in tags { }; a field every implementer must state belongs in an interface the persona implements`
+    );
+  }
+
+  /**
+   * `E_SEMANTIC_140`: a skill property other than `description`, and
+   * `E_SEMANTIC_104`: a skill member written twice.
+   *
+   * A property on a skill compiled in silence. The JSON and YAML targets wrote
+   * it — `version: "1.0.0"` became a `version` key — and the skill document
+   * reader refused that key on the way back (`E_PARSE_011`), so an export did
+   * not re-import; the runtime, the prompt and `pcl skill export` dropped it.
+   * Two `instructions:` reached the compiled prompt twice and the executed one
+   * once; two `items:` or `verify { }` kept one in every export and both at
+   * run time.
+   */
+  private checkSkillMembers(decl: AST.SkillDeclaration): void {
+    const seen = new Set<string>();
+    for (const member of decl.body.members) {
+      if (
+        member.kind === 'PropertyDeclaration' &&
+        member.name.name !== 'description'
+      ) {
+        this.reportUnknownSkillProperty(decl, member);
+        continue;
+      }
+      const key =
+        member.kind === 'PropertyDeclaration'
+          ? 'description'
+          : SKILL_MEMBER_OF_KIND[member.kind];
+      if (key === undefined) continue;
+      if (seen.has(key)) {
+        this.error(
+          `Skill "${decl.id.name}" declares '${key}' twice`,
+          member.kind === 'PropertyDeclaration'
+            ? member.name.span
+            : member.span,
+          ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+          `Keep one${key === 'description' || key === 'instructions' || key === 'category' ? '' : ', with every entry in it'}: the runtime and the exports each kept a different one`
+        );
+        continue;
+      }
+      seen.add(key);
+      if (member.kind === 'PropertyDeclaration') {
+        this.checkSkillDescription(decl, member);
+      }
+    }
+  }
+
+  private checkSkillDescription(
+    decl: AST.SkillDeclaration,
+    prop: AST.PropertyDeclaration
+  ): void {
+    if (prop.optional) {
+      this.error(
+        `Skill "${decl.id.name}" marks 'description' optional with '?', and nothing reads the marker`,
+        prop.name.span,
+        ErrorCode.SEMANTIC_MODIFIER_REFUSED,
+        "Remove the '?': a skill states its description, or leaves it out"
+      );
+    }
+    if (prop.initializer?.kind !== 'StringLiteral') {
+      this.error(
+        `Skill "${decl.id.name}" declares a description that is not a string`,
+        prop.initializer?.span ?? prop.span,
+        ErrorCode.SEMANTIC_TYPE_MISMATCH,
+        'Write description: "What the skill adds" — every reader takes the text as written, and nothing else'
+      );
+    }
+  }
+
+  private reportUnknownSkillProperty(
+    decl: AST.SkillDeclaration,
+    prop: AST.PropertyDeclaration
+  ): void {
+    const name = prop.name.name;
+    const where = `Skill "${decl.id.name}" declares "${name}"`;
+    if ((SKILL_MEMBERS as readonly string[]).includes(name)) {
+      this.error(
+        `${where} as a property; '${name}' is a member with its own form`,
+        prop.name.span,
+        ErrorCode.SEMANTIC_UNKNOWN_SKILL_PROPERTY,
+        `Write it in its form — instructions: "…", items: ["…"], category: "…", tools: ["…"], dependencies: ["…"], examples: [{ description: "…", code: "…" }], constraints { … }, verify { name: "verifier.id" } — see the skill grammar in LANGUAGE.md`
+      );
+      return;
+    }
+    const nearest = nearestName(name, SKILL_MEMBERS);
+    this.error(
+      `${where}, which nothing reads` +
+        (nearest ? ` — did you mean "${nearest}"?` : ''),
+      prop.name.span,
+      ErrorCode.SEMANTIC_UNKNOWN_SKILL_PROPERTY,
+      `A skill is ${SKILL_MEMBERS.filter((member) => member !== 'description').join(', ')}, and one property, description. ` +
+        (SKILL_MD_ONLY_FIELDS.has(name)
+          ? `"${name}" is SKILL.md frontmatter, which a .pcl skill has no spelling for: keep it in the SKILL.md that publishes the skill`
+          : 'A note for a reader is a // comment; prose for the model goes in instructions')
+    );
   }
 
   /**
@@ -4488,6 +5813,59 @@ export class SemanticAnalyzer {
     });
   }
 
+  /**
+   * A field whose type the vocabulary does not carry. Every `type` and `enum`
+   * alias was followed by the desugar before this point, so a bare name still
+   * here names either something that is no field type (`043`) or nothing at
+   * all (`E_TYPE_002`) — two different fixes, so two different codes.
+   */
+  private refuseUncarriedField(
+    capability: string,
+    field: AST.CapabilityField
+  ): void {
+    const reading = readCarriedType(field.type);
+    if (reading.ok) return;
+    // The part refused, by its path from the field: `label.color`, not
+    // `label`. A nested part is inline — an alias would have been followed
+    // or refused as an alias — so its own span is where the fix is.
+    const path = pathSource([field.name.name, ...reading.path]);
+    const nested = reading.path.length > 0 || reading.node !== field.type;
+    const span = nested ? reading.node.span : field.span;
+
+    const name =
+      reading.reason === 'type' && reading.node.kind === 'TypeReference'
+        ? (reading.node as AST.TypeReference).typeName.parts
+            .map((part) => part.name)
+            .join('::')
+        : null;
+    if (
+      name !== null &&
+      name !== 'Array' &&
+      !this.declaredNames.has(name) &&
+      !this.currentScope.lookup(name) &&
+      !this.currentScope.lookupType(name)
+    ) {
+      this.error(
+        `Capability "${capability}" field "${path}" names unknown type "${name}"`,
+        reading.node.span,
+        ErrorCode.TYPE_UNKNOWN,
+        `Declare it — type ${name} = … or enum ${name} { … } — or use ${CAPABILITY_SCALAR_TYPES.join(', ')}, a set of literals, an Array or an object of carried types`,
+        { kind: 'unknown-type', name }
+      );
+      return;
+    }
+    const why = UNCARRIED_REASON[reading.reason];
+    this.error(
+      nested
+        ? `Capability "${capability}" field "${path}" ${why.nested}`
+        : `Capability "${capability}" field "${path}" has a type a tool schema cannot carry`,
+      span,
+      ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
+      why.fix ??
+        `${CARRIED_VOCABULARY_HINT} — a type that cannot be expressed as a schema cannot be validated`
+    );
+  }
+
   /** Fields must be distinct, and each type must fit a tool schema. */
   private checkCapabilityShape(
     capability: string,
@@ -4507,24 +5885,38 @@ export class SemanticAnalyzer {
       }
       seen.add(field.name.name);
 
-      const described = describeCapabilityType(field.type);
-      if (described === null) {
+      // Refused by the alias resolution already, with the alias named.
+      if (this.reportedShapeFields.has(field)) continue;
+
+      const reading = readCarriedType(field.type);
+      if (!reading.ok) {
+        this.refuseUncarriedField(capability, field);
+        continue;
+      }
+      const described = reading.type;
+
+      // The access policy governs an argument by its field name (ADR-015
+      // D1). A resource inside an object or an array would be offered to the
+      // model and reach the handler with no policy deciding it — refused,
+      // rather than read as the String it travels as.
+      for (const path of nestedResourcePaths(described)) {
         this.error(
-          `Capability "${capability}" field "${field.name.name}" has a type a tool schema cannot carry`,
+          `Capability "${capability}" ${role === 'output' ? 'result ' : ''}field "${pathSource([field.name.name, ...path])}" is a resource type inside a nested shape`,
           field.span,
           ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
-          `Expected ${CAPABILITY_SCALAR_TYPES.join(', ')}, an Array of one of them, or a set of literals ("fast" | "deep") — a model produces JSON, and a type that cannot be expressed as a schema cannot be validated`
+          role === 'output'
+            ? 'A resource type governs an argument the model produces; a result is data the host returns. Type it String (or Int for a port)'
+            : 'The access policy decides an argument by its field name, at the top of the input shape. Declare the resource as an argument of its own, or type the nested field String (or Int for a port) if no policy needs to decide it'
         );
-        continue;
       }
 
       // A resource type governs an **argument** (ADR-015 D1): it is what the
       // access policy decides before the handler runs. In a result it would
       // decide nothing, so it is refused rather than read as a String.
-      if (isResourceTypeName(described.schema)) {
+      if (described.kind === 'resource') {
         if (role === 'output') {
           this.error(
-            `Capability "${capability}" result field "${field.name.name}" is typed ${described.schema}`,
+            `Capability "${capability}" result field "${field.name.name}" is typed ${described.name}`,
             field.span,
             ErrorCode.SEMANTIC_INVALID_CAPABILITY_SHAPE,
             'A resource type governs an argument the model produces; a result is data the host returns. Type it String (or Int for a port)'
@@ -5085,10 +6477,7 @@ export class SemanticAnalyzer {
     name: string,
     from?: AST.PersonaDeclaration
   ): AST.PersonaDeclaration | null {
-    const symbol =
-      from && this.foreignDeclarations.has(from)
-        ? this.followingLookup(name)
-        : this.currentScope.lookup(name);
+    const symbol = this.lookupFrom(from ?? null, name);
     if (symbol?.kind !== 'persona') return null;
     const declaration = symbol.declaration;
     return declaration?.kind === 'PersonaDeclaration'
@@ -5132,12 +6521,21 @@ export class SemanticAnalyzer {
         continue;
       }
       switch (problem.kind) {
+        case 'named-value':
+          this.error(
+            `Persona '${decl.id.name}': ${problem.problem.message}`,
+            problem.span,
+            problem.problem.code,
+            problem.problem.suggestion
+          );
+          break;
         case 'unknown-parent':
           this.error(
             `Unknown parent persona: ${problem.parent}`,
             problem.span,
             ErrorCode.SEMANTIC_UNKNOWN_PARENT_PERSONA,
-            `'${decl.id.name}' extends a persona that is not declared. Declare persona ${problem.parent} { … } in this file or module, or remove the extends clause`
+            `'${decl.id.name}' extends a persona that is not declared. Declare persona ${problem.parent} { … } in this file or module, or remove the extends clause`,
+            { kind: 'unknown-parent', name: problem.parent }
           );
           break;
         case 'cycle':
@@ -5826,8 +7224,6 @@ export class SemanticAnalyzer {
       );
       return;
     }
-    this.routerNames.add(name);
-    this.routerDeclarations.set(name, decl);
     this.currentScope.define({
       name,
       type: BuiltinTypes.Any,
@@ -5835,6 +7231,19 @@ export class SemanticAnalyzer {
       declaration: decl,
       span: decl.id.span,
     });
+  }
+
+  /**
+   * The router `written` designates from the current scope — a name or a
+   * path `Review::Support` (ADR-041 D3) — or null. A router is a symbol like
+   * any declaration, so the scope rule finds it; a side table keyed by its
+   * bare name let a module's router and a top-level one stand for each other.
+   */
+  private routerNamed(written: string): AST.RouterDeclaration | null {
+    const declaration = this.currentScope.lookup(written)?.declaration;
+    return declaration?.kind === 'RouterDeclaration'
+      ? (declaration as AST.RouterDeclaration)
+      : null;
   }
 
   /**
@@ -5894,7 +7303,7 @@ export class SemanticAnalyzer {
       const target = this.getPersonaRefName(reference);
       const symbol = this.currentScope.lookup(target);
 
-      if (this.routerNames.has(target)) {
+      if (symbol?.declaration?.kind === 'RouterDeclaration') {
         this.error(
           `Router "${name}" ${what} "${target}", which is a router`,
           reference.span,
@@ -6193,10 +7602,10 @@ export class SemanticAnalyzer {
       } else if (member.kind === 'TeamTimeoutDeclaration') {
         timeoutDecls.push(member);
       } else if (member.kind === 'PropertyDeclaration') {
-        this.checkUnreadTeamProperty(member as AST.PropertyDeclaration);
+        this.reportUnknownTeamProperty(decl, member as AST.PropertyDeclaration);
       }
     }
-    this.checkPropertyTypes(decl.body.members);
+    this.refuseRepeatedTeamClauses(decl);
 
     this.validateTeamTopicAndTimeout(topicDecls, timeoutDecls, mergeDecl);
 
@@ -6232,15 +7641,6 @@ export class SemanticAnalyzer {
     timeouts: readonly AST.TeamTimeoutDeclaration[],
     mergeDecl: AST.TeamMergeDeclaration | null
   ): void {
-    for (const extra of [...topics.slice(1), ...timeouts.slice(1)]) {
-      this.error(
-        `A team declares ${extra.kind === 'TeamTopicDeclaration' ? 'topic' : 'timeout'} twice`,
-        extra.span,
-        ErrorCode.SEMANTIC_DUPLICATE_MEMBER,
-        'Keep the one you meant: a second declaration would silently replace the first'
-      );
-    }
-
     const topic = topics[0];
     if (topic) {
       if (topic.topic.value.trim() === '') {
@@ -6451,47 +7851,56 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A team property nothing reads.
+   * `E_SEMANTIC_139`: a property on a team. Its closed vocabulary is **empty**.
    *
-   * The team loader handles **no** `PropertyDeclaration` at all: a body of
-   * `personas:`, `coordinator:`, `mergeMode:`, `weights:` and `config:`
-   * compiled clean, emitted `{"id": "CODE_REVIEW_TEAM"}` and produced a team
-   * with no members — six declarations, zero diagnostics. That is the exact
-   * shape the v1.0.0 documentation taught, so the silence was not theoretical.
-   *
-   * A warning rather than an error, like its persona counterpart: a file may
-   * legitimately carry fields for a host that reads the AST itself, and
-   * `--strict` turns it into a failure. The message names the spelling that
-   * works, because every one of those five keys *has* one.
+   * A team is its clauses (`TEAM_CLAUSES`); no reader — the runtime, the team
+   * document reader, any target — consumes a team `PropertyDeclaration`. A body
+   * of `personas:`, `coordinator:`, `mergeMode:` and `config:` compiled with
+   * warnings, emitted `{"id": "CODE_REVIEW_TEAM"}` and produced a team with no
+   * members — the shape the v1.0.0 documentation taught. Refused like a
+   * persona's (`E_SEMANTIC_138`), naming the clause that does what was meant.
    */
-  private checkUnreadTeamProperty(prop: AST.PropertyDeclaration): void {
+  private reportUnknownTeamProperty(
+    decl: AST.TeamDeclaration,
+    prop: AST.PropertyDeclaration
+  ): void {
     const name = prop.name.name;
-
-    /** The near-miss spellings, and what to write instead. */
-    const instead: Readonly<Record<string, string>> = {
-      personas: 'members: [A, B]',
-      member: 'members: [A, B]',
-      coordinator: 'primary: A',
-      lead: 'primary: A',
-      mergeMode: 'merge: debate',
-      merge_mode: 'merge: debate',
-      strategy: 'merge: debate',
-      weights: 'a weights { A: 0.6  B: 0.4 } block',
-      conflictOrder: 'conflict: A > B',
-      delegates: 'a delegate { subject: Member } block',
-      rounds: 'nothing — a debate has no declarable round count',
-      config: 'the keys themselves, at the top level of the team body',
-    };
-
-    const fix = instead[name];
-    this.warning(
-      `'${name}' is not read by the runtime on a team`,
-      prop.span,
-      ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      fix
-        ? `Write ${fix}`
-        : 'A team reads members, primary, merge, weights { }, quorum, conflict, delegate { }, topic and timeout. Remove it, or keep it knowingly as documentation'
+    const fix = Object.hasOwn(TEAM_PROPERTY_NEAR_MISSES, name)
+      ? TEAM_PROPERTY_NEAR_MISSES[name]!
+      : null;
+    const nearest =
+      fix === null ? nearestName(name, [...TEAM_CLAUSES, 'risk']) : null;
+    this.error(
+      `Team "${decl.id.name}" declares "${name}", which nothing reads` +
+        (nearest ? ` — did you mean "${nearest}"?` : ''),
+      prop.name.span,
+      ErrorCode.SEMANTIC_UNKNOWN_TEAM_PROPERTY,
+      (fix !== null ? `Write ${fix}. ` : '') +
+        `A team has no properties: it is ${TEAM_CLAUSES.join(', ')}, its hooks (on …) and its risk. ` +
+        'A note for a reader is a // comment; registry metadata belongs on the personas the team names'
     );
+  }
+
+  /**
+   * A team clause written twice. Every target kept one — the JSON, YAML,
+   * TypeScript and Markdown writers the last, the analyzer the union of the
+   * member lists — so an export of `members: [A]  members: [B]` lost `A`.
+   */
+  private refuseRepeatedTeamClauses(decl: AST.TeamDeclaration): void {
+    const seen = new Set<string>();
+    for (const member of decl.body.members) {
+      const clause = TEAM_CLAUSE_OF_KIND[member.kind];
+      if (clause === undefined) continue;
+      if (seen.has(clause)) {
+        this.error(
+          `Team "${decl.id.name}" declares ${clause} twice`,
+          member.span,
+          ErrorCode.SEMANTIC_DUPLICATE_MEMBER,
+          `Keep one ${clause}${clause === 'members' || clause === 'delegate' || clause === 'weights' ? ', with every entry in it' : ''}: a second one replaced the first in every export`
+        );
+      }
+      seen.add(clause);
+    }
   }
 
   /**
@@ -7109,7 +8518,7 @@ export class SemanticAnalyzer {
     };
 
     const byRouter = (router: string): void => {
-      const declaration = this.routerDeclarations.get(router);
+      const declaration = this.routerNamed(router);
       if (!declaration) return;
       into.routers.add(router);
       for (const rule of declaration.rules) {
@@ -7564,7 +8973,7 @@ export class SemanticAnalyzer {
     const visit = (expr: AST.WorkflowExpression): void => {
       names.push(...stepNamesOf(expr));
       if (expr.kind === 'WorkflowRouteExpr') {
-        const router = this.routerDeclarations.get(expr.router.name);
+        const router = this.routerNamed(expr.router.name);
         for (const rule of router?.rules ?? []) {
           if (rule.route) names.push(this.getPersonaRefName(rule.route));
         }
@@ -7622,7 +9031,25 @@ export class SemanticAnalyzer {
     property: AST.PropertyDeclaration
   ): void {
     const name = property.name.name;
+    if (property.initializer !== null && property.type === null) {
+      this.freeWordSites.push({
+        value: property.initializer,
+        key: name,
+        property,
+      });
+    }
+    // A type with no value says nothing, and nothing read one: a workflow
+    // property, like a persona's (E_SEMANTIC_007), carries a value.
+    if (property.initializer === null && property.type !== null) {
+      this.error(
+        `Property '${name}' of workflow "${decl.id.name}" has a type and no value: nothing reads it`,
+        property.span,
+        ErrorCode.SEMANTIC_TYPE_MISMATCH,
+        `Write \`${name}: value\` — a workflow property is read from its value (registry metadata, metadata { … })`
+      );
+    }
     if (WORKFLOW_PROPERTY_NAMES.includes(name)) return;
+    this.unknownProperties.add(property);
     const nearest = nearestName(name, [
       ...WORKFLOW_PROPERTY_NAMES,
       ...WORKFLOW_MEMBER_KEYWORDS,
@@ -7816,6 +9243,55 @@ export class SemanticAnalyzer {
       );
     };
 
+    // `Review::Channel.Email` (ADR-041 A5): an enum member is a literal by
+    // the time the evaluator reads it; a path refused for a segment is
+    // E_SEMANTIC_137's alone; any other path names nothing a condition reads.
+    const visitPath = (path: AST.QualifiedIdentifier): void => {
+      const resolved = this.resolveValuePath(path);
+      if (resolved.ok) return;
+      const written = path.parts.map((part) => part.name).join('::');
+      if (resolved.refusal === null) {
+        report(
+          `'${written}' is ${describeSymbolKind(resolved.found.declaration)}: a path in a ${position} condition names an enum member`,
+          path.span,
+          `Name a member of an enum, e.g. Review::Channel.Email`
+        );
+      } else if (resolved.refusal.reason === 'unknown-head') {
+        const head = path.parts[0]!;
+        report(
+          `'${head.name}' is not available in a ${position} condition`,
+          head.span,
+          bareNameHint(declarationScopeOf(this.namingScope()), head.name) ??
+            `Only ${allowed.map((a) => `'${a}'`).join(', ')} and the enums visible here can be referenced`
+        );
+      } else {
+        reported = true;
+      }
+    };
+
+    // `Channel.Email` where the nearest `Channel` is a persona (ADR-041 A9):
+    // said as what it is, rather than as an unavailable name.
+    const shadowingName = (member: AST.MemberExpression): boolean => {
+      if (member.object.kind !== 'Identifier') return false;
+      const name = member.object.name;
+      if (allowed.includes(name)) return false;
+      const from = declarationScopeOf(this.namingScope());
+      const found = lookupBare(from, name);
+      if (found === null) return false;
+      const hidden =
+        found.holder.parent === null
+          ? null
+          : lookupBareEnum(found.holder.parent, name, isEnumSymbol);
+      report(
+        `'${name}' is ${describeSymbolKind(found.entry.declaration)} here (${found.key}): '${name}.${member.property.name}' names no enum member`,
+        member.object.span,
+        hidden === null
+          ? `A bare name names the nearest declaration of that name; only an enum's member is read in a ${position} condition`
+          : `A bare name names the nearest declaration: the enum '${name}' declared outside is hidden here by ${found.key}. Rename one of the two`
+      );
+      return true;
+    };
+
     const visit = (node: AST.Expression): void => {
       // Already refused with its own code (ADR-025 D2); reporting it again as
       // an unsupported condition would give one mistake two diagnostics.
@@ -7833,10 +9309,18 @@ export class SemanticAnalyzer {
         case 'Identifier': {
           const name = (node as AST.Identifier).name;
           if (!allowed.includes(name)) {
+            // At the root of a loop bound `M::Max :: B` composes (ADR-041
+            // A4), so a module head arrives here alone (ADR-042 D3).
+            const head = lookupBare(
+              declarationScopeOf(this.namingScope()),
+              name
+            );
             report(
               `'${name}' is not available in a ${position} condition`,
               node.span,
-              `Only ${allowed.map((a) => `'${a}'`).join(', ')} can be referenced here`
+              head?.entry.module
+                ? `'${name}' is a module: at the root of a loop bound, '::' composes. Parenthesize the path — (${name}::Name) — to read a constant or an enum member of it`
+                : `Only ${allowed.map((a) => `'${a}'`).join(', ')} can be referenced here`
             );
           }
           return;
@@ -7868,6 +9352,14 @@ export class SemanticAnalyzer {
         }
         case 'MemberExpression': {
           const member = node as AST.MemberExpression;
+          if (member.object.kind === 'QualifiedIdentifier') {
+            visitPath(member.object);
+            return;
+          }
+          // `Channel.Email` is a literal by the time the evaluator reads it
+          // (compose/named-values); its typing checks the member exists.
+          if (this.isEnumMemberReference(member)) return;
+          if (shadowingName(member)) return;
           visit(member.object);
           if (member.property.kind !== 'Identifier') visit(member.property);
           return;
@@ -7944,10 +9436,12 @@ export class SemanticAnalyzer {
 
     const previous = this.currentScope;
     this.currentScope = scope;
+    this.conditionOuterScope = previous;
     try {
       this.inferExpressionType(expr);
     } finally {
       this.currentScope = previous;
+      this.conditionOuterScope = null;
     }
   }
 
@@ -8276,7 +9770,7 @@ export class SemanticAnalyzer {
    */
   private checkRouteStep(expr: AST.WorkflowRouteExpr): void {
     const name = expr.router.name;
-    if (this.routerNames.has(name)) return;
+    if (this.routerNamed(name) !== null) return;
 
     const type = this.currentScope.lookup(name)?.type;
     const what =
@@ -8299,10 +9793,10 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Checks a persona reference used as a workflow step. A qualified reference
-   * whose joined name is unknown and whose first segment is a step is the
-   * composition `A :: B` between bare names (same rule as the runtime, see
-   * `qualifiedCompositionParts`): every segment is then a composed step.
+   * Checks a persona reference used as a workflow step. `A::B` whose head is
+   * a module is a path; whose head is a persona, a team or a workflow, the
+   * composition `A :: B` — every segment a composed step (ADR-041 D6, the
+   * rule `qualifiedCompositionParts` gives the runtime).
    */
   private checkNamedStep(
     expr: AST.WorkflowPersonaRef,
@@ -8310,16 +9804,16 @@ export class SemanticAnalyzer {
   ): void {
     const ref = expr.ref;
     if (ref.ref.type === 'qualified') {
-      const parts = ref.ref.path.parts.map((part) => part.name);
-      const isStep = (name: string) => {
-        const type = this.currentScope.lookup(name)?.type;
-        return (
-          type instanceof PersonaType ||
-          type instanceof TeamType ||
-          type instanceof WorkflowType
-        );
-      };
-      if (parts.length > 1 && !isStep(parts.join('::')) && isStep(parts[0])) {
+      const head = this.currentScope.lookup(ref.ref.path.parts[0]!.name);
+      const parts = qualifiedCompositionParts(
+        ref,
+        () => head?.kind === SymbolKind.Module,
+        () =>
+          head?.type instanceof PersonaType ||
+          head?.type instanceof TeamType ||
+          head?.type instanceof WorkflowType
+      );
+      if (parts !== null) {
         ref.ref.path.parts.forEach((part) =>
           this.checkWorkflowStepName(part.name, part.span, true)
         );
@@ -8587,10 +10081,12 @@ export class SemanticAnalyzer {
     leftType: Type,
     rightType: Type
   ): void {
+    // `Channel.Email` is a literal, written by its name.
     const isLiteralExpression = (node: AST.Expression) =>
       node.kind === 'StringLiteral' ||
       node.kind === 'NumberLiteral' ||
-      node.kind === 'BooleanLiteral';
+      node.kind === 'BooleanLiteral' ||
+      this.isEnumMemberReference(node);
     const isLiteralSet = (type: Type) =>
       type instanceof LiteralType ||
       (type instanceof UnionType &&
@@ -8782,7 +10278,167 @@ export class SemanticAnalyzer {
     );
   }
 
+  /**
+   * The enum a bare name denotes where it is written, or null: the nearest
+   * declaration of that name when it is an enum (ADR-041 A9), from inside a
+   * runtime condition too. `compose/named-values` replaces every
+   * `Enum.Member` by its literal before a target or the runtime reads the
+   * program, through the same `lookupBareEnum`, so the two cannot disagree.
+   */
+  private lookupEnum(name: string): AST.EnumDeclaration | null {
+    const symbol = lookupBareEnum(
+      declarationScopeOf(this.namingScope()),
+      name,
+      isEnumSymbol
+    );
+    return symbol === null ? null : (symbol.declaration as AST.EnumDeclaration);
+  }
+
+  /**
+   * The scope a name written here is resolved in: a runtime condition is
+   * typed in a scope holding only what the evaluator provides, but the names
+   * it writes — an enum, a path — are those of where it is written.
+   */
+  private namingScope(): Scope {
+    return this.conditionOuterScope ?? this.currentScope;
+  }
+
+  /**
+   * Whether `E.M` reads a member of an enum `E`, existing or not. A path in a
+   * value, `Review::Channel.Email`, can read nothing else (ADR-041 A3).
+   */
+  private isEnumMemberReference(expr: AST.Expression): boolean {
+    if (expr.kind !== 'MemberExpression') return false;
+    const member = expr as AST.MemberExpression;
+    if (member.object.kind === 'QualifiedIdentifier') return true;
+    return (
+      !member.optional &&
+      member.object.kind === 'Identifier' &&
+      this.lookupEnum(member.object.name) !== null
+    );
+  }
+
+  /** What the path of `Review::Channel.Email` names, from where it is written. */
+  private resolveValuePath(
+    path: AST.QualifiedIdentifier
+  ): EnumPathResolution<Symbol> {
+    return resolveEnumPath(
+      declarationScopeOf(this.namingScope()),
+      path.parts.map((part) => part.name),
+      isEnumSymbol
+    );
+  }
+
+  /**
+   * `Review::Channel.Email` typed: the member's literal type, or `Any` after
+   * the diagnostic its path earns outside a condition (A10). In a condition
+   * `checkRuntimeCondition` has already reported it, and a path refused for
+   * its segments is E_SEMANTIC_137's, reported once by `checkPathReferences`.
+   */
+  private inferPathMember(
+    expr: AST.MemberExpression,
+    path: AST.QualifiedIdentifier
+  ): Type {
+    // While declarations are collected, a module written further down is not
+    // yet named: the path is typed once they all are.
+    if (this.collecting) {
+      this.deferredValuePaths.push({
+        expr,
+        path,
+        scope: this.namingScope(),
+        inCondition: this.conditionOuterScope !== null,
+      });
+      return BuiltinTypes.Any;
+    }
+    const resolved = this.resolveValuePath(path);
+    const written = path.parts.map((part) => part.name).join('::');
+    if (resolved.ok) {
+      return this.enumMemberType(
+        resolved.enum.declaration as AST.EnumDeclaration,
+        resolved.key,
+        expr
+      );
+    }
+    if (this.conditionOuterScope !== null) return BuiltinTypes.Any;
+    if (resolved.refusal === null) {
+      this.error(
+        `'${written}' is ${describeSymbolKind(resolved.found.declaration)}, not an enum: it has no member '${expr.property.name}'`,
+        path.span,
+        ErrorCode.TYPE_MISSING_PROPERTY,
+        'A path in a value names an enum member, e.g. Review::Channel.Email'
+      );
+    } else if (resolved.refusal.reason === 'unknown-head') {
+      const head = path.parts[0]!;
+      this.error(
+        `Unknown name '${head.name}' in '${written}.${expr.property.name}'`,
+        head.span,
+        ErrorCode.TYPE_UNKNOWN,
+        bareNameHint(declarationScopeOf(this.namingScope()), head.name) ??
+          'The head of a path is a module visible where the value is written'
+      );
+    }
+    return BuiltinTypes.Any;
+  }
+
+  /** The value paths met while collecting, typed in the scope they were written in. */
+  private typeDeferredValuePaths(): void {
+    const saved = {
+      current: this.currentScope,
+      outer: this.conditionOuterScope,
+    };
+    try {
+      for (const entry of this.deferredValuePaths.splice(0)) {
+        this.currentScope = entry.scope;
+        this.conditionOuterScope = entry.inCondition ? entry.scope : null;
+        this.inferPathMember(entry.expr, entry.path);
+      }
+    } finally {
+      this.currentScope = saved.current;
+      this.conditionOuterScope = saved.outer;
+    }
+  }
+
+  /** `Channel.Email`, when `Channel` is an enum: the member's literal type. */
+  private inferEnumMember(expr: AST.MemberExpression): Type | null {
+    if (expr.object.kind === 'QualifiedIdentifier') {
+      return this.inferPathMember(expr, expr.object);
+    }
+    if (!this.isEnumMemberReference(expr)) return null;
+    const enumName = (expr.object as AST.Identifier).name;
+    return this.enumMemberType(this.lookupEnum(enumName)!, enumName, expr);
+  }
+
+  /** The literal type of `expr.property` in `declaration`, E_TYPE_004 when absent. */
+  private enumMemberType(
+    declaration: AST.EnumDeclaration,
+    enumName: string,
+    expr: AST.MemberExpression
+  ): Type {
+    const memberName = expr.property.name;
+    const member = declaration.members.find(
+      (candidate) => candidate.name.name === memberName
+    );
+    const value = member ? AST.enumMemberValue(member) : null;
+    if (member === undefined) {
+      this.error(
+        `Enum '${enumName}' has no member '${memberName}'`,
+        expr.property.span,
+        ErrorCode.TYPE_MISSING_PROPERTY,
+        `Its members are: ${declaration.members.map((m) => m.name.name).join(', ')}`
+      );
+      return BuiltinTypes.Any;
+    }
+    // A member without a literal value was refused at its declaration.
+    return value === null ? BuiltinTypes.Any : literalTypeOf(value);
+  }
+
   private inferMemberExpression(expr: AST.MemberExpression): Type {
+    if (expr.object.kind === 'QualifiedIdentifier') {
+      return this.inferPathMember(expr, expr.object);
+    }
+    const enumMember = this.inferEnumMember(expr);
+    if (enumMember !== null) return enumMember;
+
     const objectType = this.inferExpressionType(expr.object);
     const propertyName = expr.property.name;
 
@@ -8937,17 +10593,9 @@ export class SemanticAnalyzer {
         return new ObjectType(members);
       }
 
-      case 'LiteralType': {
-        const lit = node as AST.LiteralType;
-        if (lit.literal.kind === 'StringLiteral') {
-          return new LiteralType(lit.literal.value, BuiltinTypes.String);
-        } else if (lit.literal.kind === 'NumberLiteral') {
-          return new LiteralType(lit.literal.value, BuiltinTypes.Int);
-        } else if (lit.literal.kind === 'BooleanLiteral') {
-          return new LiteralType(lit.literal.value, BuiltinTypes.Bool);
-        }
-        return BuiltinTypes.Any;
-      }
+      case 'LiteralType':
+        // `2.5` is a Float literal, as it is in a value position.
+        return literalTypeOf((node as AST.LiteralType).literal.value);
 
       case 'ParenthesizedType':
         return this.resolveTypeNode((node as AST.ParenthesizedType).type);
@@ -9014,7 +10662,10 @@ export class SemanticAnalyzer {
     // `type Box<T>`, `T` must shadow any outer name. A built-in type is a
     // symbol of the global scope too.
     const symbol =
-      this.currentScope.lookup(name) ?? this.collectPendingAlias(name, ref);
+      this.currentScope.lookup(name) ??
+      (name.includes('::')
+        ? this.collectPendingModule(name)
+        : this.collectPendingAlias(name, ref));
     if (symbol === null) return BuiltinTypes.Any;
     const declaration = symbol?.declaration;
     const parameters =
@@ -9088,6 +10739,32 @@ export class SemanticAnalyzer {
         this.currentScope = previous;
       }
       return this.currentScope.lookup(name);
+    }
+    return undefined;
+  }
+
+  /**
+   * `Review::Report` written above `module Review`: the module is collected
+   * now, in the scope that declares it, as an alias is (ADR-041 D3). The
+   * innermost statement list is searched first, as a bare head resolves.
+   * Undefined when no pending module has the head's name, or it was
+   * collected already — the path then names nothing, for its position to say.
+   */
+  private collectPendingModule(path: string): Symbol | undefined {
+    const head = path.slice(0, path.indexOf('::'));
+    for (let i = this.pendingAliases.length - 1; i >= 0; i--) {
+      const { scope, modules } = this.pendingAliases[i]!;
+      const decl = modules.get(head);
+      if (!decl) continue;
+      if (this.moduleScopes.has(decl)) return undefined;
+      const previous = this.currentScope;
+      this.currentScope = scope;
+      try {
+        this.collectModule(decl);
+      } finally {
+        this.currentScope = previous;
+      }
+      return this.currentScope.lookup(path);
     }
     return undefined;
   }
@@ -9250,7 +10927,22 @@ export class SemanticAnalyzer {
     suggestion?: string,
     data?: Record<string, unknown>
   ): void {
-    const fullMessage = this.withSuggestion(message, suggestion);
+    // A reference refused for its path is not refused again, as an unknown
+    // name, by the position that wrote it (ADR-041 D3).
+    if (
+      span !== undefined &&
+      code !== ErrorCode.SEMANTIC_PATH_UNRESOLVED &&
+      this.refusedPathSpans.has(spanKey(span))
+    ) {
+      return;
+    }
+    if (this.isRefusedValueSite(span)) return;
+    const hint = this.moduleMemberHint(data);
+    const note = this.namedValueNote(span);
+    const fullMessage = this.withSuggestion(
+      note === null ? message : `${message} (${note})`,
+      hint === null ? suggestion : suggestion ? `${hint}. ${suggestion}` : hint
+    );
     const key = this.identity(code, fullMessage, span);
     if (this.reported.has(key)) return;
     this.reported.add(key);
@@ -9262,13 +10954,48 @@ export class SemanticAnalyzer {
     );
   }
 
+  /**
+   * "write `Review::Critic`" — for an unknown bare name that a module visible
+   * from here declares (ADR-041 D3): a bare name never reaches into a module,
+   * and the diagnostic says which path does. Null for any other finding.
+   */
+  private moduleMemberHint(
+    data: Record<string, unknown> | undefined
+  ): string | null {
+    const kind = data?.kind;
+    const name = data?.name;
+    if (
+      typeof kind !== 'string' ||
+      !kind.startsWith('unknown-') ||
+      kind === 'unknown-export' ||
+      typeof name !== 'string'
+    ) {
+      return null;
+    }
+    return bareNameHint(declarationScopeOf(this.currentScope), name);
+  }
+
+  /** A value site the fold refused: its one diagnostic is already reported. */
+  private isRefusedValueSite(span: Span | undefined): boolean {
+    return (
+      span !== undefined &&
+      (this.refusedValueSpans.has(spanKey(span)) ||
+        this.refusedValueSpans.has(`nv:${namedValueSpanKey(span)}`))
+    );
+  }
+
   private warning(
     message: string,
     span: Span | undefined,
     code: ErrorCodeType,
     suggestion?: string
   ): void {
-    const fullMessage = this.withSuggestion(message, suggestion);
+    if (this.isRefusedValueSite(span)) return;
+    const note = this.namedValueNote(span);
+    const fullMessage = this.withSuggestion(
+      note === null ? message : `${message} (${note})`,
+      suggestion
+    );
     const key = this.identity(code, fullMessage, span);
     if (this.reported.has(key)) return;
     this.reported.add(key);

@@ -554,9 +554,13 @@ E001: Type mismatch: expected Int, got String
   Suggestion: Use a numeric value like: maxTokens = 4096
 ```
 
-#### E002: Undefined Symbol
+#### E_TYPE_002: Unknown Name
+
+A bare name in a value is a word of that position's closed vocabulary
+(`tone: formal`), a constant, or an enum member — never free text (ADR-042).
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona Test {
   intent = unknownVariable
 }
@@ -565,9 +569,9 @@ persona Test {
 Error:
 
 ```
-E002: Undefined symbol 'unknownVariable'
-  at line 2, column 12
-  Suggestion: Define the variable before using it
+E_TYPE_002: 'unknownVariable' is not a value: no constant or enum member 'unknownVariable' is visible here, and 'intent' reads no bare word
+  at line 3, column 12
+  Suggestion: Quote the text — intent: "unknownVariable" — or declare the constant: const unknownVariable = "…"
 ```
 
 #### E004: Unknown Constraint Field

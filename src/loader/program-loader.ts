@@ -78,9 +78,16 @@ export interface LoadedProgram {
   /**
    * The program the runtime loads and the targets emit (D7): every file's
    * declarations, dependencies first, imports removed, `fn` and `export`
-   * normalised (`programAsLoaded`). Only meaningful when `ok`.
+   * normalised, named values folded (`programAsLoaded`). Only meaningful
+   * when `ok`.
    */
   readonly program: AST.Program;
+  /**
+   * The same closure before its named values are folded (ADR-042 D8): what
+   * the JSON and YAML targets write, so a document carries its constants
+   * and templates rather than the literals they fold to.
+   */
+  readonly declared: AST.Program;
 }
 
 export interface LoadOptions {
@@ -143,12 +150,32 @@ export function loadProgramFile(
     },
   };
 
+  const ok = files.every((unit) => unit.errors.length === 0);
   return {
     entry,
     files,
-    ok: files.every((unit) => unit.errors.length === 0),
-    program: programAsLoaded(merged),
+    ok,
+    program: loadedForm(merged, ok),
+    declared: merged,
   };
+}
+
+/**
+ * The closure as the runtime loads it. One with diagnostics is still
+ * normalised where it can be — the editor navigates it — but a step that
+ * refuses (a form ADR-039 refuses, a path in a value that names no enum
+ * member) refuses what a diagnostic of the closure already reports: the
+ * program is then returned as merged, since this loader never throws for a
+ * defect of the sources. A refusal from a closure with none is a defect of
+ * the pipeline, and propagates.
+ */
+function loadedForm(merged: AST.Program, ok: boolean): AST.Program {
+  if (ok) return programAsLoaded(merged);
+  try {
+    return programAsLoaded(merged);
+  } catch {
+    return merged;
+  }
 }
 
 class ProgramLoader {
@@ -516,12 +543,9 @@ function topLevelNames(
         ? (statement as AST.ExportDeclaration).declaration
         : statement;
     if (!declaration || !('id' in declaration) || !declaration.id) continue;
-    const id = declaration.id as AST.Identifier | AST.QualifiedIdentifier;
-    const name =
-      id.kind === 'QualifiedIdentifier'
-        ? id.parts.map((part) => part.name).join('::')
-        : (id as AST.Identifier).name;
-    names.push({ name, span: id.span });
+    // A module's name is one identifier like any other (ADR-041 D7).
+    const id = declaration.id as AST.Identifier;
+    names.push({ name: id.name, span: id.span });
   }
   return names;
 }

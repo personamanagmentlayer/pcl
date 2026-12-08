@@ -229,7 +229,7 @@ describe('Parser Complex Structures', () => {
       // the diagnostic carries the construct's exact span. `v: a ? b : c` is;
       // `v: (a ? b : c)` stops at the parser with "Expected ")"" instead.
       const parsed = new Parser(`persona T {
-  v: (a ? b : c)
+  description: (a ? b : c)
 }`).parse();
       expect(diagnosticsOf(parsed)).toEqual([]);
       if (!parsed.ok) return;
@@ -548,6 +548,9 @@ describe('Parser Complex Structures', () => {
         'E_SEMANTIC_106@2:3',
         'E_SEMANTIC_106@2:8',
         'E_SEMANTIC_106@3:3',
+        // Neither name is one a persona may declare, either.
+        'E_SEMANTIC_138@2:12',
+        'E_SEMANTIC_138@3:10',
       ]);
     });
   });

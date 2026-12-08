@@ -15,6 +15,11 @@
  * `fn` both declares and grants). A walker that asks about the node cannot miss
  * a container that is added later; one that enumerates containers silently can.
  *
+ * A `module` is the one container the walk reads: it is part of the key
+ * (ADR-041 D3). `fn lookup` in `module Tools` runs as `Tools::lookup`, from
+ * `capabilities/Tools/lookup.ts`, and another module's `lookup` is another
+ * key and another file.
+ *
  * The walk runs on the **desugared** program. A parsed program still carries
  * `fn` as `FunctionDeclaration` and `MethodDeclaration`; ADR-026 D2 turns them
  * into this node only when `desugarCapabilities` runs, and walking the parse
@@ -28,19 +33,17 @@ import {
   desugarCapabilities,
   lookupsFromProgram,
 } from '../compose/capability-desugar';
-import { implementationKey } from '../compose/capability-identity';
+import { runKey } from '../compose/capability-identity';
 
 /**
- * Every capability the program declares, by implementation key, sorted and
- * deduplicated.
+ * Every capability the program declares, by run key, sorted and deduplicated.
  *
- * The key the handler map is keyed by (ADR-040): `search` as declared — a
- * module-scoped declaration is stored by the runtime under its qualified
- * name, but a handler under the name a persona grants — and `Searchable::search`
- * or `Archivist::search` for an interface's `fn` and an override, which
- * `capabilities/Searchable/search.ts` and `capabilities/Archivist/search.ts`
- * implement. The same keys the analyzer and the runtime compute, through the
- * same desugar.
+ * The key the handler map is keyed by: `search` as declared at the top level,
+ * `Tools::search` inside `module Tools`, and `Searchable::search` or
+ * `Archivist::search` for an interface's `fn` and an override (ADR-040) —
+ * under their modules' path too — which `capabilities/Searchable/search.ts`
+ * and `capabilities/Archivist/search.ts` implement. The same keys the analyzer
+ * and the runtime compute, through the same desugar.
  */
 export function declaredCapabilityNames(program: Program): readonly string[] {
   const names = new Set<string>();
@@ -50,7 +53,8 @@ export function declaredCapabilityNames(program: Program): readonly string[] {
     desugarCapabilities(program, undefined, lookupsFromProgram(program))
       .program,
     names,
-    new Set<object>()
+    new Set<object>(),
+    []
   );
   return [...names].sort();
 }
@@ -103,7 +107,13 @@ function collectStrategies(
   }
 }
 
-function collect(node: unknown, into: Set<string>, seen: Set<object>): void {
+function collect(
+  node: unknown,
+  into: Set<string>,
+  seen: Set<object>,
+  /** The modules `node` sits in. */
+  path: readonly string[]
+): void {
   if (node === null || typeof node !== 'object') return;
   // A guard against a cycle, not an expectation of one: the AST is a tree, and
   // a stack overflow is a poor way to find out that it stopped being one.
@@ -111,11 +121,23 @@ function collect(node: unknown, into: Set<string>, seen: Set<object>): void {
   seen.add(node);
 
   if (Array.isArray(node)) {
-    for (const item of node) collect(item, into, seen);
+    for (const item of node) collect(item, into, seen, path);
     return;
   }
 
   const record = node as Record<string, unknown>;
+  let inner = path;
+  if (record.kind === 'ModuleDeclaration') {
+    const id = record.id as { name?: unknown } | null | undefined;
+    if (typeof id?.name !== 'string' || id.name === '') {
+      // A module with no name has no path: its members' keys are unknown,
+      // and loading them under the outer path would load another key's file.
+      throw new Error(
+        'A module carries no name, so the keys of the capabilities it declares are unknown (ADR-041 D3)'
+      );
+    }
+    inner = [...path, ...id.name.split('::')];
+  }
   if (record.kind === 'CapabilityDeclaration') {
     const id = record.id;
     if (
@@ -130,11 +152,13 @@ function collect(node: unknown, into: Set<string>, seen: Set<object>): void {
           `Capability "${(id as { name: string }).name}" carries no origin, so its implementation key is unknown (ADR-040)`
         );
       }
-      into.add(implementationKey(record as unknown as CapabilityDeclaration));
+      into.add(runKey(path, record as unknown as CapabilityDeclaration));
     }
   }
 
-  for (const value of Object.values(record)) collect(value, into, seen);
+  for (const value of Object.values(record)) {
+    collect(value, into, seen, inner);
+  }
 }
 
 /**

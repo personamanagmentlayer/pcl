@@ -20,16 +20,21 @@ import {
   FORMAT_EXTENSIONS,
   field,
   readDocument,
+  type DocEntry,
   type DocMap,
+  type DocValue,
   type DocumentFormat,
 } from './document';
-import { buildPersona } from './persona-builder';
+import { buildPersona, toIdentifier } from './persona-builder';
 import { buildCapability, type CapabilityOwners } from './capability-builder';
 import { buildInterface } from './interface-builder';
+import { buildEnum, buildTypeAlias } from './type-builder';
 import { buildSkill } from './skill-builder';
 import { buildTeam } from './team-builder';
 import { buildRouter } from './router-builder';
 import { buildWorkflow } from './workflow-builder';
+import { readConstants } from './named-value-builder';
+import { qualifiedModuleRefusal } from '../compose/refused-forms';
 
 export type SourceFormat = 'pcl' | DocumentFormat;
 
@@ -71,6 +76,9 @@ export function formatOf(file: string): SourceFormat | null {
  * what PCL reads (ADR-006 D6); without it the round trip would not exist.
  */
 const PROGRAM_KEYS = new Set([
+  'types',
+  'enums',
+  'constants',
   'personas',
   'interfaces',
   'capabilities',
@@ -78,6 +86,13 @@ const PROGRAM_KEYS = new Set([
   'routers',
   'workflows',
   'skills',
+  'modules',
+  'version',
+  '$schema',
+]);
+
+/** Program keys that are not a section of declarations. */
+const PROGRAM_HEADER_KEYS: ReadonlySet<string> = new Set([
   'version',
   '$schema',
 ]);
@@ -114,186 +129,17 @@ export function parseSource(
     return Ok(emptyResult(document.errors));
   }
 
-  const personas = programPersonas(document.root);
   const errors: PCLError[] = [...document.errors];
-  const statements: (
-    | AST.PersonaDeclaration
-    | AST.InterfaceDeclaration
-    | AST.CapabilityDeclaration
-    | AST.SkillDeclaration
-    | AST.TeamDeclaration
-    | AST.RouterDeclaration
-    | AST.WorkflowDeclaration
-  )[] = [];
-
-  // Capability shapes come first, as `capability { }` declarations do in a
-  // file: a persona's `capabilities: [...]` resolves against them, and a
-  // document that carried the list without the shapes would re-import as a
-  // program whose personas cannot be loaded at all (ADR-013 D1).
-  const capabilities = programCapabilities(document.root);
-  if (capabilities !== null) {
-    // Who may own a key `Owner::name` (ADR-040): the document's personas
-    // and interfaces, by the names they are written under.
-    const owners = programOwners(document.root);
-    for (const item of capabilities.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"capabilities.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildCapability(item.key, item.value, item.keySpan, owners);
-      errors.push(...built.errors);
-      if (built.capability) statements.push(built.capability);
-    }
-  }
-
-  // Interfaces before the personas that implement them (ADR-040). The JSON
-  // and YAML targets wrote `implements: [I]` and no interface, so a re-import
-  // refused every implementer with E_SEMANTIC_036.
-  const interfaces = programSection(document.root, 'interfaces');
-  if (interfaces !== null) {
-    for (const item of interfaces.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"interfaces.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildInterface(item.key, item.value, item.keySpan);
-      errors.push(...built.errors);
-      if (built.declaration) statements.push(built.declaration);
-    }
-  }
-
-  // Skill fragments next, for the same reason and before the personas that
-  // compose them: a `requires(Careful)` that outlived the fragment it names
-  // produced `E_SEMANTIC_027 Unknown skill: Careful` against a document that
-  // declared `Careful` three lines further down, and took the fragment's
-  // `verify { }` bindings with it — a governed persona re-imported as an
-  // ungoverned one (ADR-006 D6, ADR-009 D3).
-  const skills = programSkills(document.root);
-  if (skills !== null) {
-    for (const item of skills.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"skills.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildSkill(item.key, item.value, item.keySpan);
-      errors.push(...built.errors);
-      if (built.skill) statements.push(built.skill);
-    }
-  }
-
-  if (personas === null) {
+  let statements: AST.Statement[];
+  if (isProgramDocument(document.root)) {
+    statements = readProgram(document.root, errors, options.file);
+  } else {
     const built = buildPersona(document.root, {
       body: document.body,
       file: options.file,
     });
     errors.push(...built.errors);
-    if (built.persona) statements.push(built.persona);
-  } else {
-    for (const item of personas.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"personas.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      // The key is the name: a program document does not repeat it inside.
-      const named: DocMap = {
-        kind: 'map',
-        span: item.value.span,
-        entries: [
-          {
-            key: 'name',
-            keySpan: item.keySpan,
-            value: { kind: 'scalar', value: item.key, span: item.keySpan },
-          },
-          ...item.value.entries.filter((field) => field.key !== 'name'),
-        ],
-      };
-
-      const built = buildPersona(named, {
-        file: options.file,
-        // The key is the identity: it is what `requires`, `extends` and a team
-        // member resolve against. Without this an ARAL persona was renamed by
-        // its own `identity.canonical_name`, silently, and every reference to
-        // the key it was written under dangled.
-        nameIsFromKey: true,
-      });
-      errors.push(...built.errors);
-      if (built.persona) statements.push(built.persona);
-    }
-  }
-
-  // Teams last: they arrange the personas above. `teams` was a program key
-  // nothing read, so an export re-imported without a single team (ADR-028).
-  const teams = programTeams(document.root);
-  if (teams !== null) {
-    for (const item of teams.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"teams.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildTeam(item.key, item.value, item.keySpan);
-      errors.push(...built.errors);
-      if (built.team) statements.push(built.team);
-    }
-  }
-
-  // Routers after the personas and teams they dispatch to. `routers` was
-  // written by both document targets and was not even a program key, so a
-  // document carrying one was read as a standalone persona and refused.
-  const routers = programRouters(document.root);
-  if (routers !== null) {
-    for (const item of routers.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"routers.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildRouter(item.key, item.value, item.keySpan);
-      errors.push(...built.errors);
-      if (built.router) statements.push(built.router);
-    }
-  }
-
-  // Workflows after the personas and teams their steps name. `workflows` was
-  // in PROGRAM_KEYS and read by nothing: an export re-imported without a
-  // single workflow, and said nothing.
-  const workflows = programWorkflows(document.root);
-  if (workflows !== null) {
-    for (const item of workflows.entries) {
-      if (item.value.kind !== 'map') {
-        errors.push({
-          code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
-          message: `"workflows.${item.key}" must be a mapping`,
-          span: item.value.span,
-        });
-        continue;
-      }
-      const built = buildWorkflow(item.key, item.value, item.keySpan);
-      errors.push(...built.errors);
-      if (built.workflow) statements.push(built.workflow);
-    }
+    statements = built.persona ? [built.persona] : [];
   }
 
   if (statements.length === 0) return Ok(emptyResult(errors));
@@ -306,6 +152,307 @@ export function parseSource(
   };
 
   return Ok({ program, errors, warnings: [] });
+}
+
+/**
+ * The declarations of a program mapping — a document root, or a module entry
+ * (ADR-041 D10) — in the reader's order: types and enums, capabilities,
+ * interfaces and skills before anything that names them, then the modules,
+ * then personas, teams, routers and workflows. Resolution does not depend on
+ * this order (ADR-041 D3); the order fixes the AST a document reads as, so a
+ * read → write → read is a fixed point.
+ */
+function readProgram(
+  map: DocMap,
+  errors: PCLError[],
+  file: string | undefined
+): AST.Statement[] {
+  const statements: AST.Statement[] = [];
+  errors.push(...mappingOnlySectionErrors(map));
+
+  // Types and enums before anything that names them. A document carried
+  // none, so a workflow whose `input` named one re-imported as E_TYPE_002.
+  for (const item of section(map, 'types')?.entries ?? []) {
+    const built = buildTypeAlias(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.declaration) statements.push(built.declaration);
+  }
+  for (const item of section(map, 'enums')?.entries ?? []) {
+    const built = buildEnum(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.declaration) statements.push(built.declaration);
+  }
+  // Constants after the enums a constant may read (ADR-042 D8). Resolution
+  // does not depend on the order; the order fixes the AST a document reads as.
+  const constants = section(map, 'constants');
+  if (constants !== null) {
+    statements.push(...readConstants(constants, 'constants', errors));
+  }
+
+  // Capability shapes come first, as `capability { }` declarations do in a
+  // file: a persona's `capabilities: [...]` resolves against them, and a
+  // document that carried the list without the shapes would re-import as a
+  // program whose personas cannot be loaded at all (ADR-013 D1).
+  const capabilities = section(map, 'capabilities');
+  if (capabilities !== null) {
+    // Who may own a key `Owner::name` (ADR-040): the personas and interfaces
+    // of this mapping, by the names they are written under. In a module
+    // entry the nesting says the module, so a key is relative to it.
+    const owners = programOwners(map);
+    for (const item of mappings(capabilities, 'capabilities', errors)) {
+      const built = buildCapability(item.key, item.value, item.keySpan, owners);
+      errors.push(...built.errors);
+      if (built.capability) statements.push(built.capability);
+    }
+  }
+
+  // Interfaces before the personas that implement them (ADR-040). The JSON
+  // and YAML targets wrote `implements: [I]` and no interface, so a re-import
+  // refused every implementer with E_SEMANTIC_036.
+  for (const item of mappings(
+    section(map, 'interfaces'),
+    'interfaces',
+    errors
+  )) {
+    const built = buildInterface(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.declaration) statements.push(built.declaration);
+  }
+
+  // Skill fragments next, for the same reason and before the personas that
+  // compose them: a `requires(Careful)` that outlived the fragment it names
+  // produced `E_SEMANTIC_027 Unknown skill: Careful` against a document that
+  // declared `Careful` three lines further down, and took the fragment's
+  // `verify { }` bindings with it — a governed persona re-imported as an
+  // ungoverned one (ADR-006 D6, ADR-009 D3).
+  for (const item of mappings(section(map, 'skills'), 'skills', errors)) {
+    const built = buildSkill(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.skill) statements.push(built.skill);
+  }
+
+  // Modules after the skills and before the personas (ADR-041 D10): each
+  // entry is read as this mapping is, and ends in its canonical export.
+  statements.push(...readModules(section(map, 'modules'), errors, file));
+
+  for (const item of mappings(section(map, 'personas'), 'personas', errors)) {
+    // The key is the name: a program document does not repeat it inside.
+    const named: DocMap = {
+      kind: 'map',
+      span: item.value.span,
+      entries: [
+        {
+          key: 'name',
+          keySpan: item.keySpan,
+          value: { kind: 'scalar', value: item.key, span: item.keySpan },
+        },
+        ...item.value.entries.filter((field) => field.key !== 'name'),
+      ],
+    };
+
+    const built = buildPersona(named, {
+      file,
+      // The key is the identity: it is what `requires`, `extends` and a team
+      // member resolve against. Without this an ARAL persona was renamed by
+      // its own `identity.canonical_name`, silently, and every reference to
+      // the key it was written under dangled.
+      nameIsFromKey: true,
+    });
+    errors.push(...built.errors);
+    if (built.persona) statements.push(built.persona);
+  }
+
+  // Teams last: they arrange the personas above. `teams` was a program key
+  // nothing read, so an export re-imported without a single team (ADR-028).
+  for (const item of mappings(section(map, 'teams'), 'teams', errors)) {
+    const built = buildTeam(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.team) statements.push(built.team);
+  }
+
+  // Routers after the personas and teams they dispatch to. `routers` was
+  // written by both document targets and was not even a program key, so a
+  // document carrying one was read as a standalone persona and refused.
+  for (const item of mappings(section(map, 'routers'), 'routers', errors)) {
+    const built = buildRouter(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.router) statements.push(built.router);
+  }
+
+  // Workflows after the personas and teams their steps name. `workflows` was
+  // in PROGRAM_KEYS and read by nothing: an export re-imported without a
+  // single workflow, and said nothing.
+  for (const item of mappings(section(map, 'workflows'), 'workflows', errors)) {
+    const built = buildWorkflow(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.workflow) statements.push(built.workflow);
+  }
+
+  return statements;
+}
+
+/** A section of a program mapping that is itself a mapping, or null. */
+function section(map: DocMap, key: string): DocMap | null {
+  const value = field(map, key);
+  return value === undefined || value.kind !== 'map' ? null : value;
+}
+
+/**
+ * The entries of a section whose values are mappings; any other value is
+ * refused with its place and left out.
+ */
+function mappings(
+  map: DocMap | null,
+  name: string,
+  errors: PCLError[]
+): readonly (DocEntry & { readonly value: DocMap })[] {
+  const found: (DocEntry & { readonly value: DocMap })[] = [];
+  for (const item of map?.entries ?? []) {
+    if (item.value.kind !== 'map') {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"${name}.${item.key}" must be a mapping`,
+        span: item.value.span,
+      });
+      continue;
+    }
+    found.push(item as DocEntry & { readonly value: DocMap });
+  }
+  return found;
+}
+
+/** What a module entry carries: the sections of a root, `modules`, `exports`. */
+const MODULE_ENTRY_KEYS: ReadonlySet<string> = new Set([
+  ...[...PROGRAM_KEYS].filter((key) => !PROGRAM_HEADER_KEYS.has(key)),
+  'exports',
+]);
+
+/**
+ * `modules: { Review: { exports: [Critic], personas: { … } } }` (ADR-041
+ * D10). Each entry becomes `module Review { …sections…, export { … } }`, the
+ * form `programAsLoaded` gives a module (D9), so the document is a fixed
+ * point. A key is one identifier: `"a::b"` is refused as `module a::b` is
+ * (E_SEMANTIC_136).
+ */
+function readModules(
+  modules: DocMap | null,
+  errors: PCLError[],
+  file: string | undefined
+): AST.ModuleDeclaration[] {
+  const out: AST.ModuleDeclaration[] = [];
+  for (const item of modules?.entries ?? []) {
+    if (item.key.includes('::')) {
+      const refusal = qualifiedModuleRefusal(
+        item.key.split('::'),
+        item.keySpan
+      );
+      errors.push({
+        code: refusal.code,
+        message: `"modules.${item.key}": ${refusal.message}\n\nSuggestion: ${refusal.suggestion}`,
+        span: item.keySpan,
+      });
+      continue;
+    }
+    if (toIdentifier(item.key) === null) {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"modules.${item.key}" is not a module name\n\nSuggestion: A module name is one identifier: letters, digits and underscores`,
+        span: item.keySpan,
+      });
+      continue;
+    }
+    if (item.value.kind !== 'map') {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"modules.${item.key}" must be a mapping\n\nSuggestion: Write the module's sections under it, or {} for an empty module`,
+        span: item.value.span,
+      });
+      continue;
+    }
+    const entry = item.value;
+    let unknown = false;
+    for (const key of entry.entries) {
+      if (MODULE_ENTRY_KEYS.has(key.key)) continue;
+      unknown = true;
+      errors.push({
+        code: ErrorCode.PARSE_UNKNOWN_FIELD,
+        message: PROGRAM_HEADER_KEYS.has(key.key)
+          ? `"modules.${item.key}.${key.key}": a module carries no ${key.key} — the document root does`
+          : `Unknown field "modules.${item.key}.${key.key}"\n\nSuggestion: A module entry carries exports, modules and the sections of a document: ${[...MODULE_ENTRY_KEYS].join(', ')}`,
+        span: key.keySpan,
+      });
+    }
+    if (unknown) continue;
+
+    const body = readProgram(
+      { ...entry, entries: entry.entries.filter((e) => e.key !== 'exports') },
+      errors,
+      file
+    );
+    const exported = readExports(item.key, field(entry, 'exports'), errors);
+    if (exported.length > 0) {
+      body.push({
+        kind: 'ExportDeclaration',
+        declaration: null,
+        specifiers: exported.map(({ name, span }) => {
+          const id: AST.Identifier = { kind: 'Identifier', name, span };
+          return { kind: 'ExportSpecifier', local: id, exported: id, span };
+        }),
+        source: null,
+        default: false,
+        span: field(entry, 'exports')!.span,
+      });
+    }
+    out.push({
+      kind: 'ModuleDeclaration',
+      id: { kind: 'Identifier', name: item.key, span: item.keySpan },
+      body,
+      span: entry.span,
+    });
+  }
+  return out;
+}
+
+/** `exports: [Critic, Inner]` — identifiers, each once. */
+function readExports(
+  module: string,
+  value: DocValue | undefined,
+  errors: PCLError[]
+): readonly { readonly name: string; readonly span: AST.ASTNode['span'] }[] {
+  if (value === undefined) return [];
+  if (value.kind !== 'seq') {
+    errors.push({
+      code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      message: `"modules.${module}.exports" must be a list of names\n\nSuggestion: exports: [Critic, Helper]`,
+      span: value.span,
+    });
+    return [];
+  }
+  const names: { name: string; span: AST.ASTNode['span'] }[] = [];
+  for (const item of value.items) {
+    const name =
+      item.kind === 'scalar' && typeof item.value === 'string'
+        ? toIdentifier(item.value)
+        : null;
+    if (name === null) {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"modules.${module}.exports" lists something that is not a name\n\nSuggestion: Each entry is the name of a declaration of module ${module}`,
+        span: item.span,
+      });
+      continue;
+    }
+    if (names.some((known) => known.name === name)) {
+      errors.push({
+        code: ErrorCode.PARSE_CONFLICTING_FIELD,
+        message: `"modules.${module}.exports" lists ${name} twice`,
+        span: item.span,
+      });
+      continue;
+    }
+    names.push({ name, span: item.span });
+  }
+  return names;
 }
 
 /**
@@ -329,34 +476,31 @@ export function parseFile(
 }
 
 /**
- * The `capabilities` mapping of a program document, or null.
- *
- * A **mapping** only: a standalone persona's `capabilities:` is a *list* of
- * names, which is the same one-token disambiguation the grammar uses, so the
- * two spellings of one word can never be confused for each other.
+ * In a program document, a section written as anything but a mapping is
+ * refused: it used to be skipped, and `teams: [Review]` re-imported a program
+ * without its team. (`skills: [a]` without a mapping section beside it is a
+ * standalone persona's list, and never reaches here.)
  */
-function programCapabilities(root: DocMap): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const capabilities = field(root, 'capabilities');
-  if (capabilities === undefined || capabilities.kind !== 'map') return null;
-  return capabilities;
-}
-
-/** A program section that is a mapping, or null. */
-function programSection(root: DocMap, key: string): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const section = field(root, key);
-  if (section === undefined || section.kind !== 'map') return null;
-  return section;
+function mappingOnlySectionErrors(root: DocMap): PCLError[] {
+  const errors: PCLError[] = [];
+  for (const { key, value: section } of root.entries) {
+    if (PROGRAM_HEADER_KEYS.has(key) || section.kind === 'map') continue;
+    errors.push({
+      code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      message: `"${key}" must be a mapping of names to declarations\n\nSuggestion: Key each declaration by its name, e.g. ${key}: { Name: … }`,
+      span: section.span,
+    });
+  }
+  return errors;
 }
 
 /** Every persona and interface name of a program document, and which it is. */
 function programOwners(root: DocMap): CapabilityOwners {
   const owners = new Map<string, 'persona' | 'interface'>();
-  for (const entry of programSection(root, 'personas')?.entries ?? []) {
+  for (const entry of section(root, 'personas')?.entries ?? []) {
     owners.set(entry.key, 'persona');
   }
-  for (const entry of programSection(root, 'interfaces')?.entries ?? []) {
+  for (const entry of section(root, 'interfaces')?.entries ?? []) {
     owners.set(entry.key, 'interface');
   }
   return owners;
@@ -365,74 +509,23 @@ function programOwners(root: DocMap): CapabilityOwners {
 /**
  * True when the document is a program and not a standalone persona.
  *
- * The same rule `programPersonas` applies, extracted because `capabilities` and
- * `skills` need it just as much. Without it a **standalone** persona carrying
- * the ARAL `capabilities:` **section** had that section read as the program's
- * capability shapes — `"capabilities.skills" must be a mapping` for a persona
- * whose source was legal — because the program reader ran before anything knew
- * which kind of document it was looking at.
+ * Asked once, before any section is read: a document is a program only when
+ * **every** key it declares is a program key. Without it a **standalone**
+ * persona carrying the ARAL `capabilities:` **section** had that section read
+ * as the program's capability shapes — `"capabilities.skills" must be a
+ * mapping` for a persona whose source was legal — because the program reader
+ * ran before anything knew which kind of document it was looking at.
  */
 function isProgramDocument(root: DocMap): boolean {
-  return root.entries.every((item) => PROGRAM_KEYS.has(item.key));
-}
-
-/**
- * The `personas` mapping of a program document, or null when the document is a
- * standalone persona.
- *
- * A document is a program only when **every** key it declares is a program key:
- * a file carrying `name:` beside `personas:` is ambiguous, and is read as the
- * standalone persona it mostly looks like so the unknown-key refusal reports
- * `personas` rather than a silent half-reading.
- */
-/**
- * The `skills` mapping of a program document, or null.
- *
- * A **mapping** only: a standalone persona's `skills:` is a *list* of skill
- * names, which is the same one-token disambiguation `capabilities` uses, so the
- * two meanings of the word can never be confused for each other.
- */
-function programSkills(root: DocMap): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const skills = field(root, 'skills');
-  if (skills === undefined || skills.kind !== 'map') return null;
-  return skills;
-}
-
-/**
- * The `teams` mapping of a program document, or null.
- *
- * A standalone persona has no `teams` key in its vocabulary, so there is no
- * second meaning to disambiguate, unlike `capabilities` and `skills`.
- */
-/** The `routers` mapping of a program document, or null (ADR-018). */
-function programRouters(root: DocMap): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const routers = field(root, 'routers');
-  if (routers === undefined || routers.kind !== 'map') return null;
-  return routers;
-}
-
-function programTeams(root: DocMap): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const teams = field(root, 'teams');
-  if (teams === undefined || teams.kind !== 'map') return null;
-  return teams;
-}
-
-/** The `workflows` mapping of a program document, or null. */
-function programWorkflows(root: DocMap): DocMap | null {
-  if (!isProgramDocument(root)) return null;
-  const workflows = field(root, 'workflows');
-  if (workflows === undefined || workflows.kind !== 'map') return null;
-  return workflows;
-}
-
-function programPersonas(root: DocMap): DocMap | null {
-  const personas = field(root, 'personas');
-  if (personas === undefined || personas.kind !== 'map') return null;
-  if (!isProgramDocument(root)) return null;
-  return personas;
+  // At least one section is a mapping of declarations: a document holding
+  // only `types:` or `interfaces:` is a program, and was read as a persona
+  // with no name. One holding only lists (`skills: [a]`) stays a persona.
+  return (
+    root.entries.every((item) => PROGRAM_KEYS.has(item.key)) &&
+    root.entries.some(
+      (item) => !PROGRAM_HEADER_KEYS.has(item.key) && item.value.kind === 'map'
+    )
+  );
 }
 
 function emptyResult(errors: readonly PCLError[]): ParseResult {

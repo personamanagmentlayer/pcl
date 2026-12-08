@@ -564,3 +564,14 @@ export const CAPABILITY_LIST_KEY = 'capabilities_list';
  * document shapes, under one rule.
  */
 export const DISPLAY_NAME_KEY = 'display_name';
+
+/**
+ * Where a persona document carries a property a plain value cannot: one an
+ * interface declares (`score: Int` asked for by `implements Scored`), or one
+ * whose value or type has no plain spelling — an enum member, an expression, a
+ * type annotation. Each entry is the property's PCL source after the colon
+ * (`score: "Int = 3"`, `channel: "Channel.Email"`), read back through the
+ * parser exactly as an interface's property type is. Neither an ARAL section
+ * nor a native key, so it cannot collide with one.
+ */
+export const PROPERTY_SOURCE_KEY = 'properties';

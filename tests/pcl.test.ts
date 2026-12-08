@@ -791,12 +791,14 @@ describe('Parser', () => {
       }
     });
 
-    it('should parse const declarations', () => {
+    it('should parse const declarations (ADR-042)', () => {
       const result = parse(`const PI = 3.14;`);
       expect(diagnosticsOf(result)).toEqual([]);
       if (result.ok) {
         const decl = result.value.program.statements[0] as any;
-        expect(decl.declarationKind).toBe('const');
+        expect(decl.kind).toBe('ConstDeclaration');
+        expect(decl.id.name).toBe('PI');
+        expect(decl.value.value).toBe(3.14);
       }
     });
 

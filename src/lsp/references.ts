@@ -11,6 +11,7 @@ import {
 } from 'vscode-languageserver/node.js';
 
 import { DocumentManager } from './document-manager';
+import { sitesOfDeclarationAt } from './scope-assist';
 
 /**
  * References provider handles textDocument/references requests
@@ -37,6 +38,31 @@ export class ReferencesProvider {
       const docInfo = this.documentManager.getDocumentInfo(uri);
       if (!docInfo?.analysis) {
         return null;
+      }
+
+      // The sites the scope rule ties to one declaration (ADR-041 D12): bare
+      // names where they resolve to it, and every path segment naming it —
+      // never a same-spelled name declared elsewhere.
+      if (docInfo.ast) {
+        const sites = sitesOfDeclarationAt(
+          docInfo.ast,
+          document.offsetAt(position)
+        );
+        if (sites.length > 0) {
+          return sites.map((site) => ({
+            uri,
+            range: {
+              start: {
+                line: site.span.start.line - 1,
+                character: site.span.start.column - 1,
+              },
+              end: {
+                line: site.span.end.line - 1,
+                character: site.span.end.column - 1,
+              },
+            },
+          }));
+        }
       }
 
       // Get word at position

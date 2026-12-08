@@ -436,6 +436,7 @@ describe('PCL Keywords Database', () => {
     // directions in `tests/lsp/vocabulary-agreement.test.ts`.
     it('offers a value vocabulary only for a property that has one', () => {
       expect(Object.keys(VALUE_VOCABULARIES).sort()).toEqual([
+        'context',
         'depth',
         'merge',
         'outputFormat',

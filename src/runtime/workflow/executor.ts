@@ -81,11 +81,11 @@ import {
   type MergeCandidate,
   voteTally,
 } from '../merge';
+import { qualifiedCompositionParts } from '../../compose/scope';
 import {
   collectGateReferences,
   collectRouteReferences,
   personaReferenceName,
-  qualifiedCompositionParts,
   resolveWorkflowPolicies,
   type WorkflowPolicies,
 } from './policies';
@@ -822,6 +822,35 @@ export class WorkflowExecutor {
   }
 
   /**
+   * The names `A :: B` composes, or null for a path or a name (ADR-041 D6).
+   * The runtime hands the executor workflows whose references are already
+   * canonical keys; a reference written by hand is read by the same rule,
+   * a head being a module when some loaded key lies inside it.
+   */
+  private compositionParts(
+    ref: AST.PersonaReference
+  ): readonly string[] | null {
+    return qualifiedCompositionParts(
+      ref,
+      (head) => !this.isNamedStep(head) && this.hasKeyInside(head),
+      (head) => this.isNamedStep(head)
+    );
+  }
+
+  private hasKeyInside(module: string): boolean {
+    const prefix = `${module}::`;
+    const inside = (keys: Iterable<string>): boolean => {
+      for (const key of keys) if (key.startsWith(prefix)) return true;
+      return false;
+    };
+    return (
+      inside(this.personas.keys()) ||
+      inside(this.teams.keys()) ||
+      inside(this.workflows.keys())
+    );
+  }
+
+  /**
    * Names a `::` operand refers to: one name, the parts of a qualified
    * reference that denotes a composition (`A :: B`), or null for an
    * expression operand.
@@ -832,9 +861,7 @@ export class WorkflowExecutor {
     if (operand.kind === 'Identifier') return [operand.name];
     if (operand.kind !== 'WorkflowPersonaRef') return null;
     return (
-      qualifiedCompositionParts(operand.ref, (name) =>
-        this.isNamedStep(name)
-      ) ?? [personaReferenceName(operand.ref)]
+      this.compositionParts(operand.ref) ?? [personaReferenceName(operand.ref)]
     );
   }
 
@@ -1023,9 +1050,7 @@ export class WorkflowExecutor {
     input: unknown
   ): Promise<unknown> {
     // `A :: B` between bare names is parsed as a qualified reference.
-    const parts = qualifiedCompositionParts(expr.ref, (name) =>
-      this.isNamedStep(name)
-    );
+    const parts = this.compositionParts(expr.ref);
     if (parts) {
       let current = input;
       for (const name of parts) {

@@ -200,8 +200,8 @@ describe('Completion Items Generator', () => {
 
       expect(items.length).toBeGreaterThan(0);
       const labels = items.map((item) => item.label);
-      expect(labels).toContain('config');
-      expect(labels).toContain('prompts');
+      expect(labels).toContain('settings');
+      expect(labels).toContain('intent');
     });
 
     it('should set snippet insert text format', () => {
@@ -397,15 +397,37 @@ describe('Completion Items Generator', () => {
       expect(items.filter((item) => routed.has(item.label))).toHaveLength(3);
     });
 
-    it('inserts every non-persona property as plain `name: `', () => {
-      // The snippets are persona members: a team or workflow has no memory.
+    it('inserts a non-persona member in its own form, never a persona one', () => {
+      // The persona snippets are persona members: a team or workflow has no
+      // memory. A clause written as a block or a list completes as one —
+      // `delegate: ` or `verify: ` would be a property, refused
+      // (E_SEMANTIC_139, E_SEMANTIC_140); tests/lsp/snippets-compile.test.ts
+      // analyzes each.
+      const blocks: Record<string, readonly string[]> = {
+        team: ['members', 'delegate', 'weights'],
+        workflow: [],
+        skill: [
+          'items',
+          'tools',
+          'dependencies',
+          'examples',
+          'constraints',
+          'verify',
+        ],
+      };
       for (const declarationType of ['team', 'workflow', 'skill']) {
         for (const item of generatePropertyCompletions({
           lineText: '  ',
           declarationType,
           insideBlock: true,
         })) {
-          expect(item.insertText).toBe(`${item.label}: `);
+          expect(item.insertText).not.toMatch(/^(memory|share|cache)\b/);
+          if (blocks[declarationType]!.includes(item.label)) {
+            expect(item.insertTextFormat).toBe(InsertTextFormat.Snippet);
+            expect(item.insertText).toMatch(new RegExp(`^${item.label}\\b`));
+          } else {
+            expect(item.insertText).toBe(`${item.label}: `);
+          }
         }
       }
     });

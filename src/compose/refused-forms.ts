@@ -33,7 +33,9 @@ export type RefusedFormKind =
   | 'nested-persona'
   | 'persona-literal'
   | 'skill-reference'
-  | 'interface-member';
+  | 'interface-member'
+  | 'qualified-module'
+  | 'const-form';
 
 /** One refused form: a diagnostic's code, words and place. */
 export interface RefusedForm {
@@ -150,6 +152,28 @@ export function skillReferenceRefusal(
 }
 
 /**
+ * `module a::b { }` — E_SEMANTIC_136 (ADR-041 D7). A segment before the last
+ * would be an implicit module whose visibility and reopening nothing states;
+ * the fix nests the modules, exporting the inner one.
+ */
+export function qualifiedModuleRefusal(
+  parts: readonly string[],
+  span: Span
+): RefusedForm {
+  const written = parts.join('::');
+  const nested = parts
+    .slice(1)
+    .reduceRight((inner, part) => `export module ${part} { ${inner} }`, '…');
+  return {
+    kind: 'qualified-module',
+    code: ErrorCode.SEMANTIC_QUALIFIED_MODULE_NAME,
+    message: `\`module ${written}\`: a module name is one identifier`,
+    suggestion: `Nest the modules: module ${parts[0] ?? 'a'} { ${nested} } — its members are then named ${written}::Name`,
+    span,
+  };
+}
+
+/**
  * An interface member with no consumer — E_SEMANTIC_131 (ADR-040 D5). An
  * interface requires properties and contracts and provides `fn`s; an index
  * signature, a bare method and `readonly` are each refused by name, with the
@@ -189,6 +213,66 @@ export function interfaceMemberRefusal(
   }
 }
 
+/** Why a `const` is refused by form or by place (ADR-042 D1, D2). */
+export type ConstFormReason =
+  | 'pattern'
+  | 'several'
+  | 'no-value'
+  | 'misplaced'
+  | 'reserved-word';
+
+/**
+ * A `const` written in a form a constant does not take, or where none is
+ * declared — E_SEMANTIC_146. `where` is the body it sits in, for `misplaced`.
+ */
+export function constFormRefusal(
+  reason: ConstFormReason,
+  name: string,
+  span: Span,
+  where = 'this body'
+): RefusedForm {
+  const base = {
+    kind: 'const-form' as const,
+    code: ErrorCode.SEMANTIC_CONSTANT_MISPLACED,
+    span,
+  };
+  switch (reason) {
+    case 'pattern':
+      return {
+        ...base,
+        message:
+          '`const { … }` / `const [ … ]` destructures, and a constant names one value',
+        suggestion:
+          'Declare each name as its own constant: const Company = "Acme"',
+      };
+    case 'several':
+      return {
+        ...base,
+        message: `\`const ${name} = …, …\` declares several constants in one statement`,
+        suggestion: 'One name, one value: write one `const` per name',
+      };
+    case 'no-value':
+      return {
+        ...base,
+        message: `Constant '${name}' has no value`,
+        suggestion: `Write its value: const ${name} = "…" — a constant names a literal, fixed at compile time`,
+      };
+    case 'reserved-word':
+      return {
+        ...base,
+        message: `Constant '${name}' is named by a reserved word, and a reserved word is never read as a value`,
+        suggestion: `Name it otherwise — e.g. ${name}Text or ${name.charAt(0).toUpperCase()}${name.slice(1)}Value: a constant is read by its name, bare or in \${…}`,
+      };
+    case 'misplaced':
+      return {
+        ...base,
+        message: `Constant '${name}' is declared in ${where}, where no constant is declared`,
+        suggestion:
+          'Declare it at the top of the file, in a module (export it to share it), or in a persona body, where it is a parameter a descendant may redefine',
+      };
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //                              The walk
 // ─────────────────────────────────────────────────────────────────────────────
@@ -210,6 +294,18 @@ const NOT_GENERIC: Readonly<Record<string, string>> = {
  * (E_SEMANTIC_063), and reporting it again here would be a cascade.
  */
 const PERSONA_BODY = 'PersonaBody';
+
+/**
+ * The node kinds that hold a `const` (ADR-042 D2): a file, a module (an
+ * `export` around either) and a persona body. A `ConstDeclaration` anywhere
+ * else exists only in an AST built by hand.
+ */
+const CONST_HOLDERS: ReadonlySet<string> = new Set([
+  'Program',
+  'ModuleDeclaration',
+  'ExportDeclaration',
+  PERSONA_BODY,
+]);
 
 interface Node {
   readonly kind: string;
@@ -298,6 +394,32 @@ function interfaceMemberRefusalOf(
   return null;
 }
 
+/** The `const` form a hand-built `VariableDeclaration` holds. */
+function constFormOf(node: Node): RefusedForm {
+  const declarators = asArray(node.declarations).filter(isNode);
+  const first = declarators[0];
+  const name = first === undefined ? '' : nameOf(first.id).join('::');
+  if (declarators.length > 1)
+    return constFormRefusal('several', name, node.span);
+  if (
+    first !== undefined &&
+    isNode(first.id) &&
+    first.id.kind !== 'Identifier'
+  ) {
+    return constFormRefusal('pattern', name, node.span);
+  }
+  return constFormRefusal('no-value', name, node.span);
+}
+
+/** "a team body", "a workflow body" — the holder a misplaced `const` sits in. */
+function describeHolder(parent: string): string {
+  const word = parent
+    .replace(/(Body|Declaration|Statement|Expr)$/, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase();
+  return word === '' ? 'this position' : `a ${word} body`;
+}
+
 /** The refusals one node carries by itself, before its children are visited. */
 function refusalsOf(
   node: Node,
@@ -324,6 +446,30 @@ function refusalsOf(
     found.push(
       nestedPersonaRefusal(nameOf(node.id).join('::'), persona, node.span)
     );
+  } else if (
+    node.kind === 'VariableDeclaration' &&
+    node.declarationKind === 'const'
+  ) {
+    // The parser builds a `ConstDeclaration` for every `const`; the old
+    // node with `const` exists only in an AST built by hand, carrying the
+    // forms the new one cannot hold (ADR-042 D1).
+    found.push(constFormOf(node));
+  } else if (node.kind === 'ConstDeclaration' && !CONST_HOLDERS.has(parent)) {
+    found.push(
+      constFormRefusal(
+        'misplaced',
+        nameOf(node.id).join('::'),
+        node.span,
+        describeHolder(parent)
+      )
+    );
+  } else if (node.kind === 'ModuleDeclaration') {
+    // The type admits an Identifier only; an AST built by hand may still
+    // carry a qualified id, or an Identifier whose name holds `::`.
+    const parts = nameOf(node.id).flatMap((part) => part.split('::'));
+    if (parts.length > 1 && isNode(node.id)) {
+      found.push(qualifiedModuleRefusal(parts, node.id.span));
+    }
   }
 
   const what = NOT_GENERIC[node.kind];

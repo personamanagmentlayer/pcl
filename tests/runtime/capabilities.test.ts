@@ -89,10 +89,16 @@ describe('arguments are validated before anything runs', () => {
     ).toContain('"limit" is number, expected Int');
   });
 
-  it('checks the element type of an array', () => {
+  it('checks the element type of an array, naming the element', () => {
     expect(
       reasons(validateShape(SEARCH.input, { query: 'pcl', tags: ['a', 7] }))
-    ).toContain('"tags" is an array, expected Array<String>');
+    ).toEqual(['"tags[1]" is number, expected String']);
+  });
+
+  it('refuses a non-array where an array is declared', () => {
+    expect(
+      reasons(validateShape(SEARCH.input, { query: 'pcl', tags: 'a' }))
+    ).toEqual(['"tags" is string, expected Array<String>']);
   });
 
   it('reports every violation at once, not the first', () => {

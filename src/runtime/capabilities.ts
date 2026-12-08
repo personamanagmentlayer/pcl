@@ -35,9 +35,13 @@
  */
 
 import type * as AST from '../ast';
-import { literalSetSource, literalValuesOf } from '../ast';
-import { CAPABILITY_SCALAR_TYPES } from '../types';
-import { isResourceTypeName, resourceJsonSchema } from '../access/shape';
+import { resourceJsonSchema } from '../access/shape';
+import { canonicalType } from '../compose/capability-identity';
+import {
+  carriedTypeSource,
+  describeCapabilityType,
+  type CarriedType,
+} from '../compose/capability-type';
 import { RESOURCE_KINDS, RESOURCE_TYPE_OF_KIND } from '../access/vocabulary';
 import type { AralToolPolicy } from '../semantic/aral-persona';
 import { sanitizeUntrustedText } from './gates';
@@ -86,6 +90,16 @@ export type ShapeViolation =
       readonly field: string;
       readonly expected: string;
     }
+  /**
+   * A resource type below the top of a shape: no access policy would decide
+   * it (ADR-015 D1). The analyzer refuses such a declaration; this refuses a
+   * value for one that reached the runtime without it.
+   */
+  | {
+      readonly kind: 'ungoverned-resource';
+      readonly field: string;
+      readonly expected: string;
+    }
   /** Refused, not dropped: see rule 2 above. */
   | { readonly kind: 'unknown'; readonly field: string }
   | { readonly kind: 'not-an-object'; readonly actual: string };
@@ -99,33 +113,13 @@ export function describeViolation(violation: ShapeViolation): string {
       return `"${violation.field}" is ${violation.actual}, expected ${violation.expected}`;
     case 'not-in-set':
       return `"${violation.field}" is not one of ${violation.expected}`;
+    case 'ungoverned-resource':
+      return `"${violation.field}" is declared ${violation.expected} inside a nested shape, where no access policy decides it`;
     case 'unknown':
       return `"${violation.field}" is not declared — an undeclared argument is refused rather than dropped, because dropping it would call the capability with something other than what was asked`;
     case 'not-an-object':
       return `expected an object of named fields, got ${violation.actual}`;
   }
-}
-
-/** The declared type of one field, as a readable name. */
-function typeNameOf(field: AST.CapabilityField): string {
-  const literals = literalValuesOf(field.type);
-  if (literals !== null) return literalSetSource(literals);
-  const reference = field.type as AST.TypeReference;
-  const name = reference.typeName.parts.map((part) => part.name).join('::');
-  if (name !== 'Array') {
-    const [argument] = reference.typeArguments ?? [];
-    return argument && argument.kind === 'TypeReference'
-      ? `${name}<${(argument as AST.TypeReference).typeName.parts.map((part) => part.name).join('::')}>`
-      : name;
-  }
-  const [item] = reference.typeArguments ?? [];
-  const itemName =
-    item && item.kind === 'TypeReference'
-      ? (item as AST.TypeReference).typeName.parts
-          .map((part) => part.name)
-          .join('::')
-      : 'unknown';
-  return `Array<${itemName}>`;
 }
 
 /** What a value actually is, for a message a reader can act on. */
@@ -150,8 +144,147 @@ function matchesScalar(value: unknown, type: string): boolean {
   }
 }
 
+/** One named field to check: a shape's, or a nested object's. */
+interface CheckedField {
+  readonly name: string;
+  readonly optional: boolean;
+  /** Null when the vocabulary does not carry the declared type. */
+  readonly type: CarriedType | null;
+  /** The type as written, for a message when `type` is null. */
+  readonly written: string;
+}
+
+/** `l`, `l.name`, `items[2].name`. */
+function childPath(prefix: string, name: string): string {
+  return prefix === '' ? name : `${prefix}.${name}`;
+}
+
 /**
- * Validates a value against a declared shape (ADR-013 D2).
+ * Checks named fields of an object against their declared types, at any
+ * depth: every missing field, every mistyped one, every undeclared key — each
+ * named by its full path, so a violation in `l.name` says `l.name`.
+ */
+function checkFields(
+  fields: readonly CheckedField[],
+  record: Readonly<Record<string, unknown>>,
+  prefix: string,
+  violations: ShapeViolation[]
+): void {
+  const declared = new Set(fields.map((field) => field.name));
+
+  for (const field of fields) {
+    const path = childPath(prefix, field.name);
+    const expected =
+      field.type === null ? field.written : carriedTypeSource(field.type);
+    const present = field.name in record && record[field.name] !== undefined;
+
+    if (!present) {
+      if (!field.optional) {
+        violations.push({ kind: 'missing', field: path, expected });
+      }
+      continue;
+    }
+
+    const entry = record[field.name];
+    if (field.type === null) {
+      // Unreachable: the analyzer refuses a type a shape cannot carry
+      // (E_SEMANTIC_043). Kept because "unreachable" is not a reason to
+      // accept a value nothing checked.
+      violations.push({
+        kind: 'wrong-type',
+        field: path,
+        expected,
+        actual: actualTypeOf(entry),
+      });
+      continue;
+    }
+    checkValue(field.type, entry, path, prefix !== '', violations);
+  }
+
+  for (const key of Object.keys(record)) {
+    if (!declared.has(key)) {
+      violations.push({ kind: 'unknown', field: childPath(prefix, key) });
+    }
+  }
+}
+
+/** Checks one value against one carried type; `nested` below the top field. */
+function checkValue(
+  type: CarriedType,
+  value: unknown,
+  path: string,
+  nested: boolean,
+  violations: ShapeViolation[]
+): void {
+  const expected = carriedTypeSource(type);
+  const wrong = (): void => {
+    violations.push({
+      kind: 'wrong-type',
+      field: path,
+      expected,
+      actual: actualTypeOf(value),
+    });
+  };
+
+  switch (type.kind) {
+    case 'literals':
+      // A literal set admits exactly its values, compared strictly: `"1"`
+      // is not `1`, `"true"` is not `true`. Nothing is coerced into the set.
+      if (!type.values.some((literal) => literal === value)) {
+        violations.push({ kind: 'not-in-set', field: path, expected });
+      }
+      return;
+    case 'scalar':
+      if (!matchesScalar(value, type.name)) wrong();
+      return;
+    case 'resource':
+      // Governed by field name at the top of an input only (ADR-015 D1): one
+      // below it would reach the handler with no policy deciding it. The
+      // analyzer refuses the declaration; a value is refused here as well.
+      if (nested) {
+        violations.push({ kind: 'ungoverned-resource', field: path, expected });
+        return;
+      }
+      // Checked here for its JSON type only — a string, or an integer for
+      // `Port` — exactly like a scalar, with nothing coerced. Whether the
+      // value is a resource this persona may touch is decided next, by the
+      // access policy (`src/runtime/access.ts`).
+      if (!matchesScalar(value, type.name === 'Port' ? 'Int' : 'String')) {
+        wrong();
+      }
+      return;
+    case 'array':
+      if (!Array.isArray(value)) {
+        wrong();
+        return;
+      }
+      value.forEach((item, index) =>
+        checkValue(type.items, item, `${path}[${index}]`, true, violations)
+      );
+      return;
+    case 'object':
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        wrong();
+        return;
+      }
+      checkFields(
+        type.fields.map((field) => ({
+          name: field.name,
+          optional: field.optional,
+          type: field.type,
+          written: carriedTypeSource(field.type),
+        })),
+        value as Record<string, unknown>,
+        path,
+        violations
+      );
+      return;
+  }
+}
+
+/**
+ * Validates a value against a declared shape (ADR-013 D2), nested objects and
+ * arrays included (amendment A1).
  *
  * Returns every violation rather than the first, so one refusal names
  * everything wrong instead of sending a caller round a loop.
@@ -170,105 +303,69 @@ export function validateShape(
     return [{ kind: 'not-an-object', actual: actualTypeOf(value) }];
   }
 
-  const record = value as Record<string, unknown>;
   const violations: ShapeViolation[] = [];
-  const declared = new Set(fields.map((field) => field.name.name));
-
-  for (const field of fields) {
-    const name = field.name.name;
-    const expected = typeNameOf(field);
-    const present = name in record && record[name] !== undefined;
-
-    if (!present) {
-      if (!field.optional)
-        violations.push({ kind: 'missing', field: name, expected });
-      continue;
-    }
-
-    const entry = record[name];
-
-    // A literal set admits exactly its values, compared strictly: `"1"` is not
-    // `1`, `"true"` is not `true`. Nothing is coerced into the set.
-    const literals = literalValuesOf(field.type);
-    if (literals !== null) {
-      if (!literals.some((literal) => literal === entry)) {
-        violations.push({ kind: 'not-in-set', field: name, expected });
-      }
-      continue;
-    }
-
-    const reference = field.type as AST.TypeReference;
-    const typeName = reference.typeName.parts
-      .map((part) => part.name)
-      .join('::');
-
-    if ((CAPABILITY_SCALAR_TYPES as readonly string[]).includes(typeName)) {
-      if (!matchesScalar(entry, typeName)) {
-        violations.push({
-          kind: 'wrong-type',
-          field: name,
-          expected,
-          actual: actualTypeOf(entry),
-        });
-      }
-      continue;
-    }
-
-    // A resource type is checked here for its JSON type only — a string, or
-    // an integer for `Port` — exactly like a scalar, with nothing coerced.
-    // Whether the value is a resource this persona may touch is decided next,
-    // by the access policy (ADR-015 D1, `src/runtime/access.ts`).
-    if (isResourceTypeName(typeName)) {
-      const wire = typeName === 'Port' ? 'Int' : 'String';
-      if (!matchesScalar(entry, wire)) {
-        violations.push({
-          kind: 'wrong-type',
-          field: name,
-          expected,
-          actual: actualTypeOf(entry),
-        });
-      }
-      continue;
-    }
-
-    if (typeName === 'Array') {
-      const [item] = reference.typeArguments ?? [];
-      const itemName =
-        item && item.kind === 'TypeReference'
-          ? (item as AST.TypeReference).typeName.parts
-              .map((part) => part.name)
-              .join('::')
-          : '';
-      if (
-        !Array.isArray(entry) ||
-        !entry.every((e) => matchesScalar(e, itemName))
-      ) {
-        violations.push({
-          kind: 'wrong-type',
-          field: name,
-          expected,
-          actual: actualTypeOf(entry),
-        });
-      }
-      continue;
-    }
-
-    // Unreachable: the analyzer refuses a type a shape cannot carry
-    // (E_SEMANTIC_043). Kept because "unreachable" is not a reason to accept a
-    // value nothing checked.
-    violations.push({
-      kind: 'wrong-type',
-      field: name,
-      expected,
-      actual: actualTypeOf(entry),
-    });
-  }
-
-  for (const key of Object.keys(record)) {
-    if (!declared.has(key)) violations.push({ kind: 'unknown', field: key });
-  }
-
+  checkFields(
+    fields.map((field) => ({
+      name: field.name.name,
+      optional: field.optional,
+      type: describeCapabilityType(field.type),
+      written: canonicalType(field.type),
+    })),
+    value as Record<string, unknown>,
+    '',
+    violations
+  );
   return violations;
+}
+
+/**
+ * The JSON Schema of one carried type — an object as `properties` and
+ * `required`, the same form as the shape around it, at any depth.
+ */
+function schemaOf(type: CarriedType | null): Record<string, unknown> {
+  if (type === null) {
+    // Unreachable past the analyzer. `{ not: {} }` admits no value, which is
+    // what `validateShape` will do with whatever the model sends.
+    return { not: {} };
+  }
+  switch (type.kind) {
+    case 'literals':
+      // A literal set is offered as the set: `const` for one value, `enum`
+      // for several, with the JSON type when every value shares one — so a
+      // model is told the exact values the runtime will accept.
+      return literalSchema(type.values);
+    case 'scalar':
+      return { type: jsonTypeOf(type.name) };
+    case 'resource': {
+      // Offered with the description of what the value must be — an
+      // absolute path, an absolute URL — so a model does not spend a round
+      // on a relative one the access check would refuse.
+      const kind = RESOURCE_KINDS.find(
+        (candidate) => RESOURCE_TYPE_OF_KIND[candidate] === type.name
+      );
+      return kind ? resourceJsonSchema(kind) : { type: 'string' };
+    }
+    case 'array':
+      return { type: 'array', items: schemaOf(type.items) };
+    case 'object':
+      return objectSchema(type.fields);
+  }
+}
+
+function objectSchema(
+  fields: readonly {
+    readonly name: string;
+    readonly optional: boolean;
+    readonly type: CarriedType | null;
+  }[]
+): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const field of fields) {
+    properties[field.name] = schemaOf(field.type);
+    if (!field.optional) required.push(field.name);
+  }
+  return { type: 'object', properties, required };
 }
 
 /**
@@ -279,58 +376,17 @@ export function validateShape(
  * (ADR-013 D2).
  */
 export function toolFor(decl: AST.CapabilityDeclaration): Tool {
-  const properties: Record<string, unknown> = {};
-  const required: string[] = [];
-
-  for (const field of decl.input?.fields ?? []) {
-    // A literal set is offered as the set: `const` for one value, `enum` for
-    // several, with the JSON type when every value shares one — so a model is
-    // told the exact values the runtime will accept, not a looser `string`.
-    const literals = literalValuesOf(field.type);
-    if (literals !== null) {
-      properties[field.name.name] = literalSchema(literals);
-      if (!field.optional) required.push(field.name.name);
-      continue;
-    }
-
-    const reference = field.type as AST.TypeReference;
-    const typeName = reference.typeName.parts
-      .map((part) => part.name)
-      .join('::');
-
-    if (typeName === 'Array') {
-      const [item] = reference.typeArguments ?? [];
-      const itemName =
-        item && item.kind === 'TypeReference'
-          ? (item as AST.TypeReference).typeName.parts
-              .map((part) => part.name)
-              .join('::')
-          : 'String';
-      properties[field.name.name] = {
-        type: 'array',
-        items: { type: jsonTypeOf(itemName) },
-      };
-    } else if (isResourceTypeName(typeName)) {
-      // Offered with the description of what the value must be — an absolute
-      // path, an absolute URL — so a model does not spend a round on a
-      // relative one the access check would refuse.
-      const kind = RESOURCE_KINDS.find(
-        (candidate) => RESOURCE_TYPE_OF_KIND[candidate] === typeName
-      );
-      properties[field.name.name] = kind
-        ? resourceJsonSchema(kind)
-        : { type: 'string' };
-    } else {
-      properties[field.name.name] = { type: jsonTypeOf(typeName) };
-    }
-
-    if (!field.optional) required.push(field.name.name);
-  }
-
+  const parameters = objectSchema(
+    (decl.input?.fields ?? []).map((field) => ({
+      name: field.name.name,
+      optional: field.optional,
+      type: describeCapabilityType(field.type),
+    }))
+  );
   return {
     name: decl.id.name,
     description: decl.description?.value ?? `The ${decl.id.name} capability`,
-    parameters: { type: 'object', properties, required },
+    parameters: parameters as Tool['parameters'],
   };
 }
 

@@ -65,14 +65,23 @@ describe('ARAL persona manifest', () => {
       expect(errors).toEqual([]);
     });
 
-    it('still reads an uppercase name after a colon as a type', () => {
-      // The disambiguation must not swallow type annotations.
-      const parsed = parse('persona P { budget: Number }');
+    it('reads an uppercase name after a colon in a persona as a value (ADR-042 D3)', () => {
+      // In a persona body a bare name with no `=` is a value whatever its
+      // case: a persona never declares a type without a value. A type
+      // annotation keeps its form, `budget: Number = 3` and a type keyword.
+      const parsed = parse(
+        'persona P { budget: Number\n level: Int = 3\n label: String }'
+      );
       if (!parsed.ok) throw new Error('parse failed');
-      const prop = (parsed.value.program.statements[0] as any).body.members[0];
+      const [budget, level, label] = (parsed.value.program.statements[0] as any)
+        .body.members;
 
-      expect(prop.type?.kind).toBe('TypeReference');
-      expect(prop.initializer).toBeNull();
+      expect(budget.type).toBeNull();
+      expect(budget.initializer?.kind).toBe('Identifier');
+      expect(level.type?.kind).toBe('TypeReference');
+      expect(level.initializer?.kind).toBe('NumberLiteral');
+      expect(label.type?.kind).toBe('TypeReference');
+      expect(label.initializer).toBeNull();
     });
 
     it('still reads an object type as a type', () => {

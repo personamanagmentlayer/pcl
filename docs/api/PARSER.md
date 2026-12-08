@@ -159,11 +159,13 @@ type Declaration =
   | RouterDeclaration;
 ```
 
-`VariableDeclaration`, `ExpressionStatement` and `ControlStatement` (`if`,
-`for`, `try`, `return`, …) are in the tree because the parser keeps what it
-reads, so the analyzer can refuse each with its exact span
-([E_SEMANTIC_063](../reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused),
-[E_SEMANTIC_064](../reference/ERROR-CODES.md#e_semantic_064-variable-without-consumer)).
+`VariableDeclaration` (`let`, `var`), `ExpressionStatement` and
+`ControlStatement` (`if`, `for`, `try`, `return`, …) are in the tree because
+the parser keeps what it reads, so the analyzer can refuse each with its exact
+span ([E_SEMANTIC_063](../reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused)).
+A `const` is a `ConstDeclaration` — a named value (ADR-042) — and a value
+written `Brand::Tagline` a `PathExpression`; both are folded into the literal
+they name before the runtime and the targets read a value.
 No file that passes analysis contains one. A `FunctionDeclaration` that passes
 analysis is rewritten into a `CapabilityDeclaration` before the runtime and the
 generation targets see it (`programAsLoaded`, `src/compose/loaded-program.ts`),
@@ -457,11 +459,21 @@ isEnabled = hasPermission && !isDisabled
 
 #### 5. Type References
 
+A type annotation belongs to an `interface`; a persona implementing it states
+the values (a persona property is one something reads — `E_SEMANTIC_138`):
+
 ```pcl
-persona TypedPersona {
+interface Answer {
   response: String
   confidence: Float
-  tags: Array<String>
+  labels: Array<String>
+}
+
+persona TypedPersona implements Answer {
+  intent: "answer with a stated confidence"
+  response: String = "pending"
+  confidence: Float = 0.5
+  labels: ["triage"]
 }
 ```
 

@@ -1,0 +1,6 @@
+# Golden/fixture files are compared byte-for-byte against real output; their
+# exact bytes (including absence of a trailing newline) are the test, not a
+# style choice. Prettier's normalization (e.g. adding a trailing newline)
+# silently breaks the comparison — see tests/skills/skill-formats.test.ts.
+tests/skills/golden/
+tests/cli/fixtures/

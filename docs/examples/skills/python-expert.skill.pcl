@@ -1,18 +1,14 @@
 // Python Expert Skill
-// Provides expert-level Python programming knowledge and best practices
+// Provides expert-level Python programming knowledge and best practices.
+//
+// Exported as python-expert. Version 1.0.0, by the PCL Standard Library, MIT:
+// a version, an author and a license are SKILL.md frontmatter, which a .pcl
+// skill has no spelling for (E_SEMANTIC_140).
 
-skill PythonExpert {
-  name: "Python Expert"
-  version: "1.0.0"
+skill python_expert {
   category: "technical"
   description: "Expert-level Python programming with PEP 8 standards and modern best practices"
-
-  metadata: {
-    author: "PCL Standard Library"
-    license: "MIT"
-    tags: ["python", "programming", "code-quality", "best-practices"]
-    complexity: "intermediate"
-  }
+  items: ["python", "programming", "code-quality", "best-practices"]
 
   instructions: """
   ## Python Expertise
@@ -109,5 +105,4 @@ skill PythonExpert {
   ]
 
   tools: ["read", "write", "execute"]
-  dependencies: []
 }

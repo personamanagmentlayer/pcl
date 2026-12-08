@@ -110,9 +110,11 @@ const STATEMENT_SITES: readonly Row[] = [
   ['top level: loop', 'loop { a() }', REFUSED, 'loop { a() }', "'loop { }'"],
   ['top level: break', 'break', REFUSED, 'break', "'break'"],
   ['top level: continue', 'continue', REFUSED, 'continue', "'continue'"],
-  ['top level: let', 'let x = 1', VARIABLE, 'let x = 1', "'let'"],
-  ['top level: var', 'var x = 1', VARIABLE, 'var x = 1', "'var'"],
-  ['top level: const', 'const x = 1', VARIABLE, 'const x = 1', "'const'"],
+  // `let` and `var` are reassignable bindings, refused as constructs; a
+  // `const` names a value (ADR-042), refused only when nothing reads it.
+  ['top level: let', 'let x = 1', REFUSED, 'let x = 1', "'let'"],
+  ['top level: var', 'var x = 1', REFUSED, 'var x = 1', "'var'"],
+  ['top level: a const nothing reads', 'const x = 1', VARIABLE, 'x', "'x'"],
   ['top level: assignment', 'x = 1', REFUSED, 'x = 1', "'assignment'"],
   ['top level: increment', 'x++', REFUSED, 'x++', "'++'"],
   ['top level: bare expression', 'f(1)', REFUSED, 'f(1)', "'bare expression'"],
@@ -130,7 +132,7 @@ const STATEMENT_SITES: readonly Row[] = [
     '{ persona A { intent: "x" } }',
     "'{ } block'",
   ],
-  ['inside a module', 'module m { let x = 1 }', VARIABLE, 'let x = 1', "'let'"],
+  ['inside a module', 'module m { let x = 1 }', REFUSED, 'let x = 1', "'let'"],
   [
     'inside a module: if',
     'module m { if (a) { b() } }',
@@ -138,7 +140,7 @@ const STATEMENT_SITES: readonly Row[] = [
     'if (a) { b() }',
     "'if'",
   ],
-  ['behind export: let', 'export let x = 1', VARIABLE, 'let x = 1', "'let'"],
+  ['behind export: let', 'export let x = 1', REFUSED, 'let x = 1', "'let'"],
   [
     'behind export: try',
     'export try { a() } catch (e) { b() }',
@@ -159,16 +161,16 @@ const BODY_SITES: readonly Row[] = [
   [
     'persona body: let (was two silent properties)',
     'persona A { intent: "x"\n let y = 1 }',
-    VARIABLE,
+    REFUSED,
     'let y = 1',
     "'let'",
   ],
   [
-    'persona body: const with a type',
+    'persona body: a typed const nothing reads',
     'persona A { intent: "x"\n const y: String = "a" }',
     VARIABLE,
-    'const y: String = "a"',
-    "'const'",
+    'y',
+    "'A.y'",
   ],
   [
     'persona body: break (was a silent property)',
@@ -203,21 +205,21 @@ const BODY_SITES: readonly Row[] = [
   [
     'team body',
     `${PERSONA}team T { members: [A]\n let y = 1 }`,
-    VARIABLE,
+    REFUSED,
     'let y = 1',
     "'let'",
   ],
   [
     'skill body',
     'skill S { instructions: "x"\n let y = 1 }',
-    VARIABLE,
+    REFUSED,
     'let y = 1',
     "'let'",
   ],
   [
     'workflow body (was a parse error)',
     `${PERSONA}workflow W { steps: A\n let y = 1 }`,
-    VARIABLE,
+    REFUSED,
     'let y = 1',
     "'let'",
   ],
@@ -541,7 +543,7 @@ describe('ADR-025 D2 — the imperative surface is refused', () => {
       [`${PERSONA}persona B { h = (x) => x }`, 'capabilities/<name>.ts'],
       ['x = 1', '`name: value`'],
       [`${PERSONA}persona B { tone: a ? b : c }`, 'router'],
-      ['let x = 1', '`type`'],
+      ['let x = 1', '`const Name = …`'],
       [`${PERSONA}export A`, '`export { A }`'],
     ])('%s → %s', (source, replacement) => {
       const { errors } = analysisOf(source);
@@ -731,8 +733,9 @@ describe('ADR-025 D2 — an arrow function is not mistaken for a function type',
   });
 
   it.each([
-    ['bare', 'f: x => x * 2'],
-    ['parenthesized', 'f: (x) => x * 2'],
+    // A name a persona may declare, so the value is the one thing refused.
+    ['bare', 'description: x => x * 2'],
+    ['parenthesized', 'description: (x) => x * 2'],
   ])(
     'refuses a %s arrow function and still analyzes the next declaration',
     (_case, member) => {

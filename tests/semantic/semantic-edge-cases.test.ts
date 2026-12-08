@@ -25,13 +25,57 @@ const d = (code: string, at: string, message: string): Diagnostic => ({
   message,
 });
 
-/** E_SEMANTIC_021, the warning a property nothing reads carries. */
-const notRead = (name: string, at: string): Diagnostic =>
-  d(
-    'E_SEMANTIC_021',
-    at,
-    `'${name}' is not read by the runtime or published to the registry`
-  );
+/**
+ * A persona property is one something reads (E_SEMANTIC_138). These cases use
+ * a persona property as the vehicle for type inference, constraints and
+ * expression checks, so the names they type are declared by an interface the
+ * persona implements — optional members, so it asks for nothing and the
+ * persona's own annotation is what gets checked. Appended after the source and
+ * spelled on the persona's own line, so every reported line:column is the one
+ * the case was written for.
+ */
+const FIELD_NAMES = [
+  'str',
+  'num',
+  'bool',
+  'numbers',
+  'mixed',
+  'config',
+  'f',
+  'result',
+  'data',
+  'map',
+  'x',
+  'y',
+  'union',
+  'assigned',
+  'both',
+  'extended',
+  'base',
+  'budget',
+  'ratio',
+  'outer',
+  'value',
+  'helper',
+  'large',
+  'overflow',
+  'nan',
+  'inf',
+  'neg_inf',
+  'nested',
+];
+const FIELDS = `\ninterface Fields { ${FIELD_NAMES.map((name) => `${name}?: String`).join('\n  ')} }`;
+
+function reportOf(source: string): ReturnType<typeof compileReport> {
+  return /persona (Test|P) \{/.test(source)
+    ? compileReport(
+        source.replace(
+          /persona (Test|P) \{/g,
+          'persona $1 implements Fields {'
+        ) + FIELDS
+      )
+    : compileReport(source);
+}
 
 const clean = (warnings: Diagnostic[] = []) => ({
   parse: [],
@@ -43,34 +87,28 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Type Inference', () => {
     it('accepts literal values', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         str: "literal"
         num: 42
         bool: true
       }`)
-      ).toEqual(
-        clean([
-          notRead('str', '3:9'),
-          notRead('num', '4:9'),
-          notRead('bool', '5:9'),
-        ])
-      );
+      ).toEqual(clean());
     });
 
     it('accepts homogeneous and mixed arrays', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         numbers: [1, 2, 3]
         mixed: [1, "two", true]
       }`)
-      ).toEqual(clean([notRead('numbers', '3:9'), notRead('mixed', '4:9')]));
+      ).toEqual(clean());
     });
 
     it('accepts an object value', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         config: {
           name: "test",
@@ -78,12 +116,12 @@ describe('Semantic Analysis Edge Cases', () => {
           enabled: true
         }
       }`)
-      ).toEqual(clean([notRead('config', '3:9')]));
+      ).toEqual(clean());
     });
 
     it('refuses fn bodies and fn without a return type', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         fn getString() {
           return "hello"
@@ -126,7 +164,7 @@ describe('Semantic Analysis Edge Cases', () => {
         'persona P {\n  intent: "x"\n  f: (x) => x * 2\n}',
       ],
     ])('refuses %s as a property value (E_SEMANTIC_063)', (_, source) => {
-      expect(compileReport(source)).toEqual({
+      expect(reportOf(source)).toEqual({
         parse: [],
         errors: [
           d(
@@ -135,13 +173,13 @@ describe('Semantic Analysis Edge Cases', () => {
             "'arrow function' is not part of PCL: a function is a computation, and a PCL file carries no code"
           ),
         ],
-        warnings: [notRead('f', '3:3')],
+        warnings: [],
       });
     });
 
     it('refuses a conditional value (E_SEMANTIC_063)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         result: condition ? "yes" : "no"
       }`)
@@ -154,17 +192,17 @@ describe('Semantic Analysis Edge Cases', () => {
             "'a ? b : c' is not part of PCL: nothing evaluates a conditional value: a property is read as written, and the workflow evaluator does not apply one"
           ),
         ],
-        warnings: [notRead('result', '3:9')],
+        warnings: [],
       });
     });
 
     it('accepts Array<String> as a property type', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
-        data: Array<String>
+        data: Array<String> = ["a"]
       }`)
-      ).toEqual(clean([notRead('data', '3:9')]));
+      ).toEqual(clean());
     });
 
     it('Map<String, Int> as a persona property type is refused, as in a type alias', () => {
@@ -173,9 +211,9 @@ describe('Semantic Analysis Edge Cases', () => {
       // workflow `input: Map<String, Int>` are refused; a persona property
       // annotation was not checked at all until 2026-10-18.
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
-        map: Map<String, Int>
+        map: Map<String, Int> = 1
       }`).errors
       ).toEqual([d('E_TYPE_002', '3:14', 'Unknown type: Map')]);
     });
@@ -184,12 +222,12 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Type Compatibility', () => {
     it('accepts Int to Float widening', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         x: Int = 42
         y: Float = x
       }`)
-      ).toEqual(clean([notRead('x', '3:9'), notRead('y', '4:9')]));
+      ).toEqual(clean());
     });
 
     it('Float to Int narrowing is refused', () => {
@@ -197,7 +235,7 @@ describe('Semantic Analysis Edge Cases', () => {
       // `y: Int = x` with `x: Float`, `y: Int = 3.14` and `y: Int = "nope"`
       // all analyzed clean until 2026-10-18 (LANGUAGE.md "Field Assignments").
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         x: Float = 3.14
         y: Int = x
@@ -207,49 +245,43 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('accepts a value assigned to a union it belongs to', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
-        union: String | Int
+        union: String | Int = 1
         str: String = "test"
         assigned: String | Int = str
       }`)
-      ).toEqual(
-        clean([
-          notRead('union', '3:9'),
-          notRead('str', '4:9'),
-          notRead('assigned', '5:9'),
-        ])
-      );
+      ).toEqual(clean());
     });
 
     it('accepts an object assigned to an intersection of interfaces', () => {
       expect(
-        compileReport(`
+        reportOf(`
       interface A { x: Int }
       interface B { y: String }
       persona Test {
         both: A & B = { x: 1, y: "test" }
       }`)
-      ).toEqual(clean([notRead('both', '5:9')]));
+      ).toEqual(clean());
     });
 
     it('accepts structural subtyping for objects', () => {
       expect(
-        compileReport(`
+        reportOf(`
       interface Base {
         required: String
       }
 
       persona Test {
-        extended: { required: String, extra: Int }
+        extended: { required: String, extra: Int } = { required: "r", extra: 1 }
         base: Base = extended
       }`)
-      ).toEqual(clean([notRead('extended', '7:9'), notRead('base', '8:9')]));
+      ).toEqual(clean());
     });
 
     it('refuses function types: a function is not a PCL type', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         specific: (x: String) -> Int
         general: (x: String | Int) -> Int
@@ -261,7 +293,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a function type returning a union', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         general: () -> String | Int
         specific: () -> String
@@ -275,10 +307,10 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Constraint Validation', () => {
     it('accepts numeric constraints on declared fields, warning they are not enforced', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
-        budget: Int
-        ratio: Float
+        budget: Int = 50 + 50
+        ratio: Float = 0.25 + 0.25
         constraints {
           budget >= 100
           budget <= 1000
@@ -314,7 +346,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses constraints on fields the persona does not declare', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         constraints {
           max_tokens >= 100
@@ -349,9 +381,9 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('should detect contradictory constraints (E_SEMANTIC_015)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
-        budget: Int
+        budget: Int = 50 + 50
         constraints {
           budget > 100
           budget < 50
@@ -380,7 +412,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('accepts string constraints', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         constraints {
           "model must be gpt-4 or claude"
@@ -392,7 +424,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a constraint on a member path', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         constraints {
           config.timeout > 0
@@ -411,7 +443,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a constraint on a function call', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         constraints {
           length(input) <= 1000
@@ -432,7 +464,7 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Symbol Resolution', () => {
     it('refuses typed locals in a fn body', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         outer: String = "outer"
 
@@ -448,7 +480,7 @@ describe('Semantic Analysis Edge Cases', () => {
     });
 
     it('refuses a shadowing local and its return', () => {
-      const report = compileReport(`
+      const report = reportOf(`
       persona Test {
         x: Int = 1
 
@@ -478,7 +510,7 @@ describe('Semantic Analysis Edge Cases', () => {
       // was not, because the initializer of a typed property was never
       // analysed.
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         value: String = undefined_variable
       }`).errors
@@ -489,11 +521,11 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses an import in a program that has no file', () => {
       expect(
-        compileReport(`
+        reportOf(`
       import { Helper } from "./helpers"
 
       persona Test {
-        helper: Helper
+        helper: Helper = "h"
       }`)
       ).toEqual({
         parse: [],
@@ -505,13 +537,13 @@ describe('Semantic Analysis Edge Cases', () => {
           ),
         ],
         // A typed field with no value is not read, imported type or not.
-        warnings: [notRead('helper', '5:9')],
+        warnings: [],
       });
     });
 
     it('resolves a qualified identifier into a module', () => {
       expect(
-        compileReport(`
+        reportOf(`
       module utils {
         persona Helper {
           intent: "helper"
@@ -521,14 +553,14 @@ describe('Semantic Analysis Edge Cases', () => {
       persona Test {
         helper: utils.Helper
       }`)
-      ).toEqual(clean([notRead('helper', '9:9')]));
+      ).toEqual(clean());
     });
   });
 
   describe('Circular Dependencies', () => {
     it('refuses null as a type, and detects a self-referential type (E_SEMANTIC_107)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       type Node = {
         value: Int,
         next: Node | null
@@ -536,7 +568,7 @@ describe('Semantic Analysis Edge Cases', () => {
       ).toEqual([d('E_PARSE_001', '4:22', 'Expected identifier at 4:22')]);
 
       expect(
-        compileReport(`
+        reportOf(`
       type Node = {
         value: Int,
         next: Node?
@@ -556,7 +588,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('should detect circular persona inheritance, from both sides', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona A extends B {
         intent: "a"
       }
@@ -584,7 +616,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('detects mutual type references (E_SEMANTIC_107)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       type A = { b: B }
       type B = { a: A | null }`)
       ).toEqual({
@@ -594,7 +626,7 @@ describe('Semantic Analysis Edge Cases', () => {
       });
 
       expect(
-        compileReport(`
+        reportOf(`
       type A = { b: B }
       type B = { a: A? }`)
       ).toEqual({
@@ -614,7 +646,7 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Generic Type Constraints', () => {
     it('refuses a generic fn with a body', () => {
       expect(
-        compileReport(`
+        reportOf(`
       interface Comparable {
         compare(other: Self) -> Int
       }
@@ -630,15 +662,18 @@ describe('Semantic Analysis Edge Cases', () => {
             '6:66',
             '"sort" declares a body, and a PCL file carries no code'
           ),
+          // The parameter is checked by the one shape check, as a block's
+          // field is, down to the item: `T` names no type a field can
+          // carry — the same E_TYPE_002 a bare `items: T` gets.
           d(
-            'E_SEMANTIC_065',
-            '6:37',
-            '"sort" names "Array", which is Array<T> — a type a tool schema cannot carry'
+            'E_TYPE_002',
+            '6:50',
+            'Capability "sort" field "items[]" names unknown type "T"'
           ),
           d(
             'E_SEMANTIC_065',
             '6:57',
-            '"sort" names "Array", which is Array<T> — a type a tool schema cannot carry'
+            '"sort" returns Array<T>, which is not a shape'
           ),
           // A type parameter is refused on every declaration alike now
           // (ADR-039), after the signature's own problems.
@@ -654,7 +689,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a constrained generic fn returning a non-shape', () => {
       expect(
-        compileReport(`
+        reportOf(`
       interface Stringable {
         toString() -> String
       }
@@ -670,10 +705,12 @@ describe('Semantic Analysis Edge Cases', () => {
             '6:60',
             '"display" declares a body, and a PCL file carries no code'
           ),
+          // T is refused with the fn's type parameters (125), so in a shape
+          // it names nothing.
           d(
-            'E_SEMANTIC_065',
-            '6:40',
-            '"display" names "T", which is T — a type a tool schema cannot carry'
+            'E_TYPE_002',
+            '6:47',
+            'Capability "display" field "value" names unknown type "T"'
           ),
           d(
             'E_SEMANTIC_065',
@@ -694,7 +731,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a generic fn bounded by an intersection', () => {
       expect(
-        compileReport(`
+        reportOf(`
       interface A { a: Int }
       interface B { b: String }
 
@@ -710,9 +747,9 @@ describe('Semantic Analysis Edge Cases', () => {
             '"combine" declares a body, and a PCL file carries no code'
           ),
           d(
-            'E_SEMANTIC_065',
-            '5:35',
-            '"combine" names "T", which is T — a type a tool schema cannot carry'
+            'E_TYPE_002',
+            '5:42',
+            'Capability "combine" field "value" names unknown type "T"'
           ),
           d('E_SEMANTIC_043', '5:7', '"combine" declares no return type'),
           // A type parameter is refused on every declaration alike now
@@ -731,7 +768,7 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Workflow Semantic Analysis', () => {
     it('accepts workflow steps naming declared personas', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "a" }
       persona B { intent: "b" }
 
@@ -743,7 +780,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('accepts workflow input/output types', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "a" }
       persona B { intent: "b" }
       workflow Process {
@@ -756,7 +793,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('should detect undefined personas in workflow', () => {
       expect(
-        compileReport(`
+        reportOf(`
       workflow Process {
         steps: UndefinedPersona -> AnotherUndefined
       }`)
@@ -774,7 +811,7 @@ describe('Semantic Analysis Edge Cases', () => {
       // Loop syntax is `loop <body> times <count>` (see
       // examples/workflows/advanced-operators.pcl).
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "step" }
       workflow Process {
         steps: loop A times 0
@@ -792,7 +829,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses a negative loop count, in either spelling', () => {
       expect(
-        compileReport(`
+        reportOf(`
       workflow Process {
         steps: loop -5 times { A }
       }`).parse
@@ -802,7 +839,7 @@ describe('Semantic Analysis Edge Cases', () => {
       ]);
 
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "a" }
       workflow Process {
         steps: loop A times -5
@@ -814,7 +851,7 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Team Semantic Analysis', () => {
     it('accepts team members naming declared personas', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Developer { intent: "dev" }
       persona Tester { intent: "test" }
 
@@ -826,7 +863,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('should validate primary member exists (E_SEMANTIC_002)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "a" }
       persona B { intent: "b" }
 
@@ -845,7 +882,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses "3 of 2", and refuses a quorum above the member count (E_SEMANTIC_003)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       team Test {
         members: [A, B]
         quorum: 3 of 2
@@ -857,7 +894,7 @@ describe('Semantic Analysis Edge Cases', () => {
       // Two errors for one fact, on the same span: the analyzer checks the
       // quorum twice.
       expect(
-        compileReport(`
+        reportOf(`
       persona A { intent: "a" }
       persona B { intent: "b" }
       team Test {
@@ -880,7 +917,7 @@ describe('Semantic Analysis Edge Cases', () => {
     // let it be reached. Re-enable once the ambiguity is resolved.
     it.skip('should validate spawn counts (blocked by 0x lexing collision)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Worker { intent: "work" }
 
       team Workers {
@@ -893,7 +930,7 @@ describe('Semantic Analysis Edge Cases', () => {
   describe('Edge Case Expressions', () => {
     it('should warn on division by zero (E_SEMANTIC_010)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         result: 10 / 0
       }`)
@@ -904,14 +941,13 @@ describe('Semantic Analysis Edge Cases', () => {
             '3:17',
             'Division by zero: this expression is always invalid'
           ),
-          notRead('result', '3:9'),
         ])
       );
     });
 
     it('should warn on modulo by zero (E_SEMANTIC_010)', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         result: 10 % 0
       }`)
@@ -922,24 +958,23 @@ describe('Semantic Analysis Edge Cases', () => {
             '3:17',
             'Modulo by zero: this expression is always invalid'
           ),
-          notRead('result', '3:9'),
         ])
       );
     });
 
     it('should handle very large numbers', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         large: ${Number.MAX_VALUE}
         overflow: ${Number.MAX_VALUE} * 2
       }`)
-      ).toEqual(clean([notRead('large', '3:9'), notRead('overflow', '4:9')]));
+      ).toEqual(clean());
     });
 
     it('warns on each zero divisor of NaN- and Infinity-producing expressions', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         nan: 0 / 0
         inf: 1 / 0
@@ -952,19 +987,16 @@ describe('Semantic Analysis Edge Cases', () => {
             '3:14',
             'Division by zero: this expression is always invalid'
           ),
-          notRead('nan', '3:9'),
           d(
             'E_SEMANTIC_010',
             '4:14',
             'Division by zero: this expression is always invalid'
           ),
-          notRead('inf', '4:9'),
           d(
             'E_SEMANTIC_010',
             '5:18',
             'Division by zero: this expression is always invalid'
           ),
-          notRead('neg_inf', '5:9'),
         ])
       );
     });
@@ -973,7 +1005,7 @@ describe('Semantic Analysis Edge Cases', () => {
     // failed with `Expected ")"`. It is a value: it parses, and its names are
     // resolved like any other value's.
     it('reads a parenthesised null-coalescing operand as a value', () => {
-      const report = compileReport(`
+      const report = reportOf(`
       persona Test {
         value: null ?? "default"
         nested: (x ?? y) ?? "final"
@@ -986,7 +1018,7 @@ describe('Semantic Analysis Edge Cases', () => {
 
     it('refuses optional index access', () => {
       expect(
-        compileReport(`
+        reportOf(`
       persona Test {
         value: obj?.property?.nested?.[0]
       }`).parse

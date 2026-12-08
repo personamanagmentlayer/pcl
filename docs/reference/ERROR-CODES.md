@@ -62,6 +62,8 @@ persona Alice {
 
 **Description**: The syntax does not conform to PCL grammar rules. Among the constructs refused here with their own message: a **function type** — `(x: Int) -> String` or `(x: Int) => String`, reported from the `(` to the arrow. A function is not a value in PCL and a tool schema cannot carry one: a computation is a [`fn` or a `capability`](LANGUAGE.md#declared-capabilities). A property **value** that only looks like one — `f: (x) => x * 2`, `f: x => x * 2`, an `=>` whose result is an expression or whose parameter carries no type — is an arrow function, and is refused as [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused).
 
+An **object type lists fields only**: a method signature (`type F = { f(x: String): Int }`) or an index signature (`{ [k: String]: Int }`) inside one is refused at the member. Each used to parse into a node the analyzer skipped, so the shape compiled as if the member were not there. In an `interface` body the same members are refused by name instead ([E_SEMANTIC_131](#e_semantic_131-interface-member-refused)).
+
 A **property with no value** — `persona Test { intent }`, a bare name in a persona, team or skill body — is refused at the name: it declares neither a value nor a type, and it used to pass both the parser and the analyzer. Write `intent: "…"`, or `intent: Type` to declare its type. Parsing continues with the next member. (A workflow body refuses the same thing as E_PARSE_001, "expected a property with a value".)
 
 A **type computed from another type** is refused the same way, on the construct: `keyof T`, `typeof value`, `infer U`, a conditional type (`T extends U ? X : Y`, to the end of its line), a mapped type (`{ [K in Keys]: … }`) and a template literal type (`` `on${String}` ``). The analyzer used to resolve every one of them to `Any`, so a type that read as precise checked nothing. A PCL type is written out: an explicit `type` alias, an object type `{ field: String }`, or an `enum` of the exact values. Parsing resumes at the next declaration.
@@ -270,8 +272,10 @@ persona Writer {
 - a type — `Unknown type: Map`. `Map`, `Set`, `Tuple`, `Option` and `Result` are reserved words, not types; a type parameter is in scope only inside its own `type` alias;
 - a persona or team — a team member, a team's `primary`, a workflow step (`Unknown persona: Alice`);
 - a name in `export { … }` — `Cannot export 'Nope': symbol not found`;
-- an identifier in a computed value — `Unknown identifier: base` — including the value of a typed property (`value: String = base`) and a member access (`helper: nothere.Helper`). Without a declared type, a bare name is a word, as `tone: friendly` is, and is not resolved;
+- an identifier in a computed value — `Unknown identifier: base` — including the value of a typed property (`value: String = base`) and a member access (`helper: nothere.Helper`);
+- a bare name in a value that is no word of the position's closed vocabulary, no constant and no enum member (ADR-042 D3) — `'Acme' is not a value: no constant or enum member 'Acme' is visible here, and 'description' reads no bare word`. `tone: friendly` is a word of the tone vocabulary; `description: Acme` reads text nowhere, and would change meaning the day a `const Acme` is declared. Quote the text, or declare the constant. A position with a more precise refusal of its own (an ARAL `audit_level`, a tier) keeps it, and a property refused by name ([E_SEMANTIC_138](#e_semantic_138-unknown-persona-property)) is not refused again for its value. A name in `${…}` or a constant's value that names nothing is reported here too, with the module path that declares it when one does;
 - a type in a persona, team or skill property annotation (`helper: Helperzz`), exactly as in a `type` alias or a workflow `input`;
+- a type in a capability shape — an `input { }` / `output { }` field or a `fn` parameter or result field (`Capability "c" field "l" names unknown type "Nope"`). A name that **is** declared but is no field type is [E_SEMANTIC_043](#e_semantic_043-invalid-capability-shape) instead: the fix differs;
 - in a PQL query: a table, an alias or a column the schema does not declare (`Unknown column "formal"` — a bare word is a column; quote text).
 
 **Structured data**: the semantic analyzer tags each of these with `details.kind` — `unknown-persona`, `unknown-type`, `unknown-identifier` or `unknown-export` — and `details.name`, the name it could not resolve. The language server forwards them as the LSP diagnostic's `data`, and its quick fix ("Create persona 'X'") reads `kind` and `name`, never the message.
@@ -313,7 +317,7 @@ workflow Triage {
 }
 ```
 
-PCL has no variables and no assignment — `let` is [E_SEMANTIC_064](#e_semantic_064-variable-without-consumer) and `a = 2` is [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused) — so there is no `let a = 1; a = 2` case.
+PCL has no variables and no assignment — `let`, `var` and `a = 2` are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), and a `const` is never reassigned — so there is no `let a = 1; a = 2` case.
 
 **Quick Fix**: Pass a value of the type the parameter declares; the message names the signature.
 
@@ -327,7 +331,8 @@ PCL has no variables and no assignment — `let` is [E_SEMANTIC_064](#e_semantic
 
 - a field of a workflow's declared `input`, read in its `when` condition. The runtime reads a missing field as `undefined`, so `when: input.topci == "billing"` against `input: { topic: String }` would skip the workflow on every run. Only a `when` is checked against the declared input: in a step condition, `input` is what the previous step produced;
 - a field a persona's `constraints { }` names and the persona does not declare — `foo <= 3`;
-- a member read on a persona, which is not a value.
+- a member read on a persona, which is not a value;
+- a member an `enum` does not declare — `Channel.Fax` when `Channel` is `{ Email, Sms }` — reported at the member, with the enum's members listed. Left unresolved it would reach the runtime as a name nothing defines.
 
 **Example**:
 
@@ -352,7 +357,7 @@ Semantic errors are validation errors detected during semantic analysis (Phase 1
 
 **Severity**: Error
 
-**Description**: A team member appears multiple times in the members list.
+**Description**: A team member appears multiple times in the members list — or a team **clause** is written twice: `members`, `primary`, `merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic` or `timeout`, reported at the second. Every target kept one of the two — the JSON, YAML, TypeScript and Markdown writers the last — while the analyzer read both, so an export of `members: [A]  members: [B]` lost `A`.
 
 **Example**:
 
@@ -363,6 +368,11 @@ persona Bob { intent: "Reviewer" }
 
 team MyTeam {
   members: [Alice, Bob, Alice] // Alice appears twice
+}
+
+team Split {
+  members: [Alice]
+  members: [Bob]               // ⛔ Team "Split" declares members twice
 }
 ```
 
@@ -380,7 +390,7 @@ Duplicate team member 'Alice'
 Suggestion: Remove the duplicate occurrence of 'Alice' from the members list
 ```
 
-**Quick Fix**: Remove the duplicate member from the list.
+**Quick Fix**: Remove the duplicate member from the list. For a clause written twice, keep one, with every entry in it.
 
 ---
 
@@ -792,15 +802,15 @@ Suggestion: Change 'temperature' to a value that satisfies the constraint, or re
 1. An **expression constraint** cannot be verified at compile time, and nothing enforces it at runtime: the runtime does not evaluate expression constraints.
 2. A persona that declares a `verify { }` block leaves **textual constraints unbound**. They reach the system prompt as guidance and no verifier decides them; bind one with `"..." -> contract` to make it a control (ADR-005 D7). Reported once per persona. A persona with no `verify` block is not reported: it has no contract to bind to, and the system prompt already presents its constraints as guidance.
 
-For case 1: This happens when the field has no literal value (a field declared with a type only, such as `budget: Int`), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
+For case 1: This happens when the field has no literal value (`max_tokens: 4000 + 4000`), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
 
 **Example**:
 
 ```pcl
 persona Assistant {
-  budget: Int
+  max_tokens: 4000 + 4000
   constraints {
-    budget <= 8000
+    max_tokens <= 8000
   }
 }
 ```
@@ -808,18 +818,18 @@ persona Assistant {
 **Rich Error Message**:
 
 ```
-Constraint 'budget <= 8000' cannot be verified at compile time and is not enforced at runtime
+Constraint 'max_tokens <= 8000' cannot be verified at compile time and is not enforced at runtime
 
   assistant.pcl:4:5
 
   |
-4 |     budget <= 8000
+4 |     max_tokens <= 8000
   |     ^
 
-Suggestion: Give 'budget' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model
+Suggestion: Give 'max_tokens' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model
 ```
 
-**Quick Fix**: Declare a literal value (`budget: Int = 4096`) so the constraint is verified, or enforce the rule where the value is supplied. If the rule is guidance for the model rather than a hard limit, express it as a string constraint.
+**Quick Fix**: Declare a literal value (`max_tokens: 4096`) so the constraint is verified, or enforce the rule where the value is supplied. If the rule is guidance for the model rather than a hard limit, express it as a string constraint.
 
 ---
 
@@ -833,10 +843,10 @@ Suggestion: Give 'budget' a literal value and compare it with a literal (==, !=,
 
 ```pcl
 persona Assistant {
-  budget: Int
+  max_tokens: 2000 + 2000
   constraints {
-    budget > 100
-    budget < 50
+    max_tokens > 100
+    max_tokens < 50
   }
 }
 ```
@@ -844,12 +854,12 @@ persona Assistant {
 **Rich Error Message**:
 
 ```
-Contradictory constraints on 'budget': no value satisfies both 'budget > 100' and 'budget < 50'
+Contradictory constraints on 'max_tokens': no value satisfies both 'max_tokens > 100' and 'max_tokens < 50'
 
   assistant.pcl:5:5
 
   |
-5 |     budget < 50
+5 |     max_tokens < 50
   |     ^
 
 Suggestion: Remove or relax one of the two constraints
@@ -937,6 +947,8 @@ workflow Release {
 
 Conditions support literals, comparisons, arithmetic, `!`, `&&`, `||`, member access, parentheses and the functions `length`, `isEmpty`, `isNull` and `isDefined`. The runtime fails a run whose condition uses anything else, instead of treating it as false.
 
+An enum member is a literal there, bare (`Channel.Email`) or by its path (`Review::Channel.Email`, ADR-041 A). A path whose head names nothing visible is this code at the head — the suggestion names the path when a module declares that name — and a path that ends at a persona, a team or anything but an enum is this code at the path: a path in a condition names an enum member.
+
 **Example**:
 
 ```pcl
@@ -973,23 +985,24 @@ Suggestion: Only 'input' can be referenced here
 
 **Severity**: Warning
 
-**Description**: A persona property is not applied by the runtime: `model` (the host maps a model **class** to a concrete model), `temperature` / `max_tokens` written as something other than a number literal, or `provider` written as something that is not a provider name. A property no part of PCL reads is reported here too, with a value or with only a type (`budget: Int`): a typed field with no value was once described as "supplied by configuration", and nothing supplies or reads one.
+**Description**: A persona setting is written in a form the runtime does not apply: `intent` that is not a string literal, `temperature` / `max_tokens` written as something other than a number literal, or `provider` written as something that is not a provider name.
 
-`memory`, `share` and `cache` are applied too, but only in their own form: the parser routes `memory { … }` and `share { … }` on the brace and `cache: exact(ttl: 10m)` on the call. Written as a plain value (`memory: "session"`, `cache: "10m"`) each becomes a property nothing reads, and the warning names the form that works.
+A property **no part of PCL reads** — a custom name, `model`, or `memory` / `share` / `cache` written as a plain value — is no longer a warning: it is refused by [E_SEMANTIC_138](#e_semantic_138-unknown-persona-property), because it reached no target.
 
 `provider:` itself **is** applied — it names the single source a persona runs on. Only a value that is neither an identifier nor a non-empty string warns here, because there is nothing to resolve. See [E_SEMANTIC_056](#e_semantic_056-provider-spelling-conflict).
 
-It also covers a **team** property nothing reads. The team loader handles no plain property at all, so `personas:`, `coordinator:`, `mergeMode:`, `config:` and friends used to compile clean and produce a team with no members. Each is now reported with the spelling that works (`members:`, `primary:`, `merge:`, `weights { }`).
+A **team** property is no longer reported here either: a team has no property, and each one is refused by [E_SEMANTIC_139](#e_semantic_139-unknown-team-property) with the clause that works. A **skill** property other than `description` is [E_SEMANTIC_140](#e_semantic_140-unknown-skill-property).
 
 **Example**:
 
 ```pcl
 persona Assistant {
-  model: "claude-opus-5"
+  intent: "answer questions"
+  temperature: 0.1 + 0.1   // ⚠ applied only as a number literal
 }
 ```
 
-**Quick Fix**: Declare the model class with `tier` and map it in the host with `createRuntime({ tierModels })`. Write `temperature` and `max_tokens` as literals.
+**Quick Fix**: Write `temperature` and `max_tokens` as literals, `intent` as a string, and `provider` as the host's registry key.
 
 It is also the code of the **ARAL manifest report**: a persona written in the `aral.persona.v1` shape is told, once, which sections PCL carries without honouring — and which keys it does apply (ADR-005 D8). See [LANGUAGE.md](LANGUAGE.md#aral-manifest-sections).
 
@@ -1413,19 +1426,38 @@ persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declar
 
 **Severity**: Error
 
-**Description**: A shape the runtime could not validate against: no `output` block, a field declared twice, or a type that has no place in a tool schema.
+**Description**: A shape the runtime could not validate against. Raised for:
 
-A shape carries `String`, `Int`, `Float`, `Bool` and `Array<T>` of those, and a set of literals (`"fast" | "deep"`, `0 | 1`, `true`) offered as a JSON Schema `enum`/`const`, optional with `?`. A union that mixes literals with an open type (`"auto" | Int`) has no schema and is refused. A shape that is "mostly" checked is a check that silently does not happen, so an approximation is refused instead.
+- a `capability` with no `output` block, or a `fn` with no `-> …`;
+- a field declared twice, at the top of a shape or inside a nested object;
+- a field whose type is **declared** but has no place in a tool schema, at any depth: a declared non-type such as a persona name (`who: Reviewer`, `meta: { by: Reviewer }`, `Array<Reviewer>`);
+- a resource type (`Path<read>`, `Url`, …) inside a nested object or an array, or in a result: the access policy decides an argument by its field name at the top of the input, and one below it would reach the handler undecided;
+- inside a nested object, a method, an index signature, a quoted field name or `readonly`;
+- in an `input { }` / `output { }` block, a `type` or `enum` alias that resolves outside the vocabulary — through a generic alias (`Box<String>`), to a shape with a field that is not carried, or round a cycle (a recursive shape `type Node = { next?: Node }` included). The message names the alias written. The same alias in a `fn` signature is [E_SEMANTIC_065](#e_semantic_065-fn-signature-not-a-shape): one resolution, the code of the spelling.
+
+Every refusal inside a nested shape names the exact path of the part at fault — `"meta.by"`, `"labels[].color"` — and, for one written inline, points at that part.
+
+A field carries `String`, `Int`, `Float`, `Bool`, a set of literals (`"fast" | "deep"`, `0 | 1`, `true`) offered as a JSON Schema `enum`/`const`, a resource type as an argument, `Array<T>` of a carried type, or a nested object `{ name: T, other?: U }` of carried fields to any depth (ADR-013 D2, amendment A1), optional with `?` — or a `type` / `enum` that resolves to one of those, declared in the file or imported, through any number of aliases, at any depth. A union that mixes literals with an open type (`"auto" | Int`) has no schema and is refused. A shape that is "mostly" checked is a check that silently does not happen, so an approximation is refused instead.
+
+A field naming something **nothing declares**, at any depth, is not this code: it is [E_TYPE_002](#e_type_002-unknown-type).
 
 **Example**:
 
 ```pcl
-capability Search {
-  input { query: Persona }        // ⛔ not a type a tool schema can carry
+// ⛔ this block demonstrates the problem; it is not meant to compile
+type Label = { name: String, color: String }
+persona Reviewer { intent: "review" }
+
+capability Tag {
+  input {
+    label: Label                  // accepted: a nested shape is a field type
+    who: Reviewer                 // ⛔ declared, and not a type a tool schema can carry
+    meta: { by: Reviewer }        // ⛔ the same, inside a nested shape: "meta.by"
+  }
 }                                 // ⛔ and no output block to check the result
 ```
 
-**Quick Fix**: Declare an `output` block, and express the shape with scalars and arrays of scalars. Something richer belongs behind the capability, in the host.
+**Quick Fix**: Declare an `output` block. Express each field with a carried type — a scalar, a set of literals, `Array<T>`, a nested object `{ … }`, or a `type` / `enum` resolving to one: `enum Color { Red = "red", Blue = "blue" }` then `color: Color` is accepted. Declare a resource as an argument of its own at the top of the input. A recursive structure has no fixed-depth schema: give the inner level a shape of its own, or move it behind the capability, in the host.
 
 ---
 
@@ -1811,7 +1843,7 @@ fn analyze(target: String) -> { riskScore: Int } {
 
 The project is the nearest directory holding `pcl.json` or `.pcl/`, looked for from the **file's** directory, not from where the command was typed. The folder is `capabilities/`, or the one `pcl.json` names in `capabilities.dir`. The file is `<name>.ts`, `.js`, `.mjs` or `<name>.cap.json`, matched with exact case. The message lists every path that was looked for.
 
-An interface's `fn` and a persona's `fn` that overrides one it inherits are keyed by their owner and live in its folder (ADR-040): `Searchable::search` is `capabilities/Searchable/search.ts`, `Archivist::search` is `capabilities/Archivist/search.ts`. When adding `implements` or a parent's `fn` turns an existing `fn` into an override, its file moves: the message says so, and names the old `capabilities/<name>.*` still there, which now implements a different capability.
+An interface's `fn` and a persona's `fn` that overrides one it inherits are keyed by their owner and live in its folder (ADR-040): `Searchable::search` is `capabilities/Searchable/search.ts`, `Archivist::search` is `capabilities/Archivist/search.ts`. Declared inside a module, the module's path comes first: `fn lookup` in `module Tools` is `Tools::lookup`, `capabilities/Tools/lookup.ts`, and an interface `Searchable` of `module M` is `capabilities/M/Searchable/search.ts`. When adding `implements` or a parent's `fn` turns an existing `fn` into an override, its file moves: the message says so, and names the old `capabilities/<name>.*` still there, which now implements a different capability.
 
 A file checked outside any project — a `.pcl` from a registry, an HTTP body, an unsaved editor buffer — has nothing implemented, so its `fn` declarations are refused. That is the fail-closed reading: there would be nothing to invoke. `pcl check`, `pcl build`, `pcl run`, `pcl sign`, the REPL, the editor, hot reload and `pcl eval` all ask the same question; `pcl eval` checks that the file exists and never runs it (its capability results are scripted).
 
@@ -1860,19 +1892,20 @@ fn scan(url: String) -> { findings: Array<String> }
 
 **Description**: The file contains a construct the grammar parses and nothing in PCL consumes. Each one used to be parsed, discarded, and followed by `✓ Check passed`. PCL accepts a construct only when its worst-case cost and its observable effect are decided at compile time; these would need the program to run (ADR-025).
 
-| Construct                                                           | Declarative form                                                                                                        |
-| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `try`/`catch`, `throw`                                              | `retry { … }`, `fallback: Persona`, `on_failure: fail` / `on_failure: escalate(Persona, N)`                             |
-| `if`, `for`, `while`, `loop { }` as statements; `break`, `continue` | a workflow `when:` or `if <condition> then A else B` step; `A <->(N) B` or `loop A times N`                             |
-| `return`                                                            | a workflow's `output:`; a capability returns from its implementation file                                               |
-| `match` (statement or expression)                                   | a `router`, which picks a persona from the request                                                                      |
-| `a ? b : c`, `if … then … else` as a value                          | the value itself, or a workflow `if` step                                                                               |
-| index access `xs[0]`                                                | member access `input.field`, or `length(…)`, `isEmpty(…)`, `isNull(…)`, `isDefined(…)`                                  |
-| anonymous function, arrow function, object method                   | `fn name(arg: Type) -> { field: Type }`, implemented in `capabilities/<name>.ts` (ADR-026)                              |
-| assignment, `++`, `--`                                              | the value, written once where it is used                                                                                |
-| `await`, `yield`                                                    | a capability granted with `capabilities: [name]`, which the runtime invokes                                             |
-| an expression written as a statement (`f(1)` on its own line)       | the value, in the declaration that uses it                                                                              |
-| a call as a workflow step (`steps: A -> Summarize(input)`)          | the persona or team as the step (`A -> B`), a workflow chained with `::`, or a `fn` granted with `capabilities: [name]` |
+| Construct                                                           | Declarative form                                                                                                                   |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `try`/`catch`, `throw`                                              | `retry { … }`, `fallback: Persona`, `on_failure: fail` / `on_failure: escalate(Persona, N)`                                        |
+| `if`, `for`, `while`, `loop { }` as statements; `break`, `continue` | a workflow `when:` or `if <condition> then A else B` step; `A <->(N) B` or `loop A times N`                                        |
+| `return`                                                            | a workflow's `output:`; a capability returns from its implementation file                                                          |
+| `match` (statement or expression)                                   | a `router`, which picks a persona from the request                                                                                 |
+| `a ? b : c`, `if … then … else` as a value                          | the value itself, or a workflow `if` step                                                                                          |
+| index access `xs[0]`                                                | member access `input.field`, or `length(…)`, `isEmpty(…)`, `isNull(…)`, `isDefined(…)`                                             |
+| anonymous function, arrow function, object method                   | `fn name(arg: Type) -> { field: Type }`, implemented in `capabilities/<name>.ts` (ADR-026)                                         |
+| assignment, `++`, `--`                                              | the value, written once where it is used                                                                                           |
+| `await`, `yield`                                                    | a capability granted with `capabilities: [name]`, which the runtime invokes                                                        |
+| an expression written as a statement (`f(1)` on its own line)       | the value, in the declaration that uses it                                                                                         |
+| a call as a workflow step (`steps: A -> Summarize(input)`)          | the persona or team as the step (`A -> B`), a workflow chained with `::`, or a `fn` granted with `capabilities: [name]`            |
+| `let`, `var` — a reassignable binding                               | `const Name = …`: PCL names a value fixed at compile time, never one that changes ([Named values](LANGUAGE.md#named-values-const)) |
 
 It is reported wherever the grammar accepts the construct: at the top level, in a block, a module or an `export`, in a persona, team, skill or workflow body, inside any property value, decorator argument, constraint value or enum initializer, and in the three workflow condition positions (`when:`, an `if` step, a `loop … while`/`until`). Only the outermost construct is reported: an `if` whose body holds a `let` is one diagnostic.
 
@@ -1891,25 +1924,31 @@ persona Reviewer {
 
 **Quick Fix**: Write the value (`tone: formal`). If the choice depends on the request, route between two personas with a `router`, or branch with a workflow `if` step.
 
-**See also**: [E_SEMANTIC_064](#e_semantic_064-variable-without-consumer), [Workflow Declaration](LANGUAGE.md#workflow-declaration), [Routers](LANGUAGE.md#routers).
+**See also**: [E_SEMANTIC_064](#e_semantic_064-constant-nothing-reads), [Workflow Declaration](LANGUAGE.md#workflow-declaration), [Routers](LANGUAGE.md#routers).
 
 ---
 
-### E_SEMANTIC_064: Variable Without Consumer
+### E_SEMANTIC_064: Constant Nothing Reads
 
-**Severity**: Error
+**Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A `let`, `const` or `var` declaration. No declaration in PCL reads a variable, so its value would go nowhere, and nothing could change it. It is refused at the top level, in a block, a module or an `export`, and in a persona, team, skill or workflow body — where `let y = 1` used to be read silently as two properties named `let` and `y` (ADR-025 D2).
+**Description**: A `const` no declaration reads (ADR-042, re-meaning the code ADR-025 D2 gave every variable). A file or module constant that is not exported and that nothing in its unit reads; a persona constant that neither the persona nor any persona extending it in the program reads. A constant of an exported persona is never reported — a descendant in another file may read it — and neither is an exported file or module constant. `let` and `var` are no longer reported here: they are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), with `const` as the fix.
 
 **Example**:
 
 ```pcl
-let defaultTone = "formal"   // ⛔ nothing reads it
+// ⛔ this block demonstrates the error; it is not meant to compile
+const DefaultTone = "formal"   // ⛔ E_SEMANTIC_064: nothing reads it
+
+persona Reviewer {
+  intent: "Review pull requests"
+  tone: formal
+}
 ```
 
-**Quick Fix**: Write the value in the property that uses it (`tone: formal`), or name a shape with `type`.
+**Quick Fix**: Read it where the value is used — `intent: DefaultTone`, `${DefaultTone}` in a template — export it, or remove it.
 
-**See also**: [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused).
+**See also**: [Named values](LANGUAGE.md#named-values-const), [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused).
 
 ---
 
@@ -1917,19 +1956,19 @@ let defaultTone = "formal"   // ⛔ nothing reads it
 
 **Severity**: Error
 
-**Description**: A `fn` signature cannot become a capability shape. A shape is what a model's tool call is validated against, field by field, so it carries the shape vocabulary — `String`, `Int`, `Float`, `Bool`, `Array<T>` of one of those, `?` for optional — and nothing else (ADR-026 D1). Refused:
+**Description**: A `fn` signature cannot become a capability shape. A shape is what a model's tool call is validated against, field by field, so it carries the shape vocabulary — the one an `input { }` / `output { }` block carries, see [E_SEMANTIC_043](#e_semantic_043-invalid-capability-shape) — and nothing else (ADR-026 D1). Refused:
 
 | Written                                             | Why                                                                                         |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `-> Int`                                            | a result is a shape; a field nobody named is a key the host would guess                     |
-| a parameter or field of another type                | a tool schema cannot carry it                                                               |
-| a `type` alias that resolves outside it             | named by the alias the author wrote                                                         |
+| `-> Int`, `-> Array<String>`                        | a result is a shape; a field nobody named is a key the host would guess                     |
+| a `type` / `enum` alias that resolves outside it    | named by the alias the author wrote, with the path to the part not carried (`"l.thing"`)    |
+| `-> { readonly a: T }`                              | `readonly` would change nothing the runtime checks; refused rather than dropped             |
 | a generic alias — `Box<String>`, or an alias of one | a schema has no type parameters; the message names the generic alias                        |
 | `type A = B` and `type B = A`                       | a schema has fixed depth                                                                    |
 | `x` with no type, `x: T = v`, `...xs`, `{ a }`      | a field needs a name and a type; a default means nothing — the model produces the arguments |
 | `async`, a modifier                                 | an invocation is asynchronous by construction                                               |
 
-A `fn` with no return type at all is [E_SEMANTIC_043](#e_semantic_043-invalid-capability-shape), the code a `capability` without `output { }` already gets.
+The three alias rows are the same resolution an `input { }` / `output { }` block goes through; there they are reported as `E_SEMANTIC_043`. A nested shape is carried (`fn tagWith(l: { name: String })`, or `l: Label` with `type Label = { … }`). A parameter or result field whose type is declared but not carried, at any depth (a persona name, `{ by: SomePersona }`), is `E_SEMANTIC_043` for both spellings, and one naming nothing declared is [E_TYPE_002](#e_type_002-unknown-type). A `fn` with no return type at all is [E_SEMANTIC_043](#e_semantic_043-invalid-capability-shape), the code a `capability` without `output { }` already gets.
 
 A type parameter (`fn f<T>(…)`) and a decorator on a `fn` are refused on every declaration alike, under [E_SEMANTIC_125](#e_semantic_125-type-parameters-refused) and [E_SEMANTIC_124](#e_semantic_124-decorator-refused) (ADR-039).
 
@@ -2828,7 +2867,7 @@ type Pair = Box<String, Int>   // ⛔ E_SEMANTIC_103: 'Box' takes 1 type argumen
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide.
+**Description**: A persona declares one property twice — under one spelling (`tone` twice), or under both spellings of a setting that has two (`max_tokens` and `maxTokens`, `output_format` and `outputFormat`, `max_capability_rounds` and `maxCapabilityRounds`); reported at the second name. It compiled silently, and which of the two values won depended on who read the file: the runtime kept the last, a document export kept the snake_case one and dropped the other. A **skill** member written twice — `description`, `instructions`, `items`, `category`, `tools`, `dependencies`, `examples` or `verify { }` (not `constraints { }`, which every reader composes) — is refused the same way: two `instructions:` reached the compiled prompt twice and the executed one once, and two `items:` or `verify { }` kept one in every export and both at run time. Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). An `enum` is held to the same rule as the union it denotes: a member named twice (`enum C { A, B, A }`, at the second name), and two members of one value (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`, at the second value) — `C.B` would be `C.A` under another name, and a condition comparing with one would hold for the other. The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide. A **module** is held to the rule too (ADR-041 D5): a module declared twice in one scope is refused — it is not reopened, since its members and exports would be scattered and the runtime kept one copy in silence — and so is a module sharing its name with another declaration of its scope, which would make the head of a path, and an ADR-040 key `Name::tool`, mean either. Reported at the second name. An inner declaration may still reuse an outer name: it shadows it inside its module, and the two run under different keys. A **constant** (ADR-042 D2) shares the names of its scope: two `const Company` in one scope, or a `const Critic` beside a `persona Critic`, so that a path head and a name in `${…}` are never ambiguous; a persona declaring one constant twice is refused at the second name.
 
 **Example**:
 
@@ -2836,9 +2875,12 @@ type Pair = Box<String, Int>   // ⛔ E_SEMANTIC_103: 'Box' takes 1 type argumen
 // ⛔ this block demonstrates the problem; it is not meant to compile
 persona Writer { intent: "Draft" }
 persona Writer { intent: "Edit" }   // ⛔ E_SEMANTIC_104: Duplicate declaration: Writer
+
+persona Review { intent: "Review" }
+module Review { }                   // ⛔ E_SEMANTIC_104: module Review shares its name with persona Review
 ```
 
-**Quick Fix**: Rename one of the two declarations.
+**Quick Fix**: Rename one of the two declarations. For a module declared twice, merge the two bodies into one.
 
 ---
 
@@ -2873,6 +2915,7 @@ workflow Release {
 
 - `priv` — visibility is `export` ([ADR-035](LANGUAGE.md#modules-and-export)): a declaration is private unless it is exported. `priv` fed only a module-visibility check that could never fire, so it promised a privacy nothing enforced.
 - `mut`, `static`, `abstract`, `final`, `async`, `override` on a persona, team, workflow, type, skill, a property or any declaration other than a `fn` — accepted by the parser and read by nothing. A `fn` refuses its own modifiers as a signature problem ([E_SEMANTIC_065](#e_semantic_065-fn-signature-not-a-shape)); `priv` is this code there too, and `override` before a `fn` is accepted where it is true and [E_SEMANTIC_133](#e_semantic_133-override-without-inherited) where it is not.
+- The optional marker on a **persona** property — `tone?: direct`, `intent?: "…"` — or on a **skill**'s `description?:`. A persona states the properties it has; the marker was read by nothing (the value applied regardless) and no document could carry it. "Optional" is what an `interface` says of a property its implementers may leave out (`label?: String`).
 
 `pub` is accepted: it marks a declaration exported.
 
@@ -2957,16 +3000,17 @@ import { Shared } from "../../other-project/roles.pcl"   // ⛔ E_SEMANTIC_111: 
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: An `import` names something the file does not export: a declaration without `export` (ADR-035), or a name it does not declare at all. The message says which, and lists what the file exports. A private declaration is still bound, so its uses do not repeat the error.
+**Description**: An `import` names something the file does not export: a declaration without `export` (ADR-035), or a name it does not declare at all. The message says which, and lists what the file exports. A private declaration is still bound, so its uses do not repeat the error. A **member of a module** is not imported by name (ADR-041 D8): the local name would differ from the one it runs under, the renaming ADR-037 D1 refuses. The message names the module and the import that works — import the module (it must be exported), then write the path.
 
 **Example**:
 
 ```pcl
 // ⛔ this block demonstrates the error; it is not meant to compile
-import { Base } from "./lib/roles.pcl"   // ⛔ E_SEMANTIC_113: 'Base' is declared in lib/roles.pcl but not exported
+import { Base } from "./lib/roles.pcl"     // ⛔ E_SEMANTIC_113: 'Base' is declared in lib/roles.pcl but not exported
+import { Critic } from "./lib/review.pcl"  // ⛔ E_SEMANTIC_113: 'Critic' is declared in module Review of lib/review.pcl
 ```
 
-**Quick Fix**: Write `export` before the declaration in the imported file, or import a name it exports.
+**Quick Fix**: Write `export` before the declaration in the imported file, or import a name it exports. For a module member: `import { Review } from "./lib/review.pcl"`, then `Review::Critic`.
 
 ---
 
@@ -2974,9 +3018,9 @@ import { Base } from "./lib/roles.pcl"   // ⛔ E_SEMANTIC_113: 'Base' is declar
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: An import or export form PCL does not resolve. A loaded program has one namespace, so a name is imported as itself: refused are `import X from "…"` (a PCL file has no default export), `import * as NS from "…"`, a renaming `import { A as B }` or `export { A as B }`, `import type`, a re-export `export { A } from "…"`, and `export default`.
+**Description**: An import or export form PCL does not resolve. A loaded program has one namespace, so a name is imported as itself: refused are `import X from "…"` (a PCL file has no default export), `import * as NS from "…"`, a renaming `import { A as B }` or `export { A as B }`, `import type`, a re-export `export { A } from "…"`, and `export default`. An `import` written **inside a module** is refused too (ADR-041 D8): `import` is a statement of the file, and a name the file imports is visible in every module of it.
 
-**Quick Fix**: Write `import { A } from "./file.pcl"`. To use a declaration under another name, rename it in its file.
+**Quick Fix**: Write `import { A } from "./file.pcl"`, at the top of the file. To use a declaration under another name, rename it in its file.
 
 ---
 
@@ -3312,6 +3356,8 @@ persona A implements Searchable, Indexable { intent: "x" }
 
 **Description**: A persona's own `fn` has the name of one it inherits — from an interface or from its `extends` parent — so it overrides it, and an override replaces the **implementation**, never the signature. A different field, type or optionality is refused; field order and a `type` alias of the same shape are not differences. The `override` marker is optional, so this check — applied with or without it — is what tells a deliberate override from a name that collides by accident. The message names both signatures and the first field that differs.
 
+A persona constant that redefines an inherited one keeps its kind the same way (ADR-042 D4): a descendant changes a constant's value, never what kind of value it is — `const language = "Python"` may redefine `const language = "TypeScript"`, `const language = 3` may not. With an annotation, the annotations are compared.
+
 **Example**:
 
 ```pcl
@@ -3377,6 +3423,8 @@ persona R {
 
 **Description**: `override` is optional before a persona's `fn` that redefines one it inherits — the program is the same with or without it. Written, it is a claim about the program, and it is checked: `override fn x` where the persona inherits no `x` (from its `extends` parent or an `implements` interface, transitively) is refused, because the `fn` would silently be a **new** capability with its own implementation file (`capabilities/x.ts`, not `capabilities/<Persona>/x.ts`). A top-level `fn` and an interface `fn` never redefine anything, so `override` is refused there too. The message lists what the persona does inherit, so a misspelt name is visible.
 
+The same rule holds for a persona constant (ADR-042 D4): `override const language = …` is optional before a constant that redefines one the persona inherits, and refused when no ancestor declares one of that name. `override` before a file or module constant redefines nothing either, and is [E_SEMANTIC_106](#e_semantic_106-modifier-refused).
+
 **Example**:
 
 ```pcl
@@ -3394,6 +3442,354 @@ interface I {
 **Quick Fix**: Correct the name, or add the `extends` / `implements` that provides the capability you meant to redefine. If the `fn` is a new capability, remove `override`.
 
 **See also**: [E_SEMANTIC_130](#e_semantic_130-redefinition-changes-the-shape), [E_SEMANTIC_106](#e_semantic_106-modifier-refused).
+
+---
+
+### E_SEMANTIC_134: Enum Value Not A Literal
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: An `enum` member's value is a string, integer or boolean literal (`-3` included), or nothing — the member's own name is then its value. A float (`a = 1.5`) is refused, as it is as a literal type: an enum is the named form of a literal union, and an exact float does not survive a JSON round trip. Any other initializer (`a = 1 + 2`, `a = [1]`, `a = other`) used to be read, in silence, as the string of the member's name: the enum the analyzer checked against was not the enum the file wrote. The TypeScript target emits each member's value and the JSON and YAML documents carry it, so a value that is not decided as written has nowhere to go.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum Priority {
+  low = 1,
+  high = 1 + 2      // ⛔ E_SEMANTIC_134: write high = 3
+}
+```
+
+**Quick Fix**: Write the value itself — `high = 3` — or no value to use the name: `high`.
+
+---
+
+### E_SEMANTIC_135: Empty Enum
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: An `enum` declares no member. It used to be accepted and denoted the empty union — a type no value has — so a workflow `input`, a `fn` parameter or a property declared with it refused every value it was given. Reported on the declaration. (A JSON or YAML document refuses `enums: { Channel: {} }` when it is read.)
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+enum Channel { }    // ⛔ E_SEMANTIC_135: Enum 'Channel' declares no member
+```
+
+**Quick Fix**: List the values the enum admits — `enum Channel { Email, Sms }` — or remove it.
+
+---
+
+### E_SEMANTIC_136: Qualified Module Name
+
+**Severity**: Error · **Emitted by**: the parser (and every consumer of an AST that skipped it: `Runtime.load`, the targets, a document reader)
+
+**Description**: A module is named with a path, `module a::b { }`. A module name is one identifier (ADR-041 D7): a segment before the last would be an implicit module whose visibility nobody states and which anyone could reopen. Reported on the name; the module is kept under its first segment so its body is still analysed. A JSON or YAML document refuses a `modules:` key holding `::` with the same code, and `module import "f.pcl" as a::b` is refused before anything is loaded.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+module std::core { }   // ⛔ E_SEMANTIC_136: `module std::core`: a module name is one identifier
+```
+
+**Quick Fix**: Nest the modules, exporting the inner one: `module std { export module core { … } }` — its members are then named `std::core::Name`.
+
+---
+
+### E_SEMANTIC_137: Path Does Not Resolve
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` for an AST nobody analysed
+
+**Description**: A path `h::s1::…::sk` names nothing past its head (ADR-041 D3). The head resolves as a bare name; then each segment must be declared **directly** in the module reached so far, and be visible from where the path is written — exported by that module (`export`, `export { … }`, `pub`), or written inside it. Three cases, each with its own words: a segment that is not a module (`Critic::X`, where `Critic` is a persona — a path goes through modules only); a module that declares no such member (the message lists what it exports); a member the module does not export, named from outside it. Reported on the path up to the segment that names nothing. An unknown **head** is not this code: it is the position's own (`E_TYPE_002`, `E_SEMANTIC_031`, …), whose suggestion names the path when a module visible from there declares the name — a bare name never reaches into a module. In a workflow step, `A :: B` whose head is a persona, a team or a workflow is the composition operator, not a path (D6); in `capabilities: [...]`, `Owner::name` whose head is a persona or an interface is an owned capability key (ADR-040).
+
+The same rule holds for an enum member written by its path in a value, `Review::Channel.Email` (ADR-041 A): in a property, a `when:`, a step condition or a loop bound. There no owned-key reading applies — `Critic::search.x` is a path whose head is not a module. A value path that names nothing reaches no target: compiling or loading a program nobody analysed fails with this code in the message.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+module Review {
+  persona Helper { intent: "Private to Review" }
+  enum Channel { Email, Sms }
+}
+team Board { members: [Review::Helper] }   // ⛔ E_SEMANTIC_137: 'Helper' is declared in module Review but not exported
+persona Sender { intent: "Send notices" }
+workflow Notify {
+  when: input == Review::Channel.Email     // ⛔ E_SEMANTIC_137: 'Channel' is declared in module Review but not exported
+  steps: Sender
+}
+```
+
+**Quick Fix**: Write `export` before the member's declaration in its module, or name it from inside the module. For a segment that is not a module, name the declaration directly.
+
+---
+
+### E_SEMANTIC_138: Unknown Persona Property
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A persona declares a property nothing reads. Reported on the property name, with the nearest accepted name when one is close. A persona property is one of:
+
+- a **setting the runtime applies** — `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context`, `provider`, `lock`, `autonomous` (and the second spellings `outputFormat`, `maxTokens`, `maxCapabilityRounds`);
+- **registry metadata** `pcl registry create` publishes — `name`, `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug`;
+- an **ARAL section** or **discriminator** ([LANGUAGE.md](LANGUAGE.md#aral-manifest-sections));
+- a property an **interface** the persona — or one of its ancestors — implements declares, directly or through the interface's `extends`.
+
+Anything else used to compile with at most a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)) and reached no target: `y: Int = 3` or `channel: Channel.Email` vanished from the JSON, YAML, TypeScript and Markdown exports alike. A property named only by an expression constraint (`budget: 5` with `constraints { budget <= 10 }`) is refused too: the constraint compared a literal with a literal and checked a value nothing reads. Whether a property is accepted depends on its **name** alone — an enum member, a type annotation or any other value changes nothing.
+
+Three names get their own fix: `model` (the host maps a model class; declare `tier`, or `provider`), and `memory`, `share`, `cache` written as a value (each is applied only in its block or call form). A member written as a property — `verify: "…"`, `skills: "…"` — is named as the member it is.
+
+A JSON or YAML document is held to the same vocabulary: a property it carries under `properties:` is read back and refused here like a `.pcl` one.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Reviewer {
+  intent: "review patches"
+  tonne: direct      // ⛔ E_SEMANTIC_138 — did you mean "tone"?
+  seniority: "lead"  // ⛔ E_SEMANTIC_138
+}
+```
+
+**Quick Fix**: Use the property that does what you meant. Free-form metadata goes in the ARAL `metadata: { … }` section, which every document export carries; a label goes in `tags { }`; a field every implementer must state belongs in an `interface` the persona implements:
+
+```pcl
+interface Staffed { seniority: String }
+
+persona Reviewer implements Staffed {
+  intent: "review patches"
+  tone: direct
+  seniority: "lead"
+}
+```
+
+**See also**: [Persona Declaration](LANGUAGE.md#persona-declaration), [E_SEMANTIC_105](#e_semantic_105-unknown-workflow-property) (the same rule for a workflow), [E_SEMANTIC_139](#e_semantic_139-unknown-team-property) and [E_SEMANTIC_140](#e_semantic_140-unknown-skill-property) (for a team and a skill), [E_SEMANTIC_104](#e_semantic_104-duplicate-declaration) (a property declared twice).
+
+---
+
+### E_SEMANTIC_139: Unknown Team Property
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A team declares a property. Reported on the property name. A team's vocabulary of properties is **empty**: a team is its clauses — `members`, `primary`, `merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic`, `timeout` — its hooks (`@beforeMerge(Cap)`) and its `risk`, and no reader (the runtime, the team document reader, any of the five targets) consumes a team property. The spelling the v1.0.0 documentation taught — `personas:`, `coordinator:`, `mergeMode:`, `config:` — compiled with a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)), and clean before that, into a team with **no members**; `name:`, `version:` and `description:` reached no export.
+
+The message names the clause an older spelling meant (`personas:` → `members: [A, B]`, `coordinator:` → `primary: A`, `mergeMode:` → `merge: debate`, `conflictOrder:` → `conflict: A > B`, `delegates:` → `delegate { }`, `weights:` → `weights { }`, `rounds:` → `merge: debate(rounds: 3)`), or the nearest clause when one is close. A JSON or YAML team document is held to the same rule at read: a key outside its schema is [E_PARSE_011](#e_parse_011-unknown-field).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona A { intent: "draft" }
+persona B { intent: "review" }
+team Review {
+  members: [A, B]
+  merge: debate
+  rounds: 2                 // ⛔ E_SEMANTIC_139 — Write merge: debate(rounds: 3)
+  description: "the board"  // ⛔ E_SEMANTIC_139
+}
+```
+
+**Quick Fix**: Write the clause that does what the property meant. A note for a reader is a `//` comment; registry metadata belongs on the personas the team names:
+
+```pcl
+persona A { intent: "draft" }
+persona B { intent: "review" }
+// The board that signs off a release.
+team Review {
+  members: [A, B]
+  merge: debate(rounds: 2)
+}
+```
+
+**See also**: [Team Declaration](LANGUAGE.md#team-declaration), [E_SEMANTIC_001](#e_semantic_001-duplicate-team-member) (a clause written twice), [E_SEMANTIC_138](#e_semantic_138-unknown-persona-property) (the same rule for a persona).
+
+---
+
+### E_SEMANTIC_140: Unknown Skill Property
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A skill declares a property other than `description`. Reported on the property name, with the nearest member when one is close. A skill is its members — `instructions`, `items`, `category`, `tools`, `dependencies`, `examples`, `constraints { }`, `verify { }` — and **one** property, `description`: the text `pcl skill export` and every document target carry. Anything else compiled with no diagnostic at all; the JSON and YAML targets wrote it as a key the skill document reader refuses ([E_PARSE_011](#e_parse_011-unknown-field)), so the export did not re-import, and the runtime, the prompt and `pcl skill export` dropped it.
+
+`name`, `version`, `author`, `license`, `compatibility`, `complexity`, `conflicts`, `metadata`, `model`, `context` and `agent` are SKILL.md frontmatter, which a `.pcl` skill has no spelling for: the message says so. A skill's name is its identifier (`python_expert` is exported as `python-expert`). A member written as a property — `verify: "…"` — is named as the member it is. `description` itself is a string literal ([E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic) otherwise), stated once ([E_SEMANTIC_104](#e_semantic_104-duplicate-declaration)), without `?` ([E_SEMANTIC_106](#e_semantic_106-modifier-refused)).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+skill Careful {
+  version: "1.0.0"     // ⛔ E_SEMANTIC_140 — SKILL.md frontmatter
+  input: CodeFile      // ⛔ E_SEMANTIC_140
+  instructions: "State what you verified."
+}
+```
+
+**Quick Fix**: Keep `description` and the members; put the rest in the SKILL.md that publishes the skill:
+
+```pcl
+skill Careful {
+  description: "Makes a persona state what it verified"
+  instructions: "State what you verified."
+}
+```
+
+**See also**: [Skill Declaration](LANGUAGE.md#skill-declaration), [E_SEMANTIC_138](#e_semantic_138-unknown-persona-property) (the same rule for a persona).
+
+---
+
+### E_SEMANTIC_141: Template Substitution Not A Name
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` / every target for a program nobody analysed
+
+**Description**: A `${…}` holds something other than a name (ADR-042 D7). A template is folded at compile time: each substitution is a constant or an enum member, bare or by path, and the text it names takes its place. Refused: a literal (`${1}`, `${"a"}`), an operator (`${A + B}`), a call (`${length(x)}`), a nested template, a runtime value (`${input}`, `${input.topic}`, `${result}`, `${iteration}`), a member read into a constant (`${Config.mode}` where `Config` is a constant), and a name that denotes a persona, a team or a type. This is the injection boundary: no runtime data is ever concatenated into a prompt's text by a template. The same code refuses a member read into a constant written as a value (`description: Config.mode`).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Router {
+  intent: `Answer about ${input.topic}`   // ⛔ E_SEMANTIC_141: a runtime value
+}
+```
+
+**Quick Fix**: Declare the text once and substitute its name — `const Topic = "billing"` then `${Topic}`. A value known only at run time is read by a workflow condition (`when:`, an `if` step), never folded into a prompt.
+
+**See also**: [Named values](LANGUAGE.md#named-values-const), [E_SEMANTIC_142](#e_semantic_142-template-value-not-scalar).
+
+---
+
+### E_SEMANTIC_142: Template Value Not Scalar
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A `${…}` names a constant whose value is a list, a mapping or `null`: none has a single text. A string interpolates as itself, a number as written (`3`, `2.5`), a boolean as `true`/`false`, a duration as `30s`.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const Channels = ["email", "sms"]
+
+persona Notifier {
+  intent: `Notify by ${Channels}`   // ⛔ E_SEMANTIC_142: a list
+}
+```
+
+**Quick Fix**: Interpolate one element, declared as its own constant: `const Primary = "email"` then `${Primary}`.
+
+---
+
+### E_SEMANTIC_143: Constant Cycle
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` / every target for a program nobody analysed
+
+**Description**: A constant reads itself, directly or through others: `A` reads `B`, which reads `A`. Reported once, at the first constant of the cycle in the file, with the cycle in order. A cycle a persona's redefinition closes — a child whose `language` reads `other`, which reads `language` — is found in that persona.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const Greeting = `Hello from ${Signature}`
+const Signature = `${Greeting}, signed`   // ⛔ E_SEMANTIC_143
+
+persona Concierge {
+  intent: Greeting
+}
+```
+
+**Quick Fix**: Write one of the constants of the cycle as a literal.
+
+---
+
+### E_SEMANTIC_144: Named Value Limit
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` / every target for a program nobody analysed
+
+**Description**: A folded value is beyond `NAMED_VALUE_LIMITS` (`src/types`): longer than 262 144 characters, or reached through a chain of more than 32 constants. A constant that cites others is an alias, and aliases amplify — ten constants that each double their predecessor are a megabyte — so the size is computed by arithmetic before any string is built, and the chain is refused before its recursion grows. It is the reason the document reader refuses YAML anchors (the "billion laughs").
+
+**Quick Fix**: Shorten the text, or stop citing the same constant several times over; write a constant deep in a long chain as a literal.
+
+---
+
+### E_SEMANTIC_145: Constant Value Not Constant
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` / every target for a program nobody analysed
+
+**Description**: A constant's value is not a constant expression (ADR-042 D1): an operator (`1 + 2`), a call, a parenthesised expression, a runtime name (`input`), or a name that denotes an enum or a declaration with no value — a persona, a team, a type. A constant names a literal, fixed at compile time.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const Budget = 1000 * 4   // ⛔ E_SEMANTIC_145: an operator
+```
+
+**Quick Fix**: Write the literal itself — a string, a number, a boolean, a duration, a template, another constant, an enum member, or a list or mapping of them. A computation lives in the project, declared with `fn` (ADR-026).
+
+---
+
+### E_SEMANTIC_146: Constant Misplaced
+
+**Severity**: Error · **Emitted by**: the parser (and `Runtime.load` / every target for an AST built by hand)
+
+**Description**: A `const` where no constant is declared — a team, a workflow, a skill, an interface or a router body — or in a form a constant does not take: a pattern (`const { a } = x`), several names in one statement (`const a = 1, b = 2`), no value (`const a`). A constant is declared at the top of a file, in a module, or in a persona body: those are units of names, and a persona's descendants are what a persona constant parameterises.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Writer { intent: "Write" }
+team Editorial {
+  members: [Writer]
+  const Rounds = 3   // ⛔ E_SEMANTIC_146: a team declares no constant
+}
+```
+
+**Quick Fix**: Move the constant to the top of the file or into a module; one name, one value.
+
+---
+
+### E_SEMANTIC_147: Persona Constant Out Of Property
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A persona constant is read outside the value of a property (ADR-042 D4.3): in a constraint, an expression constraint, an ARAL section or discriminator. A descendant may redefine a persona constant and may already replace a property whole; it may **not** remove a constraint it inherits, so a constraint that changed with a redefinition would make composition stop being monotonic. A file or module constant, which no descendant redefines, is read everywhere.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Reviewer {
+  const language = "TypeScript"
+  intent: `Review ${language} code`
+  constraints {
+    `Only review ${language} code`   // ⛔ E_SEMANTIC_147
+  }
+}
+```
+
+**Quick Fix**: Declare the value at file or module level — `const Lang = "TypeScript"` — and read that in the constraint.
+
+---
+
+### E_SEMANTIC_148: Constant Names A Word
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: A constant is named like a word some position reads bare (ADR-042 D3) — a tone, a depth, a verbosity, an output format, a context size, a tier, a risk level, a merge mode, a runtime condition name (`input`, `output`, `result`, `iteration`) or function (`length`, `isEmpty`, `isNull`, `isDefined`). `tone: formal` must stay the word `formal` whatever a file declares. The list is `BARE_WORD_VOCABULARIES` in `src/types`, one place: a word added to a vocabulary later that collides with an existing constant is this error on that file, never a silent change of meaning. The same code refuses a bare `provider:` key that is also a visible constant — `provider:` names a host registry key, never a value.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const formal = "casual"   // ⛔ E_SEMANTIC_148: a tone
+```
+
+**Quick Fix**: Name the constant otherwise (`FormalTone`); quote a provider key that collides with a constant: `provider: "anthropic"`.
 
 ---
 

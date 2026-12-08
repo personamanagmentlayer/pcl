@@ -89,12 +89,30 @@ import {
   lookupsFromProgram,
 } from '../compose/capability-desugar';
 import {
-  implementationKey,
   inheritedSources,
+  runKey,
   type CapabilityLookups,
 } from '../compose/capability-identity';
 import { assertNoRefusedForms } from '../compose/refused-forms';
 import { unwrapExports } from '../compose/loaded-program';
+import {
+  canonicalKey,
+  describePathRefusal,
+  indexProgramScopes,
+  lookupBare,
+  resolveReference,
+  splitPath,
+  type DeclarationScope,
+  type ProgramScopes,
+  type ScopedNode,
+} from '../compose/scope';
+import { resolveNamedValues } from '../compose/named-values';
+import {
+  composeFragments,
+  declaredPersonaConfig,
+  fragmentFromDeclaration,
+  outputFormatGuidance,
+} from './persona-config';
 // The leaf verifier modules, not `../verifiers`: that barrel pulls in
 // `child_process`, which the runtime entry point deliberately stays free of.
 import { createNoSecretsVerifier } from '../verifiers/no-secrets';
@@ -215,6 +233,11 @@ import {
   type WorkflowRunOptions,
 } from './workflow/executor';
 import { routerTargets, selectRoute, type RequestMetadata } from './router';
+import {
+  canonicalRouter,
+  canonicalWorkflow,
+  type ReferenceResolver,
+} from './workflow/canonical-references';
 import { skillItemName, workflowChildExpressions } from '../ast';
 import {
   HookRunner,
@@ -396,6 +419,24 @@ export interface PersonaState {
   readonly stats: PersonaStats;
 }
 
+/** One constant of a persona, as `explain` states it (ADR-042 D4). */
+export interface PersonaConstantBinding {
+  readonly name: string;
+  /** The folded value, as PCL source. */
+  readonly value: string;
+  /** The ancestor that declared it, or null for the persona's own. */
+  readonly from: string | null;
+}
+
+/** A property folded from named values (ADR-042 D9). */
+export interface FoldedProperty {
+  readonly property: string;
+  /** The value as written: `` `Review ${language} code` ``. */
+  readonly source: string;
+  /** What it read: `language = "Python" (PythonReviewer)`. */
+  readonly bindings: readonly string[];
+}
+
 export interface PersonaConfig {
   readonly intent: string;
   readonly tone: Tone;
@@ -460,6 +501,17 @@ export interface PersonaConfig {
    * has to be able to tell which one put a constraint there.
    */
   readonly inheritedFrom: readonly string[];
+  /**
+   * The persona's constants (ADR-042 D4), each as its folded PCL source,
+   * with the ancestor that declared it (null for its own). What `explain`
+   * states: a value whose origin cannot be read is not readable.
+   */
+  readonly constants?: readonly PersonaConstantBinding[];
+  /**
+   * Each property whose value was folded from a template or a constant, with
+   * its source and every named value it read (ADR-042 D9).
+   */
+  readonly foldedProperties?: readonly FoldedProperty[];
   /**
    * `instructions` of each composed fragment, attributed (ADR-009 D3).
    *
@@ -1596,73 +1648,6 @@ const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
   approvals: null,
 };
 
-/**
- * Reads a `constraints { }` block, whether it sits in a persona or in a skill.
- *
- * One reader, because it is one block with one meaning (ADR-009 D3). An
- * expression constraint is decided by the analyzer against the declared value,
- * not by the model, so it contributes no prompt text.
- */
-function constraintsFromBlock(
-  block: AST.ConstraintBlock,
-  from: string | null
-): PersonaConstraint[] {
-  return block.items
-    .filter(
-      (item) =>
-        item.kind === 'StringConstraint' || item.kind === 'BoundConstraint'
-    )
-    .map((item) => ({
-      text: (item as { value: string }).value,
-      contract:
-        item.kind === 'BoundConstraint'
-          ? (item as { contract: AST.Identifier }).contract.name
-          : null,
-      from,
-      kind: 'rule' as const,
-    }));
-}
-
-/** Reads a skill declaration as the fragment `requires(...)` will compose. */
-function fragmentFromDeclaration(
-  decl: AST.SkillDeclaration,
-  name: string
-): SkillFragment {
-  let instructions: string | null = null;
-  const items: string[] = [];
-  const constraints: PersonaConstraint[] = [];
-  const verify: PersonaContractBinding[] = [];
-  const tools: string[] = [];
-
-  for (const member of decl.body.members) {
-    switch (member.kind) {
-      case 'SkillInstructionsDeclaration':
-        instructions = member.instructions.value;
-        break;
-      case 'SkillItemsDeclaration':
-        items.push(...member.items.map((item) => item.value));
-        break;
-      case 'SkillToolsDeclaration':
-        tools.push(...member.tools.map((tool) => tool.value));
-        break;
-      case 'ConstraintBlock':
-        constraints.push(...constraintsFromBlock(member, name));
-        break;
-      case 'PersonaVerifyDeclaration':
-        verify.push(
-          ...member.bindings.map((binding) => ({
-            name: binding.name.name,
-            verifier: binding.verifier.value,
-            from: name,
-          }))
-        );
-        break;
-    }
-  }
-
-  return { name, instructions, items, constraints, verify, tools };
-}
-
 /** A member's response as the shared merge rules read it (`./merge`). */
 function asMergeCandidate(response: Response): MergeCandidate {
   return {
@@ -1736,6 +1721,11 @@ function buildManifestContracts(
  * API that unlocks, and this is not one.
  */
 const BUILDING = new WeakSet<object>();
+
+/** The canonical key of `name` declared in the module path `namespace`. */
+function keyIn(namespace: string, name: string): string {
+  return namespace === '' ? name : `${namespace}::${name}`;
+}
 
 /** Runs `body` with `target` inside its build window, then closes it. */
 function asRuntime<T>(target: object, body: () => T): T {
@@ -3339,29 +3329,9 @@ export class PersonaInstance {
       );
     }
 
-    // Add output format guidance
-    if (config.outputFormat !== 'prose') {
-      const formatGuidance: Partial<Record<OutputFormat, string>> = {
-        markdown: 'Format your response using Markdown syntax.',
-        json: 'Format your response as valid JSON.',
-        yaml: 'Format your response as valid YAML.',
-        code: 'Format your response as code.',
-        table: 'Format your response as a table.',
-        RFC: 'Format your response as an RFC document.',
-        PRD: 'Format your response as a Product Requirements Document.',
-        ADR: 'Format your response as an Architecture Decision Record.',
-        C4: 'Format your response as a C4 architecture diagram description.',
-        mermaid: 'Format your response as a Mermaid diagram.',
-        plantuml: 'Format your response as a PlantUML diagram.',
-        openapi: 'Format your response as an OpenAPI specification.',
-        executive: 'Format your response as an executive summary.',
-        minimal: 'Format your response in minimal style.',
-      };
-      const guidance = formatGuidance[config.outputFormat];
-      if (guidance) {
-        parts.push(guidance);
-      }
-    }
+    // Output format guidance — the sentence the prompt target writes too.
+    const formatLine = outputFormatGuidance(config.outputFormat);
+    if (formatLine !== null) parts.push(formatLine);
 
     return parts.join('\n\n');
   }
@@ -5734,6 +5704,16 @@ export class Runtime {
   /** Routers, beside the workflows, loaded from the program (ADR-018 D8). */
   private readonly routerDeclarations: Map<string, AST.RouterDeclaration> =
     new Map();
+  /**
+   * Each workflow and router as it executes: every name it runs resolved to
+   * its key where the declaration is written (ADR-041 D4). The declarations
+   * above stay as written, for whoever reads them back.
+   */
+  private readonly executableWorkflows = new Map<
+    string,
+    AST.WorkflowDeclaration
+  >();
+  private readonly executableRouters = new Map<string, AST.RouterDeclaration>();
   /** The lifecycle hooks of every loaded entity (ADR-027). */
   private readonly hookRunner = new HookRunner((event) => this.emit(event));
   /**
@@ -5767,6 +5747,16 @@ export class Runtime {
     string,
     AST.CapabilityDeclaration
   > = new Map();
+  /**
+   * The key each declaration above is held under — its run key, what its
+   * handler is fetched by. The inverse of `capabilityDeclarations`, kept with
+   * it: a grant resolved to a declaration must run that declaration's key,
+   * not the spelling it was granted under.
+   */
+  private readonly capabilityRunKeys = new Map<
+    AST.CapabilityDeclaration,
+    string
+  >();
 
   /**
    * Every interface of the loaded program, by qualified name and by bare
@@ -5807,6 +5797,29 @@ export class Runtime {
   private readonly tokenBudgetTracker: TokenBudget;
   private readonly personaSources: Map<string, AST.PersonaDeclaration> =
     new Map();
+  /** The key each persona source was recorded under. */
+  private readonly personaSourceKeys = new WeakMap<
+    AST.PersonaDeclaration,
+    string
+  >();
+  /**
+   * Every declaration of every loaded program by canonical key, with whether
+   * its module exports it: what {@link resolveKey} reads (ADR-041 D4).
+   */
+  private readonly scopeEntries = new Map<
+    string,
+    {
+      /** The module path holding it, '' at the top level. */
+      readonly parent: string;
+      /** Its name there — an owned capability key keeps its `Owner::`. */
+      readonly name: string;
+      readonly exported: boolean;
+      readonly module: boolean;
+    }
+  >();
+  private readonly scopeViews = new Map<string, DeclarationScope<string>>();
+  /** Names per module path, rebuilt after a load changes the entries. */
+  private scopeNames: Map<string, string[]> | null = null;
   /**
    * Personas the program being loaded re-declares, while {@link load} runs.
    *
@@ -5967,17 +5980,34 @@ export class Runtime {
     );
     if (structural.length > 0) {
       throw new WorkflowConfigurationError(
-        'The program carries `fn` declarations that are not capability signatures: ' +
+        'The program carries capability declarations whose shapes cannot be built: ' +
           structural
             .map((problem) => `"${problem.name}" (${problem.kind})`)
             .join(', ') +
-          '. Run `pcl check` on the file for the full diagnostics (E_SEMANTIC_060…065, 133).'
+          '. Run `pcl check` on the file for the full diagnostics (E_SEMANTIC_043, 060…065, 133).'
       );
     }
     // `export` is a visibility: what it carries is loaded as itself (ADR-035).
     // Every collector below walks bare declarations, and none of them looked
     // inside the wrapper — `export persona P` checked and was never loaded.
-    const program = unwrapExports(desugared);
+    // Every named value reaches the runtime as the literal it names — a
+    // constant, a template, `Channel.Email` (ADR-042 D5): the evaluator and
+    // the prompt builder see no declaration to read one from. A program that
+    // skipped analysis and carries a cycle, a value past the bound or a name
+    // that names nothing is refused here, whole, before anything is loaded.
+    const program = resolveNamedValues(unwrapExports(desugared));
+
+    // One name, one declaration per scope, a module included (ADR-041 D5):
+    // a reopened module used to load as one of its copies, in silence, and a
+    // module sharing a persona's name made `Name::tool` designate either.
+    const scopes = indexProgramScopes(program.statements);
+    const clash = scopes.moduleClashes[0];
+    if (clash !== undefined) {
+      throw new WorkflowConfigurationError(
+        `The program declares "${clash.key}" twice in one scope, a module among them (E_SEMANTIC_104): ` +
+          'a module is not reopened, and does not share its name with another declaration of its scope.'
+      );
+    }
 
     // A program re-declaring a locked persona, or a team a locked member
     // seals, is refused **before** anything is collected or loaded (ADR-016
@@ -5995,6 +6025,11 @@ export class Runtime {
       }
     }
     this.assertAutonomyKeys(program.statements);
+
+    // What the scope rule reads (ADR-041 D4): every declaration by canonical
+    // key, whether a module exports it. Recorded before any reference of the
+    // program is resolved, so declaration order never decides a resolution.
+    this.registerScopes(scopes);
 
     // Fragments first, in a pass of their own: `requires(...)` must resolve
     // whatever the declaration order in the file is. A forward reference that
@@ -6042,7 +6077,7 @@ export class Runtime {
         );
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         names.push(
           ...this.personaSourceNames(
             module.body,
@@ -6068,7 +6103,7 @@ export class Runtime {
         );
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         names.push(
           ...this.teamSourceNames(
             module.body,
@@ -6155,9 +6190,10 @@ export class Runtime {
         const name =
           namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
         this.personaSources.set(name, decl);
+        this.personaSourceKeys.set(decl, name);
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         this.collectPersonaSources(
           module.body,
           namespace === '' ? name : `${namespace}::${name}`
@@ -6184,10 +6220,123 @@ export class Runtime {
    * of ancestors and building one cannot disagree about which parent is meant.
    */
   private resolvePersonaKey(name: string, namespace: string): string | null {
-    const qualified = namespace === '' ? name : `${namespace}::${name}`;
-    for (const candidate of [qualified, name]) {
-      if (this.personaSources.has(candidate)) return candidate;
-      if (this.personaDeclarations.has(candidate)) return candidate;
+    return this.resolveKey(
+      name,
+      namespace,
+      (key) => this.personaSources.has(key) || this.personaDeclarations.has(key)
+    );
+  }
+
+  /**
+   * Records what the scope rule reads of a program being loaded: each
+   * declaration by canonical key, and whether its module exports it. The
+   * entries of earlier programs stay — a persona may extend one loaded
+   * before — and a re-declaration replaces its own key.
+   */
+  private registerScopes(scopes: ProgramScopes): void {
+    const record = (scope: DeclarationScope<ScopedNode>): void => {
+      for (const name of scope.names()) {
+        const entry = scope.own(name)!;
+        this.scopeEntries.set(canonicalKey(scope, name), {
+          parent: scope.path.join('::'),
+          name,
+          exported: entry.exported,
+          module: entry.module !== null,
+        });
+        if (entry.module) record(entry.module);
+      }
+    };
+    record(scopes.file);
+    this.scopeNames = null;
+  }
+
+  /**
+   * A module path of this runtime as the shared resolver reads it (ADR-041
+   * D4). The file scope also holds what a host registered one declaration at
+   * a time — a persona with no program is a top-level name. Cached per path:
+   * the resolver compares scopes by identity.
+   */
+  private scopeView(path: readonly string[]): DeclarationScope<string> {
+    const id = path.join('::');
+    const known = this.scopeViews.get(id);
+    if (known) return known;
+    const view: DeclarationScope<string> = {
+      parent: path.length === 0 ? null : this.scopeView(path.slice(0, -1)),
+      path,
+      own: (name) => {
+        const key = canonicalKey({ path }, name);
+        const entry = this.scopeEntries.get(key);
+        if (entry) {
+          return {
+            name,
+            declaration: key,
+            exported: entry.exported,
+            module: entry.module ? this.scopeView([...path, name]) : null,
+          };
+        }
+        return path.length === 0 && this.hasLoadedKey(key)
+          ? { name, declaration: key, exported: true, module: null }
+          : undefined;
+      },
+      names: () => this.namesIn(id),
+    };
+    this.scopeViews.set(id, view);
+    return view;
+  }
+
+  /** Names declared directly in the module `id` ('' for the top level). */
+  private namesIn(id: string): readonly string[] {
+    if (this.scopeNames === null) {
+      const names = new Map<string, string[]>();
+      for (const entry of this.scopeEntries.values()) {
+        const list = names.get(entry.parent) ?? [];
+        list.push(entry.name);
+        names.set(entry.parent, list);
+      }
+      this.scopeNames = names;
+    }
+    return this.scopeNames.get(id) ?? [];
+  }
+
+  /** A declaration this runtime holds under `key`, by any route. */
+  private hasLoadedKey(key: string): boolean {
+    return (
+      this.personaSources.has(key) ||
+      this.personaDeclarations.has(key) ||
+      this.personas.has(key) ||
+      this.teams.has(key) ||
+      this.workflowDeclarations.has(key) ||
+      this.routerDeclarations.has(key) ||
+      this.skillFragments.has(key) ||
+      this.capabilityDeclarations.has(key) ||
+      this.interfaceDeclarations.has(key)
+    );
+  }
+
+  /**
+   * The canonical key `written` designates from inside `namespace`, by the
+   * one scope rule (ADR-041 D3), when `holds` has it; null for a name this
+   * runtime does not know or one of another kind. A path that does not
+   * resolve past its head fails the load, with the analyzer's code
+   * (E_SEMANTIC_137): an AST nobody analysed is refused, never guessed at.
+   */
+  private resolveKey(
+    written: string,
+    namespace: string,
+    holds: (key: string) => boolean,
+    /** False where `written` may be no reference at all: a composed step. */
+    refuse = true
+  ): string | null {
+    const resolved = resolveReference(
+      this.scopeView(namespace === '' ? [] : splitPath(namespace)),
+      written
+    );
+    if (resolved.ok) return holds(resolved.key) ? resolved.key : null;
+    const refusal = describePathRefusal(resolved);
+    if (refusal !== null && refuse) {
+      throw new WorkflowConfigurationError(
+        `${refusal.message} (${refusal.code}). ${refusal.suggestion}`
+      );
     }
     return null;
   }
@@ -6204,6 +6353,12 @@ export class Runtime {
     );
   }
 
+  /** The module a persona source is declared in, or null when it has no source. */
+  private namespaceOfSource(decl: AST.PersonaDeclaration): string | null {
+    const key = this.personaSourceKeys.get(decl);
+    return key === undefined ? null : key.split('::').slice(0, -1).join('::');
+  }
+
   /** Registers every `skill { }` in a run of statements, modules included. */
   private collectFragments(
     statements: readonly AST.Statement[],
@@ -6217,7 +6372,7 @@ export class Runtime {
         this.skillFragments.set(name, fragmentFromDeclaration(decl, name));
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         this.collectFragments(
           module.body,
           namespace === '' ? name : `${namespace}::${name}`
@@ -6236,12 +6391,14 @@ export class Runtime {
         const decl = stmt as AST.CapabilityDeclaration;
         // By implementation key: `Searchable::search` and its override
         // `Archivist::search` are two declarations (ADR-040).
-        const key = implementationKey(decl);
-        const name = namespace === '' ? key : `${namespace}::${key}`;
+        const name = runKey(namespace === '' ? [] : splitPath(namespace), decl);
+        const replaced = this.capabilityDeclarations.get(name);
+        if (replaced) this.capabilityRunKeys.delete(replaced);
         this.capabilityDeclarations.set(name, decl);
+        this.capabilityRunKeys.set(decl, name);
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         this.collectCapabilities(
           module.body,
           namespace === '' ? name : `${namespace}::${name}`
@@ -6265,9 +6422,9 @@ export class Runtime {
     for (const stmt of statements) {
       if (stmt.kind === 'InterfaceDeclaration') {
         const decl = stmt as AST.InterfaceDeclaration;
-        if (this.interfaceDeclarations.has(decl.id.name)) {
-          replaced.push(decl.id.name);
-        }
+        const key =
+          namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        if (this.interfaceDeclarations.has(key)) replaced.push(key);
         this.installInterface(
           decl,
           lookups.interfaceCapabilities(decl),
@@ -6275,7 +6432,7 @@ export class Runtime {
         );
       } else if (stmt.kind === 'ModuleDeclaration') {
         const module = stmt as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         replaced.push(
           ...this.collectInterfaces(
             module.body,
@@ -6294,10 +6451,12 @@ export class Runtime {
     namespace: string
   ): void {
     this.interfaceCapabilitySets.set(decl, capabilities);
-    this.interfaceDeclarations.set(decl.id.name, decl);
-    if (namespace !== '') {
-      this.interfaceDeclarations.set(`${namespace}::${decl.id.name}`, decl);
-    }
+    // Under its canonical key only (ADR-041 D4): a module's interface also
+    // stored under its bare name overwrote a top-level one of that name.
+    this.interfaceDeclarations.set(
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`,
+      decl
+    );
   }
 
   /**
@@ -6344,48 +6503,66 @@ export class Runtime {
         this.capabilityLookups(namespace)
       ).some(
         (source) =>
-          source.kind === 'InterfaceDeclaration' && wanted.has(source.id.name)
+          source.kind === 'InterfaceDeclaration' &&
+          this.interfaceKeysOf(source).some((key) => wanted.has(key))
       );
       if (reaches) found.push({ name, decl });
     }
     return found;
   }
 
-  /** Drops the loaded `fn`s of every interface a program re-declares. */
+  /** The canonical keys an installed interface declaration is held under. */
+  private interfaceKeysOf(decl: AST.InterfaceDeclaration): readonly string[] {
+    const keys: string[] = [];
+    for (const [key, installed] of this.interfaceDeclarations) {
+      if (installed === decl) keys.push(key);
+    }
+    return keys;
+  }
+
+  /**
+   * Drops the loaded `fn`s of every interface a program re-declares — by the
+   * interface's canonical key, so re-declaring `Searchable` at the top level
+   * leaves `Review::Searchable`'s alone (ADR-041 D4).
+   */
   private forgetInterfaceCapabilities(
     statements: readonly AST.Statement[]
   ): void {
-    const redeclared = new Set<string>();
-    const walk = (list: readonly AST.Statement[]): void => {
+    const redeclared: string[] = [];
+    const walk = (list: readonly AST.Statement[], namespace: string): void => {
       for (const stmt of list) {
         if (stmt.kind === 'InterfaceDeclaration') {
-          redeclared.add((stmt as AST.InterfaceDeclaration).id.name);
+          const name = (stmt as AST.InterfaceDeclaration).id.name;
+          redeclared.push(namespace === '' ? name : `${namespace}::${name}`);
         } else if (stmt.kind === 'ModuleDeclaration') {
-          walk((stmt as AST.ModuleDeclaration).body);
+          const name = (stmt as AST.ModuleDeclaration).id.name;
+          walk(
+            (stmt as AST.ModuleDeclaration).body,
+            namespace === '' ? name : `${namespace}::${name}`
+          );
         }
       }
     };
-    walk(statements);
-    if (redeclared.size === 0) return;
+    walk(statements, '');
+    if (redeclared.length === 0) return;
     for (const [key, capability] of [...this.capabilityDeclarations]) {
-      const origin = capability.origin;
-      if (origin.kind === 'interface' && redeclared.has(origin.name.name)) {
+      if (capability.origin.kind !== 'interface') continue;
+      if (redeclared.some((owner) => key.startsWith(`${owner}::`))) {
         this.capabilityDeclarations.delete(key);
+        this.capabilityRunKeys.delete(capability);
       }
     }
   }
 
-  /** `implements <name>` / `extends <name>`: the module first, then the top level. */
+  /** `implements <name>` / `extends <name>`, by the scope rule (ADR-041 D3). */
   private resolveInterface(
     name: string,
     namespace: string
   ): AST.InterfaceDeclaration | null {
-    const qualified = namespace === '' ? name : `${namespace}::${name}`;
-    return (
-      this.interfaceDeclarations.get(qualified) ??
-      this.interfaceDeclarations.get(name) ??
-      null
+    const key = this.resolveKey(name, namespace, (found) =>
+      this.interfaceDeclarations.has(found)
     );
+    return key === null ? null : this.interfaceDeclarations.get(key)!;
   }
 
   /**
@@ -6414,12 +6591,27 @@ export class Runtime {
    * holds, as a persona of `namespace` names them.
    */
   private capabilityLookups(namespace: string): CapabilityLookups {
+    // Each name resolves where the declaration that writes it sits: an
+    // ancestor declared in another module names its own parent from there
+    // (ADR-041 D3), not from the child's module.
+    const from = (decl: AST.PersonaDeclaration | AST.InterfaceDeclaration) =>
+      this.namespaceOfDeclaration(decl) ?? namespace;
     return {
-      persona: (name) => this.resolvePersonaDeclaration(name, namespace),
-      interface: (name) => this.resolveInterface(name, namespace),
+      persona: (name, decl) => this.resolvePersonaDeclaration(name, from(decl)),
+      interface: (name, decl) => this.resolveInterface(name, from(decl)),
       interfaceCapabilities: (decl) => this.loadedInterfaceCapabilities(decl),
-      capability: (key) => this.resolveCapability(key, namespace),
+      capability: (key, decl) => this.resolveCapability(key, from(decl)),
+      capabilityKey: (decl) => this.capabilityRunKeys.get(decl) ?? null,
     };
+  }
+
+  /** The module a loaded persona or interface declaration sits in, if known. */
+  private namespaceOfDeclaration(
+    decl: AST.PersonaDeclaration | AST.InterfaceDeclaration
+  ): string | null {
+    if (decl.kind === 'PersonaDeclaration') return this.namespaceOfSource(decl);
+    const key = this.interfaceKeysOf(decl)[0];
+    return key === undefined ? null : key.split('::').slice(0, -1).join('::');
   }
 
   /**
@@ -6443,25 +6635,32 @@ export class Runtime {
           : loaded.interfaceCapabilities(decl),
       capability: (key, from) =>
         local.capability(key, from) ?? loaded.capability(key, from),
+      capabilityKey: (decl) =>
+        local.capabilityKey(decl) ?? loaded.capabilityKey(decl),
     };
   }
 
-  /** Resolves one `capabilities: [...]` entry: the module first, then the top level. */
+  /**
+   * Resolves one `capabilities: [...]` entry by the scope rule (ADR-041 D3):
+   * a path through modules, or an owned key `Owner::name` (ADR-040) in the
+   * nearest scope that declares it.
+   */
   private resolveCapability(
     name: string,
     namespace: string
   ): AST.CapabilityDeclaration | null {
-    const qualified = namespace === '' ? name : `${namespace}::${name}`;
-    return (
-      this.capabilityDeclarations.get(qualified) ??
-      this.capabilityDeclarations.get(name) ??
-      null
+    const key = this.resolveKey(name, namespace, (found) =>
+      this.capabilityDeclarations.has(found)
     );
+    return key === null ? null : this.capabilityDeclarations.get(key)!;
   }
 
   /** What the loaded program declares a capability to be, by qualified name. */
   getCapabilityDeclaration(name: string): AST.CapabilityDeclaration | null {
-    return this.resolveCapability(name, '');
+    // A host selects any loaded declaration by its key, exported or not:
+    // visibility organises source references, it is not access control
+    // (ADR-041 D2).
+    return this.capabilityDeclarations.get(name) ?? null;
   }
 
   /**
@@ -6543,113 +6742,20 @@ export class Runtime {
     name: string,
     namespace: string
   ): SkillFragment | null {
-    const qualified = namespace === '' ? name : `${namespace}::${name}`;
-    return (
-      this.skillFragments.get(qualified) ??
-      this.skillFragments.get(name) ??
-      this.config.skills?.get(name) ??
-      null
+    const key = this.resolveKey(name, namespace, (found) =>
+      this.skillFragments.has(found)
     );
+    return key !== null
+      ? this.skillFragments.get(key)!
+      : (this.config.skills?.get(name) ?? null);
   }
 
   /** Names of the fragments available to `requires(...)`, program then host. */
   getSkillFragment(name: string): SkillFragment | null {
-    return this.resolveFragment(name, '');
-  }
-
-  /**
-   * Unions the fragments a persona requires into its configuration
-   * (ADR-009 D4).
-   *
-   * Monotonic on checks: a fragment can add a contract binding, never replace
-   * one. Two different verifiers under one contract name is a conflict PCL can
-   * decide, so it is refused (D5) rather than resolved by declaration order —
-   * "last one wins" is how a check quietly stops being the check that runs.
-   */
-  private composeFragments(
-    personaName: string,
-    namespace: string,
-    config: Partial<PersonaConfig>,
-    effective: EffectivePersona
-  ): Partial<PersonaConfig> {
-    if (effective.requires.length === 0) return config;
-
-    const composedFrom: string[] = [];
-    const fragmentInstructions: FragmentInstruction[] = [];
-    const skills: string[] = [...(config.skills ?? [])];
-    const constraints: PersonaConstraint[] = [...(config.constraints ?? [])];
-    const bindings = new Map<string, PersonaContractBinding>();
-    for (const own of config.verify ?? []) {
-      bindings.set(own.name, { ...own, from: own.from ?? null });
-    }
-
-    // The effective fragments: a parent's `requires(...)` is inherited
-    // (ADR-010 D4). Safe by ADR-009 D4 — composition is monotonic on checks, so
-    // an inherited fragment can only make this persona more constrained.
-    for (const entry of effective.requires) {
-      const reference = entry.reference;
-      const name = reference.typeName.parts.map((part) => part.name).join('::');
-
-      const fragment = this.resolveFragment(name, namespace);
-      if (!fragment) {
-        // Fail closed: a `requires` that resolved to nothing would be a
-        // persona composed of nothing, reported as composed.
-        const known = [
-          ...this.skillFragments.keys(),
-          ...(this.config.skills?.keys() ?? []),
-        ];
-        throw new WorkflowConfigurationError(
-          `Persona "${personaName}" requires skill "${name}", which is not declared in the program and was not supplied as RuntimeConfig.skills. ` +
-            (known.length > 0
-              ? `Available fragments: ${known.join(', ')}.`
-              : 'No skill fragment is available.')
-        );
-      }
-
-      // `requires(A, A)` composes A once: the second mention adds nothing, and
-      // duplicating its constraints would double every prompt line.
-      if (composedFrom.includes(fragment.name)) continue;
-      composedFrom.push(fragment.name);
-
-      if (fragment.instructions !== null) {
-        fragmentInstructions.push({
-          from: fragment.name,
-          text: fragment.instructions,
-        });
-      }
-      for (const item of fragment.items) {
-        if (!skills.includes(item)) skills.push(item);
-      }
-      constraints.push(
-        ...fragment.constraints.map((constraint) => ({
-          ...constraint,
-          from: fragment.name,
-        }))
-      );
-
-      for (const binding of fragment.verify) {
-        const existing = bindings.get(binding.name);
-        if (existing && existing.verifier !== binding.verifier) {
-          throw new WorkflowConfigurationError(
-            `Persona "${personaName}" cannot compose "${fragment.name}": contract "${binding.name}" is already bound to verifier "${existing.verifier}" ` +
-              `${existing.from === null || existing.from === undefined ? 'by the persona itself' : `by "${existing.from}"`}, and "${fragment.name}" binds it to "${binding.verifier}". ` +
-              `Rename one of the contracts, or require only one of the two fragments — a composed persona never keeps one of two checks silently (E_SEMANTIC_028).`
-          );
-        }
-        if (!existing) bindings.set(binding.name, { ...binding });
-      }
-
-      this.assertFragmentToolsAllowed(personaName, fragment, config);
-    }
-
-    return {
-      ...config,
-      skills,
-      constraints,
-      verify: [...bindings.values()],
-      composedFrom,
-      fragmentInstructions,
-    };
+    // By key, exported or not (ADR-041 D2), then the host's own.
+    return (
+      this.skillFragments.get(name) ?? this.config.skills?.get(name) ?? null
+    );
   }
 
   /**
@@ -6734,7 +6840,7 @@ export class Runtime {
     }
 
     const fusion = block.fuse!;
-    const judgeName =
+    const written =
       fusion.kind === 'PersonaFusionJudge'
         ? fusion.judge.typeName.parts.map((part) => part.name).join('::')
         : null;
@@ -6742,9 +6848,18 @@ export class Runtime {
     // Refused at load rather than at the fusion that would have needed it: a
     // judge the runtime cannot find is a persona that cannot answer, and
     // discovering that after N model calls would waste every one of them.
-    if (judgeName !== null && !this.resolvePersonaDeclaration(judgeName, '')) {
+    // Resolved where the persona is declared, and run under its key: a judge
+    // named bare inside module Review is `Review::Judge` (ADR-041 D3).
+    const judgeName =
+      written === null
+        ? null
+        : this.resolvePersonaKey(
+            written,
+            name.split('::').slice(0, -1).join('::')
+          );
+    if (written !== null && judgeName === null) {
       throw new WorkflowConfigurationError(
-        `Persona "${name}" fuses with judge "${judgeName}", which the program does not declare and the runtime has not loaded (E_SEMANTIC_040)`
+        `Persona "${name}" fuses with judge "${written}", which the program does not declare and the runtime has not loaded (E_SEMANTIC_040)`
       );
     }
 
@@ -7070,27 +7185,6 @@ export class Runtime {
    * alternative — running it without the tool it says it needs — never happens
    * unannounced.
    */
-  private assertFragmentToolsAllowed(
-    personaName: string,
-    fragment: SkillFragment,
-    config: Partial<PersonaConfig>
-  ): void {
-    const policy = config.manifestPolicy?.toolPolicy;
-    if (!policy || fragment.tools.length === 0) return;
-
-    for (const tool of fragment.tools) {
-      const denied = policy.denylist.includes(tool);
-      const outside =
-        policy.allowlist !== null && !policy.allowlist.includes(tool);
-      if (denied || outside) {
-        throw new WorkflowConfigurationError(
-          `Persona "${personaName}" cannot compose "${fragment.name}": the fragment declares tool "${tool}", which the persona's tool policy ${denied ? 'denies' : 'does not allow'}. ` +
-            `Composition never widens a tool policy: allow the tool on "${personaName}" if it should have it, or drop the fragment.`
-        );
-      }
-    }
-  }
-
   /**
    * Loads a run of statements, prefixing declared names with `namespace`.
    *
@@ -7104,11 +7198,37 @@ export class Runtime {
     statements: readonly AST.Statement[],
     namespace: string
   ): void {
+    // Personas first, every module included, then what names them: a team
+    // declared above the module holding its members — or above `Top`, from
+    // inside a module — would otherwise be built before its members exist.
+    // Declaration order never decides a resolution (ADR-041 D10).
+    this.loadPersonas(statements, namespace);
+    this.loadGroups(statements, namespace);
+  }
+
+  private loadPersonas(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
+    for (const stmt of statements) {
+      if (stmt.kind === 'PersonaDeclaration') {
+        this.loadPersona(stmt as AST.PersonaDeclaration, namespace);
+      } else if (stmt.kind === 'ModuleDeclaration') {
+        const name = (stmt as AST.ModuleDeclaration).id.name;
+        this.loadPersonas(
+          (stmt as AST.ModuleDeclaration).body,
+          namespace === '' ? name : `${namespace}::${name}`
+        );
+      }
+    }
+  }
+
+  private loadGroups(
+    statements: readonly AST.Statement[],
+    namespace: string
+  ): void {
     for (const stmt of statements) {
       switch (stmt.kind) {
-        case 'PersonaDeclaration':
-          this.loadPersona(stmt as AST.PersonaDeclaration, namespace);
-          break;
         case 'TeamDeclaration':
           this.loadTeam(stmt as AST.TeamDeclaration, namespace);
           break;
@@ -7120,8 +7240,8 @@ export class Runtime {
           break;
         case 'ModuleDeclaration': {
           const module = stmt as AST.ModuleDeclaration;
-          const name = module.id.parts.map((p) => p.name).join('::');
-          this.loadStatements(
+          const name = module.id.name;
+          this.loadGroups(
             module.body,
             namespace === '' ? name : `${namespace}::${name}`
           );
@@ -7330,7 +7450,9 @@ export class Runtime {
     routerName: string,
     metadata: MessageMetadata = {}
   ): Result<RoutingDecision, Error> {
-    const declaration = this.routerDeclarations.get(routerName);
+    // The executable copy: its targets are keys, resolved where the router
+    // is declared (ADR-041 D3).
+    const declaration = this.executableRouters.get(routerName);
     if (!declaration) {
       const known = [...this.routerDeclarations.keys()];
       return Err(
@@ -7528,7 +7650,7 @@ export class Runtime {
   ): Promise<Result<unknown, Error>> {
     const declaration =
       typeof workflow === 'string'
-        ? this.workflowDeclarations.get(workflow)
+        ? this.executableWorkflows.get(workflow)
         : workflow;
     if (!declaration) {
       return Err(
@@ -7536,7 +7658,9 @@ export class Runtime {
       );
     }
     // A declaration handed in directly never went through `load` or
-    // `saveWorkflow`: it is held to the same rule (ADR-039 D6).
+    // `saveWorkflow`: it is held to the same rules (ADR-039 D6), and its
+    // names resolve from the top level, as a saved workflow's do (ADR-041).
+    let executable = declaration;
     if (typeof workflow !== 'string') {
       try {
         assertNoRefusedForms(
@@ -7544,6 +7668,7 @@ export class Runtime {
           'Runtime.runWorkflow',
           (message) => new WorkflowConfigurationError(message)
         );
+        executable = canonicalWorkflow(declaration, this.referenceResolver(''));
       } catch (error) {
         return Err(error as WorkflowConfigurationError);
       }
@@ -7586,7 +7711,7 @@ export class Runtime {
 
     try {
       return await executor.execute(
-        declaration,
+        executable,
         input,
         // A **copy** of the cast, fixed at the start of the run (ADR-008 D4).
         // Handed the live maps, a hot swap halfway through would give the
@@ -7597,10 +7722,10 @@ export class Runtime {
         new Map(this.teams),
         {
           ...options,
-          workflows: options.workflows ?? this.workflowDeclarations,
+          workflows: options.workflows ?? this.executableWorkflows,
           // A copy, for the reason the cast is one: a `route(R)` step must
           // dispatch through the table the run started with (ADR-019 D2).
-          routers: options.routers ?? new Map(this.routerDeclarations),
+          routers: options.routers ?? new Map(this.executableRouters),
           // Parallel branches journal in branch order (ADR-020 D1).
           session: options.session ?? this.session,
         }
@@ -7724,6 +7849,7 @@ export class Runtime {
     this.personaSources.clear();
     this.skillFragments.clear();
     this.capabilityDeclarations.clear();
+    this.capabilityRunKeys.clear();
     this.interfaceDeclarations.clear();
     this.spawnedCounts.clear();
     this.breakpoints.clear();
@@ -7798,11 +7924,23 @@ export class Runtime {
     this.assertSignature(name, decl, effective);
     this.assertAuditApplicable(name, decl, effective);
 
-    const config = this.composeFragments(
+    const config = composeFragments(
       name,
-      namespace,
-      this.extractPersonaConfig(decl, effective),
-      effective
+      declaredPersonaConfig(decl, effective),
+      effective,
+      {
+        // Where the clause was written: an inherited `requires(Careful)`
+        // names its ancestor's module's Careful (ADR-041 D3).
+        resolve: (fragment, entry) =>
+          this.resolveFragment(
+            fragment,
+            this.namespaceOfSource(entry.declaredBy) ?? namespace
+          ),
+        known: () => [
+          ...this.skillFragments.keys(),
+          ...(this.config.skills?.keys() ?? []),
+        ],
+      }
     );
 
     // Every contract an ancestor binds is bound here, by this persona or by a
@@ -8717,7 +8855,7 @@ export class Runtime {
         }
       }
       if (expr.kind === 'WorkflowRouteExpr') {
-        const router = this.routerDeclarations.get(expr.router.name);
+        const router = this.executableRouters.get(expr.router.name);
         if (router) names.push(...routerTargets(router));
       }
       workflowChildExpressions(expr).forEach(visit);
@@ -8740,7 +8878,7 @@ export class Runtime {
       else if (this.teams.has(name))
         personas.push(...this.teamPersonaNames(name));
       else {
-        const nested = this.workflowDeclarations.get(name);
+        const nested = this.executableWorkflows.get(name);
         if (nested)
           personas.push(...this.workflowPersonaNames(nested, visiting));
       }
@@ -8759,7 +8897,7 @@ export class Runtime {
     for (const statement of statements) {
       if (statement.kind === 'ModuleDeclaration') {
         const module = statement as AST.ModuleDeclaration;
-        const name = module.id.parts.map((part) => part.name).join('::');
+        const name = module.id.name;
         this.bindGroupHooks(
           module.body,
           namespace === '' ? name : `${namespace}::${name}`
@@ -8796,18 +8934,20 @@ export class Runtime {
         const decl = statement as AST.WorkflowDeclaration;
         const name =
           namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+        // Its names as they run: resolved where the workflow is declared.
+        const executable = this.executableWorkflows.get(name) ?? decl;
         this.assertGroupRisk(
           'workflow',
           name,
           decl.body.members,
-          this.workflowPersonaNames(decl)
+          this.workflowPersonaNames(executable)
         );
         this.bindHooks(
           'workflow',
           name,
           namespace,
           decl.body.members,
-          this.groupRights(this.workflowPersonaNames(decl)),
+          this.groupRights(this.workflowPersonaNames(executable)),
           (tool) => this.groupHookTarget(tool, namespace)
         );
       }
@@ -8912,8 +9052,8 @@ export class Runtime {
     const batch = this.qualifyBatch(decls, namespace);
     if (!batch.ok) return batch;
 
-    return this.withInterfaces(interfaces, () => {
-      const entries = this.withImplementers(batch.value, interfaces);
+    return this.withInterfaces(interfaces, namespace, () => {
+      const entries = this.withImplementers(batch.value, interfaces, namespace);
       const sourced = this.withSources(entries, () => {
         this.prepareBatch(entries, (name, declaredName, decl) => {
           // The same refusal the real swap makes, unaudited: a dry run that
@@ -8943,7 +9083,8 @@ export class Runtime {
       readonly name: string;
       readonly decl: AST.PersonaDeclaration;
     }[],
-    interfaces: readonly InterfaceReplacement[]
+    interfaces: readonly InterfaceReplacement[],
+    namespace: string
   ): readonly {
     readonly name: string;
     readonly decl: AST.PersonaDeclaration;
@@ -8953,7 +9094,9 @@ export class Runtime {
     return [
       ...batch,
       ...this.implementersOf(
-        interfaces.map((replacement) => replacement.declaration.id.name)
+        interfaces.map((replacement) =>
+          keyIn(namespace, replacement.declaration.id.name)
+        )
       ).filter((entry) => !declared.has(entry.name)),
     ];
   }
@@ -8965,6 +9108,7 @@ export class Runtime {
    */
   private withInterfaces(
     interfaces: readonly InterfaceReplacement[],
+    namespace: string,
     body: () => void
   ): Result<void, Error> {
     // An interface swapped in with a batch is held to the same rule as the
@@ -8982,13 +9126,17 @@ export class Runtime {
     } catch (error) {
       return Err(error as WorkflowConfigurationError);
     }
-    const previous = interfaces.map(({ declaration }) => ({
-      name: declaration.id.name,
-      decl: this.interfaceDeclarations.get(declaration.id.name),
-    }));
+    // By canonical key, as `installInterface` holds them (ADR-041 D4).
+    const previous = interfaces.map(({ declaration }) => {
+      const name = keyIn(namespace, declaration.id.name);
+      return { name, decl: this.interfaceDeclarations.get(name) };
+    });
     for (const { declaration, capabilities } of interfaces) {
       this.interfaceCapabilitySets.set(declaration, capabilities);
-      this.interfaceDeclarations.set(declaration.id.name, declaration);
+      this.interfaceDeclarations.set(
+        keyIn(namespace, declaration.id.name),
+        declaration
+      );
     }
     try {
       body();
@@ -9028,7 +9176,10 @@ export class Runtime {
       had: this.personaSources.has(name),
       decl: this.personaSources.get(name),
     }));
-    for (const { name, decl } of entries) this.personaSources.set(name, decl);
+    for (const { name, decl } of entries) {
+      this.personaSources.set(name, decl);
+      this.personaSourceKeys.set(decl, name);
+    }
 
     try {
       body();
@@ -9254,8 +9405,8 @@ export class Runtime {
       readonly name: string;
       readonly decl: AST.PersonaDeclaration;
     }[] = batch.value;
-    const built = this.withInterfaces(interfaces, () => {
-      entries = this.withImplementers(batch.value, interfaces);
+    const built = this.withInterfaces(interfaces, namespace, () => {
+      entries = this.withImplementers(batch.value, interfaces, namespace);
       const sourced = this.withSources(entries, () => {
         const walked = this.prepareBatch(entries, (name, declaredName, decl) =>
           this.prepareSwap(name, declaredName, decl)
@@ -10065,255 +10216,6 @@ export class Runtime {
     return touched;
   }
 
-  private extractPersonaConfig(
-    decl: AST.PersonaDeclaration,
-    effective: EffectivePersona
-  ): Partial<PersonaConfig> {
-    const config: {
-      intent?: string;
-      tone?: Tone;
-      depth?: Depth;
-      verbosity?: Verbosity;
-      outputFormat?: OutputFormat;
-      maxTokens?: number;
-      temperature?: number;
-      skills?: string[];
-      constraints?: PersonaConstraint[];
-      manifestPolicy?: PersonaManifestPolicy | null;
-      tags?: string[];
-      tier?: PersonaTier | null;
-      promptCache?: boolean;
-      capabilityRounds?: number | null;
-      verify?: PersonaContractBinding[];
-      onViolation?: ViolationPolicy;
-      onStream?: StreamPolicy;
-      inheritedFrom?: string[];
-      access?: AccessPolicy | null;
-      lock?: PersonaLock | null;
-      approvals?: ApprovalPolicy | null;
-    } = {};
-
-    config.inheritedFrom = [...effective.ancestry];
-    // The seal, resolved across the ancestry by the same function the analyzer
-    // reads (ADR-016 D3): a child of a locked parent is locked.
-    config.lock = effective.lock;
-    // What needs a human (ADR-031), narrowed across the ancestry.
-    config.approvals = effective.approvals;
-    // Narrowed across the ancestry by the one resolution the analyzer and the
-    // targets also call (ADR-015 D8).
-    config.access = effective.access;
-
-    // The **effective** members: an inherited property, skill, tag or constraint
-    // is applied here exactly as an own one is (ADR-010 D3), and a contract
-    // member only ever comes from the persona itself (D2) because the resolution
-    // does not carry an ancestor's.
-    for (const entry of effective.members) {
-      const member = entry.member;
-      switch (member.kind) {
-        case 'PropertyDeclaration': {
-          const prop = member as AST.PropertyDeclaration;
-          const value = prop.initializer;
-          switch (prop.name.name) {
-            case 'temperature':
-              if (value?.kind === 'NumberLiteral') {
-                config.temperature = (value as AST.NumberLiteral).value;
-              }
-              break;
-            case 'max_tokens':
-            case 'maxTokens':
-              if (value?.kind === 'NumberLiteral') {
-                config.maxTokens = (value as AST.NumberLiteral).value;
-              }
-              break;
-            case 'tier': {
-              const tier =
-                value?.kind === 'Identifier'
-                  ? (value as AST.Identifier).name
-                  : null;
-              if (
-                !tier ||
-                !(PERSONA_TIERS as readonly string[]).includes(tier)
-              ) {
-                // Fail closed for ASTs that skipped semantic analysis.
-                throw new WorkflowConfigurationError(
-                  `Persona ${decl.id.name}: invalid tier${tier ? ` '${tier}'` : ''}, expected one of ${PERSONA_TIERS.join(', ')} (E_SEMANTIC_020)`
-                );
-              }
-              config.tier = tier as PersonaTier;
-              break;
-            }
-            case 'prompt_cache':
-              if (value?.kind === 'BooleanLiteral') {
-                config.promptCache = (value as AST.BooleanLiteral).value;
-              }
-              break;
-            case 'max_capability_rounds':
-            case 'maxCapabilityRounds':
-              if (value?.kind === 'NumberLiteral') {
-                const rounds = (value as AST.NumberLiteral).value;
-                // Checked here too, not only by the analyzer: a `Runtime` can
-                // be handed an AST that never went through it, and a bound
-                // outside the limits is a loop whose worst-case cost nobody
-                // stated (ADR-013 D4).
-                if (
-                  !Number.isInteger(rounds) ||
-                  rounds < CAPABILITY_ROUND_LIMITS.min ||
-                  rounds > CAPABILITY_ROUND_LIMITS.max
-                ) {
-                  throw new WorkflowConfigurationError(
-                    `Persona ${decl.id.name}: invalid max_capability_rounds ${rounds}, ` +
-                      `expected an integer between ${CAPABILITY_ROUND_LIMITS.min} and ${CAPABILITY_ROUND_LIMITS.max} (E_SEMANTIC_044)`
-                  );
-                }
-                config.capabilityRounds = rounds;
-              }
-              break;
-          }
-          if (
-            prop.name.name === 'intent' &&
-            prop.initializer?.kind === 'StringLiteral'
-          ) {
-            config.intent = (prop.initializer as AST.StringLiteral).value;
-          }
-          if (
-            prop.name.name === 'tone' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            config.tone = (prop.initializer as AST.Identifier).name as Tone;
-          }
-          if (
-            prop.name.name === 'depth' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            config.depth = (prop.initializer as AST.Identifier).name as Depth;
-          }
-          if (
-            prop.name.name === 'verbosity' &&
-            prop.initializer?.kind === 'Identifier'
-          ) {
-            config.verbosity = (prop.initializer as AST.Identifier)
-              .name as Verbosity;
-          }
-          if (
-            (prop.name.name === 'output_format' ||
-              prop.name.name === 'outputFormat') &&
-            (prop.initializer?.kind === 'Identifier' ||
-              prop.initializer?.kind === 'StringLiteral')
-          ) {
-            config.outputFormat = (
-              prop.initializer.kind === 'Identifier'
-                ? (prop.initializer as AST.Identifier).name
-                : (prop.initializer as AST.StringLiteral).value
-            ) as OutputFormat;
-          }
-          break;
-        }
-
-        case 'SkillBlock': {
-          const block = member as AST.SkillBlock;
-          // Union, not assignment: a parent's block and the child's both
-          // contribute (ADR-010 D3), and a persona may declare several.
-          // Both spellings, as the compiled prompt reads them: keeping the
-          // quoted one only made `skills { review }` absent from the prompt
-          // the runtime applies and present in `pcl gen --target prompt`.
-          const items = block.items.map(skillItemName);
-          config.skills = [
-            ...(config.skills ?? []),
-            ...items.filter((item) => !(config.skills ?? []).includes(item)),
-          ];
-          break;
-        }
-
-        case 'ConstraintBlock': {
-          // `from` carries the parent's name for an inherited block: `explain`
-          // and `security audit` state where every control comes from, and an
-          // inherited constraint with no origin would be a control they could
-          // not source (ADR-010 D3).
-          config.constraints = [
-            ...(config.constraints ?? []),
-            ...constraintsFromBlock(member as AST.ConstraintBlock, entry.from),
-          ];
-          break;
-        }
-
-        case 'TagBlock': {
-          const block = member as AST.TagBlock;
-          const tags = block.items.map((i) =>
-            i.kind === 'StringTag'
-              ? (i as { value: string }).value
-              : (i as { name: AST.Identifier }).name.name
-          );
-          config.tags = [
-            ...(config.tags ?? []),
-            ...tags.filter((tag) => !(config.tags ?? []).includes(tag)),
-          ];
-          break;
-        }
-
-        case 'PersonaVerifyDeclaration': {
-          const block = member as AST.PersonaVerifyDeclaration;
-          config.verify = block.bindings.map((binding) => ({
-            name: binding.name.name,
-            verifier: binding.verifier.value,
-          }));
-          break;
-        }
-
-        case 'PersonaOnStreamDeclaration': {
-          config.onStream = (member as AST.PersonaOnStreamDeclaration).mode;
-          break;
-        }
-
-        case 'PersonaOnViolationDeclaration': {
-          const block = member as AST.PersonaOnViolationDeclaration;
-          // The analyzer refuses a regeneration without a literal bound; a
-          // declaration that reached here without one is still refused rather
-          // than defaulted, so no path produces an unbounded policy.
-          config.onViolation =
-            block.policy.kind === 'ViolationPolicyRegenerate' &&
-            block.policy.attempts
-              ? { kind: 'regenerate', attempts: block.policy.attempts.value }
-              : { kind: 'fail' };
-          break;
-        }
-      }
-    }
-
-    // The ARAL manifest sections, folded into the same machinery as the PCL
-    // blocks: a `hard_constraints` description is a constraint, an allowlist is
-    // a contract (ADR-005 D8). Reading them here — one place — is what keeps
-    // `aral-persona.ts` a statement of fact rather than a wish.
-    // Narrowed across the inheritance chain: denylists union, allowlists
-    // intersect, a forbidden exposure stays forbidden (ADR-010 D5). Equal to
-    // this persona's own sections when it has no parent.
-    const aral = effective.enforcement;
-
-    if (aral.constraints.length > 0) {
-      config.constraints = [
-        ...(config.constraints ?? []),
-        ...aral.constraints.map((constraint) => ({
-          text: constraint.text,
-          contract: null,
-          kind:
-            constraint.kind === 'hard'
-              ? ('rule' as const)
-              : constraint.kind === 'soft'
-                ? ('guidance' as const)
-                : ('prohibition' as const),
-        })),
-      ];
-    }
-
-    if (aral.toolPolicy || aral.forbidCredentialExposure) {
-      config.manifestPolicy = {
-        toolPolicy: aral.toolPolicy,
-        forbidCredentialExposure: aral.forbidCredentialExposure,
-      };
-    }
-
-    return config;
-  }
-
   private loadTeam(decl: AST.TeamDeclaration, namespace = ''): void {
     const name =
       namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
@@ -10489,13 +10391,19 @@ export class Runtime {
       }
     }
 
-    // Inside a module, `members: [P]` names the module's own `P`, which loaded
-    // as `A::P`. Resolve the qualified spelling first, then the bare one, so a
-    // module can still name a persona declared outside it.
+    // Each name resolves where the team is declared, by the one scope rule
+    // (ADR-041 D3): `P` inside module A is `A::P`, an enclosing declaration
+    // is visible bare, and `Review::Critic` reaches an exported member. A
+    // name this runtime does not hold is kept as written, and fails below.
     const resolve = (member: string): string =>
-      namespace !== '' && this.personas.has(`${namespace}::${member}`)
-        ? `${namespace}::${member}`
-        : member;
+      this.resolveKey(
+        member,
+        namespace,
+        (key) =>
+          this.personas.has(key) ||
+          this.personaSources.has(key) ||
+          this.teams.has(key)
+      ) ?? member;
 
     memberNames = memberNames.map(resolve);
     conflictOrder = conflictOrder.map(resolve);
@@ -10603,6 +10511,10 @@ export class Runtime {
     }
 
     this.routerDeclarations.set(name, decl);
+    this.executableRouters.set(
+      name,
+      canonicalRouter(decl, this.referenceResolver(namespace))
+    );
   }
 
   private loadWorkflow(decl: AST.WorkflowDeclaration, namespace = ''): void {
@@ -10613,7 +10525,31 @@ export class Runtime {
     }
     const agents = this.assertApprovalStepsDecidable(name, namespace, decl);
     this.workflowDeclarations.set(name, decl);
+    this.executableWorkflows.set(
+      name,
+      canonicalWorkflow(decl, this.referenceResolver(namespace))
+    );
     this.workflowAgents.set(name, agents);
+  }
+
+  /**
+   * How the names of a declaration in `namespace` resolve for execution
+   * (ADR-041 D3, D6): by the scope rule, against every declaration this
+   * runtime holds, whatever order the program declared them in.
+   */
+  private referenceResolver(namespace: string): ReferenceResolver {
+    const view = this.scopeView(namespace === '' ? [] : splitPath(namespace));
+    const holds = (key: string): boolean =>
+      this.scopeEntries.has(key) || this.hasLoadedKey(key);
+    return {
+      name: (written) => this.resolveKey(written, namespace, holds) ?? written,
+      headIsModule: (head) =>
+        (lookupBare(view, head)?.entry.module ?? null) !== null,
+      headIsStep: (head) => {
+        const found = lookupBare(view, head);
+        return found !== null && found.entry.module === null;
+      },
+    };
   }
 
   /**
@@ -10669,8 +10605,17 @@ export class Runtime {
     decl: AST.WorkflowDeclaration
   ): ReadonlyMap<string, AgentDecider> {
     const agents = new Map<string, AgentDecider>();
+    // A step name may be a composition `A :: B`, which is no path: resolved
+    // without refusing, and kept as written when it designates nothing.
     const invoked = workflowDirectPersonas(decl).map(
-      (persona) => this.resolvePersonaKey(persona, namespace) ?? persona
+      (persona) =>
+        this.resolveKey(
+          persona,
+          namespace,
+          (key) =>
+            this.personaSources.has(key) || this.personaDeclarations.has(key),
+          false
+        ) ?? persona
     );
     for (const step of workflowApprovalSteps(decl)) {
       if (step.decider?.kind !== 'ApprovalAgent') continue;
@@ -10707,6 +10652,10 @@ export class Runtime {
     const agents = this.pinWorkflowAgents(decl.id.name, '', decl);
     const replaced = this.workflowDeclarations.has(decl.id.name);
     this.workflowDeclarations.set(decl.id.name, decl);
+    this.executableWorkflows.set(
+      decl.id.name,
+      canonicalWorkflow(decl, this.referenceResolver(''))
+    );
     this.workflowAgents.set(decl.id.name, agents);
     return { replaced };
   }
@@ -10714,6 +10663,7 @@ export class Runtime {
   /** Forgets a workflow declaration. False when there was none. */
   deleteWorkflow(name: string): boolean {
     this.workflowAgents.delete(name);
+    this.executableWorkflows.delete(name);
     return this.workflowDeclarations.delete(name);
   }
 

@@ -9,7 +9,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import type { PersonaDeclaration, Program, WorkflowDeclaration } from '../ast';
+import type {
+  ModuleDeclaration,
+  PersonaDeclaration,
+  Program,
+  Statement,
+  WorkflowDeclaration,
+} from '../ast';
 import type { BuildTarget } from '../build/package-format';
 import type { GeneratorTarget, PromptProvider } from '../codegen';
 import type {
@@ -238,41 +244,19 @@ interface DeclaredPersona {
 }
 
 /**
- * Every persona a program declares, modules included, in declaration order.
- *
- * Walks modules the way `collectGenerationContext` does, so `--persona` names
- * exactly what the generator can resolve. Returns one entry per declaration —
- * the generation context additionally indexes a module's persona under its
- * bare name, which would list it twice here.
+ * Every persona a program declares, modules included, in declaration order,
+ * each under its canonical key — the index `collectGenerationContext` and the
+ * runtime use (ADR-041 D4), so `--persona` names exactly what runs.
  */
-function declaredPersonas(program: Program): DeclaredPersona[] {
-  const found: DeclaredPersona[] = [];
-
-  const walk = (statements: readonly unknown[], namespace: string): void => {
-    for (const statement of statements) {
-      const node = statement as {
-        kind: string;
-        id?: { name?: string; parts?: { name: string }[] };
-        body?: readonly unknown[];
-      };
-
-      if (node.kind === 'PersonaDeclaration') {
-        const declaration = statement as PersonaDeclaration;
-        const bare = declaration.id.name;
-        found.push({
-          name: namespace === '' ? bare : `${namespace}::${bare}`,
-          declaration,
-        });
-      } else if (node.kind === 'ModuleDeclaration' && node.body) {
-        const parts = node.id?.parts ?? [];
-        const name = parts.map((part) => part.name).join('::');
-        walk(node.body, namespace === '' ? name : `${namespace}::${name}`);
-      }
-    }
-  };
-
-  walk(program.statements, '');
-  return found;
+async function declaredPersonas(program: Program): Promise<DeclaredPersona[]> {
+  const { canonicalDeclarations, indexProgramScopes } =
+    await import('../compose/scope.js');
+  return canonicalDeclarations(indexProgramScopes(program.statements))
+    .filter(({ declaration }) => declaration.kind === 'PersonaDeclaration')
+    .map(({ key, declaration }) => ({
+      name: key,
+      declaration: declaration as PersonaDeclaration,
+    }));
 }
 
 /**
@@ -299,12 +283,40 @@ async function reportUnwritableMembers(
 ): Promise<void> {
   const { unwritableMembers, unwritableWorkflowMembers } =
     await import('../loader/index.js');
+  const { programAsDeclared, programAsLoaded } =
+    await import('../compose/loaded-program.js');
 
-  for (const statement of program.statements) {
+  // What the writers write (ADR-042 D8): a persona as declared — its
+  // constants and templates travel — and a workflow folded, since its
+  // properties have no spelling for a reference. The two programs align by
+  // position, modules included, and a module's members are exported too.
+  const pairs: { declared: Statement; folded: Statement }[] = [];
+  const align = (
+    declared: readonly Statement[],
+    folded: readonly Statement[]
+  ): void => {
+    declared.forEach((statement, index) => {
+      const counterpart = folded[index] ?? statement;
+      if (statement.kind === 'ModuleDeclaration') {
+        align(
+          (statement as ModuleDeclaration).body,
+          (counterpart as ModuleDeclaration).body
+        );
+        return;
+      }
+      pairs.push({ declared: statement, folded: counterpart });
+    });
+  };
+  align(
+    programAsDeclared(program).statements,
+    programAsLoaded(program).statements
+  );
+
+  for (const { declared: statement, folded } of pairs) {
     // A workflow export loses what it has no spelling for — a property whose
     // value is an expression, a hook — and says so the same way.
     if (statement.kind === 'WorkflowDeclaration') {
-      const workflow = statement as WorkflowDeclaration;
+      const workflow = folded as WorkflowDeclaration;
       const lost = unwritableWorkflowMembers(workflow);
       if (lost.length === 0) continue;
       console.error(
@@ -380,7 +392,7 @@ async function commandGen(
   const { programAsLoaded } = await import('../compose/loaded-program.js');
   const entryPersonas = new Set(
     loaded.entry.program
-      ? declaredPersonas(programAsLoaded(loaded.entry.program)).map(
+      ? (await declaredPersonas(programAsLoaded(loaded.entry.program))).map(
           (persona) => persona.name
         )
       : []
@@ -402,7 +414,7 @@ async function commandGen(
 
     switch (target) {
       case 'prompt': {
-        const everyPersona = declaredPersonas(program);
+        const everyPersona = await declaredPersonas(program);
         const personas = everyPersona.filter((persona) =>
           entryPersonas.has(persona.name)
         );
@@ -419,13 +431,11 @@ async function commandGen(
         const context = collectGenerationContext(program);
 
         // `--persona` may name one the entry imports: its prompt is the one
-        // the runtime would apply, context and all.
+        // the runtime would apply, context and all. By the name it runs
+        // under, and that one only (ADR-041 D1): `Critic` selecting
+        // `Review::Critic` would be a second name for it.
         const selected = options.persona
-          ? everyPersona.filter(
-              (p) =>
-                p.name === options.persona ||
-                p.declaration.id.name === options.persona
-            )
+          ? everyPersona.filter((p) => p.name === options.persona)
           : personas;
 
         if (selected.length === 0) {
@@ -475,9 +485,11 @@ async function commandGen(
         }
         break;
       }
+      // A document writes the closure as declared (ADR-042 D8): its
+      // constants and templates travel, and re-read as themselves.
       case 'json':
-        await reportUnwritableMembers(program, target);
-        output = generateJSON(program);
+        await reportUnwritableMembers(loaded.declared, target);
+        output = generateJSON(loaded.declared);
         break;
       case 'typescript':
       case 'javascript':
@@ -488,9 +500,11 @@ async function commandGen(
         break;
       default:
         if (target === 'yaml') {
-          await reportUnwritableMembers(program, target);
+          await reportUnwritableMembers(loaded.declared, target);
         }
-        output = generate(program, { target });
+        output = generate(target === 'yaml' ? loaded.declared : program, {
+          target,
+        });
     }
 
     if (options.output) {

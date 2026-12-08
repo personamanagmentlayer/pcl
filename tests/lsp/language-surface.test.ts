@@ -104,6 +104,8 @@ describe('the document outline against the analyzer', () => {
     parameter: LspSymbolKind.Variable,
     variable: LspSymbolKind.Variable,
     capability: LspSymbolKind.Method,
+    // ADR-042: a named value, never reassigned.
+    constant: LspSymbolKind.Constant,
   };
 
   it('decides an icon for every kind the analyzer defines', () => {

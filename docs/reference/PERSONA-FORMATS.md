@@ -36,26 +36,34 @@ reads is the defect this language exists to remove.
 One key per persona member. Every key is optional except `name`, and `intent`
 (which a Markdown body can supply instead).
 
-| Key             | Type                          | `.pcl` equivalent  |
-| --------------- | ----------------------------- | ------------------ |
-| `name`          | identifier string             | `persona Name { }` |
-| `intent`        | string                        | `intent:`          |
-| `tone`          | word                          | `tone:`            |
-| `depth`         | word                          | `depth:`           |
-| `verbosity`     | word                          | `verbosity:`       |
-| `output_format` | word                          | `output_format:`   |
-| `temperature`   | number                        | `temperature:`     |
-| `max_tokens`    | number                        | `max_tokens:`      |
-| `tier`          | `fast`/`balanced`/`deep`      | `tier:`            |
-| `prompt_cache`  | boolean                       | `prompt_cache:`    |
-| `skills`        | list of strings               | `skills { }`       |
-| `tags`          | list of strings               | `tags { }`         |
-| `constraints`   | list — see below              | `constraints { }`  |
-| `verify`        | map of name → verifier id     | `verify { }`       |
-| `on_violation`  | `fail` or `{ regenerate: N }` | `on_violation:`    |
-| `on_stream`     | `auto`/`buffer`/`refuse`      | `on_stream:`       |
-| `access`        | map — see below               | `access { }`       |
-| `approval`      | map — see below               | `approval { }`     |
+| Key                                                                                  | Type                                  | `.pcl` equivalent              |
+| ------------------------------------------------------------------------------------ | ------------------------------------- | ------------------------------ |
+| `name`                                                                               | identifier string                     | `persona Name { }`             |
+| `intent`                                                                             | string                                | `intent:`                      |
+| `tone`                                                                               | word                                  | `tone:`                        |
+| `depth`                                                                              | word                                  | `depth:`                       |
+| `verbosity`                                                                          | word                                  | `verbosity:`                   |
+| `output_format`                                                                      | word                                  | `output_format:`               |
+| `temperature`                                                                        | number                                | `temperature:`                 |
+| `max_tokens`                                                                         | number                                | `max_tokens:`                  |
+| `tier`                                                                               | `fast`/`balanced`/`deep`              | `tier:`                        |
+| `prompt_cache`                                                                       | boolean                               | `prompt_cache:`                |
+| `max_capability_rounds`                                                              | number                                | `max_capability_rounds:`       |
+| `context`                                                                            | `minimal`/`compact`/`standard`/`full` | `context:`                     |
+| `provider`                                                                           | string (a registry key)               | `provider:`                    |
+| `lock`                                                                               | reason string, or `true`              | `lock:`                        |
+| `autonomous`                                                                         | reason string                         | `autonomous:`                  |
+| `display_name`                                                                       | string                                | `name:` (the display name)     |
+| `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug` | string                                | the same property              |
+| `properties`                                                                         | map of name → PCL source              | any other property — see below |
+| `skills`                                                                             | list of strings                       | `skills { }`                   |
+| `tags`                                                                               | list of strings                       | `tags { }`                     |
+| `constraints`                                                                        | list — see below                      | `constraints { }`              |
+| `verify`                                                                             | map of name → verifier id             | `verify { }`                   |
+| `on_violation`                                                                       | `fail` or `{ regenerate: N }`         | `on_violation:`                |
+| `on_stream`                                                                          | `auto`/`buffer`/`refuse`              | `on_stream:`                   |
+| `access`                                                                             | map — see below                       | `access { }`                   |
+| `approval`                                                                           | map — see below                       | `approval { }`                 |
 
 ```yaml
 name: Auditor
@@ -72,6 +80,27 @@ tags: ['security']
 
 A word (`tone`, `tier`, …) is written as a plain string and validated against
 the same enumeration `.pcl` uses — a wrong value is an error, not a pass-through.
+
+`outputFormat`, `maxTokens` and `maxCapabilityRounds` are written under their
+canonical key (`output_format`, `max_tokens`, `max_capability_rounds`): one
+setting, one key.
+
+`properties:` carries what a plain value cannot — a property an interface
+declares, a value with a type annotation, an enum member, a constant or a
+template ([Named values](#named-values)), an expression — each as its PCL
+source after the colon, read back through the PCL parser and never evaluated:
+
+```yaml
+name: Ranked
+implements: [Scored]
+intent: 'rank candidates'
+properties:
+  score: 'Int = 3'
+```
+
+The analyzer then holds it to the persona vocabulary
+([E_SEMANTIC_138](ERROR-CODES.md#e_semantic_138-unknown-persona-property)): a
+document cannot smuggle in a property a `.pcl` file could not declare.
 
 ### Constraints
 
@@ -99,6 +128,10 @@ resolves to nothing is an error
 > **A bare string is never scanned for an arrow.** `"escalate -> the board"` is
 > the sentence `escalate -> the board`, not a binding. Reading structure out of
 > punctuation inside prose would manufacture a guarantee nobody wrote.
+
+A fourth shape carries a template constraint (ADR-042 D7):
+`{ template: 'Only review ${Lang} code' }`, with `contract:` when it is bound —
+see [Named values](#named-values).
 
 ### Access
 
@@ -293,11 +326,141 @@ missing bound (`maxIterations: null`) stays missing, so the analyzer refuses it
 as it refuses `A <-> B` in a `.pcl`. Writing a program, reading it back and
 writing it again gives the same document.
 
+The types those workflows (and interface properties) name travel with them:
+`type` aliases under `types:`, each as its PCL text — a mapping with
+`parameters` and `type` when the alias is generic — and enums under `enums:`,
+each member with its value, `null` when it has none:
+
+```yaml
+types:
+  Notice: '{ body: String, lang?: String }'
+  Box:
+    parameters: [T]
+    type: '{ value: T }'
+enums:
+  Channel: { email: null, sms: 'text', fax: 3 }
+workflows:
+  Send:
+    input: '{ channel: Channel, notice: Notice }'
+    steps: { type: persona, ref: A }
+```
+
+Before these two sections existed, a workflow whose `input` named a type
+re-imported as `E_TYPE_002 Unknown type`. A section that is not a mapping —
+`types: [Notice]`, and the same for `enums`, `interfaces`, `teams`, `routers`
+and `workflows` — is refused (`E_PARSE_012`), where it used to be skipped.
+
 A workflow property with no document spelling — a type annotation
 (`limit: Int = 3`) or a value that is an expression (`size: 1 + 2`) — is not
 written, and `pcl gen` names it on stderr for the JSON and YAML targets
 (`warning: workflow W declares property limit, which YAML has no spelling
 for`), as it does for a persona.
+
+### Modules
+
+A program's modules travel under `modules:` (ADR-041 D10), each entry keyed by
+the module's name — one identifier; `"a::b"` is refused
+([E_SEMANTIC_136](ERROR-CODES.md#e_semantic_136-qualified-module-name)). An
+entry carries `exports:` first — the names the module exports, which are the
+members reachable by path from outside it — then the sections a document root
+carries (`types`, `enums`, `constants`, `personas`, `interfaces`,
+`capabilities`, `teams`, `routers`, `workflows`, `skills`), and its own nested
+`modules:` last. An
+empty module is still written, `Name: {}`: it is a declaration that reserves
+a name.
+
+```yaml
+personas:
+  Top: { intent: 'top' }
+teams:
+  Board: { members: [Top, Review::Critic] }
+modules:
+  Review:
+    exports: [Critic, Inner]
+    personas:
+      Critic: { intent: 'Find the weak argument' }
+      Helper: { intent: 'private to Review' }
+    teams:
+      Panel: { members: [Critic, Helper, Top] }
+    modules:
+      Inner: {}
+```
+
+- References are written as in the source: bare inside the module, a path
+  from outside it. A capability key `Owner::name` inside an entry is relative
+  to the module — the nesting says which module.
+- `version` and `$schema` belong to the document root and are refused inside
+  an entry; any other unknown key is refused (`E_PARSE_011`). An entry that is
+  not a mapping, or a section of it that is not one, is `E_PARSE_012`; an
+  `exports:` name listed twice is `E_PARSE_013`; one the module does not
+  declare is `E_TYPE_002`, as `export { Ghost }` is in a `.pcl`.
+- Reading a module back gives the module the loaded program has: its
+  declarations, then one `export { … }` of what it exports. Writing it again
+  gives the same document; `exports:` is written in the order the reader
+  declares the members (types, enums, constants, capabilities, interfaces and
+  skills, modules, then personas, teams, routers, workflows).
+
+### Named values
+
+A document carries a program **as declared** (ADR-042 D8): that a value comes
+from a constant is data, and a document that no longer said so would describe
+another program — edit `constants.Company` and re-import, and every intent that
+read it follows. Three spellings, each read back by the parser and never
+evaluated:
+
+```yaml
+constants: # the root, a module entry, a persona entry
+  Company: '"Acme Corp"' # the PCL source after `const Company =`
+  Rounds: 'Int = 3' # an annotation: "Type = value"
+  Greeting: '`Welcome to ${Company}`'
+modules:
+  Brand:
+    exports: [Tagline]
+    constants:
+      Tagline: '`${Company}, reviewed`'
+personas:
+  Reviewer:
+    constants:
+      language: '"TypeScript"'
+    properties: # a value that reads a name: its source
+      intent: '`Review ${language} code for ${Company}`'
+      channel: 'Channel.Email' # an enum member travels as written
+    constraints:
+      - template: 'Only review ${Lang} code'
+      - { template: 'Cite ${Policy}', contract: cites_policy }
+  PythonReviewer:
+    extends: Reviewer
+    constants:
+      language: 'override "Python"' # the marker, when the source wrote it
+skills:
+  Careful:
+    instructions: { template: 'Follow the ${Company} style guide' }
+```
+
+- **`constants:`** — each value is PCL source, `[override] [Type =] value`,
+  exactly as a `properties:` entry is: a plain string could not say whether
+  `"Company"` is the text or the name. A source that is not a constant
+  expression — an operator, a call — is refused by the reader
+  (`E_PARSE_012`); a name that resolves to nothing is the analyzer's, as in a
+  `.pcl`. At the root, `export` is not carried (ADR-037 D2); in a module,
+  `exports:` lists it. Constants are written after the enums, and before the
+  `properties:` of a persona entry.
+- **A property that reads a constant, a path or a template** goes under
+  `properties:`, as its source — `description: Company` is written there, not
+  as the plain text `"Company"`, which would read back as text. An enum member
+  in a property travels as written (`Channel.Email`), not as its literal.
+- **`{ template: "…" }`** — a template constraint (bound with `contract:` or
+  not), a skill's `instructions` or `description`: the template's body between
+  its backquotes, PCL escapes included. A plain string stays text, `${`
+  included.
+- **Where no reference has a spelling** — a team's merge argument
+  (`debate(rounds: Rounds)`), the bound of an expression constraint, a
+  workflow property — the document carries the folded value: the same value,
+  without the name. A workflow condition is written as PCL source, folded too.
+
+Reading then writing a document gives the same document: constants at the
+three levels, a redefinition with `override`, templates in a property, a
+constraint and a skill, paths, and enum members in a property.
 
 ---
 
@@ -318,13 +481,18 @@ name in the persona's `capabilities` list and its shape under the top-level
 `capabilities` — and it re-imports as the `capability` it declares (the
 implementation, a file in the project, is not part of any document).
 
-Members with **no document spelling** — a property the document schema has no
-key for — are reported rather than dropped quietly:
+Every persona property has a document spelling: a top-level key, or its PCL
+source under `properties:` — a template and a constant included
+([Named values](#named-values)). A property nothing reads no longer compiles
+([E_SEMANTIC_138](ERROR-CODES.md#e_semantic_138-unknown-persona-property)), so
+it never reaches a writer. What remains with **no document spelling** — a
+workflow property whose value is an expression — is reported rather than
+dropped quietly, for a module's members too:
 
 ```
-$ pcl gen persona.pcl -t yaml
-warning: persona Assistant declares property favourite_colour, which YAML has no spelling for
-         The export omits it; re-importing gives a different persona. Keep this one in .pcl.
+$ pcl gen release.pcl -t yaml
+warning: workflow Release declares property version, which YAML has no spelling for
+         The export omits it; re-importing gives a different workflow. Keep this one in .pcl.
 ```
 
 The warning goes to **stderr**, so it never lands inside a redirected export,

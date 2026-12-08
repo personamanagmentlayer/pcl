@@ -242,19 +242,29 @@ persona Auditor extends Base requires(Careful) {
       expect(listed.code).toBe(1);
       expect(listed.stderr).toContain('Audit::Auditor');
 
-      // Both the qualified and the bare spelling select it.
-      for (const name of ['Audit::Auditor', 'Auditor']) {
-        const run = await cli(
-          'gen',
-          file,
-          '--target',
-          'prompt',
-          '--persona',
-          name
-        );
-        expect(run.code).toBe(0);
-        expect(run.stdout).toContain('Name: Auditor');
-      }
+      // The name it runs under selects it, and that name only: the bare
+      // `Auditor` would be a second name for `Audit::Auditor` (ADR-041 D1).
+      const run = await cli(
+        'gen',
+        file,
+        '--target',
+        'prompt',
+        '--persona',
+        'Audit::Auditor'
+      );
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain('Name: Auditor');
+
+      const bare = await cli(
+        'gen',
+        file,
+        '--target',
+        'prompt',
+        '--persona',
+        'Auditor'
+      );
+      expect(bare.code).toBe(1);
+      expect(bare.stderr).toContain('Audit::Auditor');
     },
     TIMEOUT
   );

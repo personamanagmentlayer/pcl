@@ -56,8 +56,54 @@ describe('unwrapExports', () => {
       'PersonaDeclaration',
       'ModuleDeclaration',
     ]);
+    // A module keeps its visibility as one canonical export at its end
+    // (ADR-041 D9): the runtime and the targets resolve paths by it.
+    const body = (program.statements[1] as AST.ModuleDeclaration).body;
+    expect(body.map((s) => s.kind)).toEqual([
+      'PersonaDeclaration',
+      'ExportDeclaration',
+    ]);
+    const canonical = body[1] as AST.ExportDeclaration;
+    expect(canonical.declaration).toBeNull();
+    expect(canonical.specifiers.map((s) => s.local.name)).toEqual(['B']);
+  });
+
+  it('ends a module in one export { … } of every spelling, in declaration order (ADR-041 D9)', () => {
+    const once = programAsLoaded(
+      programOf(`module M {
+  export persona A { intent: "a" }
+  persona B { intent: "b" }
+  pub persona C { intent: "c" }
+  persona D { intent: "d" }
+  export { B }
+}`)
+    );
+    const body = (once.statements[0] as AST.ModuleDeclaration).body;
+    expect(body.map((s) => s.kind)).toEqual([
+      'PersonaDeclaration',
+      'PersonaDeclaration',
+      'PersonaDeclaration',
+      'PersonaDeclaration',
+      'ExportDeclaration',
+    ]);
+    const canonical = body[4] as AST.ExportDeclaration;
+    expect(canonical.declaration).toBeNull();
+    expect(canonical.specifiers.map((s) => s.local.name)).toEqual([
+      'A',
+      'B',
+      'C',
+    ]);
+    // A second pass is the same program, to the object.
+    expect(programAsLoaded(once)).toBe(once);
+    expect(unwrapExports(once)).toBe(once);
+  });
+
+  it('writes no export into a module that exports nothing', () => {
+    const loaded = programAsLoaded(
+      programOf('module M { persona A { intent: "a" } }')
+    );
     expect(
-      (program.statements[1] as AST.ModuleDeclaration).body.map((s) => s.kind)
+      (loaded.statements[0] as AST.ModuleDeclaration).body.map((s) => s.kind)
     ).toEqual(['PersonaDeclaration']);
   });
 

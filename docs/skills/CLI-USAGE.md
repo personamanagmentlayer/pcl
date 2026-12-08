@@ -503,17 +503,14 @@ persona PYTHON_DEVELOPER {
     "@pcl/skills/testing"          // From PCL standard library
   ]
 
-  config: {
-    model: "claude-sonnet-4"
-    temperature: 0.3
-  }
-
-  prompts: {
-    system: """
+  // Settings are top-level properties, and the intent opens the system
+  // prompt (there is no `config:` and no `prompts:` — E_SEMANTIC_138).
+  temperature: 0.3
+  tier: deep
+  intent: """
     You are a professional Python developer.
     Apply your Python expertise from loaded skills.
-    """
-  }
+  """
 }
 ```
 

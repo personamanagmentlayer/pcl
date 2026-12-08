@@ -12,8 +12,20 @@ import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ErrorCode, type PCLError } from '../../src/types';
 
+/**
+ * A persona property is one something reads (E_SEMANTIC_138): the neutral
+ * fields these cases constrain are declared by an interface — the shape every
+ * implementer states, which a constraint then checks — with optional members,
+ * so the interface itself asks for nothing.
+ */
+const FIELDS =
+  'interface Fields { offset?: Float\n  style?: String\n  verbose?: Bool\n  budget?: Int\n  plan?: String }\n';
+
 function analyzePersona(body: string) {
-  const parsed = parse(`persona Assistant {\n${body}\n}`);
+  // After the persona, so a line a case asserts is the line it wrote.
+  const parsed = parse(
+    `persona Assistant implements Fields {\n${body}\n}\n${FIELDS}`
+  );
   if (!parsed.ok) {
     throw new Error('parse() is expected to return Ok');
   }
@@ -107,9 +119,9 @@ describe('Expression constraint verification', () => {
   describe('constraints that cannot be verified', () => {
     it('warns when the field has no literal value', () => {
       const { errors, warnings } = analyzePersona(
-        // A key nothing reads: `maxTokens: Int` alone is refused now, since
-        // the runtime reads `maxTokens` only from a value.
-        '  budget: Int\n  constraints { budget <= 8000 }'
+        // A value that is not a literal: declared, typed, and not decidable at
+        // compile time. (A type with no value is refused — E_SEMANTIC_007.)
+        '  budget: Int = 4000 + 4000\n  constraints { budget <= 8000 }'
       );
 
       expect(errors).toEqual([]);

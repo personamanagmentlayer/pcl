@@ -407,12 +407,15 @@ describe('Governed workflows (ADR-003)', () => {
       expect(persona('prompt_cache: true').errors).toEqual([]);
     });
 
-    it('warns that "model" is not applied by the runtime', () => {
+    // A warning until 2026-12-07; nothing reads it and no target carried it,
+    // so it is refused, naming `tier` and `provider:` (E_SEMANTIC_138).
+    it('refuses "model": the host maps a model class to a model', () => {
       const { errors, warnings } = persona('model: "claude-opus-5"');
-      expect(errors).toEqual([]);
-      expect(codes(warnings)).toEqual([
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
       ]);
+      expect(errors[0]!.message).toContain('tier: deep');
+      expect(warnings).toEqual([]);
     });
 
     // `provider:` used to warn alongside `model:`. It is applied since

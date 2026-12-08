@@ -47,11 +47,47 @@ export interface CapabilityLookups {
     key: string,
     from: AST.PersonaDeclaration | AST.InterfaceDeclaration
   ) => AST.CapabilityDeclaration | null;
+  /**
+   * The key a capability declaration runs under — {@link runKey} — or null
+   * when these lookups hold no scope for it. Required: a key computed without
+   * the enclosing modules sent `module A`'s and `module B`'s `lookup` to one
+   * handler.
+   */
+  readonly capabilityKey: (decl: AST.CapabilityDeclaration) => string | null;
 }
 
-/** `Owner::name` or `name`, as declared. */
+/**
+ * `Owner::name` or `name`, as declared — relative to the module the
+ * declaration sits in, which is how a document nests it (ADR-041 D10).
+ */
 export function implementationKey(decl: AST.CapabilityDeclaration): string {
   return keyOf(decl.origin, decl.id.name);
+}
+
+/**
+ * The key a capability runs under: the path of its enclosing modules, then
+ * its implementation key — `lookup`, `Tools::lookup`, `Searchable::search`,
+ * `M::Searchable::search`, `M::P::search` (ADR-041 D3 over ADR-040). The
+ * handler is registered under it and `capabilities/<segments>/…` holds its
+ * file. Unambiguous: a scope never holds a module and another declaration of
+ * one name (ADR-041 D5), so a segment is a module or an owner, never both.
+ */
+export function runKey(
+  modulePath: readonly string[],
+  decl: AST.CapabilityDeclaration
+): string {
+  const key = implementationKey(decl);
+  return modulePath.length === 0 ? key : `${modulePath.join('::')}::${key}`;
+}
+
+/** {@link CapabilityLookups.capabilityKey}, or a declaration no module holds. */
+export function capabilityRunKey(
+  decl: AST.CapabilityDeclaration,
+  lookups: CapabilityLookups
+): string {
+  // Null only for a declaration the lookups never indexed — one a host built
+  // and handed over outside any program, which no module encloses.
+  return lookups.capabilityKey(decl) ?? implementationKey(decl);
 }
 
 /** The key a declaration of `name` from `origin` has — before it is built. */

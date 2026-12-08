@@ -365,7 +365,7 @@ persona Reporter implements Auditable {
     // declaration, it does not care which level declared it.
     const { errors } = analyzeSource(
       `interface Named { nickname: String }
-persona Base { intent: "base" nickname: "b" }
+persona Base implements Named { intent: "base" nickname: "b" }
 persona Child extends Base implements Named { intent: "child" }`
     );
 

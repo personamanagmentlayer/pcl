@@ -149,8 +149,14 @@ describe('Parser Error Recovery', () => {
     });
 
     it('should handle unclosed template literals', () => {
+      // The substitution is refused where it stops, in its own words
+      // (ADR-042 D7), not as a body that never closed.
       expect(refusalOf('persona Test { intent: `template ${expr')).toEqual([
-        e('E_PARSE_002', '1:36', 'Expected "}" to end persona body at 1:36'),
+        e(
+          'E_PARSE_001',
+          '1:36',
+          'Expected `}` to close the template substitution: `${…}` holds one name at 1:36'
+        ),
       ]);
     });
 
@@ -407,8 +413,10 @@ describe('Parser Error Recovery', () => {
 
     it('reads Infinity and NaN as names, not as numbers', () => {
       // `${Number.POSITIVE_INFINITY}` interpolates the word `Infinity`: PCL has
-      // no such literal. `inf: Infinity` is read as a property typed
-      // `Infinity`; `-Infinity` as a negated name.
+      // no such literal. In a persona body a bare name with no `=` is a value
+      // whatever its case (ADR-042 D3): `inf: Infinity` reads the name
+      // `Infinity` — refused by the analyzer unless a constant declares it —
+      // and `-Infinity` a negated name.
       const members = personaMembers(`persona Test {
         inf: ${Number.POSITIVE_INFINITY}
         neg_inf: ${Number.NEGATIVE_INFINITY}
@@ -430,9 +438,9 @@ describe('Parser Error Recovery', () => {
           };
         })
       ).toEqual([
-        { name: 'inf', type: 'Infinity', value: null },
+        { name: 'inf', type: null, value: 'Infinity' },
         { name: 'neg_inf', type: null, value: '-Infinity' },
-        { name: 'nan', type: 'NaN', value: null },
+        { name: 'nan', type: null, value: 'NaN' },
       ]);
     });
   });
