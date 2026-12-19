@@ -91,6 +91,10 @@ describe('fitToContextWindow with pinned blocks', () => {
       reserve: 0,
       pinned: { leading: [shared], trailing: [retrieved] },
     });
-    expect(fit.history.map((m) => m.id)).toEqual([shared.id, 'h', retrieved.id]);
+    expect(fit.history.map((m) => m.id)).toEqual([
+      shared.id,
+      'h',
+      retrieved.id,
+    ]);
   });
 });

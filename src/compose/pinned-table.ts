@@ -444,21 +444,30 @@ function provenanceOf(value: unknown): Shape<TableProvenance> {
 }
 
 function evidenceOf(value: unknown): Shape<TableEvidence[]> {
-  return list(value, PINNED_TABLE_LIMITS.evidence, 'evidence', (item, where) => {
-    const e = exactly(item, ['candidate', 'key', 'lowerBp', 'n', 'pass'], where);
-    if (e instanceof Refused) return e;
-    const key = name(e.key, `${where}.key`);
-    if (key instanceof Refused) return key;
-    const candidate = name(e.candidate, `${where}.candidate`);
-    if (candidate instanceof Refused) return candidate;
-    const n = integer(e.n, 0, Number.MAX_SAFE_INTEGER, `${where}.n`);
-    if (n instanceof Refused) return n;
-    const pass = integer(e.pass, 0, n, `${where}.pass`);
-    if (pass instanceof Refused) return pass;
-    const lowerBp = integer(e.lowerBp, 0, 10_000, `${where}.lowerBp`);
-    if (lowerBp instanceof Refused) return lowerBp;
-    return { key, candidate, n, pass, lowerBp };
-  });
+  return list(
+    value,
+    PINNED_TABLE_LIMITS.evidence,
+    'evidence',
+    (item, where) => {
+      const e = exactly(
+        item,
+        ['candidate', 'key', 'lowerBp', 'n', 'pass'],
+        where
+      );
+      if (e instanceof Refused) return e;
+      const key = name(e.key, `${where}.key`);
+      if (key instanceof Refused) return key;
+      const candidate = name(e.candidate, `${where}.candidate`);
+      if (candidate instanceof Refused) return candidate;
+      const n = integer(e.n, 0, Number.MAX_SAFE_INTEGER, `${where}.n`);
+      if (n instanceof Refused) return n;
+      const pass = integer(e.pass, 0, n, `${where}.pass`);
+      if (pass instanceof Refused) return pass;
+      const lowerBp = integer(e.lowerBp, 0, 10_000, `${where}.lowerBp`);
+      if (lowerBp instanceof Refused) return lowerBp;
+      return { key, candidate, n, pass, lowerBp };
+    }
+  );
 }
 
 function shapeOf(value: unknown, kind: PinnedTableKind): Shape<PinnedTable> {
@@ -498,21 +507,30 @@ function shapeOf(value: unknown, kind: PinnedTableKind): Shape<PinnedTable> {
       'candidates'
     );
     if (candidates instanceof Refused) return candidates;
-    const rows = list(t.rows, PINNED_TABLE_LIMITS.rows, 'rows', (item, where) => {
-      const r = exactly(item, ['key', 'order'], where);
-      if (r instanceof Refused) return r;
-      const key = name(r.key, `${where}.key`);
-      if (key instanceof Refused) return key;
-      const order = distinctNames(r.order, candidates.length, `${where}.order`);
-      if (order instanceof Refused) return order;
-      if (
-        order.length !== candidates.length ||
-        !order.every((n) => candidates.includes(n))
-      ) {
-        return refused(`${where}.order is not an order of the candidates`);
+    const rows = list(
+      t.rows,
+      PINNED_TABLE_LIMITS.rows,
+      'rows',
+      (item, where) => {
+        const r = exactly(item, ['key', 'order'], where);
+        if (r instanceof Refused) return r;
+        const key = name(r.key, `${where}.key`);
+        if (key instanceof Refused) return key;
+        const order = distinctNames(
+          r.order,
+          candidates.length,
+          `${where}.order`
+        );
+        if (order instanceof Refused) return order;
+        if (
+          order.length !== candidates.length ||
+          !order.every((n) => candidates.includes(n))
+        ) {
+          return refused(`${where}.order is not an order of the candidates`);
+        }
+        return { key, order };
       }
-      return { key, order };
-    });
+    );
     if (rows instanceof Refused) return rows;
     if (!rows.some((r) => r.key === '*')) {
       return refused(

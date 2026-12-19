@@ -348,9 +348,7 @@ export function ownApproval(decl: AST.PersonaDeclaration): {
  * is local to the block. A block with no entry is the same case: there is
  * nothing to inherit them.
  */
-export function unusedApprovalDefaults(
-  decl: AST.PersonaDeclaration
-): readonly {
+export function unusedApprovalDefaults(decl: AST.PersonaDeclaration): readonly {
   readonly what: 'decider' | 'within';
   readonly span: Span;
 }[] {

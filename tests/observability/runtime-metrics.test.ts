@@ -259,7 +259,12 @@ describe('recordRuntimeMetrics', () => {
         content: `${name} answer`,
         finishReason: 'stop',
         usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
-        confidence: { value, source: 'measured', basis: 'test', provider: name },
+        confidence: {
+          value,
+          source: 'measured',
+          basis: 'test',
+          provider: name,
+        },
       });
       return mock;
     };

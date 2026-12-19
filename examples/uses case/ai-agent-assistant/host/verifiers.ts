@@ -132,7 +132,7 @@ export function createInScopeVerifier(): Verifier {
         summary:
           vocabulary.length > 0
             ? `no subject outside the declared vocabulary (${vocabulary.join(', ')}) detected`
-            : 'no subject outside this assistant\'s frame detected',
+            : "no subject outside this assistant's frame detected",
       });
     },
   };

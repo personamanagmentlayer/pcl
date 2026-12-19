@@ -103,9 +103,7 @@ describe('an enum in the editor', () => {
 
   it('resolves an item with no recognised data unchanged, rather than failing', async () => {
     const plain = { label: 'persona' };
-    await expect(session.resolveCompletionItem(plain)).resolves.toEqual(
-      plain
-    );
+    await expect(session.resolveCompletionItem(plain)).resolves.toEqual(plain);
   });
 
   it('offers no member after a name that is not an enum', async () => {

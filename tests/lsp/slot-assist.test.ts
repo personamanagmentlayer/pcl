@@ -90,7 +90,9 @@ describe('rename', () => {
     );
     const edits = edit!.changes!['file:///t.pcl']!;
     expect(
-      edits.map((e) => `${e.range.start.line}:${e.range.start.character}`).sort()
+      edits
+        .map((e) => `${e.range.start.line}:${e.range.start.character}`)
+        .sort()
     ).toEqual(['1:7', '2:37', '5:24'].sort());
     expect(edits.every((e) => e.newText === 'client')).toBe(true);
   });
@@ -98,19 +100,28 @@ describe('rename', () => {
 
 describe('hover', () => {
   it('states the shape, the bound, who fills it and what a value cannot do', () => {
-    const hover = namedValueHover(programOf(SOURCE), at('slot customer', 1, 7))!;
-    expect(hover).toContain('**slot customer**: Name(max: 48) `(template slot)`');
+    const hover = namedValueHover(
+      programOf(SOURCE),
+      at('slot customer', 1, 7)
+    )!;
+    expect(hover).toContain(
+      '**slot customer**: Name(max: 48) `(template slot)`'
+    );
     expect(hover).toContain('Filled by the host once per agent');
-    expect(hover).toContain('runtime.instantiate("Concierge", agent, { customer: … })');
+    expect(hover).toContain(
+      'runtime.instantiate("Concierge", agent, { customer: … })'
+    );
     expect(hover).toContain('At most 48 characters after NFC');
     expect(hover).toContain('at most 8 words');
-    expect(hover).toContain('never what it may do — bounded, not injection-proof');
+    expect(hover).toContain(
+      'never what it may do — bounded, not injection-proof'
+    );
   });
 
   it('on a read, the same slot', () => {
-    expect(namedValueHover(programOf(SOURCE), at('${customer}', 1, 3))).toContain(
-      '**slot customer**'
-    );
+    expect(
+      namedValueHover(programOf(SOURCE), at('${customer}', 1, 3))
+    ).toContain('**slot customer**');
   });
 
   it('a refused shape is shown as refused', () => {
@@ -135,7 +146,8 @@ describe('completion', () => {
   });
 
   it('offers the slot inside `${` in its persona', () => {
-    const source = 'persona A {\n  slot customer: Name(max: 48)\n  intent: `Hi ${';
+    const source =
+      'persona A {\n  slot customer: Name(max: 48)\n  intent: `Hi ${';
     const program = parse(`${source}customer}\`\n}`);
     if (!program.ok) throw new Error('parse');
     const items = templateCompletions(

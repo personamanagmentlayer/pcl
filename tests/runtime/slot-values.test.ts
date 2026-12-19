@@ -22,10 +22,7 @@ const cp = (...points: number[]): string => String.fromCodePoint(...points);
 const NAME: SlotSpec = { name: 'customer', shape: 'Name', max: 48 };
 const CODE: SlotSpec = { name: 'tenant', shape: 'Identifier', max: 16 };
 
-function refusal(
-  specs: readonly SlotSpec[],
-  slots: unknown
-): SlotValueError {
+function refusal(specs: readonly SlotSpec[], slots: unknown): SlotValueError {
   const result = validateSlotValues('Concierge', specs, slots);
   if (result.ok) throw new Error(`accepted: ${JSON.stringify(slots)}`);
   return result.error;
@@ -153,12 +150,12 @@ describe('D3, D5.4: a value matches its shape whole, or is refused', () => {
   });
 
   it('refuses a Name of nine words — the cap is eight', () => {
-    expect(
-      refusal([NAME], { customer: 'a b c d e f g h i' }).reason
-    ).toBe('too-many-words');
-    expect(accepted([NAME], { customer: 'a b c d e f g h' }).get('customer')).toBe(
-      'a b c d e f g h'
+    expect(refusal([NAME], { customer: 'a b c d e f g h i' }).reason).toBe(
+      'too-many-words'
     );
+    expect(
+      accepted([NAME], { customer: 'a b c d e f g h' }).get('customer')
+    ).toBe('a b c d e f g h');
   });
 
   it('refuses 49 characters for a bound of 48, and admits 48', () => {
@@ -180,9 +177,9 @@ describe('D3, D5.4: a value matches its shape whole, or is refused', () => {
     expect(
       accepted([NAME], { customer: 'Société Générale 2024' }).get('customer')
     ).toBe('Société Générale 2024');
-    expect(accepted([NAME], { customer: '株式会社 東京' }).get('customer')).toBe(
-      '株式会社 東京'
-    );
+    expect(
+      accepted([NAME], { customer: '株式会社 東京' }).get('customer')
+    ).toBe('株式会社 東京');
   });
 
   it('normalises to NFC first: the NFD spelling of Zoë is admitted as NFC', () => {
@@ -196,7 +193,9 @@ describe('D3, D5.4: a value matches its shape whole, or is refused', () => {
   it('counts the bound after NFC', () => {
     // 48 NFC characters, 96 in NFD: within the bound.
     const nfd = `e${cp(0x0301)}`.repeat(48);
-    expect(accepted([NAME], { customer: nfd }).get('customer')!.length).toBe(48);
+    expect(accepted([NAME], { customer: nfd }).get('customer')!.length).toBe(
+      48
+    );
   });
 
   it('holds an Identifier to [A-Za-z0-9_-]', () => {
@@ -263,13 +262,12 @@ describe('D5.2: the slots are a plain data object, each slot given once', () => 
 });
 
 describe('D5.1: an agent name is an Identifier of at most 64', () => {
-  it.each([
-    ['concierge-acme'],
-    ['Acme_2'],
-    ['a'.repeat(64)],
-  ])('admits %s', (name) => {
-    expect(validateAgentName('Concierge', name)).toBeNull();
-  });
+  it.each([['concierge-acme'], ['Acme_2'], ['a'.repeat(64)]])(
+    'admits %s',
+    (name) => {
+      expect(validateAgentName('Concierge', name)).toBeNull();
+    }
+  );
 
   it.each([
     ['an empty name', ''],

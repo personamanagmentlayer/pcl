@@ -677,7 +677,11 @@ persona R {
 /** Forms the parser reads and the analyzer refuses, with the code it gives. */
 const REFUSED: readonly (readonly [string, string, string])[] = [
   // ADR-054 D6: an action names a capability; the call is code in a file.
-  ['a state machine action called', machineWith('A -> B: notify()'), 'E_SEMANTIC_182'],
+  [
+    'a state machine action called',
+    machineWith('A -> B: notify()'),
+    'E_SEMANTIC_182',
+  ],
   [
     'a state machine action called with arguments',
     machineWith('A -> B: notify("x", 1)'),
@@ -926,7 +930,10 @@ const UNPARSED: readonly (readonly [string, string])[] = [
     'several slots in one member (E_SEMANTIC_154)',
     'persona P { slot a, b: Name(max: 4)\n intent: `${a}` }',
   ],
-  ['a slot with no shape (E_SEMANTIC_154)', 'persona P { slot a\n intent: "p" }'],
+  [
+    'a slot with no shape (E_SEMANTIC_154)',
+    'persona P { slot a\n intent: "p" }',
+  ],
   [
     'a slot with a default (E_SEMANTIC_154)',
     'persona P { slot a: Name(max: 4) = "Acme"\n intent: `${a}` }',

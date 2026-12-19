@@ -113,10 +113,22 @@ describe('a slot declared as ADR-044 D1 states it', () => {
 
 describe('E_SEMANTIC_154: a slot is in a persona body, in one form', () => {
   it.each([
-    ['the top level of a file', 'slot a: Name(max: 4)\npersona P { intent: "x" }', '1:1'],
+    [
+      'the top level of a file',
+      'slot a: Name(max: 4)\npersona P { intent: "x" }',
+      '1:1',
+    ],
     ['a module body', 'module M { slot a: Name(max: 4) }', '1:12'],
-    ['a team body', `${PLAIN}team T { slot a: Name(max: 4)\n members: [Plain] }`, '2:10'],
-    ['a workflow body', `${PLAIN}workflow W { slot a: Name(max: 4)\n steps: Plain }`, '2:14'],
+    [
+      'a team body',
+      `${PLAIN}team T { slot a: Name(max: 4)\n members: [Plain] }`,
+      '2:10',
+    ],
+    [
+      'a workflow body',
+      `${PLAIN}workflow W { slot a: Name(max: 4)\n steps: Plain }`,
+      '2:14',
+    ],
     ['a skill body', 'skill S { slot a: Name(max: 4) }', '1:11'],
     ['an interface body', 'interface I { slot a: Name(max: 4) }', '1:15'],
     [
@@ -172,7 +184,12 @@ describe('E_SEMANTIC_156: a shape among Name and Identifier, a bound of 1…64',
     ['a bound of 65', 'slot a: Name(max: 65)', '2:21', '65, outside'],
     ['a bound of 0', 'slot a: Name(max: 0)', '2:21', '0, outside'],
     ['a string bound', 'slot a: Name(max: "48")', '2:21', 'not a whole number'],
-    ['a fractional bound', 'slot a: Name(max: 4.5)', '2:21', 'not a whole number'],
+    [
+      'a fractional bound',
+      'slot a: Name(max: 4.5)',
+      '2:21',
+      'not a whole number',
+    ],
   ])('refuses %s', (_, slot, at, words) => {
     const found = diagnostics(`persona A {\n  ${slot}\n  intent: \`\${a}\`\n}`);
     expect(found.map((entry) => `${entry.code}@${entry.at}`)).toEqual([
@@ -190,14 +207,34 @@ describe('E_SEMANTIC_156: a shape among Name and Identifier, a bound of 1…64',
   it('is judged by the shared walker, for an AST nobody parsed', () => {
     const forms = findRefusedForms({
       kind: 'PersonaBody',
-      span: { start: { line: 1, column: 1, offset: 0 }, end: { line: 1, column: 1, offset: 0 } },
+      span: {
+        start: { line: 1, column: 1, offset: 0 },
+        end: { line: 1, column: 1, offset: 0 },
+      },
       members: [
         {
           kind: 'SlotDeclaration',
-          id: { kind: 'Identifier', name: 'a', span: { start: { line: 1, column: 1, offset: 0 }, end: { line: 1, column: 2, offset: 1 } } },
-          shape: { kind: 'Identifier', name: 'String', span: { start: { line: 1, column: 4, offset: 3 }, end: { line: 1, column: 10, offset: 9 } } },
+          id: {
+            kind: 'Identifier',
+            name: 'a',
+            span: {
+              start: { line: 1, column: 1, offset: 0 },
+              end: { line: 1, column: 2, offset: 1 },
+            },
+          },
+          shape: {
+            kind: 'Identifier',
+            name: 'String',
+            span: {
+              start: { line: 1, column: 4, offset: 3 },
+              end: { line: 1, column: 10, offset: 9 },
+            },
+          },
           max: null,
-          span: { start: { line: 1, column: 1, offset: 0 }, end: { line: 1, column: 10, offset: 9 } },
+          span: {
+            start: { line: 1, column: 1, offset: 0 },
+            end: { line: 1, column: 10, offset: 9 },
+          },
         },
       ],
     });
@@ -261,7 +298,11 @@ describe('E_SEMANTIC_157: a template is never named where an agent is', () => {
     ],
     ['a team member', 'team T { members: [Concierge, Plain] }', '6:20'],
     ['a workflow step', 'workflow W { steps: Concierge -> Plain }', '6:21'],
-    ['a workflow fallback', 'workflow W { steps: Plain fallback: Concierge }', '6:37'],
+    [
+      'a workflow fallback',
+      'workflow W { steps: Plain fallback: Concierge }',
+      '6:37',
+    ],
     [
       'an escalation',
       'workflow W { steps: Plain on_failure: escalate(Concierge, 2) }',
@@ -277,7 +318,9 @@ describe('E_SEMANTIC_157: a template is never named where an agent is', () => {
       (entry) => entry.code === 'E_SEMANTIC_157'
     );
     expect(found.map((entry) => entry.at)).toEqual([at]);
-    expect(found[0]!.message).toContain("Concierge is a template — it declares slot 'customer'");
+    expect(found[0]!.message).toContain(
+      "Concierge is a template — it declares slot 'customer'"
+    );
   });
 
   it('refuses it as an agent(X) decider', () => {
@@ -343,7 +386,9 @@ describe('064, 104 and 148 extended to slots', () => {
 
   it('spares a slot of an exported persona — a descendant elsewhere may read it', () => {
     expect(
-      codes('export persona A {\n  slot customer: Name(max: 48)\n  intent: "x"\n}')
+      codes(
+        'export persona A {\n  slot customer: Name(max: 48)\n  intent: "x"\n}'
+      )
     ).toEqual([]);
   });
 
@@ -381,7 +426,9 @@ describe('064, 104 and 148 extended to slots', () => {
 
   it('E_SEMANTIC_148: a slot named like a vocabulary word', () => {
     expect(
-      codes('persona A {\n  slot formal: Name(max: 48)\n  intent: `${formal}`\n}')
+      codes(
+        'persona A {\n  slot formal: Name(max: 48)\n  intent: `${formal}`\n}'
+      )
     ).toEqual(['E_SEMANTIC_148@2:8']);
   });
 });

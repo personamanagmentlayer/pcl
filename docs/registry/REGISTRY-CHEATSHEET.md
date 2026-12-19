@@ -225,12 +225,12 @@ echo '{"artifacts":{},"versions":{},"lastModified":"'$(date -u +%Y-%m-%dT%H:%M:%
 
 ## 📊 When to Use Each Backend
 
-| Backend       | Artifacts | Users     | Use Case         |
-| ------------- | --------- | --------- | ---------------- |
-| **memory**    | Any       | 1         | Testing, CI/CD   |
-| **json-file** | <1,000    | 1-10      | **Local dev** ⭐ |
-| **sqlite**    | <100,000  | 1-50      | Teams            |
-| **postgres**  | Unlimited | Unlimited | Enterprise       |
+| Backend       | Artifacts | Users     | Use Case                              |
+| ------------- | --------- | --------- | ------------------------------------- |
+| **memory**    | Any       | 1         | Testing, CI/CD                        |
+| **json-file** | <1,000    | 1-10      | **Local dev** ⭐                      |
+| **sqlite**    | <100,000  | 1-50      | Teams                                 |
+| **postgres**  | Unlimited | Unlimited | Enterprise                            |
 | **mongodb**   | Unlimited | Unlimited | Enterprise, document-shaped artifacts |
 
 **Recommendation:** Start with **json-file**, upgrade to **sqlite** if needed!

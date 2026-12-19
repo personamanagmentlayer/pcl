@@ -273,9 +273,7 @@ function refuseOverride(where: string, problem: string): never {
   throw new WorkflowConfigurationError(`${where} is refused: ${problem}`);
 }
 
-function isMapLike(
-  value: unknown
-): value is ReadonlyMap<unknown, unknown> {
+function isMapLike(value: unknown): value is ReadonlyMap<unknown, unknown> {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -340,10 +338,7 @@ class ReadOnlyOverrideMap implements ReadonlyMap<string, ConfidenceOverride> {
   }
 }
 
-function frozenOverride(
-  override: unknown,
-  where: string
-): ConfidenceOverride {
+function frozenOverride(override: unknown, where: string): ConfidenceOverride {
   const problem = overrideProblem(override);
   if (problem !== null) refuseOverride(where, problem);
   const { value, mode } = override as ConfidenceOverride;
@@ -454,7 +449,9 @@ function stampProblem(stamp: unknown): string | null {
  */
 export function assertConfidenceCapability(
   provider: Pick<AIProvider, 'name'> & {
-    readonly capabilities?: Partial<Pick<AIProvider['capabilities'], 'confidence'>>;
+    readonly capabilities?: Partial<
+      Pick<AIProvider['capabilities'], 'confidence'>
+    >;
   }
 ): void {
   const declared = provider.capabilities?.confidence;

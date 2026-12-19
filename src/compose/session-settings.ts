@@ -724,7 +724,8 @@ function readEquivalence(
       }
       for (const item of items) {
         const word = declaredWord(item, false);
-        if (typeof word !== 'string') return fail(item.span, word.message, word.fix);
+        if (typeof word !== 'string')
+          return fail(item.span, word.message, word.fix);
         ignore.push(word);
       }
     } else {
@@ -919,9 +920,7 @@ export function describeCache(cache: CacheSettings): string {
     ...(ignore.length > 0
       ? [`ignore ${ignore.map((w) => `"${w}"`).join(', ')}`]
       : []),
-    ...synonyms.map(
-      (group) => `${group.map((w) => `"${w}"`).join(' = ')}`
-    ),
+    ...synonyms.map((group) => `${group.map((w) => `"${w}"`).join(' = ')}`),
   ];
   return `requests equivalent up to ${parts.join('; ')} — never by similarity`;
 }

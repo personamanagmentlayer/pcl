@@ -352,7 +352,9 @@ describe('RuntimeConfig.skills is removed (ADR-053 A1)', () => {
       createRuntime({ skills: new Map() } as unknown as Parameters<
         typeof createRuntime
       >[0])
-    ).toThrow(/RuntimeConfig.skills was removed: a skill fragment is declared in the program/);
+    ).toThrow(
+      /RuntimeConfig.skills was removed: a skill fragment is declared in the program/
+    );
   });
 
   it('a requires naming no declared skill is refused at load, naming the fix', () => {

@@ -1038,7 +1038,10 @@ describe('JSONFileBackend', () => {
       const options = {
         filePath,
         ...(config.encrypt
-          ? { encrypt: true, encryptionKey: 'a-test-key-of-32-characters-long!' }
+          ? {
+              encrypt: true,
+              encryptionKey: 'a-test-key-of-32-characters-long!',
+            }
           : {}),
       };
       backend = new JSONFileBackend(options);
@@ -1136,7 +1139,12 @@ describe('JSONFileBackend', () => {
             a1: {
               id: 'a1',
               type: 'persona',
-              metadata: { name: 'Old', slug: 'old', version: '1.0.0', tags: [] },
+              metadata: {
+                name: 'Old',
+                slug: 'old',
+                version: '1.0.0',
+                tags: [],
+              },
               source: 'persona Old {}',
               stats: { downloads: 0, stars: 0, views: 0 },
               createdAt: '2026-01-01T00:00:00.000Z',
@@ -1243,7 +1251,10 @@ describe('JSONFileBackend', () => {
     it('stores an account whose id is "__proto__" as a key, not a prototype', async () => {
       backend = new JSONFileBackend({ filePath });
       expect((await backend.connect()).ok).toBe(true);
-      const created = await backend.createAccount({ ...account, id: '__proto__' });
+      const created = await backend.createAccount({
+        ...account,
+        id: '__proto__',
+      });
       expect(created.ok).toBe(true);
       await backend.disconnect();
       backend = new JSONFileBackend({ filePath });

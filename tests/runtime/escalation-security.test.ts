@@ -27,7 +27,10 @@ import {
   VerifierRegistry,
   type RuntimeEvent,
 } from '../../src/runtime';
-import type { AIProvider, GenerationRequest } from '../../src/runtime/providers';
+import type {
+  AIProvider,
+  GenerationRequest,
+} from '../../src/runtime/providers';
 import { MockProvider } from '../../src/runtime/providers/mock';
 import { TokenBudget } from '../../src/runtime/token-budget';
 
@@ -35,7 +38,10 @@ import { TokenBudget } from '../../src/runtime/token-budget';
 function switchOff(method: 'escalationRefusal' | 'escalationsRefusal') {
   return vi
     .spyOn(
-      Runtime.prototype as unknown as Record<typeof method, () => string | null>,
+      Runtime.prototype as unknown as Record<
+        typeof method,
+        () => string | null
+      >,
       method
     )
     .mockReturnValue(null);
@@ -132,7 +138,9 @@ describe('C1 — the analyzer judges the effective escalation', () => {
 
   it('accepts an inherited escalation that holds for the child', () => {
     expect(
-      codes(`${ESCALATING_BASE}${SENIOR}persona Child extends Base { intent: "c" }\n`)
+      codes(
+        `${ESCALATING_BASE}${SENIOR}persona Child extends Base { intent: "c" }\n`
+      )
     ).toEqual([]);
   });
 });
@@ -153,13 +161,21 @@ describe('C4–C6 — a target with no rights and no weaker controls', () => {
     `persona D { intent: "d"${extra}  on_low_confidence: escalate(Senior, below: 0.60) }\n`;
 
   it.each([
-    ['publishes to share { } (A9)', origin(), 'persona Senior { intent: "s"  share { publish: [notes] } }\n'],
+    [
+      'publishes to share { } (A9)',
+      origin(),
+      'persona Senior { intent: "s"  share { publish: [notes] } }\n',
+    ],
     [
       'runs at a lower risk (A11b)',
       `persona D { intent: "d"  risk: high because "it answers customers"  on_low_confidence: escalate(Senior, below: 0.60) }\n`,
       SENIOR,
     ],
-    ['is not locked while the origin is (A14b)', origin('  lock: "seal"'), SENIOR],
+    [
+      'is not locked while the origin is (A14b)',
+      origin('  lock: "seal"'),
+      SENIOR,
+    ],
     [
       'audits less than the origin (A8)',
       origin('  audit: { auditability: { audit_level: "full" } }'),
@@ -265,7 +281,10 @@ describe('C7 — the target receives the request whole', () => {
         metadata: { runId: 'r1', stepId: 's1' },
       });
     expect(seniors.asked[0]!.images).toHaveLength(1);
-    expect(seniors.asked[0]!.metadata).toMatchObject({ runId: 'r1', stepId: 's1' });
+    expect(seniors.asked[0]!.metadata).toMatchObject({
+      runId: 'r1',
+      stepId: 's1',
+    });
   });
 
   it('refuses before the draft when the target cannot read the images (R4)', async () => {
@@ -336,7 +355,10 @@ describe('C8 — outcomes, audit and metrics', () => {
 
     const lines = sink.segments().flatMap((segment) => sink.read(segment));
     const entries = lines
-      .map((line) => JSON.parse(line) as { type: string; data: Record<string, unknown> })
+      .map(
+        (line) =>
+          JSON.parse(line) as { type: string; data: Record<string, unknown> }
+      )
       .filter((entry) => entry.type === 'persona:escalation');
     expect(entries).toHaveLength(1);
     expect(entries[0]!.data).toMatchObject({
@@ -448,14 +470,19 @@ describe('K1 — the contract compared is the composed one', () => {
   });
 
   it.each([
-    ['requires the same fragment', 'persona Senior requires(Careful) { intent: "s" }\n'],
+    [
+      'requires the same fragment',
+      'persona Senior requires(Careful) { intent: "s" }\n',
+    ],
     [
       'binds the same name to the same verifier itself',
       'persona Senior { intent: "s"  verify { honest: "output.no-unsourced-numbers" } }\n',
     ],
   ])('accepts a target that %s', (_label, target) => {
     expect(
-      codes(`${CAREFUL}persona D requires(Careful) { intent: "d"  ${ESCALATE} }\n${target}`)
+      codes(
+        `${CAREFUL}persona D requires(Careful) { intent: "d"  ${ESCALATE} }\n${target}`
+      )
     ).toEqual([]);
   });
 
@@ -464,7 +491,8 @@ describe('K1 — the contract compared is the composed one', () => {
       verifiers: new VerifierRegistry([
         {
           id: 'output.no-unsourced-numbers',
-          run: () => Promise.resolve({ status: 'pass' as const, summary: 'ok' }),
+          run: () =>
+            Promise.resolve({ status: 'pass' as const, summary: 'ok' }),
         },
       ]),
     });
@@ -665,11 +693,9 @@ describe('K5 — a host cannot mark its own call as answering an escalation', ()
   it('never releases a reservation a host slipped into its options', async () => {
     const release = vi.fn();
     const runtime = load(provider('drafts', 0.9), provider('seniors', 0.9));
-    await runtime
-      .getPersona('D')!
-      .process(message('q'), {
-        escalationReservation: { release },
-      } as never);
+    await runtime.getPersona('D')!.process(message('q'), {
+      escalationReservation: { release },
+    } as never);
     expect(release).not.toHaveBeenCalled();
   });
 });
@@ -750,7 +776,9 @@ describe('a template’s escalation is its agents’ (ADR-044)', () => {
     runtime.load(
       program(TEMPLATE('persona Senior { intent: "s"  provider: seniors }\n'))
     );
-    expect(runtime.instantiate('T', 'acme', { customer: 'Acme' }).ok).toBe(true);
+    expect(runtime.instantiate('T', 'acme', { customer: 'Acme' }).ok).toBe(
+      true
+    );
     const sent = await runtime.send('acme', 'q');
     expect(sent.ok ? sent.value.content : sent.error.message).toBe(
       'seniors answer'
@@ -765,7 +793,9 @@ describe('a template’s escalation is its agents’ (ADR-044)', () => {
           `${CAP}${TEMPLATE('persona Senior { intent: "s"  provider: seniors  capabilities: [Deploy] }\n')}`
         )
       )
-    ).toThrow(/Persona "T" escalates to "Senior", which holds "Deploy".*E_SEMANTIC_199/);
+    ).toThrow(
+      /Persona "T" escalates to "Senior", which holds "Deploy".*E_SEMANTIC_199/
+    );
   });
 });
 

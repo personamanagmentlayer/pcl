@@ -1288,10 +1288,18 @@ describe.each(candidates)(
 
     it('filters on a yanked head before pagination', async () => {
       const yankedHead = await create({
-        metadata: { ...artifact().metadata, slug: 'yanked-head', version: '2.0.0' },
+        metadata: {
+          ...artifact().metadata,
+          slug: 'yanked-head',
+          version: '2.0.0',
+        },
       });
       const olderYanked = await create({
-        metadata: { ...artifact().metadata, slug: 'older-yanked', version: '2.0.0' },
+        metadata: {
+          ...artifact().metadata,
+          slug: 'older-yanked',
+          version: '2.0.0',
+        },
       });
       const plain = await create({
         metadata: { ...artifact().metadata, slug: 'plain', version: '1.0.0' },
@@ -1336,7 +1344,9 @@ describe.each(candidates)(
 
     // ── Accounts and sessions (ADR-065) ──────────────────────────────────────
 
-    const account = (overrides: Partial<Parameters<IBackend['createAccount']>[0]> = {}) => ({
+    const account = (
+      overrides: Partial<Parameters<IBackend['createAccount']>[0]> = {}
+    ) => ({
       id: 'user_1_aaaa',
       username: 'Ada',
       email: 'Ada@Example.test',
@@ -1398,7 +1408,10 @@ describe.each(candidates)(
       for (const [overrides, field] of [
         [{ username: 'other', email: 'other@x.test' }, 'id'],
         [{ id: 'user_2', username: 'ADA', email: 'other@x.test' }, 'username'],
-        [{ id: 'user_3', username: 'other', email: 'ADA@EXAMPLE.TEST' }, 'email'],
+        [
+          { id: 'user_3', username: 'other', email: 'ADA@EXAMPLE.TEST' },
+          'email',
+        ],
       ] as const) {
         const refused = await backend.createAccount(account(overrides));
         expect(refused.ok).toBe(false);
@@ -1454,7 +1467,9 @@ describe.each(candidates)(
       expect(taken).toHaveLength(1);
       if (taken[0].ok) {
         expect(taken[0].value).toMatchObject({ accountId: 'user_1_aaaa' });
-        expect(taken[0].value?.expiresAt.toISOString()).toBe(later.toISOString());
+        expect(taken[0].value?.expiresAt.toISOString()).toBe(
+          later.toISOString()
+        );
       }
 
       await backend.saveSession(

@@ -182,7 +182,8 @@ workflow W { steps: route(${target}) -> Writer }`;
     expect(diagnostics(source)).toEqual([
       {
         code: ErrorCode.SEMANTIC_ROUTE_UNKNOWN_ROUTER,
-        message: 'route(Nobody): "Nobody" is not a declared router or experiment.',
+        message:
+          'route(Nobody): "Nobody" is not a declared router or experiment.',
         ...at(source, 'Nobody'),
       },
     ]);

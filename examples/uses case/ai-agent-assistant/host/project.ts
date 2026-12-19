@@ -67,7 +67,9 @@ export const SCRATCH_ROOT = resolve(PROJECT_ROOT, 'scratch');
  */
 export function posixUnderLiteral(nativeAbsolutePath: string): string {
   const root = resolve(nativeAbsolutePath).match(/^[A-Za-z]:[\\/]|^\//)?.[0];
-  const rest = (root ? nativeAbsolutePath.slice(root.length) : nativeAbsolutePath)
+  const rest = (
+    root ? nativeAbsolutePath.slice(root.length) : nativeAbsolutePath
+  )
     .split(sep)
     .filter((segment) => segment !== '')
     .join('/');

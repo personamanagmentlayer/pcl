@@ -138,11 +138,7 @@ function escapeRegExp(text: string): string {
 
 /** A phrase as a pattern: its words, separated by any horizontal space. */
 function phrasePattern(phrase: string): string {
-  return phrase
-    .trim()
-    .split(/\s+/)
-    .map(escapeRegExp)
-    .join('[^\\S\\n]+');
+  return phrase.trim().split(/\s+/).map(escapeRegExp).join('[^\\S\\n]+');
 }
 
 function withoutWords(

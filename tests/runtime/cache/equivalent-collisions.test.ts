@@ -68,10 +68,7 @@ const DIFFERENT: readonly (readonly [string, string])[] = [
   ['cd ..', 'cd .'],
   ['list files in .', 'list files in'],
   ['¿Qué?', 'Qué?'],
-  [
-    'fix this:\nif x:\n    a()\nb()',
-    'fix this:\nif x:\n    a()\n    b()',
-  ],
+  ['fix this:\nif x:\n    a()\nb()', 'fix this:\nif x:\n    a()\n    b()'],
   // Only the depth of the last line differs: inside `if y`, or not.
   [
     'fix this:\nif x:\n    if y:\n        a()\n    b()',
@@ -101,12 +98,9 @@ const EQUIVALENT: readonly (readonly [string, string])[] = [
 ];
 
 describe('the canonical form', () => {
-  it.each(DIFFERENT)(
-    'never makes one request of %j and %j',
-    (left, right) => {
-      expect(canonical(left)).not.toBe(canonical(right));
-    }
-  );
+  it.each(DIFFERENT)('never makes one request of %j and %j', (left, right) => {
+    expect(canonical(left)).not.toBe(canonical(right));
+  });
 
   it.each(EQUIVALENT)('makes one request of %j and %j', (left, right) => {
     expect(canonical(left)).not.toBeNull();
@@ -221,9 +215,9 @@ describe('the cache, measured', () => {
     b.cache(first, 'answer');
 
     expect(b.cached(first)?.match).toBe('exact');
-    expect(b.cached(b.cacheKeys(request('please summarize report'))!)?.match).toBe(
-      'equivalent'
-    );
+    expect(
+      b.cached(b.cacheKeys(request('please summarize report'))!)?.match
+    ).toBe('equivalent');
   });
 });
 

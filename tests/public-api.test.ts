@@ -200,7 +200,7 @@ describe('@pcl/sdk — memory and context classes a host runs directly (ADR-020)
     expect(block).toContain('No leaked credentials');
   });
 
-  it('ThreadManager: groups a persona\'s messages into a thread and disposes cleanly', () => {
+  it("ThreadManager: groups a persona's messages into a thread and disposes cleanly", () => {
     const threads = new ThreadManager();
     try {
       const thread = threads.createThread('assistant', { topic: 'demo' });

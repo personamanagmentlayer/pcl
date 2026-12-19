@@ -221,7 +221,10 @@ if (!parsed.ok) throw new Error('parse failed');
 
 const runtime = createRuntime({
   providers: new Map([
-    ['claude', new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })],
+    [
+      'claude',
+      new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }),
+    ],
   ]),
 });
 runtime.load(parsed.value.program);
@@ -344,19 +347,19 @@ npx tsx examples/memory-demo.ts
 
 ## Quick Reference
 
-| What You Want     | Command                                                |
-| ----------------- | ------------------------------------------------------ |
-| Interactive shell | `npm run repl`                                          |
-| Parse a file      | `npm run parse <file>`                                  |
-| Tokenize a file   | `npx tsx src/cli/index.ts lex <file>`                   |
-| Validate types    | `npm run check <file>`                                  |
-| Generate code     | `npm run gen <file> -- --target <type>`                 |
-| Run a workflow    | `npx tsx src/cli/index.ts run <file> --workflow <name>` |
-| Format code       | `npx tsx src/cli/index.ts fmt <file>` (rewrites in place) |
+| What You Want     | Command                                                     |
+| ----------------- | ----------------------------------------------------------- |
+| Interactive shell | `npm run repl`                                              |
+| Parse a file      | `npm run parse <file>`                                      |
+| Tokenize a file   | `npx tsx src/cli/index.ts lex <file>`                       |
+| Validate types    | `npm run check <file>`                                      |
+| Generate code     | `npm run gen <file> -- --target <type>`                     |
+| Run a workflow    | `npx tsx src/cli/index.ts run <file> --workflow <name>`     |
+| Format code       | `npx tsx src/cli/index.ts fmt <file>` (rewrites in place)   |
 | Start HTTP server | `pcl serve http` (or `npx tsx src/cli/index.ts serve http`) |
-| Memory demo       | `npx tsx examples/memory-demo.ts`                       |
-| Build project     | `npm run build`                                         |
-| Run tests         | `npm test`                                              |
+| Memory demo       | `npx tsx examples/memory-demo.ts`                           |
+| Build project     | `npm run build`                                             |
+| Run tests         | `npm test`                                                  |
 
 ---
 
@@ -450,7 +453,9 @@ The generated module exports `createMyCoder(provider)`, not a generic
 import { createMyCoder } from './my-coder.ts';
 import { AnthropicProvider } from '@pcl/sdk';
 
-const coder = createMyCoder(new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }));
+const coder = createMyCoder(
+  new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })
+);
 coder.activate();
 
 const content = await coder.process('Write a function to reverse a string');
@@ -474,7 +479,7 @@ repl` for interactive mode, or a specific command like `npm run parse`.
 ### Issue: "Provider not configured" / "which the host has not registered"
 
 **Solution:** Set your API keys as environment variables (see Environment
-Setup above), and if the persona declares a provider *name* (`provider:
+Setup above), and if the persona declares a provider _name_ (`provider:
 "claude"`), also register that name with `--provider-name claude=anthropic`
 or `.provider claude anthropic` in the REPL — an API key alone satisfies
 `--provider`, not a declared name.

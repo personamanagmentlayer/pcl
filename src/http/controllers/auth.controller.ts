@@ -41,11 +41,7 @@ export interface AuthController {
 }
 
 /** A body that failed its schema is a 400 naming each field; anything else goes on. */
-function validationOr(
-  error: unknown,
-  res: Response,
-  next: NextFunction
-): void {
+function validationOr(error: unknown, res: Response, next: NextFunction): void {
   if (error instanceof ZodError) {
     sendValidationError(
       res,
@@ -59,9 +55,7 @@ function validationOr(
   next(error);
 }
 
-export function createAuthController(
-  accounts: AccountService
-): AuthController {
+export function createAuthController(accounts: AccountService): AuthController {
   return {
     async register(req, res, next) {
       try {

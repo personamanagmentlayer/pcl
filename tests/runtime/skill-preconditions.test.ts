@@ -777,7 +777,6 @@ persona Hosted requires(Strict) { tone: formal }`)
     ).toContain('tier is declared in the file and resolved to a model at load');
     expect(runtime.getPersona('P')!.getState().config.tier).toBe('fast');
   });
-
 });
 
 describe('third review round', () => {
@@ -814,7 +813,11 @@ persona Q requires(N) { max_tokens: 5000 }`)
 
   it('a persona composing a declared skill is not rebuilt by an unrelated load', () => {
     const { runtime, events } = runtimeWith();
-    runtime.load(program('skill H { instructions: "h" }\npersona P requires(H) { max_tokens: 10 }'));
+    runtime.load(
+      program(
+        'skill H { instructions: "h" }\npersona P requires(H) { max_tokens: 10 }'
+      )
+    );
     events.length = 0;
     runtime.load(program('persona Z { intent: "z" }'));
     runtime.load(program('persona Y { intent: "y" }'));

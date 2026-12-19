@@ -14,10 +14,7 @@
  */
 
 import { createHash, randomBytes } from 'crypto';
-import type {
-  Account,
-  AccountStore,
-} from '../../registry/interfaces.js';
+import type { Account, AccountStore } from '../../registry/interfaces.js';
 import type { PCLError, Result } from '../../types/index.js';
 import { APIException } from '../middleware/error-handler.js';
 import type {

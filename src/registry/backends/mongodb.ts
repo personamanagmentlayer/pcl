@@ -1355,10 +1355,7 @@ export class MongoDBBackend implements IBackend {
         { _id: id },
         this.options()
       );
-      await store.value.sessions.deleteMany(
-        { accountId: id },
-        this.options()
-      );
+      await store.value.sessions.deleteMany({ accountId: id }, this.options());
       return Ok(removed.deletedCount > 0);
     } catch (error) {
       return Err(
@@ -1629,9 +1626,7 @@ export class MongoDBBackend implements IBackend {
       clause = heads.length > 0 ? { $nor: heads } : null;
     }
     if (clause === null) return base;
-    return Object.keys(base).length === 0
-      ? clause
-      : { $and: [base, clause] };
+    return Object.keys(base).length === 0 ? clause : { $and: [base, clause] };
   }
 
   private accountStore(): Result<{

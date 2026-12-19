@@ -79,8 +79,10 @@ describe('the language server over the protocol', () => {
     expect(capabilities.workspaceSymbolProvider).toBe(true);
     expect(capabilities.documentRangeFormattingProvider).toBe(true);
     expect(capabilities.foldingRangeProvider).toBe(true);
-    expect((capabilities.completionProvider as { resolveProvider?: boolean })
-      .resolveProvider).toBe(true);
+    expect(
+      (capabilities.completionProvider as { resolveProvider?: boolean })
+        .resolveProvider
+    ).toBe(true);
     expect(session.initializeResult.serverInfo?.name).toBe(
       'PCL Language Server'
     );
@@ -643,9 +645,9 @@ describe('the language server over the protocol', () => {
       );
 
       const results = await session.workspaceSymbol('insensitive');
-      expect(
-        results!.some((s) => s.name === 'CaseInsensitiveTarget')
-      ).toBe(true);
+      expect(results!.some((s) => s.name === 'CaseInsensitiveTarget')).toBe(
+        true
+      );
       await session.close(uri);
     });
 

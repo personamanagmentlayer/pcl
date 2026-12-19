@@ -60,11 +60,7 @@ export function recordRuntimeMetrics(
       }
 
       case 'persona:escalation':
-        c().recordPersonaEscalation(
-          event.persona,
-          event.target,
-          event.outcome
-        );
+        c().recordPersonaEscalation(event.persona, event.target, event.outcome);
         return;
 
       case 'persona:deactivated': {

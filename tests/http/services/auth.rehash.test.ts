@@ -86,7 +86,10 @@ describe('rehash on login', () => {
     const hashSpy = vi.spyOn(passwordUtils, 'hashPassword');
 
     await expect(
-      accounts.loginUser({ username: 'rehashwrongpw', password: 'WrongPass123' })
+      accounts.loginUser({
+        username: 'rehashwrongpw',
+        password: 'WrongPass123',
+      })
     ).rejects.toMatchObject({
       statusCode: 401,
       code: 'INVALID_CREDENTIALS',

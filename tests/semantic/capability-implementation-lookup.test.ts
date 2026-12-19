@@ -56,7 +56,10 @@ function check(source: string): readonly PCLError[] {
   expect(parsed.value.errors).toEqual([]);
   const project = implementationsFrom(root);
   if (!project.ok) throw new Error(project.error);
-  const analysis = analyze(parsed.value.program, projectAnalysisOptions(project));
+  const analysis = analyze(
+    parsed.value.program,
+    projectAnalysisOptions(project)
+  );
   if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
   return analysis.value.errors;
 }

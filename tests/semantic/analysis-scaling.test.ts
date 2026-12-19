@@ -121,12 +121,12 @@ persona Unrelated {
     // `Unrelated` is not a descendant: Base's block governs nothing, and
     // Unrelated's own path argument is ungoverned.
     const errors = check(source);
-    expect(
-      errors.map((error) => [error.code, error.span?.start.line])
-    ).toEqual([
-      ['E_SEMANTIC_066', 7],
-      ['E_SEMANTIC_066', 11],
-    ]);
+    expect(errors.map((error) => [error.code, error.span?.start.line])).toEqual(
+      [
+        ['E_SEMANTIC_066', 7],
+        ['E_SEMANTIC_066', 11],
+      ]
+    );
     expect(errors[0]!.message).toMatch(/"Base" .* governs nothing/);
   });
 
@@ -154,9 +154,9 @@ persona Outside {
     const outside = source
       .split('\n')
       .findIndex((line) => line.includes('persona Outside'));
-    expect(
-      errors.map((error) => [error.code, error.span?.start.line])
-    ).toEqual([['E_SEMANTIC_066', outside + 3]]);
+    expect(errors.map((error) => [error.code, error.span?.start.line])).toEqual(
+      [['E_SEMANTIC_066', outside + 3]]
+    );
     expect(errors[0]!.message).toMatch(/"Outside" .* governs nothing/);
   });
 });

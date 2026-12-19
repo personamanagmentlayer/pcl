@@ -35,11 +35,7 @@ export interface VersionController {
 }
 
 /** A body or query that failed its schema is a 400 naming each field. */
-function validationOr(
-  error: unknown,
-  res: Response,
-  next: NextFunction
-): void {
+function validationOr(error: unknown, res: Response, next: NextFunction): void {
   if (error instanceof ZodError) {
     sendValidationError(
       res,

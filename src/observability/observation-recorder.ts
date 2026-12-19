@@ -52,7 +52,8 @@ export class ObservationRecorder {
         this.sink.write(observationLine(observation));
         this.written++;
       } catch (caught) {
-        this.error = caught instanceof Error ? caught : new Error(String(caught));
+        this.error =
+          caught instanceof Error ? caught : new Error(String(caught));
         return;
       }
     }

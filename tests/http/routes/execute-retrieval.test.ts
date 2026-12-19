@@ -15,11 +15,7 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { HTTPRegistryServer } from '../../../src/http/server.js';
 import type { CapabilityHandler } from '../../../src/runtime/capabilities';
-import {
-  executeFixture,
-  executorToken,
-  program,
-} from '../helpers/execute.js';
+import { executeFixture, executorToken, program } from '../helpers/execute.js';
 
 const SECRET = 'connection string postgres://admin:hunter2@10.0.0.5/docs';
 
@@ -81,7 +77,9 @@ describe('the authenticated caller reaches the handler, and only it (R1)', () =>
       // The passages reached the model as a delimited block.
       expect(
         fixture.provider.requests.every((r) =>
-          (r.history ?? []).some((m) => m.content.includes('<retrieved rank="1">'))
+          (r.history ?? []).some((m) =>
+            m.content.includes('<retrieved rank="1">')
+          )
         )
       ).toBe(true);
       // The subject is personal data: no log line and no audit entry carries
@@ -96,7 +94,7 @@ describe('the authenticated caller reaches the handler, and only it (R1)', () =>
   });
 });
 
-describe("a failed retrieval answers a fixed sentence (R6)", () => {
+describe('a failed retrieval answers a fixed sentence (R6)', () => {
   it("the host's exception text is in no response, log line or audit entry", async () => {
     const logged: string[] = [];
     const { fixture, server, app } = serve(async () => {

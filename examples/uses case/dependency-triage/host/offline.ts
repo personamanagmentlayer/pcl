@@ -124,13 +124,11 @@ export class ScriptedSource implements AIProvider {
       this.countTokens(request.prompt) +
       this.countTokens(request.systemPrompt ?? '');
     const completionTokens = this.countTokens(content);
-    const toolCalls: ToolCall[] = (turn.toolCalls ?? []).map(
-      (call, index) => ({
-        name: call.name,
-        arguments: call.arguments,
-        id: `${this.name}-${request.metadata?.persona ?? ''}-${index}`,
-      })
-    );
+    const toolCalls: ToolCall[] = (turn.toolCalls ?? []).map((call, index) => ({
+      name: call.name,
+      arguments: call.arguments,
+      id: `${this.name}-${request.metadata?.persona ?? ''}-${index}`,
+    }));
     return {
       content,
       // A turn that asks for a capability finishes for that reason: a

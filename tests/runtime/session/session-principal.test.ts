@@ -73,15 +73,20 @@ describe('a runtime holds one caller’s conversation', () => {
     // Neither identity is named.
     expect(message).not.toContain('alice');
     expect(message).not.toContain('bob');
-    expect(sent.flatMap((r) => (r.history ?? []).map((m) => m.content))).not.toContain(
-      'hello'
-    );
+    expect(
+      sent.flatMap((r) => (r.history ?? []).map((m) => m.content))
+    ).not.toContain('hello');
   });
 
   it('keeps serving the holder', async () => {
     const { runtime, sent } = build();
     for (let i = 0; i < 3; i++) {
-      const sentBack = await runtime.send('A', `q${i}`, {}, { caller: 'alice' });
+      const sentBack = await runtime.send(
+        'A',
+        `q${i}`,
+        {},
+        { caller: 'alice' }
+      );
       expect(sentBack.ok).toBe(true);
     }
     expect(sent).toHaveLength(3);
@@ -107,9 +112,9 @@ describe('a runtime holds one caller’s conversation', () => {
         'team T { members: [A] }\n' +
         'workflow W { input: String  steps: A }'
     );
-    expect((await runtime.sendToTeam('T', 'q', {}, { caller: 'alice' })).ok).toBe(
-      true
-    );
+    expect(
+      (await runtime.sendToTeam('T', 'q', {}, { caller: 'alice' })).ok
+    ).toBe(true);
     const calls = sent.length;
 
     expect((await runtime.sendToTeam('T', 'q', {}, { caller: 'bob' })).ok).toBe(

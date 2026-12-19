@@ -97,7 +97,11 @@ describe('a setting written twice (E_SEMANTIC_038, ADR-067 D13)', () => {
   // `route: cost  route: latency` used to keep `latency` without a word.
   it.each([
     ['route', 'providers { a, b  route: cost  route: latency }', '1:56-1:61'],
-    ['order', 'providers { a, b  order: fastest  order: sequential }', '1:59-1:64'],
+    [
+      'order',
+      'providers { a, b  order: fastest  order: sequential }',
+      '1:59-1:64',
+    ],
     ['retries', 'providers { a, b  retries: 1  retries: 2 }', '1:55-1:62'],
   ])('refuses %s written twice, at the second one', (key, block, span) => {
     const parsed = parse(`persona A { intent: "a" ${block} }`);

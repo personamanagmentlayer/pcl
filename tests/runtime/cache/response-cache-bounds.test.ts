@@ -151,8 +151,16 @@ describe('the key', () => {
 
   it('does not depend on the order of the request’s keys', () => {
     const b = binding(true);
-    const forward = b.cacheKeys({ prompt: 'p', a: 1, b: { c: 2, d: 3 } } as never);
-    const backward = b.cacheKeys({ b: { d: 3, c: 2 }, a: 1, prompt: 'p' } as never);
+    const forward = b.cacheKeys({
+      prompt: 'p',
+      a: 1,
+      b: { c: 2, d: 3 },
+    } as never);
+    const backward = b.cacheKeys({
+      b: { d: 3, c: 2 },
+      a: 1,
+      prompt: 'p',
+    } as never);
 
     expect(forward!.key).toBe(backward!.key);
   });

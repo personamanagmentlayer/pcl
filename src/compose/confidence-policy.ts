@@ -236,7 +236,10 @@ export function escalationProblems(
   // Controls at least as strict: audit, risk, lock.
   const ourAudit = origin.effective.enforcement.audit;
   const theirAudit = target.effective.enforcement.audit;
-  if (ourAudit !== null && (theirAudit === null || !atLeast(theirAudit, ourAudit))) {
+  if (
+    ourAudit !== null &&
+    (theirAudit === null || !atLeast(theirAudit, ourAudit))
+  ) {
     refuse(
       `escalates to "${t}", whose audit is weaker than this persona's: its answer would be journalled less`,
       `Give "${t}" an audit at least as strict`

@@ -549,9 +549,7 @@ export function mongoContract(
         await backend.create(draft('Head', { metadata: { version: '2.0.0' } }))
       );
       const olderYanked = ok(
-        await backend.create(
-          draft('Older', { metadata: { version: '2.0.0' } })
-        )
+        await backend.create(draft('Older', { metadata: { version: '2.0.0' } }))
       );
       const plain = ok(await backend.create(draft('Plain')));
       for (const [id, version] of [
@@ -638,9 +636,9 @@ export function mongoContract(
         fullName: 'Ada L.',
         roles: ['user'],
       });
-      expect(
-        ok(await backend.findAccount({ username: 'ADA' }))?.id
-      ).toBe('user_1');
+      expect(ok(await backend.findAccount({ username: 'ADA' }))?.id).toBe(
+        'user_1'
+      );
       expect(
         ok(await backend.findAccount({ email: 'ada@example.TEST' }))?.id
       ).toBe('user_1');

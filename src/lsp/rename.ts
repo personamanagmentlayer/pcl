@@ -731,7 +731,6 @@ export class RenameProvider {
       },
     };
   }
-
 }
 
 /**

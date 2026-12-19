@@ -101,7 +101,10 @@ function load(source: string) {
 }
 
 /** A provider that answers with its own name, and records what it was asked. */
-function source(name: string, fails = false): AIProvider & {
+function source(
+  name: string,
+  fails = false
+): AIProvider & {
   readonly asked: GenerationRequest[];
 } {
   const asked: GenerationRequest[] = [];
@@ -173,8 +176,11 @@ describe('route: table(…) — the provider is chosen by the request’s topic'
       for (let i = 0; i < 1_000; i++) {
         const topic = ['billing', 'shipping', 'Billing', 'legal'][i % 4];
         out.push(
-          (await runtime.getPersona('Summarizer')!.process(message(`q${i}`, topic)))
-            .content
+          (
+            await runtime
+              .getPersona('Summarizer')!
+              .process(message(`q${i}`, topic))
+          ).content
         );
       }
       return out;
@@ -263,7 +269,10 @@ describe('the loop: a run records, pcl fit learns, the next run serves', () => {
       ),
     ].join('');
     const fitted = fitRoute({
-      read: readObservations(observed, { kind: 'route', subject: 'Summarizer' }),
+      read: readObservations(observed, {
+        kind: 'route',
+        subject: 'Summarizer',
+      }),
       subject: 'Summarizer',
       candidates: ['anthropic', 'openai'],
       minSamples: 30,
@@ -357,12 +366,16 @@ describe('weights: table(…) — a team weighed by a pinned table', () => {
 
 describe('what a pinned table refuses, with its code', () => {
   it('191 — a path that is not a relative .json', () => {
-    const { errors } = load(persona('table("policies/x.csv", sha256: "' + '0'.repeat(64) + '")'));
+    const { errors } = load(
+      persona('table("policies/x.csv", sha256: "' + '0'.repeat(64) + '")')
+    );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_191']);
   });
 
   it('191 — a file that does not exist', () => {
-    const { errors } = load(persona(`table("./policies/none.json", sha256: "${'0'.repeat(64)}")`));
+    const { errors } = load(
+      persona(`table("./policies/none.json", sha256: "${'0'.repeat(64)}")`)
+    );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_191']);
   });
 
@@ -370,7 +383,9 @@ describe('what a pinned table refuses, with its code', () => {
     writeFileSync(join(outside, 'x.json'), pinnedTableText(routeTable()));
     const name = outside.split(/[\\/]/).pop()!;
     const { errors } = load(
-      persona(`table("../${name}/x.json", sha256: "${pinnedTableDigest(pinnedTableText(routeTable()))}")`)
+      persona(
+        `table("../${name}/x.json", sha256: "${pinnedTableDigest(pinnedTableText(routeTable()))}")`
+      )
     );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_192']);
   });
@@ -378,7 +393,9 @@ describe('what a pinned table refuses, with its code', () => {
   it('193 — a pin that is not a SHA-256, and a text that is not the pinned one', () => {
     write('policies/s.json', pinnedTableText(routeTable()));
     expect(
-      load(persona('table("./policies/s.json", sha256: "abc")')).errors.map((e) => e.code)
+      load(persona('table("./policies/s.json", sha256: "abc")')).errors.map(
+        (e) => e.code
+      )
     ).toEqual(['E_SEMANTIC_193']);
     const changed = load(
       persona(`table("./policies/s.json", sha256: "${'f'.repeat(64)}")`)
@@ -391,16 +408,36 @@ describe('what a pinned table refuses, with its code', () => {
 
   it.each([
     ['not canonical', (t: string) => t.replace('{', '{ ')],
-    ['a key written twice', (t: string) => t.replace('{"candidates"', '{"subject":"X","candidates"')],
-    ['a key outside the shape', (t: string) => t.replace('{"candidates"', '{"__proto__":{},"candidates"')],
-    ['no "*" row', () => pinnedTableText(routeTable({ rows: [{ key: 'billing', order: ['openai', 'anthropic'] }] }))],
+    [
+      'a key written twice',
+      (t: string) => t.replace('{"candidates"', '{"subject":"X","candidates"'),
+    ],
+    [
+      'a key outside the shape',
+      (t: string) => t.replace('{"candidates"', '{"__proto__":{},"candidates"'),
+    ],
+    [
+      'no "*" row',
+      () =>
+        pinnedTableText(
+          routeTable({
+            rows: [{ key: 'billing', order: ['openai', 'anthropic'] }],
+          })
+        ),
+    ],
     // 120 000 levels made a recursive encoder throw RangeError (security
     // review S5): the closed shape refuses it top-down, before any recursion.
-    ['nested 120 000 levels deep', () => `${'['.repeat(120_000)}${']'.repeat(120_000)}\n`],
+    [
+      'nested 120 000 levels deep',
+      () => `${'['.repeat(120_000)}${']'.repeat(120_000)}\n`,
+    ],
     [
       'nested deep inside a known key',
       (t: string) =>
-        t.replace('"evidence":[]', `"evidence":[${'['.repeat(120_000)}${']'.repeat(120_000)}]`),
+        t.replace(
+          '"evidence":[]',
+          `"evidence":[${'['.repeat(120_000)}${']'.repeat(120_000)}]`
+        ),
     ],
   ])('194 — a table %s', (_label, mutate) => {
     const text = mutate(pinnedTableText(routeTable()));
@@ -410,7 +447,14 @@ describe('what a pinned table refuses, with its code', () => {
 
   it('195 — a table fitted for another persona, or over other providers', () => {
     expect(
-      load(persona(pin('policies/a.json', pinnedTableText(routeTable({ subject: 'Other' }))))).errors.map((e) => e.code)
+      load(
+        persona(
+          pin(
+            'policies/a.json',
+            pinnedTableText(routeTable({ subject: 'Other' }))
+          )
+        )
+      ).errors.map((e) => e.code)
     ).toEqual(['E_SEMANTIC_195']);
     expect(
       load(
@@ -432,7 +476,9 @@ describe('what a pinned table refuses, with its code', () => {
   it('refuses at load too, for an AST that never went through pcl check', () => {
     const text = pinnedTableText(routeTable());
     const parsed = parse(
-      persona(`table("./policies/s.json", sha256: "${pinnedTableDigest(text)}")`)
+      persona(
+        `table("./policies/s.json", sha256: "${pinnedTableDigest(text)}")`
+      )
     );
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     // No loader read the file: the program carries no text.
@@ -507,8 +553,11 @@ describe('a pinned table in a document (ADR-006 D6)', () => {
         openai: source('openai'),
       });
       expect(
-        (await runtime.getPersona('Summarizer')!.process(message('x', 'billing')))
-          .content
+        (
+          await runtime
+            .getPersona('Summarizer')!
+            .process(message('x', 'billing'))
+        ).content
       ).toBe('openai');
       expect(runtime.getTeam('Panel')!.getState().config.weights).toEqual(
         new Map([
@@ -589,14 +638,22 @@ describe('T8 — an escalation never poisons the origin’s route table', () => 
         content: `${name} answer`,
         finishReason: 'stop',
         usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
-        confidence: { value, source: 'measured', basis: 'test', provider: name },
+        confidence: {
+          value,
+          source: 'measured',
+          basis: 'test',
+          provider: name,
+        },
       };
     });
     return provider;
   }
 
   async function run(seniorFails: boolean) {
-    const route = pin('policies/summarizer.json', pinnedTableText(routeTable()));
+    const route = pin(
+      'policies/summarizer.json',
+      pinnedTableText(routeTable())
+    );
     const { program, errors } = load(
       `persona Summarizer {\n  intent: "summarize"\n  providers { anthropic, openai  route: ${route} }\n  on_low_confidence: escalate(Senior, below: 0.60)\n}\n` +
         'persona Senior { intent: "s"  provider: seniors }\n'
@@ -619,7 +676,9 @@ describe('T8 — an escalation never poisons the origin’s route table', () => 
       );
     return {
       settled,
-      observed: lines.map((line) => JSON.parse(line) as Record<string, unknown>),
+      observed: lines.map(
+        (line) => JSON.parse(line) as Record<string, unknown>
+      ),
     };
   }
 
@@ -714,7 +773,10 @@ describe('a routed persona is calibrated by the declared source the route chose'
   }
 
   function routedRuntime() {
-    const route = pin('policies/summarizer.json', pinnedTableText(routeTable()));
+    const route = pin(
+      'policies/summarizer.json',
+      pinnedTableText(routeTable())
+    );
     const calibrationText = pinnedTableText({
       format: 'pcl.table.v1',
       kind: 'calibration',
@@ -741,7 +803,10 @@ describe('a routed persona is calibrated by the declared source the route chose'
     const answer = await routedRuntime()
       .getPersona('Summarizer')!
       .process(message('q', 'billing'));
-    expect(answer.confidence).toMatchObject({ source: 'calibrated', value: 0.2 });
+    expect(answer.confidence).toMatchObject({
+      source: 'calibrated',
+      value: 0.2,
+    });
   });
 
   it('streamed', async () => {
@@ -751,6 +816,9 @@ describe('a routed persona is calibrated by the declared source the route chose'
       .processStream(message('q', 'billing'))) {
       if (piece.response !== undefined) final = piece.response;
     }
-    expect(final?.confidence).toMatchObject({ source: 'calibrated', value: 0.2 });
+    expect(final?.confidence).toMatchObject({
+      source: 'calibrated',
+      value: 0.2,
+    });
   });
 });

@@ -255,7 +255,9 @@ export class DeclaredRouteProvider implements MultiCallProvider {
       return this.chooseByRule(this.rule).provider.countTokens(text);
     }
     return Math.max(
-      ...this.candidates.map((name) => this.members.get(name)!.countTokens(text))
+      ...this.candidates.map((name) =>
+        this.members.get(name)!.countTokens(text)
+      )
     );
   }
 

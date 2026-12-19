@@ -130,7 +130,10 @@ if (!parsed.ok) throw new Error('parse failed');
 // answering with placeholder text.
 const runtime = createRuntime({
   providers: new Map([
-    ['claude', new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })],
+    [
+      'claude',
+      new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }),
+    ],
   ]),
 });
 
@@ -280,7 +283,10 @@ if (!parsed.ok) throw new Error('parse failed');
 
 const runtime = createRuntime({
   providers: new Map([
-    ['claude', new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })],
+    [
+      'claude',
+      new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }),
+    ],
   ]),
 });
 runtime.load(parsed.value.program);
@@ -398,7 +404,11 @@ There is no separate `MemoryManager` class — compose the primitives directly,
 as `examples/memory-demo.ts` does:
 
 ```typescript
-import { MemoryStorage, ContextPrioritizer, SemanticDeduplicator } from '@pcl/sdk';
+import {
+  MemoryStorage,
+  ContextPrioritizer,
+  SemanticDeduplicator,
+} from '@pcl/sdk';
 
 const memory = new MemoryStorage();
 const prioritizer = new ContextPrioritizer();
@@ -413,7 +423,11 @@ memory.store({
   tags: ['preference', 'language'],
 });
 
-const memories = memory.retrieve({ personaId: 'assistant', sortBy: 'importance', sortOrder: 'desc' });
+const memories = memory.retrieve({
+  personaId: 'assistant',
+  sortBy: 'importance',
+  sortOrder: 'desc',
+});
 ```
 
 See `examples/memory-demo.ts` for the full composition, including
@@ -432,7 +446,9 @@ freedom exists on `createRuntime({ providers })`'s map, not here):
 import { ProviderRegistry, AnthropicProvider, OpenAIProvider } from '@pcl/sdk';
 
 const registry = new ProviderRegistry();
-registry.register(new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }));
+registry.register(
+  new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })
+);
 registry.register(new OpenAIProvider({ apiKey: process.env.OPENAI_API_KEY! }));
 
 const claudeProvider = registry.get('claude'); // undefined: no provider's .name is "claude"
@@ -446,7 +462,9 @@ function at the package root:
 ```typescript
 const chain = registry.createSequentialFallback('anthropic', 'openai');
 // or, with more control:
-const builder = registry.createFallbackChain().withProviders('anthropic', 'openai');
+const builder = registry
+  .createFallbackChain()
+  .withProviders('anthropic', 'openai');
 const built = registry.buildFallbackChain(builder);
 ```
 
@@ -459,7 +477,9 @@ name returns `undefined`, and the circuit state is read with
 `.getState()` method:
 
 ```typescript
-registry.register(new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! }));
+registry.register(
+  new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })
+);
 
 const health = registry.getHealthMonitor('anthropic');
 console.log(health?.getCircuitState()); // 'closed', 'open', or 'half-open'
@@ -530,15 +550,15 @@ npm run typecheck
 
 ## Quick Reference Card
 
-| Command                              | Purpose                    |
-| ------------------------------------- | -------------------------- |
-| `npm run repl`                        | Interactive REPL           |
-| `npm run parse <file>`                | Parse PCL file             |
-| `npm run check <file>`                | Validate PCL file          |
-| `npm run gen <file> -- --target <t>`  | Generate code              |
-| `npm run build`                       | Build the project          |
-| `npm test`                            | Run tests                  |
-| `npm run dev`                         | Watch mode (not a REPL — prints the CLI help, then stays running and restarts on file changes; it does not exit on its own) |
+| Command                              | Purpose                                                                                                                     |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `npm run repl`                       | Interactive REPL                                                                                                            |
+| `npm run parse <file>`               | Parse PCL file                                                                                                              |
+| `npm run check <file>`               | Validate PCL file                                                                                                           |
+| `npm run gen <file> -- --target <t>` | Generate code                                                                                                               |
+| `npm run build`                      | Build the project                                                                                                           |
+| `npm test`                           | Run tests                                                                                                                   |
+| `npm run dev`                        | Watch mode (not a REPL — prints the CLI help, then stays running and restarts on file changes; it does not exit on its own) |
 
 ---
 

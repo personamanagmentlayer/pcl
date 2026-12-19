@@ -206,9 +206,7 @@ describe('F3: a retirement erases what an in-flight call writes', () => {
     expect(
       runtime.instantiate('Concierge', 'acme', { customer: 'Other' }).ok
     ).toBe(true);
-    expect(
-      runtime.getPersona('acme')!.getState().memory.shortTerm
-    ).toEqual([]);
+    expect(runtime.getPersona('acme')!.getState().memory.shortTerm).toEqual([]);
   });
 
   it('refuses a call made after the retirement began', async () => {
@@ -369,7 +367,9 @@ describe('F17: a retirement is bounded, and nothing is written after it began', 
     const retired = await runtime.retire('acme');
     expect(retired.ok).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
-    const event = entries(sink).find((entry) => entry.type === 'persona:retired');
+    const event = entries(sink).find(
+      (entry) => entry.type === 'persona:retired'
+    );
     expect(event?.data.abandonedCalls).toBe(1);
 
     // The provider answers only now, after the erasure.
@@ -417,7 +417,9 @@ describe('F17: a retirement is bounded, and nothing is written after it began', 
     const retired = await runtime.retire('acme');
     expect(retired.ok).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
-    const event = entries(sink).find((entry) => entry.type === 'persona:retired');
+    const event = entries(sink).find(
+      (entry) => entry.type === 'persona:retired'
+    );
     expect(event?.data.abandonedCalls).toBe(1);
     expect(residue(runtime, 'acme')).toEqual([]);
 
@@ -434,7 +436,9 @@ describe('F17: a retirement is bounded, and nothing is written after it began', 
     runtime.instantiate('Concierge', 'acme', { customer: 'Acme' });
     await runtime.send('acme', 'hello');
     expect((await runtime.retire('acme')).ok).toBe(true);
-    const event = entries(sink).find((entry) => entry.type === 'persona:retired');
+    const event = entries(sink).find(
+      (entry) => entry.type === 'persona:retired'
+    );
     expect(event?.data.abandonedCalls).toBe(0);
   });
 

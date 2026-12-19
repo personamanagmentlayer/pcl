@@ -15,7 +15,13 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -69,7 +75,10 @@ beforeEach(() => {
   writeFileSync(join(consumer, '.gitignore'), 'pcl_modules/\nsecrets/\n');
   writeFileSync(join(consumer, 'pcl.json'), '{"name":"app","version":"1.0.0"}');
   pkg = join(consumer, 'pcl_modules', 'summ');
-  write(join(pkg, 'pcl.json'), '{"name":"summ","version":"1.0.0","main":"summ.pcl"}');
+  write(
+    join(pkg, 'pcl.json'),
+    '{"name":"summ","version":"1.0.0","main":"summ.pcl"}'
+  );
   write(join(pkg, 'policies', 'route.json'), TEXT);
 });
 
@@ -79,18 +88,29 @@ afterEach(() => {
 
 describe('the package reads its own pinned table (C4)', () => {
   it('loads with no error in a git repository whose .gitignore excludes pcl_modules/ (P1)', () => {
-    expect(load(join(pkg, 'summ.pcl'), persona('./policies/route.json'))).toEqual([]);
+    expect(
+      load(join(pkg, 'summ.pcl'), persona('./policies/route.json'))
+    ).toEqual([]);
   });
 
   it('refuses a table that is not the pinned one — the pin, not the .gitignore, decides (E_SEMANTIC_193)', () => {
-    write(join(pkg, 'policies', 'route.json'), TEXT.replace('anthropic', 'anthropik'));
-    const errors = load(join(pkg, 'summ.pcl'), persona('./policies/route.json'));
+    write(
+      join(pkg, 'policies', 'route.json'),
+      TEXT.replace('anthropic', 'anthropik')
+    );
+    const errors = load(
+      join(pkg, 'summ.pcl'),
+      persona('./policies/route.json')
+    );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_193']);
   });
 
   it('still applies a .gitignore inside the package (P8)', () => {
     writeFileSync(join(pkg, '.gitignore'), 'policies/\n');
-    const errors = load(join(pkg, 'summ.pcl'), persona('./policies/route.json'));
+    const errors = load(
+      join(pkg, 'summ.pcl'),
+      persona('./policies/route.json')
+    );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_192']);
     // No absolute path in the diagnostic (C5).
     expect(errors[0]!.message).not.toContain(consumer);
@@ -140,7 +160,10 @@ describe('nothing else is exempt (C1–C3)', () => {
 
   it('does not exempt a folder that merely looks installed: no pcl.json in the project above', () => {
     rmSync(join(consumer, 'pcl.json'));
-    const errors = load(join(pkg, 'summ.pcl'), persona('./policies/route.json'));
+    const errors = load(
+      join(pkg, 'summ.pcl'),
+      persona('./policies/route.json')
+    );
     expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_192']);
   });
 });

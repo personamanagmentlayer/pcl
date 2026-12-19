@@ -475,7 +475,9 @@ describe('E_SEMANTIC_118 — a role that names a person', () => {
 describe('E_SEMANTIC_164 — a block default that no entry inherits', () => {
   /** Errors and warnings of one analysis, spanned. */
   function both(source: string) {
-    const analysis = analyze(program(source), { approvalDefaultWithinMs: null });
+    const analysis = analyze(program(source), {
+      approvalDefaultWithinMs: null,
+    });
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
     return {
       errors: analysis.value.errors.map(spanned),
@@ -519,7 +521,9 @@ describe('E_SEMANTIC_164 — a block default that no entry inherits', () => {
 
   it('is silent when an entry inherits the block decider and timeout', () => {
     const { errors, warnings } = both(
-      releaser('approval { default within 10m role("eng-lead") capability Deploy }')
+      releaser(
+        'approval { default within 10m role("eng-lead") capability Deploy }'
+      )
     );
     expect(errors).toEqual([]);
     expect(warnings.filter((w) => w.code === 'E_SEMANTIC_164')).toEqual([]);

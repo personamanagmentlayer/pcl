@@ -59,9 +59,7 @@ function trusted(): readonly TrustedSigner[] {
     {
       signer: 'release',
       keys: {
-        ed25519: createPublicKey(
-          readFileSync(`${prefix}.ed25519.pub`, 'utf8')
-        ),
+        ed25519: createPublicKey(readFileSync(`${prefix}.ed25519.pub`, 'utf8')),
       },
     },
   ];
@@ -111,7 +109,10 @@ describe('a signed template', () => {
     const event = sink
       .segments()
       .flatMap((segment) => sink.read(segment))
-      .map((line) => JSON.parse(line) as { type: string; data: { signed?: boolean } })
+      .map(
+        (line) =>
+          JSON.parse(line) as { type: string; data: { signed?: boolean } }
+      )
       .find((entry) => entry.type === 'persona:instantiated');
     expect(event?.data.signed).toBe(true);
   });

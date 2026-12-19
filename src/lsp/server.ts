@@ -275,11 +275,8 @@ export class PCLLanguageServer {
    */
   private applyInitializationOptions(options: unknown): void {
     if (typeof options !== 'object' || options === null) return;
-    const {
-      trace,
-      maxCachedDocuments,
-      diagnosticsDebounce,
-    } = options as Partial<ServerConfig>;
+    const { trace, maxCachedDocuments, diagnosticsDebounce } =
+      options as Partial<ServerConfig>;
 
     if (trace === 'off' || trace === 'messages' || trace === 'verbose') {
       this.config.trace = trace;

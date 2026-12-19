@@ -326,7 +326,9 @@ describe('what a consumer installs', () => {
         const name = packageOf(site.specifier);
         if (name === null || !site.dynamic) continue;
         if (!dependencies.has(name) && !optionalPeers.has(name)) {
-          undeclared.push(`${name} (${relative(ROOT, file).replace(/\\/g, '/')})`);
+          undeclared.push(
+            `${name} (${relative(ROOT, file).replace(/\\/g, '/')})`
+          );
         }
       }
     }
@@ -334,7 +336,12 @@ describe('what a consumer installs', () => {
   });
 
   it('declares each registry driver as an optional peer dependency', () => {
-    for (const name of ['pg', 'better-sqlite3', 'redis', '@elastic/elasticsearch']) {
+    for (const name of [
+      'pg',
+      'better-sqlite3',
+      'redis',
+      '@elastic/elasticsearch',
+    ]) {
       expect(optionalPeers.has(name), name).toBe(true);
       expect(dependencies.has(name), name).toBe(false);
     }

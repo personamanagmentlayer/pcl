@@ -40,9 +40,9 @@ describe('a vocabulary word under an expression constraint', () => {
 
   it('verifies the word against the bound: a violation is E_SEMANTIC_013 on the rule', () => {
     const { errors } = check(persona('tone: formal', 'tone != "formal"'));
-    expect(errors.map((e) => [e.code, e.span?.start.line, e.span?.start.column])).toEqual([
-      ['E_SEMANTIC_013', 4, 5],
-    ]);
+    expect(
+      errors.map((e) => [e.code, e.span?.start.line, e.span?.start.column])
+    ).toEqual([['E_SEMANTIC_013', 4, 5]]);
     expect(errors[0]!.message).toContain('declared as "formal"');
   });
 

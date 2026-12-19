@@ -87,7 +87,10 @@ export function sessionProblem(
     return 'a session digest is "sha256:" and 64 lowercase hex digits';
   }
   if (blank(session.accountId)) return 'a session names its account';
-  if (!(session.expiresAt instanceof Date) || isNaN(session.expiresAt.getTime())) {
+  if (
+    !(session.expiresAt instanceof Date) ||
+    isNaN(session.expiresAt.getTime())
+  ) {
     return 'a session expires at a valid date';
   }
   if (!(bounds.now instanceof Date) || isNaN(bounds.now.getTime())) {

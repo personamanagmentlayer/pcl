@@ -704,7 +704,8 @@ export class MemoryBackend implements IBackend {
         this.stars.set(id, new Set(set));
       }
       this.accounts.clear();
-      for (const [id, account] of accountSnapshot) this.accounts.set(id, account);
+      for (const [id, account] of accountSnapshot)
+        this.accounts.set(id, account);
       this.sessions.clear();
       for (const [digest, session] of sessionSnapshot) {
         this.sessions.set(digest, session);

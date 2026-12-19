@@ -246,7 +246,10 @@ export class PersonaSessionBinding {
   } | null {
     const hit = this.responses?.get(keys.key) ?? null;
     if (hit === null) return null;
-    const stored = hit.value as { readonly exact: string; readonly value: unknown };
+    const stored = hit.value as {
+      readonly exact: string;
+      readonly value: unknown;
+    };
     return {
       value: stored.value,
       ageMs: hit.ageMs,

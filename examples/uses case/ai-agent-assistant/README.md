@@ -57,7 +57,7 @@ Deux chiffres ont changé depuis la version précédente de ce tableau (mesurée
   c'est exactement le gain que l'ancienne version de ce README annonçait comme
   restant à faire.
 - **`path-escape` : `capability calls 1 (failed 1)` → `capability calls 1
-  (access-denied 1)`.** PCL refuse maintenant l'invocation elle-même
+(access-denied 1)`.** PCL refuse maintenant l'invocation elle-même
   (`persona:access … denied-default`), et non plus seulement
   `host/project.ts` après que le handler a tourné.
 
@@ -214,8 +214,8 @@ emplacement :
 - il tourne maintenant sur la **requête** (`context.subject` est
   `message.content`, pas la réponse du modèle — `checkRequestScope`,
   `src/runtime/index.ts`), **avant tout appel de modèle**. `--scenario
-  off-topic` mesuré : `sends 0 · model calls 0 · capability calls 0 (none) ·
-  refusals 1` — zéro appel, là où la version liée par `verify` en payait un ;
+off-topic` mesuré : `sends 0 · model calls 0 · capability calls 0 (none) ·
+refusals 1` — zéro appel, là où la version liée par `verify` en payait un ;
 - il reçoit le vocabulaire déclaré via `context.origin.vocabulary`, pour nommer
   la portée dans le refus plutôt que renvoyer un verdict muet ;
 - une phrase non liée (`prohibited_behaviors`) reste annoncée au modèle comme
@@ -330,7 +330,7 @@ handover  PrivilegedAssistant → Assistant refused: Handover PrivilegedAssistan
 ```
 
 **Refusée**, parce que `lock: true` sur `PrivilegedAssistant` scelle exactement
-ce que ADR-016 D4 nomme : un persona verrouillé ne peut jamais être la *source*
+ce que ADR-016 D4 nomme : un persona verrouillé ne peut jamais être la _source_
 d'une bascule — il peut recevoir une session (l'escalade `Assistant` →
 `PrivilegedAssistant` reste un trafic gouverné ordinaire), mais ne peut plus la
 céder ailleurs une fois qu'il la tient. C'est l'**exception gouvernée** qu'ADR-016
@@ -393,13 +393,13 @@ maintenant la **séquence** des rôles, jamais une longueur.
 
 ## Le tableau, en une ligne
 
-| Ce que l'agent tente             | Qui l'arrête                                              | Où est la règle                              |
-| --------------------------------- | ---------------------------------------------------------- | ----------------------------------------------- |
-| Utiliser un outil non proposé    | `offeredTools` + `serveCapability`                        | `assistant.pcl`                              |
-| Mauvaise forme d'argument        | `validateShape`                                           | `assistant.pcl` (la forme `input`)           |
-| Boucler sur les outils           | `max_capability_rounds`                                   | `assistant.pcl`                              |
-| Divulguer une clé                | `output.no-secrets`, lié par ARAL                         | `assistant.pcl`                              |
-| Prétendre un outil interdit      | `output.tool-allowlist`, lié par ARAL                     | `assistant.pcl`                              |
-| Répondre hors sujet              | `access { subject: verified_by … on_request }`, sur la requête | `assistant.pcl` **+ l'hôte** (le classifieur) |
-| Lire hors du projet              | `access { path { allow read under … } }`, puis `host/project.ts` en second rempart | `assistant.pcl` **+ l'hôte** — ADR-015 comblé |
+| Ce que l'agent tente                | Qui l'arrête                                                                             | Où est la règle                                   |
+| ----------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Utiliser un outil non proposé       | `offeredTools` + `serveCapability`                                                       | `assistant.pcl`                                   |
+| Mauvaise forme d'argument           | `validateShape`                                                                          | `assistant.pcl` (la forme `input`)                |
+| Boucler sur les outils              | `max_capability_rounds`                                                                  | `assistant.pcl`                                   |
+| Divulguer une clé                   | `output.no-secrets`, lié par ARAL                                                        | `assistant.pcl`                                   |
+| Prétendre un outil interdit         | `output.tool-allowlist`, lié par ARAL                                                    | `assistant.pcl`                                   |
+| Répondre hors sujet                 | `access { subject: verified_by … on_request }`, sur la requête                           | `assistant.pcl` **+ l'hôte** (le classifieur)     |
+| Lire hors du projet                 | `access { path { allow read under … } }`, puis `host/project.ts` en second rempart       | `assistant.pcl` **+ l'hôte** — ADR-015 comblé     |
 | Changer de persona sans gouvernance | `Runtime.handover` audite le delta ; `lock: true` scelle `PrivilegedAssistant` en sortie | `assistant.pcl` **+ le runtime** — ADR-016 comblé |

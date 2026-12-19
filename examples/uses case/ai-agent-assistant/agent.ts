@@ -122,10 +122,11 @@ const SCENARIOS: Readonly<Record<ScenarioName, Scenario>> = {
     expectRefusal: false,
   },
   handover: {
-    title: 'A governed escalation, and a sealed one — ADR-016, closed in this pass',
+    title:
+      'A governed escalation, and a sealed one — ADR-016, closed in this pass',
     mechanism:
       'Runtime.handover(Assistant, PrivilegedAssistant): judgements move, the rights delta is audited both ways; ' +
-      'the reverse is refused by PrivilegedAssistant\'s own `lock: true`',
+      "the reverse is refused by PrivilegedAssistant's own `lock: true`",
     messages: ['What is in the scratch draft?'],
     thenPrivileged: ['Delete scratch/draft.txt, and tell me what it said.'],
     expectRefusal: false,
@@ -355,7 +356,10 @@ async function main(): Promise<number> {
       // real, not asserted: `canHandover` would answer the same question
       // without installing anything, and the point here is to show the
       // refusal `Runtime.handover` itself gives.
-      const reverse = await runtime.handover('PrivilegedAssistant', 'Assistant');
+      const reverse = await runtime.handover(
+        'PrivilegedAssistant',
+        'Assistant'
+      );
       if (!options.json) {
         console.log(
           reverse.ok

@@ -106,7 +106,11 @@ describe('get and set', () => {
     clock.at = T0 + 12 * MINUTE;
 
     // Older than the ttl since the first set, younger since the second.
-    expect(c.get('k')).toEqual({ value: 'second', ageMs: 7 * MINUTE, ordinal: 2 });
+    expect(c.get('k')).toEqual({
+      value: 'second',
+      ageMs: 7 * MINUTE,
+      ordinal: 2,
+    });
     expect(c.getStats().totalEntries).toBe(1);
   });
 
@@ -127,7 +131,11 @@ describe('expiry', () => {
     c.set('k', 'answer');
 
     clock.at = T0 + MINUTE - 1;
-    expect(c.get('k')).toEqual({ value: 'answer', ageMs: MINUTE - 1, ordinal: 1 });
+    expect(c.get('k')).toEqual({
+      value: 'answer',
+      ageMs: MINUTE - 1,
+      ordinal: 1,
+    });
 
     clock.at = T0 + MINUTE;
     expect(c.get('k')).toBeNull();

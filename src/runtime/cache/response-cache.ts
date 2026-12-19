@@ -49,9 +49,11 @@ export class ResponseCache<T> {
    * The cached value for this exact key, its age and its ordinal, or null.
    * Expired entries are deleted.
    */
-  get(
-    key: string
-  ): { readonly value: T; readonly ageMs: number; readonly ordinal: number } | null {
+  get(key: string): {
+    readonly value: T;
+    readonly ageMs: number;
+    readonly ordinal: number;
+  } | null {
     const entry = this.entries.get(key);
     if (entry === undefined) {
       this.stats.misses++;

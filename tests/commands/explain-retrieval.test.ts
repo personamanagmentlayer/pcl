@@ -92,9 +92,7 @@ describe('a failed retrieval is a metric to alert on (A09)', () => {
       },
       {
         get: (target, key) =>
-          key in target
-            ? target[key as keyof typeof target]
-            : () => undefined,
+          key in target ? target[key as keyof typeof target] : () => undefined,
       }
     ) as unknown as MetricsCollector;
     const runtime = runtimeWith(async () => {

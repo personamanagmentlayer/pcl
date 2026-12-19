@@ -802,7 +802,9 @@ function ownAccountStore(): AccountStore {
     findAccount: ready((lookup) => backend.findAccount(lookup)),
     updateAccount: ready((id, update) => backend.updateAccount(id, update)),
     deleteAccount: ready((id) => backend.deleteAccount(id)),
-    saveSession: ready((session, bounds) => backend.saveSession(session, bounds)),
+    saveSession: ready((session, bounds) =>
+      backend.saveSession(session, bounds)
+    ),
     takeSession: ready((digest, now) => backend.takeSession(digest, now)),
     deleteSessions: ready((accountId) => backend.deleteSessions(accountId)),
   };

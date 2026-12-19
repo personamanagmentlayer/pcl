@@ -88,9 +88,7 @@ import {
 } from '../experiment';
 import { currentCaller } from '../caller';
 
-function routerTargetsOf(
-  router: AST.RouterDeclaration | undefined
-): string[] {
+function routerTargetsOf(router: AST.RouterDeclaration | undefined): string[] {
   return router === undefined ? [] : routerTargets(router);
 }
 

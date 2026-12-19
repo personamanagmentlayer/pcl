@@ -58,7 +58,10 @@ export function pinnedTableFromDocument(
   }
   const literal = (key: 'path' | 'sha256'): AST.StringLiteral | null => {
     const entry = inner.entries.find((e) => e.key === key)!;
-    if (entry.value.kind !== 'scalar' || typeof entry.value.value !== 'string') {
+    if (
+      entry.value.kind !== 'scalar' ||
+      typeof entry.value.value !== 'string'
+    ) {
       report(`${label}.${key} must be a string`, entry.value.span);
       return null;
     }

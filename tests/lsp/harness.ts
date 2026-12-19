@@ -282,7 +282,11 @@ export async function startLspSession(): Promise<LspSession> {
         range,
       }),
 
-    rangeFormatting: (uri, range, options = { tabSize: 2, insertSpaces: true }) =>
+    rangeFormatting: (
+      uri,
+      range,
+      options = { tabSize: 2, insertSpaces: true }
+    ) =>
       client.sendRequest(DocumentRangeFormattingRequest.type, {
         textDocument: { uri },
         range,

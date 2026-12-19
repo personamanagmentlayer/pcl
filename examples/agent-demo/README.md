@@ -9,16 +9,16 @@ every single capability call, independently of how many times a host calls
 
 ## The files
 
-| File                       | What it is                                                                 |
-| --------------------------- | --------------------------------------------------------------------------- |
-| `agent.pcl`                 | the persona: capabilities, tool policy, `access { }`, `approval { }`, round bound |
-| `pcl.json`                  | the project manifest the capability loader reads to find `capabilities/`    |
+| File                        | What it is                                                                                                                                    |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent.pcl`                 | the persona: capabilities, tool policy, `access { }`, `approval { }`, round bound                                                             |
+| `pcl.json`                  | the project manifest the capability loader reads to find `capabilities/`                                                                      |
 | `sandbox-paths.ts`          | shared by the two scripts below: rewrites `agent.pcl`'s `/srv/project...` literals to a real sandbox directory (see "Prove the frame", below) |
-| `capabilities/ReadFile.ts`  | real handler, loaded and run by both scripts below: reads a file already confined by `access { }` |
-| `capabilities/WriteFile.ts` | real handler, loaded and run by both scripts below: writes a file, reached only after approval |
-| `capabilities/RunTests.ts`  | stub handler (a real project would shell out to its test runner)            |
-| `prove-the-frame.ts`        | executes the persona against a **scripted** model — proves PCL's own enforcement, no API key, no network |
-| `live-call.ts`              | executes the persona against a **real Anthropic model** — needs an API key, costs money, asks for a real approval on your terminal |
+| `capabilities/ReadFile.ts`  | real handler, loaded and run by both scripts below: reads a file already confined by `access { }`                                             |
+| `capabilities/WriteFile.ts` | real handler, loaded and run by both scripts below: writes a file, reached only after approval                                                |
+| `capabilities/RunTests.ts`  | stub handler (a real project would shell out to its test runner)                                                                              |
+| `prove-the-frame.ts`        | executes the persona against a **scripted** model — proves PCL's own enforcement, no API key, no network                                      |
+| `live-call.ts`              | executes the persona against a **real Anthropic model** — needs an API key, costs money, asks for a real approval on your terminal            |
 
 Both scripts load `capabilities/ReadFile.ts`, `WriteFile.ts` and `RunTests.ts`
 the same way `pcl run` / `pcl repl` / `pcl serve mcp` do — through this
@@ -50,7 +50,7 @@ npx tsx examples/agent-demo/prove-the-frame.ts
 
 This runs 5 scenarios against a `ScriptedProvider` — a deterministic stand-in
 that returns pre-written tool calls instead of calling a real model. It proves
-that PCL's own mechanisms hold *regardless of what a model does*:
+that PCL's own mechanisms hold _regardless of what a model does_:
 
 1. a `ReadFile` outside the sandbox is refused by `access { }` — the handler
    never runs;
@@ -100,7 +100,7 @@ closed if missing:
 
 - `ANTHROPIC_API_KEY` — your Anthropic key. Never pass it on the command line
   in a shared shell history; export it in your own session instead.
-- `PCL_AUDIT_SALT` — at least 16 random bytes, used to pseudonymise *you* as
+- `PCL_AUDIT_SALT` — at least 16 random bytes, used to pseudonymise _you_ as
   the approver (an HMAC digest, never your OS username) — the same rule
   `pcl run` enforces.
 - a real, interactive terminal — the script refuses to run under a pipe or in

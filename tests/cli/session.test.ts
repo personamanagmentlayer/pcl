@@ -424,7 +424,7 @@ describe('pcl repl', () => {
     expect(output).toContain('✓ loaded');
   }, 60_000);
 
-  it('--verifiers <id>=builtin at session startup satisfies a persona\'s verify { } block', async () => {
+  it("--verifiers <id>=builtin at session startup satisfies a persona's verify { } block", async () => {
     writeFileSync(
       join(workspace, 'secrets.pcl'),
       'persona P { intent: "x"\n  verify { secrets: "output.no-secrets" }\n}\n',

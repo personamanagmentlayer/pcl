@@ -316,7 +316,15 @@ export async function importRegistry(
         // A merge adds a yank the export records (ADR-065) and never
         // withdraws one held here: a yank is a warning, and an older export
         // must not silence it.
-        const merged = yank === null ? null : await mergeYank(backend, written.value.id, rawVersion.version, yank);
+        const merged =
+          yank === null
+            ? null
+            : await mergeYank(
+                backend,
+                written.value.id,
+                rawVersion.version,
+                yank
+              );
         if (merged !== null) {
           errors.push(
             `Artifact ${exportedId}, version ${rawVersion.version}: ${merged}`

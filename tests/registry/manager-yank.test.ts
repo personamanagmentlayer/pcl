@@ -132,7 +132,11 @@ describe('RegistryManager yank (ADR-065)', () => {
   });
 
   it('refuses a reason carrying a terminal escape, an empty one, or a long one', async () => {
-    for (const reason of ['\u001b]8;;http://evil\u0007x', '   ', 'x'.repeat(501)]) {
+    for (const reason of [
+      '\u001b]8;;http://evil\u0007x',
+      '   ',
+      'x'.repeat(501),
+    ]) {
       const result = await asAda.yank(shared.id, '1.0.0', reason);
       expect(!result.ok && result.error.code).toBe('VALIDATION_ERROR');
     }

@@ -134,7 +134,9 @@ describe('PostgreSQLBackend object access (ADR-059)', () => {
     if (!created.ok) throw new Error(created.error.message);
 
     const [insert] = calls('INSERT INTO artifacts');
-    expect(squash(insert![0])).toContain('published, deleted, access_owner, files )');
+    expect(squash(insert![0])).toContain(
+      'published, deleted, access_owner, files )'
+    );
     expect((insert![1] as unknown[])[19]).toBe('alice');
 
     const id = (insert![1] as unknown[])[0];

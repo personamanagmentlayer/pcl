@@ -221,4 +221,3 @@ export function createRoutes(deps: RouteDependencies): Router {
 
   return routes;
 }
-

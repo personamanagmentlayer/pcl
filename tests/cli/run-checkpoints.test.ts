@@ -18,11 +18,7 @@
  * would see a second request for it, and the assertions below would fail.
  */
 
-import {
-  type ChildProcessByStdio,
-  spawn,
-  spawnSync,
-} from 'node:child_process';
+import { type ChildProcessByStdio, spawn, spawnSync } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { randomBytes } from 'node:crypto';
 import {
@@ -127,7 +123,10 @@ function fakeOllamaServer(): {
   return { server, port, calls, firstReportRequest };
 }
 
-function respond(res: import('node:http').ServerResponse, content: string): void {
+function respond(
+  res: import('node:http').ServerResponse,
+  content: string
+): void {
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(
     JSON.stringify({
@@ -178,12 +177,17 @@ function runPcl(
     output += chunk.toString('utf8');
     stdout += chunk.toString('utf8');
   });
-  child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString('utf8')));
-  const done = new Promise<{ output: string; stdout: string; code: number | null }>(
-    (resolveIt) => {
-      child.on('close', (code) => resolveIt({ output, stdout, code }));
-    }
+  child.stderr.on(
+    'data',
+    (chunk: Buffer) => (output += chunk.toString('utf8'))
   );
+  const done = new Promise<{
+    output: string;
+    stdout: string;
+    code: number | null;
+  }>((resolveIt) => {
+    child.on('close', (code) => resolveIt({ output, stdout, code }));
+  });
   return { child, done };
 }
 

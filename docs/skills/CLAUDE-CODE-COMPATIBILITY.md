@@ -167,7 +167,7 @@ pcl skill export ./skills/python-expert/SKILL.md -o ~/.claude/skills/python-expe
 
 # Check it against the Claude Code specification
 pcl skill validate ~/.claude/skills/python-expert/SKILL.md --spec claude-code
-````
+```
 
 ### Import SKILL.md files
 
@@ -446,7 +446,7 @@ There is no hosted PCL registry: `registry.pcl.dev` does not exist — it is a
 placeholder hostname the codebase itself flags as one no client here
 contacts (`src/build/dependency-resolver.ts`). `pcl skill install <ref>`
 resolves a bare name against the standard library, a path against the
-filesystem, or `@org/package/skill[@version]` against *your configured*
+filesystem, or `@org/package/skill[@version]` against _your configured_
 backend — never against a public namespace PCL does not run.
 
 ---

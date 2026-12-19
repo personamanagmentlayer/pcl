@@ -78,8 +78,7 @@ function provider(
       ...mock.capabilities,
       streaming: options.streaming ?? true,
       confidence: {
-        measured:
-          options.measures === false ? null : 'mean token probability',
+        measured: options.measures === false ? null : 'mean token probability',
         estimate: null,
       },
     },
@@ -161,10 +160,11 @@ describe('on_low_confidence: escalate(…)', () => {
       .getPersona('Drafter')!
       .getState()
       .memory.shortTerm.map((m) => m.content);
-    expect(remembered).toEqual(['what is the policy?', 'seners answer'.replace('seners', 'seniors')]);
-    expect(
-      events.filter((e) => e.type === 'persona:escalation')
-    ).toEqual([
+    expect(remembered).toEqual([
+      'what is the policy?',
+      'seners answer'.replace('seners', 'seniors'),
+    ]);
+    expect(events.filter((e) => e.type === 'persona:escalation')).toEqual([
       {
         type: 'persona:escalation',
         persona: 'Drafter',
@@ -269,7 +269,10 @@ describe('on_low_confidence: escalate(…)', () => {
       });
       const out: string[] = [];
       for (let i = 0; i < 50; i++) {
-        out.push((await runtime.getPersona('Drafter')!.process(message(`q${i}`))).content);
+        out.push(
+          (await runtime.getPersona('Drafter')!.process(message(`q${i}`)))
+            .content
+        );
       }
       return out;
     };
@@ -318,9 +321,10 @@ describe('calibration: table(…)', () => {
     });
     const answer = await runtime.getPersona('Drafter')!.process(message('q'));
     expect(answer.content).toBe('seniors answer');
-    expect(
-      events.find((e) => e.type === 'persona:escalation')
-    ).toMatchObject({ source: 'calibrated', valueBp: 2_000 });
+    expect(events.find((e) => e.type === 'persona:escalation')).toMatchObject({
+      source: 'calibrated',
+      valueBp: 2_000,
+    });
   });
 
   it('never calibrates an estimate', async () => {
@@ -339,7 +343,10 @@ ${pinned()}
   });
 
   it('refuses a table calibrating a provider the persona does not run on (E_SEMANTIC_195)', () => {
-    const text = pinnedTableText({ ...table, providers: [{ ...table.providers[0]!, provider: 'other' }] });
+    const text = pinnedTableText({
+      ...table,
+      providers: [{ ...table.providers[0]!, provider: 'other' }],
+    });
     write('policies/x.json', text);
     const { errors } = load(`
 persona Drafter {
@@ -417,7 +424,9 @@ describe('E_SEMANTIC_199 — what an escalation refuses', () => {
 
   it('accepts the well-formed escalation', () => {
     expect(
-      codes(`persona D { intent: "d"  on_low_confidence: escalate(Senior, below: 0.60) }\n${SENIOR}`)
+      codes(
+        `persona D { intent: "d"  on_low_confidence: escalate(Senior, below: 0.60) }\n${SENIOR}`
+      )
     ).toEqual([]);
   });
 
@@ -430,16 +439,24 @@ describe('E_SEMANTIC_199 — what an escalation refuses', () => {
     ['an escalation to itself', 'escalate(D, below: 0.60)'],
     ['an escalation to no persona', 'escalate(Nobody, below: 0.60)'],
   ])('refuses %s', (_label, policy) => {
-    const parsed = parse(`persona D { intent: "d"  on_low_confidence: ${policy} }\n${SENIOR}`);
+    const parsed = parse(
+      `persona D { intent: "d"  on_low_confidence: ${policy} }\n${SENIOR}`
+    );
     if (!parsed.ok) throw new Error('parse');
     const errs = [
       ...parsed.value.errors,
       ...(analyze(parsed.value.program).ok
-        ? (analyze(parsed.value.program) as { value: { errors: { code: string }[] } }).value.errors
+        ? (
+            analyze(parsed.value.program) as {
+              value: { errors: { code: string }[] };
+            }
+          ).value.errors
         : []),
     ].map((e) => e.code);
     expect(errs.length).toBeGreaterThan(0);
-    expect(errs.every((c) => c === 'E_SEMANTIC_199' || c.startsWith('E_PARSE'))).toBe(true);
+    expect(
+      errs.every((c) => c === 'E_SEMANTIC_199' || c.startsWith('E_PARSE'))
+    ).toBe(true);
   });
 
   it('refuses a target that escalates in turn: one step, never a chain', () => {
@@ -461,7 +478,8 @@ describe('E_SEMANTIC_199 — what an escalation refuses', () => {
   });
 
   it('refuses an origin that holds capabilities, and a target with rights the origin lacks', () => {
-    const cap = 'capability Deploy { input { a: String } output { b: String } }\n';
+    const cap =
+      'capability Deploy { input { a: String } output { b: String } }\n';
     expect(
       codes(
         `${cap}persona D { intent: "d"  capabilities: [Deploy]  on_low_confidence: escalate(Senior, below: 0.60) }\n${SENIOR}`

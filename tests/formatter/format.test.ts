@@ -28,7 +28,7 @@ describe('formatter: string-literal content is never touched', () => {
     '    You are a helpful AI assistant with these qualities:',
     '',
     '    1. **Friendly**: Always be polite',
-    '    2. **Honest**: Admit when you don\'t know something',
+    "    2. **Honest**: Admit when you don't know something",
     '  """',
     '',
     '  temperature: 0.7',
@@ -87,7 +87,8 @@ describe('formatter: string-literal content is never touched', () => {
   });
 
   it('does not reformat a colon inside a single-line string literal', () => {
-    const source = 'persona P {\n  intent: "see fc00::/7 and Module::Name"\n}\n';
+    const source =
+      'persona P {\n  intent: "see fc00::/7 and Module::Name"\n}\n';
     const formatted = format(source);
     expect(formatted).toContain('"see fc00::/7 and Module::Name"');
   });

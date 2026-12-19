@@ -249,9 +249,9 @@ describe('resolveConfidence: force > measured > fallback > estimate > null', () 
     expect(() =>
       resolveConfidence({ ...m, provider: 42 as never }, 'openai', undefined)
     ).toThrow(/Provider "openai" stamped a confidence with a provider name/);
-    expect(() =>
-      resolveConfidence(null as never, 'openai', undefined)
-    ).toThrow(WorkflowConfigurationError);
+    expect(() => resolveConfidence(null as never, 'openai', undefined)).toThrow(
+      WorkflowConfigurationError
+    );
     // The bound itself is accepted.
     expect(
       resolveConfidence({ ...m, basis: 'b'.repeat(256) }, 'openai', undefined)
@@ -305,7 +305,10 @@ describe('freezeConfidenceOverrides', () => {
       { providers: new Map([['openai', { value: 0.5, mode: 'always' }]]) },
       /providers\["openai"\].*mode/,
     ],
-    [{ providers: { openai: { value: 0.5 } } }, /providers is refused.*not a Map/],
+    [
+      { providers: { openai: { value: 0.5 } } },
+      /providers is refused.*not a Map/,
+    ],
     [{ providers: new Map([[7, { value: 0.5 }]]) }, /not a provider name/],
   ])('refuses %o', (overrides, message) => {
     expect(() => freezeConfidenceOverrides(overrides as never)).toThrow(
@@ -355,7 +358,11 @@ describe('every use revalidates a declaration (CWE-367)', () => {
     for (const overrides of [
       { all: { value: Number.NaN } },
       { all: { value: -3, mode: 'force' as const } },
-      { providers: new Map([['openai', { value: 1.5, mode: 'force' as const }]]) },
+      {
+        providers: new Map([
+          ['openai', { value: 1.5, mode: 'force' as const }],
+        ]),
+      },
     ]) {
       expect(() => resolveConfidence(undefined, 'openai', overrides)).toThrow(
         WorkflowConfigurationError
@@ -367,7 +374,10 @@ describe('every use revalidates a declaration (CWE-367)', () => {
   });
 
   it('confidenceGuaranteed refuses an out-of-range override rather than answering true', () => {
-    const provider = { name: 'host', capabilities: new MockProvider().capabilities } as AIProvider;
+    const provider = {
+      name: 'host',
+      capabilities: new MockProvider().capabilities,
+    } as AIProvider;
     expect(() =>
       confidenceGuaranteed(provider, { all: { value: Number.NaN } })
     ).toThrow(WorkflowConfigurationError);

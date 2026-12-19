@@ -7,11 +7,7 @@
  */
 
 import os from 'node:os';
-import {
-  parseEvalSuite,
-  runEvalCase,
-  type EvalCase,
-} from '../../src/eval';
+import { parseEvalSuite, runEvalCase, type EvalCase } from '../../src/eval';
 
 const SOURCE = `persona Concierge {
   slot customer: Name(max: 48)
@@ -121,7 +117,10 @@ describe('the suite schema', () => {
       {
         name: 's',
         cases: [
-          { ...base, template: { name: 'Concierge', slots: { customer: 'A' } } },
+          {
+            ...base,
+            template: { name: 'Concierge', slots: { customer: 'A' } },
+          },
         ],
       },
       os.tmpdir()

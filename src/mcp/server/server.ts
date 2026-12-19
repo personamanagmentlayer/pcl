@@ -177,7 +177,9 @@ export class PclMcpServer {
       );
     }
     if (signal.aborted) {
-      return Promise.reject(new Error(`${method}: cancelled before it was sent`));
+      return Promise.reject(
+        new Error(`${method}: cancelled before it was sent`)
+      );
     }
     const id = `pcl-server-${++this.outgoingCount}`;
     return new Promise<unknown>((resolve, reject) => {
@@ -209,7 +211,9 @@ export class PclMcpServer {
         .catch((error: unknown) => {
           if (this.outgoing.delete(id)) {
             signal.removeEventListener('abort', onAbort);
-            reject(new Error(`${method}: could not be sent: ${describe(error)}`));
+            reject(
+              new Error(`${method}: could not be sent: ${describe(error)}`)
+            );
           }
         });
     });
@@ -227,11 +231,15 @@ export class PclMcpServer {
       this.log(
         `mcp: the client refused ${waiting.method}: ${truncate(JSON.stringify(error) ?? 'error')}`
       );
-      waiting.reject(new Error(`${waiting.method}: the client answered with an error`));
+      waiting.reject(
+        new Error(`${waiting.method}: the client answered with an error`)
+      );
       return;
     }
     if (!('result' in message)) {
-      waiting.reject(new Error(`${waiting.method}: the client's response has no result`));
+      waiting.reject(
+        new Error(`${waiting.method}: the client's response has no result`)
+      );
       return;
     }
     waiting.resolve(message.result);

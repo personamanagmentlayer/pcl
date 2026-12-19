@@ -36,46 +36,46 @@ reads is the defect this language exists to remove.
 One key per persona member. Every key is optional except `name`, and `intent`
 (which a Markdown body can supply instead).
 
-| Key                                                                                  | Type                                  | `.pcl` equivalent              |
-| ------------------------------------------------------------------------------------ | ------------------------------------- | ------------------------------ |
-| `name`                                                                               | identifier string                     | `persona Name { }`             |
-| `intent`                                                                             | string                                | `intent:`                      |
-| `tone`                                                                               | word                                  | `tone:`                        |
-| `depth`                                                                              | word                                  | `depth:`                       |
-| `verbosity`                                                                          | word                                  | `verbosity:`                   |
-| `output_format`                                                                      | word                                  | `output_format:`               |
-| `temperature`                                                                        | number                                | `temperature:`                 |
-| `max_tokens`                                                                         | number                                | `max_tokens:`                  |
-| `tier`                                                                               | `fast`/`balanced`/`deep`              | `tier:`                        |
-| `prompt_cache`                                                                       | boolean                               | `prompt_cache:`                |
-| `max_capability_rounds`                                                              | number                                | `max_capability_rounds:`       |
-| `context`                                                                            | `minimal`/`compact`/`standard`/`full` | `context:`                     |
-| `provider`                                                                           | string (a registry key)               | `provider:`                    |
-| `model`                                                                              | string (a model id, ADR-048)          | `model:`                       |
-| `lock`                                                                               | reason string, or `true`              | `lock:`                        |
-| `autonomous`                                                                         | reason string                         | `autonomous:`                  |
-| `display_name`                                                                       | string                                | `name:` (the display name)     |
-| `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug` | string                                | the same property              |
-| `properties`                                                                         | map of name → PCL source              | any other property — see below |
-| `skills`                                                                             | list of strings                       | `skills { }`                   |
-| `tags`                                                                               | list of strings                       | `tags { }`                     |
-| `constraints`                                                                        | list — see below                      | `constraints { }`              |
-| `verify`                                                                             | map of name → verifier id             | `verify { }`                   |
-| `on_violation`                                                                       | `fail` or `{ regenerate: N }`         | `on_violation:`                |
-| `on_stream`                                                                          | `auto`/`buffer`/`refuse`              | `on_stream:`                   |
-| `access`                                                                             | map — see below                       | `access { }`                   |
-| `approval`                                                                           | map — see below                       | `approval { }`                 |
-| `extends`                                                                            | a single reference (not a list)       | `extends Parent`                |
-| `implements`                                                                         | list of references                    | `implements [Interface, ...]`  |
-| `requires`                                                                           | list of references                    | `requires(Fragment, ...)`      |
-| `providers`                                                                          | map — `fallback`/`route`/`fuse` as written | `providers { }`           |
-| `capabilities`                                                                       | list of capability names — `capabilities_list` instead when the persona also declares an ARAL `capabilities` manifest section (the two would otherwise collide) | `capabilities: [...]` |
-| `memory`                                                                             | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#memory--) | `memory { }`       |
-| `share`                                                                              | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#share--)  | `share { }`        |
-| `cache`                                                                              | map — `{ kind: 'exact', ttl }`         | `cache: exact(ttl: ...)`       |
-| `hooks`                                                                              | map of hook name → capability name    | `@onActivate(capability)`      |
-| `risk`                                                                               | map — level, `because`, inheritance origin | `risk: high because "…"`  |
-| `constraints`                                                                        | list — see below — `constraints_block` instead when the persona also declares an ARAL `hard_constraints`/`constraints` manifest section | `constraints { }` |
+| Key                                                                                  | Type                                                                                                                                                            | `.pcl` equivalent              |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `name`                                                                               | identifier string                                                                                                                                               | `persona Name { }`             |
+| `intent`                                                                             | string                                                                                                                                                          | `intent:`                      |
+| `tone`                                                                               | word                                                                                                                                                            | `tone:`                        |
+| `depth`                                                                              | word                                                                                                                                                            | `depth:`                       |
+| `verbosity`                                                                          | word                                                                                                                                                            | `verbosity:`                   |
+| `output_format`                                                                      | word                                                                                                                                                            | `output_format:`               |
+| `temperature`                                                                        | number                                                                                                                                                          | `temperature:`                 |
+| `max_tokens`                                                                         | number                                                                                                                                                          | `max_tokens:`                  |
+| `tier`                                                                               | `fast`/`balanced`/`deep`                                                                                                                                        | `tier:`                        |
+| `prompt_cache`                                                                       | boolean                                                                                                                                                         | `prompt_cache:`                |
+| `max_capability_rounds`                                                              | number                                                                                                                                                          | `max_capability_rounds:`       |
+| `context`                                                                            | `minimal`/`compact`/`standard`/`full`                                                                                                                           | `context:`                     |
+| `provider`                                                                           | string (a registry key)                                                                                                                                         | `provider:`                    |
+| `model`                                                                              | string (a model id, ADR-048)                                                                                                                                    | `model:`                       |
+| `lock`                                                                               | reason string, or `true`                                                                                                                                        | `lock:`                        |
+| `autonomous`                                                                         | reason string                                                                                                                                                   | `autonomous:`                  |
+| `display_name`                                                                       | string                                                                                                                                                          | `name:` (the display name)     |
+| `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug` | string                                                                                                                                                          | the same property              |
+| `properties`                                                                         | map of name → PCL source                                                                                                                                        | any other property — see below |
+| `skills`                                                                             | list of strings                                                                                                                                                 | `skills { }`                   |
+| `tags`                                                                               | list of strings                                                                                                                                                 | `tags { }`                     |
+| `constraints`                                                                        | list — see below                                                                                                                                                | `constraints { }`              |
+| `verify`                                                                             | map of name → verifier id                                                                                                                                       | `verify { }`                   |
+| `on_violation`                                                                       | `fail` or `{ regenerate: N }`                                                                                                                                   | `on_violation:`                |
+| `on_stream`                                                                          | `auto`/`buffer`/`refuse`                                                                                                                                        | `on_stream:`                   |
+| `access`                                                                             | map — see below                                                                                                                                                 | `access { }`                   |
+| `approval`                                                                           | map — see below                                                                                                                                                 | `approval { }`                 |
+| `extends`                                                                            | a single reference (not a list)                                                                                                                                 | `extends Parent`               |
+| `implements`                                                                         | list of references                                                                                                                                              | `implements [Interface, ...]`  |
+| `requires`                                                                           | list of references                                                                                                                                              | `requires(Fragment, ...)`      |
+| `providers`                                                                          | map — `fallback`/`route`/`fuse` as written                                                                                                                      | `providers { }`                |
+| `capabilities`                                                                       | list of capability names — `capabilities_list` instead when the persona also declares an ARAL `capabilities` manifest section (the two would otherwise collide) | `capabilities: [...]`          |
+| `memory`                                                                             | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#memory--)                                                                                             | `memory { }`                   |
+| `share`                                                                              | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#share--)                                                                                              | `share { }`                    |
+| `cache`                                                                              | map — `{ kind: 'exact', ttl }`                                                                                                                                  | `cache: exact(ttl: ...)`       |
+| `hooks`                                                                              | map of hook name → capability name                                                                                                                              | `@onActivate(capability)`      |
+| `risk`                                                                               | map — level, `because`, inheritance origin                                                                                                                      | `risk: high because "…"`       |
+| `constraints`                                                                        | list — see below — `constraints_block` instead when the persona also declares an ARAL `hard_constraints`/`constraints` manifest section                         | `constraints { }`              |
 
 ```yaml
 name: Auditor
@@ -566,7 +566,7 @@ personas:
 
 - **`slots:`** — each entry has a `shape:` (a name) and a `max:` (a number),
   and nothing else. Each is read back through the grammar, as `slot name:
-  shape(max: N)`: an entry that is not a mapping, lacks one of the two fields,
+shape(max: N)`: an entry that is not a mapping, lacks one of the two fields,
   carries another (a `default:` included — a slot is filled by the host, never
   in a document) or gives a field of another type is refused by the reader
   (`E_PARSE_012`); a shape other than `Name` or `Identifier`, or a bound outside

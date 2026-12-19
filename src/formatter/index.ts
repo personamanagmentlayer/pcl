@@ -232,10 +232,7 @@ export function format(source: string, options: FormatOptions = {}): string {
     }
 
     // Whole-line comment: carried through untouched but for indentation.
-    if (
-      line.parts.length === 1 &&
-      line.parts[0]!.kind === 'comment'
-    ) {
+    if (line.parts.length === 1 && line.parts[0]!.kind === 'comment') {
       formatted.push(indentString.repeat(indentLevel) + trimmedFull);
       continue;
     }

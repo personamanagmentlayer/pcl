@@ -2,12 +2,7 @@
  * Authentication middleware
  */
 
-import type {
-  NextFunction,
-  Request,
-  RequestHandler,
-  Response,
-} from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AccountService } from '../services/auth.service.js';
 import { verifyToken, type JWTPayload } from '../utils/jwt.js';
 import { sendForbidden, sendUnauthorized } from '../utils/response.js';

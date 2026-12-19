@@ -236,8 +236,7 @@ describe('cache: equivalent(…) — what may be declared (ADR-067 D8)', () => {
       {
         code: 'E_SEMANTIC_084',
         span: '3:38-3:42',
-        message:
-          'fold is a list of case, space, politeness, terminal, width',
+        message: 'fold is a list of case, space, politeness, terminal, width',
       },
     ]);
   });
@@ -263,10 +262,7 @@ describe('cache: equivalent(…) — what may be declared (ADR-067 D8)', () => {
       )
     );
     expect(errors.map((e) => [e.code, e.message])).toEqual([
-      [
-        'E_SEMANTIC_084',
-        '"the" is declared twice across ignore and synonyms',
-      ],
+      ['E_SEMANTIC_084', '"the" is declared twice across ignore and synonyms'],
     ]);
   });
 
@@ -350,7 +346,11 @@ ${child}
       '  cache: exact(ttl: 10m)',
       '  cache: equivalent(ttl: 10m, fold: [case])',
     ],
-    ['equivalent under no cache', '', '  cache: equivalent(ttl: 10m, fold: [case])'],
+    [
+      'equivalent under no cache',
+      '',
+      '  cache: equivalent(ttl: 10m, fold: [case])',
+    ],
     [
       'an extra fold rule',
       '  cache: equivalent(ttl: 10m, fold: [case])',

@@ -62,7 +62,9 @@ describe('a control statement in a persona body', () => {
     expect(found.analyze).toEqual([['E_SEMANTIC_063', 3, 3], DEPTH]);
     expect(found.messages[0]).toContain(`'${construct}' is not part of PCL`);
     expect(found.messages[0]).toContain(
-      construct === 'try/catch' ? 'retry { max_attempts: 3 }' : 'if <condition> then A else B'
+      construct === 'try/catch'
+        ? 'retry { max_attempts: 3 }'
+        : 'if <condition> then A else B'
     );
   });
 
@@ -108,7 +110,9 @@ describe('at the top of a file', () => {
 
 describe('an unclosed block is still a parse error', () => {
   it('reports the missing brace', () => {
-    const parsed = parse('persona A {\n  intent: "a"\n  if (x) { tone: formal\n}\n');
+    const parsed = parse(
+      'persona A {\n  intent: "a"\n  if (x) { tone: formal\n}\n'
+    );
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     expect(parsed.value.errors.map((e) => e.code)).toEqual(['E_PARSE_002']);
   });
