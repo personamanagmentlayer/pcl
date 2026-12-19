@@ -130,19 +130,34 @@ describe('ARAL persona manifest', () => {
       // which declared capability is offered and may run — and the note says
       // both, because the second half is a decision about what ran and the
       // first is still only a decision about a claim.
+      // `identity` is added so there is a carried section to report at all:
+      // a tool allowlist alone is fully honoured and gets no warning (see the
+      // next test), so the applied-key note would otherwise never be emitted.
       const { warnings } = persona(
-        '  tools: { allowlist: [{ id: "web.search" }] }'
+        [
+          '  identity: { role: "Architect" }',
+          '  tools: { allowlist: [{ id: "web.search" }] }',
+        ].join('\n')
       );
 
-      expect(warnings[0].message).toContain(
-        'Every ARAL section this persona declares is honoured'
-      );
       expect(warnings[0].message).toContain(
         'which declared `capability` is offered and may run'
       );
       expect(warnings[0].message).toContain(
         'a model can lie by not announcing'
       );
+    });
+
+    it('stays silent when every declared ARAL key is honoured', () => {
+      // Before this was fixed, a persona whose keys were all honoured still
+      // got a warning headlined "Every ARAL section this persona declares is
+      // honoured by PCL" — a warning pointing at nothing to fix.
+      const { errors, warnings } = persona(
+        '  tools: { allowlist: [{ id: "web.search" }] }'
+      );
+
+      expect(errors).toEqual([]);
+      expect(warnings).toEqual([]);
     });
 
     it('is explicit that a signature requirement is not checked', () => {

@@ -11,6 +11,7 @@ import {
   MarkupKind,
 } from 'vscode-languageserver/node.js';
 
+import { skillSourceHover } from './skill-source-assist';
 import { DocumentManager } from './document-manager';
 import { PCL_KEYWORDS } from './keywords';
 import {
@@ -141,6 +142,16 @@ export class HoverProvider {
       if (scopeDoc) {
         return {
           contents: { kind: MarkupKind.Markdown, value: scopeDoc },
+          range,
+        };
+      }
+
+      // A skill read from a SKILL.md (ADR-053): the file the loader read,
+      // and what it composes — from the program the loader produced.
+      const skillDoc = skillSourceHover(docInfo?.program, word);
+      if (skillDoc) {
+        return {
+          contents: { kind: MarkupKind.Markdown, value: skillDoc },
           range,
         };
       }

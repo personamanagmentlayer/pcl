@@ -85,6 +85,19 @@ describe('AnalyticsAdapter', () => {
 });
 
 describe('ErrorTrackingAdapter', () => {
+  it('is a handler that carries its breadcrumb buffer', async () => {
+    const tracker = createErrorTrackingAdapter({
+      provider: { captureException: () => 'id' },
+    });
+    expect(typeof tracker).toBe('function');
+    await tracker(eventOf('workflow:started'));
+    expect(tracker.getBreadcrumbs().map((crumb) => crumb.type)).toEqual([
+      'workflow:started',
+    ]);
+    tracker.clearBreadcrumbs();
+    expect(tracker.getBreadcrumbs()).toEqual([]);
+  });
+
   it('captures runtime errors and failed runs with content-free context', async () => {
     // Typed, or `mock.calls` is `[]` and indexing an argument checks nothing.
     const captureException = vi.fn(
@@ -296,5 +309,24 @@ describe('DatabaseAdapter', () => {
       expect.objectContaining({ type: 'workflow:started' })
     );
     expect(close).toHaveBeenCalled();
+  });
+
+  it('exposes flush and the dropped-event count on what the factory returns', async () => {
+    const insert = vi.fn(async () => {
+      throw new Error('backend down');
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const db = createDatabaseAdapter({
+      provider: { insert },
+      batchSize: 100,
+      flushInterval: 60_000,
+      maxBufferedEvents: 1,
+    });
+    await db.handler(eventOf('workflow:started'));
+    await db.handler(eventOf('workflow:completed'));
+    await db.flush();
+    expect(insert).toHaveBeenCalled();
+    expect(db.getDroppedEventCount()).toBeGreaterThan(0);
+    error.mockRestore();
   });
 });

@@ -50,11 +50,11 @@ persona Reviewer {
 }
 ```
 
-| `audit_level` | Journalled for this persona                                                                                                                                                                                                       |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"none"`      | nothing it asks for itself                                                                                                                                                                                                        |
-| `"standard"`  | capability calls, access decisions, lock refusals, handovers, contract failures, approval decisions (`approval:decided`, a refusal included), gates, hooks, custom merges, commands, activation and swaps, workflow start and end |
-| `"full"`      | every event except `error` — model calls and messages included, as digests                                                                                                                                                        |
+| `audit_level` | Journalled for this persona                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"none"`      | nothing it asks for itself                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `"standard"`  | capability calls (`persona:capability`, unless `record_tool_calls: false`), access decisions (`persona:access`), lock refusals (`persona:lock-refused`), handovers (`persona:handover`, `team:handover`), contract failures (`persona:contract-failed`), approval decisions (`approval:decided`, a refusal included), gates (`workflow:gate`), hooks (`hook:invoked`), custom merges (`team:custom-merge`), commands (`command:executed`, `command:failed`), persona lifecycle (`persona:activated`, `persona:deactivated`, `persona:swapped`), the variant a parameterised persona answers as and a refused argument (`persona:variant-selected`, `persona:args-refused`, ADR-043), the target a router selects (`router:selected`), a declared state machine's transitions and outcome (`state_machine:transition`, `state_machine:completed`, `state_machine:failed`, ADR-052), and workflow start and end (`workflow:started`, `workflow:completed`, `workflow:failed`) — an agent's instantiation, a refused one and its retirement (`persona:instantiated`, `persona:slot-refused`, `persona:retired`, ADR-044) are journalled at every level, `"none"` included |
+| `"full"`      | every event except `error` — model calls and messages included, as digests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 `record_tool_calls` (default: on unless the level is `"none"`) covers
 capability calls.
@@ -98,6 +98,38 @@ result, or memory content — the same minimisation every PCL logger applies. An
 access decision carries a value in clear only when the persona declares
 `audit_values: true` in its `access { }` block.
 
+**Agents of a template** (ADR-044). An instantiation is journalled — intent
+before the agent exists, then `persona:instantiated` — and so are a refused
+instantiation (`persona:slot-refused`) and a retirement (`persona:retired`),
+**whatever the declared or host level**, `"none"` included. A slot value is
+never in an entry, under any setting: `persona:instantiated` carries, for each
+slot, its name, its length and **HMAC-SHA-256 of the NFC value under
+`subjectSalt`**, over a label of its own — so a customer named like a user id
+does not share its pseudonym. The host, which keeps the salt, checks that a
+value is an agent's by recomputing it:
+
+```typescript
+const digest = audit.slotDigest('Acme Corp'); // equals the journalled digest
+```
+
+Without the salt, the digest cannot be recomputed, so guessing values and
+hashing them matches nothing. The same holds for the **digest of an agent's
+prompt** (in `persona:instantiated`, `persona:variant-selected` and the handle
+`instantiate` returns): it is an HMAC too, since a plain SHA-256 of a public
+template filled with a guessed value would confirm the guess. Each purpose
+derives its own key from the salt (HKDF-SHA-256), so a slot digest never equals
+a prompt digest or a subject. Instantiating an agent therefore requires a log
+created with a `subjectSalt`; without one, nothing is instantiated. The agent's
+**name** is written in clear, as every persona's is, and the journal is
+append-only: give agents opaque names, never personal data.
+
+**What to alert on.** `persona:slot-refused` is a security signal: a burst of
+`forbidden-character` or `shape` from one subject is someone probing the
+validator; `template` refusals (an HTTP caller asking for a template outside
+the route's allow-list) are a probe of the allow-list; `instance-limit` means
+the cap is being exhausted. Each refusal is attributed to its caller's keyed
+subject when the host names an `owner`.
+
 `kind` is `intent` (written before the effect), `event` (the outcome) or
 `segment:open` (the first entry of each file). Order is given by `seq`, never
 by `at`, which is the host's clock.
@@ -113,7 +145,8 @@ written, the effect does not happen and the operation fails with
 - a handover is refused and moves nothing;
 - a `pre` hook (`onMessage`, `beforeMerge`) closes the flow; a `post` hook does
   not run and is recorded as `audit-unavailable`;
-- a custom merge strategy is not called.
+- a custom merge strategy is not called;
+- an agent is not instantiated, and a retirement erases nothing (ADR-044).
 
 If an outcome entry is lost after its effect, the log stays **failed**: every
 later audited effect is refused until the storage is restored and the log is

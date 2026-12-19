@@ -17,7 +17,8 @@
  *   positional word flag -> { "disk": { "retain": "30d", "plaintext": true } }
  *
  * A string is a word unless it reads as a duration; strings inside a call's
- * positional list are strings (`keywords("…")`, the only place one occurs).
+ * positional list are strings (`keywords("…")`), and so are the values of
+ * the named arguments `STRING_ARGUMENTS` lists (`equivalent(ignore: […])`).
  *
  * @module @pcl/loader/session-settings-document
  */
@@ -28,6 +29,15 @@ import type { DocValue } from './document';
 import type { PlainValue } from './writer';
 
 const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
+
+/**
+ * Named arguments whose values are strings, word for word: read as anything
+ * else, `ignore: ["5m"]` would come back a duration and `["sum up"]` a word
+ * the `.pcl` could not have written (ADR-067 D8, ADR-006 parity).
+ */
+const STRING_ARGUMENTS: Readonly<Record<string, readonly string[]>> = {
+  equivalent: ['ignore', 'synonyms'],
+};
 
 // ── writing ───────────────────────────────────────────────────────────────────
 
@@ -164,7 +174,11 @@ export function settingValueFromDocument(
         });
         continue;
       }
-      const read = settingValueFromDocument(arg.value, report, false);
+      const read = settingValueFromDocument(
+        arg.value,
+        report,
+        STRING_ARGUMENTS[call.key]?.includes(arg.key) ?? false
+      );
       if (read === null) return null;
       args.push({
         kind: 'SettingArgument',

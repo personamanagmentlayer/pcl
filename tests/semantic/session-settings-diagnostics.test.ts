@@ -186,7 +186,7 @@ describe('E_SEMANTIC_084 — a cache declaration that cannot be applied', () => 
         code: 'E_SEMANTIC_084',
         span: '3:10-3:33',
         message:
-          'a cache replays exact requests only: similarity was removed (ADR-020 D9)',
+          'a cache never replays by similarity: a threshold replays the answer written for a request that differs by one word (ADR-020 D9, ADR-067 D8)',
       },
     ]);
     expect(raw[0]!.message).toContain('cache: exact(ttl: 10m)');
@@ -197,10 +197,201 @@ describe('E_SEMANTIC_084 — a cache declaration that cannot be applied', () => 
     expect(errors).toEqual([
       {
         code: 'E_SEMANTIC_084',
-        span: '3:10-3:24',
-        message: 'cache: exact(…) takes one ttl, a duration from 1s to 24h',
+        // The ttl argument itself: `ttl: 2d`.
+        span: '3:16-3:23',
+        message: 'cache: exact(…) takes a ttl, a duration from 1s to 24h',
       },
     ]);
+  });
+});
+
+describe('cache: equivalent(…) — what may be declared (ADR-067 D8)', () => {
+  it('accepts a declared equivalence, with no warning', () => {
+    const { errors, warnings } = compile(
+      persona(
+        '  cache: equivalent(ttl: 10m, fold: [case, space, politeness, terminal, width], ignore: ["the"], synonyms: [["summarize", "sum up"]])'
+      )
+    );
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('refuses an equivalence that declares nothing: that is exact', () => {
+    const { errors } = compile(persona('  cache: equivalent(ttl: 10m)'));
+    expect(errors).toEqual([
+      {
+        code: 'E_SEMANTIC_084',
+        span: '3:10-3:30',
+        message:
+          'cache: equivalent(…) declares no equivalence: with no fold, ignore or synonyms it is cache: exact',
+      },
+    ]);
+  });
+
+  it('refuses a fold rule outside the closed vocabulary — general NFKC is not one', () => {
+    const { errors } = compile(
+      persona('  cache: equivalent(ttl: 10m, fold: [nfkc])')
+    );
+    expect(errors).toEqual([
+      {
+        code: 'E_SEMANTIC_084',
+        span: '3:38-3:42',
+        message:
+          'fold is a list of case, space, politeness, terminal, width',
+      },
+    ]);
+  });
+
+  it('refuses a bare word where a string is expected, rather than reading 5m as a duration', () => {
+    const { errors, raw } = compile(
+      persona('  cache: equivalent(ttl: 10m, ignore: [the])')
+    );
+    expect(errors).toEqual([
+      {
+        code: 'E_SEMANTIC_084',
+        span: '3:40-3:43',
+        message: 'a declared word is a string',
+      },
+    ]);
+    expect(raw[0]!.message).toContain('Quote it');
+  });
+
+  it('refuses a word placed twice across ignore and synonyms', () => {
+    const { errors } = compile(
+      persona(
+        '  cache: equivalent(ttl: 10m, ignore: ["the"], synonyms: [["the", "a"]])'
+      )
+    );
+    expect(errors.map((e) => [e.code, e.message])).toEqual([
+      [
+        'E_SEMANTIC_084',
+        '"the" is declared twice across ignore and synonyms',
+      ],
+    ]);
+  });
+
+  it('refuses an ignored negation (E_SEMANTIC_198)', () => {
+    const { errors } = compile(
+      persona('  cache: equivalent(ttl: 10m, ignore: ["not"])')
+    );
+    expect(errors.map((e) => [e.code, e.message])).toEqual([
+      [
+        'E_SEMANTIC_198',
+        '"not" holds the negation "not": ignoring it, or making it interchangeable, replays the answer to a request for its opposite',
+      ],
+    ]);
+  });
+
+  it.each([[`["do", "don't"]`], ['["is", "isn’t"]'], ['["avec", "sans"]']])(
+    'refuses a synonyms group holding a negation: %s',
+    (group) => {
+      const { errors } = compile(
+        persona(`  cache: equivalent(ttl: 10m, synonyms: [${group}])`)
+      );
+      expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_198']);
+    }
+  );
+
+  it.each([['high'], ['critical']])(
+    'refuses cache: equivalent on a persona at risk %s (E_SEMANTIC_198)',
+    (level) => {
+      const { errors } = compile(
+        `persona A {
+  intent: "a"
+  risk: ${level} because "it deploys"
+  cache: equivalent(ttl: 10m, fold: [case])
+}`
+      );
+      expect(errors.map((e) => e.code)).toContain('E_SEMANTIC_198');
+    }
+  );
+
+  it('refuses it when the risk is inherited, too', () => {
+    const { errors } = compile(
+      `persona P {
+  intent: "p"
+  risk: high because "it deploys"
+}
+persona C extends P {
+  intent: "c"
+  cache: equivalent(ttl: 10m, fold: [case])
+}`
+    );
+    expect(errors.map((e) => e.code)).toContain('E_SEMANTIC_198');
+  });
+
+  it('keeps cache: exact on a high-risk persona', () => {
+    const { errors } = compile(
+      `persona A {
+  intent: "a"
+  risk: high because "it deploys"
+  cache: exact(ttl: 10m)
+}`
+    );
+    expect(errors.map((e) => e.code)).not.toContain('E_SEMANTIC_198');
+  });
+});
+
+describe('a child only narrows its parent’s cache (ADR-067 D8, U6)', () => {
+  const family = (parent: string, child: string) =>
+    `persona P {
+  intent: "p"
+${parent}
+}
+persona C extends P {
+  intent: "c"
+${child}
+}`;
+
+  it.each([
+    ['a longer ttl', '  cache: exact(ttl: 5m)', '  cache: exact(ttl: 10m)'],
+    [
+      'equivalent under exact',
+      '  cache: exact(ttl: 10m)',
+      '  cache: equivalent(ttl: 10m, fold: [case])',
+    ],
+    ['equivalent under no cache', '', '  cache: equivalent(ttl: 10m, fold: [case])'],
+    [
+      'an extra fold rule',
+      '  cache: equivalent(ttl: 10m, fold: [case])',
+      '  cache: equivalent(ttl: 10m, fold: [case, space])',
+    ],
+    [
+      'an extra ignored word',
+      '  cache: equivalent(ttl: 10m, ignore: ["the"])',
+      '  cache: equivalent(ttl: 10m, ignore: ["the", "a"])',
+    ],
+    [
+      'a synonym group its parent does not hold',
+      '  cache: equivalent(ttl: 10m, synonyms: [["summarize", "sum up"]])',
+      '  cache: equivalent(ttl: 10m, synonyms: [["summarize", "outline"]])',
+    ],
+  ])('refuses %s', (_, parent, child) => {
+    const { errors } = compile(family(parent, child));
+    expect(errors.map((e) => e.code)).toEqual(['E_SEMANTIC_084']);
+    expect(errors[0]!.message).toContain('Persona "C"');
+  });
+
+  it.each([
+    ['a shorter ttl', '  cache: exact(ttl: 10m)', '  cache: exact(ttl: 5m)'],
+    ['exact under no cache (as before)', '', '  cache: exact(ttl: 10m)'],
+    [
+      'exact under equivalent',
+      '  cache: equivalent(ttl: 10m, fold: [case])',
+      '  cache: exact(ttl: 10m)',
+    ],
+    [
+      'fewer rules',
+      '  cache: equivalent(ttl: 10m, fold: [case, space], ignore: ["the", "a"])',
+      '  cache: equivalent(ttl: 10m, fold: [case], ignore: ["the"])',
+    ],
+    [
+      'a smaller synonym group',
+      '  cache: equivalent(ttl: 10m, synonyms: [["summarize", "sum up", "outline"]])',
+      '  cache: equivalent(ttl: 10m, synonyms: [["summarize", "outline"]])',
+    ],
+  ])('accepts %s', (_, parent, child) => {
+    expect(compile(family(parent, child)).errors).toEqual([]);
   });
 });
 

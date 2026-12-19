@@ -78,8 +78,8 @@ export interface McpClientCapabilities {
 /**
  * A JSON Schema for a tool's arguments, in the subset this server validates
  * itself before a handler runs: an object of named properties, each a string,
- * a number, an integer, a boolean or an object, with required names and
- * `additionalProperties: false`. Nothing else is accepted at registration.
+ * a number, an integer, a boolean, an object or an array, with required names
+ * and `additionalProperties: false`. Nothing else is accepted at registration.
  */
 export interface McpToolInputSchema {
   readonly type: 'object';
@@ -90,11 +90,31 @@ export interface McpToolInputSchema {
 
 /** One property of a tool input schema. */
 export interface McpPropertySchema {
-  readonly type: 'string' | 'number' | 'integer' | 'boolean' | 'object';
+  readonly type:
+    | 'string'
+    | 'number'
+    | 'integer'
+    | 'boolean'
+    | 'object'
+    | 'array';
   readonly description?: string;
   /** Strings: the bounds, inclusive, in UTF-16 code units. */
   readonly minLength?: number;
   readonly maxLength?: number;
+  /** Strings: the only values accepted. */
+  readonly enum?: readonly string[];
+  /**
+   * Objects: the declared members. Given, the object is closed — a member
+   * not declared is refused — and `required` names those it must carry.
+   * Absent, any object is accepted (its members are the handler's to check).
+   */
+  readonly properties?: Readonly<Record<string, McpPropertySchema>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties?: false;
+  /** Arrays: the schema of every item — required for an array. */
+  readonly items?: McpPropertySchema;
+  /** Arrays: the most items accepted — required for an array. */
+  readonly maxItems?: number;
 }
 
 /**
@@ -256,6 +276,9 @@ export enum McpMethod {
   // Prompts — sent by the client; this server offers none
   PromptsList = 'prompts/list',
   PromptsGet = 'prompts/get',
+
+  // Elicitation — sent by this server, to ask the client's user (2025-06-18)
+  ElicitationCreate = 'elicitation/create',
 
   // Notifications
   NotificationInitialized = 'notifications/initialized',

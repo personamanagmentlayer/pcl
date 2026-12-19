@@ -103,7 +103,7 @@ function contextualWords(): string[] {
     words.add(match[1]);
   }
   for (const match of parser.matchAll(
-    /peek\(\)\.value === '(capability|router)'/g
+    /peek\(\)\.value === '(capability|router|state_machine)'/g
   )) {
     words.add(match[1]);
   }

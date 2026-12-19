@@ -84,7 +84,7 @@ export const ARAL_PERSONA_SECTIONS: ReadonlyMap<string, AralSection> = new Map([
     'capabilities',
     {
       status: 'carried' as const,
-      note: 'no capability invocation exists; a `skills { }` block reaches the system prompt',
+      note: 'the section describes the persona and grants nothing: a persona invokes only what it lists as `capabilities: [Name]`, each naming a declared `capability` or `fn` (ADR-013 D3); a `skills { }` block reaches the system prompt',
     },
   ],
   [
@@ -313,6 +313,25 @@ export interface AralToolPolicy {
   /** `null` when the manifest declares no allowlist: only the denylist binds. */
   readonly allowlist: readonly string[] | null;
   readonly denylist: readonly string[];
+}
+
+/**
+ * The first of a skill fragment's tools that `policy` refuses, or null:
+ * composition never widens a tool policy (ADR-009 D5). One predicate for the
+ * analyzer and `Runtime.load`, so `pcl check` refuses what loading refuses.
+ */
+export function fragmentToolRefusal(
+  policy: AralToolPolicy | null,
+  tools: readonly string[]
+): { readonly tool: string; readonly denied: boolean } | null {
+  if (policy === null) return null;
+  for (const tool of tools) {
+    if (policy.denylist.includes(tool)) return { tool, denied: true };
+    if (policy.allowlist !== null && !policy.allowlist.includes(tool)) {
+      return { tool, denied: false };
+    }
+  }
+  return null;
 }
 
 /** One textual constraint a manifest section contributes to the prompt. */

@@ -4,10 +4,19 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import type { Message } from '../index';
+import type { ConfidenceCapability, ProviderConfidence } from './confidence';
+import type { RouteOutcome } from './declared-route';
+import { imageTokens, type ImageInput } from './images';
 import { CostTracker, CostTrackerRegistry } from './cost-tracker';
+import { recordedModel, registryKey, reportedUsage } from './cost-meter';
 import { WorkflowConfigurationError } from '../workflow/errors';
 import { FallbackChain, FallbackChainBuilder } from './fallback';
-import { HealthMonitorRegistry, ProviderHealthMonitor } from './health';
+import {
+  generationProbe,
+  HealthMonitorRegistry,
+  ProviderHealthMonitor,
+} from './health';
+import { httpStatusOf } from './request-helpers';
 import {
   RateLimiter,
   RateLimiterRegistry,
@@ -25,7 +34,13 @@ export interface ProviderCapabilities {
   /** Provider supports tool/function calling */
   readonly toolCalling: boolean;
 
-  /** Provider supports vision/image inputs */
+  /**
+   * The provider sends `GenerationRequest.images` to its model (ADR-063).
+   * False means a request carrying images is refused — by the runtime before
+   * anything is spent, and by the provider itself if called directly — never
+   * sent with the images dropped. True says the provider can carry them; a
+   * model behind it that cannot read images is the vendor's to refuse.
+   */
   readonly vision: boolean;
 
   /** Maximum tokens the provider can generate */
@@ -46,6 +61,18 @@ export interface ProviderCapabilities {
    * declares one.
    */
   readonly modelNamespace?: ModelNamespace;
+
+  /**
+   * What confidence this provider stamps on its answers (ADR-052): how it
+   * measures one, if it can, and the estimate it falls back to.
+   *
+   * Optional, and absent means **none**: a host-written `AIProvider` that does
+   * not declare it stamps nothing, so a team that ranks on confidence
+   * (`merge: majority`, `merge: weighted`) refuses it unless the host declares
+   * a value in `RuntimeConfig.confidence`. Every provider shipped here
+   * declares one.
+   */
+  readonly confidence?: ConfidenceCapability;
 }
 
 /**
@@ -183,6 +210,42 @@ export function providerOwnsModel(
   return namespace.owns(model);
 }
 
+/**
+ * The one ownership rule, or a `ModelNotOwnedError` (ADR-048 D2).
+ *
+ * Called wherever a provider and a model id meet: when a persona is built,
+ * before `setPersonaProvider` / `setDefaultProvider` change anything, and in
+ * `buildRequest` as the final net. One function, so the three moments cannot
+ * judge differently. `requireOwnership` is the host's
+ * `requireModelOwnership`: a provider that cannot judge is then refused
+ * rather than trusted.
+ */
+export function assertProviderOwnsModel(
+  provider: AIProvider,
+  model: string,
+  requireOwnership: boolean,
+  context: string
+): void {
+  const namespace = provider.capabilities.modelNamespace;
+  if (requireOwnership && namespace?.kind !== 'owned') {
+    throw new ModelNotOwnedError(
+      provider.name,
+      model,
+      namespace === undefined
+        ? 'no declared namespace'
+        : `unconstrained: ${namespace.why}`,
+      `${context} This runtime was created with requireModelOwnership: true, so a provider that cannot judge a model id is refused rather than trusted.`
+    );
+  }
+  if (providerOwnsModel(provider, model)) return;
+  throw new ModelNotOwnedError(
+    provider.name,
+    model,
+    namespace?.kind === 'owned' ? namespace.describe : 'no declared namespace',
+    context
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Tool Definition
 // ─────────────────────────────────────────────────────────────────────────────
@@ -220,6 +283,13 @@ export interface ToolCall {
 export interface GenerationRequest {
   /** The main prompt/user message */
   readonly prompt: string;
+
+  /**
+   * Images sent with the prompt, in order, as part of the same user turn
+   * (ADR-063). Only a provider whose `capabilities.vision` is true accepts
+   * them; the shape and bounds are those of `validateImages`.
+   */
+  readonly images?: readonly ImageInput[];
 
   /** System prompt (persona instructions) */
   readonly systemPrompt?: string;
@@ -265,36 +335,43 @@ export interface GenerationRequest {
     readonly persona?: string;
     readonly runId?: string;
     readonly stepId?: string;
+    /**
+     * The request's topic (ADR-019): the key a pinned route table reads
+     * (ADR-067 D4). Never forwarded to a provider's API either.
+     */
+    readonly topic?: string;
   };
 
   /** Cancels the request when the workflow run is aborted or times out. */
   readonly signal?: AbortSignal;
 }
 
-/**
- * Conversation role of a history message. A persona's memory holds the
- * messages it received (`from` = sender, `null` for the host) and the
- * responses it produced (`from` = the persona itself). Only the latter are
- * assistant turns; without the persona name every message is a user turn.
- */
-export function historyRole(
-  message: Pick<Message, 'from'>,
-  persona: string | undefined
-): 'user' | 'assistant' {
-  return persona !== undefined && message.from === persona
-    ? 'assistant'
-    : 'user';
-}
+// `historyRole` and `requestOptions` live in a leaf module so a provider base
+// class can import them without a cycle through this file (see there).
+export { historyRole, requestOptions } from './request-helpers';
 
-/**
- * Per-request options for SDK clients: the cancellation signal when there is
- * one, and no options argument at all otherwise.
- */
-export function requestOptions(
-  request: Pick<GenerationRequest, 'signal'>
-): [] | [{ signal: AbortSignal }] {
-  return request.signal ? [{ signal: request.signal }] : [];
-}
+// Image input (ADR-063), in a leaf module for the same reason: its shape, its
+// bounds, and the validation every provider and the runtime share.
+export { IMAGE_LIMITS, IMAGE_MEDIA_TYPES } from './images';
+export type { ImageInput, ImageMediaType } from './images';
+
+// The confidence contract (ADR-052), in a leaf module for the same reason.
+// What a host needs to write an `AIProvider` that stamps one: the arithmetic,
+// the stamp, and the shared estimate.
+export {
+  confidenceFromLogprobs,
+  stampConfidence,
+  UNMEASURED_CONFIDENCE_ESTIMATE,
+} from './confidence';
+export type {
+  ConfidenceCapability,
+  ConfidenceOverride,
+  ConfidenceOverrides,
+  ConfidenceSource,
+  ProviderConfidence,
+  ProviderConfidenceSource,
+  ResponseConfidence,
+} from './confidence';
 
 export type FinishReason =
   | 'stop'
@@ -339,6 +416,41 @@ export interface GenerationResponse {
 
   /** Provider-specific metadata */
   readonly metadata?: Record<string, unknown>;
+
+  /**
+   * Set by a composite provider only (an ensemble, a chain — see
+   * `MultiCallProvider` in `token-budget.ts`): the tokens of the provider
+   * calls this answer made whose cost no provider reported — a call that
+   * failed after reaching its provider, kept at its worst case; a call
+   * answered without usage, at its worst case or more. Never part of
+   * {@link usage}, which states only what was reported, and never priced.
+   *
+   * The persona settles its token budget on `usage.totalTokens` plus this.
+   * Present, even as 0, it says `usage` covers every other call of the send.
+   */
+  readonly unreportedCallTokens?: number;
+
+  /**
+   * The answer's confidence as this provider knows it (ADR-052): measured
+   * from the API's own signal, or the provider's declared estimate — and
+   * absent when it has neither. Never invented: the runtime applies the
+   * host's overrides on top (`resolveConfidence`).
+   */
+  readonly confidence?: ProviderConfidence;
+  /**
+   * Set by a declared route (ADR-011 D11, ADR-067 C10): which source its rule
+   * picked for this request, and why. Carried by the answer rather than kept
+   * on the route, so two requests in flight cannot read each other's choice.
+   */
+  readonly route?: RouteOutcome;
+  /**
+   * Set by a declared chain or route: the **declared** name of the provider
+   * that answered — the host's registry key the `.pcl` writes, never the
+   * client's own label. What a calibration table (ADR-067 D11) is keyed by
+   * and what an observation records. Carried by the answer, never kept on
+   * the provider, so two calls in flight cannot read each other's.
+   */
+  readonly answeredBy?: string;
 }
 
 export interface GenerationChunk {
@@ -353,6 +465,22 @@ export interface GenerationChunk {
 
   /** Token usage, when the provider reports it (final chunk) */
   readonly usage?: TokenUsage;
+
+  /**
+   * On the final chunk of a composite provider's stream only: what
+   * {@link GenerationResponse.unreportedCallTokens} says of a buffered answer.
+   */
+  readonly unreportedCallTokens?: number;
+
+  /**
+   * On the final chunk only: what {@link GenerationResponse.confidence} says
+   * of a buffered answer.
+   */
+  readonly confidence?: ProviderConfidence;
+  /** On the final chunk only: what {@link GenerationResponse.route} says. */
+  readonly route?: RouteOutcome;
+  /** On the final chunk only: what {@link GenerationResponse.answeredBy} says. */
+  readonly answeredBy?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -413,8 +541,13 @@ export class ProviderRegistry {
     // Set first provider as default
     this.defaultProvider ??= provider.name;
 
-    // Automatically create health monitor
-    this.healthMonitors.register(provider.name, provider);
+    // Automatically create health monitor. Its probe is a real, billed call:
+    // the usage is recorded on this registry's cost trackers.
+    this.healthMonitors.register(provider.name, provider, {
+      probe: generationProbe((request, response) =>
+        this.recordUsage(provider.name, request, response)
+      ),
+    });
 
     // Automatically create rate limiter with new config
     this.rateLimiters.register(provider.name, config?.rateLimiter);
@@ -434,8 +567,9 @@ export class ProviderRegistry {
       this.defaultProvider = this.providers.keys().next().value || null;
     }
 
-    // Clean up health monitor
+    // Clean up health monitor and rate limiter (its queue timer included)
     this.healthMonitors.unregister(name);
+    this.rateLimiters.unregister(name);
 
     return result;
   }
@@ -533,9 +667,11 @@ export class ProviderRegistry {
   }
 
   /**
-   * Start health monitoring for all providers
+   * Start health monitoring for all providers: one real probe per provider
+   * every `intervalMs` (default: each monitor's configured interval, 5 min).
+   * Each probe is a billed one-token generation.
    */
-  startHealthMonitoring(intervalMs = 300_000): void {
+  startHealthMonitoring(intervalMs?: number): void {
     this.healthMonitors.startMonitoring(intervalMs);
   }
 
@@ -663,7 +799,22 @@ export class ProviderRegistry {
   // ───────────────────────────────────────────────────────────────────────────
 
   /**
-   * Generate response with rate limiting and cost tracking
+   * Generate response with rate limiting, health tracking and cost tracking.
+   *
+   * Rate limiting counts tokens: the request reserves its estimated input
+   * plus `maxTokens` (input only when `maxTokens` is absent, so an uncapped
+   * answer can overshoot the window by one response), and the reservation is
+   * replaced by the usage the provider reports. A failed call, or one that
+   * reports no usage, keeps its reservation: it may have been billed.
+   *
+   * The circuit breaker sees every outcome: a success closes a half-open
+   * circuit; a failure counts against the provider unless its HTTP status
+   * says the request itself was wrong (4xx other than 401, 403, 408, 429).
+   *
+   * Cost is recorded under the model the request named, else the one the
+   * provider reported, else `(unspecified)` — never priced at zero in
+   * silence: an unknown model is counted in `unpricedRequestCount`, a call
+   * without usage in `unmeteredRequestCount`.
    */
   async generateWithTracking(
     providerName: string,
@@ -679,34 +830,43 @@ export class ProviderRegistry {
       throw new Error(`Provider '${providerName}' is unhealthy`);
     }
 
-    // Rate limiting
-    const rateLimiter = this.getRateLimiter(providerName);
-    if (rateLimiter) {
-      await rateLimiter.acquire();
-    }
+    // Rate limiting, requests and tokens
+    const reservation = await this.getRateLimiter(providerName)?.acquire(
+      estimateRequestTokens(provider, request)
+    );
 
+    const monitor = this.getHealthMonitor(providerName);
+    let response: GenerationResponse;
     try {
-      // Generate response
-      const response = await provider.generateResponse(request);
-
-      // Track cost
-      const costTracker = this.getCostTracker(providerName);
-      const globalTracker = this.getGlobalCostTracker();
-      const model = request.model || 'default';
-
-      if (costTracker) {
-        costTracker.record(providerName, model, response.usage);
-      }
-      globalTracker.record(providerName, model, response.usage);
-
-      return response;
+      response = await provider.generateResponse(request);
     } catch (error) {
-      // Record health failure
-      const monitor = this.getHealthMonitor(providerName);
-      monitor?.recordFailure(error as Error);
-
+      if (countsAgainstHealth(error)) {
+        monitor?.recordFailure(error as Error);
+      }
       throw error;
     }
+
+    monitor?.recordSuccess();
+    const usage = this.recordUsage(providerName, request, response);
+    if (usage !== undefined) {
+      reservation?.settle(usage.totalTokens);
+    }
+    return response;
+  }
+
+  /** Records one answered call on this registry's trackers; returns its usage. */
+  private recordUsage(
+    providerName: string,
+    request: GenerationRequest,
+    response: GenerationResponse
+  ): TokenUsage | undefined {
+    const usage = reportedUsage(response.usage);
+    this.costTrackers.recordCall(
+      registryKey(providerName),
+      recordedModel(request, response.metadata?.model),
+      usage
+    );
+    return usage;
   }
 
   /**
@@ -715,6 +875,45 @@ export class ProviderRegistry {
   getAvailableProviders(): string[] {
     return this.list().filter((name) => this.isProviderHealthy(name));
   }
+}
+
+/**
+ * Tokens a request may consume before it is sent: its input as the provider
+ * counts it, plus the output cap when one is set.
+ */
+function estimateRequestTokens(
+  provider: AIProvider,
+  request: GenerationRequest
+): number {
+  const input = [
+    request.systemPrompt ?? '',
+    ...(request.history ?? []).map((message) => message.content),
+    request.prompt,
+  ].join('\n');
+  const counted = provider.countTokens(input);
+  if (!Number.isFinite(counted) || counted < 0) {
+    throw new Error(
+      `Provider '${provider.name}' counted ${String(counted)} tokens for a request; a token count must be a non-negative number`
+    );
+  }
+  const cap = request.maxTokens;
+  return (
+    Math.ceil(counted) +
+    imageTokens(request.images) +
+    (cap !== undefined && cap > 0 ? cap : 0)
+  );
+}
+
+/**
+ * Whether a failed call says something about the provider's health. A 4xx
+ * other than 401/403 (credentials), 408 (timeout) and 429 (rate limited) is
+ * the caller's request being wrong: the provider answered correctly.
+ */
+function countsAgainstHealth(error: unknown): boolean {
+  const status = httpStatusOf(error);
+  if (status === undefined || status >= 500) return true;
+  if (status >= 400) return [401, 403, 408, 429].includes(status);
+  return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -727,48 +926,36 @@ export const providers = new ProviderRegistry();
 // Provider Implementations
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Legacy providers (kept for backwards compatibility)
+// The provider layer (ADR-051): every concrete client the runtime ships, each
+// an `AIProvider`. `src/providers` is the deprecated layer; each of its
+// classes has its replacement here (its `GoogleProvider` is `GeminiProvider`).
 export { MockProvider } from './mock';
 export type { MockProviderConfig } from './mock';
 
-// DEPRECATED: Old provider implementations
-// Use the new integrated providers instead (see integrated-providers.ts)
 export { AnthropicProvider } from './anthropic';
 export { AzureOpenAIProvider } from './azure';
 export { BedrockProvider } from './bedrock';
+export { CohereProvider } from './cohere';
 export { DeepSeekProvider } from './deepseek';
 export { GeminiProvider } from './gemini';
+export { GroqProvider } from './groq';
+export { MistralProvider } from './mistral';
 export { OllamaProvider } from './ollama';
 export { OpenAIProvider } from './openai';
 
 export type { AnthropicProviderConfig } from './anthropic';
 export type { AzureOpenAIProviderConfig } from './azure';
 export type { BedrockProviderConfig } from './bedrock';
+export type { CohereProviderConfig } from './cohere';
 export type { DeepSeekProviderConfig } from './deepseek';
 export type { GeminiProviderConfig } from './gemini';
+export type { GroqProviderConfig } from './groq';
+export type { MistralProviderConfig } from './mistral';
 export type { OllamaProviderConfig } from './ollama';
 export type { OpenAIProviderConfig } from './openai';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// New Integrated Provider System (8 Providers)
-// ─────────────────────────────────────────────────────────────────────────────
-
-export {
-  getDefaultProvider,
-  getProvider as getRuntimeProvider,
-  listProviders as listRuntimeProviders,
-  registerAllProviders,
-  registerAnthropicProvider,
-  registerCohereProvider,
-  registerDeepSeekProvider,
-  registerGoogleProvider,
-  registerGroqProvider,
-  registerMistralProvider,
-  registerOllamaProvider,
-  registerOpenAIProvider,
-  setDefaultProvider,
-  type RuntimeProviderConfig,
-} from './integrated-providers';
+// The bridge from the deprecated layer, for a host that still holds a
+// `Provider` from `src/providers` (removed with that layer, ADR-051).
 export {
   createProviderAdapter,
   createProviderAdapterWithModels,

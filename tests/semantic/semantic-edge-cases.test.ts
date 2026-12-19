@@ -288,6 +288,7 @@ describe('Semantic Analysis Edge Cases', () => {
       }`).parse
       ).toEqual([
         d('E_PARSE_003', '3:19', 'A function type is not a PCL type at 3:19'),
+        d('E_PARSE_003', '4:18', 'A function type is not a PCL type at 4:18'),
       ]);
     });
 
@@ -300,6 +301,7 @@ describe('Semantic Analysis Edge Cases', () => {
       }`).parse
       ).toEqual([
         d('E_PARSE_003', '3:18', 'A function type is not a PCL type at 3:18'),
+        d('E_PARSE_003', '4:19', 'A function type is not a PCL type at 4:19'),
       ]);
     });
   });
@@ -437,7 +439,11 @@ describe('Semantic Analysis Edge Cases', () => {
           '4:17',
           'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 4:17'
         ),
-        d('E_PARSE_001', '7:7', 'Unexpected token: RBRACE at 7:7'),
+        d(
+          'E_PARSE_001',
+          '5:15',
+          'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:15'
+        ),
       ]);
     });
 
@@ -456,7 +462,11 @@ describe('Semantic Analysis Edge Cases', () => {
           '4:17',
           'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 4:17'
         ),
-        d('E_PARSE_001', '7:7', 'Unexpected token: RBRACE at 7:7'),
+        d(
+          'E_PARSE_001',
+          '5:19',
+          'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:19'
+        ),
       ]);
     });
   });
@@ -475,7 +485,7 @@ describe('Semantic Analysis Edge Cases', () => {
       }`).parse
       ).toEqual([
         d('E_PARSE_001', '6:16', 'Unexpected token: COLON at 6:16'),
-        d('E_PARSE_001', '9:7', 'Unexpected token: RBRACE at 9:7'),
+        d('E_PARSE_001', '7:17', 'Unexpected token: COLON at 7:17'),
       ]);
     });
 
@@ -492,15 +502,16 @@ describe('Semantic Analysis Edge Cases', () => {
 
       expect(report.parse).toEqual([
         d('E_PARSE_001', '6:12', 'Unexpected token: COLON at 6:12'),
-        d('E_PARSE_001', '8:9', 'Unexpected token: RBRACE at 8:9'),
-        d('E_PARSE_001', '9:7', 'Unexpected token: RBRACE at 9:7'),
       ]);
+      // The body is refused whole, `return` with it; recovery no longer
+      // resumes at `return` as if it were a top-level statement.
       expect(report.errors).toEqual([
         d(
-          'E_SEMANTIC_063',
-          '7:11',
-          "'return' is not part of PCL: a PCL file declares; it has no execution step that could run a statement, so it would be parsed and discarded"
+          'E_SEMANTIC_060',
+          '5:21',
+          '"method" declares a body, and a PCL file carries no code'
         ),
+        d('E_SEMANTIC_043', '5:9', '"method" declares no return type'),
       ]);
     });
 
@@ -620,8 +631,10 @@ describe('Semantic Analysis Edge Cases', () => {
       type A = { b: B }
       type B = { a: A | null }`)
       ).toEqual({
+        // `B` is still declared past its refused member, so `A` finds it:
+        // no "Unknown type: B" cascade.
         parse: [d('E_PARSE_001', '3:25', 'Expected identifier at 3:25')],
-        errors: [d('E_TYPE_002', '2:21', 'Unknown type: B')],
+        errors: [],
         warnings: [],
       });
 
@@ -655,7 +668,7 @@ describe('Semantic Analysis Edge Cases', () => {
         return items
       }`)
       ).toEqual({
-        parse: [d('E_PARSE_001', '3:30', 'Expected identifier at 3:30')],
+        parse: [],
         errors: [
           d(
             'E_SEMANTIC_060',
@@ -675,6 +688,11 @@ describe('Semantic Analysis Edge Cases', () => {
             '6:57',
             '"sort" returns Array<T>, which is not a shape'
           ),
+          d(
+            'E_SEMANTIC_131',
+            '3:9',
+            '`compare(…)` in interface Comparable is a method signature, and PCL has no methods'
+          ),
           // A type parameter is refused on every declaration alike now
           // (ADR-039), after the signature's own problems.
           d(
@@ -682,6 +700,7 @@ describe('Semantic Analysis Edge Cases', () => {
             '6:15',
             'a fn has no type parameters: nothing instantiates them'
           ),
+          d('E_TYPE_002', '3:24', 'Unknown type: Self'),
         ],
         warnings: [],
       });
@@ -698,7 +717,7 @@ describe('Semantic Analysis Edge Cases', () => {
         return value.toString()
       }`)
       ).toEqual({
-        parse: [d('E_PARSE_001', '3:20', 'Expected identifier at 3:20')],
+        parse: [],
         errors: [
           d(
             'E_SEMANTIC_060',
@@ -716,6 +735,11 @@ describe('Semantic Analysis Edge Cases', () => {
             'E_SEMANTIC_065',
             '6:53',
             '"display" returns String, which is not a shape'
+          ),
+          d(
+            'E_SEMANTIC_131',
+            '3:9',
+            '`toString(…)` in interface Stringable is a method signature, and PCL has no methods'
           ),
           // A type parameter is refused on every declaration alike now
           // (ADR-039), after the signature's own problems.
@@ -807,24 +831,27 @@ describe('Semantic Analysis Edge Cases', () => {
       });
     });
 
-    it('should warn about a loop that never executes (E_SEMANTIC_005)', () => {
+    it('refuses a loop that never executes (E_SEMANTIC_012)', () => {
       // Loop syntax is `loop <body> times <count>` (see
-      // examples/workflows/advanced-operators.pcl).
+      // examples/workflows/advanced-operators.pcl). Zero is below the shared
+      // floor: an error at the count, no longer an unreachable-code warning.
       expect(
         reportOf(`
       persona A { intent: "step" }
       workflow Process {
         steps: loop A times 0
       }`)
-      ).toEqual(
-        clean([
+      ).toEqual({
+        parse: [],
+        errors: [
           d(
-            'E_SEMANTIC_005',
-            '4:21',
-            'Unreachable code: loop will never execute (count is 0)'
+            'E_SEMANTIC_012',
+            '4:29',
+            'Invalid loop count 0: expected an integer between 1 and 100 — a loop that runs zero times never runs its body'
           ),
-        ])
-      );
+        ],
+        warnings: [],
+      });
     });
 
     it('refuses a negative loop count, in either spelling', () => {
@@ -833,10 +860,7 @@ describe('Semantic Analysis Edge Cases', () => {
       workflow Process {
         steps: loop -5 times { A }
       }`).parse
-      ).toEqual([
-        d('E_PARSE_001', '3:21', 'Expected identifier at 3:21'),
-        d('E_PARSE_001', '4:7', 'Unexpected token: RBRACE at 4:7'),
-      ]);
+      ).toEqual([d('E_PARSE_001', '3:21', 'Expected identifier at 3:21')]);
 
       expect(
         reportOf(`

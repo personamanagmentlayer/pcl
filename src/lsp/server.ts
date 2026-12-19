@@ -27,12 +27,14 @@ import { DefinitionProvider } from './definition';
 import { DiagnosticsProvider } from './diagnostics';
 import { DocumentManager } from './document-manager';
 import { DocumentSymbolsProvider } from './document-symbols';
+import { FoldingRangeProvider } from './folding-range';
 import { FormattingProvider } from './formatting';
 import { HoverProvider } from './hover';
 import { ReferencesProvider } from './references';
 import { RenameProvider } from './rename';
 import { SemanticTokensProvider } from './semantic-tokens';
 import { ServerConfig } from './types';
+import { WorkspaceSymbolProvider } from './workspace-symbol';
 import { packageVersion } from '../package-version.js';
 
 /**
@@ -40,7 +42,7 @@ import { packageVersion } from '../package-version.js';
  */
 export class PCLLanguageServer {
   private readonly config: ServerConfig = {
-    trace: false,
+    trace: 'off',
     maxCachedDocuments: 100,
     diagnosticsDebounce: 300,
   };
@@ -56,6 +58,8 @@ export class PCLLanguageServer {
   private readonly codeActionProvider: CodeActionProvider;
   private readonly renameProvider: RenameProvider;
   private readonly semanticTokensProvider: SemanticTokensProvider;
+  private readonly foldingRangeProvider: FoldingRangeProvider;
+  private readonly workspaceSymbolProvider: WorkspaceSymbolProvider;
 
   constructor(private readonly connection = createLSPConnection()) {
     this.documentManager = new DocumentManager(
@@ -105,6 +109,11 @@ export class PCLLanguageServer {
 
     this.renameProvider = new RenameProvider();
     this.semanticTokensProvider = new SemanticTokensProvider();
+    this.foldingRangeProvider = new FoldingRangeProvider(this.documentManager);
+    this.workspaceSymbolProvider = new WorkspaceSymbolProvider(
+      this.connection,
+      this.documentManager
+    );
 
     // Set up diagnostics callback
     this.documentManager.onDiagnosticsNeeded((uri) => {
@@ -135,6 +144,13 @@ export class PCLLanguageServer {
       this.completionProvider.provideCompletions.bind(this.completionProvider)
     );
 
+    // Completion resolve
+    this.connection.onCompletionResolve(
+      this.completionProvider.resolveCompletionItem.bind(
+        this.completionProvider
+      )
+    );
+
     // Hover
     this.connection.onHover(
       this.hoverProvider.provideHover.bind(this.hoverProvider)
@@ -162,6 +178,27 @@ export class PCLLanguageServer {
       this.formattingProvider.provideFormatting.bind(this.formattingProvider)
     );
 
+    // Range formatting
+    this.connection.onDocumentRangeFormatting(
+      this.formattingProvider.provideRangeFormatting.bind(
+        this.formattingProvider
+      )
+    );
+
+    // Workspace symbols
+    this.connection.onWorkspaceSymbol(
+      this.workspaceSymbolProvider.provideWorkspaceSymbols.bind(
+        this.workspaceSymbolProvider
+      )
+    );
+
+    // Folding ranges
+    this.connection.onFoldingRanges(
+      this.foldingRangeProvider.provideFoldingRanges.bind(
+        this.foldingRangeProvider
+      )
+    );
+
     // Code Actions
     this.connection.onCodeAction(async (params) => {
       return this.codeActionProvider.provideCodeActions(params);
@@ -183,10 +220,22 @@ export class PCLLanguageServer {
       );
       if (!document) return null;
 
-      // Get all workspace files (simplified - would use workspace folders in real implementation)
-      const workspaceFiles = new Map<string, string>();
-      // NOTE: Workspace file enumeration not yet implemented
-      // Future: Use workspace folders API to gather all PCL files
+      // Every other currently open document: `renameProvider.rename` always
+      // took a `workspaceFiles` map and searched it for references in other
+      // files, but this handler passed an empty one, so a rename never
+      // reached beyond the document it was invoked in. This is not a full
+      // workspace index — a file the editor has not opened is not
+      // reachable, the same scope limit `workspace/symbol` and
+      // `textDocument/references` state in their own providers — but it
+      // does reach every file genuinely open alongside the one being
+      // renamed, which an index-free server can offer without lying about
+      // having one.
+      const workspaceFiles = new Map<string, string>(
+        this.documentManager
+          .getAllDocuments()
+          .filter((other) => other.uri !== params.textDocument.uri)
+          .map((other) => [other.uri, other.getText()])
+      );
 
       return this.renameProvider.rename(
         params,
@@ -214,20 +263,59 @@ export class PCLLanguageServer {
   }
 
   /**
+   * Applies `pcl.maxCachedDocuments`, `pcl.diagnosticsDebounce` and
+   * `pcl.trace.server`, as the client forwards them in
+   * `initializationOptions` (ADR-034). The three were declared in the VS
+   * Code extension's `package.json`, forwarded by `extension.ts`, and read
+   * by nothing here: `this.config` held only the constructor's defaults, so
+   * a debounce of 5000ms sent by the client never took effect and
+   * diagnostics kept firing on the 300ms default, and lowering
+   * `maxCachedDocuments` below what was already cached did nothing until
+   * the cache happened to grow past the old limit again.
+   */
+  private applyInitializationOptions(options: unknown): void {
+    if (typeof options !== 'object' || options === null) return;
+    const {
+      trace,
+      maxCachedDocuments,
+      diagnosticsDebounce,
+    } = options as Partial<ServerConfig>;
+
+    if (trace === 'off' || trace === 'messages' || trace === 'verbose') {
+      this.config.trace = trace;
+    }
+    if (typeof maxCachedDocuments === 'number' && maxCachedDocuments > 0) {
+      this.config.maxCachedDocuments = maxCachedDocuments;
+      this.documentManager.setMaxCachedDocuments(maxCachedDocuments);
+    }
+    if (typeof diagnosticsDebounce === 'number' && diagnosticsDebounce >= 0) {
+      this.config.diagnosticsDebounce = diagnosticsDebounce;
+      this.diagnosticsProvider.setDebounceMs(diagnosticsDebounce);
+    }
+  }
+
+  /** Whether `pcl.trace.server` asks for the server's own extra logging. */
+  private get traceEnabled(): boolean {
+    return this.config.trace !== undefined && this.config.trace !== 'off';
+  }
+
+  /**
    * Handle initialize request
    */
   private onInitialize(params: InitializeParams): InitializeResult {
     this.connection.console.info('PCL Language Server initializing...');
 
+    this.applyInitializationOptions(params.initializationOptions);
+
     // Log client info
-    if (params.clientInfo) {
+    if (params.clientInfo && this.traceEnabled) {
       this.connection.console.info(
         `Client: ${params.clientInfo.name} ${params.clientInfo.version || ''}`
       );
     }
 
     // Log workspace folders
-    if (params.workspaceFolders) {
+    if (params.workspaceFolders && this.traceEnabled) {
       this.connection.console.info(
         `Workspace folders: ${params.workspaceFolders.length}`
       );
@@ -252,6 +340,8 @@ export class PCLLanguageServer {
     this.connection.console.info(
       'PCL Language Server initialized successfully'
     );
+
+    if (!this.traceEnabled) return;
 
     // Log cache configuration
     const stats = this.documentManager.getCacheStats();

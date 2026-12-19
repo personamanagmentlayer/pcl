@@ -8,6 +8,7 @@
 import { createRegistry } from '../../config/registry';
 import { formatSuccess, formatError, formatWarning } from '../../utils/output';
 import { chalk } from '../../utils/colors';
+import { lookupArtifact } from './lookup';
 
 export interface PublishOptions {
   backend?: string;
@@ -15,7 +16,8 @@ export interface PublishOptions {
 }
 
 /**
- * Publish an artifact (make it publicly available)
+ * Publish an artifact: record its current version as an immutable snapshot
+ * and make it installable.
  */
 export async function publishCommand(
   idOrSlug: string,
@@ -24,50 +26,32 @@ export async function publishCommand(
   const { backend, force = false } = options;
 
   try {
-    // Connect to registry
     const registry = await createRegistry(backend);
 
-    // Find artifact
-    console.log(`Looking up artifact: ${idOrSlug}`);
-    let result = await registry.read(idOrSlug);
-
-    // If not found, try by slug/name
-    if (!result.ok || !result.value) {
-      const findResult = await registry.find({
-        filter: { deleted: false },
-      });
-
-      if (findResult.ok) {
-        const artifact = findResult.value.find(
-          (a) => a.metadata.slug === idOrSlug || a.metadata.name === idOrSlug
-        );
-        result = artifact ? { ok: true as const, value: artifact } : result;
-      }
+    const found = await lookupArtifact(registry, idOrSlug, {
+      includeDeleted: false,
+    });
+    if (!found.ok) {
+      console.error(formatError(found.error.message));
+      process.exit(1);
     }
-
-    if (!result.ok || !result.value) {
+    if (found.value === null) {
       console.error(formatError(`Artifact not found: ${idOrSlug}`));
       process.exit(1);
     }
+    const artifact = found.value;
 
-    const artifact = result.value;
-
-    // Check if already published
-    if (artifact.published) {
-      if (!force) {
-        console.log(
-          formatWarning(
-            `Artifact is already published: ${artifact.metadata.name} (${artifact.metadata.version})`
-          )
-        );
-        console.log('Use --force to re-publish');
-        // await registry.close(); // Not needed - auto-closes on process exit
-        return;
-      }
+    if (artifact.published && !force) {
+      console.error(
+        formatWarning(
+          `Artifact is already published: ${artifact.metadata.name} (${artifact.metadata.version})`
+        )
+      );
+      console.error('Use --force to re-publish');
+      return;
     }
 
-    // Publish artifact
-    console.log(`Publishing ${artifact.type}: ${artifact.metadata.name}...`);
+    console.error(`Publishing ${artifact.type}: ${artifact.metadata.name}...`);
     const publishResult = await registry.publish(
       artifact.id,
       artifact.metadata.version
@@ -84,17 +68,12 @@ export async function publishCommand(
         `Published ${artifact.metadata.name} v${artifact.metadata.version}`
       )
     );
-
-    // Display artifact details
     console.log('\n' + chalk.bold('Artifact Details:'));
     console.log(`  ID:      ${chalk.dim(artifact.id)}`);
     console.log(`  Name:    ${chalk.cyan(artifact.metadata.name)}`);
     console.log(`  Type:    ${chalk.yellow(artifact.type)}`);
     console.log(`  Version: ${chalk.green(artifact.metadata.version)}`);
     console.log(`  Slug:    ${chalk.blue(artifact.metadata.slug || '(none)')}`);
-
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
   } catch (error) {
     console.error(
       formatError(

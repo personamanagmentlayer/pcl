@@ -12,11 +12,15 @@ Not part of the compiler pipeline. Two provider layers have coexisted in this co
 
 ## Consumed by
 
-Exactly one internal caller: `src/runtime/providers/provider-adapter.ts` (`createProviderAdapter`/`createProviderAdapterWithModels`/`ProviderAdapter`), which is the bridge the migration note above describes — it lets a host that already constructed a `Provider` from this layer hand it to `createRuntime` as if it were an `AIProvider`. `src/runtime/providers/integrated-providers.ts` does not import from this directory despite the similar name; it is a separate registration mechanism inside `runtime/providers`.
+Exactly one internal caller: `src/runtime/providers/provider-adapter.ts` (`createProviderAdapter`/`createProviderAdapterWithModels`/`ProviderAdapter`), which is the bridge the migration note above describes — it lets a host that already constructed a `Provider` from this layer hand it to `createRuntime` as if it were an `AIProvider`. It imports only the `provider-interface.ts` types. A second caller, `src/runtime/providers/integrated-providers.ts` (`registerAllProviders` and one `register…Provider` per class here, wrapping each in the adapter), was deleted on 2026-12-17 (ADR-051): no package entry reached it, and it swallowed every registration failure into a `console.warn`.
+
+## Migration targets (ADR-051)
+
+Every class here has its runtime replacement, exported from the package root: `AnthropicProvider`, `OpenAIProvider`, `GeminiProvider` (for `GoogleProvider`), `DeepSeekProvider`, `OllamaProvider`, `MistralProvider`, `GroqProvider`, `CohereProvider`. Until 2026-12-17 the last three had none, so the migration note promised something three of eight classes could not do; ADR-051 wrote them in the runtime layer (Mistral and Groq on the shared OpenAI-compatible base, Cohere against its v2 Chat API) rather than merging these files.
 
 ## Depends on
 
-Nothing outside itself and `src/types` (implicitly, through the shapes each provider file defines). No dependency on `src/runtime`.
+`src/runtime/providers/anthropic-models.ts` (the Anthropic model catalogue, moved there on 2026-12-17 so the runtime no longer imports from this deprecated layer — the dependency now points toward the layer that stays). Nothing else outside itself.
 
 ## Key files
 
@@ -26,7 +30,6 @@ Nothing outside itself and `src/types` (implicitly, through the shapes each prov
 | `provider-interface.ts`                                                                                                                                                                   | 381          | `Provider`, `CompletionRequest`, `CompletionResponse` — the contract every file below implements.                                              |
 | `base-provider.ts`                                                                                                                                                                        | 356          | Shared base class the eight concrete providers extend.                                                                                         |
 | `anthropic-provider.ts` / `openai-provider.ts` / `google-provider.ts` / `deepseek-provider.ts` / `ollama-provider.ts` / `mistral-provider.ts` / `groq-provider.ts` / `cohere-provider.ts` | 356–547 each | One concrete `Provider` implementation per API, each depending only on `base-provider.ts` and `provider-interface.ts`.                         |
-| `anthropic-models.ts`                                                                                                                                                                     | 72           | Anthropic model-name tables, consumed by `anthropic-provider.ts`.                                                                              |
 | `provider-registry.ts`                                                                                                                                                                    | 185          | A registry over this layer's `Provider` interface — distinct from, and not merged with, `src/runtime/providers/index.ts`'s `ProviderRegistry`. |
 
 ## Declared but unconsumed

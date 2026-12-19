@@ -381,18 +381,12 @@ describe('a declared route chooses one source', () => {
       SOURCES,
       { cheap: { costPer1M: 3 }, dear: { costPer1M: 75 } }
     );
-    await runtime.getPersona('A')!.process(message('x'));
+    const response = await runtime.getPersona('A')!.process(message('x'));
 
-    const provider = runtime.getPersona('A')!.getProvider() as unknown as {
-      outcome: () => {
-        route: string;
-        provider: string;
-        score: number;
-        considered: { provider: string; score: number }[];
-      } | null;
-    };
-
-    expect(provider.outcome()).toEqual({
+    // Carried by the answer it chose (ADR-067 C10), never kept on the route,
+    // where two requests in flight would have overwritten each other's.
+    expect(response.metadata.context?.provider).toBe('cheap');
+    expect(response.metadata.context?.route).toEqual({
       route: 'cost',
       provider: 'cheap',
       score: 3,

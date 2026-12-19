@@ -140,7 +140,23 @@ describe.each(PAGES)('%s', (relative) => {
         // An `import` excerpt is a file of a project, quoted without it: the
         // block has no file to resolve the path from (ADR-037). What the
         // import resolves to is pinned in tests/loader/program-loader.test.ts.
-        !/^'import' needs a file to resolve /.test(e.message)
+        !/^'import' needs a file to resolve /.test(e.message) &&
+        // A snippet has no project around it, so a `skill X from "…"` has
+        // nothing to read (ADR-053 D3) — the same exemption as `import`.
+        !/^skill \w+ reads ".*", and this program has no project to read it from/.test(
+          e.message
+        ) &&
+        // Likewise for a `const X from "…"` (ADR-066 D3): the text is a file
+        // of the project the snippet is quoted from.
+        !/^const \w+ reads ".*", and this program has no project to read it from/.test(
+          e.message
+        ) &&
+        // And for a pinned `table("…", sha256: "…")` (ADR-067 D1): the table
+        // is a file of the project. What a pinned table resolves to, and
+        // every refusal of it, is pinned in tests/runtime/pinned-tables.test.ts.
+        !/^table\(".*"\) is read from a project, and this program has none to read it from/.test(
+          e.message
+        )
     );
     expect(
       real.map((e) => `${e.code}: ${e.message}`),

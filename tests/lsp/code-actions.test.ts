@@ -162,6 +162,31 @@ team T {
   });
 });
 
+describe('E_SEMANTIC_031: an unknown parent persona', () => {
+  const EXTENDS_UNKNOWN = `persona Alice extends Ghost {\n  intent: "x"\n}\n`;
+
+  it('starts from a diagnostic the analyzer really emits', () => {
+    expect(
+      diagnosticsOf(EXTENDS_UNKNOWN).map((d) => [
+        d.code,
+        d.message.split('\n')[0],
+      ])
+    ).toEqual([['E_SEMANTIC_031', 'Unknown parent persona: Ghost']]);
+  });
+
+  it('offers to create it, the same fix as an unknown persona reference', async () => {
+    const { actions } = await quickFixes(EXTENDS_UNKNOWN);
+
+    expect(actions.map((action) => [action.kind, action.title])).toEqual([
+      ['quickfix', "Create persona 'Ghost'"],
+    ]);
+
+    const fixed = apply(EXTENDS_UNKNOWN, editsOf(actions[0]!));
+    expect(fixed).toContain('persona Ghost {');
+    expect(errorCodes(fixed)).toEqual([]);
+  });
+});
+
 describe('E_SEMANTIC_011: an unbounded iteration', () => {
   const PERSONAS = `persona A { description: "A" }
 persona B { description: "B" }

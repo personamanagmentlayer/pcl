@@ -424,8 +424,10 @@ describe('an ARAL section needs no discriminator to be read', () => {
   });
 
   it('reaches the same verdict as the file it was generated from', () => {
-    // The point of the symmetry: `pcl check` on the `.pcl` source warns that
-    // every section is honoured, and must say exactly the same of the document.
+    // The point of the symmetry: whatever `pcl check` says of the `.pcl`
+    // source's ARAL sections (silence if every key is honoured, or which
+    // ones are carried otherwise), it must say exactly the same of the
+    // document generated from it.
     const source = programOf(SECTIONS_WITHOUT_DISCRIMINATOR);
     const fromFile = analyze(source);
     const fromDocument = analyze(

@@ -93,12 +93,19 @@ persona W {
 
 describe('a custom merge strategy', () => {
   function member(name: string, content: string): PersonaInstance {
-    const instance = createPersona(name, name, { intent: name });
+    // With a provider, as any member that can answer: a team refuses a member
+    // without one before calling anyone. `process` is replaced below.
+    const instance = createPersona(
+      name,
+      name,
+      { intent: name },
+      new ScriptedProvider({ script: {} })
+    );
     instance.process = async (): Promise<Response> => ({
       id: `${name}-r`,
       personaId: name,
       content,
-      confidence: 0.5,
+      confidence: { value: 0.5, source: 'override', basis: 'test' },
       metadata: {},
       timestamp: new Date(),
     });

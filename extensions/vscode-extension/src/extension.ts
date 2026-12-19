@@ -88,9 +88,16 @@ export function activate(context: ExtensionContext) {
     },
   };
 
-  // Create the language client
+  // Create the language client. The first argument is also the settings
+  // section `vscode-languageclient` reads on its own for the client-side
+  // protocol trace (`<id>.trace.server`) — it was `pclLanguageServer`, so the
+  // library watched `pclLanguageServer.trace.server`, a setting this
+  // extension never declared, while `package.json` declared and this file
+  // forwarded `pcl.trace.server` into `initializationOptions.trace` instead.
+  // One setting now drives both: the client's own trace output and the
+  // value the server receives.
   client = new LanguageClient(
-    'pclLanguageServer',
+    'pcl',
     'PCL Language Server',
     serverOptions,
     clientOptions

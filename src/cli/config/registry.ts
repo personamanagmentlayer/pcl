@@ -6,20 +6,21 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { homedir } from 'os';
-import { join, dirname } from 'path';
-import type { IBackend } from '../../registry/index.js';
+import { homedir, userInfo } from 'os';
+import { join, dirname, isAbsolute, resolve } from 'path';
+import type { IBackend, Principal } from '../../registry/index.js';
 import { globalConfigDir, projectConfigPath } from './project-root.js';
 import {
   MemoryBackend,
   JSONFileBackend,
   SQLiteBackend,
   PostgreSQLBackend,
+  MongoDBBackend,
   RegistryManager,
 } from '../../registry/index.js';
 
 export interface BackendConfig {
-  type: 'memory' | 'json-file' | 'sqlite' | 'postgres';
+  type: 'memory' | 'json-file' | 'sqlite' | 'postgres' | 'mongodb';
   // JSON file options
   filePath?: string;
   pretty?: boolean;
@@ -31,6 +32,10 @@ export interface BackendConfig {
   port?: number;
   database?: string;
   user?: string;
+  // MongoDB options: `uri` without credentials, `database`, `user`; the
+  // password comes from the same environment variable as PostgreSQL's.
+  uri?: string;
+  collectionPrefix?: string;
   /**
    * Never honoured: a configuration that carries a password is refused.
    *
@@ -143,6 +148,7 @@ export function loadConfig(): CLIConfig {
       const parsed = JSON.parse(
         readFileSync(path, 'utf-8')
       ) as Partial<CLIConfig>;
+      resolveBackendValues(parsed, dirname(path));
       merged = merged === null ? parsed : mergeConfig(merged, parsed);
     } catch (error) {
       // A malformed file is reported and skipped, never silently replaced by
@@ -155,6 +161,80 @@ export function loadConfig(): CLIConfig {
   }
 
   return merged === null ? DEFAULT_CONFIG : withDefaults(merged);
+}
+
+/**
+ * Why a configured backend cannot be used, recorded at load and raised when
+ * the backend is opened: a configuration naming an unset variable must not
+ * stop the commands that never use that backend.
+ */
+const unusable = new WeakMap<BackendConfig, string>();
+
+/**
+ * A path as a user wrote it, made absolute: `~` is the home directory, and a
+ * relative path is relative to `base`.
+ *
+ * Stored relative, a path was resolved against the directory each command
+ * ran from, so a registry configured as `.pcl/registry.json` was silently
+ * recreated empty under every subdirectory a command was typed in.
+ */
+export function resolveUserPath(path: string, base: string): string {
+  const expanded =
+    path === '~' || path.startsWith('~/') || path.startsWith('~\\')
+      ? join(homedir(), path.slice(1))
+      : path;
+  return isAbsolute(expanded) ? resolve(expanded) : resolve(base, expanded);
+}
+
+/** `${NAME}` replaced by the variable's value; an unset variable is refused. */
+function expandEnvVars(value: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => {
+    const found = process.env[name];
+    if (found === undefined) {
+      throw new Error(
+        `the registry configuration names the environment variable ${name}, which is not set`
+      );
+    }
+    return found;
+  });
+}
+
+const EXPANDED_FIELDS = [
+  'filePath',
+  'path',
+  'host',
+  'database',
+  'user',
+  'uri',
+] as const;
+
+/**
+ * Expands `${VAR}` in a file's backend settings, then makes its file paths
+ * absolute against the directory of the configuration file that states them.
+ */
+function resolveBackendValues(
+  config: Partial<CLIConfig>,
+  configDir: string
+): void {
+  for (const backend of Object.values(config.registry?.backends ?? {})) {
+    try {
+      for (const field of EXPANDED_FIELDS) {
+        const value = backend[field];
+        if (typeof value === 'string') backend[field] = expandEnvVars(value);
+      }
+      if (typeof backend.filePath === 'string') {
+        backend.filePath = resolveUserPath(backend.filePath, configDir);
+      }
+      if (typeof backend.path === 'string' && backend.path !== ':memory:') {
+        backend.path = resolveUserPath(backend.path, configDir);
+      }
+    } catch (error) {
+      unusable.set(
+        backend,
+        error instanceof Error ? error.message : String(error)
+      );
+    }
+  }
 }
 
 /**
@@ -259,6 +339,9 @@ export async function createBackend(backendName?: string): Promise<IBackend> {
 export async function createBackendFromConfig(
   config: BackendConfig
 ): Promise<IBackend> {
+  const problem = unusable.get(config);
+  if (problem !== undefined) throw new Error(problem);
+
   switch (config.type) {
     case 'memory':
       return new MemoryBackend();
@@ -312,6 +395,31 @@ export async function createBackendFromConfig(
       });
     }
 
+    case 'mongodb': {
+      if (!config.uri || !config.database) {
+        throw new Error('MongoDB backend requires uri and database');
+      }
+      if (
+        config.password !== undefined ||
+        /\/\/[^/@]*:[^/@]*@/.test(config.uri)
+      ) {
+        throw new Error(
+          `The registry configuration stores a database password in plain text. Remove it and set ${REGISTRY_PASSWORD_ENV} instead (with "user" for the account).`
+        );
+      }
+      const password = process.env[REGISTRY_PASSWORD_ENV];
+      return new MongoDBBackend({
+        uri: config.uri,
+        database: config.database,
+        ...(config.collectionPrefix !== undefined
+          ? { collectionPrefix: config.collectionPrefix }
+          : {}),
+        ...(config.user !== undefined
+          ? { auth: { username: config.user, password: password ?? '' } }
+          : {}),
+      });
+    }
+
     default:
       throw new Error(`Unknown backend type: ${(config as any).type}`);
   }
@@ -323,14 +431,57 @@ export async function createBackendFromConfig(
 export async function createRegistry(
   backendName?: string
 ): Promise<RegistryManager> {
-  const backend = await createBackend(backendName);
-  await backend.connect();
+  return (await openRegistry(await createBackend(backendName), localOperator()))
+    .registry;
+}
 
-  return new RegistryManager({
+/**
+ * The principal a CLI command acts as (ADR-059): the operating-system user,
+ * as an administrator of the registry.
+ *
+ * Administrator because the CLI is handed the storage itself — the file, or
+ * the database credentials — and anything an access list refused it could
+ * write directly. What it creates is owned by `local:<user>`, so a server
+ * sharing the store sees an owner, not an orphan.
+ */
+export function localOperator(): Principal {
+  let name: string;
+  try {
+    name = userInfo().username;
+  } catch {
+    name = process.env.USER ?? process.env.USERNAME ?? 'unknown';
+  }
+  return { id: `local:${name}`, admin: true };
+}
+
+/**
+ * The manager over a backend, connected — the one construction every
+ * consumer of a configured registry shares, the CLI commands and `pcl serve
+ * http` (ADR-056) alike, so both apply the same validation to the same store.
+ *
+ * Throws when the backend does not connect. The `Result` of `connect()` used
+ * to be dropped, so an unreachable database produced a manager whose first
+ * operation failed instead of a refusal naming the cause.
+ */
+export async function openRegistry(
+  backend: IBackend,
+  principal: Principal
+): Promise<{ readonly registry: RegistryManager; readonly backend: IBackend }> {
+  const connected = await backend.connect();
+  if (!connected.ok) {
+    throw new Error(
+      `The registry backend did not connect: ${connected.error.message}`
+    );
+  }
+  return {
+    registry: new RegistryManager({
+      backend,
+      principal,
+      autoGenerateSlugs: true,
+      validateArtifacts: true,
+    }),
     backend,
-    autoGenerateSlugs: true,
-    validateArtifacts: true,
-  });
+  };
 }
 
 /**
@@ -382,15 +533,6 @@ export function getProviderConfig(
   }
 
   return providerConfig as ProviderConfig;
-}
-
-/**
- * Expand environment variables in configuration values
- */
-function expandEnvVars(value: string): string {
-  return value.replace(/\${([^}]+)}/g, (_, envVar) => {
-    return process.env[envVar] || '';
-  });
 }
 
 /**

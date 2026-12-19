@@ -17,7 +17,12 @@ export interface ProviderCapabilities {
   /** Supports vision/image inputs */
   vision: boolean;
 
-  /** Supports JSON mode/structured outputs */
+  /**
+   * Whether a request can ask for JSON mode. Always `false` in this deprecated
+   * layer: `CompletionRequest` has no field to ask for it, so no provider here
+   * sends `response_format` (or its equivalent). Kept in the type so a reader
+   * of this field gets the truth instead of a compile error.
+   */
   jsonMode: boolean;
 
   /** Supports system messages */

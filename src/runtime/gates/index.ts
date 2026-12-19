@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import { VERIFIER_ID_PATTERN } from '../../types';
 import { WorkflowCancelledError } from '../workflow/errors';
+import { removeInvisible } from '../../compose/invisible-text';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              CONTRACT
@@ -358,16 +359,14 @@ export function canonicalJson(value: unknown): string {
 
 /**
  * Normalizes untrusted text before it is logged or handed to a persona:
- * removes control characters other than tab and newline (terminal escape
- * sequences, NUL) and truncates with an explicit marker.
+ * removes every character a reader cannot see — C0 and C1 controls but tab
+ * and newline (terminal escapes, NUL), bidirectional controls, the Tags
+ * block and default-ignorable characters, outside the three sequences
+ * `invisibleCharacters` admits (ADR-066 N4) — and truncates with an
+ * explicit marker.
  */
 export function sanitizeUntrustedText(text: string, maxChars: number): string {
-  let cleaned = '';
-  for (const char of String(text)) {
-    const code = char.codePointAt(0)!;
-    const control = code < 0x20 || code === 0x7f;
-    if (!control || code === 0x09 || code === 0x0a) cleaned += char;
-  }
+  const cleaned = removeInvisible(String(text));
   if (cleaned.length <= maxChars) return cleaned;
   const omitted = cleaned.length - maxChars;
   return `${cleaned.slice(0, maxChars)}\n[… ${omitted} characters truncated]`;

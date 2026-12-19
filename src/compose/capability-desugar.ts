@@ -185,11 +185,26 @@ export type FnProblem =
       } | null;
       readonly span: Span;
     }
-  /** Several implementations: refused, never arbitrated by precedence (D4). */
+  /**
+   * Several implementations: refused, never arbitrated by precedence (D4) —
+   * for a `fn` and for a `capability { }` alike, since `pcl run` loads the
+   * project's file for both and refuses the ambiguity at load.
+   */
   | {
       readonly kind: 'ambiguous-implementation';
       readonly name: string;
       readonly paths: readonly string[];
+      readonly span: Span;
+    }
+  /**
+   * The project resolver refused the lookup itself: a key the folder cannot
+   * hold, or an implementation (or folder) linking out of the project (D7).
+   * `pcl run` refuses the same lookup at load.
+   */
+  | {
+      readonly kind: 'unresolvable-implementation';
+      readonly name: string;
+      readonly reason: string;
       readonly span: Span;
     };
 
@@ -1301,7 +1316,10 @@ const INPUT_SCALARS: Readonly<
 export function workflowInputReader(
   statements: readonly AST.Statement[],
   foreignTypes?: ForeignTypeLookup
-): (workflow: AST.WorkflowDeclaration) => InputTypeReading | null {
+): (
+  workflow: AST.WorkflowDeclaration,
+  member?: 'input' | 'output'
+) => InputTypeReading | null {
   const aliasTables = collectAliases(statements, foreignTypes);
   const plain = new WeakMap<AST.TypeDeclaration, InputType>();
   const generic = new WeakMap<AST.TypeDeclaration, Map<string, InputType>>();
@@ -1469,10 +1487,20 @@ export function workflowInputReader(
     return known;
   };
 
-  return (workflow) => {
+  // `output:` is read by the same rules (a run's result is checked against
+  // it after its last step, as its input is before its first): one type
+  // language for both ends of a workflow, never a looser one for the end.
+  return (workflow, member = 'input') => {
     const declared = workflow.body.members.find(
-      (member): member is AST.WorkflowInputDeclaration =>
-        member.kind === 'WorkflowInputDeclaration'
+      (
+        candidate
+      ): candidate is
+        | AST.WorkflowInputDeclaration
+        | AST.WorkflowOutputDeclaration =>
+        candidate.kind ===
+        (member === 'input'
+          ? 'WorkflowInputDeclaration'
+          : 'WorkflowOutputDeclaration')
     );
     if (declared === undefined) return null;
     const scope = aliasTables.scopes.scopeOf(workflow) ?? null;
@@ -1485,9 +1513,8 @@ export function workflowInputReader(
       if (!(error instanceof InputRefusal)) throw error;
       return {
         ok: false,
-        message: `Workflow ${workflow.id.name} takes input ${describeType(declared.type)}, and ${error.message}`,
-        suggestion:
-          'Declare the input with String, Int, Float, Bool, literals, an enum, an object { name: T, … }, T[] / Array<T>, a tuple, or a union of those — or a type alias of one',
+        message: `Workflow ${workflow.id.name} ${member === 'input' ? 'takes input' : 'returns output'} ${describeType(declared.type)}, and ${error.message}`,
+        suggestion: `Declare the ${member} with String, Int, Float, Bool, literals, an enum, an object { name: T, … }, T[] / Array<T>, a tuple, or a union of those — or a type alias of one`,
         reported: error.reported,
       };
     }
@@ -1532,6 +1559,11 @@ export function desugarCapabilities(
   // writes `spelling: fn` — promises a file in the project exactly as one
   // rewritten here does (ADR-026 D5), so its implementation is asked too.
   const declaredFn: AST.CapabilityDeclaration[] = [];
+  // A `capability { }` promises a handler the host may register, so finding
+  // no file is not a defect. Finding two is: `pcl run` loads the project's
+  // file for every declared name (ADR-026 D4) and refuses the ambiguity, so
+  // the check that passes here would be a run refused at load.
+  const declaredBlock: AST.CapabilityDeclaration[] = [];
   const collectDeclared = (
     list: readonly AST.Statement[],
     path: readonly string[]
@@ -1541,6 +1573,7 @@ export function desugarCapabilities(
         const capability = statement as AST.CapabilityDeclaration;
         declared.add(keyed(capability, path));
         if (capability.spelling === 'fn') declaredFn.push(capability);
+        else declaredBlock.push(capability);
       } else if (statement.kind === 'ModuleDeclaration') {
         const module = statement as AST.ModuleDeclaration;
         collectDeclared(module.body, [...path, module.id.name]);
@@ -1704,10 +1737,46 @@ export function desugarCapabilities(
     implementable.push(capability);
   }
 
+  // Asked once per declaration, and never allowed to throw past the desugar:
+  // a key the folder cannot hold (a Windows device name) or a link out of it
+  // is a diagnostic with a span, not an analyzer crash.
+  const resolveFor = (
+    capability: AST.CapabilityDeclaration,
+    key: string
+  ): readonly string[] | null => {
+    if (implementations === undefined) return [];
+    try {
+      return implementations.resolve(key);
+    } catch (error) {
+      problems.push({
+        kind: 'unresolvable-implementation',
+        name: key,
+        reason: error instanceof Error ? error.message : String(error),
+        span: capability.span,
+      });
+      return null;
+    }
+  };
+
+  for (const capability of declaredBlock) {
+    if (implementations === undefined) break;
+    const key = runKeys.get(capability)!;
+    const found = resolveFor(capability, key);
+    if (found !== null && found.length > 1) {
+      problems.push({
+        kind: 'ambiguous-implementation',
+        name: key,
+        paths: found,
+        span: capability.span,
+      });
+    }
+  }
+
   for (const capability of implementable) {
     const name = capability.id.name;
     const key = runKeys.get(capability)!;
-    const found = implementations?.resolve(key) ?? [];
+    const found = resolveFor(capability, key);
+    if (found === null) continue;
     if (found.length === 0) {
       const origin = capability.origin;
       const owned =

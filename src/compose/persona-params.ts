@@ -30,9 +30,9 @@
 import type * as AST from '../ast';
 import {
   IDENTITY_STYLE_PROPERTIES,
-  IDENTITY_TEXT_PROPERTIES,
   PERSONA_VARIANT_LIMITS,
   isIdentityProperty,
+  isIdentityTextProperty,
 } from '../types';
 import {
   namedValueTrace,
@@ -165,9 +165,8 @@ export function classifyParams(effective: EffectivePersona): PersonaParamSpace {
           (property): ParamSite => ({
             kind: 'identity',
             property,
-            text: (IDENTITY_TEXT_PROPERTIES as readonly string[]).includes(
-              property
-            ),
+            // `instructions` is `intent` (ADR-048 D1).
+            text: isIdentityTextProperty(property),
           })
         ),
         ...(bound.get(param.name) ?? []),
@@ -369,7 +368,9 @@ export type BoundArgumentProblemKind =
   | 'unknown-parameter'
   | 'optional'
   | 'governed'
-  | 'type';
+  | 'type'
+  /** The bound names a template slot (ADR-044 D4, E_SEMANTIC_155). */
+  | 'slot';
 
 export interface BoundArgumentProblem {
   readonly kind: BoundArgumentProblemKind;
@@ -398,29 +399,52 @@ export function boundArgumentProblems(
   for (const capability of effective.capabilities) {
     const declaration = capability.declaration;
     if (declaration === null) continue;
-    for (const field of declaration.input?.fields ?? []) {
-      const bound = field.bound;
-      if (bound === null) continue;
-      const problem = boundArgumentProblem(
+    out.push(
+      ...capabilityBoundProblems(
         effective,
         capability.tool,
         declaration,
+        capability.reference
+      )
+    );
+  }
+  return out;
+}
+
+/**
+ * The bound arguments of one capability `effective` invokes that cannot be
+ * bound — by the model through a grant, or by the runtime through a
+ * `retrieval { }` source (ADR-066 D6), which is held to the same rules.
+ */
+export function capabilityBoundProblems(
+  effective: EffectivePersona,
+  tool: string,
+  declaration: AST.CapabilityDeclaration,
+  reference: AST.TypeReference | null
+): BoundArgumentProblem[] {
+  const out: BoundArgumentProblem[] = [];
+  for (const field of declaration.input?.fields ?? []) {
+    const bound = field.bound;
+    if (bound === null) continue;
+    const problem = boundArgumentProblem(
+      effective,
+      tool,
+      declaration,
+      field,
+      bound
+    );
+    if (problem !== null) {
+      out.push({
+        capability: tool,
         field,
-        bound
-      );
-      if (problem !== null) {
-        out.push({
-          capability: capability.tool,
-          field,
-          bound,
-          reference: capability.reference,
-          owner:
-            declaration.origin.kind === 'persona'
-              ? declaration.origin.name.name
-              : null,
-          ...problem,
-        });
-      }
+        bound,
+        reference,
+        owner:
+          declaration.origin.kind === 'persona'
+            ? declaration.origin.name.name
+            : null,
+        ...problem,
+      });
     }
   }
   return out;
@@ -449,6 +473,16 @@ function boundArgumentProblem(
   const param = effective.params.find(
     (candidate) => candidate.name === bound.name
   );
+  if (
+    param === undefined &&
+    effective.slots.some((slot) => slot.name === bound.name)
+  ) {
+    return {
+      kind: 'slot',
+      message: `${where} binds slot '${bound.name}': a host value may shape what an agent says, never what it may do`,
+      suggestion: `Every agent of a template calls ${tool} alike: read the slot in intent only, and let the model produce the argument — ${field.name.name}: …`,
+    };
+  }
   if (param === undefined) {
     const declared = effective.params.map((candidate) => candidate.name);
     return {

@@ -198,6 +198,23 @@ persona Reader {
     expect(only!.message).toContain(
       'lacks: lock (declare lock: "…"); verify (declare a verify { } contract)'
     );
+    // The signature is a detached artefact verified against host keys at load:
+    // the analyzer never claims it, and says the runtime will require it.
+    expect(only!.message).not.toContain('signature');
+    const parsed = parse(source);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const result = analyze(parsed.value.program);
+    if (!result.ok) throw new Error('analyze() is expected to return Ok');
+    expect(result.value.errors[0]!.message).toContain(
+      'At load the runtime also requires an audit log and a verified signature'
+    );
+  });
+
+  it('a complete critical persona passes analysis: its signature is a load-time requirement', () => {
+    const source = persona(
+      `  risk: critical because "writes the release"\n${APPROVAL}\n  lock: "release seal"\n  verify { secrets: "output.no-secrets" }`
+    );
+    expect(analysed(source).errors).toEqual([]);
   });
 
   it('a level inherited from the parent requires the same of the child', () => {

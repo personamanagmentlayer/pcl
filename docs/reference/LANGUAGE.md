@@ -259,17 +259,17 @@ The `Assignment` above takes a name from a **closed vocabulary**. A name
 outside it is refused ([E_SEMANTIC_138](ERROR-CODES.md#e_semantic_138-unknown-persona-property)),
 with the nearest accepted name:
 
-| Kind                     | Names                                                                                                                                                                                                                                                                     | Read by                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| Settings                 | `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context` (`minimal`, `compact`, `standard`, `full` — how much conversation the persona carries), `provider`, `lock`, `autonomous` | the runtime                      |
-| Second spellings         | `outputFormat`, `maxTokens`, `maxCapabilityRounds` — the same settings; declaring both spellings is `E_SEMANTIC_104`                                                                                                                                                      | the runtime                      |
-| Registry metadata        | `name` (the display name), `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug`                                                                                                                                                           | `pcl registry create`            |
-| ARAL                     | the sections and discriminators of [ARAL manifest sections](#aral-manifest-sections)                                                                                                                                                                                      | the analyzer, partly the runtime |
-| Declared by an interface | any property an interface the persona or an ancestor implements lists, through `extends` too                                                                                                                                                                              | the analyzer (`implements`)      |
+| Kind                     | Names                                                                                                                                                                                                                                                                                        | Read by                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Settings                 | `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context` (`minimal`, `compact`, `standard`, `full` — how much conversation the persona carries), `provider`, `model` (ADR-048), `lock`, `autonomous` | the runtime                      |
+| Second spellings         | `instructions` (= `intent`, ADR-048), `outputFormat`, `maxTokens`, `maxCapabilityRounds` — the same settings; declaring both spellings is `E_SEMANTIC_104`, and a document writes the canonical one                                                                                          | the runtime                      |
+| Registry metadata        | `name` (the display name), `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug`                                                                                                                                                                              | `pcl registry create`            |
+| ARAL                     | the sections and discriminators of [ARAL manifest sections](#aral-manifest-sections)                                                                                                                                                                                                         | the analyzer, partly the runtime |
+| Declared by an interface | any property an interface the persona or an ancestor implements lists, through `extends` too                                                                                                                                                                                                 | the analyzer (`implements`)      |
 
 Every one of them reaches every target that carries it: the settings the
 runtime's system prompt states (`intent`, `tone`, `depth`, `verbosity`,
-`output_format`) reach `--target prompt`; every setting reaches the TypeScript
+`output_format`) reach `--target prompt`, which writes that prompt byte for byte; every setting reaches the TypeScript
 `PersonaConfig`, built by the function `Runtime.load` calls; everything is
 documented by `--target markdown`; and JSON and YAML write each property and
 read it back. A property a plain document value cannot carry — one an interface
@@ -278,9 +278,15 @@ source (`properties: { score: "Int = 3" }`).
 
 Free-form data has a home: the ARAL `metadata: { … }` section, which every
 document export carries; a label goes in `tags { }`; a field every implementer
-must state belongs in an `interface`. `model:` is refused — the host maps a
-model class (`tier`) to a model — and so are `memory`, `share` and `cache`
-written as a value: each is applied only in its block or call form.
+must state belongs in an `interface`. `memory`, `share` and `cache` written as
+a value are refused: each is applied only in its block or call form.
+
+`instructions:` is the second spelling of `intent:` (ADR-048 D1) — the word a
+`skill` uses for its prompt text, accepted on a persona for the same text. It
+is the same setting under every reader: one inheritance key (a child's
+`instructions:` overrides its parent's `intent:`, and the reverse), the same
+prompt, the same parameter and slot sites, and a JSON or YAML document writes it
+under `intent`. Writing both in one body is `E_SEMANTIC_104`.
 
 `requires(...)` **composes** skill fragments into the persona: each named
 `skill` contributes its `instructions`, `items`, `constraints` and `verify`
@@ -291,7 +297,9 @@ Composition is a union that is **monotonic on checks**: a fragment can add a
 contract binding, never replace one. Two fragments binding the same contract
 name to different verifiers is refused (`E_SEMANTIC_028`) rather than resolved
 by declaration order, and a fragment whose `tools` fall outside the persona's
-own tool policy is refused too — composition never widens a capability.
+effective tool policy — denied, or absent from its allowlist — is refused too
+([E_SEMANTIC_184](ERROR-CODES.md#e_semantic_184-fragment-tool-outside-policy)),
+by `pcl check` as by loading: composition never widens a capability.
 
 `extends` **inherits** one parent's values: a scalar the child does not declare
 comes from the parent, `skills`, `tags` and `constraints` are unioned with the
@@ -503,7 +511,12 @@ SkillBlock ::= 'skills' '{' ((StringLiteral | Identifier) ','?)* '}'
              | 'skills' ':' '[' (StringLiteral ','?)* ']'
 ```
 
-`skills { review }` and `skills { "review" }` name the same skill.
+`skills { review }` and `skills { "review" }` name the same skill. An item is
+an expertise label, written into the prompt as is: a text spelled like a skill
+reference — `"@claude-code/code-review"` — is refused
+([E_SEMANTIC_128](ERROR-CODES.md#e_semantic_128-skill-reference-refused)),
+because nothing would resolve it. A SKILL.md is composed with
+[`skill … from`](#skills-from-a-skillmd).
 
 **Example:**
 
@@ -520,10 +533,12 @@ skills {
 
 A `skill` is a **contract fragment**: the reusable part of a persona, composed
 with `requires(...)`. It is not a SKILL.md file — see
-[SKILL-AUTHORING-GUIDE](../skills/SKILL-AUTHORING-GUIDE.md) for those.
+[SKILL-AUTHORING-GUIDE](../skills/SKILL-AUTHORING-GUIDE.md) for those — but it
+can be **read from** one: [`skill X from "…"`](#skills-from-a-skillmd).
 
 ```ebnf
 SkillDeclaration ::= 'skill' Identifier '{' SkillMember* '}'
+                   | 'skill' Identifier 'from' StringLiteral ';'?
 
 SkillMember ::=
   | 'items'        ':' '[' StringLiteral* ']'
@@ -554,14 +569,15 @@ member but `constraints { }` is written once
 
 What each member reaches:
 
-| Member                                                | Runtime (the composing persona)              | Prompt          | JSON / YAML | TypeScript / Markdown      |
-| ----------------------------------------------------- | -------------------------------------------- | --------------- | ----------- | -------------------------- |
-| `instructions`                                        | `From the S skill: …`                        | yes, attributed | yes         | via the composing persona  |
-| `items`                                               | joined to the persona's skills               | yes             | yes         | via the composing persona  |
-| `constraints`                                         | added, bound ones verified                   | yes             | yes         | via the composing persona  |
-| `verify`                                              | contracts the persona gains                  | —               | yes         | via the composing persona  |
-| `tools`                                               | composition refused if the policy denies one | —               | yes         | —                          |
-| `description`, `category`, `dependencies`, `examples` | —                                            | —               | yes         | — (and `pcl skill export`) |
+| Member                                                | Runtime (the composing persona)                 | Prompt          | JSON / YAML | TypeScript / Markdown      |
+| ----------------------------------------------------- | ----------------------------------------------- | --------------- | ----------- | -------------------------- |
+| `instructions`                                        | `From the S skill: …`                           | yes, attributed | yes         | via the composing persona  |
+| `items`                                               | joined to the persona's skills                  | yes             | yes         | via the composing persona  |
+| `constraints` sentences                               | added, bound ones verified                      | yes             | yes         | via the composing persona  |
+| `constraints` comparisons (preconditions, ADR-046)    | judged at the persona's value; refused if unmet | —               | yes         | via the composing persona  |
+| `verify`                                              | contracts the persona gains                     | —               | yes         | via the composing persona  |
+| `tools`                                               | composition refused if the policy denies one    | —               | yes         | —                          |
+| `description`, `category`, `dependencies`, `examples` | —                                               | —               | yes         | — (and `pcl skill export`) |
 
 **Example:**
 
@@ -582,6 +598,127 @@ persona Auditor requires(Careful) {
   intent: "Audit a change"
 }
 ```
+
+#### Skills from a SKILL.md
+
+A skill published as a `SKILL.md` (Claude Code, Agent Skills) is declared with
+`from` and composed with `requires(...)` like any other (ADR-053):
+
+```pcl
+skill CodeReview from "code-review"                // .claude/skills/code-review/SKILL.md
+skill Style from "./skills/style/SKILL.md"         // relative to this file
+
+persona Reviewer requires(CodeReview, Style) {
+  intent: "Review pull requests"
+}
+```
+
+**The reference** is one of two forms, and nothing else:
+
+| Written                                                                                          | Read from                                                                         |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| an installed name — lowercase letters and digits joined by single hyphens, at most 64 characters | `<project root>/.claude/skills/<name>/SKILL.md`, where `pcl skill install` writes |
+| a path starting with `./` or `../`, using `/`, ending in `.md`                                   | relative to the file declaring the skill                                          |
+
+A registry reference (`@org/package/skill`), a URL or an absolute path is
+refused ([E_SEMANTIC_165](ERROR-CODES.md#e_semantic_165-skill-source-unresolved)):
+loading a program reads no registry and downloads nothing — install the skill
+first (`pcl skill install @org/package/skill`), then reference it by name.
+
+**Who reads it.** The loader — `pcl check`, `gen`, `build`, `run`, `serve`, the
+session, hot reload, `pcl eval` and the editor — never the compiler. The file
+must be inside the project (`pcl.json` or `.pcl/`), with the confinement
+`import` uses: real path, no link out, exact case
+([E_SEMANTIC_166](ERROR-CODES.md#e_semantic_166-skill-source-outside-the-project)).
+A program with no project around it — an HTTP body, a registry artefact, a
+file being signed — cannot read one, and the reference is refused. A
+declaration nobody read is refused again by `Runtime.load` and by every target
+that composes it: it never composes as an empty fragment.
+
+**What is composed, what is reported, what is refused:**
+
+| In the SKILL.md                                                                     | Becomes                       |                                                                                                     |
+| ----------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- |
+| the Markdown text                                                                   | the fragment's `instructions` | composed: `From the CodeReview skill: …` in the system prompt                                       |
+| `allowed-tools`                                                                     | the fragment's `tools`        | composition refused if the persona's tool policy excludes one — never added to an allowlist         |
+| `description`                                                                       | the skill's `description`     | the editor's hover, the documents                                                                   |
+| `name`                                                                              | —                             | must equal an installed name ([E_SEMANTIC_167](ERROR-CODES.md#e_semantic_167-skill-source-invalid)) |
+| `hooks`                                                                             | —                             | refused (E_SEMANTIC_167): PCL never runs them, and composing without them could drop a guard        |
+| `model`, `context`, `agent`, `dependencies`, `conflicts`, files beside the SKILL.md | —                             | reported as not applied ([E_SEMANTIC_168](ERROR-CODES.md#e_semantic_168-skill-source-not-applied))  |
+
+A SKILL.md without frontmatter, `name` or `description`, with no text, or over
+256 KiB is refused (E_SEMANTIC_167).
+
+Composition is **immediate**: the whole text is in the system prompt of every
+persona that composes the skill. There is no loading on demand from the
+`description`, as Claude Code does. A skill read from a SKILL.md has no body
+in the file — `skill X from "…" { … }` is a parse error: to add checks, declare
+a second `skill` with `verify { }` and require both.
+
+**Documents** carry the reference, not the text: `skills: { CodeReview: {
+from: "code-review" } }` in JSON and YAML, read back and resolved again in the
+project the document is read in.
+
+#### Skill preconditions
+
+A comparison in a skill's `constraints { }` is a **precondition the skill
+places on every persona that composes it** (ADR-046): this skill may only be
+composed into a persona whose value of the field satisfies the bound. A skill
+declares no setting, and the precondition never changes the persona's value — it
+can only refuse a composition.
+
+```pcl
+skill Bounded {
+  instructions: "Answer within a short budget"
+  constraints { max_tokens <= 8000 }
+}
+
+persona Narrow requires(Bounded) { max_tokens: 5000 }   // accepted
+persona Wide requires(Bounded) { max_tokens: 9000 }     // ⛔ E_SEMANTIC_159
+```
+
+- **The field** is a persona setting with one comparable value: `intent`,
+  `tone`, `depth`, `verbosity`, `output_format`, `context`, `temperature`,
+  `max_tokens`, `max_capability_rounds`, `prompt_cache` (or `maxTokens`,
+  `outputFormat`, `maxCapabilityRounds`). Any other name is refused at the
+  skill ([E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property)); so are
+  `provider` and `tier` (the host binds them to a model, and may rebind it
+  without the file), `lock` and `autonomous` (human reasons, not values).
+- **What is bounded is the configured value.** A call the runtime makes on the
+  persona's behalf may ask for less — an approval decision caps its own
+  `max_tokens` (ADR-038) — never for more: a `<=` bound holds for every call,
+  a `>=` bound for the persona's configured ceiling.
+- **The bound** is a constant of the setting's type, compared with `==`, `!=`,
+  `<`, `<=`, `>` or `>=` — ordering only on a number, a word from the setting's
+  vocabulary. `matches`, `in` or a bound that is not a constant is refused at
+  the skill
+  ([E_SEMANTIC_160](ERROR-CODES.md#e_semantic_160-skill-precondition-undecidable)).
+- **Each composing persona is judged on its own**, at its effective value:
+  after `extends`, after the named-value fold, once per variant of a persona
+  with parameters. A persona at 9000 is refused and one at 5000 accepted;
+  nothing is aggregated.
+- **Every path that attaches the skill** carries it: the persona's own
+  `requires(...)` and one inherited from an ancestor — the message names the
+  path, `requires(Bounded) inherited from Base`.
+- **The undecidable is refused**, not warned: a persona that does not declare
+  the field — the runtime default is not a declaration — or whose value is not
+  a compile-time constant cannot compose the skill
+  ([E_SEMANTIC_160](ERROR-CODES.md#e_semantic_160-skill-precondition-undecidable)).
+- **Wherever the value can change, the precondition is judged again**:
+  `Runtime.load` of an AST that skipped analysis, a hot swap, a skill
+  re-declared by a later load or added in a module where it now shadows the
+  one a persona composed (every persona composing it is rebuilt, or the load
+  is refused before anything of it is loaded and the previous skills kept),
+  `configure` (which refuses `tier`, resolved to a model at load), a session
+  setting
+  carried across a swap (dropped and reported `overridden`), a snapshot
+  `restore` (which brings back only what a session may set — the rest is the
+  file's), a command applied to several personas and a snapshot restored over
+  several (each refused whole).
+- `explain` lists each precondition as applied, with its skill and path. The
+  prompt says nothing of it: a precondition is not model guidance.
+  `runtime.getSkillFragment(name)` returns a loaded fragment with its
+  `preconditions` (`[]` when none).
 
 ### Constraint Block
 
@@ -617,8 +754,9 @@ persona Auditor {
     "Always assume breach"
     "Apply least privilege"
 
-    // Expression constraints: checked by the compiler. The field must be
-    // one the persona declares, in the same spelling it declared it.
+    // Expression constraints: checked by the compiler, and again by the
+    // runtime wherever the value can change. The field must be one the
+    // persona declares, itself or through `extends`.
     max_tokens <= 8000
     max_tokens >= 1000
     temperature >= 0.0
@@ -626,6 +764,16 @@ persona Auditor {
   }
 }
 ```
+
+A constraint block holds rules and sets nothing. `max_tokens = 8000` inside it
+is refused at its `=`
+([E_PARSE_001](ERROR-CODES.md#e_parse_001-unexpected-token)): a setting is a
+persona property, written outside the block — `max_tokens: 8000`,
+`tools: { allowlist: ["read"] }` — and the block may then bound it with a
+comparison, `max_tokens <= 8000`. In a skill's block the setting belongs on the
+persona that requires the skill, and a comparison is a precondition on it
+([Skill preconditions](#skill-preconditions)). A malformed rule costs its own
+line only: the next rule and the rest of the declaration are still read.
 
 **Enforcement:**
 
@@ -646,14 +794,24 @@ persona Auditor {
   enforces. A persona that declares a `verify { }` block and leaves constraints
   unbound is told once, as a warning
   ([E_SEMANTIC_014](ERROR-CODES.md#e_semantic_014-constraint-not-enforced)).
-- **Expression constraints** are checked only by the compiler; the runtime does
-  not evaluate them. When the field has a literal value and the constraint
+- **Expression constraints** compare the persona's **effective** value — a
+  field a parent declares, a constant folded, each variant of a persona with
+  parameters — with a bound. When that value is a literal and the constraint
   compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`, the
   compiler verifies it and reports a violation as an error
-  ([E_SEMANTIC_013](ERROR-CODES.md#e_semantic_013-constraint-violation)).
-  Any other expression constraint, including every `matches` and `in`
-  constraint, produces a warning stating that it is not enforced
-  ([E_SEMANTIC_014](ERROR-CODES.md#e_semantic_014-constraint-not-enforced)).
+  ([E_SEMANTIC_013](ERROR-CODES.md#e_semantic_013-constraint-violation)). A
+  bound a parent declares is held against the value a child redefines. The
+  runtime judges the same comparison again wherever the value can change —
+  `Runtime.load` of an AST that skipped analysis, a hot swap, `configure`, a
+  session setting carried across a swap, a snapshot `restore` — and `explain`
+  lists it as applied. When only the declared value is not a literal
+  (`max_tokens: 4000 + 4000` — which the runtime does not apply), the
+  compiler cannot verify it and warns
+  ([E_SEMANTIC_014](ERROR-CODES.md#e_semantic_014-constraint-not-enforced)),
+  and every value set at run time is still judged against the literal bound.
+  Any other expression constraint — a bound that is not a literal, every
+  `matches` and `in` constraint, a field the runtime does not set — produces
+  a warning stating that it is not enforced, and nothing enforces it.
 - Numeric constraints that leave no admissible value produce a warning
   ([E_SEMANTIC_015](ERROR-CODES.md#e_semantic_015-contradictory-constraints)).
 
@@ -673,6 +831,7 @@ TeamMember ::=
   | 'weights'  '{' WeightEntry* '}'
   | 'topic'    ':' StringLiteral        (* read by merge: debate *)
   | 'timeout'  ':' DurationLiteral      (* one member attempt, 1ms–24h *)
+  | 'retry'    ':' (IntLiteral | RetryConfig)  (* more attempts of one member, 0–10 *)
   | Hook                                (* @beforeMerge(Cap), ADR-027 *)
   | Risk                                (* risk: high because "…", ADR-030 *)
 
@@ -685,7 +844,8 @@ PersonaReference ::= Identifier
                    | IntLiteral 'x' Identifier   (* spawn: 3 x Auditor *)
 
 (* The count and the x are separate words: 3xAuditor lexes as 3 and the name
-   xAuditor. *)
+   xAuditor, and is refused with the spelling that works, 3 x Auditor. A count
+   followed by anything but x is refused too: the count is never dropped. *)
 
 MergeMode ::= 'primary' | 'consensus' | 'majority' | 'dissent' | 'compare'
             | 'append'  | 'debate'    | 'chain'    | 'vote'    | 'weighted'
@@ -697,23 +857,120 @@ MergeMode ::= 'primary' | 'consensus' | 'majority' | 'dissent' | 'compare'
 ### Merge modes
 
 `merge:` says how several members' answers become one. Seven modes pick **one**
-answer and consult `conflict:` to do it; five **combine** every answer and have
-no winner to pick.
+answer and five **combine** every answer. Which of them read `conflict:` is a
+separate question, answered in the last column: seven do, five never do. The
+`primary:` clause is read by `merge: primary` **alone**. A `primary:` or a
+`conflict:` that the declared mode never reads is reported
+([E_SEMANTIC_081](ERROR-CODES.md#e_semantic_081-merge-not-applicable), a
+warning): declaring it, inverting it or removing it gives the same answer.
 
-| Mode         | Picks or combines | Rule                                                                                                                                          |
-| ------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `primary`    | picks             | The `primary:` member's answer; without one, the `conflict:` order decides                                                                    |
-| `majority`   | picks             | Highest `confidence`; a tie is decided by `conflict:`                                                                                         |
-| `weighted`   | picks             | Highest `weight x confidence`; a tie is decided by `conflict:`                                                                                |
-| `vote`       | picks             | Answers are tallied after normalisation (trimmed, lower-cased, whitespace collapsed); the largest group wins, a tie is decided by `conflict:` |
-| `roundrobin` | picks             | Rotates the lead across requests, in `conflict:` order                                                                                        |
-| `random`     | picks             | An unbiased draw among the members — see below                                                                                                |
-| `chain`      | picks             | Members run in sequence; the last transformation is the result, the intermediates travel in the `team:merge` event                            |
-| `consensus`  | combines          | Every answer, under a consensus header                                                                                                        |
-| `append`     | combines          | Every answer, each labelled with its member                                                                                                   |
-| `debate`     | combines          | Every answer as a position, under the declared `topic`; with `debate(rounds: N, consensus: x)`, members revise in rounds — see below          |
-| `dissent`    | combines          | The lead answer, then what each other member said against it                                                                                  |
-| `compare`    | combines          | Every answer side by side, with its confidence                                                                                                |
+| Mode         | Picks or combines | Rule                                                                                                                                          | Reads `conflict:`           |
+| ------------ | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `primary`    | picks             | The `primary:` member's answer; without one, the `conflict:` order decides                                                                    | yes, and `primary:`         |
+| `majority`   | picks             | Highest `confidence` ([where it comes from](#where-a-confidence-comes-from)); a tie is decided by `conflict:`                                 | yes, as the tie-break       |
+| `weighted`   | picks             | Highest `weight x confidence`; a tie is decided by `conflict:`                                                                                | yes, as the tie-break       |
+| `vote`       | picks             | Answers are tallied after normalisation (trimmed, lower-cased, whitespace collapsed); the largest group wins, a tie is decided by `conflict:` | yes, as the tie-break       |
+| `roundrobin` | picks             | Rotates the lead across requests, in `conflict:` order                                                                                        | yes, as the rotation order  |
+| `random`     | picks             | An unbiased draw among the members — see below                                                                                                | no: the round keys the draw |
+| `chain`      | picks             | Members run in sequence; the last transformation is the result, the intermediates travel in the `team:merge` event                            | no: `members:` is the order |
+| `consensus`  | combines          | Every answer, under a consensus header                                                                                                        | no                          |
+| `append`     | combines          | Every answer, each labelled with its member                                                                                                   | no                          |
+| `debate`     | combines          | Every answer as a position, under the declared `topic`; with `debate(rounds: N, consensus: x)`, members revise in rounds — see below          | no: `members:` is the order |
+| `dissent`    | combines          | The lead answer, then what each other member said against it                                                                                  | yes, to choose the lead     |
+| `compare`    | combines          | Every answer side by side, with its confidence and where it comes from — or `not available`                                                   | yes, as the display order   |
+
+`merge: custom(Name)` reads neither clause: the strategy receives the answers,
+never the conflict order.
+
+A team whose member has no AI provider is refused **before any member is
+called**, whatever its merge mode: `sendToTeam` and a workflow step return a
+`WorkflowConfigurationError` naming the member — never retried nor failed
+over — and nothing is spent by the members that have one.
+
+#### Where a confidence comes from
+
+`majority`, `weighted` and `compare` read each answer's confidence. It is never
+a constant, and it always says where it comes from (ADR-052):
+
+| Source     | What it is                                                                                                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `measured` | exp(mean log-probability) of the generated tokens, from the provider's own API signal. Deterministic given the answer.                                                                                                 |
+| `estimate` | The provider's declared default, stamped on an answer that carries no measurement. Every shipped provider declares the same value, 0.5: a value that differed by vendor would rank vendors, and nothing measures that. |
+| `override` | A value the host declared in `RuntimeConfig.confidence`.                                                                                                                                                               |
+| `null`     | None of the above. Never replaced by a number.                                                                                                                                                                         |
+
+What each shipped provider can measure:
+
+| Provider                       | Measured                                                                                       | Otherwise |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- | --------- |
+| OpenAI, Azure OpenAI, DeepSeek | when the host constructs it with `logprobs: true` (off by default: reasoning models refuse it) | estimate  |
+| Gemini                         | when the answer carries `avgLogprobs` (read, never requested); never on a stream               | estimate  |
+| Cohere                         | when the host constructs it with `logprobs: true`; never on a stream                           | estimate  |
+| Anthropic, Bedrock, Ollama     | never: the API (or the pinned client) returns no log-probabilities                             | estimate  |
+| Groq, Mistral                  | never: the endpoint refuses or does not document `logprobs`                                    | estimate  |
+
+A host declaration is looked up by the provider that answered, then the
+persona's provider, then `all`; the first entry found applies:
+
+```ts
+createRuntime({
+  confidence: {
+    // fallback (default): replaces the estimate, never a measurement
+    providers: new Map([['anthropic', { value: 0.7 }]]),
+    // force: replaces a measurement as well
+    all: { value: 0.5, mode: 'force' },
+  },
+});
+```
+
+The order is: `force` declaration, then measurement, then `fallback`
+declaration, then estimate, then `null`. A value outside [0, 1] (`NaN`
+included) or an unknown mode is a `WorkflowConfigurationError`, refused by
+`createRuntime`, by `PersonaInstance.setConfidenceOverrides`, and again
+wherever a declaration is applied. `createRuntime` keeps a frozen copy: editing
+the `Map` you passed it afterwards changes nothing. A provider whose declared
+estimate is not a number in [0, 1] (or `'per-member'` for a chain or a route)
+is refused when it is attached, before any call.
+
+An override's confidence records what it displaced in `replaced` —
+`{ source: 'measured' | 'estimate' | 'none', value }` — so a `force` that hid a
+measurement says so: `compare` shows `0.50 (declared by the host, replacing a
+measured 0.93)`, and the `team:merge` event summary of a `majority` or
+`weighted` team carries the winner and a count of each origin
+(`confidenceSources`, with `forcedOverMeasurement`) — counters only, never an
+answer.
+
+**A team that mixes measured and estimated members** ranks two different
+quantities against each other. A measurement of a fluent answer is typically
+well above 0.5, so in `majority` or `weighted` a measured member will usually
+beat a member that only carries the 0.5 estimate — not because its answer was
+judged better, but because one number was measured and the other was not.
+When that is not what you want, put every member on the same footing: give the
+measured providers a `force` declaration, or turn their measurement off (leave
+`logprobs` unset), or declare a `fallback` value for the estimated ones that
+you have a basis for.
+
+**A confidence is not a security control.** A measurement reports how sure the
+model was of its own tokens, and that can be pushed: a prompt injection in a
+member's input that steers it to a fluent, assertive answer raises its
+measured confidence, and in a mixed team it beats a member honestly estimated
+at 0.5 (OWASP LLM01 prompt injection, LLM09 misinformation). Never rely on a
+ranking merge to filter manipulated answers. The checks that hold are the
+ones that do not read a confidence: a member's `verify` contract, when it
+declares one, is enforced on its own answer before the merge, and a `gate()`
+placed after the team step checks
+the merged answer whichever member won — declare one there when the answer
+must be checked.
+
+**`majority` and `weighted` refuse a member with no guaranteed source** — a
+provider that declares no estimate (a host-written `AIProvider` without
+`capabilities.confidence`, an ensemble's fused answer, a `ScriptedProvider`)
+and no host declaration for it. A measurement alone is not a guarantee: a tool
+call carries none. The refusal is a `WorkflowConfigurationError` at load, or —
+when the provider is attached after the load — before any member is called.
+`compare` and the combining modes never refuse: they show `not available`, and
+their own confidence is the mean of the members' (`aggregate`), or `null` when
+any member has none.
 
 `merge: random` is **reproducible**, which is the only way it can exist in PCL:
 the draw is keyed by the round itself — the team's identity and each member's
@@ -750,10 +1007,24 @@ team Panel {
 ```ts
 // capabilities/Synthesize.ts
 export default async function synthesize(input, { signal }) {
-  // input = { team, strategy, responses: [{ member, content, confidence }], absent }
-  const best = [...input.responses].sort(
-    (a, b) => b.confidence - a.confidence
-  )[0];
+  // input = { team, strategy,
+  //           responses: [{ member, content, confidence, confidenceSource }], absent }
+  // `confidence` is a number in [0, 1] or null; `confidenceSource` says where
+  // it comes from ("measured", "estimate", "override", or null) — see above.
+  //
+  // null is not 0: an answer without a confidence is left out of the ranking,
+  // never given an invented number. A measurement and an estimate are two
+  // different quantities, so this strategy ranks measured answers among
+  // themselves when there are any.
+  const scored = input.responses.filter((r) => r.confidence !== null);
+  const measured = scored.filter((r) => r.confidenceSource === 'measured');
+  const pool = measured.length > 0 ? measured : scored;
+  if (pool.length === 0) {
+    // Refused (TeamMergeError), rather than a winner picked on nothing.
+    throw new Error('no answer carries a confidence to rank on');
+  }
+  // Array sort is stable: equal confidences keep the declaration order.
+  const best = [...pool].sort((a, b) => b.confidence - a.confidence)[0];
   return { content: best.content, attribution: [best.member] };
 }
 ```
@@ -803,6 +1074,80 @@ team Council {
   (`E_SEMANTIC_019`), 30 s when absent. A member past it counts as absent, and
   `quorum:` decides whether the team proceeds.
 
+#### Member retries: `retry:`
+
+```pcl
+persona Auditor { intent: "audit the change" }
+persona Reviewer { intent: "review the change" }
+persona Architect { intent: "judge the design" }
+
+team Review {
+  members: [Auditor, Reviewer, Architect]
+  quorum: 2/3
+  timeout: 45s
+  retry: 2
+}
+
+team Panel {
+  members: [Auditor, Reviewer]
+  merge: majority
+  retry: { count: 3, delay: 500ms, backoff: exponential, maxDelay: 5s, jitter: true }
+}
+```
+
+`retry: N` (or `count: N`) is **at most N more attempts of one member** that
+failed transiently, per invocation of the team (ADR-050 D2). The value is the
+workflow's [`retry:`](#failure-policies) value, written, bounded and read the
+same way: a count from 0 to 10, or `{ count, delay, backoff, maxDelay, jitter }`
+with `backoff` one of `constant`, `linear`, `exponential` (default
+`exponential`), `delay` 1 s and `maxDelay` 30 s by default, `jitter` `true` by
+default.
+
+- **What is asked again**: the invocation of **one** member — its whole send,
+  provider chain included. A member that answered is **never** asked again: no
+  second draw of an answer already obtained, no doubled cost.
+- **Which failures** (closed, shared with the workflow): a provider failure
+  (`PROVIDER_INVOCATION`), a member past its `timeout:` (each attempt has its
+  own budget), and the quorum failure of a member that is itself a team
+  (`TEAM_QUORUM`). **Never** a merge failure (`TEAM_MERGE`: the same answers
+  merge the same way), a contract violation (its own bounded second try is
+  `on_violation: regenerate(N)`), a hook, an approval or a refusal, a
+  cancellation or the run's deadline.
+- **The quorum** is evaluated **once**, after every member has used its
+  attempts — even when enough members already answered, so the set of answers
+  does not depend on timing. A `TEAM_QUORUM` that leaves the team means "even
+  after N more attempts each, too few answered".
+- Every mode collects its members the same way, so the clause applies to all
+  of them, `chain`, `debate` rounds and `delegate { }` included.
+- **Worst case**, known before anything runs (ADR-025): one invocation of the
+  team makes at most `members × (1 + N)` member invocations, `× rounds` under
+  `merge: debate(rounds: R)`. The Markdown target prints it:
+  `**Retries:** 2 per member, before the quorum (backoff exponential from 1s to 30s, jitter) — worst case 9 member calls (3 members × 3 attempts)`.
+- `retry: 0` is accepted and means "no retry". `@onRetry` on a team (payload
+  `team, member, attempt`) is refused unless the team declares at least one
+  retry (`E_SEMANTIC_076`): it could never fire.
+- Refusals: a count outside 0–10, `backoff: fibonacci`/`random`, a delay
+  outside 0–24h and a `maxDelay` shorter than `delay` are `E_SEMANTIC_019`;
+  `retry:` written twice is `E_SEMANTIC_001`; `retries:`, `max_retries:` and
+  `retry_count:` are `E_SEMANTIC_139`, naming `retry: 2`.
+- JSON and YAML write `"retry": 2` or the `{ count, delay?, backoff?,
+maxDelay?, jitter }` mapping, and read it back; the TypeScript target hands
+  the resolved policy to `createTeam`; the system prompt is unchanged — a retry
+  policy is mediation by the runtime, never prompt text.
+
+Three levels of retry exist, each with its own meaning; they compose by
+multiplication and none replaces another:
+
+| Level         | Clause                             | Asks again                                                      | Bound |
+| ------------- | ---------------------------------- | --------------------------------------------------------------- | ----- |
+| Provider call | persona `providers { retries: N }` | one **source** of the persona's provider chain, within one send | 0–10  |
+| Team member   | team `retry: N`                    | **one member**, before the quorum                               | 0–10  |
+| Workflow step | workflow `retry: N`                | the **whole step** — every member of a team step, merge redone  | 0–10  |
+
+A team called outside a workflow (`pcl run`, `POST /api/v1/execute`, a
+session) has only the member level; asking the whole team again is the
+workflow step's `retry:`.
+
 #### Debate rounds: `merge: debate(rounds: N, consensus: x)`
 
 A bare `merge: debate` presents each member's answer once. Declared with
@@ -851,8 +1196,14 @@ analyzer refuses a delegate that is not a team member
 (`E_SEMANTIC_030`) and a subject delegated twice (`E_SEMANTIC_029`), matching
 subjects case-insensitively as the runtime does.
 
-`conflict:` declares precedence: every merge that has to pick one answer
-consults it, as a tie-break and as the choice of last resort.
+`conflict:` declares precedence: `primary`, `majority`, `weighted` and `vote`
+consult it as a tie-break and as the choice of last resort, `dissent` picks its
+lead by it, `compare` and `roundrobin` order by it. Under `consensus`, `append`,
+`debate`, `chain`, `random` and `custom(…)` it is read by nothing, and so is a
+`primary:` under any mode but `primary` — both are refused (`E_SEMANTIC_081`),
+like a `topic:` without `merge: debate` and `weights { }` without
+`merge: weighted`. A session that switches to `merge=primary` later sets its
+lead then (`/persona primary=X`).
 
 `weights { }` is what `merge: weighted` weighs, and the two **require each
 other** (`E_SEMANTIC_058`). Without the block every member weighed the same and
@@ -864,8 +1215,28 @@ member" written in a way nothing says out loud. The weights are **not** required
 to sum to 1, unlike provider fusion weights: no quorum counts a share of team
 weight, so normalising would be a constraint with no consumer.
 
+**Weights learned offline.** `weights: table("./policies/panel.json", sha256:
+"…")` pins weights `pcl fit --kind weights` computed from what each member's
+**own** answers verified — its provider answered and its contract passed —
+never from whether the merge picked it, a signal the weights themselves would
+produce (ADR-067 D5). The table weighs exactly the team's members, in basis
+points summing to 10 000, none below the floor it was fitted with; `merge:
+weighted` reads it as it reads `weights { }`. The two forms are one clause
+(both together: [E_SEMANTIC_001](ERROR-CODES.md#e_semantic_001-duplicate-team-member)),
+a replicated member (`3 x P`) cannot be weighed by name, and the table is
+checked against its pin like a route table
+([E_SEMANTIC_191](ERROR-CODES.md#e_semantic_191-pinned-table-unresolved)–[195](ERROR-CODES.md#e_semantic_195-pinned-table-mismatch)).
+
+```pcl
+team LearnedPanel {
+  members: [SecurityExpert, Auditor]
+  merge: weighted
+  weights: table("./policies/panel.json", sha256: "41ab0c9e7d5f3a1b2c4d6e8f0a1b3c5d7e9f1a2b4c6d8e0f2a3b5c7d9e1f3a5b")
+}
+```
+
 **A team is `members`, `primary`, `merge`, `weights { }`, `quorum`,
-`conflict`, `delegate { }`, `topic`, `timeout`, its hooks and its `risk`, and
+`conflict`, `delegate { }`, `topic`, `timeout`, `retry`, its hooks and its `risk`, and
 nothing else: a team has no property.** Any property is refused
 ([E_SEMANTIC_139](ERROR-CODES.md#e_semantic_139-unknown-team-property)) with
 the clause that does what it meant: `personas:`, `coordinator:`, `mergeMode:`
@@ -888,7 +1259,7 @@ team WeightedPanel {
 team SecurityReview {
   members: [SecurityExpert, Auditor, Architect]
   primary: SecurityExpert
-  merge: consensus
+  merge: primary
   quorum: 2/3
   conflict: SecurityExpert > Auditor > Architect
   delegate {
@@ -923,6 +1294,7 @@ WorkflowMember ::=
   | 'gates'      '{' GateBinding* '}'
   | 'on_failure' ':' FailurePolicy
   | 'request'    '{' RequestField* '}'
+  | 'images'     ':' '[' PersonaReference (',' PersonaReference)* ']'
 
 (* From the loosest to the tightest binding: '::' '>>>' '<->(N)' '~>' '->'
    '||' '|'. So A -> B || C is A -> (B || C). *)
@@ -1026,8 +1398,11 @@ persona invocations of a workflow is known before it runs:
   and an out-of-range bound is rejected
   ([E_SEMANTIC_012](ERROR-CODES.md#e_semantic_012-invalid-iteration-bound)).
   The runtime also refuses to execute a feedback loop without a valid bound.
-- **Counted loops** (`loop Step times N`) accept the same range. `while` and
-  `until` loops are capped at 100 iterations by the runtime.
+- **Counted loops** (`loop Step times N`) accept the same range, 1 to 100:
+  `times 0` is refused like `times 101`
+  ([E_SEMANTIC_012](ERROR-CODES.md#e_semantic_012-invalid-iteration-bound)) —
+  a loop that runs zero times never runs its body. `while` and `until` loops
+  are capped at 100 iterations by the runtime.
 - When a loop stops because it reached its bound, the runtime emits a
   `workflow:iteration-limit` event.
 - Chained feedback loops must be parenthesized: `(A <->(3) B) <->(2) C`.
@@ -1049,7 +1424,13 @@ workflow CodeReviewLoop {
   ([E_SEMANTIC_011](ERROR-CODES.md#e_semantic_011-unbounded-feedback-loop)).
 - **`loop Step for item in input`** runs `Step` once per element of a list
   and returns the list of results; a list longer than 100 elements fails the
-  run.
+  run. Where the loop receives the workflow's own input — the first step, a
+  branch, a counted loop's body — the iterable is checked against the
+  declared `input:`: one whose type admits no list (`input: String`,
+  `input.items` of `{ items: String }`) is refused
+  ([E_TYPE_001](ERROR-CODES.md#e_type_001-type-mismatch)), since no input
+  could run the workflow, and a field the type does not declare is
+  [E_TYPE_004](ERROR-CODES.md#e_type_004-missing-property).
 
 #### Deterministic Gates
 
@@ -1076,8 +1457,15 @@ workflow SafeRefactor {
 - Undeclared gates are errors and unused gates are warnings
   ([E_SEMANTIC_016](ERROR-CODES.md#e_semantic_016-unknown-or-unused-gate)).
 - Fail closed: a verifier that throws, times out, returns a malformed result
-  or reports `error` fails the gate. A workflow that references a verifier the
-  host did not register is refused before its first step.
+  or reports `error` fails the gate. A workflow whose `gates { }` binds a
+  verifier the host did not register is refused **at load** — every binding,
+  used by a `gate(...)` step or not — exactly as a persona contract bound to an
+  unregistered verifier is. With `pcl run`, verifiers are registered with
+  `--verifiers <id>=builtin[:<args>]` (one of PCL's reference verifiers, no
+  file needed) or `--verifiers <file>` (a JSON allowlist of `process`/
+  `container` verifiers), repeatable and mergeable; without at least the one
+  a gate names, none is, and a gated workflow does not load. See
+  [GOVERNED-EXECUTION.md](../guides/GOVERNED-EXECUTION.md#running-from-the-command-line).
 - Each result emits a `workflow:gate` event with the SHA-256 digest of the
   verifier's evidence.
 
@@ -1116,11 +1504,22 @@ When a step fails, the runtime applies, in order:
 - **`when`** is a precondition over `input`. When it is false, no step runs,
   the run ends with status `skipped` and returns its input. Verifier
   registrations are still checked first: a misconfigured host fails even for
-  runs that would be skipped.
+  runs that would be skipped. **A skipped workflow's input is returned without
+  being checked against its `output:`, by design**: nothing ran, so there is
+  no result to check — the input passes through as it came (already checked
+  against `input:`), whether the skipped workflow is the run or one composed
+  with `::`. A step after a composed workflow that may be skipped therefore
+  receives either its declared `output:` or its input.
 - **Model failures fail the step.** A provider error is never passed to the
   next step as response text.
 - `backoff` accepts `constant`, `linear` and `exponential`. `jitter` defaults
   to `true`; unknown retry options are parse errors.
+- **A workflow `retry:` replays the whole step**: a team step asks every
+  member again and merges again. To ask again only the member that failed,
+  before the quorum, declare [`retry:` in the team](#member-retries-retry)
+  (ADR-050 D2); the two multiply.
+- `@onRetry` on a workflow that declares no retry (or `retry: 0`) is refused
+  (`E_SEMANTIC_076`): no step is ever retried, so it could never fire.
 - Invalid bounds are reported by
   [E_SEMANTIC_019](ERROR-CODES.md#e_semantic_019-invalid-failure-policy-or-runtime-condition).
 
@@ -1172,8 +1571,12 @@ workflow Billing {
 
 `A :: (B -> C)` composes a workflow, persona or team `A` with the expression on
 its right. A composed workflow runs with its own gates, retry, `on_failure`,
-`timeout` (scoped to that workflow), `when` and `fallback`. Composition cycles
-and nesting deeper than 10 levels are refused before the run starts.
+`timeout` (scoped to that workflow), `when` and `fallback`. A composition
+cycle — a workflow composing itself, directly or through others — is a
+compile error
+([E_SEMANTIC_004](ERROR-CODES.md#e_semantic_004-circular-team-reference)),
+and the runtime refuses it again before the run starts. Nesting deeper than
+10 levels is refused before the run starts.
 
 `A :: B` between two bare names is resolved by name: when `A::B` is not itself
 a known name and `A` is a persona, team or workflow, it is a composition;
@@ -1276,6 +1679,66 @@ fallback).
 body, `route` followed by `(` in a step. Anywhere else they are ordinary
 names.
 
+#### Steps handed a run's images
+
+A run can be given images — `runWorkflow(name, input, { images })`,
+`pcl run --image <file>`, the `images` of `POST /api/v1/execute` or of the MCP
+`workflow_run` tool. Without `images:`, **every** persona and team the run
+invokes is sent them, and every one it can reach must have a provider that
+declares vision, or the run is refused before step 1.
+
+`images: [ … ]` names the steps that read the pictures. Only those are sent
+the images and only those must see them; every other step is sent none, pays
+no image tokens and may run on a text-only model:
+
+```pcl
+persona Describe { intent: "Describe what the picture shows, factually" }
+persona Write { intent: "Write a one-line caption from a description" }
+
+workflow Caption {
+  images: [Describe]
+  steps: Describe -> Write
+}
+```
+
+Each entry names a head the workflow invokes **directly**, as the workflow
+writes it:
+
+| Entry                                    | Handed the images                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| a persona or team step (`Describe`)      | every invocation of that step; a persona with parameters in every variant, a team in every member       |
+| a router `R` of a `route(R)` step        | whichever target `R` selects — and every target `R` can select must see                                 |
+| a workflow composed with `::` (`Inner`)  | the composed workflow, which applies its **own** `images:` inside itself (none declared: all its steps) |
+| the `fallback:` persona                  | the fallback, when it runs                                                                              |
+| the `on_failure: escalate(P, N)` persona | the diagnosis persona, when it runs                                                                     |
+
+A composed workflow the enclosing one does not name is sent nothing, whatever
+it declares: composition only narrows. An `approval(..., agent(P))` decider is
+never sent images — it decides on the step's text.
+
+**Refusals.** The vision check runs when a run is given images, before step 1
+and before anything is spent, over exactly the heads that would be handed
+them (`ImagesRefusedError`, naming those that cannot see). It reads the
+declarations, not the branch the run will take: a designated router target
+that is never selected for this request still counts. At compile time:
+
+| Code             | Refused                                                                                                                            |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `E_SEMANTIC_185` | a name the workflow does not invoke directly (a router target: designate the router), a name twice, a spawn, an empty `images: []` |
+| `E_SEMANTIC_017` | `images:` twice                                                                                                                    |
+
+**Checkpoints.** A checkpoint keeps the images' digests, never the images; a
+resume must be handed the same images in the same order. The designation is
+part of the program a checkpoint is bound to: a resume under a file whose
+`images:` changed is refused (`program-changed`).
+
+**Documents.** JSON and YAML write and read `images: ["Describe"]`; the
+TypeScript target writes it into the workflow's config object; Markdown prints
+an **Images:** line. It adds nothing to any persona's system prompt.
+
+`images` is contextual: followed by `:` in a workflow body. Anywhere else it is
+an ordinary name.
+
 ### Persona Tiers and Prompt Caching
 
 ```pcl
@@ -1309,8 +1772,13 @@ persona Formatter {
 - **`temperature`** and **`max_tokens`** are applied when written as number
   literals. Providers omit sampling parameters for models that reject them
   and record them in `metadata.context.droppedParameters`.
-- **`model`** and **`provider`** are not applied: the host selects providers
-  and models ([E_SEMANTIC_021](ERROR-CODES.md#e_semantic_021-property-not-applied)).
+  A value in another form — `temperature: 0.1 + 0.1`, `max_tokens: (4000)` —
+  would be dropped, so it is refused
+  ([E_SEMANTIC_021](ERROR-CODES.md#e_semantic_021-property-not-applied));
+  a constant holding a number is accepted.
+- **`model`** pins the model id and **`provider`** chooses the provider: see
+  [Choosing the provider](#choosing-the-provider) and
+  [Which provider, and which model](#which-provider-and-which-model).
 
 ### Choosing the provider
 
@@ -1347,9 +1815,47 @@ Three rules follow from that, and each is a diagnostic:
   is — a tier is a model **class** the host maps to a model _and a provider_,
   so the two disagree about who chooses.
 
-`model:` is **not** applied, and that is a decision rather than a gap: a model id
-in a file pins the persona to one vendor's catalogue. Declare `tier: fast |
-balanced | deep` and map it with `createRuntime({ tierModels })`.
+A list after `provider:` is **not** a source list in this version — the
+ADR-048 D3 proposal is deferred. `provider: ["a", "b"]` is refused
+(`E_SEMANTIC_021`), and `provider: [a, b]` parses as a tuple type and is
+refused as a property with a type and no value (`E_SEMANTIC_007`, with
+`E_TYPE_002` for each name). Several sources are a block: `providers { a  b }`.
+
+#### Pinning the model: `model:`
+
+```pcl
+persona Reviewer {
+  intent: "Review patches for security defects"
+  provider: anthropic
+  model: "claude-sonnet-4-5"
+}
+```
+
+`model:` names the model id the persona runs on (ADR-048 D2). Two ways to say
+which model runs remain, and a persona uses one:
+
+- `tier: fast | balanced | deep` — a **class** the host maps to a model with
+  `createRuntime({ tierModels })`: the file stays portable between hosts;
+- `model: "<id>"` — the id itself: the file is pinned to a vendor's catalogue.
+
+The value is a string known at compile time — a literal, or a constant or a
+template that folds to one — of the form `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$`, at
+most 200 characters (`claude-sonnet-4-5`, `gpt-4.1`,
+`anthropic.claude-3-5-sonnet-20240620-v1:0`, `models/gemini-1.5-pro`,
+`llama3:8b`). Anything else is
+[E_SEMANTIC_161](ERROR-CODES.md#e_semantic_161-model-id-malformed), at the
+value. A parameter or a slot cannot be read there (`E_SEMANTIC_150`,
+`E_SEMANTIC_155`): every variant and every agent of a persona runs on one model.
+
+`tier:` and `model:` are exclusive on the **effective** persona
+([E_SEMANTIC_162](ERROR-CODES.md#e_semantic_162-model-tier-conflict)), as
+`tier:` and `provider:` are: the two keys do not override each other, so a
+child keeps its parent's mechanism — it restates it or says nothing.
+
+The compiler checks the **form** of the id; whether the provider that runs the
+persona **serves** it is checked by the runtime against that provider's model
+namespace (see [Which provider, and which model](#which-provider-and-which-model)).
+`model:` adds no text to the prompt: it is a field of the request.
 
 ### Routers
 
@@ -1399,15 +1905,46 @@ predicates **all** match selects the target. There are no scores and no rule
 priorities, because textual order is already a total order and a second
 ordering would be a second place to look.
 
-| Predicate                                      | Matches when                                |
-| ---------------------------------------------- | ------------------------------------------- |
-| `topic: "billing"`                             | the topic equals it, **case-insensitively** |
-| `topic: ["billing", "invoice"]`                | the topic is **one of** them                |
-| `priority: urgent`, `priority: [high, urgent]` | the priority is one of them                 |
-| `tags: ["code", "debug"]`                      | the message carries **all** of them         |
+| Predicate                                      | Matches when                                 |
+| ---------------------------------------------- | -------------------------------------------- |
+| `topic: "billing"`                             | the topic equals it, **case-insensitively**  |
+| `topic: ["billing", "invoice"]`                | the topic is **one of** them                 |
+| `priority: urgent`, `priority: [high, urgent]` | the priority is one of them                  |
+| `tags: ["code", "debug"]`                      | the message carries **at least one** of them |
 
-A single-valued field takes _any of_; a multi-valued one takes _all of_. An
-absent field never matches a predicate over it.
+Within a field, a list always means _any of_: a single-valued field must be one
+of the values, and `tags` must share **at least one** tag with the list — a
+request tagged only `code` matches `tags: ["code", "debug"]`. Across fields a
+rule is a conjunction: `{ priority: urgent, tags: ["incident"] }` needs both.
+An absent field — or an empty tag list — never matches a predicate over it.
+
+**Requiring several tags at once: write `tags:` twice in the same rule.** A
+rule's predicates are a conjunction regardless of which field each one names,
+written once each (a second `topic:` or `priority:` only narrows which values
+of the one field it accepts — see above), but `tags:` is a set, so writing it
+twice keeps the two clauses separate and the rule needs a tag from **each**:
+
+```pcl
+router Support {
+  rules: [
+    // Needs a request tagged both "billing" and "payment" — not either one.
+    { tags: ["billing"], tags: ["payment"], route: Finance },
+    { tags: ["code", "debug"],              route: DEV }
+  ]
+  fallback: GENERAL
+}
+```
+
+A request tagged only `billing` does not match the first rule; one tagged
+`billing` and `payment` together does. This is the official spelling for "all
+of these tags" — there is no other — and the analyzer's subsumption check
+(`E_SEMANTIC_050`) reasons about it exactly this way: a rule with more `tags:`
+clauses is narrower, not wider.
+
+> **Changed.** Until this release `tags: [...]` required **all** listed tags.
+> A router that relied on that reading now fires on any one of them, and a
+> rule ordering that used to compile may now be refused by `E_SEMANTIC_050`
+> ([E_SEMANTIC_050](ERROR-CODES.md#e_semantic_050-unreachable-routing-rule)).
 
 **What the analyzer refuses**, all decidable from the file:
 
@@ -1432,6 +1969,225 @@ emits `router:selected` carrying the index of the rule that decided, or `null`
 for the fallback. A workflow step routes with the same function — see
 [Routing a workflow step](#routing-a-workflow-step).
 
+A router may target an [experiment](#experiments), which then assigns the call
+to one of its arms: dispatch is at most two deep, router → experiment →
+persona or team (ADR-018 D5 as amended by ADR-067 D6).
+
+### Experiments
+
+An `experiment` compares personas or teams on real traffic (ADR-067 D6). Each
+call goes to one **arm**, chosen by hashing the **authenticated caller** with
+the experiment's name and seed — never by a draw: the same caller always gets
+the same arm, in every process and on every machine, and a run is reproduced
+by replaying it as the same caller.
+
+```pcl
+persona WelcomeV1 { intent: "Welcome a new user, briefly" }
+persona WelcomeV2 { intent: "Welcome a new user, warmly" }
+
+experiment Onboarding {
+  assign_by: caller
+  seed: "2026-12"
+  arms {
+    control:   WelcomeV1 90%
+    treatment: WelcomeV2 10%
+  }
+}
+
+workflow Welcome {
+  input: String
+  steps: route(Onboarding)
+}
+```
+
+- **`assign_by: caller`** is the only unit: the caller the host passes with the
+  call (`send…(…, { caller })`, `runWorkflow(…, { caller })`, the
+  authenticated subject of `pcl serve http`). A request field would let a
+  client choose its own arm.
+- **`seed`** is a string of 1 to 64 characters, or a constant naming one.
+  Changing it reassigns everyone; nothing else does.
+- **`arms`**: 2 to 8, each `name: Target share`, where the target is a
+  persona or a team — never a spawn, a router or another experiment — and the
+  share a percentage with at most two decimals, above 0%. The shares add up to
+  exactly 100%. They are read from their text, never as floats: `12.5%` is
+  exactly 1 250 basis points.
+- **Assignment.** The first 64 bits of
+  `SHA-256("pcl.experiment.v1\0" + name + "\0" + seed + "\0" + caller)`,
+  modulo 10 000, fall in one arm's share, the arms laid out **in the order of
+  their names** — so sorting the lines of the file moves nobody.
+- **No caller, no arm.** A call without a caller is refused before any model
+  is called (`ExperimentCallerMissingError`); a run that could reach an
+  experiment — through `route(E)`, or through a router that can select one —
+  is refused before its first step. Never a default arm, which would bias the
+  experiment.
+- **An arm confers nothing**: its target runs with exactly its own contract,
+  tools and capabilities.
+- **Observable, never identifying.** `experiment:assigned` names the
+  experiment, the arm and the target; `experiment:outcome` says whether the
+  call passed (an answer arrived and passed its contract) or failed. Neither
+  carries the caller nor the point it hashed to.
+
+It is dispatched as a router is: `sendVia('Onboarding', content, metadata, {
+caller })`, a workflow step `route(Onboarding)`, or a router rule
+`{ topic: "onboarding", route: Onboarding }`. `pcl explain Onboarding` states
+its arms and shares and every router that can select it. A team or an
+experiment is signed by `pcl sign` like a persona, and a runtime that requires
+signatures refuses an unsigned or altered one (ADR-067 U5).
+
+Refused at compile time: [E_SEMANTIC_196](ERROR-CODES.md#e_semantic_196-experiment-malformed)
+(a malformed experiment), [E_SEMANTIC_197](ERROR-CODES.md#e_semantic_197-experiment-shares)
+(shares that do not add up to 100%), and, as for a router,
+[E_SEMANTIC_048](ERROR-CODES.md#e_semantic_048-unknown-routing-target) (an arm
+targeting nothing declared), [E_SEMANTIC_055](ERROR-CODES.md#e_semantic_055-router-with-a-single-reachable-target)
+(two arms targeting one persona) and E_SEMANTIC_104 (a name already taken).
+
+### State machines
+
+A `state_machine` declares a finite set of states, who runs each one, the
+outcomes a deciding state may answer with, the transitions between states
+and what each transition invokes (ADR-054). It is data: everything that can
+decide a path is in the file, so the compiler decides — before anything runs
+— that the machine is deterministic, total, has no unreachable state and no
+state it cannot leave, and how many transitions a run can take at most.
+
+```pcl
+persona Author   { intent: "Write and revise the draft"  capabilities: [notify] }
+persona Reviewer { intent: "Review the draft and decide" }
+
+capability notify {
+  input  { machine: String, from: String, to: String, outcome: String }
+  output { sent: Bool }
+}
+
+state_machine Review {
+  initial: Draft
+  final: [Done, Rejected]
+  max_transitions: 8
+
+  states {
+    Draft  { run: Author }
+    Check  { run: Reviewer, outcomes: [ok, redo, no] }
+    Done
+    Rejected
+  }
+
+  transitions {
+    Draft -> Check
+    Check -> Done     on ok
+    Check -> Draft    on redo
+    Check -> Rejected on [no]
+  }
+
+  on_transition {
+    Draft -> Check: notify
+  }
+}
+```
+
+```ebnf
+StateMachineDeclaration ::= 'state_machine' Identifier '{' StateMachineMember* '}'
+
+StateMachineMember ::=
+  | 'initial'         ':' Identifier
+  | 'final'           ':' '[' Identifier (',' Identifier)* ']'
+  | 'max_transitions' ':' Integer                 (* 1 to 100 *)
+  | 'states'          '{' State* '}'
+  | 'transitions'     '{' Transition* '}'
+  | 'on_transition'   '{' Action* '}'
+
+State      ::= Identifier ('{' ('run' ':' Reference | 'outcomes' ':' '[' Identifier (',' Identifier)* ']')* '}')?
+Transition ::= Identifier '->' Identifier ('on' (Identifier | '[' Identifier (',' Identifier)* ']'))?
+Action     ::= Identifier '->' Identifier ':' Identifier
+```
+
+The complete grammar is [`src/grammar/pcl.ebnf`](../../src/grammar/pcl.ebnf)
+section 6b. `state_machine` is contextual, like `router`: followed by a name it
+opens a declaration, anywhere else it is a name. So are `initial`,
+`max_transitions`, `states`, `transitions`, `on_transition`, `run`,
+`outcomes` and `on`, inside this body only.
+
+**States.** A state that is not `final` runs exactly one **persona** or
+**workflow** of the program (`run:`, a name or a path `Module::Name`) — never
+a team (run a team inside a workflow: `workflow RunIt { input: String steps:
+TheTeam }`), a router, a capability, a skill or another machine. A `final`
+state ends the run; it may run something (its answer is the run's output) or
+nothing (it returns what it received). The initial state is not final: a
+machine that makes no transition is a persona.
+
+**Outcomes.** `outcomes: [ok, redo, no]` is the closed list of words a
+deciding state's persona may answer with. It is allowed only on a state that
+runs a persona. The runtime adds to that persona's message, after its input:
+
+```text
+---
+State machine "Review", state "Check".
+End your answer with one final line of the exact form:
+OUTCOME: <one of: ok | redo | no>
+```
+
+and reads the **last non-empty line** of the answer: `OUTCOME: <word>`, the
+word compared without case (so two outcomes may not differ by case only),
+`*` and backquotes around it tolerated. The line is removed from what the
+next state receives. An answer with no such line, or with a word the state
+does not declare, **fails the run** — there is no default transition.
+Nothing of a machine reaches a persona's system prompt: the instruction
+travels with the one message.
+
+**Transitions.** `From -> To` is unconditional; `From -> To on ok` and
+`From -> To on [a, b]` are taken on those outcomes. A state without outcomes
+has exactly one unconditional transition; a state with outcomes has
+transitions taken on outcomes only, and each outcome has exactly one. A
+`final` state has none; every other state has at least one. A pair
+`From -> To` is written once.
+
+**Actions.** `on_transition { From -> To: capability }` names a declared
+`capability` or `fn`; it never calls one (`notify()` is refused). The
+capability's input must be exactly `machine: String, from: String, to:
+String, outcome: String` (`outcome` is `""` on an unconditional transition):
+names, never the content of an answer. It must be granted to every persona
+the **source** state runs — the persona itself, or each persona a workflow
+invokes: a machine has no rights of its own. An action is a precondition: it
+is journalled, its arguments and result are validated, it is bounded (10 s),
+and if it does not serve, the transition is not taken and the run fails.
+
+**The bound.** At most `max_transitions` transitions (1 to 100) per run; a
+run that reaches it without a final state fails. A machine with a cycle its
+initial state can reach must declare it. On a machine without one, the bound
+is the longest path, and a declared bound may not be below it. A bound below
+the shortest way to a final state is refused on any machine.
+
+**Running one.** `runtime.runStateMachine(name, input, { signal? })` returns
+`{ machine, runId, finalState, output, transitions, path }`, `path` holding
+each transition taken (`from`, `to`, `outcome`, `action`). A run is
+deterministic: the same answers take the same path. It emits
+`state_machine:transition`, then `state_machine:completed` or
+`state_machine:failed` (see [EVENTS.md](../api/EVENTS.md)). The personas it
+runs are fixed when it starts, and an action may not start a state machine.
+`pcl run` runs workflows, not state machines.
+
+**What the analyzer refuses:**
+
+| Code             | Refused                                                                                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `E_SEMANTIC_175` | a missing `initial`, `states` or `final`; a member, a state, `run` or `outcomes` written twice; `outcomes: []`; outcomes differing by case; `max_transitions` outside 1–100; an initial state that is final; outcomes on a final state |
+| `E_SEMANTIC_176` | a state name the machine does not declare; an action on a pair that is no transition                                                                                                                                                   |
+| `E_SEMANTIC_177` | a state the initial state never reaches                                                                                                                                                                                                |
+| `E_SEMANTIC_178` | transitions that are not deterministic and total (see _Transitions_)                                                                                                                                                                   |
+| `E_SEMANTIC_179` | a runner that is not a persona or a workflow, a non-final state with none, a workflow whose input is not text, outcomes on a workflow state                                                                                            |
+| `E_SEMANTIC_180` | a reachable state from which no final state can be reached                                                                                                                                                                             |
+| `E_SEMANTIC_181` | a cycle without `max_transitions`, or a bound no run (or no declared path) could finish within                                                                                                                                         |
+| `E_SEMANTIC_182` | an action that calls (`cap()`), names no capability, or takes another input; two actions on one transition                                                                                                                             |
+| `E_SEMANTIC_183` | an action's capability not granted to every persona the source state runs                                                                                                                                                              |
+
+A template (a persona with a `slot`) is not a runner: `E_SEMANTIC_157`.
+
+What a machine does **not** promise: the outcome is the model's choice,
+bounded to the declared words. An input can push a model toward an outcome;
+it cannot create a state, a transition, a capability or a bound the file does
+not declare. A decision that must rest on objective evidence belongs to a
+workflow with `gates { }` run as a state — a failed gate fails the run, it
+never becomes an outcome.
+
 ### Several providers for one persona
 
 A `providers { }` block declares the providers a persona runs on. It carries
@@ -1440,13 +2196,34 @@ present, never by a mode word (ADR-011):
 
 | Mechanism          | Declared by                | One request gives                                       | Model calls                      |
 | ------------------ | -------------------------- | ------------------------------------------------------- | -------------------------------- |
-| **Fallback chain** | neither `route` nor `fuse` | one answer; the next source only if the previous failed | 1, or 2 on a failure             |
+| **Fallback chain** | neither `route` nor `fuse` | one answer; the next source only if the previous failed | 1, up to sources × (retries + 1) |
 | **Routing**        | `route:`                   | one answer, from the source a rule picks                | 1                                |
 | **Ensemble**       | `fuse:`                    | one answer, fused from all of them                      | **N**, or **N + 1** with a judge |
 
 The cost multiplier is the point of that last column: an ensemble calls every
 source it names. The source count is bounded (1–5) precisely because it is the
 multiplier of every send.
+
+A host's token budget (`RuntimeConfig.tokenBudget`, and every
+`sharedBudgets` counter) reads that last column, with two limits that never
+stand in for each other:
+
+- **`perInvocation` is a per-call ceiling.** Each provider call is judged
+  alone — its own prompt estimate plus its own output ceiling — and the
+  ceiling is never multiplied: an ensemble of three makes three calls, each
+  judged against it, and the one that exceeds it refuses the send whatever the
+  other two cost. It is judged first, so a call it refuses takes nothing from
+  any total.
+- **`perPersona` and `total` are cumulative.** A send reserves the **sum** of
+  the worst cases of every call it may make — N for an ensemble,
+  sources × (retries + 1) for a chain, the picked source for a route — before
+  the first call leaves, and settles on the calls actually made: what each
+  reported, and the worst case of each that failed after reaching its
+  provider. An ensemble of three sources at 2,000 tokens each reserves 6,000,
+  so a `total` of 10,000 admits one such send in flight, not five.
+
+Either limit may be set without the other. A judge is a persona of its own:
+its call is reserved on its own path, when the fusion asks for it.
 
 ```pcl
 // A fallback chain: resilience. `order` decides which source is tried first.
@@ -1531,7 +2308,56 @@ persona Gatekeeper {
 
   The decision is recorded — the chosen provider, its score, and every candidate
   with its score in declaration order — so a reader can check it instead of
-  trusting it.
+  trusting it. It travels with the answer it chose
+  (`response.metadata.context.route`), never on the route, so two requests in
+  flight never read each other's choice.
+
+  #### Routing by a pinned table
+
+  The fourth rule is a table learned from what earlier runs verified
+  (ADR-067 D4): one order of the sources per request **topic**, fitted offline
+  by `pcl fit`, pinned in the file by the SHA-256 of its text.
+
+  ```pcl
+  persona Summarizer {
+    intent: "summarize a thread"
+    providers {
+      anthropic, openai
+      route: table("./policies/summarizer.json", sha256: "9f2c4e1a5b7d3c6e8f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d2e")
+    }
+  }
+  ```
+
+  - **The key is the request's `topic`** (the [request metadata](#routing-a-workflow-step)
+    a host or a workflow's `request { }` gives), compared case-insensitively as
+    a router's rule compares it. A topic the table has no row for — or no
+    topic — takes the `*` row, which every table has. There is no
+    classification of the text: a classifier would be a decision whose input
+    is neither declared nor fixed.
+  - **Learning is a compilation, not a run.** `pcl run --observations
+runs.jsonl` records one line per verified outcome (the provider the rule
+    chose, the topic, `pass` if the answer arrived and passed the contract,
+    `fail` otherwise — never the prompt or the answer); `pcl fit --kind route`
+    turns the lines into a table, the same bytes for the same lines in any
+    order; `pcl table diff` shows what a new table changes. Adopting it is
+    changing the pin — a reviewed change of the file. Nothing a run does
+    changes the table it routes by: two runs of one file, against one table,
+    route alike.
+  - **What it measures is what the runtime verifies**: a pass rate (the lower
+    bound of its 95% Wilson interval), never a quality.
+  - The table is checked against its pin at compile time and again at load,
+    on the text the loader read — never by reopening the path. A table that is
+    not the pinned one ([E_SEMANTIC_193](ERROR-CODES.md#e_semantic_193-pinned-table-digest)),
+    not a route table ([E_SEMANTIC_194](ERROR-CODES.md#e_semantic_194-pinned-table-invalid)),
+    fitted for another persona or other providers
+    ([E_SEMANTIC_195](ERROR-CODES.md#e_semantic_195-pinned-table-mismatch)),
+    unreadable ([E_SEMANTIC_191](ERROR-CODES.md#e_semantic_191-pinned-table-unresolved))
+    or outside the project ([E_SEMANTIC_192](ERROR-CODES.md#e_semantic_192-pinned-table-forbidden))
+    is refused. A child persona inherits the table as written: its subject is
+    the persona that writes the pin.
+  - The token budget judges the provider the row picks for the request; a
+    count of a bare text (history trimming) takes the largest of the
+    candidates', the worst case.
 
 - **`retries`** (0–10) retries the same source before moving to the next one,
   with exponential backoff and jitter.
@@ -1626,6 +2452,98 @@ A provider that declares no namespace, or declares itself `unconstrained`
   guarantee, and one that has gets it from every provider or gets a refusal.
 - `security audit` lists the loaded personas whose provider cannot judge a
   model id, so the gap is readable before it is turned into a refusal.
+
+### Confidence: escalation and calibration
+
+A persona may hand a request to another persona when its own answer is not
+confident enough, and may read its measured confidence through a table fitted
+offline (ADR-067 D10, D11). Both read the confidence of
+[ADR-052](#several-providers-for-one-persona) — `measured` from the provider's
+log-probabilities, never an estimate.
+
+```pcl
+persona Senior {
+  intent: "answer carefully"
+}
+
+persona Drafter {
+  intent: "draft a first answer"
+  on_low_confidence: escalate(Senior, below: 0.60)
+}
+```
+
+- **`on_low_confidence: escalate(P, below: x)`** — when an answer's measured
+  (or calibrated) confidence is below `x`, `P` answers the **original
+  request** instead. The draft is never returned, never shown to `P` (it would
+  be a channel for the draft to instruct its replacement), never kept in the
+  conversation; it is still recorded as an outcome of its own
+  (`persona:outcome`), so a calibration fitted later sees the answers below
+  the threshold too. Each decision is announced by `persona:escalation`.
+- **Only a measurement decides.** An answer whose confidence is an estimate,
+  a host override, an aggregate or absent escalates nothing, and
+  `persona:escalation` says `not-measured`. A persona whose provider never
+  measures (no log-probabilities) is refused at its first send, before any
+  call: its escalation could never fire.
+- **The threshold is read from its text**: `0.6` or `0.60` (two decimals at
+  most), strictly between 0 and 1, compared in basis points.
+- **One step: two invocations, each bounded by its own `on_violation` and
+  retries.** The invocation that answers an escalation never escalates in
+  turn — a bound the runtime holds whatever the analysis said, and that a
+  host cannot switch off from its call options — and a target that escalates
+  is refused.
+- **Never a path to more rights.** A low confidence can be provoked by the
+  input, so the rule is read on the **effective** persona — an inherited
+  escalation is judged for every child that inherits it, and its target is
+  the persona its clause names where that clause is written (a module's, an
+  ancestor's) — and the target: binds every contract name of the origin's
+  **composed** contract (its own `verify { }` and those of every fragment it
+  `requires`, inherited included) to the **same verifier**; holds no
+  capability, no hook, no `share { publish }`, no other retrieval source;
+  sees, receives, shares and caches no more than the origin; has no wider
+  tool policy; is audited, risk-classified and locked at least as strictly;
+  has no parameter or slot of its own or inherited. The origin holds no
+  capability. A template's escalation is its agents'. A cache is read as an
+  inherited one is: under an origin that caches nothing, an exact cache on
+  the target replays its own answer to the same request, same holder, and is
+  accepted; `cache: equivalent(…)` is refused.
+  The rule is checked at compile time, again when the runtime loads the
+  program, at every hot swap (a batch that would break it is refused whole)
+  and before every send ([E_SEMANTIC_199](ERROR-CODES.md#e_semantic_199-low-confidence-invalid)).
+- **The target gets the request whole**: its images and its run correlation;
+  a target whose provider reads no image is refused before the draft, when
+  the request carries images.
+- **The worst case is paid for before the draft**: the target's call is
+  reserved on the token budget before the draft is sent, and handed to the
+  target, or released when no escalation happens. A team counts an escalating
+  member as two invocations in its worst case. Cancelling the origin's call
+  cancels the target's.
+- A failure of the target is the target's outcome, never the origin's;
+  `persona:escalation` is journalled at the `standard` audit level and counted
+  by `pcl_persona_escalations_total`.
+- A persona that escalates answers a stream **buffered**, as one final piece:
+  the decision needs the whole answer, measured.
+- A confidence is not a security control: an input crafted to make the draft
+  confident prevents the escalation.
+
+**`calibration: table("./policies/drafter.json", sha256: "…")`** pins a table
+`pcl fit --kind calibration` learned from recorded `(measured confidence,
+outcome)` pairs: per provider, a non-decreasing step function (isotonic
+regression in integer arithmetic). A measurement read through it becomes
+`source: calibrated`; an estimate, an override or an aggregate is never
+calibrated, and a provider the table does not name keeps its raw
+measurement. The table names only providers the persona runs on
+([E_SEMANTIC_195](ERROR-CODES.md#e_semantic_195-pinned-table-mismatch)) and
+is checked against its pin like every pinned table. A provider is named as
+the `.pcl` declares it — the host's registry key — never by the label its
+client stamps on an answer: the runtime keys the table, and records each
+observation, by the declared name of the provider that answered (the source
+a route chose, the member of a `providers { }` chain that answered). An
+observation keeps the raw measurement under a deployed calibration, so a
+table is always refitted from what providers measured.
+
+Both are inherited as written; a child replaces either whole. A class the
+TypeScript target generates alone applies neither — a Runtime that loads the
+program does.
 
 ### Declared capabilities
 
@@ -1817,8 +2735,11 @@ One file, found from the **declared name and nothing else**. No string from a
 `.pcl` is ever part of a path.
 
 - **The project** is the nearest directory, searching up from the `.pcl` file's
-  own directory, that holds `pcl.json` or `.pcl/`. The search stops at the home
-  directory.
+  own directory, that holds `pcl.json` or `.pcl/` — and it must hold a
+  **`pcl.json`**. A `.pcl/` folder alone (a tool's, perhaps left in a parent)
+  is not a project, and no implementation is looked for under it: its
+  `capabilities/` folder would be code PCL runs (ADR-066 R3, extended on
+  2026-12-18). The search stops at the home directory.
 - **The folder** is `capabilities/` at the project root, or the relative path
   named by `capabilities.dir` in `pcl.json`:
 
@@ -1853,11 +2774,25 @@ One file, found from the **declared name and nothing else**. No string from a
 // capabilities/analyze.ts
 export default async function (
   args: { target: string; depth?: number },
-  context: { persona: string; signal?: AbortSignal }
+  context: {
+    persona: string;
+    agent: string | null;
+    caller: string | null;
+    signal?: AbortSignal;
+  }
 ) {
   return { findings: [], riskScore: 0 };
 }
 ```
+
+`context` says who asks (ADR-066 R1): `persona`, the persona invoking it;
+`agent`, the named agent instantiated from a template (ADR-044), or `null`;
+`caller`, the authenticated subject of the HTTP request the send came from
+(`pcl serve`), or `null` from the CLI, a session or an embedding host that set
+none. `caller` is personal data: it reaches the handler and nothing else — no
+event, no audit record, no message, no prompt. A handler that serves several
+tenants decides with it which documents a request may see; PCL does not
+filter what a host returns.
 
 `args` has already been validated against the input shape and the returned
 value is validated against the output shape before the model reads it: the
@@ -1962,7 +2897,12 @@ persona Auditor {
 // capabilities/analyze.ts
 export default async function (
   args: { target: string; depth?: number },
-  context: { persona: string; signal?: AbortSignal }
+  context: {
+    persona: string;
+    agent: string | null;
+    caller: string | null;
+    signal?: AbortSignal;
+  }
 ) {
   return {
     findings: [`reviewed ${args.target} for ${context.persona}`],
@@ -2037,7 +2977,11 @@ as tools. When the model asks for one:
 
 Every refusal above is a message back to the model, not a failed send: a model
 that mis-read its own tool can correct itself on the next round. A **permission**
-refusal is reported the same way and additionally audited.
+refusal is reported the same way and additionally audited. A handler that
+**throws** is reported to the model as `"name" failed` — never with the host's
+message, which may hold a path, a query or a secret (ADR-066 R6). The host's
+error is kept in the host's own process, on a non-enumerable property no event,
+log, HTTP response or `JSON.stringify` carries.
 
 **The bound.** `max_capability_rounds` (1–10, default 1) is the number of
 rounds one send may take, so `N` rounds is at most `N + 1` model calls — an
@@ -2082,6 +3026,113 @@ and
 (a capability the persona's own policy refuses). At load, a capability the host
 registered no handler for is refused too — a missing implementation must never
 be a capability that silently does not run.
+
+### Retrieval: passages before each message
+
+A persona can be **grounded**: before each message it receives, the runtime
+asks a capability for passages, and the model reads them with the message
+(ADR-066 D6). PCL declares the source; the host — or the project's
+`capabilities/` folder — implements the search. The file never names a
+database, an index or an embedding model.
+
+```pcl
+capability searchDocs {
+  description: "Search the product documentation"
+  input { query: String, limit: Int }
+  output { passages: Array<{ text: String, source?: String }> }
+}
+
+persona Support {
+  intent: "Answer customer questions from the product documentation"
+  retrieval {
+    source: searchDocs
+    limit: 5
+    timeout: 5s
+  }
+}
+```
+
+Here the host registers the handler (`createRuntime({ capabilities })`). Written
+as `fn searchDocs(query: String, limit: Int) -> { passages: Array<{ text: String, source?: String }> }`,
+the search lives in the project instead, in `capabilities/searchDocs.ts` or a
+`capabilities/searchDocs.cap.json` that runs Python, Go or any executable
+(see _Where a `fn` is implemented_).
+
+| Key       | Value                                                | Default |
+| --------- | ---------------------------------------------------- | ------- |
+| `source`  | a declared `fn` or `capability`, by name             | —       |
+| `limit`   | passages asked for, and the most accepted back: 1–20 | 5       |
+| `timeout` | how long the runtime waits for the handler: 1s–60s   | 10s     |
+
+**The source's shape is fixed.** Its input is `query: String` (the runtime
+fills it with the text of the current message), `limit: Int` (the declared
+limit), and nothing else but fields **bound** to a persona parameter
+(`tenant: Tenant = customer`, ADR-043) — a field nothing fills would be
+declared and inert. Its output is exactly
+`{ passages: Array<{ text: String, source?: String }> }`. A source with a bound
+field is a `fn` written **in** the persona (a bound argument reads a parameter
+of that persona), and a `fn` in a persona is also offered to the model
+(ADR-026 D3): the retrieval is then grounded and agentic at once, and the bound
+field is filled by the runtime either way — the model never chooses it.
+**For a retrieval that only grounds, declare the source at file level, with
+no bound field**: a `fn` written in a persona is a grant, a file-level one is
+not. `explain` and `security audit` say which: a source the model is also
+offered is shown as grounded **and** offered.
+
+**What happens on a send**, once, before the first model call:
+
+1. the query is the text of the **current message only** — never the
+   history; an image is not a query. In a `chain` team, a member's message is
+   the previous member's answer, and `explain` says so;
+2. the source is invoked through the one governed invocation path every
+   capability call takes: the persona's tool policy, the arguments' shape,
+   resource authorization (ADR-015), approval (ADR-031 — an `approval { }` may
+   gate a retrieval source even when `capabilities:` does not grant it), the
+   audit journal written before the effect, then the handler, raced against the
+   `timeout`;
+3. the result is validated: more than `limit` passages, a `text` over 4 000
+   characters or a `source` over 256 is **refused**, never cut;
+4. each passage reaches the history — never the system prompt — just before
+   the message, sanitized, markup-escaped and delimited as
+   `<retrieved source="…" rank="N">…</retrieved>`, with the instruction that it
+   is data. Zero passages is an answer too, and the block says so;
+5. the block exists for this send only: it is never remembered, snapshotted or
+   written to a transcript; the capability rounds of the same send reuse it
+   without searching again; it counts against the context window before the
+   history is trimmed, and a block that alone exceeds the window fails the send;
+6. a `persona:capability` event records the invocation with
+   `origin: "retrieval"` and digests only.
+
+**Every failure fails the send, closed, with no model call**: no handler, an
+invalid argument or result, a bound exceeded, access or approval refused, the
+audit journal unavailable, the timeout reached, the handler throwing. There is
+no retry and no fallback — a persona that answered without the grounding its
+file declares would be the silent degradation this language refuses. The error
+is a `RetrievalError` with its `outcome`; the metric
+`pcl_retrieval_failures_total{persona_id,outcome}` (under the default `pcl` prefix) is what an operator alerts on;
+over HTTP the response is `EXECUTE_RETRIEVAL_FAILED` (502) with a fixed sentence.
+
+**Forged blocks.** A message, a history entry or a returned text that
+imitates `<retrieved>`, `<shared>` or `<capability_result>` is neutralized
+(`<` escaped) at the one place a request is serialized for the provider; only
+blocks the runtime built itself keep their tags. This removes the form of a
+runtime block, not the risk: a model can still be persuaded by plain text
+(OWASP LLM01).
+
+**Cost.** One send is one retrieval invocation plus the `N + 1` model calls of
+the capability bound. **Determinism**: what a corpus returns changes between
+runs; the audit carries the digest of each result, and `pcl eval` scripts it
+(the retrieval consumes its capability's scripted results in order).
+**Inheritance**: a child inherits the block or replaces it whole, and its
+source is judged against the child's own, possibly narrower, tool policy.
+**Documents**: `retrieval: { source: searchDocs, limit: 5, timeout: 5s }`,
+written and read back.
+
+**Agentic retrieval needs nothing new**: a capability in `capabilities:` that
+the model decides to call — `fn search(query: String) -> { … }` — is the other
+form of RAG, governed exactly as above, round by round.
+
+Refusals: [E_SEMANTIC_190](ERROR-CODES.md#e_semantic_190-retrieval-invalid).
 
 ### Resource authorization
 
@@ -2403,6 +3454,9 @@ The three deciders are contextual words, told apart by what follows them:
 | `agent(SafetyReviewer)`   | another declared persona — **a filter, never human oversight**                                                                       | the runtime, one call per request; the host must opt in                      |
 
 An entry carries at most one decider, and its own replaces the block's.
+A block decider, or a `default within`, that every entry replaces is read
+by nothing and draws a warning
+([E_SEMANTIC_164](ERROR-CODES.md#e_semantic_164-approval-block-default-unused)).
 There is no chaining (an agent, then a human): to have a human decide, name
 a role or `requester`.
 
@@ -2483,6 +3537,80 @@ approval:
 ```
 
 A workflow has no document spelling, so neither has its step.
+
+### Risk
+
+A persona, a team or a workflow may declare a risk level, and the level
+**requires** controls (ADR-030). It governs; it never reaches the prompt.
+
+```ebnf
+risk_member = "risk" , ":" , risk_level , [ "because" , string_literal ] ;
+risk_level  = "low" | "medium" | "high" | "critical"
+            | "minimal" | "limited" ;   (* minimal = low, limited = medium *)
+```
+
+```pcl
+capability Post {
+  input { target: Url }
+  output { ok: Bool }
+}
+persona Notifier {
+  intent: "Notify the partner"
+  capabilities: [Post]
+  access { url { allow host "partner.example" as partner } }
+  risk: high because "posts to a partner"
+  approval { capability Post within 15m role("ops") }
+}
+persona Settler {
+  intent: "Settle the day's payments"
+  risk: critical because "moves money"
+  lock: "settlement seal"
+  verify { secrets: "output.no-secrets" }
+}
+persona Greeter {
+  intent: "Greet visitors"
+  risk: minimal
+}
+team Desk {
+  members: [Notifier, Settler]
+  risk: critical because "Settler moves money"
+}
+```
+
+**What a level requires.** From `high` up, a persona needs `because "…"` and
+an `approval { }` entry for every capability that writes to a governed
+resource; `critical` adds `lock` and a `verify { }` contract. Those the
+analyzer checks. Two more are known only to the host and are checked when the
+runtime loads the persona: an audit log from `high` up, and at `critical` a
+signature verified against a key the host trusts (`pcl sign`, then
+`--signatures` and `--trusted-signer`). All are refused with
+[E_SEMANTIC_091](ERROR-CODES.md#e_semantic_091-risk-requirement-unmet) — so
+`pcl check` passing on a `critical` persona does not mean it will load. A team
+or a workflow from `high` up requires `because` only; its members' own
+requirements are checked on the members. An entity with no `risk` requires
+nothing: the level is declared, never inferred.
+
+**Composition.** A team is at least as risky as its riskiest declared member,
+a workflow as what it invokes, a child persona as its parent
+([E_SEMANTIC_092](ERROR-CODES.md#e_semantic_092-risk-below-composed)). A level
+outside the vocabulary, `risk` given twice, or an empty `because` is
+[E_SEMANTIC_090](ERROR-CODES.md#e_semantic_090-risk-malformed);
+`risk: unacceptable` names a practice the EU AI Act prohibits, not a level
+([E_SEMANTIC_093](ERROR-CODES.md#e_semantic_093-risk-prohibited)). The
+spellings `minimal` and `limited` are lexical echoes of the AI Act, never a
+legal qualification.
+
+**Autonomous.** `autonomous: "why no human approves"` on a persona at `high`
+or above waives what its level requires — never the audit log, which records
+each waiver — and only where the host also passes `allowAutonomous` (`pcl run
+--allow-autonomous`). The analyzer then reports a warning instead of the
+error. On a level that requires nothing, it is refused (E_SEMANTIC_090).
+
+**As a document.** JSON and YAML write `risk: { level, because }`, with
+`written` when the spelling differs from the level (`minimal` stays
+`minimal`), and read it back unchanged. TypeScript carries the same value;
+Markdown states the level and that it is not a legal category; the prompt
+says nothing of it.
 
 ### Type Declaration
 
@@ -2778,8 +3906,10 @@ A template is a string between backquotes whose `${…}` substitutions are
 folded at compile time. Each substitution is **a name** — a constant or an enum
 member, bare or by path — never an expression: `${1 + 2}`, `${length(x)}`,
 `${"text"}` and a nested template are refused, and so is a runtime value such
-as `${input.topic}`: a template is the injection boundary, and no runtime data
-enters a prompt's text through one
+as `${input.topic}`: a template is the injection boundary, and no run's data
+enters a prompt's text through one. The single exception is a template
+**slot**, which a host fills once per agent, validated and bounded — see
+[Agent templates](#agent-templates-slot)
 ([E_SEMANTIC_141](ERROR-CODES.md#e_semantic_141-template-substitution-not-a-name)).
 A list, a mapping or `null` has no single text
 ([E_SEMANTIC_142](ERROR-CODES.md#e_semantic_142-template-value-not-scalar));
@@ -2872,6 +4002,86 @@ the PCL source after the colon (`'"Acme Corp"'`, `'Int = 3'`,
 and Markdown targets carry the folded values; Markdown lists the constants and
 `pcl explain` states each constant a persona sees and what each folded
 property read.
+
+#### Text from a project file (`const X from`)
+
+A long instruction is easier to write, review and version as prose. A
+constant can name the text of a file of the project (ADR-066):
+
+```pcl
+const ReviewPolicy from "./prompts/review-policy.md"
+
+persona Reviewer {
+  intent: ReviewPolicy
+  constraints { `Apply the house rules: ${ReviewPolicy}` }
+}
+```
+
+It is a constant like any other, so everything above holds: it is read in any
+value position and in `${…}`; it is exported and imported; a persona constant
+read from a file is redefined by a descendant from its own file
+(`override const Policy from "./strict.md"`); and every check a literal written
+at the same place would meet applies to the text. Its type is `String`.
+
+**What is read.** A path relative to the file that declares it, starting with
+`./` or `../`, with `/`, ending in lowercase `.md` or `.txt`. The **loader**
+reads it — `pcl check`, `gen`, `build`, `run`, `serve`, a session, the REPL,
+hot reload, the language server, `pcl eval` — never the compiler. It is read
+once per load, with its SHA-256 digest; `explain` and the editor's hover show
+the file, its length and its digest, never the text. Hot reload watches it:
+a change reloads the program, and a change the loader refuses keeps the version
+loaded last.
+
+**What is refused**, before a byte reaches a prompt:
+
+| Refused                                                                                                                                                                                                                                       | Code                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| a URL (a file never downloads anything), an absolute path, `~`, a bare name, a backslash, a `.pcl`, another extension; a file that does not exist                                                                                             | [E_SEMANTIC_186](ERROR-CODES.md#e_semantic_186-text-source-unresolved) |
+| no project with a `pcl.json`; outside the project; a link out of it; a hard link; a hidden location (`.git/`, `.env*`, any dot segment); `node_modules`, `pcl_modules`; a file a `.gitignore` excludes — on the written **and** the real path | [E_SEMANTIC_187](ERROR-CODES.md#e_semantic_187-text-source-forbidden)  |
+| more than 256 KiB; invalid UTF-8; an invisible or control character (bidirectional controls, zero-width characters, Tags); an empty text; a secret                                                                                            | [E_SEMANTIC_188](ERROR-CODES.md#e_semantic_188-text-source-invalid)    |
+
+A program with no project around it — signed, published to the registry,
+installed, checked from a registry artefact, or compiled with no `textSources`
+resolver — refuses every such constant (`E_SEMANTIC_186`): the text would live
+outside what the signature, the registry or the integrity check covers.
+
+**Never interpreted.** The text is characters: a `${X}`, a `const … from`, an
+`import` or front matter in it stays text. A text file therefore includes no
+other file, and there is no inclusion depth or cycle to bound; composition goes
+through `.pcl` files that `export const … from` and are imported. The length of
+an included text counts toward the bounds of
+[E_SEMANTIC_144](ERROR-CODES.md#e_semantic_144-named-value-limit): a text is
+copied wherever it is read, and a persona's prompt holds at most 524 288
+characters of text.
+
+**An author's text.** An included text has the trust of the `.pcl` that names
+it — same project, committed, reviewed — and reaches the system prompt as an
+instruction, unsanitized, exactly as the literal would. So: a third-party page
+saved into the project and included **becomes an instruction**; a pack copied
+into the project without its `pcl.json` is no longer confined to
+`pcl_modules/` and becomes author text; content that must stay **data** goes
+through a `retrieval { }` or a capability, never through `const … from`. And a
+system prompt can be disclosed (OWASP LLM07): an included text is not
+confidential.
+
+#### Links are text
+
+PCL never fetches a URL — not when it compiles, not when it loads, not when it
+runs. A URL in a string, a template or an included text reaches the prompt as
+text, and a model cannot open a link it is shown. Relative links in an included
+Markdown text — a link or an image whose target is `./guide.md` or `./diagram.png` — are not followed:
+the linked files are not in the prompt, and
+[E_SEMANTIC_189](ERROR-CODES.md#e_semantic_189-relative-links-not-followed)
+says so, with their count and lines. For a page to reach the persona:
+
+- **frozen** — save it in the project, review it, and include it with
+  `const Page from "./docs/page.md"` (it becomes an instruction);
+- **live** — a host capability whose URL is a **resource**
+  (`fn fetchPage(url: Url) -> { … }`), refused unless an `access { }` rule
+  allows it, with `net.resolves-public` checking every address the name resolves
+  to (ADR-015). The request, and the defence against DNS rebinding, belong to
+  the host's handler; PCL decides whether it is attempted, and its result
+  reaches the prompt as delimited data.
 
 ### Persona parameters (`param`)
 
@@ -3045,6 +4255,38 @@ an enum and an undeclared field are refused with a `WorkflowInputRefusedError`
 value. A declared type no value can be checked against is
 [E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape).
 
+**A workflow's result is checked whole too.** After the last step — and
+after a declared `fallback` answered — the result is checked against
+`output:` by the same rules. A mismatch fails the run with a
+`WorkflowOutputRefusedError` (`WORKFLOW_OUTPUT_REFUSED`) naming each path
+(`output[0]`, `output.summary`) and the expected type, never the value; the
+result never leaves the run, and the error is never retried, escalated or
+bypassed by `fallback`. Declare the type the steps actually produce: a
+persona step returns a `String`; `A >>> B`, `A || B` and `loop … for` an
+array; `loop … times N`, `while` and `until` the last iteration's output, each
+iteration receiving the previous one's; `A ~> B` what `A` returned;
+`A <->(N) B` what `B` returned last. Mind precedence: `->` binds tighter than
+`>>>` and `~>`, so `A >>> B -> C` collects `A` and `B -> C` — an array — and
+`A ~> B -> C` returns `A`'s output. A
+workflow composed with `::` has its result checked before the next step
+receives it. A run skipped by `when` returns its input, unchecked against
+`output:` — by design, see [`when`](#failure-policies). An `output:` type no
+value can be checked against is
+[E_SEMANTIC_043](ERROR-CODES.md#e_semantic_043-invalid-capability-shape),
+reported by `pcl check` and refused when the workflow is loaded or saved.
+
+**A background branch stays the run's.** `A ~> B` returns A's output at
+once; B keeps the run's `timeout:` and cancellation until it settles, and its
+failure is an `error` event (`context.source: 'workflow:async-pipe'`), never
+silent. B outlives the foreground only while the workflow that started it
+succeeds: when that workflow — the run, or a workflow composed with `::` —
+ends in failure (a later step, its `output:` check, its timeout or a
+cancellation), B is cancelled, its in-flight model call through the same
+cancellation signal, and its `error` event carries `WORKFLOW_CANCELLED`. A
+workflow rescued by its own `fallback:` has not failed: its B keeps running.
+`pcl run`, `pcl eval`, MCP and the HTTP route wait for B before they report
+(`awaitBackground`), so its cost and its failure are counted in the call.
+
 #### Hot swap
 
 Replacing a persona with parameters keeps the instances whose key survives —
@@ -3061,6 +4303,211 @@ arguments under `args:` (`args: { language: "input.language" }`) — see
 [PERSONA-FORMATS.md](PERSONA-FORMATS.md). The prompt target writes one section
 per variant, TypeScript one typed selector per persona, Markdown a parameter
 table and the purpose of each variant.
+
+### Agent templates (`slot`)
+
+> **Read this first.** A slot value is operator configuration, filled once
+> by the host when it creates an agent. PCL checks it against the slot's
+> declared shape and bound, and refuses — never repairs — control, invisible,
+> formatting, private-use and unassigned characters. The value reaches only
+> the agent's intent text: no tool policy, capability, access rule, approval,
+> contract, risk level, provider or bound reads it, so every agent of a
+> template has exactly the template's permissions, and a slot value cannot
+> widen them. What is not guaranteed: a conforming value can still carry an
+> instruction in plain words (up to the slot's bound and eight words) that
+> may steer the model within those permissions — the mechanism is bounded,
+> not injection-proof — and look-alike letters from other scripts are
+> admitted. Copying text an end user typed into a slot reopens prompt
+> injection; do not. The audit journal records each value only as a keyed
+> digest under the host's salt, and its length; an agent's name is written
+> in clear, so never name an agent after a person.
+>
+> For template authors: write a slot inside a sentence — never at the start
+> of a line, never between quotes or code fences of the template's own text —
+> so that the value reads as part of the sentence it fills.
+
+A parameter chooses among values the file declares. A **slot** (ADR-044) is a
+hole the **host** fills with a value the file does not know: one persona,
+written once, run as many **named agents** — one per customer, team or
+tenant — each created by the host with its own text.
+
+```pcl
+persona Concierge {
+  slot customer: Name(max: 48)
+  intent: `Assist the customers of ${customer} with their bookings`
+}
+```
+
+```ts
+const runtime = createRuntime({
+  audit: createAuditLog({ sink, subjectSalt: process.env.PCL_AUDIT_SALT }),
+});
+runtime.load(program);
+runtime.instantiate('Concierge', 'concierge-acme', { customer: 'Acme Corp' });
+await runtime.send('concierge-acme', 'Where is my booking?');
+// the prompt applied: "Assist the customers of Acme Corp with their bookings"
+```
+
+A persona that declares or inherits a slot is a **template**. A template is
+never activated or addressed itself — `send('Concierge', …)`, `activate`,
+`spawn` are refused — only its agents are. Each agent is an isolated instance:
+its own memory, session and cache partition; two agents share state only by a
+handover (`runtime.handover`, ADR-016), never implicitly. A value is bound **once**, for the
+agent's whole life: nothing — a message, a step, a model output — changes it;
+another text is another agent.
+
+**Declaration.** `slot name: Shape(max: N)`, in a persona body and nowhere
+else. The shape is one of two, never `String`:
+
+| Shape        | Admitted, after NFC normalisation                                                                                               | For                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `Name`       | letters of any script, combining marks, decimal digits; words separated by one space, with `.` `-` `'` `&` `,`; at most 8 words | a customer, a brand, a service |
+| `Identifier` | `A–Z`, `a–z`, `0–9`, `_`, `-`                                                                                                   | a tenant or team code          |
+
+`max` is required, a whole number of characters from 1 to 64. Another shape, a
+missing or out-of-range bound is
+[E_SEMANTIC_156](ERROR-CODES.md#e_semantic_156-slot-shape); a default value,
+several names, no shape, `override slot`, a reserved word as the name, and a
+`slot` outside a persona body are
+[E_SEMANTIC_154](ERROR-CODES.md#e_semantic_154-slot-misplaced). `slot` is
+contextual: `slot: …` is a property. A slot shares the persona's names with
+its constants and parameters
+([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)); one
+nothing reads is
+[E_SEMANTIC_064](ERROR-CODES.md#e_semantic_064-constant-nothing-reads).
+
+**Where a slot is read: the intent, and nothing else.** Bare or in a template,
+directly or through a persona constant. Not a style word (`tone`, `depth`,
+`verbosity`, `output_format` are closed vocabularies), not `description`,
+`provider`, a setting, `tools`, a bound capability argument, a constraint,
+`verify`, an ARAL section
+([E_SEMANTIC_155](ERROR-CODES.md#e_semantic_155-slot-read-outside-identity)).
+So every agent of a template has **exactly** the template's tools,
+capabilities, access policy, approvals, contract, risk level, lock, provider
+and cost bound: the runtime applies them without reading the prompt, and a
+model talked into anything by a slot's text is refused by a runtime that never
+read that text. That — not the characters a value may hold — is the boundary
+that holds.
+
+**Inheritance.** A child of a template is a template: it inherits the slot as
+it is, may read it in its own intent, and cannot fix it with a constant — that
+is an ordinary persona with the value in its intent
+([E_SEMANTIC_104](ERROR-CODES.md#e_semantic_104-duplicate-declaration)).
+
+**What the file cannot do with a template.** Name it where an agent is
+designated — a router target or fallback, a team member, a workflow step,
+`fallback` or `escalate(…)`, a fusion `judge(…)`, an `agent(…)` decider
+([E_SEMANTIC_157](ERROR-CODES.md#e_semantic_157-template-as-agent)): the host
+creates agents at run time and the file cannot name one. A template cannot run
+at risk level `critical`
+([E_SEMANTIC_158](ERROR-CODES.md#e_semantic_158-slot-in-critical)): that level
+signs the exact prompt, and a host value is not in the signed file. `high` is
+admitted.
+
+#### Every prompt listable — as a family
+
+Without slots, every prompt a persona can run is listable at compile time.
+With a slot, what is listable is the **family**: the text of the template with
+each slot a typed, bounded hole. `pcl explain`, the prompt target and the
+Markdown target show it:
+
+```
+Concierge — template, instantiated by the host — applied
+  family:      Assist the customers of ⟨customer: Name, ≤ 48 chars, ≤ 8 words⟩ with their bookings
+```
+
+Decided at compile time: the shape of every prompt of the family, its length
+and token bound, and every permission. **Not** decided: the exact words the
+host places in each hole. Those are fixed — and journalled as a keyed digest —
+at instantiation; the same value gives the same prompt, so an execution still
+replays, from the pair (file, slot values). A persona without a slot keeps the
+full guarantee. This is the amendment ADR-044 made to the language boundary
+(ADR-025 D1), at the user's decision.
+
+#### Creating and retiring agents
+
+`runtime.instantiate(template, agent, slots, { owner? })` validates
+everything before anything exists, and refuses — never escapes, trims or
+repairs:
+
+1. `template` is a loaded template; `agent` is an `Identifier` of at most 64,
+   not taken by an agent, a persona, a team, a router or a workflow;
+2. `slots` is a plain data object (no getter, no symbol key, no prototype); each
+   key is a slot of the template — an unknown key is refused, never ignored —
+   and every slot is given;
+3. each value is a string, normalised to **NFC**, then refused if it holds a
+   control character, an invisible formatting character (bidirectional
+   controls, zero-width characters, the tag block, the BOM), a line or
+   paragraph separator, a variation selector, any default-ignorable code
+   point (the Hangul fillers, the combining grapheme joiner…), a private-use
+   or unassigned code point;
+4. then it matches its shape whole, within its bound and (for `Name`) 8 words.
+   A `Name` word starts with a letter or a digit, or is `&` alone; the first
+   word is no list number (`1.`, `2)`); no three combining marks follow each
+   other. So no value opens a list, a rule or a heading;
+5. the runtime holds fewer than `maxTemplateInstances` agent instances —
+   `createRuntime({ maxTemplateInstances })`, default **1024**, counted in
+   instances (an agent of a template with identity parameters counts once per
+   variant), separate from `maxPersonas`.
+
+A refusal is a `SlotValueError` (`SLOT_REFUSED`) naming the template, the slot
+and its shape — never the value, the character, an unknown key or the agent
+name asked for. Instantiation requires an audit log keyed with a
+`subjectSalt`: the act is journalled before the agent exists (an
+instantiation the log cannot hold does not happen), whatever the declared or
+host audit level, as `persona:instantiated` with each value as an
+**HMAC-SHA-256 digest and its length — never in clear**. The host, which holds
+the salt, recomputes a digest with `auditLog.slotDigest(value)` to check that a
+value is an agent's; the journal alone yields nothing. The same holds for the
+digest of an agent's **prompt** — in the journal, in `persona:variant-selected`
+and in the handle `instantiate` returns: it is keyed too, since a plain hash
+of a public template and a guessed value would give the value away. Each digest
+uses its own key derived from the salt (HKDF), so one never stands for another.
+An agent is built only under an audit log keyed with a `subjectSalt`. Agent
+**names** are written in clear, and the journal is append-only: give agents
+opaque names (`agent-7f3c`), never a customer's or a person's. Names are one
+namespace per runtime, whoever holds them. `owner` attributes
+the act to a host identity, written as a keyed subject.
+
+`runtime.retire(agent, { owner? })` retires in this order: the agent is made
+unreachable (no new call reaches it), its calls in flight are aborted — from
+that moment nothing the agent does is written: no message, judgement, cached
+response or capability call — and awaited at most `retireGraceMs`
+(`createRuntime({ retireGraceMs })`, default 30 000; a provider that ignores
+the abort or a stream left open cannot hold the erasure back, and
+`persona:retired.abandonedCalls` reports them), its memory is erased (every
+instance, announced by `session:forgotten`), and only then is its name freed.
+An erasure that fails leaves the agent retiring, its name taken; a second
+`retire` resumes it. Given an `owner`, another identity's agent is refused as
+unknown (`UnknownAgentError`). A program loaded later cannot declare a name an
+agent holds. A team holding the
+agent refuses the retirement — a team never loses a member in silence.
+
+With [identity parameters](#identity-parameters-and-variants), an agent runs
+one instance per variant — `concierge-acme[language=Fr]` — and a call chooses
+the variant with `args`, as for any persona with parameters.
+
+#### Swapping a template
+
+Re-declaring a template re-folds **every** agent with its values, keeping each
+agent's memory, and each agent announces its own `persona:swapped`. The swap is
+refused whole, nothing changed, when an agent holds a value the new shape or
+bound refuses, when a slot is **added** while agents exist (they hold no value
+for it, and a slot has no default), or when the level is lowered. A removed
+slot is forgotten with its value. A running persona never becomes a template
+by a swap, and a template with agents never becomes a persona.
+
+**In a document.** JSON and YAML write the slots under `slots:`
+(`slots: { customer: { shape: Name, max: 48 } }`) and read them back — see
+[PERSONA-FORMATS.md](PERSONA-FORMATS.md#template-slots). No document holds an
+agent: agents are the host's runtime data, not program. The TypeScript target
+emits the slot types, each slot's shape and bound, the family, and
+`instantiate<Template>(runtime, agent, slots)` — never a persona class, which
+would run the holes. A `pcl eval` case names the template and its `slots` in
+place of a workflow. Over HTTP, the instantiation route is **off by default**;
+a host enables it with the templates it may instantiate, and it then requires
+the `operator` role — see
+[AI platform integration](../AI_PLATFORM_INTEGRATION.md#instantiating-agents-over-http-off-by-default).
 
 ### The language boundary
 
@@ -3753,10 +5200,11 @@ persona DataExpert {
 
 ### Expression Constraints
 
-An expression constraint compares a property's declared literal with a bound,
-at compile time: a violated one does not compile, and one that cannot be
-decided is reported as not enforced. It constrains a property something reads —
-a setting, or one an interface declares:
+An expression constraint compares a property's effective literal with a
+bound, at compile time and again at every runtime path that changes it: a
+violated one does not compile or load, and one that cannot be decided is
+reported as not enforced. It constrains a property something reads — a
+setting, or one an interface declares:
 
 ```pcl
 interface Budgeted {
@@ -3850,21 +5298,22 @@ team Panel {
 **The twelve hooks, where they fire, and what they pass.** The capability's
 input declares exactly the payload — the analyzer checks it.
 
-| Hook                            | On                      | Fires                                             | Passes                                                |
-| ------------------------------- | ----------------------- | ------------------------------------------------- | ----------------------------------------------------- |
-| `@onActivate` / `@onDeactivate` | persona                 | after the persona is activated / deactivated      | `persona: String`                                     |
-| `@onSpawn` / `@onDespawn`       | persona                 | after `spawn N x P` instances are added / removed | `persona: String`                                     |
-| `@onMessage`                    | persona                 | **before** the message reaches the model          | `persona: String, content: String`                    |
-| `@onComplete`                   | persona                 | after the persona answered                        | `persona: String, content: String`                    |
-|                                 | team                    | after the team answered                           | `team: String, content: String`                       |
-|                                 | workflow                | after the run completed (or was skipped)          | `workflow: String, status: String`                    |
-| `@onError`                      | persona, team, workflow | after an invocation or a run failed               | `persona` / `team` / `workflow: String, code: String` |
-| `@beforeMerge`                  | team                    | **before** the answers are merged                 | `team: String, responses: Int`                        |
-| `@afterMerge`                   | team                    | after the merge                                   | `team: String, responses: Int`                        |
-| `@onTimeout`                    | team                    | after a member exceeded the team `timeout`        | `team: String, member: String`                        |
-|                                 | workflow                | after the run exceeded its `timeout`              | `workflow: String`                                    |
-| `@onRetry`                      | workflow                | after a step was retried                          | `workflow: String, step: String, attempt: Int`        |
-| `@onStep`                       | workflow                | after each step completed or failed               | `workflow: String, step: String, status: String`      |
+| Hook                            | On                      | Fires                                              | Passes                                                |
+| ------------------------------- | ----------------------- | -------------------------------------------------- | ----------------------------------------------------- |
+| `@onActivate` / `@onDeactivate` | persona                 | after the persona is activated / deactivated       | `persona: String`                                     |
+| `@onSpawn` / `@onDespawn`       | persona                 | after `spawn N x P` instances are added / removed  | `persona: String`                                     |
+| `@onMessage`                    | persona                 | **before** the message reaches the model           | `persona: String, content: String`                    |
+| `@onComplete`                   | persona                 | after the persona answered                         | `persona: String, content: String`                    |
+|                                 | team                    | after the team answered                            | `team: String, content: String`                       |
+|                                 | workflow                | after the run completed (or was skipped)           | `workflow: String, status: String`                    |
+| `@onError`                      | persona, team, workflow | after an invocation or a run failed                | `persona` / `team` / `workflow: String, code: String` |
+| `@beforeMerge`                  | team                    | **before** the answers are merged                  | `team: String, responses: Int`                        |
+| `@afterMerge`                   | team                    | after the merge                                    | `team: String, responses: Int`                        |
+| `@onTimeout`                    | team                    | after a member exceeded the team `timeout`         | `team: String, member: String`                        |
+|                                 | workflow                | after the run exceeded its `timeout`               | `workflow: String`                                    |
+| `@onRetry`                      | team                    | after a member failed and before it is asked again | `team: String, member: String, attempt: Int`          |
+|                                 | workflow                | after a step failed and before it is retried       | `workflow: String, step: String, attempt: Int`        |
+| `@onStep`                       | workflow                | after each step completed or failed                | `workflow: String, step: String, status: String`      |
 
 `code` is the classified error code (`PROVIDER_INVOCATION`, …), never the
 error's message; content travels only where it is what the hook is about.
@@ -3895,13 +5344,13 @@ error's message; content travels only where it is what the hook is about.
 
 **What the analyzer refuses:**
 
-| Code                                                                              | Refused                                                              |
-| --------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| [`E_SEMANTIC_075`](ERROR-CODES.md#e_semantic_075-hook-with-a-body)                | a hook with a body, `@onActivate { … }` — code in a `.pcl`           |
-| [`E_SEMANTIC_076`](ERROR-CODES.md#e_semantic_076-hook-not-applicable)             | a hook on an entity where it never fires                             |
-| [`E_SEMANTIC_077`](ERROR-CODES.md#e_semantic_077-invalid-hook-target)             | a target that is not a capability, or whose input is not the payload |
-| [`E_SEMANTIC_078`](ERROR-CODES.md#e_semantic_078-hook-outside-the-entitys-rights) | a capability the entity does not have                                |
-| [`E_SEMANTIC_079`](ERROR-CODES.md#e_semantic_079-duplicate-hook)                  | the same hook twice on one entity                                    |
+| Code                                                                              | Refused                                                                |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| [`E_SEMANTIC_075`](ERROR-CODES.md#e_semantic_075-hook-with-a-body)                | a hook with a body, `@onActivate { … }` — code in a `.pcl`             |
+| [`E_SEMANTIC_076`](ERROR-CODES.md#e_semantic_076-hook-not-applicable)             | a hook on an entity where it never fires — `@onRetry` without `retry:` |
+| [`E_SEMANTIC_077`](ERROR-CODES.md#e_semantic_077-invalid-hook-target)             | a target that is not a capability, or whose input is not the payload   |
+| [`E_SEMANTIC_078`](ERROR-CODES.md#e_semantic_078-hook-outside-the-entitys-rights) | a capability the entity does not have                                  |
+| [`E_SEMANTIC_079`](ERROR-CODES.md#e_semantic_079-duplicate-hook)                  | the same hook twice on one entity                                      |
 
 `@onActivate()` with no capability, or with several, is a parse error. Hooks
 are written to JSON and YAML as `hooks: { onActivate: announced }` and read

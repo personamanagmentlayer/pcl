@@ -73,14 +73,48 @@ pcl registry publish my-persona
 | `pretty`   | boolean | `true`                 | Pretty-print JSON (easier to read) |
 | `autoSave` | boolean | `true`                 | Auto-save on every change          |
 
+## 🧩 Library API
+
+Beyond the CRUD methods every backend implements (`create`, `find`, `findOne`,
+`count`, `update`, `delete`, `connect`, `disconnect`, …), `JSONFileBackend`
+exposes four methods of its own, imported from `@pcl/sdk/registry`:
+
+```typescript
+import { JSONFileBackend } from '@pcl/sdk/registry';
+
+const backend = new JSONFileBackend({ filePath: './registry.json' });
+await backend.connect();
+```
+
+- **`exists(id: string): Promise<Result<boolean>>`** — whether an artifact
+  with that id is in the file, after a fresh read from disk.
+- **`search(criteria: SearchCriteria): Promise<Result<SearchResult[]>>`** —
+  full-text search over `name`, `description`, `tags`, `skills` and `source`
+  (or the subset named in `criteria.fields`), scored (0–1) and sorted by
+  score, with optional `criteria.fuzzy` typo tolerance and
+  `criteria.highlight` snippets. This is what `pcl registry search` calls.
+  `criteria.filter`, `criteria.sort` and `criteria.pagination` apply on top
+  of the text match, same shape as `Query`.
+- **`getFileSize(): number`** — the registry file's size in bytes (`0` if the
+  file does not exist yet), read synchronously with `statSync` — no
+  connection or `Result` wrapper needed.
+- **`getArtifactCount(): number`** — the number of artifacts currently held
+  in memory, synchronous, no disk read.
+
+`getFileSize` and `getArtifactCount` are plain synchronous getters (not
+`Result`-wrapped) — call them any time after construction, connected or not;
+`exists` and `search` require a live connection like the rest of the backend
+interface, and refresh from disk first.
+
 ## 🔄 When to Use Each Backend
 
-| Backend       | Best For                        | Pros                                      | Cons                             |
-| ------------- | ------------------------------- | ----------------------------------------- | -------------------------------- |
-| **json-file** | Local development, personal use | No dependencies, human-readable, portable | Not suitable for >1000 artifacts |
-| **memory**    | Testing, temporary use          | Fastest, zero setup                       | Data lost on exit                |
-| **sqlite**    | Production, teams               | Fast, handles large datasets              | Requires better-sqlite3 package  |
-| **postgres**  | Enterprise, cloud               | Scalable, concurrent access               | Requires PostgreSQL server       |
+| Backend       | Best For                        | Pros                                      | Cons                                                         |
+| ------------- | ------------------------------- | ----------------------------------------- | ------------------------------------------------------------ |
+| **json-file** | Local development, personal use | No dependencies, human-readable, portable | Not suitable for >1000 artifacts                             |
+| **memory**    | Testing, temporary use          | Fastest, zero setup                       | Data lost on exit                                            |
+| **sqlite**    | Production, teams               | Fast, handles large datasets              | Requires better-sqlite3 package                              |
+| **postgres**  | Enterprise, cloud               | Scalable, concurrent access               | Requires PostgreSQL server                                   |
+| **mongodb**   | Enterprise, document workloads  | Scalable, flexible schema                 | Requires a MongoDB server and the optional `mongodb` package |
 
 ## 💡 Tips
 

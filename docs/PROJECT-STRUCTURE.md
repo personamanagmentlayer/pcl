@@ -41,19 +41,23 @@ docs/
 ├── reference/             # Language reference
 │   ├── LANGUAGE.md
 │   └── ERROR-CODES.md
-├── registry/              # Registry-specific documentation (NEW)
+├── registry/              # Registry-specific documentation
 │   ├── DATABASE-FREE-REGISTRY.md
-│   ├── REGISTRY-CHEATSHEET.md
-│   └── TEST-RESULTS.md
-└── changelog/             # Detailed changelogs (NEW)
-    └── CHANGELOG-2026-01-18.md
+│   └── REGISTRY-CHEATSHEET.md
+└── examples/              # Example personas, skills and scripts
+    ├── personas/
+    └── skills/
 ```
+
+Dated session and status reports (e.g. a registry test-results log) do not
+live under `docs/` — per this project's own placement policy they go to
+`.roadmap/status/`, gitignored, since `docs/` is user-facing only.
 
 ## Source Code (`src/`)
 
 ```
 src/
-├── grammar/               # Language grammar
+├── grammar/               # Language grammar (EBNF)
 ├── types/                 # Core type definitions
 ├── ast/                   # AST node types
 ├── lexer/                 # Tokenizer
@@ -65,39 +69,57 @@ src/
 │   │   ├── memory.ts
 │   │   ├── json-file.ts   # Database-free backend
 │   │   ├── sqlite.ts
-│   │   └── postgresql.ts
+│   │   ├── postgresql.ts
+│   │   └── mongodb.ts
 │   ├── manager.ts
+│   ├── access.ts          # Object-level RBAC (ADR-059)
 │   └── interfaces.ts
-├── compiler/              # Code generators
-├── stdlib/                # Standard library
-└── cli/                   # Command-line interface
+├── codegen/                # Code generators — all 5 targets, one file
+├── providers/              # Deprecated provider layer (see PROVIDERS.md)
+├── observability/          # Telemetry, metrics, tracing, SLOs, audit recorder
+├── http/                   # Registry + execution HTTP server
+├── mcp/                    # MCP stdio server
+├── security/                # Signing, verification, capability policy
+├── loader/                  # Document (JSON/YAML) and `.pcl` loading
+├── compose/                  # Effective-persona resolution shared by analyzer/runtime/codegen
+└── cli/                    # Command-line interface
     └── commands/
         └── registry/      # Registry CLI commands
 ```
+
+There is no `src/compiler/` (codegen lives in `src/codegen/`) and no
+`src/stdlib/` — the standard library of 203 persona skills is a top-level
+`stdlib/` directory of `.pcl`/Markdown skill files, not TypeScript source.
 
 ## Examples (`docs/examples/`)
 
 ```
 docs/examples/
-      ├── tutorials/             # Tutorial examples
-      │   ├── 01-first-persona/
-      │   ├── 02-teams/
-      │   ├── 03-workflows/
-      │   ├── 04-real-app/
-      │   ├── 05-integration/
-      │   └── 06-advanced/
-      └── personas/              # Example personas (NEW)
-          └── test-persona.pcl
+├── personas/              # Example personas (compiled by the test suite)
+├── skills/                # Example skill fragments
+│   └── python-expert/
+└── registry-demo.ts        # Registry API usage, runnable with tsx
 ```
+
+There is no `docs/examples/tutorials/` directory.
 
 ## Tests (`tests/`)
 
 ```
 tests/
-├── unit/                  # Unit tests
-├── integration/           # Integration tests
-└── fixtures/              # Test fixtures
+├── parser/ lexer/ semantic/ codegen/ ast/   # compiler pipeline, by phase
+├── runtime/ workflow/ compose/              # execution
+├── registry/ http/ mcp/ cli/                # hosts and tooling
+├── security/ access/ audit/ capabilities/   # governance and signing
+├── observability/                           # telemetry, metrics, SLOs
+├── examples/                                # examples-compile.test.ts (every shipped .pcl example)
+├── fixtures/ helpers/ setup/                 # shared test support
+└── integration/                             # cross-module integration tests
 ```
+
+Tests are organized by module/phase, not by a generic `unit/`/`integration/`
+split — a test for the parser lives under `tests/parser/`, matching
+`src/parser/`.
 
 ## Configuration & Governance
 
@@ -108,31 +130,21 @@ tests/
 
 .vscode/                   # VS Code workspace
 ├── settings.json
-├── extensions.json
-└── README.md
+└── extensions.json
 
-.roadmap/                  # Project planning
+.roadmap/                  # Internal project management (gitignored, not public)
+├── STATE-OF-PCL.md        # Single source of truth for project state
 ├── ROADMAP.md
-├── TODO.md
-├── status/
-│   └── CURRENT-STATUS.md
-└── decisions/
-
-GOVERNANCE/                # Governance documents
-├── PCL_GOVERNANCE.md
-├── PCL_SECURITY_MODEL.md
-└── ...
-
-SPEC/                      # Language specifications
-├── PCL_SPEC_v1.md
-└── ...
-
-CORE/                      # Core concepts
-└── ...
-
-REF/                       # Reference materials
-└── ...
+├── decisions/             # ADRs
+├── security/
+├── sessions/
+└── status/
 ```
+
+There is no top-level `GOVERNANCE/`, `SPEC/`, `CORE/` or `REF/` directory —
+governance, specification and core-concept material lives in `docs/` (user
+facing) or `.roadmap/decisions/` (internal ADRs), per this project's own
+file-placement policy (`.claude/CLAUDE.md`).
 
 ## Build Output (`dist/`)
 
@@ -145,29 +157,6 @@ dist/
 ├── index.js
 └── chunk-*.js
 ```
-
-## Changes from Previous Structure
-
-### Moved Files
-
-1. **Registry Documentation** → `docs/registry/`
-   - `DATABASE-FREE-REGISTRY.md`
-   - `REGISTRY-CHEATSHEET.md`
-   - `TEST-RESULTS.md`
-
-2. **Detailed Changelogs** → `docs/changelog/`
-   - `CHANGELOG-2026-01-18.md`
-
-3. **Example Personas** → `examples/personas/`
-   - `test-persona.pcl`
-
-### Benefits of New Structure
-
-✅ **Professional Root** - Only essential files visible at top level
-✅ **Better Organization** - Related docs grouped together
-✅ **Easy Navigation** - Clear folder hierarchy
-✅ **Scalable** - Easy to add new documentation
-✅ **Standard** - Follows best practices for open source projects
 
 ## Quick Access Links
 
@@ -183,16 +172,12 @@ dist/
 - [Contributing Guide](../CONTRIBUTING.md)
 - [VS Code Setup](guides/VSCODE-SETUP.md)
 - [API Documentation](api/)
-- [Test Results](registry/TEST-RESULTS.md)
 
 ### For Contributors
 
-- [Roadmap] _(internal, not published)_
-- [Current Status] _(internal, not published)_
-- Governance _(not written)_
-- Specifications _(not written)_
+- Roadmap, status reports, security audits and ADRs live in `.roadmap/`
+  (gitignored, internal — not published in this public repository).
 
 ---
 
-_Last Updated: 2026-01-18_
-_Structure Version: 2.0_
+_Last Updated: 2026-12-18_

@@ -23,6 +23,10 @@
  */
 
 import { digestEvidence } from './gates';
+import {
+  describeConfidence,
+  type ResponseConfidence,
+} from './providers/confidence';
 
 /** One answer, as the merge rules see it. */
 export interface MergeCandidate {
@@ -30,11 +34,13 @@ export interface MergeCandidate {
   readonly label: string;
   readonly content: string;
   /**
-   * The answer's confidence, or null when it has none. A workflow step's
-   * output carries none, so a rule that would print one prints nothing rather
-   * than a number nobody produced.
+   * The answer's confidence with its origin (ADR-052), or `null` when a team
+   * member's answer has none — `compare` then says "not available". Absent
+   * for a workflow branch, whose output is not an answer that could carry
+   * one: `compare` prints nothing for it, rather than a number nobody
+   * produced.
    */
-  readonly confidence: number | null;
+  readonly confidence?: ResponseConfidence | null;
 }
 
 /** `consensus`: every answer, under one header. */
@@ -58,9 +64,9 @@ export function compareText(candidates: readonly MergeCandidate[]): string {
     .map(
       (candidate) =>
         `### ${candidate.label}\n\n${candidate.content}` +
-        (candidate.confidence === null
+        (candidate.confidence === undefined
           ? ''
-          : `\n\n_confidence: ${candidate.confidence.toFixed(2)}_`)
+          : `\n\n_confidence: ${describeConfidence(candidate.confidence)}_`)
     )
     .join('\n\n');
 }

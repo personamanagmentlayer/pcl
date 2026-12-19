@@ -40,7 +40,7 @@ import {
   sep,
 } from 'node:path';
 import type { PCLPackage } from '../build/package-format';
-import { findProjectRoot } from '../cli/config/project-root';
+import { findManifestRoot } from '../cli/config/project-root';
 import {
   CAPABILITY_IMPLEMENTATION_DIR,
   VERIFIER_ID_PATTERN,
@@ -564,7 +564,13 @@ function isResolverId(id: string): boolean {
 export function createProjectCapabilityResolver(
   from: string = process.cwd()
 ): ProjectCapabilityResolver | null {
-  const root = findProjectRoot(from);
-  if (root === null) return null;
+  // The root must hold a pcl.json (ADR-066 R3, extended to implementations
+  // by decision of 2026-12-18): a `.pcl/` folder alone may be a tool's, left
+  // in a parent, and would make the whole parent the project whose
+  // `capabilities/` folder holds code PCL runs. No pcl.json, no
+  // implementation — and no resource resolver, which this resolver finds too.
+  const found = findManifestRoot(from);
+  if (!found.ok) return null;
+  const root = found.root;
   return new ProjectCapabilityResolver(root, resolveImplementationDir(root));
 }

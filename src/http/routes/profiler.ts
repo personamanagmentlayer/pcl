@@ -18,6 +18,7 @@ import {
   formatDuration,
 } from '../../observability/profiler.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -40,13 +41,12 @@ export function createProfilerRoute(): Router {
   router.post('/start', (req: Request, res: Response): void => {
     try {
       if (isProfilerRunning) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Profiler already running',
-            code: 'PROFILER_ALREADY_RUNNING',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'PROFILER_ALREADY_RUNNING',
+          'Profiler already running'
+        );
         return;
       }
 
@@ -78,13 +78,7 @@ export function createProfilerRoute(): Router {
   router.post('/stop', (req: Request, res: Response): void => {
     try {
       if (!isProfilerRunning) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Profiler not running',
-            code: 'PROFILER_NOT_RUNNING',
-          },
-        });
+        sendProblem(res, 400, 'PROFILER_NOT_RUNNING', 'Profiler not running');
         return;
       }
 

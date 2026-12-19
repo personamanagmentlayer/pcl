@@ -293,7 +293,7 @@ describe('OpenAI Provider', () => {
     assert.strictEqual(capabilities.streaming, true);
     assert.strictEqual(capabilities.functionCalling, true);
     assert.strictEqual(capabilities.vision, true);
-    assert.strictEqual(capabilities.jsonMode, true);
+    assert.strictEqual(capabilities.jsonMode, false);
     assert.strictEqual(capabilities.systemMessages, true);
     assert.ok(capabilities.maxContextTokens > 0, 'Should have max context tokens');
 
@@ -610,7 +610,7 @@ describe('Ollama Provider', () => {
     const capabilities = provider.getCapabilities();
     assert.ok(capabilities, 'Should have capabilities');
     assert.strictEqual(capabilities.streaming, true);
-    assert.strictEqual(capabilities.jsonMode, true);
+    assert.strictEqual(capabilities.jsonMode, false);
     assert.strictEqual(capabilities.systemMessages, true);
     assert.ok(capabilities.maxContextTokens > 0, 'Should have max context tokens');
 
@@ -723,7 +723,7 @@ describe('Mistral AI Provider', () => {
     assert.ok(capabilities, 'Should have capabilities');
     assert.strictEqual(capabilities.streaming, true);
     assert.strictEqual(capabilities.functionCalling, true);
-    assert.strictEqual(capabilities.jsonMode, true);
+    assert.strictEqual(capabilities.jsonMode, false);
     assert.ok(capabilities.maxContextTokens > 0, 'Should have max context tokens');
 
     await provider.shutdown();

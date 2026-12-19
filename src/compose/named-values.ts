@@ -52,13 +52,17 @@ import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
 import {
   CONDITION_VALUE_NAMES,
   ErrorCode,
+  IDENTITY_TEXT_PROPERTIES,
   NAMED_VALUE_LIMITS,
+  PROMPT_TEXT_LIMITS,
   bareWordVocabulary,
   identitySitesText,
   isIdentityProperty,
+  isIdentityTextProperty,
   type ErrorCodeType,
   type Span,
 } from '../types';
+import { slotHoleText, slotSpec, type SlotSpec } from './slot-shape';
 import {
   bareNameHint,
   describePathRefusal,
@@ -175,6 +179,11 @@ export interface NamedValueAnalysis {
    * not also E_SEMANTIC_064.
    */
   readonly usedParams: ReadonlySet<AST.ParamDeclaration>;
+  /**
+   * Slots some site named (ADR-044), refused reads included: a slot read
+   * where it may not be is E_SEMANTIC_155, and not also E_SEMANTIC_064.
+   */
+  readonly usedSlots: ReadonlySet<AST.SlotDeclaration>;
   readonly constants: readonly DeclaredConstant[];
   /** Each folded value site, by `spanKey`, with what it was folded from. */
   readonly sites: ReadonlyMap<string, NamedValueTrace>;
@@ -205,6 +214,8 @@ const KIND_WORDS: Readonly<Record<string, string>> = {
   ModuleDeclaration: 'a module',
   CapabilityDeclaration: 'a capability',
   RouterDeclaration: 'a router',
+  ExperimentDeclaration: 'an experiment',
+  StateMachineDeclaration: 'a state machine',
   FunctionDeclaration: 'a capability',
 };
 
@@ -330,6 +341,8 @@ interface PersonaEntry {
   readonly visible: ReadonlySet<string>;
   /** The parameter this entry is (ADR-043), as written; null for a constant. */
   readonly param: AST.ParamDeclaration | null;
+  /** The slot this entry is (ADR-044), as written; null otherwise. */
+  readonly slot: AST.SlotDeclaration | null;
   /**
    * A parameter whose enum could not be resolved: refused once where it is
    * declared, and read nowhere as a value (its reads are not reported again).
@@ -414,11 +427,115 @@ function paramConstant(
       optional: false,
       span,
     },
+    source: null,
     span: param.span,
   };
   PARAM_OF.set(constant, param);
   byMember.set(member, constant);
   return constant;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//                        Template slots (ADR-044 D1, D7)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Synthetic constant → the slot it stands for. */
+const SLOT_OF = new WeakMap<AST.ConstDeclaration, AST.SlotDeclaration>();
+
+/** Slot → the constant its hole folds to, so a family is one object. */
+const SLOT_HOLES = new WeakMap<AST.SlotDeclaration, AST.ConstDeclaration>();
+
+/** The slot a folded use stands for, or null for anything else. */
+export function slotOfUse(use: NamedValueUse): AST.SlotDeclaration | null {
+  return use.declaration.kind === 'ConstDeclaration'
+    ? (SLOT_OF.get(use.declaration) ?? null)
+    : null;
+}
+
+/**
+ * The constant a slot is under one binding: `const customer = "Acme Corp"`
+ * for an agent (the host's value, validated by `runtime/slot-values` before
+ * it reaches here), or the typed hole of the template's family —
+ * `⟨customer: Name, ≤ 48 chars, ≤ 8 words⟩` — when no agent is bound. The
+ * family is what a target emits and what the analyzer checks; a template is
+ * never run under it.
+ */
+function slotConstant(
+  slot: AST.SlotDeclaration,
+  value: string | undefined
+): AST.ConstDeclaration {
+  if (value === undefined) {
+    const hole = SLOT_HOLES.get(slot);
+    if (hole !== undefined) return hole;
+  }
+  const text = value ?? slotHoleText(slot);
+  const constant: AST.ConstDeclaration = {
+    kind: 'ConstDeclaration',
+    modifiers: [],
+    id: slot.id,
+    type: null,
+    value: {
+      kind: 'StringLiteral',
+      value: text,
+      raw: JSON.stringify(text),
+      span: slot.span,
+    },
+    source: null,
+    span: slot.span,
+  };
+  SLOT_OF.set(constant, slot);
+  if (value === undefined) SLOT_HOLES.set(slot, constant);
+  return constant;
+}
+
+/**
+ * A slot entry folded: its literal, and the use that says a slot was read —
+ * the trace every restriction of D4 reads. The size of a hole is its bound,
+ * not the length of its placeholder text: what the family bounds is the
+ * value an agent will hold (D7).
+ */
+function foldedSlot(entry: PersonaEntry): Folded {
+  const slot = entry.slot!;
+  const value = constantValue(entry.declaration);
+  const hole = SLOT_HOLES.get(slot) === entry.declaration;
+  const bound = slotSpec(slot)?.max ?? 0;
+  return {
+    value,
+    size: hole ? Math.max(literalSize(value), bound) : literalSize(value),
+    uses: [
+      {
+        name: entry.name,
+        key: `${entry.from}.${entry.name}`,
+        from: entry.from,
+        declaration: entry.declaration,
+        value,
+      },
+    ],
+    late: true,
+    depth: 1,
+  };
+}
+
+/** A slot's table entry under one binding: its value, or its hole. */
+function slotEntry(
+  slot: AST.SlotDeclaration,
+  from: string,
+  site: NameSite,
+  visible: ReadonlySet<string>,
+  value: string | undefined
+): PersonaEntry {
+  return {
+    name: slot.id.name,
+    declaration: slotConstant(slot, value),
+    from,
+    site,
+    // A literal folds to itself: no resolver is needed to read it.
+    resolver: null,
+    visible,
+    param: null,
+    slot,
+    refused: false,
+  };
 }
 
 /** What a parameter's type resolves to where it is declared. */
@@ -559,6 +676,22 @@ interface Env {
 /** A value refused in load mode: the program was never analysed. */
 class NamedValueRefusal extends Error {}
 
+/**
+ * The value a constant names. A `const X from "…"` receives the file's text
+ * from `expandTextSources` before any fold (ADR-066 D1); one that reaches a
+ * fold without it was never read — an AST handed to a runtime past the
+ * loader — and is refused here, never folded as an empty text.
+ */
+export function constantValue(
+  declaration: AST.ConstDeclaration
+): AST.Expression {
+  if (declaration.value !== null) return declaration.value;
+  throw new NamedValueRefusal(
+    `${ErrorCode.SEMANTIC_TEXT_SOURCE_UNRESOLVED}: const ${declaration.id.name} reads "${declaration.source?.specifier.value ?? ''}", and nothing read it. ` +
+      'Load the program with loadProgramFile(), or compile(source, { textSources }): a file is read by the loader, never by the fold'
+  );
+}
+
 const NOTHING: readonly NamedValueUse[] = [];
 
 function mergeUses(
@@ -634,6 +767,7 @@ class Folder {
   readonly refusedSpans = new Set<string>();
   readonly used = new Set<AST.ConstDeclaration>();
   readonly usedParams = new Set<AST.ParamDeclaration>();
+  readonly usedSlots = new Set<AST.SlotDeclaration>();
   readonly sites = new Map<string, NamedValueTrace>();
   private readonly memo = new Map<AST.ConstDeclaration, Folded | null>();
   /** The constants being folded, outermost first: a cycle, a depth. */
@@ -679,6 +813,7 @@ class Folder {
    */
   private markNamed(entry: PersonaEntry): void {
     if (entry.param !== null) this.usedParams.add(entry.param);
+    else if (entry.slot !== null) this.usedSlots.add(entry.slot);
     else this.used.add(entry.declaration);
   }
 
@@ -693,7 +828,9 @@ class Folder {
   markUsed(uses: readonly NamedValueUse[]): void {
     for (const use of uses) {
       const param = paramOfUse(use);
+      const slot = slotOfUse(use);
       if (param !== null) this.usedParams.add(param);
+      else if (slot !== null) this.usedSlots.add(slot);
       else if (use.declaration.kind === 'ConstDeclaration') {
         this.used.add(use.declaration);
       }
@@ -735,10 +872,15 @@ class Folder {
       return null;
     }
     if (table.memo.has(entry)) return table.memo.get(entry)!;
+    if (entry.slot !== null) {
+      const folded = foldedSlot(entry);
+      table.memo.set(entry, folded);
+      return folded;
+    }
     if (entry.resolver === null) {
       // A persona nobody folded (an AST built past the loader): a literal is
       // its own value, anything else cannot be read here.
-      const value = entry.declaration.value;
+      const value = constantValue(entry.declaration);
       const folded = isConstantLiteral(value)
         ? {
             value,
@@ -752,7 +894,7 @@ class Folder {
       return folded;
     }
     const folded = this.guarded(entry.declaration, span, () =>
-      this.foldConstant(entry.declaration.value, {
+      this.foldConstant(constantValue(entry.declaration), {
         site: entry.site,
         resolver: entry.resolver!,
         table,
@@ -794,7 +936,7 @@ class Folder {
   ): Folded | null {
     if (this.memo.has(declaration)) return this.memo.get(declaration)!;
     const folded = this.guarded(declaration, span, () =>
-      this.foldConstant(declaration.value, {
+      this.foldConstant(constantValue(declaration), {
         site,
         resolver,
         table: null,
@@ -1037,6 +1179,37 @@ class Folder {
     };
   }
 
+  /**
+   * The text this fold has folded so far, summed over every template it
+   * builds and every value site a constant reaches (ADR-066 D4): a constant
+   * read at forty sites is forty copies in what the program sends, and a
+   * template is counted before it is built, so no bound is checked after
+   * the memory is spent.
+   */
+  private programTotal = 0;
+  private programBreached = false;
+
+  /**
+   * E_SEMANTIC_144 when the program's folded total exceeds its bound —
+   * reported once, at the site that crosses it; every later site is refused
+   * without a second diagnostic.
+   */
+  withinProgram(size: number, span: Span): boolean {
+    if (this.programBreached) return false;
+    this.programTotal += size;
+    if (this.programTotal <= PROMPT_TEXT_LIMITS.maxProgramFoldedLength) {
+      return true;
+    }
+    this.programBreached = true;
+    this.report(
+      ErrorCode.SEMANTIC_NAMED_VALUE_LIMIT,
+      `The values this program folds add up to ${this.programTotal} characters, beyond the bound of ${PROMPT_TEXT_LIMITS.maxProgramFoldedLength}`,
+      'A constant is copied wherever it is read: read a long text once, or shorten it',
+      span
+    );
+    return false;
+  }
+
   /** E_SEMANTIC_144 when `size` exceeds the bound; computed before building. */
   private withinSize(size: number, span: Span): boolean {
     if (size <= NAMED_VALUE_LIMITS.maxFoldedLength) return true;
@@ -1075,6 +1248,16 @@ class Folder {
     };
     switch (found.kind) {
       case 'persona':
+        if (env.personaRefusal !== null && found.entry.slot !== null) {
+          this.markNamed(found.entry);
+          this.report(
+            ErrorCode.SEMANTIC_SLOT_READ_OUTSIDE_IDENTITY,
+            `Slot '${name}' is read in ${env.personaRefusal}: a host value may shape what an agent says, never what it may do`,
+            `Read a slot in ${IDENTITY_TEXT_PROPERTIES.join(' or ')} only — intent: \`… \${${name}} …\`. A constraint, a policy or a setting is the same for every agent of a template`,
+            span
+          );
+          return null;
+        }
         if (env.personaRefusal !== null && found.entry.param !== null) {
           this.markNamed(found.entry);
           this.report(
@@ -1138,7 +1321,7 @@ class Folder {
             where === 'template'
               ? ErrorCode.SEMANTIC_TEMPLATE_SUBSTITUTION_NOT_A_NAME
               : ErrorCode.SEMANTIC_CONSTANT_NOT_CONSTANT,
-            `'${name}' is a runtime value: a ${where === 'template' ? 'template' : 'constant'} is folded at compile time, and runtime values never enter a prompt's text`,
+            `'${name}' is a runtime value: a ${where === 'template' ? 'template' : 'constant'} is folded at compile time, and a run's values never enter a prompt's text — a host's value enters only through a template slot, at instantiation (ADR-044)`,
             'A value known only at run time is read by a workflow condition (when:, if, a loop bound), never folded into a prompt',
             span
           );
@@ -1216,9 +1399,8 @@ class Folder {
     }
     if (found.kind === 'const' || found.kind === 'persona') {
       // Named, if not read as written: refused once, not also as unread.
-      this.used.add(
-        found.kind === 'const' ? found.declaration : found.entry.declaration
-      );
+      if (found.kind === 'const') this.used.add(found.declaration);
+      else this.markNamed(found.entry);
       this.report(
         ErrorCode.SEMANTIC_TEMPLATE_SUBSTITUTION_NOT_A_NAME,
         `'${name}.${expr.property.name}' reads into constant '${name}': a constant is read whole`,
@@ -1293,7 +1475,7 @@ class Folder {
       `\${…} holds ${what}: a template substitutes a name, never computes`,
       expr.kind === 'StringLiteral'
         ? 'Write the text itself, outside the ${…}'
-        : "Declare const X = … and write ${X} — or ${Enum.Member}. A template is folded at compile time; runtime values never enter a prompt's text",
+        : "Declare const X = … and write ${X} — or ${Enum.Member}. A template is folded at compile time; a run's values never enter a prompt's text — a host's value enters only through a template slot (ADR-044)",
       expr.span
     );
     return null;
@@ -1359,7 +1541,8 @@ class Folder {
         continue;
       }
       const text = interpolationText(folded.value);
-      size += text.length;
+      // A slot's hole counts as its bound, every other value as its text.
+      size += Math.max(text.length, folded.size);
       uses = mergeUses(uses, folded.uses);
       late ||= folded.late;
       depth = Math.max(depth, folded.depth);
@@ -1367,7 +1550,11 @@ class Folder {
     }
     // Refused for one part: the parts that folded were read all the same,
     // and are not reported unread on top of the refusal.
-    if (refused || !this.withinSize(size, template.span)) {
+    if (
+      refused ||
+      !this.withinSize(size, template.span) ||
+      !this.withinProgram(size, template.span)
+    ) {
       this.markUsed(uses);
       return null;
     }
@@ -1553,7 +1740,7 @@ class Folder {
 
   /** A folded constant at a value site, with the site's span and trace. */
   private constantAt(folded: Folded | null, site: AST.Expression): Rewritten {
-    if (folded === null) {
+    if (folded === null || !this.withinProgram(folded.size, site.span)) {
       // Analysis only (load mode threw): the site stays as written, refused
       // once; a template became its source text above.
       return { expression: site, uses: NOTHING, late: false };
@@ -1736,21 +1923,22 @@ class ProgramFold {
     );
     if (folded === null) return declaration;
     const value = folded.value;
-    TRACES.set(value, { source: declaration.value, uses: folded.uses });
+    TRACES.set(value, {
+      source: constantValue(declaration),
+      uses: folded.uses,
+    });
     return value === declaration.value
       ? declaration
       : { ...declaration, value };
   }
 
   /** E_SEMANTIC_148: a constant or parameter named like a bare word. */
-  refuseVocabularyName(
-    declaration: AST.ConstDeclaration | AST.ParamDeclaration
-  ): void {
+  refuseVocabularyName(declaration: NamedMember): void {
     const vocabulary = bareWordVocabulary(declaration.id.name);
     if (vocabulary === null) return;
     this.folder.report(
       ErrorCode.SEMANTIC_CONSTANT_NAMES_A_WORD,
-      `${declaration.kind === 'ParamDeclaration' ? 'Parameter' : 'Constant'} '${declaration.id.name}' is named like a word of the ${vocabulary} vocabulary`,
+      `${declaration.kind === 'ParamDeclaration' ? 'Parameter' : declaration.kind === 'SlotDeclaration' ? 'Slot' : 'Constant'} '${declaration.id.name}' is named like a word of the ${vocabulary} vocabulary`,
       `\`${declaration.id.name}\` is read bare as that word wherever it is written, so a constant of that name would change what those positions mean. Name it otherwise, e.g. ${declaration.id.name}Text`,
       declaration.id.span
     );
@@ -1790,6 +1978,21 @@ class ProgramFold {
     personaExported: boolean
   ): AST.PersonaMember {
     const { table, own } = built;
+    if (member.kind === 'SlotDeclaration') {
+      // Linked like a parameter (ADR-044 D1): an agent's fold reads it from
+      // its source, with the host's value in its place.
+      this.refuseVocabularyName(member);
+      const next: AST.SlotDeclaration = { ...member };
+      LATE.set(next, {
+        source: member,
+        owner: decl.id.name,
+        site,
+        resolver: this.resolver,
+        visible: built.visible,
+        mode: this.folder.mode,
+      });
+      return next;
+    }
     if (member.kind === 'ParamDeclaration') {
       // Linked like a persona constant (ADR-043 D1): a descendant and a
       // variant read it from its source, where its enum resolves. A copy, so
@@ -1820,7 +2023,10 @@ class ProgramFold {
       const next: AST.ConstDeclaration =
         folded === null ? member : { ...member, value: folded.value };
       if (folded !== null) {
-        TRACES.set(folded.value, { source: member.value, uses: folded.uses });
+        TRACES.set(folded.value, {
+          source: constantValue(member),
+          uses: folded.uses,
+        });
       }
       LATE.set(next, {
         source: member,
@@ -1853,6 +2059,7 @@ class ProgramFold {
       );
       this.folder.markUsed(rewritten.uses);
       refuseParamReads(this.folder, member, rewritten.uses);
+      refuseSlotReads(this.folder, member, rewritten.uses);
       if (rewritten.expression === member.initializer) return member;
       const next: AST.PropertyDeclaration = {
         ...member,
@@ -1895,6 +2102,16 @@ class ProgramFold {
       env.table !== null && env.visible.has(value.name)
         ? env.table.entries.get(value.name)
         : undefined;
+    if (entry?.slot != null) {
+      this.folder.usedSlots.add(entry.slot);
+      this.folder.report(
+        ErrorCode.SEMANTIC_SLOT_READ_OUTSIDE_IDENTITY,
+        `Slot '${value.name}' is read in provider: a host value may shape what an agent says, never what it may do`,
+        'Every agent of a template has the same provider: name the host key itself — provider: anthropic',
+        value.span
+      );
+      return;
+    }
     if (entry?.param != null) {
       this.folder.report(
         ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
@@ -1992,6 +2209,12 @@ class ProgramFold {
           : node;
       case 'EnumDeclaration':
         return node;
+      case 'ExperimentDeclaration': {
+        // `seed:` is a value: a string, or a constant naming one (ADR-067
+        // D6) — folded like any other, so the runtime reads the literal.
+        const experiment = node as AST.ExperimentDeclaration;
+        return this.slot(experiment, 'seed', experiment.seed, env);
+      }
       case 'WorkflowStepArgument':
         // A step binds a parameter by a member's **name** (ADR-043 D5, D7):
         // folding `Rigor.Audit` to its value would lose the choice the step
@@ -2099,6 +2322,7 @@ function refuseParamReads(
     (other) =>
       other.declaration.kind === 'ConstDeclaration' &&
       paramOfUse(other) === null &&
+      slotOfUse(other) === null &&
       other.from !== null
   );
   for (const use of uses) {
@@ -2116,6 +2340,49 @@ function refuseParamReads(
       ErrorCode.SEMANTIC_PARAM_READ_OUTSIDE_IDENTITY,
       `Parameter '${param.id.name}' is read in '${name}'${through}: a runtime choice may change what a persona says, never what it may do`,
       `Every variant of a persona has the same ${name}. Read a parameter in ${identitySitesText()}, or bind it to a capability argument — fn f(x: E = ${param.id.name})`,
+      property.initializer.span
+    );
+  }
+}
+
+/**
+ * E_SEMANTIC_155 for every slot a property other than an identity **text**
+ * reads, directly or through a persona constant (ADR-044 D4): a style word
+ * is a closed vocabulary, and an open host value is never one of its words.
+ */
+function refuseSlotReads(
+  folder: Folder,
+  property: AST.PropertyDeclaration,
+  uses: readonly NamedValueUse[]
+): void {
+  const name = property.name.name;
+  if (isIdentityTextProperty(name) || property.initializer === null) {
+    return;
+  }
+  const seen = new Set<AST.SlotDeclaration>();
+  const constants = uses.filter(
+    (other) =>
+      other.declaration.kind === 'ConstDeclaration' &&
+      paramOfUse(other) === null &&
+      slotOfUse(other) === null &&
+      other.from !== null
+  );
+  for (const use of uses) {
+    const slot = slotOfUse(use);
+    if (slot === null || seen.has(slot)) continue;
+    seen.add(slot);
+    const through = mentionsName(property.initializer, slot.id.name)
+      ? ''
+      : constants.length === 1
+        ? ` through constant '${constants[0]!.name}'`
+        : ' through a persona constant';
+    folder.usedSlots.add(slot);
+    folder.report(
+      ErrorCode.SEMANTIC_SLOT_READ_OUTSIDE_IDENTITY,
+      `Slot '${slot.id.name}' is read in '${name}'${through}: a host value may shape what an agent says, never what it may do`,
+      isIdentityProperty(name)
+        ? `'${name}' takes a word of a closed vocabulary, and a host value is open text. Read the slot in ${IDENTITY_TEXT_PROPERTIES.join(' or ')} only — intent: \`… \${${slot.id.name}} …\``
+        : `Every agent of a template has the same ${name}. Read the slot in ${IDENTITY_TEXT_PROPERTIES.join(' or ')} only — intent: \`… \${${slot.id.name}} …\``,
       property.initializer.span
     );
   }
@@ -2226,17 +2493,35 @@ function typeSource(type: AST.TypeNode): string {
   return type.kind;
 }
 
-/** A member the persona table holds: a constant or a parameter. */
-type NamedMember = AST.ConstDeclaration | AST.ParamDeclaration;
+/** A member the persona table holds: a constant, a parameter or a slot. */
+type NamedMember =
+  | AST.ConstDeclaration
+  | AST.ParamDeclaration
+  | AST.SlotDeclaration;
 
 function isNamedMember(member: AST.PersonaMember): member is NamedMember {
   return (
-    member.kind === 'ConstDeclaration' || member.kind === 'ParamDeclaration'
+    member.kind === 'ConstDeclaration' ||
+    member.kind === 'ParamDeclaration' ||
+    member.kind === 'SlotDeclaration'
   );
 }
 
 function describeNamed(member: NamedMember): string {
-  return member.kind === 'ParamDeclaration' ? 'parameter' : 'constant';
+  return member.kind === 'ParamDeclaration'
+    ? 'parameter'
+    : member.kind === 'SlotDeclaration'
+      ? 'slot'
+      : 'constant';
+}
+
+/** What an entry is, in the words of a diagnostic. */
+function describeEntry(entry: PersonaEntry): string {
+  return entry.slot !== null
+    ? 'slot'
+    : entry.param !== null
+      ? 'parameter'
+      : 'constant';
 }
 
 /** A constant or parameter as written: its binding's source, or itself. */
@@ -2281,6 +2566,7 @@ function paramEntry(
     resolver,
     visible,
     param,
+    slot: null,
     refused: true,
   };
   if (resolver === null) return refused;
@@ -2314,6 +2600,7 @@ function paramEntry(
     resolver,
     visible,
     param,
+    slot: null,
     refused: false,
   };
 }
@@ -2367,7 +2654,7 @@ function refuseUnfittingFix(
   previous: PersonaEntry
 ): void {
   const param = previous.param!;
-  const value = entry.declaration.value;
+  const value = constantValue(entry.declaration);
   const expected =
     previous.resolver === null
       ? null
@@ -2474,7 +2761,7 @@ function buildPersonaTable(
             : `Persona ${decl.id.name} declares '${name}' as a ${describeNamed(twice)} and as a ${describeNamed(declaration)}`,
           twice.kind === declaration.kind
             ? `Remove one of the two: a ${describeNamed(declaration)} names one value`
-            : 'Rename one of the two: a parameter and a constant share the names of a persona',
+            : "Rename one of the two: a persona's constants, parameters and slots share one set of names",
           declaration.id.span
         );
         continue;
@@ -2484,6 +2771,39 @@ function buildPersonaTable(
       const entryResolver = binding?.resolver ?? level.resolver;
       const entryVisible = binding?.visible ?? levelVisible;
       const overridden = isOwn ? table.entries.get(name) : undefined;
+
+      if (overridden?.slot != null || declaration.kind === 'SlotDeclaration') {
+        // A slot is filled by the host (ADR-044 D2): a descendant neither
+        // fixes it with a constant — that is an ordinary persona with the
+        // value in its intent — nor redeclares it, and a slot never takes a
+        // name the ancestry already gives.
+        if (overridden !== undefined) {
+          folder.report(
+            ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+            overridden.slot !== null
+              ? `${decl.id.name} declares '${name}' as a ${describeNamed(declaration)}, and ${overridden.from} declares it a slot the host fills`
+              : `${decl.id.name} declares '${name}' as a slot, and ${overridden.from} declares it as a ${describeEntry(overridden)}`,
+            overridden.slot !== null
+              ? declaration.kind === 'ConstDeclaration'
+                ? `A descendant of a template is a template: its agents fill '${name}'. For one fixed value, write it in the intent of a persona that does not extend the template`
+                : `Write nothing: '${name}' is inherited, and the agents of ${decl.id.name} fill it`
+              : `Name the slot otherwise: '${name}' is already the ${describeEntry(overridden)} of ${overridden.from}`,
+            declaration.id.span
+          );
+          continue;
+        }
+        table.entries.set(
+          name,
+          slotEntry(
+            declaration as AST.SlotDeclaration,
+            level.decl.id.name,
+            entrySite,
+            entryVisible,
+            undefined
+          )
+        );
+        continue;
+      }
 
       if (declaration.kind === 'ParamDeclaration') {
         if (overridden !== undefined) {
@@ -2522,6 +2842,7 @@ function buildPersonaTable(
         resolver: entryResolver,
         visible: entryVisible,
         param: null,
+        slot: null,
         refused: false,
       };
       if (isOwn) {
@@ -2562,7 +2883,7 @@ function buildPersonaTable(
     );
     const theirs = constantKind(
       previous.declaration,
-      writtenKindValue(previous.declaration.value)
+      writtenKindValue(constantValue(previous.declaration))
     );
     if (mine !== null && theirs !== null && mine !== theirs) {
       folder.report(
@@ -2647,6 +2968,7 @@ export function analyzeNamedValues(
     refusedSpans: fold.folder.refusedSpans,
     used: fold.folder.used,
     usedParams: fold.folder.usedParams,
+    usedSlots: fold.folder.usedSlots,
     constants: fold.constants,
     sites: fold.folder.sites,
   };
@@ -2699,10 +3021,25 @@ export interface EffectiveParam {
   readonly bound: string | null;
 }
 
+/** One slot of an effective persona (ADR-044 D1, D2). */
+export interface EffectiveSlot {
+  readonly name: string;
+  /** The declaration as written. */
+  readonly declaration: AST.SlotDeclaration;
+  /** The ancestor declaring it, or null for the persona's own. */
+  readonly from: string | null;
+  /** Its shape and bound; null when refused (E_SEMANTIC_156). */
+  readonly spec: SlotSpec | null;
+  /** The agent's value in this resolution; null in the template's family. */
+  readonly value: string | null;
+}
+
 export interface EffectiveNamedValues {
   readonly constants: readonly EffectiveConstant[];
   /** Every parameter the ancestry declares, open or fixed (ADR-043). */
   readonly params: readonly EffectiveParam[];
+  /** Every slot the ancestry declares (ADR-044): a template when non-empty. */
+  readonly slots: readonly EffectiveSlot[];
   /** An inherited member, folded again with this persona's constants. */
   refold(member: AST.PersonaMember): AST.PersonaMember;
   /** What the folds refused (analysis); a load throws instead. */
@@ -2732,6 +3069,12 @@ function paramMembers(declaration: AST.EnumDeclaration): ParamMember[] {
  * (ADR-043 D4): its table folds every parameter read with that member's
  * value. Without it, an open parameter folds with its default, or its enum's
  * first member — a representative, never what a variant is run under.
+ *
+ * `slots` names, per slot, the value an agent was instantiated with
+ * (ADR-044 D5, validated by `runtime/slot-values` before it gets here):
+ * given, every slot of the ancestry must have one and no other key may
+ * appear, or the fold throws — an agent's prompt never keeps a hole. Without
+ * it, each slot folds to its typed hole: the template's family (D7).
  */
 export function effectiveNamedValues(
   levels: readonly {
@@ -2739,7 +3082,8 @@ export function effectiveNamedValues(
     readonly from: string | null;
   }[],
   persona: string,
-  bindings?: ReadonlyMap<string, string>
+  bindings?: ReadonlyMap<string, string>,
+  slots?: ReadonlyMap<string, string>
 ): EffectiveNamedValues {
   const table = new PersonaTable(persona);
   let mode: Mode = 'load';
@@ -2749,6 +3093,13 @@ export function effectiveNamedValues(
     string,
     { readonly entry: PersonaEntry; readonly from: string | null }
   >();
+  /** Each slot, by name, as the level declaring it (D2: never redeclared). */
+  const declaredSlots = new Map<
+    string,
+    { readonly entry: PersonaEntry; readonly from: string | null }
+  >();
+  /** A descendant's name over an inherited slot (E_SEMANTIC_104). */
+  const shadowed: string[] = [];
   for (const level of levels) {
     // A name declared twice in one body is refused at the second
     // (E_SEMANTIC_104): the first stands, as in the program fold.
@@ -2760,6 +3111,28 @@ export function effectiveNamedValues(
       const name = declaration.id.name;
       if (declaredHere.has(name)) continue;
       declaredHere.add(name);
+      if (
+        declaredSlots.has(name) ||
+        (declaration.kind === 'SlotDeclaration' && table.entries.has(name))
+      ) {
+        // Refused where it is written (E_SEMANTIC_104): the inherited entry
+        // stands, and a load refuses below.
+        shadowed.push(`${level.decl.id.name}.${name}`);
+        continue;
+      }
+      if (declaration.kind === 'SlotDeclaration') {
+        const entry = slotEntry(
+          declaration,
+          level.decl.id.name,
+          binding?.site ?? level.decl,
+          binding?.visible ?? EMPTY,
+          slots?.get(name)
+        );
+        table.entries.set(name, entry);
+        fromOf.set(entry, level.from);
+        declaredSlots.set(name, { entry, from: level.from });
+        continue;
+      }
       if (declaration.kind === 'ParamDeclaration') {
         // Redeclaring an inherited name as a parameter is refused where it
         // is written (E_SEMANTIC_104); the inherited entry stands.
@@ -2788,6 +3161,7 @@ export function effectiveNamedValues(
         resolver: binding?.resolver ?? null,
         visible: binding?.visible ?? EMPTY,
         param: null,
+        slot: null,
         refused: false,
       };
       table.entries.set(name, entry);
@@ -2809,9 +3183,26 @@ export function effectiveNamedValues(
     }
   };
 
+  // A load refuses what analysis reports where it is written: a name over an
+  // inherited slot, an agent's value for no slot, a slot an agent left empty.
+  if (mode === 'load' && shadowed.length > 0) {
+    throw new Error(
+      `Persona ${persona}: ${ErrorCode.SEMANTIC_DUPLICATE_DECLARATION}: ${shadowed.join(', ')} redeclares an inherited slot, which the host fills (ADR-044 D2)`
+    );
+  }
+  if (slots !== undefined) {
+    const unknown = [...slots.keys()].filter((key) => !declaredSlots.has(key));
+    const missing = [...declaredSlots.keys()].filter((key) => !slots.has(key));
+    if (unknown.length > 0 || missing.length > 0) {
+      throw new Error(
+        `Persona ${persona}: an agent binds ${unknown.length > 0 ? `no slot named ${unknown.map((key) => `'${key}'`).join(', ')}` : `no value to ${missing.map((key) => `'${key}'`).join(', ')}`} — every slot of a template takes exactly one host value (ADR-044 D5)`
+      );
+    }
+  }
+
   const constants = guard(() =>
     [...table.entries.values()]
-      .filter((entry) => entry.param === null)
+      .filter((entry) => entry.param === null && entry.slot === null)
       .map((entry) => {
         const folded = folder.foldPersonaEntry(
           entry,
@@ -2839,10 +3230,12 @@ export function effectiveNamedValues(
       current === entry
         ? null
         : {
-            member:
-              current.declaration.value.kind === 'MemberExpression'
-                ? current.declaration.value.property.name
-                : null,
+            member: (() => {
+              const value = constantValue(current.declaration);
+              return value.kind === 'MemberExpression'
+                ? value.property.name
+                : null;
+            })(),
             by: fromOf.get(current) ?? null,
           };
     const boundMember =
@@ -2862,9 +3255,20 @@ export function effectiveNamedValues(
     } satisfies EffectiveParam;
   });
 
+  const effectiveSlots = [...declaredSlots.values()].map(
+    ({ entry, from }): EffectiveSlot => ({
+      name: entry.name,
+      declaration: entry.slot!,
+      from,
+      spec: slotSpec(entry.slot!),
+      value: slots?.get(entry.name) ?? null,
+    })
+  );
+
   return {
     constants,
     params,
+    slots: effectiveSlots,
     problems: folder.problems,
     used: folder.used,
     refold(member) {

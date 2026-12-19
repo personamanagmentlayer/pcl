@@ -14,7 +14,7 @@
  * @module @pcl/cli/commands/session
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { implementationsFrom } from '../../capabilities/analysis-resolver';
@@ -27,7 +27,10 @@ import {
 import { createRuntime, type Runtime } from '../../runtime';
 import type { AIProvider } from '../../runtime/providers';
 import { openCliAudit, recordApproverDeclaration } from '../utils/cli-audit';
+import { openCheckpointStore } from '../utils/checkpoint-store';
+import { openSignatureTrust } from '../utils/signature-trust';
 import { color } from '../utils/colors';
+import { parseDuration } from '../utils/duration';
 import {
   loadDeclaredCapabilities,
   openProjectCapabilities,
@@ -40,13 +43,20 @@ import {
 } from '../utils/terminal-approver';
 import {
   askOnTerminal,
+  BUILTIN_VERIFIER_IDS,
+  buildVerifierRegistry,
   createSdkProvider,
-  loadVerifierConfig,
+  parseNamedProviders,
   parseTierModels,
-  PROVIDER_API_KEY_ENV,
+  describeEnvironment,
+  isProviderName,
+  PROVIDER_TYPE_LIST,
+  readProviderSettings,
   selectProvider,
   type ProviderName,
+  type ProviderSettings,
 } from './run';
+import { readSourceText } from '../../loader/project-file';
 
 export const SESSION_EXIT = {
   OK: 0,
@@ -58,13 +68,19 @@ export const SESSION_EXIT = {
 export interface SessionOptions {
   /** Program to load before the first command. */
   readonly file?: string;
-  /** JSON verifier configuration, as `pcl run` takes it. */
-  readonly verifiers?: string;
+  /** Verifier registrations, repeatable, as `pcl run` takes them. */
+  readonly verifiers?: readonly string[];
   /** `tier=model` mappings, repeatable, as `pcl run` takes them. */
   readonly tiers?: readonly string[];
   /** Provider to attach, for the commands that invoke a model. */
   readonly provider?: string;
   readonly model?: string;
+  /**
+   * Named providers, `<name>=<type>` each (repeatable): see
+   * `parseNamedProviders` in `./run`. Registered at `createRuntime`, so a
+   * name added later (the REPL's `.provider`) requires a new session.
+   */
+  readonly namedProviders?: readonly string[];
   readonly json?: boolean;
   readonly quiet?: boolean;
   /**
@@ -87,6 +103,26 @@ export interface SessionOptions {
    * it.
    */
   readonly allowAgentApproval?: boolean;
+  /**
+   * Keeps `<project>/.pcl/checkpoints` open (`--checkpoints`, ADR-055), so
+   * `/persona snapshot load <runId>` and `/persona session load <name>` can
+   * resume a run another process left unfinished. Off by default, as `pcl
+   * run --checkpoints` is: see `src/cli/utils/checkpoint-store.ts`.
+   */
+  readonly checkpoints?: boolean;
+  /**
+   * How long a checkpoint is kept after its last write (`--checkpoint-
+   * retention`, `<n>ms|s|m|h`). Defaults to 24 hours. Meaningless without
+   * `--checkpoints`.
+   */
+  readonly checkpointRetention?: string;
+  /**
+   * As `pcl run` takes them (`openSignatureTrust`): every persona the
+   * session loads — at start, by `.load`, by `--watch` — must verify.
+   */
+  readonly signatures?: readonly string[];
+  readonly trustedSigners?: readonly string[];
+  readonly requireHybrid?: boolean;
 }
 
 /** What a session reads from its host — injectable, as `pcl run`'s are. */
@@ -98,7 +134,7 @@ export interface SessionDependencies {
   readonly ask?: (question: string, signal: AbortSignal) => Promise<string>;
   readonly createProvider?: (
     name: ProviderName,
-    config: { readonly apiKey: string; readonly model?: string }
+    settings: ProviderSettings
   ) => AIProvider;
   /**
    * The REPL's own input stream and output stream; by default
@@ -148,9 +184,9 @@ async function openSession(
     options.file === undefined ? cwd : dirname(resolve(cwd, options.file));
 
   let verifiers;
-  if (options.verifiers !== undefined) {
+  if (options.verifiers && options.verifiers.length > 0) {
     try {
-      verifiers = loadVerifierConfig(resolve(cwd, options.verifiers));
+      verifiers = buildVerifierRegistry(options.verifiers, cwd);
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -160,6 +196,21 @@ async function openSession(
   if (options.tiers && options.tiers.length > 0) {
     try {
       tierModels = parseTierModels(options.tiers);
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // `--provider-name <name>=<type>` (repeatable), and in a REPL every
+  // `.provider` typed since — both read by `parseNamedProviders` in `./run`.
+  let namedProviders: ReadonlyMap<string, AIProvider> = new Map();
+  if (options.namedProviders && options.namedProviders.length > 0) {
+    try {
+      namedProviders = parseNamedProviders(
+        options.namedProviders,
+        env,
+        deps.createProvider
+      );
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
@@ -185,6 +236,30 @@ async function openSession(
   });
   if ('error' in stores) return { error: stores.error };
 
+  // Where this session's checkpoints live (ADR-055, `--checkpoints`): opened
+  // only when asked, so `/persona snapshot load <runId>` has a store to
+  // resume from — never merely because `.pcl/` exists.
+  let checkpointRetainMs: number | undefined;
+  if (options.checkpointRetention !== undefined) {
+    const parsed = parseDuration(options.checkpointRetention);
+    if (parsed === null) {
+      return {
+        error: `Invalid --checkpoint-retention "${options.checkpointRetention}": expected <n>ms, <n>s, <n>m or <n>h, e.g. 24h`,
+      };
+    }
+    checkpointRetainMs = parsed;
+  }
+  const checkpointsOpened = openCheckpointStore({
+    from: projectDir,
+    env,
+    enabled: options.checkpoints === true,
+    ...(checkpointRetainMs !== undefined
+      ? { retainMs: checkpointRetainMs }
+      : {}),
+    warn: (line) => console.error(color('yellow', line)),
+  });
+  if ('error' in checkpointsOpened) return { error: checkpointsOpened.error };
+
   const project = implementationsFrom(projectDir);
   if (!project.ok) return { error: project.error };
   const auditOpened =
@@ -193,6 +268,8 @@ async function openSession(
     return { error: auditOpened.error };
   }
   const audit = auditOpened?.audit;
+  const signed = openSignatureTrust(options, cwd);
+  if ('error' in signed) return { error: signed.error };
   const approval = terminalApprover({
     interactive:
       deps.interactive ??
@@ -214,8 +291,12 @@ async function openSession(
       ? { allowAgentApproval: true }
       : {}),
     ...(audit !== undefined ? { audit } : {}),
+    ...(signed.trust ?? {}),
     ...(verifiers ? { verifiers } : {}),
     ...(tierModels ? { tierModels } : {}),
+    ...(checkpointsOpened.store !== undefined
+      ? { checkpoints: checkpointsOpened.store }
+      : {}),
     // Always the session's own map, even empty: a file loaded later adds the
     // owner-keyed implementations it declares (ADR-040).
     capabilities,
@@ -224,6 +305,7 @@ async function openSession(
     ...(opened.resolvers.ids().length > 0
       ? { projectResolvers: opened.resolvers }
       : {}),
+    ...(namedProviders.size > 0 ? { providers: namedProviders } : {}),
   });
 
   const provider = await attachProvider(runtime, options, env, deps);
@@ -231,11 +313,15 @@ async function openSession(
 
   const noApprover = 'unavailable' in approval ? approval.unavailable : null;
   if (options.file !== undefined) {
+    // Session startup, before any prompt exists: `.provider` is never a
+    // reachable command here, in either `pcl cmd` or `pcl repl` (a failure
+    // here aborts `replCommand` before its loop starts).
     const loaded = await loadProgram(
       runtime,
       resolve(cwd, options.file),
       noApprover,
-      capabilities
+      capabilities,
+      false
     );
     if (loaded !== null) return { error: loaded };
   }
@@ -276,31 +362,79 @@ async function attachProvider(
       : null;
   }
 
-  const apiKey = env[PROVIDER_API_KEY_ENV[name]]?.trim();
-  if (!apiKey) return null;
-
-  runtime.setDefaultProvider(
-    (deps.createProvider ?? createSdkProvider)(name, {
-      apiKey,
-      ...(options.model ? { model: options.model } : {}),
-    })
-  );
+  // `selectProvider` has already refused an incomplete environment, so this
+  // read cannot come back missing; it is checked rather than asserted.
+  const read = readProviderSettings(name, env, options.model || undefined);
+  if (!read.ok) {
+    return `Provider "${name}" requires ${describeEnvironment(read.missing)}`;
+  }
+  try {
+    runtime.setDefaultProvider(
+      (deps.createProvider ?? createSdkProvider)(name, read.settings)
+    );
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
   return null;
 }
 
-/** The reason a load was refused, with why there is no approver when it needed one. */
-function explainRefusal(message: string, noApprover: string | null): string {
-  return noApprover !== null && message.includes('no approver')
-    ? `${message}\nnote: no approver in this session — ${noApprover}`
-    : message;
+/**
+ * The runtime phrases "no provider is registered at all" as
+ * `createRuntime({ providers: new Map([["anthropic", provider]]) })` — the
+ * only way a library host can supply one. Neither CLI entry point can call
+ * that: it is rewritten here to the command each one actually has. (When
+ * some providers ARE registered but the persona names one that is not, the
+ * runtime instead lists them and never mentions `createRuntime`, so that
+ * message is left as-is — it already names something actionable.)
+ */
+const NO_PROVIDER_REGISTERED_SUFFIX =
+  'No provider is registered: pass them as createRuntime({ providers: new Map([["anthropic", provider]]) }).';
+
+/**
+ * `replInteractive` is true only once the REPL's prompt loop is already
+ * running — the one place `.provider <name> <type>` is a command
+ * that exists and will actually run before the next `.load`. A session that
+ * has not started yet (the initial `--file`, read by both `pcl repl` and
+ * `pcl cmd` before either reaches a prompt) aborts outright on this error
+ * (see `replCommand`), so `.provider` would never run; `--provider-name
+ * <name>=<type>` is the one of the two usable there.
+ */
+function providerSuggestionFor(replInteractive: boolean): string {
+  return replInteractive
+    ? 'No provider is registered. Register one with ".provider <name> <type>", then ".load" again.'
+    : 'No provider is registered. Register one with --provider-name <name>=<type> when starting the session.';
 }
 
-/** Parses, checks and loads a program. Returns an error message, or null. */
+/** The reason a load was refused, with why there is no approver when it needed one. */
+function explainRefusal(
+  message: string,
+  noApprover: string | null,
+  replInteractive: boolean
+): string {
+  const rewritten = message.includes(NO_PROVIDER_REGISTERED_SUFFIX)
+    ? message.replace(
+        NO_PROVIDER_REGISTERED_SUFFIX,
+        providerSuggestionFor(replInteractive)
+      )
+    : message;
+  return noApprover !== null && rewritten.includes('no approver')
+    ? `${rewritten}\nnote: no approver in this session — ${noApprover}`
+    : rewritten;
+}
+
+/**
+ * Parses, checks and loads a program. Returns an error message, or null.
+ *
+ * `replInteractive` must be true only when called from the REPL's prompt
+ * loop (its `.load <path>` command) — never from the session's own startup
+ * (the initial `--file`), which has no prompt yet to type `.provider` into.
+ */
 async function loadProgram(
   runtime: Runtime,
   path: string,
   noApprover: string | null,
-  capabilities: Map<string, CapabilityHandler>
+  capabilities: Map<string, CapabilityHandler>,
+  replInteractive: boolean
 ): Promise<string | null> {
   if (!existsSync(path)) return `File not found: ${path}`;
 
@@ -311,7 +445,7 @@ async function loadProgram(
   }
 
   // `pcl check`'s loader: imports resolved and checked (ADR-037 D8).
-  const loaded = loadProgramFile(path, readFileSync(path, 'utf8'));
+  const loaded = loadProgramFile(path, readSourceText(path));
   const first = firstError(loaded);
   if (first !== null) return first;
 
@@ -328,7 +462,8 @@ async function loadProgram(
   } catch (error) {
     return explainRefusal(
       error instanceof Error ? error.message : String(error),
-      noApprover
+      noApprover,
+      replInteractive
     );
   }
   return null;
@@ -394,11 +529,22 @@ export async function commandCommand(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 const REPL_HELP = `
-  .help         Show this help
-  .exit, .q     Leave
-  .clear        Clear the screen
-  .history      Lines typed in this session
-  .load <file>  Load a PCL program into the session
+  .help                    Show this help
+  .exit, .q                Leave
+  .clear                   Clear the screen
+  .history                 Lines typed in this session
+  .examples                List example PCL files this session can .load
+  .load <file>             Load a PCL program into the session
+  .provider <name> <type>  Register a named provider (from its environment)
+                           before the first .load, for a persona or a
+                           providers { } block that declares provider "<name>";
+                           <type> is one of anthropic, openai, gemini,
+                           mistral, deepseek, groq, cohere, azure, bedrock,
+                           ollama
+  .verifier <id> builtin[:<args>]
+                           Register a builtin verifier before the first
+                           .load, for a persona's verify { } block; <id> is
+                           one of output.no-secrets, output.tool-allowlist
 
 A line starting with /, @, + or - is a command; write "/persona help" for the
 list. Anything else is PCL source, parsed and loaded into the session.
@@ -418,6 +564,10 @@ export function printRefusedReload(reason: {
 }): void {
   console.log(
     color('red', `✗ not reloaded (${reason.stage}): ${reason.message}`)
+  );
+  // A refused reload swaps nothing (ADR-066 D7): say which version answers.
+  console.log(
+    color('dim', '  The session keeps running the version it loaded last.')
   );
   if (reason.message.includes('is locked')) {
     console.log(
@@ -462,15 +612,20 @@ export async function replCommand(
   // answer would also arrive as the next line typed at `pcl>`.
   let ask: (question: string, signal: AbortSignal) => Promise<string> =
     deps.ask ?? askOnTerminal;
-  const session = await openSession(options, {
+  const sessionDeps = (): SessionDependencies => ({
     ...deps,
     ask: (question, signal) => ask(question, signal),
   });
+  let session = await openSession(options, sessionDeps());
   if ('error' in session) {
     console.error(color('red', session.error));
     return SESSION_EXIT.USAGE;
   }
-  const runtime = session.runtime;
+  let runtime = session.runtime;
+  // `.provider` grows this before the first `.load`; see `registerNamedProvider`.
+  const providerSpecs: string[] = [...(options.namedProviders ?? [])];
+  // `.verifier` grows this before the first `.load`; see `registerBuiltinVerifier`.
+  const verifierSpecs: string[] = [...(options.verifiers ?? [])];
 
   if (!options.quiet) {
     console.log(
@@ -552,6 +707,56 @@ export async function replCommand(
 
     if (line === '.exit' || line === '.quit' || line === '.q') break;
 
+    if (line.startsWith('.provider ')) {
+      try {
+        const reopened = await registerNamedProvider(
+          line,
+          options,
+          sessionDeps(),
+          session,
+          providerSpecs
+        );
+        if (reopened !== null) {
+          session = reopened;
+          runtime = reopened.runtime;
+        }
+      } catch (error) {
+        console.log(
+          color(
+            'red',
+            `✗ ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
+      }
+      rl.prompt();
+      continue;
+    }
+
+    if (line.startsWith('.verifier ')) {
+      try {
+        const reopened = await registerBuiltinVerifier(
+          line,
+          options,
+          sessionDeps(),
+          session,
+          verifierSpecs
+        );
+        if (reopened !== null) {
+          session = reopened;
+          runtime = reopened.runtime;
+        }
+      } catch (error) {
+        console.log(
+          color(
+            'red',
+            `✗ ${error instanceof Error ? error.message : String(error)}`
+          )
+        );
+      }
+      rl.prompt();
+      continue;
+    }
+
     try {
       await handle(runtime, line, history, session);
     } catch (error) {
@@ -569,6 +774,203 @@ export async function replCommand(
   reloader?.stop();
   if (!options.quiet) console.log(color('dim', 'Goodbye.'));
   return SESSION_EXIT.OK;
+}
+
+/**
+ * `.provider <name> <type>`: registers a named provider by
+ * rebuilding the session with it added to `namedProviders` (ADR-011 — see
+ * `parseNamedProviders`). `createRuntime({ providers })` is read once, at
+ * construction, with no public way to add to it afterwards, so "registering
+ * a provider" from a running REPL means reopening the session rather than
+ * mutating the runtime in place.
+ *
+ * That reopen is refused — rather than attempted and left half-done — in
+ * every case it would lose or duplicate something real: a program already
+ * loaded (its personas, and the capabilities and stores `.load` opened for
+ * them, would vanish), `--watch` (the hot reloader is bound to the old
+ * runtime instance and would be orphaned), and `--audit` (reopening would
+ * create a second `AuditLog` over the same sealed, hash-chained directory,
+ * which this module has no way to merge back into one chain).
+ *
+ * Returns the new session on success (the caller swaps it in), or null —
+ * already reported on the console — when nothing changed.
+ */
+async function registerNamedProvider(
+  line: string,
+  options: SessionOptions,
+  deps: SessionDependencies,
+  current: OpenedSession,
+  providerSpecs: string[]
+): Promise<OpenedSession | null> {
+  const args = line
+    .slice('.provider '.length)
+    .trim()
+    .split(/\s+/)
+    .filter((arg) => arg.length > 0);
+  if (args.length !== 2) {
+    console.log(color('red', 'Usage: .provider <name> <type>'));
+    return null;
+  }
+  const [name, type] = args as [string, string];
+  if (!isProviderName(type)) {
+    console.log(
+      color('red', `✗ "${type}" is not one of ${PROVIDER_TYPE_LIST}`)
+    );
+    return null;
+  }
+  if (current.runtime.getAllPersonas().length > 0) {
+    console.log(
+      color(
+        'red',
+        '✗ a program is already loaded; .provider only registers a provider before the first .load. Start a new session with --provider-name <name>=<type>, or type .provider first.'
+      )
+    );
+    return null;
+  }
+  if (options.watch) {
+    console.log(
+      color(
+        'red',
+        '✗ this session watches a file (--watch): the file loads automatically at startup, before any command can run, so .provider never runs in time for it. Start the session with --provider-name <name>=<type> instead.'
+      )
+    );
+    return null;
+  }
+  if (options.audit !== undefined) {
+    console.log(
+      color(
+        'red',
+        '✗ this session writes an audit log (--audit): reopening it here would start a second log over the same directory. Start the session with --provider-name <name>=<type> instead.'
+      )
+    );
+    return null;
+  }
+  if (providerSpecs.some((spec) => spec.startsWith(`${name}=`))) {
+    console.log(color('red', `✗ provider "${name}" is already registered`));
+    return null;
+  }
+  const env = deps.env ?? process.env;
+  const read = readProviderSettings(type, env);
+  if (!read.ok) {
+    console.log(
+      color(
+        'red',
+        `✗ .provider ${name} ${type} requires ${describeEnvironment(read.missing)}`
+      )
+    );
+    return null;
+  }
+
+  const nextSpecs = [...providerSpecs, `${name}=${type}`];
+  const reopened = await openSession(
+    { ...options, namedProviders: nextSpecs },
+    deps
+  );
+  if ('error' in reopened) {
+    console.log(color('red', `✗ ${reopened.error}`));
+    return null;
+  }
+  providerSpecs.push(`${name}=${type}`);
+  console.log(color('green', `✓ provider "${name}" registered (${type})`));
+  return reopened;
+}
+
+/**
+ * `.verifier <id> builtin[:<args>]`: registers one of {@link
+ * BUILTIN_VERIFIER_IDS} by rebuilding the session with it added to
+ * `verifierSpecs`, for the same reason `.provider` reopens rather than
+ * mutates (ADR-005, ADR-011): `createRuntime({ verifiers })` is read once,
+ * at construction.
+ *
+ * Refused under the same conditions as `.provider` — a program already
+ * loaded, `--watch`, `--audit` — because reopening would lose or duplicate
+ * something real. Only a builtin may be registered this way; a `process` or
+ * `container` verifier needs its JSON configuration file named with
+ * `--verifiers <path>` at session startup.
+ */
+async function registerBuiltinVerifier(
+  line: string,
+  options: SessionOptions,
+  deps: SessionDependencies,
+  current: OpenedSession,
+  verifierSpecs: string[]
+): Promise<OpenedSession | null> {
+  const rest = line.slice('.verifier '.length).trim();
+  const splitAt = rest.indexOf(' ');
+  const id = splitAt < 0 ? rest : rest.slice(0, splitAt).trim();
+  const builtinSpec = splitAt < 0 ? '' : rest.slice(splitAt + 1).trim();
+  if (id === '' || builtinSpec === '') {
+    console.log(
+      color(
+        'red',
+        'Usage: .verifier <id> builtin[:<args>], e.g. .verifier output.no-secrets builtin'
+      )
+    );
+    return null;
+  }
+  if (builtinSpec !== 'builtin' && !builtinSpec.startsWith('builtin:')) {
+    console.log(
+      color(
+        'red',
+        `✗ "${builtinSpec}" must be "builtin" or "builtin:<args>" — only a builtin verifier can be registered from a running REPL. A process or container verifier needs --verifiers <path> at session startup.`
+      )
+    );
+    return null;
+  }
+  if (!(BUILTIN_VERIFIER_IDS as readonly string[]).includes(id)) {
+    console.log(
+      color(
+        'red',
+        `✗ "${id}" is not a builtin verifier: expected one of ${BUILTIN_VERIFIER_IDS.join(', ')}`
+      )
+    );
+    return null;
+  }
+  if (current.runtime.getAllPersonas().length > 0) {
+    console.log(
+      color(
+        'red',
+        '✗ a program is already loaded; .verifier only registers a verifier before the first .load. Start a new session with --verifiers <id>=builtin[:<args>], or type .verifier first.'
+      )
+    );
+    return null;
+  }
+  if (options.watch) {
+    console.log(
+      color(
+        'red',
+        '✗ this session watches a file (--watch): the file loads automatically at startup, before any command can run, so .verifier never runs in time for it. Start the session with --verifiers <id>=builtin[:<args>] instead.'
+      )
+    );
+    return null;
+  }
+  if (options.audit !== undefined) {
+    console.log(
+      color(
+        'red',
+        '✗ this session writes an audit log (--audit): reopening it here would start a second log over the same directory. Start the session with --verifiers <id>=builtin[:<args>] instead.'
+      )
+    );
+    return null;
+  }
+  if (verifierSpecs.some((spec) => spec.startsWith(`${id}=`))) {
+    console.log(color('red', `✗ verifier "${id}" is already registered`));
+    return null;
+  }
+
+  const spec = `${id}=${builtinSpec}`;
+  const nextSpecs = [...verifierSpecs, spec];
+  const reopened = await openSession(
+    { ...options, verifiers: nextSpecs },
+    deps
+  );
+  if ('error' in reopened) {
+    console.log(color('red', `✗ ${reopened.error}`));
+    return null;
+  }
+  verifierSpecs.push(spec);
+  console.log(color('green', `✓ verifier "${id}" registered (${builtinSpec})`));
+  return reopened;
 }
 
 /** One line of a session: a meta command, a command, or PCL source. */
@@ -592,12 +994,40 @@ async function handle(
     );
     return;
   }
+  if (line === '.examples') {
+    const { listExamples } = await import('./examples.js');
+    const found = listExamples(process.cwd());
+    if (found === null) {
+      console.log(
+        color(
+          'red',
+          '✗ no examples directory found (neither examples/ nor docs/examples/ exists here)'
+        )
+      );
+      return;
+    }
+    if (found.entries.length === 0) {
+      console.log(color('dim', `No example files under ${found.dir}.`));
+      return;
+    }
+    console.log(color('dim', `Examples under ${found.dir}:`));
+    for (const entry of found.entries) {
+      console.log(
+        `  ${color('cyan', entry.path)}  ${color('dim', entry.description)}`
+      );
+    }
+    console.log(color('dim', 'Load one with ".load <path>".'));
+    return;
+  }
   if (line.startsWith('.load ')) {
+    // The REPL's prompt loop is already running: `.provider` is a command
+    // that exists and will run before the next `.load`.
     const error = await loadProgram(
       runtime,
       resolve(process.cwd(), line.slice('.load '.length).trim()),
       session.noApprover,
-      session.capabilities
+      session.capabilities,
+      true
     );
     console.log(
       error === null ? color('green', '✓ loaded') : color('red', `✗ ${error}`)
@@ -660,9 +1090,12 @@ async function loadSource(
   try {
     runtime.load(loaded.program);
   } catch (error) {
+    // Only reachable from the REPL's prompt loop (a line typed directly at
+    // `pcl>`): `.provider` is a reachable command here.
     return explainRefusal(
       error instanceof Error ? error.message : String(error),
-      noApprover
+      noApprover,
+      true
     );
   }
   return null;

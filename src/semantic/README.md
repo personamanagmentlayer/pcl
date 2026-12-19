@@ -25,6 +25,7 @@ Third compiler phase: semantic analysis. Walks the AST, resolves names and scope
 | `index.ts`              | 6312  | `Type` class hierarchy and `TypeChecker`; `SymbolTable`/`Scope`/`Symbol`; `SemanticAnalyzer` (the bulk of the file — persona/team/workflow/skill validation, constraint-field tracking, diagnostics emission).                                                                                                                                                                                   |
 | `aral-persona.ts`       | 658   | ARAL section/discriminator/enum tables; `extractAralEnforcement` (reads a persona's declared `verify`/tool-policy constraints into a structured `AralEnforcement`); `unreadableAppliedKeys` and `aralKeyStatus` (the applied/published/carried classification itself).                                                                                                                           |
 | `imperative-surface.ts` | 300   | ADR-025 D2: `findImperativeConstructs` walks every node of a program and returns each outermost construct the grammar parses and nothing consumes (`try`, `if`/`for` statements, functions, assignments, ternaries, index access, `let`…) with its span, reason and declarative replacement; `isRefusedImperative` lets inference and the workflow-condition check skip what is already refused. |
+| `loop-iterable.ts`      | 195   | `loop … for` against a workflow's declared input: `loopsFedByWorkflowInput` (the `for` loops whose incoming value is the run's checked input, following the executor's data flow), `iterableType` / `iterableSource` (the type and text of `input`, `result` or a field chain, read on the shared `InputType` of `workflowInputReader`), `admitsList`. Consumed by `checkForIterable` (`E_TYPE_001`).                     |
 
 ## Declared but unconsumed
 
@@ -36,7 +37,7 @@ None at the export level (checked 2026-10-11) — every exported type and functi
 
 ## Tests
 
-`tests/semantic/*`: `imperative-surface-refused.test.ts`, `aral-persona.test.ts`, `aral-unreadable-keys.test.ts`, `constraint-binding.test.ts`, `constraint-verification.test.ts`, `declared-capabilities.test.ts`, `governed-workflows.test.ts`, `loop-control.test.ts`, `persona-contract.test.ts`, `persona-inheritance.test.ts`, `persona-properties.test.ts`, `persona-providers.test.ts`, `semantic-edge-cases.test.ts`, `team-diagnostics.test.ts`, `workflow-iteration-bounds.test.ts`, `workflow-loop-diagnostics.test.ts`.
+`tests/semantic/*`: `imperative-surface-refused.test.ts`, `aral-persona.test.ts`, `aral-unreadable-keys.test.ts`, `constraint-binding.test.ts`, `constraint-verification.test.ts`, `declared-capabilities.test.ts`, `governed-workflows.test.ts`, `loop-control.test.ts`, `persona-contract.test.ts`, `persona-inheritance.test.ts`, `persona-properties.test.ts`, `persona-providers.test.ts`, `semantic-edge-cases.test.ts`, `team-diagnostics.test.ts`, `workflow-iteration-bounds.test.ts`, `workflow-loop-diagnostics.test.ts`, `workflow-for-input-and-composition-cycles.test.ts`.
 
 ## Invariants and gotchas
 

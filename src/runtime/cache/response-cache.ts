@@ -33,6 +33,8 @@ import type { CacheConfig, CacheEntry, CacheStats } from './types.js';
 export class ResponseCache<T> {
   private readonly entries = new Map<string, CacheEntry<T>>();
   private stats: CacheStats = { hits: 0, misses: 0, totalEntries: 0 };
+  /** Ordinal of the next entry stored: what a hit is reported by. */
+  private nextOrdinal = 1;
 
   constructor(
     private readonly config: CacheConfig,
@@ -43,8 +45,13 @@ export class ResponseCache<T> {
     }
   }
 
-  /** The cached value for this exact key, or null. Expired entries are deleted. */
-  get(key: string): { readonly value: T; readonly ageMs: number } | null {
+  /**
+   * The cached value for this exact key, its age and its ordinal, or null.
+   * Expired entries are deleted.
+   */
+  get(
+    key: string
+  ): { readonly value: T; readonly ageMs: number; readonly ordinal: number } | null {
     const entry = this.entries.get(key);
     if (entry === undefined) {
       this.stats.misses++;
@@ -62,12 +69,17 @@ export class ResponseCache<T> {
     this.entries.delete(key);
     this.entries.set(key, entry);
     this.stats.hits++;
-    return { value: entry.value, ageMs: age };
+    return { value: entry.value, ageMs: age, ordinal: entry.ordinal };
   }
 
   set(key: string, value: T): void {
     this.entries.delete(key);
-    this.entries.set(key, { key, value, storedAt: this.now() });
+    this.entries.set(key, {
+      key,
+      value,
+      storedAt: this.now(),
+      ordinal: this.nextOrdinal++,
+    });
     while (this.entries.size > this.config.maxEntries) {
       const oldest = this.entries.keys().next().value as string;
       this.entries.delete(oldest);

@@ -1345,6 +1345,30 @@ describe('the tables', () => {
     expect(registries).toContainEqual({ name: 'artifacts', entries: 0 });
   });
 
+  it('teams.primary is the effective lead, and primarySource says where it comes from (ADR-050 D1)', async () => {
+    const runtime = build(`
+persona Auditor { intent: "a" }
+persona Critic { intent: "c" }
+team Derived { members: [Auditor, Critic] conflict: Critic > Auditor }
+team Listed { members: [Auditor, Critic] }
+team Declared { members: [Auditor, Critic] primary: Auditor }
+team NoLead { members: [Auditor, Critic] merge: consensus }
+`);
+    expect(
+      rows(
+        await run(
+          runtime,
+          'select name, primary, primarySource from teams order by name'
+        )
+      )
+    ).toEqual([
+      { name: 'Declared', primary: 'Auditor', primarySource: 'declared' },
+      { name: 'Derived', primary: 'Critic', primarySource: 'conflict' },
+      { name: 'Listed', primary: 'Auditor', primarySource: 'members' },
+      { name: 'NoLead', primary: null, primarySource: null },
+    ]);
+  });
+
   it('sees a persona contract without reading any content', async () => {
     const verifiers = new VerifierRegistry([
       {
@@ -1416,7 +1440,10 @@ persona Plain { intent: "chat" }
   it('artifacts: the configured registry, metadata only, sorted by id', async () => {
     const backend = new MemoryBackend();
     await backend.connect();
-    const registry = new RegistryManager({ backend });
+    const registry = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
     for (const name of ['Second', 'First']) {
       const created = await registry.create({
         type: ArtifactType.PERSONA,
@@ -1481,7 +1508,10 @@ persona Plain { intent: "chat" }
   it('every table produces exactly its declared columns, with their types', async () => {
     const backend = new MemoryBackend();
     await backend.connect();
-    const registry = new RegistryManager({ backend });
+    const registry = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
     await registry.create({
       type: ArtifactType.PERSONA,
       metadata: { name: 'A', version: '1.0.0', tags: [] },

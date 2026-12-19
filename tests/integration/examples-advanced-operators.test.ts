@@ -15,6 +15,8 @@ import type * as AST from '../../src/ast';
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import { ErrorCode, WORKFLOW_ITERATION_LIMITS } from '../../src/types';
+import { createRuntime } from '../../src/runtime';
+import { ScriptedProvider } from '../../src/eval/scripted-provider';
 
 const EXAMPLE = fileURLToPath(
   new URL('../../examples/workflows/advanced-operators.pcl', import.meta.url)
@@ -90,6 +92,49 @@ describe('examples/workflows/advanced-operators.pcl', () => {
     ];
     expect(
       analysis.value.errors.filter((e) => boundCodes.includes(e.code))
+    ).toEqual([]);
+    // Nor any other: an `output:` no value can be checked against included.
+    expect(analysis.value.errors.map((e) => e.code)).toEqual([]);
+  });
+
+  it('runs every workflow to a result of its declared output:', async () => {
+    // Compiling is not enough: `output:` is checked at run time, and four
+    // workflows here declared a String while their steps returned a list.
+    const workflows = program.statements.filter(
+      (s): s is AST.WorkflowDeclaration => s.kind === 'WorkflowDeclaration'
+    );
+    expect(workflows).toHaveLength(42);
+    const turns = Array.from({ length: 400 }, () => ({ content: 'ok' }));
+    const outcomes: Record<string, string> = {};
+    for (const workflow of workflows) {
+      const runtime = createRuntime();
+      runtime.setDefaultProvider(
+        new ScriptedProvider({
+          // `loop SearchNextBatch until isEmpty(result)` stops on an empty batch.
+          script: { '*': turns, SearchNextBatch: [{ content: '' }] },
+        })
+      );
+      runtime.load(program);
+      for (const persona of runtime.getAllPersonas()) {
+        runtime.activate(persona.getState().name);
+      }
+      const background: string[] = [];
+      runtime.on((event) => {
+        if (event.type === 'error') background.push(event.error.message);
+      });
+      const input =
+        workflow.id.name === 'FilterWithContinue' ? ['a', 'b'] : 'data';
+      const run = await runtime.runWorkflow(workflow.id.name, input, {
+        awaitBackground: true,
+      });
+      outcomes[workflow.id.name] = run.ok
+        ? background.length === 0
+          ? 'ok'
+          : `background: ${background.join('; ')}`
+        : `${(run.error as { code?: string }).code}: ${run.error.message}`;
+    }
+    expect(
+      Object.entries(outcomes).filter(([, outcome]) => outcome !== 'ok')
     ).toEqual([]);
   });
 });

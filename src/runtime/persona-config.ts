@@ -27,7 +27,21 @@ import {
 } from '../compose/named-values';
 import { expressionToSource } from '../loader/expression-source';
 import {
+  canonicalField,
+  comparisonRefusal,
+  settingNumber,
+  settingWord,
+  judgeComparison,
+  ownComparisonOf,
+  preconditionOf,
+  preconditionProblem,
+  type ComparisonConstraint,
+} from '../compose/setting-comparisons';
+import {
   CAPABILITY_ROUND_LIMITS,
+  canonicalPersonaProperty,
+  isModelId,
+  MODEL_ID_MAX_LENGTH,
   PERSONA_TIERS,
   type ContextSize,
   type Depth,
@@ -40,6 +54,8 @@ import type {
   EffectivePersona,
   EffectiveRequire,
 } from '../compose/persona-inheritance';
+import { fragmentToolRefusal } from '../semantic/aral-persona';
+import { readRetrieval } from '../compose/retrieval';
 import { WorkflowConfigurationError } from './workflow/errors';
 import type {
   FoldedProperty,
@@ -49,6 +65,49 @@ import type {
   PersonaContractBinding,
   SkillFragment,
 } from './index';
+
+/**
+ * What a persona that leaves a setting unsaid runs with. Applied by the
+ * persona instance and by the prompt target alike (ADR-045 D2): the compiled
+ * prompt states the same defaults the executed one does.
+ */
+export const DEFAULT_PERSONA_CONFIG: PersonaConfig = {
+  intent: '',
+  tone: 'formal',
+  depth: 'standard',
+  verbosity: 'normal',
+  outputFormat: 'prose',
+  language: null,
+  contextSize: 'standard',
+  maxTokens: 4096,
+  temperature: 0.7,
+  skills: [],
+  constraints: [],
+  comparisons: [],
+  manifestPolicy: null,
+  tags: [],
+  tier: null,
+  model: null,
+  promptCache: false,
+  capabilityRounds: null,
+  verify: [],
+  composedFrom: [],
+  inheritedFrom: [],
+  fragmentInstructions: [],
+  onViolation: { kind: 'fail' },
+  onStream: 'auto',
+  access: null,
+  lock: null,
+  approvals: null,
+  retrieval: null,
+};
+
+/** A configuration with every unsaid setting at its default. */
+export function withPersonaDefaults(
+  config: Partial<PersonaConfig>
+): PersonaConfig {
+  return { ...DEFAULT_PERSONA_CONFIG, ...config };
+}
 
 /**
  * Reads a `constraints { }` block, whether it sits in a persona or in a skill.
@@ -84,14 +143,35 @@ export function constraintsFromBlock(
   return constraints;
 }
 
+/**
+ * Refuses a `skill X from "…"` the loader never read (ADR-053 D5). Its body
+ * is empty as parsed: composed, it would be a fragment that adds nothing
+ * while the file says it adds a skill — so every consumer that composes a
+ * fragment (`Runtime.load`, the prompt, TypeScript and Markdown targets)
+ * fails closed here instead.
+ */
+export function assertSkillSourceResolved(
+  decl: AST.SkillDeclaration,
+  name: string = decl.id.name
+): void {
+  if (decl.source && decl.source.file === null) {
+    throw new WorkflowConfigurationError(
+      `Skill "${name}" still reads "${decl.source.specifier.value}": nothing has read that SKILL.md. ` +
+        'Load the program loadProgramFile() returns, which resolves skill references inside the project, rather than a parsed file (ADR-053).'
+    );
+  }
+}
+
 /** Reads a skill declaration as the fragment `requires(...)` will compose. */
 export function fragmentFromDeclaration(
   decl: AST.SkillDeclaration,
   name: string
 ): SkillFragment {
+  assertSkillSourceResolved(decl, name);
   let instructions: string | null = null;
   const items: string[] = [];
   const constraints: PersonaConstraint[] = [];
+  const preconditions: ComparisonConstraint[] = [];
   const verify: PersonaContractBinding[] = [];
   const tools: string[] = [];
 
@@ -111,6 +191,7 @@ export function fragmentFromDeclaration(
         break;
       case 'ConstraintBlock':
         constraints.push(...constraintsFromBlock(member, name));
+        preconditions.push(...preconditionsFromBlock(member, name));
         break;
       case 'PersonaVerifyDeclaration':
         verify.push(
@@ -124,7 +205,45 @@ export function fragmentFromDeclaration(
     }
   }
 
-  return { name, instructions, items, constraints, verify, tools };
+  return {
+    name,
+    instructions,
+    items,
+    constraints,
+    preconditions,
+    verify,
+    tools,
+  };
+}
+
+/**
+ * A skill's comparisons, as the preconditions it places on every persona that
+ * composes it (ADR-046 D1). One the analyzer refuses (E_TYPE_004, E_SEMANTIC_007,
+ * E_SEMANTIC_160) is refused here too: a runtime can be handed an AST that
+ * never went through it, and a precondition dropped at load is no precondition.
+ */
+function preconditionsFromBlock(
+  block: AST.ConstraintBlock,
+  skill: string
+): ComparisonConstraint[] {
+  const out: ComparisonConstraint[] = [];
+  for (const item of block.items) {
+    if (item.kind !== 'ExprConstraint') continue;
+    const problem = preconditionProblem(item);
+    if (problem !== null) {
+      const code =
+        problem.kind === 'field'
+          ? 'E_TYPE_004'
+          : problem.kind === 'operator' || problem.kind === 'bound'
+            ? 'E_SEMANTIC_160'
+            : 'E_SEMANTIC_007';
+      throw new WorkflowConfigurationError(
+        `Skill "${skill}": the comparison on ${item.field.name} is not a precondition a persona can be held to (${problem.kind}, ${code}). Run \`pcl check\` on the file for the diagnostic and its fix.`
+      );
+    }
+    out.push(preconditionOf(item, skill)!);
+  }
+  return out;
 }
 
 type MutableConfig = {
@@ -154,7 +273,7 @@ export function declaredPersonaConfig(
   if (effective.constants.length > 0) {
     config.constants = effective.constants.map((constant) => ({
       name: constant.name,
-      value: constant.value === null ? '' : expressionToSource(constant.value),
+      value: shownConstant(constant.declaration, constant.value),
       from: constant.from,
     }));
   }
@@ -165,6 +284,12 @@ export function declaredPersonaConfig(
   config.lock = effective.lock;
   // What needs a human (ADR-031), narrowed across the ancestry.
   config.approvals = effective.approvals;
+  // The retrieval the effective persona runs (ADR-066 D6): an own block, or
+  // the nearest ancestor's. An unreadable one is null here and refused at
+  // load (`Runtime.load`), as the analyzer refuses it (E_SEMANTIC_190).
+  config.retrieval = readRetrieval(
+    effective.members.map((entry) => entry.member)
+  ).settings;
   // Narrowed across the ancestry by the one resolution the analyzer and the
   // targets also call (ADR-015 D8).
   config.access = effective.access;
@@ -198,6 +323,14 @@ export function declaredPersonaConfig(
         config.constraints = [
           ...(config.constraints ?? []),
           ...constraintsFromBlock(member as AST.ConstraintBlock, entry.from),
+        ];
+        config.comparisons = [
+          ...(config.comparisons ?? []),
+          ...(member as AST.ConstraintBlock).items.flatMap((item) => {
+            if (item.kind !== 'ExprConstraint') return [];
+            const comparison = ownComparisonOf(item, entry.from);
+            return comparison === null ? [] : [comparison];
+          }),
         ];
         break;
 
@@ -271,6 +404,23 @@ export function declaredPersonaConfig(
 }
 
 /** Every effective property folded from named values, with its bindings. */
+/**
+ * A constant as `explain` states it: its value as PCL source, or — for a
+ * text read from a file (ADR-066 D7) — the file, its length and its digest,
+ * never the text itself, which may be 256 KiB.
+ */
+function shownConstant(
+  declaration: AST.ConstDeclaration,
+  value: AST.Expression | null
+): string {
+  const source = declaration.source;
+  if (source !== null) {
+    const length = value?.kind === 'StringLiteral' ? value.value.length : 0;
+    return `text of ${source.file ?? source.specifier.value} (${length} characters, sha256 ${(source.digest ?? '').slice(0, 12)}…)`;
+  }
+  return value === null ? '' : expressionToSource(value);
+}
+
 function foldedProperties(effective: EffectivePersona): FoldedProperty[] {
   const out: FoldedProperty[] = [];
   for (const entry of effective.members) {
@@ -294,7 +444,7 @@ function foldedProperties(effective: EffectivePersona): FoldedProperty[] {
       source: expressionToSource(trace.source),
       bindings: trace.uses.map(
         (use) =>
-          `${use.name} = ${expressionToSource(use.value)} (${use.from ?? (use.key.includes('::') ? use.key.slice(0, use.key.lastIndexOf('::')) : 'file')})`
+          `${use.name} = ${use.declaration.kind === 'ConstDeclaration' ? shownConstant(use.declaration, use.value) : expressionToSource(use.value)} (${use.from ?? (use.key.includes('::') ? use.key.slice(0, use.key.lastIndexOf('::')) : 'file')})`
       ),
     });
   }
@@ -321,18 +471,21 @@ function applyProperty(
   // A vocabulary word is written bare or quoted, and the analyzer accepts
   // both (`checkEnumProperty`); a constant read there folds to the quoted
   // form. Reading the bare form only dropped `tone: "formal"` in silence.
-  const word =
-    value?.kind === 'Identifier'
-      ? (value as AST.Identifier).name
-      : value?.kind === 'StringLiteral'
-        ? (value as AST.StringLiteral).value
-        : null;
-  const number =
-    value?.kind === 'NumberLiteral' ? (value as AST.NumberLiteral).value : null;
+  // Read by the same two functions a comparison judges the value with
+  // (ADR-046 D7): what is applied is what was judged.
+  const word = settingWord(value);
+  const number = settingNumber(value);
 
-  switch (prop.name.name) {
+  // On the canonical name (ADR-048 D1): `instructions` is `intent`, and an
+  // alias the analyzer accepts is never one this reader ignores.
+  switch (canonicalPersonaProperty(prop.name.name)) {
     case 'intent':
       if (value?.kind === 'StringLiteral') config.intent = word!;
+      return;
+    case 'model':
+      // Applied (ADR-048 D2): the id reaches every request through
+      // `buildRequest`, after the provider's ownership check.
+      config.model = checkedModel(decl, value);
       return;
     case 'tone':
       if (word !== null) config.tone = word as Tone;
@@ -347,14 +500,12 @@ function applyProperty(
       if (word !== null) config.contextSize = word as ContextSize;
       return;
     case 'output_format':
-    case 'outputFormat':
       if (word !== null) config.outputFormat = word as OutputFormat;
       return;
     case 'temperature':
       if (number !== null) config.temperature = number;
       return;
     case 'max_tokens':
-    case 'maxTokens':
       if (number !== null) config.maxTokens = number;
       return;
     case 'prompt_cache':
@@ -366,11 +517,30 @@ function applyProperty(
       config.tier = checkedTier(decl, value);
       return;
     case 'max_capability_rounds':
-    case 'maxCapabilityRounds':
       if (number !== null)
         config.capabilityRounds = checkedRounds(decl, number);
       return;
   }
+}
+
+/**
+ * A declared model id, re-checked here because a runtime can be handed an AST
+ * that never went through the analyzer (`E_SEMANTIC_161`): a string known at
+ * load, of the closed form — it reaches a request, the audit trail and
+ * `explain`, so no space, quote, control character or line break gets there.
+ */
+function checkedModel(
+  decl: AST.PersonaDeclaration,
+  value: AST.Expression | null
+): string {
+  const id =
+    value?.kind === 'StringLiteral' ? (value as AST.StringLiteral).value : null;
+  if (id === null || !isModelId(id)) {
+    throw new WorkflowConfigurationError(
+      `Persona ${decl.id.name}: model must be a string of at most ${MODEL_ID_MAX_LENGTH} characters, a letter or digit then letters, digits and . _ : / @ -, e.g. model: "claude-sonnet-4-5" (E_SEMANTIC_161)`
+    );
+  }
+  return id;
 }
 
 function checkedTier(
@@ -457,12 +627,15 @@ export function composeFragments(
   effective: EffectivePersona,
   fragments: FragmentSource
 ): Partial<PersonaConfig> {
-  if (effective.requires.length === 0) return config;
+  if (effective.requires.length === 0) {
+    return withJudgedComparisons(personaName, config, effective);
+  }
 
   const composedFrom: string[] = [];
   const fragmentInstructions: FragmentInstruction[] = [];
   const skills: string[] = [...(config.skills ?? [])];
   const constraints: PersonaConstraint[] = [...(config.constraints ?? [])];
+  const comparisons: ComparisonConstraint[] = [...(config.comparisons ?? [])];
   const bindings = new Map<string, PersonaContractBinding>();
   for (const own of config.verify ?? []) {
     bindings.set(own.name, { ...own, from: own.from ?? null });
@@ -482,7 +655,7 @@ export function composeFragments(
       // persona composed of nothing, reported as composed.
       const known = fragments.known();
       throw new WorkflowConfigurationError(
-        `Persona "${personaName}" requires skill "${name}", which is not declared in the program and was not supplied as RuntimeConfig.skills. ` +
+        `Persona "${personaName}" requires skill "${name}", which the program does not declare: declare skill ${name} { … }, or skill ${name} from "<installed-name>" for a SKILL.md (ADR-053). ` +
           (known.length > 0
             ? `Available fragments: ${known.join(', ')}.`
             : 'No skill fragment is available.')
@@ -509,6 +682,18 @@ export function composeFragments(
         from: fragment.name,
       }))
     );
+    // A precondition travels with the path that attached it (ADR-046 D4):
+    // `via` names the ancestor whose `requires(...)` brought the skill in.
+    // Each was checked when the fragment was read (`preconditionsFromBlock`).
+    for (const precondition of fragment.preconditions) {
+      comparisons.push({
+        field: canonicalField(precondition.field),
+        op: precondition.op,
+        value: precondition.value,
+        skill: fragment.name,
+        via: entry.from,
+      });
+    }
 
     for (const binding of fragment.verify) {
       const existing = bindings.get(binding.name);
@@ -525,14 +710,51 @@ export function composeFragments(
     assertFragmentToolsAllowed(personaName, fragment, config);
   }
 
-  return {
-    ...config,
-    skills,
-    constraints,
-    verify: [...bindings.values()],
-    composedFrom,
-    fragmentInstructions,
-  };
+  return withJudgedComparisons(
+    personaName,
+    {
+      ...config,
+      skills,
+      constraints,
+      comparisons,
+      verify: [...bindings.values()],
+      composedFrom,
+      fragmentInstructions,
+    },
+    effective
+  );
+}
+
+/**
+ * Every comparison the persona runs under, judged at its effective value —
+ * its own, its ancestors', and each composed skill's precondition on it, once
+ * per variant since each variant is resolved and composed on its own (ADR-046
+ * D3, D7). Shared by `Runtime.load`, a hot swap and the targets, because all
+ * three build a persona through here.
+ *
+ * A persona's own comparison on a declared value that is not a constant
+ * (`max_tokens: 4000 + 4000`, which the runtime does not apply) cannot be
+ * judged here — the analyzer's E_SEMANTIC_014 — and is carried all the same:
+ * its bound is a literal, so every value set at run time (`configure`, a
+ * carried session setting, a snapshot restore) is judged against it. A
+ * skill's precondition in that case was refused above (D5).
+ */
+function withJudgedComparisons(
+  personaName: string,
+  config: Partial<PersonaConfig>,
+  effective: EffectivePersona
+): Partial<PersonaConfig> {
+  if (config.comparisons === undefined || config.comparisons.length === 0) {
+    return config;
+  }
+  const carried: ComparisonConstraint[] = [];
+  for (const comparison of config.comparisons) {
+    const outcome = judgeComparison(comparison, effective);
+    const refusal = comparisonRefusal(personaName, comparison, outcome);
+    if (refusal !== null) throw new WorkflowConfigurationError(refusal);
+    carried.push(comparison);
+  }
+  return { ...config, comparisons: carried };
 }
 
 /** Composition never widens a tool policy (ADR-009 D5). */
@@ -541,18 +763,15 @@ function assertFragmentToolsAllowed(
   fragment: SkillFragment,
   config: Partial<PersonaConfig>
 ): void {
-  const policy = config.manifestPolicy?.toolPolicy;
-  if (!policy || fragment.tools.length === 0) return;
-
-  for (const tool of fragment.tools) {
-    const denied = policy.denylist.includes(tool);
-    const outside =
-      policy.allowlist !== null && !policy.allowlist.includes(tool);
-    if (denied || outside) {
-      throw new WorkflowConfigurationError(
-        `Persona "${personaName}" cannot compose "${fragment.name}": the fragment declares tool "${tool}", which the persona's tool policy ${denied ? 'denies' : 'does not allow'}. ` +
-          `Composition never widens a tool policy: allow the tool on "${personaName}" if it should have it, or drop the fragment.`
-      );
-    }
-  }
+  // Re-checked here, not only by the analyzer: a `Runtime` can be handed an
+  // AST that never went through it.
+  const refusal = fragmentToolRefusal(
+    config.manifestPolicy?.toolPolicy ?? null,
+    fragment.tools
+  );
+  if (refusal === null) return;
+  throw new WorkflowConfigurationError(
+    `Persona "${personaName}" cannot compose "${fragment.name}": the fragment declares tool "${refusal.tool}", which the persona's tool policy ${refusal.denied ? 'denies' : 'does not allow'}. ` +
+      `Composition never widens a tool policy: allow the tool on "${personaName}" if it should have it, or drop the fragment (E_SEMANTIC_184).`
+  );
 }

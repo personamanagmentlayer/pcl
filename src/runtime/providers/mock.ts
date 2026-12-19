@@ -11,6 +11,8 @@ import type {
   GenerationChunk,
 } from './index';
 import { modelsNamed } from './index';
+import { stampConfidence, UNMEASURED_CONFIDENCE_ESTIMATE } from './confidence';
+import { refuseImages } from './images';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Mock Provider Configuration
@@ -37,6 +39,14 @@ export interface MockProviderConfig {
 
   /** Chunk size for streaming */
   chunkSize?: number;
+
+  /**
+   * The estimate this mock declares and stamps on every answer (ADR-052):
+   * `UNMEASURED_CONFIDENCE_ESTIMATE` by default, like every shipped provider;
+   * `null` declares none, which a confidence-ranking team refuses. A mock
+   * measures nothing.
+   */
+  confidenceEstimate?: number | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -54,6 +64,8 @@ export class MockProvider implements AIProvider {
     maxContextWindow: 8192,
     models: ['mock-1', 'mock-turbo'],
     modelNamespace: modelsNamed('mock model ids (mock-*)', 'mock-'),
+    // Set in the constructor from `confidenceEstimate`.
+    confidence: { measured: null, estimate: UNMEASURED_CONFIDENCE_ESTIMATE },
   };
 
   private responseIndex = 0;
@@ -69,7 +81,29 @@ export class MockProvider implements AIProvider {
         config.defaultResponse ?? 'Mock response: I understand your request.',
       enableStreaming: config.enableStreaming ?? true,
       chunkSize: config.chunkSize ?? 10,
+      confidenceEstimate:
+        config.confidenceEstimate === undefined
+          ? UNMEASURED_CONFIDENCE_ESTIMATE
+          : config.confidenceEstimate,
     };
+    const estimate = this.config.confidenceEstimate;
+    if (
+      estimate !== null &&
+      (!Number.isFinite(estimate) || estimate < 0 || estimate > 1)
+    ) {
+      throw new Error(
+        'Mock confidenceEstimate must be a number in [0, 1] or null'
+      );
+    }
+    this.capabilities = {
+      ...this.capabilities,
+      confidence: { measured: null, estimate },
+    };
+  }
+
+  /** The declared estimate, or nothing (ADR-052). */
+  private confidence() {
+    return stampConfidence(this.name, this.capabilities.confidence, null);
   }
 
   /**
@@ -78,6 +112,9 @@ export class MockProvider implements AIProvider {
   async generateResponse(
     request: GenerationRequest
   ): Promise<GenerationResponse> {
+    // `vision: false` (ADR-063): images are refused, never dropped.
+    refuseImages(this.name, request);
+
     // Simulate delay
     if (this.config.delay > 0) {
       await this.sleep(this.config.delay);
@@ -103,6 +140,7 @@ export class MockProvider implements AIProvider {
         completionTokens,
         totalTokens: promptTokens + completionTokens,
       },
+      confidence: this.confidence(),
       metadata: {
         provider: 'mock',
         model: request.model || 'mock-1',
@@ -116,12 +154,14 @@ export class MockProvider implements AIProvider {
   async *streamResponse(
     request: GenerationRequest
   ): AsyncIterable<GenerationChunk> {
+    refuseImages(this.name, request);
     if (!this.config.enableStreaming) {
       const response = await this.generateResponse(request);
       yield {
         content: response.content,
         done: true,
         finishReason: response.finishReason,
+        ...(response.confidence ? { confidence: response.confidence } : {}),
       };
       return;
     }
@@ -144,6 +184,7 @@ export class MockProvider implements AIProvider {
         content: chunk,
         done,
         finishReason: done ? 'stop' : undefined,
+        ...(done && this.confidence() ? { confidence: this.confidence() } : {}),
       };
     }
   }

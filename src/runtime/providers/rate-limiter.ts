@@ -1,7 +1,7 @@
 /**
  * Provider Rate Limiter
  *
- * Token bucket algorithm for controlling request rates per provider
+ * Sliding-window limits on requests and tokens per provider
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -38,17 +38,36 @@ const DEFAULT_RATE_LIMITER_CONFIG: RateLimiterConfig = {
 
 interface RequestInfo {
   readonly timestamp: number;
-  readonly tokens?: number;
+  /** Tokens counted for this request; replaced once by its settlement. */
+  tokens: number;
+  /** Set when the request leaves the window: a late settlement changes nothing. */
+  expired: boolean;
 }
 
 interface QueuedRequest {
-  readonly resolve: () => void;
+  readonly resolve: (reservation: RateLimitReservation) => void;
   readonly reject: (error: Error) => void;
   readonly timestamp: number;
+  readonly tokens: number;
+}
+
+/**
+ * What {@link RateLimiter.acquire} grants: one request slot and `tokens`
+ * counted against the token window. A caller that reserved an estimate
+ * replaces it with what the call actually used, once, through `settle`.
+ */
+export interface RateLimitReservation {
+  /** Tokens currently counted for this request. */
+  readonly tokens: number;
+  /**
+   * Count `actualTokens` for this request instead of the reservation. Called
+   * at most once; a request that already left the window changes nothing.
+   */
+  settle(actualTokens: number): void;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Rate Limiter (Token Bucket Algorithm)
+// Rate Limiter (sliding window)
 // ─────────────────────────────────────────────────────────────────────────────
 
 export class RateLimiter {
@@ -57,6 +76,7 @@ export class RateLimiter {
   private readonly queue: QueuedRequest[] = [];
   private tokenCount = 0;
   private processIntervalId?: NodeJS.Timeout;
+  private stopped = false;
 
   constructor(config: Partial<RateLimiterConfig> = {}) {
     this.config = { ...DEFAULT_RATE_LIMITER_CONFIG, ...config };
@@ -68,24 +88,28 @@ export class RateLimiter {
   }
 
   /**
-   * Acquire permission to make a request
+   * Acquire permission to make a request that counts `tokens` against the
+   * token window (`maxTokens`). Resolves with the reservation, which the
+   * caller settles with the tokens the call really used.
    */
-  async acquire(tokens?: number): Promise<void> {
+  async acquire(tokens = 0): Promise<RateLimitReservation> {
+    this.assertTokens(tokens, 'acquire');
     const now = Date.now();
 
     // Clean old requests outside time window
     this.cleanOldRequests(now);
 
-    // Check if we can proceed immediately
-    if (this.canProceed(now, tokens)) {
-      this.recordRequest(now, tokens);
-      return;
+    // Check if we can proceed immediately — never ahead of a waiting request
+    if (this.queue.length === 0 && this.canProceed(tokens)) {
+      return this.reservationFor(this.recordRequest(now, tokens));
     }
 
     // Check if queueing is enabled
-    if (!this.config.queueRequests) {
+    if (!this.config.queueRequests || this.stopped) {
       throw new Error(
-        `Rate limit exceeded: ${this.requests.length}/${this.config.maxRequests} requests in ${this.config.windowMs}ms window`
+        this.requests.length >= this.config.maxRequests
+          ? `Rate limit exceeded: ${this.requests.length}/${this.config.maxRequests} requests in ${this.config.windowMs}ms window`
+          : `Rate limit exceeded: ${this.tokenCount} + ${tokens} tokens over ${this.config.maxTokens} in ${this.config.windowMs}ms window`
       );
     }
 
@@ -100,11 +124,12 @@ export class RateLimiter {
     }
 
     // Queue the request
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<RateLimitReservation>((resolve, reject) => {
       this.queue.push({
         resolve,
         reject,
         timestamp: now,
+        tokens,
       });
     });
   }
@@ -112,12 +137,13 @@ export class RateLimiter {
   /**
    * Try to acquire without waiting
    */
-  tryAcquire(tokens?: number): boolean {
+  tryAcquire(tokens = 0): boolean {
+    this.assertTokens(tokens, 'tryAcquire');
     const now = Date.now();
 
     this.cleanOldRequests(now);
 
-    if (this.canProceed(now, tokens)) {
+    if (this.queue.length === 0 && this.canProceed(tokens)) {
       this.recordRequest(now, tokens);
       return true;
     }
@@ -147,6 +173,7 @@ export class RateLimiter {
    * Reset the rate limiter
    */
   reset(): void {
+    for (const request of this.requests) request.expired = true;
     this.requests.length = 0;
     this.tokenCount = 0;
 
@@ -158,9 +185,11 @@ export class RateLimiter {
   }
 
   /**
-   * Stop the rate limiter
+   * Stop the rate limiter. A later `acquire` that would have to wait is
+   * refused: nothing would ever release it.
    */
   stop(): void {
+    this.stopped = true;
     if (this.processIntervalId) {
       clearInterval(this.processIntervalId);
       this.processIntervalId = undefined;
@@ -177,52 +206,85 @@ export class RateLimiter {
   // Private Methods
   // ───────────────────────────────────────────────────────────────────────────
 
-  private canProceed(now: number, tokens?: number): boolean {
+  private assertTokens(tokens: number, operation: string): void {
+    if (!Number.isFinite(tokens) || tokens < 0) {
+      throw new RangeError(
+        `RateLimiter.${operation}: tokens must be a non-negative finite number`
+      );
+    }
+    // A request larger than the whole window can never be admitted: refused
+    // now rather than queued forever.
+    const { maxTokens } = this.config;
+    if (maxTokens !== undefined && tokens > maxTokens) {
+      throw new Error(
+        `Rate limit exceeded: a request of ${tokens} tokens exceeds the ${maxTokens}-token window`
+      );
+    }
+  }
+
+  private canProceed(tokens: number): boolean {
     // Check request count limit
     if (this.requests.length >= this.config.maxRequests) {
       return false;
     }
 
     // Check token limit if specified
-    if (this.config.maxTokens && tokens) {
-      if (this.tokenCount + tokens > this.config.maxTokens) {
-        return false;
-      }
+    const { maxTokens } = this.config;
+    if (maxTokens !== undefined && this.tokenCount + tokens > maxTokens) {
+      return false;
     }
 
     return true;
   }
 
-  private recordRequest(now: number, tokens?: number): void {
-    this.requests.push({
-      timestamp: now,
-      tokens,
-    });
+  private recordRequest(now: number, tokens: number): RequestInfo {
+    const request: RequestInfo = { timestamp: now, tokens, expired: false };
+    this.requests.push(request);
+    this.tokenCount += tokens;
+    return request;
+  }
 
-    if (tokens) {
-      this.tokenCount += tokens;
-    }
+  private reservationFor(request: RequestInfo): RateLimitReservation {
+    let settled = false;
+    return {
+      get tokens() {
+        return request.tokens;
+      },
+      settle: (actualTokens: number) => {
+        if (settled) {
+          throw new Error('RateLimitReservation.settle: already settled');
+        }
+        if (!Number.isFinite(actualTokens) || actualTokens < 0) {
+          throw new RangeError(
+            'RateLimitReservation.settle: tokens must be a non-negative finite number'
+          );
+        }
+        settled = true;
+        if (request.expired) return;
+        this.tokenCount += actualTokens - request.tokens;
+        request.tokens = actualTokens;
+      },
+    };
   }
 
   private cleanOldRequests(now: number): void {
     const cutoff = now - this.config.windowMs;
 
-    // Remove requests outside time window
-    let i = 0;
-    while (i < this.requests.length && this.requests[i].timestamp < cutoff) {
-      const removed = this.requests.shift();
-      if (removed?.tokens) {
-        this.tokenCount -= removed.tokens;
-      }
-      i++;
+    // Requests are in timestamp order: drop from the front while expired.
+    while (this.requests.length > 0 && this.requests[0].timestamp < cutoff) {
+      const removed = this.requests.shift()!;
+      removed.expired = true;
+      this.tokenCount -= removed.tokens;
     }
   }
 
   private startQueueProcessor(): void {
-    // Process queue every 100ms
+    // Process queue every 100ms. Unref'd: a limiter nobody waits on must not
+    // keep the process alive.
     this.processIntervalId = setInterval(() => {
       this.processQueue();
     }, 100);
+    this.processIntervalId.unref?.();
   }
 
   private processQueue(): void {
@@ -230,17 +292,15 @@ export class RateLimiter {
 
     this.cleanOldRequests(now);
 
-    // Process as many queued requests as possible
+    // Process in arrival order, each request with its own token count
     while (this.queue.length > 0) {
-      if (!this.canProceed(now)) {
+      const head = this.queue[0];
+      if (!this.canProceed(head.tokens)) {
         break;
       }
 
-      const queued = this.queue.shift();
-      if (queued) {
-        this.recordRequest(now);
-        queued.resolve();
-      }
+      this.queue.shift();
+      head.resolve(this.reservationFor(this.recordRequest(now, head.tokens)));
     }
   }
 }

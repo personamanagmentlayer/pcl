@@ -13,8 +13,11 @@
  *     it against the declared `output`, then sanitises, truncates, escapes and
  *     delimits it (ADR-013 D5). A handler doing it again would be a second,
  *     differently-wrong definition of the same thing.
- *   - they *do* enforce the path containment, because nothing else can. That
- *     is `host/project.ts`, and it is the gap ADR-015 closes.
+ *   - they *do* re-check the path's containment once more (`host/project.ts`,
+ *     `resolveInsideProject`): `assistant.pcl`'s own `access { path { } }`
+ *     block already governed the argument by the time it reaches here (ADR-015),
+ *     so this is defense in depth against a link swapped since that decision
+ *     (TOCTOU), not the only guard it once was.
  */
 
 import type { CapabilityHandler } from '../../../../src/runtime/capabilities.js';

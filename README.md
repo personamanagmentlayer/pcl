@@ -19,8 +19,8 @@
 [![Version](https://img.shields.io/badge/version-26.2.2-orange.svg)](CHANGELOG.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3+-blue.svg)](https://www.typescriptlang.org/)
 [![Security](https://img.shields.io/badge/Security-Policy-green.svg)](SECURITY.md)
-[![Tests](<https://img.shields.io/badge/Tests-5720%20(96.3%25)-success.svg>)](docs/testing/TESTING_STATUS.md)
-[![Coverage](https://img.shields.io/badge/Coverage-50.66%25+-yellow.svg)](docs/testing/COVERAGE_ROADMAP.md)
+![Tests](<https://img.shields.io/badge/Tests-5720%20(96.3%25)-success.svg>)
+![Coverage](https://img.shields.io/badge/Coverage-50.66%25+-yellow.svg)
 
 **Standards**: PCL holds no certification and claims no conformance. It provides
 mechanisms whose evidence is verifiable — see
@@ -80,7 +80,6 @@ pub persona SEC {
 // Compose a security review team
 pub team SecurityReview {
   members: [SEC, AUDIT, ARCHI, CRITIC]
-  primary: SEC
   merge: debate
   quorum: 3/4
 }
@@ -130,7 +129,6 @@ node dist/cli/index.js --version
 - **[Getting Started Tutorial](docs/guides/GETTING-STARTED-CURRENT.md)** - Practical working introduction
 - **[VS Code Setup](docs/guides/VSCODE-SETUP.md)** - IDE configuration
 - **[Editor Support](docs/guides/EDITORS.md)** - VS Code, Neovim, Emacs, JetBrains and tree-sitter, all driven by `pcl-lsp`
-- **[Testing Guide](docs/testing/TESTING_STATUS.md)** - Test coverage and benchmarks
 - **[API Reference](docs/api/)** - Parser, Semantic Analysis, Code Generation
 
 ### Specifications & Standards
@@ -153,8 +151,6 @@ node dist/cli/index.js --version
 - **50.66%+ code coverage** (targeting 90%)
 - **153 test files** covering all major modules
 - **Comprehensive testing**: LSP, Observability, MCP, Registry, Providers, CLI, Codegen, Parser, E2E
-
-**[📊 Testing Status →](docs/testing/TESTING_STATUS.md)** | **[🗺️ Coverage Roadmap →](docs/testing/COVERAGE_ROADMAP.md)**
 
 ### Supported AI Providers (8)
 
@@ -185,8 +181,6 @@ Anthropic Claude • OpenAI GPT • Google Gemini • DeepSeek • Ollama • Az
 - ✅ **Safe for:** Development, prototyping, proof-of-concept, internal tools, beta testing
 - 🟡 **Approaching:** Production, customer-facing applications (after final security audit)
 - ❌ **Not yet ready for:** High-stakes regulated systems (needs 90% coverage)
-
-**[📈 Production Readiness Report →](docs/PRODUCTION-READINESS.md)**
 
 ---
 

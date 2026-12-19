@@ -119,7 +119,10 @@ export class CodeActionProvider {
   ): CodeAction | null {
     const code = String(diagnostic.code ?? '');
 
-    if (code === ErrorCode.TYPE_UNKNOWN) {
+    if (
+      code === ErrorCode.TYPE_UNKNOWN ||
+      code === ErrorCode.SEMANTIC_UNKNOWN_PARENT_PERSONA
+    ) {
       return this.createUnknownPersona(diagnostic, source, uri);
     }
     if (code === ErrorCode.SEMANTIC_UNBOUNDED_ITERATION) {
@@ -128,18 +131,26 @@ export class CodeActionProvider {
     return null;
   }
 
-  /** `E_TYPE_002` "Unknown persona: X": declare it at the end of the file. */
+  /**
+   * `E_TYPE_002` "Unknown persona: X", and `E_SEMANTIC_031` "Unknown parent
+   * persona: X" (`extends X` naming a persona that is not declared): both
+   * are a reference to a persona name nothing declares, and both want the
+   * same mechanical fix. Declare it at the end of the file.
+   */
   private createUnknownPersona(
     diagnostic: Diagnostic,
     source: string,
     uri: string
   ): CodeAction | null {
     // What the diagnostic is about travels as data, not as prose: `E_TYPE_002`
-    // also reports an unknown type, identifier and export.
+    // also reports an unknown type, identifier and export; `E_SEMANTIC_031`
+    // reports nothing else.
     const data = diagnostic.data as
       | { kind?: unknown; name?: unknown }
       | undefined;
-    if (data?.kind !== 'unknown-persona') return null;
+    if (data?.kind !== 'unknown-persona' && data?.kind !== 'unknown-parent') {
+      return null;
+    }
     const name = data.name;
     if (typeof name !== 'string' || !IDENTIFIER.test(name)) return null;
 

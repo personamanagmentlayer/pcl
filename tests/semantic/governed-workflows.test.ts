@@ -407,14 +407,11 @@ describe('Governed workflows (ADR-003)', () => {
       expect(persona('prompt_cache: true').errors).toEqual([]);
     });
 
-    // A warning until 2026-12-07; nothing reads it and no target carried it,
-    // so it is refused, naming `tier` and `provider:` (E_SEMANTIC_138).
-    it('refuses "model": the host maps a model class to a model', () => {
+    // Refused as unread (E_SEMANTIC_138) until ADR-048: `model:` is now a
+    // setting, its form checked here (E_SEMANTIC_161).
+    it('accepts "model" as a model id', () => {
       const { errors, warnings } = persona('model: "claude-opus-5"');
-      expect(codes(errors)).toEqual([
-        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
-      ]);
-      expect(errors[0]!.message).toContain('tier: deep');
+      expect(errors).toEqual([]);
       expect(warnings).toEqual([]);
     });
 
@@ -430,12 +427,12 @@ describe('Governed workflows (ADR-003)', () => {
       }
     );
 
-    it('warns when provider: does not name a provider', () => {
+    // A warning before ADR-048 D6, and the value was then dropped: the
+    // persona ran on the default provider.
+    it('refuses provider: that does not name a provider', () => {
       const { errors, warnings } = persona('provider: 42');
-      expect(errors).toEqual([]);
-      expect(codes(warnings)).toEqual([
-        ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-      ]);
+      expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED]);
+      expect(warnings).toEqual([]);
     });
 
     it('validates temperature and max_tokens literals', () => {

@@ -1,13 +1,26 @@
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- PCL Registry - SQLite Initial Schema
 -- Migration: 001_initial_schema.sql
--- Version: 2.0.0
+-- Schema version: 1 (recorded in PRAGMA user_version, last statement below)
 -- ═══════════════════════════════════════════════════════════════════════════════
-
--- Enable WAL mode for better concurrency
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA synchronous = NORMAL;
+--
+-- Applied by `SQLiteBackend.connect()` to a database whose user_version is 0
+-- and which holds no `artifacts` table, inside one IMMEDIATE transaction: either
+-- every statement below lands, user_version included, or none does. A host that
+-- applies it by hand must do the same.
+--
+-- Connection settings (journal_mode, foreign_keys, synchronous) are not set
+-- here: they belong to each connection, and `connect()` sets them from its
+-- configuration. `journal_mode = WAL` cannot be changed inside a transaction,
+-- and a migration that forced it would override `wal: false`.
+--
+-- No full-text table. The earlier version of this file declared an
+-- external-content FTS5 table (`content='artifacts'`) whose columns
+-- (`artifact_id`, `tags`, `skills`) `artifacts` does not have, so every tag
+-- insert, update, soft delete and purge failed with
+-- `no such column: T.artifact_id`. Nothing ever read that table — the SQLite
+-- backend has no search, and `RegistryManager.search` filters `find()` results
+-- — so it is removed rather than repaired into an index nobody queries.
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 --                              TABLES
@@ -44,10 +57,11 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     published INTEGER DEFAULT 0, -- Boolean (0 or 1)
-    deleted INTEGER DEFAULT 0,   -- Boolean (0 or 1)
+    deleted INTEGER DEFAULT 0    -- Boolean (0 or 1)
 
-    -- Constraints
-    UNIQUE(slug, deleted) ON CONFLICT ABORT
+    -- Slug uniqueness is the partial index `idx_artifacts_slug_live` below, not
+    -- a table constraint: UNIQUE(slug, deleted) let only one soft-deleted
+    -- artefact per slug exist, so deleting the second one failed.
 );
 
 -- Versions table (version history)
@@ -121,9 +135,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
 --                              INDEXES
 -- ═══════════════════════════════════════════════════════════════════════════════
 
+-- One live artefact per slug; any number of soft-deleted ones. NULL slugs never
+-- conflict (SQLite treats NULLs as distinct in a unique index).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_slug_live ON artifacts(slug) WHERE deleted = 0;
+
 -- Artifacts indexes
 CREATE INDEX IF NOT EXISTS idx_artifacts_type ON artifacts(type) WHERE deleted = 0;
-CREATE INDEX IF NOT EXISTS idx_artifacts_slug ON artifacts(slug) WHERE deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_artifacts_author ON artifacts(author) WHERE deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_artifacts_organization ON artifacts(organization) WHERE deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_artifacts_published ON artifacts(published) WHERE deleted = 0;
@@ -158,86 +175,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log(action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at DESC);
 
 -- ═══════════════════════════════════════════════════════════════════════════════
---                              FTS5 FULL-TEXT SEARCH
--- ═══════════════════════════════════════════════════════════════════════════════
-
--- Create FTS5 virtual table for full-text search
-CREATE VIRTUAL TABLE IF NOT EXISTS artifacts_fts USING fts5(
-    artifact_id UNINDEXED,
-    name,
-    description,
-    author,
-    tags,
-    skills,
-    source,
-    content='artifacts',
-    content_rowid='rowid',
-    tokenize='porter unicode61'
-);
-
--- Triggers to keep FTS5 index in sync with artifacts table
-CREATE TRIGGER IF NOT EXISTS artifacts_fts_insert AFTER INSERT ON artifacts BEGIN
-    INSERT INTO artifacts_fts(artifact_id, name, description, author, tags, skills, source)
-    VALUES (
-        new.id,
-        new.name,
-        new.description,
-        new.author,
-        (SELECT GROUP_CONCAT(tag, ' ') FROM tags WHERE artifact_id = new.id),
-        (SELECT GROUP_CONCAT(skill, ' ') FROM skills WHERE artifact_id = new.id),
-        new.source
-    );
-END;
-
-CREATE TRIGGER IF NOT EXISTS artifacts_fts_delete AFTER DELETE ON artifacts BEGIN
-    DELETE FROM artifacts_fts WHERE artifact_id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS artifacts_fts_update AFTER UPDATE ON artifacts BEGIN
-    DELETE FROM artifacts_fts WHERE artifact_id = old.id;
-    INSERT INTO artifacts_fts(artifact_id, name, description, author, tags, skills, source)
-    VALUES (
-        new.id,
-        new.name,
-        new.description,
-        new.author,
-        (SELECT GROUP_CONCAT(tag, ' ') FROM tags WHERE artifact_id = new.id),
-        (SELECT GROUP_CONCAT(skill, ' ') FROM skills WHERE artifact_id = new.id),
-        new.source
-    );
-END;
-
--- Trigger to update tags in FTS index
-CREATE TRIGGER IF NOT EXISTS tags_fts_update AFTER INSERT ON tags BEGIN
-    DELETE FROM artifacts_fts WHERE artifact_id = new.artifact_id;
-    INSERT INTO artifacts_fts(artifact_id, name, description, author, tags, skills, source)
-    SELECT
-        a.id,
-        a.name,
-        a.description,
-        a.author,
-        (SELECT GROUP_CONCAT(tag, ' ') FROM tags WHERE artifact_id = a.id),
-        (SELECT GROUP_CONCAT(skill, ' ') FROM skills WHERE artifact_id = a.id),
-        a.source
-    FROM artifacts a WHERE a.id = new.artifact_id;
-END;
-
--- Trigger to update skills in FTS index
-CREATE TRIGGER IF NOT EXISTS skills_fts_update AFTER INSERT ON skills BEGIN
-    DELETE FROM artifacts_fts WHERE artifact_id = new.artifact_id;
-    INSERT INTO artifacts_fts(artifact_id, name, description, author, tags, skills, source)
-    SELECT
-        a.id,
-        a.name,
-        a.description,
-        a.author,
-        (SELECT GROUP_CONCAT(tag, ' ') FROM tags WHERE artifact_id = a.id),
-        (SELECT GROUP_CONCAT(skill, ' ') FROM skills WHERE artifact_id = a.id),
-        a.source
-    FROM artifacts a WHERE a.id = new.artifact_id;
-END;
-
--- ═══════════════════════════════════════════════════════════════════════════════
 --                              TRIGGERS FOR AUTO-UPDATE
 -- ═══════════════════════════════════════════════════════════════════════════════
 
@@ -269,28 +206,21 @@ END;
 --                              VIEWS
 -- ═══════════════════════════════════════════════════════════════════════════════
 
--- View for artifacts with aggregated tags and skills
+-- Artifacts with their labels, each label list a JSON array in insertion order.
+-- JSON rather than GROUP_CONCAT(label, ','): a comma-joined list cannot carry a
+-- label that contains a comma (it came back split in two), and GROUP_CONCAT's
+-- order is unspecified. The ORDER BY inside the aggregate needs SQLite 3.44;
+-- every `better-sqlite3` the peer range admits (>= 11) bundles a later one.
 CREATE VIEW IF NOT EXISTS artifacts_full AS
 SELECT
     a.*,
-    (SELECT GROUP_CONCAT(tag, ',') FROM tags WHERE artifact_id = a.id) AS tags,
-    (SELECT GROUP_CONCAT(skill, ',') FROM skills WHERE artifact_id = a.id) AS skills,
-    (SELECT GROUP_CONCAT(keyword, ',') FROM keywords WHERE artifact_id = a.id) AS keywords
+    (SELECT json_group_array(tag ORDER BY rowid) FROM tags WHERE artifact_id = a.id) AS tags,
+    (SELECT json_group_array(skill ORDER BY rowid) FROM skills WHERE artifact_id = a.id) AS skills,
+    (SELECT json_group_array(keyword ORDER BY rowid) FROM keywords WHERE artifact_id = a.id) AS keywords
 FROM artifacts a;
 
--- View for published artifacts only
-CREATE VIEW IF NOT EXISTS artifacts_published AS
-SELECT * FROM artifacts_full WHERE published = 1 AND deleted = 0;
-
 -- ═══════════════════════════════════════════════════════════════════════════════
---                              UTILITY FUNCTIONS (via triggers)
+--                              SCHEMA VERSION
 -- ═══════════════════════════════════════════════════════════════════════════════
 
--- Note: SQLite doesn't have stored procedures like PostgreSQL
--- We implement utility functions as application-level code
-
--- Optimize database
-PRAGMA optimize;
-
--- Analyze tables for query planner
-ANALYZE;
+PRAGMA user_version = 1;

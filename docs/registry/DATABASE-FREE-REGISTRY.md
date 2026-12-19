@@ -331,7 +331,6 @@ chmod 644 ~/.pcl/registry.json
 - **[Quick Start Guide](../guides/QUICK-START-LOCAL.md)** - Get started in 5 minutes
 - **[JSON Backend Guide](../guides/JSON-FILE-BACKEND.md)** - Complete reference
 - **[Cheatsheet](REGISTRY-CHEATSHEET.md)** - Quick command reference
-- **[Test Results](TEST-RESULTS.md)** - Detailed test log
 
 ---
 
@@ -400,7 +399,6 @@ chmod 644 ~/.pcl/registry.json
 
 - 📖 Read the [Quick Start](../guides/QUICK-START-LOCAL.md)
 - 🔍 Check the [Cheatsheet](REGISTRY-CHEATSHEET.md)
-- 🧪 See [Test Results](TEST-RESULTS.md)
 
 ---
 

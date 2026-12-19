@@ -40,6 +40,7 @@ export default defineConfig({
         'src/index.ts',
         'src/lsp/index.ts',
         'src/mcp/index.ts',
+        'src/http/index.ts',
         'src/registry/index.ts',
         'src/skills/index.ts',
         'src/observability/index.ts',

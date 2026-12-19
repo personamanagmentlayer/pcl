@@ -16,7 +16,13 @@ Complete guide to using AI providers in PCL (Persona Configuration Language).
 
 ## Overview
 
-PCL supports **8 AI providers** with automatic health monitoring, rate limiting, cost tracking, and fallback chains. Choose the right provider for your needs based on cost, performance, features, and deployment requirements.
+PCL supports **10 AI providers** (`src/runtime/providers/`, ADR-051), each
+reachable from the command line with `pcl run --provider <type>` (or
+registered by name with `--provider-name <name>=<type>` for a file that
+declares `provider: "<name>"` or a `providers { }` block), with automatic
+health monitoring, rate limiting, cost tracking, and fallback chains. Choose
+the right provider for your needs based on cost, performance, features, and
+deployment requirements.
 
 ### Provider Categories
 
@@ -25,7 +31,10 @@ PCL supports **8 AI providers** with automatic health monitoring, rate limiting,
 - Anthropic Claude
 - OpenAI GPT
 - Google Gemini
+- Mistral AI
 - DeepSeek
+- Groq
+- Cohere
 - Azure OpenAI
 - AWS Bedrock
 
@@ -33,11 +42,32 @@ PCL supports **8 AI providers** with automatic health monitoring, rate limiting,
 
 - Ollama (FREE)
 
-**Testing Providers**:
+**Testing Providers** (library only — not one of the 10 the command line
+constructs; see `PROVIDER_TYPES` in `src/cli/commands/run.ts`):
 
 - Mock (development/testing)
 
 ---
+
+> **Images.** `AnthropicProvider`, `OpenAIProvider`, `GeminiProvider`,
+> `AzureOpenAIProvider`, `BedrockProvider` and `OllamaProvider` declare
+> `vision: true` and send `GenerationRequest.images` in their vendor's shape
+> (Anthropic image blocks, Chat Completions `image_url` data URLs, Gemini
+> `inlineData`, Converse image bytes, Ollama `images`). An image is inline
+> bytes — `{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp', data: <base64> }`
+> — never a URL; it is validated (signature and dimensions read from its
+> header, within `IMAGE_LIMITS`: 20 images, 5 MiB and 8000 px per edge each)
+> and counted by the token budget and the context-window fit. Pass them to a
+> persona with `runtime.send(name, text, {}, { images })`.
+> `CohereProvider`, `DeepSeekProvider`, `MistralProvider`, `GroqProvider`,
+> `MockProvider` and the deprecated-layer `ProviderAdapter` declare
+> `vision: false` and **refuse** a request carrying images — the runtime
+> refuses it first, before anything is spent. On Ollama, vision belongs to
+> the model: images are sent only to a model whose `show` lists the
+> `vision` capability. A provider declaring vision does not make every model
+> behind it read images: a text-only model is the vendor's to refuse. The
+> request shapes follow each SDK's types; they could not be exercised against
+> the live APIs from the host this was written on.
 
 ## Available Providers
 
@@ -60,7 +90,7 @@ const provider = new AnthropicProvider({
 - `claude-3-opus-20240229` - Highest quality
 - `claude-3-haiku-20240307` - Fastest, cheapest
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ❌ Vision (yet)
+**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (images — see the note above)
 
 **Cost**: $3.00-$15.00 input / $15.00-$75.00 output per 1M tokens
 
@@ -85,7 +115,7 @@ const provider = new OpenAIProvider({
 - `gpt-4` - Original GPT-4
 - `gpt-3.5-turbo` - Fast and cheap
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (GPT-4V)
+**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (images — see the note above)
 
 **Cost**: $0.50-$30.00 input / $1.50-$60.00 output per 1M tokens
 
@@ -99,28 +129,50 @@ const provider = new OpenAIProvider({
 import { GeminiProvider } from '@pcl/sdk';
 
 const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
   defaultModel: 'gemini-1.5-flash',
 });
 ```
 
-**Models**:
+CLI: `pcl run app.pcl --provider gemini` reads `GOOGLE_API_KEY` (not
+`GEMINI_API_KEY` or `GOOGLE_AI_API_KEY` — see `PROVIDER_ENVIRONMENT.gemini` in
+`src/cli/commands/run.ts`).
 
-- `gemini-1.5-pro` - Best quality (1M context!)
-- `gemini-1.5-flash` - Fast and cheap (1M context)
-- `gemini-1.0-pro` - Previous generation
+**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (images — see the note above)
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision/Multimodal
-
-**Cost**: $0.075-$3.50 input / $0.30-$10.50 output per 1M tokens
-
-**Special**: 1 million token context window 🚀
+For current model names and pricing, see
+[Google's model documentation](https://ai.google.dev/gemini-api/docs/models) —
+PCL does not pin or validate a model list, and any figure quoted here would be
+unverifiable from this repository.
 
 ---
 
-### 4. DeepSeek
+### 4. Mistral AI
 
-**Best for**: Cost-effective coding, Chinese language
+**Best for**: EU-based inference; cost-efficient reasoning
+
+```typescript
+import { MistralProvider } from '@pcl/sdk';
+
+const provider = new MistralProvider({
+  apiKey: process.env.MISTRAL_API_KEY!,
+  defaultModel: 'mistral-large-latest',
+});
+```
+
+CLI: `pcl run app.pcl --provider mistral` reads `MISTRAL_API_KEY`. Mistral AI
+is based in Europe; its data-protection terms are the vendor's, and PCL
+verifies none of them.
+
+**Capabilities**: ✅ Streaming, ✅ Tool calling (OpenAI-compatible wire
+format, `src/runtime/providers/mistral.ts` extends
+`OpenAICompatibleProvider`)
+
+---
+
+### 5. DeepSeek
+
+**Best for**: Cost-effective coding
 
 ```typescript
 import { DeepSeekProvider } from '@pcl/sdk';
@@ -131,20 +183,55 @@ const provider = new DeepSeekProvider({
 });
 ```
 
-**Models**:
+CLI: `pcl run app.pcl --provider deepseek` reads `DEEPSEEK_API_KEY`.
 
-- `deepseek-chat` - General conversation
-- `deepseek-coder` - Code-specialized
-
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ❌ Vision
-
-**Cost**: $0.14 input / $0.28 output per 1M tokens (cheapest!)
-
-**Note**: OpenAI-compatible API, excellent for coding tasks
+**Capabilities**: ✅ Streaming, ✅ Tool calling (OpenAI-compatible wire
+format)
 
 ---
 
-### 5. Ollama (Local)
+### 6. Groq
+
+**Best for**: Low-latency inference
+
+```typescript
+import { GroqProvider } from '@pcl/sdk';
+
+const provider = new GroqProvider({
+  apiKey: process.env.GROQ_API_KEY!,
+  defaultModel: 'llama-3.1-70b-versatile',
+});
+```
+
+CLI: `pcl run app.pcl --provider groq` reads `GROQ_API_KEY`.
+
+**Capabilities**: ✅ Streaming, ✅ Tool calling (OpenAI-compatible wire
+format)
+
+---
+
+### 7. Cohere
+
+**Best for**: Cohere's Command model family
+
+```typescript
+import { CohereProvider } from '@pcl/sdk';
+
+const provider = new CohereProvider({
+  apiKey: process.env.COHERE_API_KEY!,
+  defaultModel: 'command-r-plus',
+});
+```
+
+CLI: `pcl run app.pcl --provider cohere` reads `COHERE_API_KEY`. Cohere's v2
+API is called directly (`src/runtime/providers/cohere.ts`), not through the
+OpenAI-compatible base class the other chat-completion providers share.
+
+**Capabilities**: ✅ Streaming, ✅ Tool calling
+
+---
+
+### 8. Ollama (Local)
 
 **Best for**: Privacy, offline use, FREE
 
@@ -166,7 +253,8 @@ const provider = new OllamaProvider({
 - `gemma` - Google's open model
 - `llava` - Vision model
 
-**Capabilities**: ✅ Streaming, ❌ Tool calling, ✅ Vision (llava)
+**Capabilities**: ✅ Streaming, ✅ Tool calling (for the models that support it),
+✅ Vision for a model whose `show` lists `vision` (`llava`, …) — see the note above
 
 **Cost**: FREE (runs locally)
 
@@ -187,7 +275,7 @@ const isRunning = await provider.isServerRunning();
 
 ---
 
-### 6. Azure OpenAI
+### 9. Azure OpenAI
 
 **Best for**: Enterprise, compliance, data residency
 
@@ -196,28 +284,27 @@ import { AzureOpenAIProvider } from '@pcl/sdk';
 
 const provider = new AzureOpenAIProvider({
   apiKey: process.env.AZURE_OPENAI_API_KEY!,
-  resourceName: 'my-resource', // From: my-resource.openai.azure.com
-  deployment: 'gpt-4-deployment',
-  apiVersion: '2024-02-15-preview',
+  resourceName: process.env.AZURE_OPENAI_RESOURCE!, // the <name> of <name>.openai.azure.com
+  deployment: process.env.AZURE_OPENAI_DEPLOYMENT!, // used when a request names no model
+  apiVersion: process.env.AZURE_OPENAI_API_VERSION, // optional; defaults to 2024-02-15-preview
 });
 ```
 
-**Models**:
+CLI: `pcl run app.pcl --provider azure` requires `AZURE_OPENAI_API_KEY`,
+`AZURE_OPENAI_RESOURCE` and `AZURE_OPENAI_DEPLOYMENT`; `AZURE_OPENAI_API_VERSION`
+is optional (`PROVIDER_ENVIRONMENT.azure` in `src/cli/commands/run.ts`). On
+Azure, a request's `model` field is itself read as a deployment name — see
+`src/runtime/providers/azure.ts`.
 
-- `gpt-4-turbo` - Latest GPT-4
-- `gpt-4`, `gpt-4-32k` - GPT-4 variants
-- `gpt-35-turbo`, `gpt-35-turbo-16k` - GPT-3.5
-- `gpt-4-vision` - Vision support
+**Capabilities**: ✅ Streaming, ✅ Tool calling (OpenAI-compatible wire
+format, `extends OpenAICompatibleProvider`), ✅ Vision (images — see the note above)
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision
-
-**Cost**: Same as OpenAI pricing
-
-**Benefits**: Enterprise SLA, data residency, private deployment
+**Benefits**: enterprise SLA, data residency, private deployment — the
+vendor's terms, not a claim PCL makes or verifies.
 
 ---
 
-### 7. AWS Bedrock
+### 10. AWS Bedrock
 
 **Best for**: AWS integration, multiple foundation models
 
@@ -225,30 +312,33 @@ const provider = new AzureOpenAIProvider({
 import { BedrockProvider } from '@pcl/sdk';
 
 const provider = new BedrockProvider({
-  region: 'us-east-1',
-  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-  defaultModel: 'anthropic.claude-3-haiku-20240307-v1:0',
+  region: process.env.AWS_REGION!,
+  // accessKeyId / secretAccessKey are optional: when omitted, the AWS SDK's
+  // default credential chain resolves them (AWS_ACCESS_KEY_ID /
+  // AWS_SECRET_ACCESS_KEY, a profile, SSO, or an instance role).
 });
 ```
 
-**Models**:
+CLI: `pcl run app.pcl --provider bedrock` requires only `AWS_REGION`
+(`PROVIDER_ENVIRONMENT.bedrock`); credentials are never read or required by
+this command — they come from the AWS SDK's own chain. Because the
+`BedrockRuntimeClient` (`src/runtime/providers/bedrock.ts`) is the stock AWS
+SDK v3 client, it also honors `AWS_ENDPOINT_URL` (or
+`AWS_ENDPOINT_URL_BEDROCK_RUNTIME`) when set, which repoints requests at a
+VPC endpoint, LocalStack, or another Bedrock-compatible endpoint — PCL adds
+no code for this; it is the SDK's own environment resolution.
 
-- `anthropic.claude-3-sonnet-20240229-v1:0` - Claude 3 Sonnet
-- `anthropic.claude-3-haiku-20240307-v1:0` - Claude 3 Haiku
-- `anthropic.claude-3-opus-20240229-v1:0` - Claude 3 Opus
-- `amazon.titan-text-express-v1` - Amazon Titan
-- `meta.llama2-70b-chat-v1` - Meta Llama 2
+For current model IDs, see
+[the Bedrock model catalogue](https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html) —
+PCL does not pin a model list.
 
-**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (Claude 3)
-
-**Cost**: Varies by model
+**Capabilities**: ✅ Streaming, ✅ Tool calling, ✅ Vision (images — see the note above)
 
 **Benefits**: AWS integration, IAM roles, multi-model access
 
 ---
 
-### 8. Mock Provider
+### 11. Mock Provider
 
 **Best for**: Testing, development
 
@@ -279,7 +369,7 @@ import { ProviderRegistry, GeminiProvider } from '@pcl/sdk';
 
 // Create provider
 const gemini = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
 });
 
 // Register with registry
@@ -360,20 +450,31 @@ if (response.toolCalls) {
 
 ### Environment Variables
 
-Recommended approach for API keys:
+What each type the CLI constructs reads from the environment is in
+`PROVIDER_ENVIRONMENT` (`src/cli/commands/run.ts`); the same names apply when
+building a provider through the library directly. See `.env.example` for the
+authoritative, commented list. In short:
 
 ```bash
 # .env file
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
-GOOGLE_AI_API_KEY=...
+GOOGLE_API_KEY=...           # gemini — not GEMINI_API_KEY
+MISTRAL_API_KEY=...
 DEEPSEEK_API_KEY=...
+GROQ_API_KEY=...
+COHERE_API_KEY=...
 AZURE_OPENAI_API_KEY=...
-AZURE_RESOURCE_NAME=my-resource
-AZURE_DEPLOYMENT_NAME=gpt-4
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-AWS_REGION=us-east-1
+AZURE_OPENAI_RESOURCE=my-resource          # the <name> of <name>.openai.azure.com
+AZURE_OPENAI_DEPLOYMENT=gpt-4-deployment
+AZURE_OPENAI_API_VERSION=                  # optional; defaults to 2024-02-15-preview
+AWS_REGION=us-east-1          # bedrock — the only variable this command requires;
+                              # credentials come from the AWS SDK's own default
+                              # chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY,
+                              # a profile, SSO or an instance role), and the SDK
+                              # also honors AWS_ENDPOINT_URL if set
+OLLAMA_BASE_URL=http://localhost:11434     # optional; this is the only provider
+                                            # with no required variable
 ```
 
 ### Registry Configuration
@@ -383,15 +484,21 @@ import { ProviderRegistry } from '@pcl/sdk';
 
 const registry = new ProviderRegistry();
 
-// Register with rate limiting
+// Register with rate limiting — maxRequests/maxTokens per windowMs
+// (RateLimiterConfig, src/runtime/providers/rate-limiter.ts); windowMs
+// defaults to 60_000, so this is "60 requests, 100K tokens, per minute"
 registry.register(provider, {
   rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
+    maxRequests: 60,
+    maxTokens: 100_000,
+    windowMs: 60_000,
   },
 });
 
-// Start health monitoring (every 5 minutes)
+// Start health monitoring — a real, billed one-token generation against
+// each registered provider, every intervalMs (default: 5 minutes, or each
+// monitor's own configured interval when none is given); checkHealth()'s
+// own probe timeout defaults to 10s
 registry.startHealthMonitoring(300_000);
 ```
 
@@ -405,13 +512,19 @@ registry.startHealthMonitoring(300_000);
 // Check provider health
 const isHealthy = registry.isProviderHealthy('gemini');
 
-// Get detailed health status
+// Get detailed health status — HealthCheckResult per provider: status
+// ('healthy' | 'degraded' | 'unhealthy' | 'unknown', 'unknown' until the
+// first probe runs), timestamp, latency?, error?. There is no successRate
+// or failureCount field here.
 const status = registry.getHealthStatus();
 for (const [name, health] of status) {
   console.log(`${name}: ${health.status}`);
-  console.log(`  Failures: ${health.failureCount}`);
-  console.log(`  Success rate: ${health.successRate}%`);
 }
+
+// Circuit-breaker detail (failureCount, successCount, circuitState,
+// lastCheck, lastResult) lives on the monitor itself, one provider at a time
+const monitor = registry.getHealthMonitor('gemini');
+console.log('Circuit:', monitor?.getStats());
 
 // Get available (healthy) providers
 const available = registry.getAvailableProviders();
@@ -506,36 +619,15 @@ registry.resetCostTracking();
 
 ## Cost Comparison
 
-### Input Cost (per 1M tokens)
+Per-model pricing changes often enough, across all ten vendors, that a table
+here would be stale the day it is read and unverifiable from this repository
+(no network route to any provider). Use each provider's own pricing page, or
+read the actual spend of a run from the cost tracker shown above
+(`registry.getCostStats()`, `tracker.exportCSV()`), which prices a request
+against `src/runtime/providers/cost-tracker.ts`'s rate table rather than a
+document that cannot be kept current.
 
-| Provider  | Cheapest       | Mid-tier         | Premium       |
-| --------- | -------------- | ---------------- | ------------- |
-| DeepSeek  | **$0.14**      | $0.14            | $0.14         |
-| Gemini    | $0.075 (Flash) | $3.50 (Pro)      | -             |
-| Anthropic | $0.25 (Haiku)  | $3.00 (Sonnet)   | $15.00 (Opus) |
-| OpenAI    | $0.50 (3.5)    | $10.00 (4 Turbo) | $30.00 (4)    |
-| Ollama    | **FREE**       | FREE             | FREE          |
-
-### Output Cost (per 1M tokens)
-
-| Provider  | Cheapest      | Mid-tier         | Premium       |
-| --------- | ------------- | ---------------- | ------------- |
-| DeepSeek  | **$0.28**     | $0.28            | $0.28         |
-| Gemini    | $0.30 (Flash) | $10.50 (Pro)     | -             |
-| Anthropic | $1.25 (Haiku) | $15.00 (Sonnet)  | $75.00 (Opus) |
-| OpenAI    | $1.50 (3.5)   | $30.00 (4 Turbo) | $60.00 (4)    |
-| Ollama    | **FREE**      | FREE             | FREE          |
-
-### Cost Examples (1000 input + 500 output tokens)
-
-- **Ollama**: FREE
-- **DeepSeek**: $0.00028 (0.028¢)
-- **Gemini Flash**: $0.00023 (0.023¢)
-- **Anthropic Haiku**: $0.00088 (0.088¢)
-- **OpenAI GPT-3.5**: $0.00125 (0.125¢)
-- **Gemini Pro**: $0.00875 (0.875¢)
-- **Anthropic Sonnet**: $0.01050 (1.05¢)
-- **OpenAI GPT-4 Turbo**: $0.02500 (2.5¢)
+Ollama is the only provider with no API cost — it runs locally.
 
 ---
 
@@ -546,7 +638,7 @@ registry.resetCostTracking();
 ```typescript
 // ✅ Good
 const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
 });
 
 // ❌ Bad - hardcoded key
@@ -592,9 +684,9 @@ const chain = registry.createFallbackChain()
 // ✅ Good - respect API limits
 registry.register(provider, {
   rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
-    enableQueuing: true,
+    maxRequests: 60,
+    maxTokens: 100_000,
+    queueRequests: true,
   },
 });
 ```

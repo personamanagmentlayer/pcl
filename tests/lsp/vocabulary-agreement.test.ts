@@ -483,10 +483,14 @@ function personaWith(property: string): string {
   // A capability with no output shape is E_SEMANTIC_043, so the prelude
   // declares a complete one: the fixture must isolate the property under
   // test, never introduce a second diagnostic of its own.
+  // `retrieval` names its source, which the snippet's placeholder calls
+  // searchDocs: declared here with the shape a retrieval source must have.
   const prelude =
     property === 'capabilities' || property === 'max_capability_rounds'
       ? 'capability Search {\n  input { query: String }\n  output { hit: Bool }\n}\n'
-      : '';
+      : property === 'retrieval'
+        ? 'capability searchDocs {\n  input { query: String, limit: Int }\n  output { passages: Array<{ text: String }> }\n}\n'
+        : '';
 
   return `${prelude}persona P {\n  intent: "i"\n  ${body}\n}\n`;
 }

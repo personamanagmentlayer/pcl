@@ -23,10 +23,12 @@ import {
 import { programAsLoaded } from '../../compose/loaded-program';
 import { parseSource } from '../../loader';
 import { expressionToSource } from '../../loader/expression-source';
+import { describeTeamLead } from '../../runtime/team-lead';
 import { analyze } from '../../semantic';
 import type { CommandContext } from '../executor';
 import { done, failed, noop, type CommandResult } from '../result';
 import { confine } from './paths';
+import { readSourceText } from '../../loader/project-file';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              TEAM
@@ -71,7 +73,7 @@ export function executeTeam(
         [
           `${state.name}`,
           `  members:  ${state.members.map((m) => m.name).join(', ')}`,
-          `  primary:  ${state.primary?.name ?? '(none)'}`,
+          `  primary:  ${describeTeamLead({ name: state.primary?.name ?? null, source: state.primarySource }) ?? '(none)'}`,
           `  merge:    ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''}`,
           `  quorum:   ${quorum ? `${quorum.required}/${quorum.total}` : '(all members)'}`,
           `  conflict: ${state.config.conflictOrder.join(' > ') || '(none)'}`,
@@ -88,6 +90,7 @@ export function executeTeam(
           members: state.members.map((m) => m.name),
           merge: state.config.mergeMode,
           primary: state.primary?.name ?? null,
+          primarySource: state.primarySource,
         }
       );
     }
@@ -194,8 +197,16 @@ async function handoverTeam(
 /**
  * `team create R [A, B] merge=consensus` and `team edit R merge=debate`.
  *
- * The parser produced a real {@link AST.TeamBody}, so the settings are read
- * here exactly as the loader reads a declared team — one reader, one meaning.
+ * The parser produced a real {@link AST.TeamBody}; what the command can write
+ * (`merge`, `primary`, `quorum`, `conflict`) is read here with the loader's
+ * meaning. Not every clause a file may declare: `retry`, `timeout` and every
+ * other key are refused by the command parser ("Unknown team setting")
+ * before they reach this reader (ADR-050 D2.8), so nothing is silently
+ * dropped.
+ *
+ * `edit` changes what it names. A lead that was *declared* stays declared
+ * while it is still a member; a derived one (ADR-050 D1) is derived again
+ * from the new members and order.
  */
 function upsertTeam(
   context: CommandContext,
@@ -235,6 +246,18 @@ function upsertTeam(
     );
   }
 
+  // An edit that does not name a lead keeps the declared one, as it keeps
+  // every other setting it does not name: passing nothing used to replace
+  // it with the first member.
+  const kept = existing?.getState();
+  const primary =
+    settings.primary ??
+    (kept?.primarySource === 'declared' &&
+    kept.primary !== null &&
+    members.includes(kept.primary.name)
+      ? kept.primary.name
+      : undefined);
+
   const composed = runtime.composeTeam(
     name,
     members,
@@ -246,7 +269,7 @@ function upsertTeam(
         : {}),
       ...(settings.delegates ? { delegates: settings.delegates } : {}),
     },
-    settings.primary
+    primary
   );
   if (!composed.ok) return failed(composed.error.message);
 
@@ -258,6 +281,7 @@ function upsertTeam(
       members,
       merge: state.config.mergeMode,
       primary: state.primary?.name ?? null,
+      primarySource: state.primarySource,
     }
   );
 }
@@ -647,8 +671,7 @@ async function importWorkflow(
 
   let text: string;
   try {
-    const { readFile } = await import('node:fs/promises');
-    text = await readFile(path.path, 'utf8');
+    text = readSourceText(path.path);
   } catch (error) {
     return failed(
       `Could not read "${file}": ${error instanceof Error ? error.message : String(error)}`

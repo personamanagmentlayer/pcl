@@ -115,6 +115,71 @@ team Council {
               value: (number))))))))
 
 ================================================================================
+Member retry
+================================================================================
+
+team Review {
+  members: [Auditor, Reviewer]
+  retry: 2
+}
+
+team Panel {
+  members: [Auditor, Reviewer]
+  retry: { count: 3, delay: 500ms, backoff: exponential, maxDelay: 5s, jitter: true }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (number))))
+  (team_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name)
+        value: (array_expression
+          (identifier)
+          (identifier)))
+      (property_declaration
+        name: (property_name)
+        value: (object_expression
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (number))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (duration))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (identifier))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (duration))
+          (pair
+            key: (object_key
+              (property_name
+                (identifier)))
+            value: (boolean)))))))
+
+================================================================================
 Weights and delegation
 ================================================================================
 

@@ -162,7 +162,7 @@ describe('Prompt', () => {
     for (const persona of ast.statements.filter(
       (s): s is PersonaDeclaration => s.kind === 'PersonaDeclaration'
     )) {
-      const prompt = generatePrompt(persona, {}, context);
+      const prompt = generatePrompt(persona, context);
       expect(prompt).not.toContain('Support');
       expect(prompt).not.toContain('refund');
       expect(prompt).not.toMatch(/\broute\b/);

@@ -96,6 +96,7 @@ export {
  * it silently, which is the failure mode this replaces.
  */
 export type {
+  ComparisonConstraint,
   FragmentInstruction,
   Handover,
   HandoverPlan,
@@ -176,12 +177,36 @@ export type {
 //                              PROVIDERS
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Every concrete provider the runtime ships (ADR-051): the migration target of
+// the deprecated `@pcl/sdk/providers` layer, and what `pcl run --provider`
+// constructs.
 export {
   providers,
   ProviderRegistry,
   MockProvider,
   AnthropicProvider,
+  AzureOpenAIProvider,
+  BedrockProvider,
+  CohereProvider,
+  DeepSeekProvider,
+  GeminiProvider,
+  GroqProvider,
+  MistralProvider,
+  OllamaProvider,
   OpenAIProvider,
+} from './runtime/providers';
+
+export type {
+  AnthropicProviderConfig,
+  AzureOpenAIProviderConfig,
+  BedrockProviderConfig,
+  CohereProviderConfig,
+  DeepSeekProviderConfig,
+  GeminiProviderConfig,
+  GroqProviderConfig,
+  MistralProviderConfig,
+  OllamaProviderConfig,
+  OpenAIProviderConfig,
 } from './runtime/providers';
 
 export type {
@@ -194,7 +219,110 @@ export type {
   ToolCall,
   TokenUsage,
   FinishReason,
+  // Image input (ADR-063): what `SendOptions.images` and
+  // `GenerationRequest.images` carry.
+  ImageInput,
+  ImageMediaType,
+  // The confidence of an answer (ADR-052): what a provider stamps, what a
+  // response carries, what a host declares in `RuntimeConfig.confidence`.
+  ConfidenceCapability,
+  ConfidenceOverride,
+  ConfidenceOverrides,
+  ConfidenceSource,
+  ProviderConfidence,
+  ProviderConfidenceSource,
+  ResponseConfidence,
 } from './runtime/providers';
+
+/** The media types and bounds an image is held to (ADR-063). */
+export { IMAGE_LIMITS, IMAGE_MEDIA_TYPES } from './runtime/providers';
+
+/** For a host-written `AIProvider` that stamps a confidence (ADR-052). */
+export {
+  confidenceFromLogprobs,
+  stampConfidence,
+  UNMEASURED_CONFIDENCE_ESTIMATE,
+} from './runtime/providers';
+
+/**
+ * Per-request cost accounting (`CostTracker.record`, called by the runtime
+ * after every model response) and its per-provider registry.
+ */
+export {
+  CostTracker,
+  CostTrackerRegistry,
+} from './runtime/providers/cost-tracker';
+export type {
+  CostBreakdown,
+  ModelPricing,
+  UsageRecord,
+} from './runtime/providers/cost-tracker';
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//                              MEMORY AND CONTEXT (ADR-020)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Long-term memory, shared knowledge, and the two context-window reducers a
+ * host can run over a persona's message history before it is sent: a
+ * persona or team does this through `memory { }` / `share { }` (ADR-020
+ * D7, D8) and the runtime's own context-budget fitting; these are the same
+ * mechanisms, exported for a host that wants to run them directly — over
+ * messages it holds itself, outside a `Runtime` instance.
+ *
+ * `MemoryManager`, once this entry point's facade over the three, is gone
+ * (2026-10-16): its only behaviours of its own were the regex knowledge
+ * extraction and keyword tag guessing D1.7 of that date forbids. A host
+ * composes `MemoryStorage`, `ContextPrioritizer`, `SemanticDeduplicator` and
+ * `KnowledgeSharing` directly, exactly as the runtime does.
+ */
+export {
+  DiskMemoryPersistence,
+  FileKnowledgeStore,
+  KnowledgeShareError,
+  KnowledgeSharing,
+  MAX_SHARED_CONTENT_CHARS,
+  MemoryStorage,
+  memoryKeyFrom,
+  sharedKnowledgeBlock,
+} from './runtime/memory';
+export type {
+  DiskPersistenceOptions,
+  KnowledgeStore,
+  MemoryPersistence,
+  SharedKnowledge,
+} from './runtime/memory';
+
+export { ContextPrioritizer } from './runtime/context/prioritization';
+export {
+  SemanticDeduplicator,
+  wordPairSimilarity,
+} from './runtime/context/deduplication';
+export type {
+  ContextMessage,
+  DeduplicationResult,
+  PrioritizationConfig,
+  PrioritizationRule,
+} from './runtime/memory';
+
+/**
+ * Multi-turn conversation threading (ADR-020): groups a persona's messages
+ * into threads so a host can bound and manage them per conversation, the
+ * same mechanism the runtime would compose directly. `dispose()` must be
+ * called when a manager is no longer needed — it stops the cleanup timer
+ * `autoSummarize` would otherwise start and releases every thread; it is
+ * idempotent.
+ */
+export { ThreadManager } from './runtime/context/threading';
+export type { ConversationThread, ThreadConfig } from './runtime/memory';
+
+/**
+ * A persona's or team's `share { }` block, as the analyzer reads it
+ * (ADR-020 D7) and as `KnowledgeSharing.publish`/`.receive` take it: a host
+ * composing `KnowledgeSharing` directly over its own messages needs this
+ * shape to call either method.
+ */
+export type { ShareSettings } from './compose/session-settings';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              FORMATTER
@@ -213,15 +341,18 @@ export {
   generateYAML,
   generateMarkdown,
   generatePrompt,
-  generateTeamPrompt,
+  generatePromptInstances,
   generateTypeScript,
+  generateJavaScript,
 } from './codegen';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              REGISTRY
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export * from './registry';
+// The registry without its network backends, which need optional packages
+// and live in `@pcl/sdk/registry`.
+export * from './registry/core';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              MCP (Model Context Protocol)
@@ -236,9 +367,15 @@ export * from './mcp';
 import type { Program } from './ast';
 import type { GeneratorOptions } from './codegen';
 import { generate as generateCode } from './codegen';
-import { createRuntime, Runtime, type RuntimeEventHandler } from './runtime';
+import {
+  createRuntime,
+  Runtime,
+  type RuntimeConfig,
+  type RuntimeEventHandler,
+} from './runtime';
 import type { AnalysisResult, AnalyzerOptions } from './semantic';
 import { analyze as analyzeProgram } from './semantic';
+import { expandTextSources } from './compose/text-sources';
 import type { PCLError, Result } from './types';
 import { Err, ErrorCode, Ok, PCLError as PCLErrorOf } from './types';
 
@@ -276,28 +413,44 @@ export function compile(
   }
 
   return Ok({
-    program: parseResult.value.program,
+    // Each `const X from "…"` with the text the analysis read (ADR-066 D1):
+    // the program a runtime loads. Without `textSources` any such constant
+    // was refused above (E_SEMANTIC_186), so there is nothing to expand.
+    program: expandTextSources(parseResult.value.program, options?.textSources)
+      .program,
     analysis: analysisResult.value,
   });
 }
 
 /**
  * Execute a PCL program
+ *
+ * `runtime` is what the host gives the runtime the program loads into —
+ * providers, verifiers, an approver, an audit log, signatures and trusted
+ * keys — exactly as `createRuntime` takes it. Without it the runtime has
+ * none of them, so a program that needs one is refused at load: a
+ * `risk: high` persona needs an audit log, a `critical` one a signature too
+ * (ADR-030 D23), an `approval { }` a decider (ADR-031).
  */
 export async function execute(
   source: string,
-  options?: AnalyzerOptions & { onEvent?: RuntimeEventHandler }
+  options?: AnalyzerOptions & {
+    onEvent?: RuntimeEventHandler;
+    runtime?: Partial<RuntimeConfig>;
+  }
 ): Promise<Result<Runtime, PCLError[]>> {
-  // The analyzer reads its own options and nothing else; `onEvent` is ours.
-  const compiled = compile(source, options);
+  // The analyzer reads its own options and nothing else; `onEvent` and
+  // `runtime` are ours.
+  const { onEvent, runtime: runtimeConfig, ...analyzerOptions } = options ?? {};
+  const compiled = compile(source, analyzerOptions);
   if (!compiled.ok) {
     return compiled;
   }
 
-  const runtime = createRuntime();
+  const runtime = createRuntime(runtimeConfig);
 
-  if (options?.onEvent) {
-    runtime.on(options.onEvent);
+  if (onEvent) {
+    runtime.on(onEvent);
   }
 
   try {

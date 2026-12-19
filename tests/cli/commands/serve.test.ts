@@ -31,6 +31,13 @@ import { ScriptedProvider } from '../../../src/eval/scripted-provider';
 // load. The lazy import then finds the module already loaded.
 import '../../../src/http/server';
 import { MCP_VERSION } from '../../../src/mcp/types/mcp';
+import { MemoryBackend } from '../../../src/registry/backends/memory';
+
+/** A shareable backend by configuration, served from memory (ADR-056). */
+const SERVED_REGISTRY = {
+  getBackendConfig: () => ({ type: 'sqlite' as const, path: 'unused.db' }),
+  createBackend: async () => new MemoryBackend(),
+};
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -378,6 +385,107 @@ describe('pcl serve http', () => {
     }
   });
 
+  describe('the registry it serves (ADR-056)', () => {
+    it.each([
+      ['memory', { type: 'memory' }, 'lives in one process'],
+      [
+        'json-file without autoSave',
+        { type: 'json-file', filePath: '/tmp/registry.json', autoSave: false },
+        'holds the file lock for as long as it is open',
+      ],
+    ] as const)(
+      'refuses a %s backend with exit 2, before opening it',
+      async (_label, config, why) => {
+        const lines: string[] = [];
+        const createBackend = vi.fn();
+        const code = await serveHttpCommand(
+          { backend: 'local' },
+          {
+            stderr: (line) => lines.push(line),
+            getBackendConfig: (name) => {
+              expect(name).toBe('local');
+              return config;
+            },
+            createBackend,
+          }
+        );
+
+        expect(code).toBe(SERVE_EXIT.USAGE);
+        const block = lines.join('\n');
+        expect(block).toContain(
+          `registry backend "local" is a ${config.type} backend a running server cannot share`
+        );
+        expect(block).toContain(why);
+        expect(block).toContain('--backend <name>');
+        expect(createBackend).not.toHaveBeenCalled();
+      }
+    );
+
+    it('opens the default JSON-file backend: its writes take a lock shared with the CLI', async () => {
+      const lines: string[] = [];
+      const createBackend = vi.fn(async () => {
+        const backend = new MemoryBackend();
+        // Refused at connect so the command stops before listening: what is
+        // asserted is that the configuration was accepted and opened.
+        vi.spyOn(backend, 'connect').mockResolvedValue({
+          ok: false,
+          error: { code: 'CONNECTION_ERROR', message: 'probe stop' },
+        });
+        return backend;
+      });
+      const code = await serveHttpCommand(
+        {},
+        {
+          stderr: (line) => lines.push(line),
+          getBackendConfig: () => ({
+            type: 'json-file',
+            filePath: '/tmp/registry.json',
+          }),
+          createBackend,
+        }
+      );
+
+      expect(createBackend).toHaveBeenCalledTimes(1);
+      expect(code).toBe(SERVE_EXIT.FAILED);
+      expect(lines.join('\n')).not.toContain('cannot share');
+    });
+
+    it('refuses a backend name nothing configures, with exit 2', async () => {
+      const lines: string[] = [];
+      const code = await serveHttpCommand(
+        { backend: 'nope' },
+        { stderr: (line) => lines.push(line), getBackendConfig: () => null }
+      );
+
+      expect(code).toBe(SERVE_EXIT.USAGE);
+      expect(lines.join('\n')).toContain(
+        'registry backend "nope" is not configured'
+      );
+    });
+
+    it('fails with exit 1, naming the cause, when the backend does not connect', async () => {
+      const lines: string[] = [];
+      const backend = new MemoryBackend();
+      vi.spyOn(backend, 'connect').mockResolvedValue({
+        ok: false,
+        error: { code: 'CONNECTION_ERROR', message: 'database is locked' },
+      });
+      const code = await serveHttpCommand(
+        {},
+        {
+          stderr: (line) => lines.push(line),
+          getBackendConfig: () => ({ type: 'sqlite', path: 'unused.db' }),
+          createBackend: async () => backend,
+        }
+      );
+
+      expect(code).toBe(SERVE_EXIT.FAILED);
+      expect(lines.join('\n')).toContain(
+        'the default registry backend could not be opened: The registry backend did not connect: database is locked'
+      );
+    });
+  });
+
   it(
     'starts on the requested port and stops on its signal',
     { timeout: 60_000 },
@@ -396,7 +504,7 @@ describe('pcl serve http', () => {
         let exited: number | null = null;
         const running = serveHttpCommand(
           { port: '0', host: '127.0.0.1' },
-          { signal: controller.signal }
+          { signal: controller.signal, ...SERVED_REGISTRY }
         ).then((code) => {
           exited = code;
           return code;

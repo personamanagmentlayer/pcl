@@ -457,6 +457,8 @@ const KIND_WORDS: Readonly<Record<string, string>> = {
   EnumDeclaration: 'enum',
   CapabilityDeclaration: 'capability',
   RouterDeclaration: 'router',
+  ExperimentDeclaration: 'experiment',
+  StateMachineDeclaration: 'state machine',
   ConstDeclaration: 'constant',
   persona: 'persona',
   team: 'team',
@@ -467,6 +469,8 @@ const KIND_WORDS: Readonly<Record<string, string>> = {
   enum: 'enum',
   capability: 'capability',
   router: 'router',
+  experiment: 'experiment',
+  state_machine: 'state machine',
   constant: 'constant',
 };
 
@@ -563,6 +567,8 @@ export function declaredName(statement: AST.Statement): string | null {
     case 'InterfaceDeclaration':
     case 'EnumDeclaration':
     case 'RouterDeclaration':
+    case 'ExperimentDeclaration':
+    case 'StateMachineDeclaration':
     case 'FunctionDeclaration':
     case 'ConstDeclaration': {
       const id = (statement as { readonly id?: { readonly name?: unknown } })

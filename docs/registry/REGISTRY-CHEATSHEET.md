@@ -82,6 +82,9 @@ pcl registry delete my-persona --purge
 
 # Skip confirmation
 pcl registry delete my-persona --force
+
+# Restore a soft-deleted artifact
+pcl registry restore my-persona
 ```
 
 ---
@@ -117,6 +120,16 @@ pcl registry init --backend postgres \
   --host localhost \
   --database pcl \
   --user myuser
+```
+
+### MongoDB (Optional - Requires Server)
+
+```bash
+npm install mongodb
+pcl registry init --backend mongodb \
+  --uri mongodb://localhost:27017 \
+  --database pcl \
+  --collection-prefix pcl_
 ```
 
 ---
@@ -218,6 +231,7 @@ echo '{"artifacts":{},"versions":{},"lastModified":"'$(date -u +%Y-%m-%dT%H:%M:%
 | **json-file** | <1,000    | 1-10      | **Local dev** ⭐ |
 | **sqlite**    | <100,000  | 1-50      | Teams            |
 | **postgres**  | Unlimited | Unlimited | Enterprise       |
+| **mongodb**   | Unlimited | Unlimited | Enterprise, document-shaped artifacts |
 
 **Recommendation:** Start with **json-file**, upgrade to **sqlite** if needed!
 
@@ -268,7 +282,6 @@ pcl registry init --backend json-file --db ./team-personas.json
 
 - [Quick Start Guide](../guides/QUICK-START-LOCAL.md)
 - [JSON Backend Guide](../guides/JSON-FILE-BACKEND.md)
-- [Test Results](TEST-RESULTS.md)
 
 ---
 

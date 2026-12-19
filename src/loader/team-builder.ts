@@ -11,7 +11,8 @@
  * `merge: custom(Name)` must survive a document like every other mode.
  *
  * The vocabulary is exactly what the writers emit, and closed: `id`, `members`,
- * `primary`, `merge`, `quorum`, `conflictOrder`, `delegates`, `weights`. An
+ * `primary`, `merge`, `quorum`, `conflictOrder`, `delegates`, `weights`,
+ * `topic`, `timeout`, `retry`, `hooks`, `risk` (`TEAM_KEYS`). An
  * unknown key is refused, never carried: a team field the runtime does not
  * read is what the analyzer warns about in a `.pcl`, and a document read back
  * has no author watching for a warning.
@@ -30,6 +31,11 @@ import type { DocMap, DocValue } from './document';
 import { toIdentifier } from './persona-builder';
 import { buildHooks } from './hook-builder';
 import { buildRisk } from './risk-builder';
+import { buildRetry } from './retry-builder';
+import {
+  isPinnedTableDocument,
+  pinnedTableFromDocument,
+} from './pinned-table-document';
 
 /** Keys a team document carries -- the writers' vocabulary, nothing more. */
 const TEAM_KEYS: readonly string[] = [
@@ -43,6 +49,7 @@ const TEAM_KEYS: readonly string[] = [
   'weights',
   'topic',
   'timeout',
+  'retry',
   'hooks',
   'risk',
 ];
@@ -277,6 +284,20 @@ export function buildTeam(
       }
 
       case 'weights': {
+        // `weights: { table: { path, sha256 } }` — pinned weights (ADR-067 D5).
+        if (isPinnedTableDocument(value)) {
+          const table = pinnedTableFromDocument(value, 'weights', (m, span) =>
+            invalid(m, span)
+          );
+          if (table !== null) {
+            members.push({
+              kind: 'TeamWeightsTableDeclaration',
+              table,
+              span: value.span,
+            });
+          }
+          break;
+        }
         if (value.kind !== 'map') {
           invalid(
             '"weights" must map a member to a number',
@@ -354,6 +375,20 @@ export function buildTeam(
           },
           span: value.span,
         });
+        break;
+      }
+
+      case 'retry': {
+        // ADR-050 D2.5, read by the builder the workflow shares: the two
+        // clauses have one spelling, so one reader.
+        const config = buildRetry(value, errors);
+        if (config) {
+          members.push({
+            kind: 'TeamRetryDeclaration',
+            config,
+            span: value.span,
+          });
+        }
         break;
       }
 

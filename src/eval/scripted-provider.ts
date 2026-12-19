@@ -27,6 +27,13 @@ import type {
   TokenUsage,
   ToolCall,
 } from '../runtime/providers';
+import {
+  confidenceFromLogprobs,
+  MEAN_TOKEN_PROBABILITY,
+  stampConfidence,
+} from '../runtime/providers/confidence';
+import { refuseImages } from '../runtime/providers/images';
+import { RETRIEVED_SOURCE } from '../runtime/retrieval';
 
 export interface ScriptedTurn {
   /** Response text. */
@@ -50,6 +57,15 @@ export interface ScriptedTurn {
     readonly arguments: Record<string, unknown>;
     readonly id?: string;
   }[];
+  /**
+   * The log-probability of each generated token, as an API that returns
+   * them would (ADR-052). The answer's confidence is then **measured** from
+   * them by the same function a real provider uses, so a replay exercises
+   * confidence-ranking merges on the path a run takes. Every value must be a
+   * finite number ≤ 0; anything else fails the call rather than being
+   * skipped.
+   */
+  readonly logprobs?: readonly number[];
 }
 
 /**
@@ -72,6 +88,13 @@ export interface ScriptedProviderOptions {
   readonly simulatePromptCache?: boolean;
   /** Prompts shorter than this many tokens are never cached. Default: 0. */
   readonly minCacheableTokens?: number;
+  /**
+   * The estimate stamped on a turn that scripts no `logprobs` (ADR-052).
+   * Default: none — a replay does not pretend to know a vendor's estimate,
+   * so a confidence-ranking team needs `logprobs` on every turn **and** a
+   * host override, or this.
+   */
+  readonly confidenceEstimate?: number;
 }
 
 export interface RecordedRequest {
@@ -101,6 +124,13 @@ export interface RecordedRequest {
    * actually read.
    */
   readonly capabilityBlocks: readonly string[];
+  /**
+   * The `<retrieved>` block this request carried, if any (ADR-066 D6): the
+   * passages a persona's retrieval brought, exactly as the model read them.
+   * Found by its sender, never by a substring — a message that merely
+   * spells the tag is not one.
+   */
+  readonly retrievedBlocks: readonly string[];
   readonly runId: string | undefined;
   readonly stepId: string | undefined;
 }
@@ -127,6 +157,8 @@ export class ScriptedProvider implements AIProvider {
       kind: 'unconstrained',
       why: 'a scripted provider replays whatever model an eval case pins',
     },
+    // Set in the constructor from `confidenceEstimate`.
+    confidence: { measured: MEAN_TOKEN_PROBABILITY, estimate: null },
   };
 
   private readonly script: Script;
@@ -141,6 +173,20 @@ export class ScriptedProvider implements AIProvider {
     this.name = options.name ?? 'scripted';
     this.simulatePromptCache = options.simulatePromptCache ?? true;
     this.minCacheableTokens = options.minCacheableTokens ?? 0;
+    const estimate = options.confidenceEstimate;
+    if (
+      estimate !== undefined &&
+      (!Number.isFinite(estimate) || estimate < 0 || estimate > 1)
+    ) {
+      throw new Error('confidenceEstimate must be a number in [0, 1]');
+    }
+    this.capabilities = {
+      ...this.capabilities,
+      confidence: {
+        measured: MEAN_TOKEN_PROBABILITY,
+        estimate: estimate ?? null,
+      },
+    };
   }
 
   /** Requests received so far, in order. */
@@ -158,6 +204,8 @@ export class ScriptedProvider implements AIProvider {
     if (request.signal?.aborted) {
       throw new Error('Request cancelled');
     }
+    // `vision: false` (ADR-063): a scripted turn cannot have seen an image.
+    refuseImages(this.name, request);
 
     const persona = request.metadata?.persona;
     // `Persona@provider` first, so one instance can script each source of an
@@ -189,6 +237,9 @@ export class ScriptedProvider implements AIProvider {
       capabilityBlocks: (request.history ?? [])
         .map((entry) => entry.content)
         .filter((content) => content.includes('<capability_result')),
+      retrievedBlocks: (request.history ?? [])
+        .filter((entry) => entry.from === RETRIEVED_SOURCE)
+        .map((entry) => entry.content),
       runId: request.metadata?.runId,
       stepId: request.metadata?.stepId,
     });
@@ -215,6 +266,21 @@ export class ScriptedProvider implements AIProvider {
         turn.usage?.totalTokens ?? usage.promptTokens + usage.completionTokens,
     };
 
+    let measured: number | null = null;
+    if (turn.logprobs !== undefined) {
+      measured = confidenceFromLogprobs(turn.logprobs);
+      if (measured === null) {
+        throw new Error(
+          `Script for persona "${key}", call ${callIndex + 1}: logprobs must be a non-empty list of finite numbers <= 0`
+        );
+      }
+    }
+    const confidence = stampConfidence(
+      this.name,
+      this.capabilities.confidence,
+      measured
+    );
+
     const toolCalls: ToolCall[] = (turn.toolCalls ?? []).map((call, index) => ({
       name: call.name,
       arguments: call.arguments,
@@ -230,6 +296,7 @@ export class ScriptedProvider implements AIProvider {
         turn.finishReason ?? (toolCalls.length > 0 ? 'tool_use' : 'stop'),
       usage: normalized,
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(confidence !== undefined ? { confidence } : {}),
       metadata: { provider: this.name, model: request.model ?? 'scripted' },
     };
   }
@@ -243,6 +310,9 @@ export class ScriptedProvider implements AIProvider {
       done: true,
       finishReason: response.finishReason,
       usage: response.usage,
+      ...(response.confidence !== undefined
+        ? { confidence: response.confidence }
+        : {}),
     };
   }
 

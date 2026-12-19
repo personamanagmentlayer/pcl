@@ -18,6 +18,7 @@
 import type { Express } from 'express';
 import request from 'supertest';
 import { HTTPRegistryServer } from '../../../src/http/server.js';
+import { memoryRegistry } from '../helpers/registry.js';
 import { signRefreshToken, signToken } from '../../../src/http/utils/jwt.js';
 import { operatorToken, registerUser } from '../helpers/accounts.js';
 
@@ -28,16 +29,15 @@ let ownerToken: string;
 let strangerToken: string;
 let operator: string;
 let artifactId: string;
+/** The owner's published artifact, recorded at 1.0.0 when it was created. */
 let versionId: string;
 let otherArtifactId: string;
-let otherVersionId: string;
+/** A version only the stranger's artifact has: the owner's has no 3.0.0. */
+let otherOnlyVersion: string;
 let scratchCounter = 0;
 
-/** An unpublished artifact of the owner, with one unpublished version. */
+/** An unpublished artifact of the owner: a draft, so it has no version. */
 let privateArtifactId: string;
-let privateVersionId: string;
-/** The owner's published artifact also carries an unpublished 2.0.0. */
-let draftVersionId: string;
 
 const SOURCE = 'persona Fixture { name: "Fixture" }';
 const PRIVATE_SOURCE = 'persona Private { name: "Private" }';
@@ -68,20 +68,19 @@ async function createArtifact(
   return response.body.data.id as string;
 }
 
+/** Publishes `artifact` at `version`, recording its snapshot. */
 async function createVersion(
   token: string,
   artifact: string,
-  version: string,
-  published = true
+  version: string
 ): Promise<string> {
   const response = await request(app)
     .post(`/api/v1/artifacts/${artifact}/versions`)
     .set('Authorization', `Bearer ${token}`)
     .send({
       version,
-      source: published ? SOURCE : PRIVATE_SOURCE,
-      published,
-      metadata: { breaking: false, deprecated: false, changelog: 'initial' },
+      source: `persona V${version.replaceAll('.', '')} {}`,
+      published: true,
     });
 
   expect(response.status).toBe(201);
@@ -89,27 +88,28 @@ async function createVersion(
 }
 
 beforeAll(async () => {
-  server = new HTTPRegistryServer({ port: 0 });
+  server = new HTTPRegistryServer({
+    port: 0,
+    registry: await memoryRegistry(),
+  });
   app = server.getApp();
 
   ownerToken = await registerUser(app, 'authzowner');
   strangerToken = await registerUser(app, 'authzstranger');
-  operator = await operatorToken(app, 'authzoperator');
+  operator = await operatorToken(server, 'authzoperator');
 
+  // Created published: the registry records 1.0.0 with it.
   artifactId = await createArtifact(ownerToken, 'Authz Owned');
-  versionId = await createVersion(ownerToken, artifactId, '1.0.0');
-  draftVersionId = await createVersion(ownerToken, artifactId, '2.0.0', false);
+  versionId = '1.0.0';
 
   otherArtifactId = await createArtifact(strangerToken, 'Authz Other');
-  otherVersionId = await createVersion(strangerToken, otherArtifactId, '1.0.0');
+  otherOnlyVersion = await createVersion(
+    strangerToken,
+    otherArtifactId,
+    '3.0.0'
+  );
 
   privateArtifactId = await createArtifact(ownerToken, 'Authz Private', false);
-  privateVersionId = await createVersion(
-    ownerToken,
-    privateArtifactId,
-    '1.0.0',
-    false
-  );
 });
 
 afterAll(async () => {
@@ -141,13 +141,6 @@ describe('routes that are deliberately anonymous', () => {
     [
       'version read',
       ['get', () => `/api/v1/artifacts/${artifactId}/versions/1.0.0`],
-    ],
-    [
-      'version download counter',
-      [
-        'post',
-        () => `/api/v1/artifacts/${artifactId}/versions/${versionId}/download`,
-      ],
     ],
     ['search', ['get', () => '/api/v1/search?q=fixture']],
     ['search suggestions', ['get', () => '/api/v1/search/suggestions?q=fix']],
@@ -197,17 +190,11 @@ describe('routes that require a valid token', () => {
   // sweep below really calls them. They therefore point at scratch fixtures
   // recreated before every case, so no test depends on the order of the others.
   let scratchArtifactId = '';
-  let scratchVersionId = '';
 
   beforeEach(async () => {
     scratchArtifactId = await createArtifact(
       ownerToken,
       `Authz Scratch ${scratchCounter++}`
-    );
-    scratchVersionId = await createVersion(
-      ownerToken,
-      scratchArtifactId,
-      '1.0.0'
     );
   });
 
@@ -229,20 +216,21 @@ describe('routes that require a valid token', () => {
       'version create',
       ['post', () => `/api/v1/artifacts/${scratchArtifactId}/versions`],
     ],
+    // ADR-065. Without a password in the body the erasure is a 400, so the
+    // "admits a valid token" case below never deletes the owner.
+    ['account delete', ['delete', () => '/api/v1/auth/me']],
     [
-      'version update',
+      'version yank',
       [
         'put',
-        () =>
-          `/api/v1/artifacts/${scratchArtifactId}/versions/${scratchVersionId}`,
+        () => `/api/v1/artifacts/${scratchArtifactId}/versions/1.0.0/yank`,
       ],
     ],
     [
-      'version delete',
+      'version unyank',
       [
         'delete',
-        () =>
-          `/api/v1/artifacts/${scratchArtifactId}/versions/${scratchVersionId}`,
+        () => `/api/v1/artifacts/${scratchArtifactId}/versions/1.0.0/yank`,
       ],
     ],
   ];
@@ -522,23 +510,6 @@ describe('an unpublished artifact is visible to its author only', () => {
       'get' as Method,
       () => `/api/v1/artifacts/${privateArtifactId}/versions`,
     ],
-    [
-      'GET /artifacts/:id/versions/latest?published=false',
-      'get' as Method,
-      () =>
-        `/api/v1/artifacts/${privateArtifactId}/versions/latest?published=false`,
-    ],
-    [
-      'GET /artifacts/:id/versions/:version',
-      'get' as Method,
-      () => `/api/v1/artifacts/${privateArtifactId}/versions/1.0.0`,
-    ],
-    [
-      'POST /artifacts/:id/versions/:versionId/download',
-      'post' as Method,
-      () =>
-        `/api/v1/artifacts/${privateArtifactId}/versions/${privateVersionId}/download`,
-    ],
   ])('%s', (_route, method, path) => {
     it.each(readers)('answers 404 to %s, and leaks no source', async (who) => {
       const token = who === 'an anonymous caller' ? null : strangerToken;
@@ -581,18 +552,6 @@ describe('an unpublished artifact is visible to its author only', () => {
       'post' as Method,
       () => `/api/v1/artifacts/${privateArtifactId}/versions`,
     ],
-    [
-      'version update',
-      'put' as Method,
-      () =>
-        `/api/v1/artifacts/${privateArtifactId}/versions/${privateVersionId}`,
-    ],
-    [
-      'version delete',
-      'delete' as Method,
-      () =>
-        `/api/v1/artifacts/${privateArtifactId}/versions/${privateVersionId}`,
-    ],
   ])(
     'a stranger attempting %s gets 404, as for a missing artifact — a 403 would confirm it exists',
     async (_label, method, path) => {
@@ -600,7 +559,6 @@ describe('an unpublished artifact is visible to its author only', () => {
         version: '9.9.9',
         source: 'persona Injected { name: "Injected" }',
         published: true,
-        metadata: { breaking: false, deprecated: false, changelog: 'nope' },
       });
 
       expect(response.status).toBe(404);
@@ -670,52 +628,51 @@ describe('an unpublished artifact is visible to its author only', () => {
   });
 });
 
-describe('an unpublished version of a published artifact', () => {
-  it('is not listed to anyone but the owner', async () => {
-    const anonymous = await request(app).get(
-      `/api/v1/artifacts/${artifactId}/versions`
-    );
-    const owner = await as(
+describe('a published version is a public snapshot (ADR-059)', () => {
+  it('stays public when its artifact goes back to draft: only a DELETE erases it', async () => {
+    const id = await createArtifact(ownerToken, 'Authz Retracted');
+    const unpublish = await as(
       ownerToken,
+      'put',
+      `/api/v1/artifacts/${id}`
+    ).send({
+      published: false,
+    });
+    expect(unpublish.status).toBe(200);
+
+    // The head is a draft again: hidden from a stranger…
+    expect(
+      (await as(strangerToken, 'get', `/api/v1/artifacts/${id}`)).status
+    ).toBe(404);
+    // …but what was published at 1.0.0 stays published.
+    const version = await as(
+      strangerToken,
       'get',
-      `/api/v1/artifacts/${artifactId}/versions`
+      `/api/v1/artifacts/${id}/versions/1.0.0`
+    );
+    expect(version.status).toBe(200);
+    expect(version.body.data.source).toBe(SOURCE);
+
+    expect(
+      (await as(ownerToken, 'delete', `/api/v1/artifacts/${id}`)).status
+    ).toBe(200);
+    expect(
+      (await as(strangerToken, 'get', `/api/v1/artifacts/${id}/versions/1.0.0`))
+        .status
+    ).toBe(404);
+  });
+
+  it('lists the published versions, newest first, to anyone', async () => {
+    const anonymous = await request(app).get(
+      `/api/v1/artifacts/${otherArtifactId}/versions`
     );
 
-    const versionsOf = (body: { data: { versions: { version: string }[] } }) =>
-      body.data.versions.map((v) => v.version);
-    expect(versionsOf(anonymous.body)).toEqual(['1.0.0']);
-    expect(anonymous.body.data.total).toBe(1);
-    expect(versionsOf(owner.body)).toEqual(['2.0.0', '1.0.0']);
-  });
-
-  it('is 404 when addressed by a stranger, 200 for the owner', async () => {
-    const path = `/api/v1/artifacts/${artifactId}/versions/2.0.0`;
-
-    const stranger = await as(strangerToken, 'get', path);
-    expect(stranger.status).toBe(404);
-    expect(stranger.body.error.code).toBe('VERSION_NOT_FOUND');
-    expect(JSON.stringify(stranger.body)).not.toContain(PRIVATE_SOURCE);
-
-    expect((await as(ownerToken, 'get', path)).status).toBe(200);
-  });
-
-  it('is not served as latest to a stranger asking for published=false', async () => {
-    const path = `/api/v1/artifacts/${artifactId}/versions/latest?published=false`;
-
-    const stranger = await as(strangerToken, 'get', path);
-    const owner = await as(ownerToken, 'get', path);
-
-    expect(stranger.status).toBe(200);
-    expect(stranger.body.data.version).toBe('1.0.0');
-    expect(owner.body.data.version).toBe('2.0.0');
-  });
-
-  it('cannot have its download counted by a stranger', async () => {
-    const response = await request(app).post(
-      `/api/v1/artifacts/${artifactId}/versions/${draftVersionId}/download`
-    );
-
-    expect(response.status).toBe(404);
+    expect(anonymous.status).toBe(200);
+    expect(
+      (anonymous.body.data.versions as { version: string }[]).map(
+        (v) => v.version
+      )
+    ).toEqual(['3.0.0', '1.0.0']);
   });
 });
 
@@ -729,13 +686,12 @@ describe('object-level authorization on versions', () => {
       version: '9.9.9',
       source: 'persona Injected { name: "Injected" }',
       published: true,
-      metadata: { breaking: false, deprecated: false, changelog: 'nope' },
     });
 
     expect(response.status).toBe(403);
     expect(response.body.error.code).toBe('FORBIDDEN');
     expect(response.body.error.message).toContain(
-      'do not have permission to modify versions'
+      'do not have permission to publish versions'
     );
   });
 
@@ -752,70 +708,33 @@ describe('object-level authorization on versions', () => {
     ).not.toContain('9.9.9');
   });
 
-  it("refuses a stranger overwriting a version's PCL source", async () => {
-    const response = await as(
-      strangerToken,
-      'put',
-      `/api/v1/artifacts/${artifactId}/versions/${versionId}`
-    ).send({ source: 'persona Injected { name: "Injected" }' });
+  it.each([
+    ['put', 'change'],
+    ['delete', 'remove'],
+  ] as const)(
+    'offers no route to %s a recorded version: it cannot %s, whoever asks',
+    async (method, _verb) => {
+      const response = await as(
+        ownerToken,
+        method,
+        `/api/v1/artifacts/${artifactId}/versions/${versionId}`
+      ).send({ source: 'persona Injected { name: "Injected" }' });
 
-    expect(response.status).toBe(403);
-    expect(response.body.error.code).toBe('FORBIDDEN');
-
-    const unchanged = await request(app).get(
-      `/api/v1/artifacts/${artifactId}/versions/1.0.0`
-    );
-    expect(unchanged.body.data.source).toBe(SOURCE);
-  });
-
-  it('refuses a stranger deleting a version, and the version survives', async () => {
-    const response = await as(
-      strangerToken,
-      'delete',
-      `/api/v1/artifacts/${artifactId}/versions/${versionId}`
-    );
-
-    expect(response.status).toBe(403);
-
-    const stillThere = await request(app).get(
-      `/api/v1/artifacts/${artifactId}/versions/1.0.0`
-    );
-    expect(stillThere.status).toBe(200);
-  });
+      expect(response.status).toBe(404);
+      const unchanged = await request(app).get(
+        `/api/v1/artifacts/${artifactId}/versions/${versionId}`
+      );
+      expect(unchanged.body.data.source).toBe(SOURCE);
+    }
+  );
 
   it('answers 404 when a version is addressed under an artifact it does not belong to', async () => {
-    // The owner of :artifactId asks to update a version belonging to another
-    // artifact. The URL names a resource that does not exist at that path.
+    // 3.0.0 exists only on the stranger's artifact. A version is addressed by
+    // (artifact, version): nothing exists at this URL.
     const response = await as(
       ownerToken,
-      'put',
-      `/api/v1/artifacts/${artifactId}/versions/${otherVersionId}`
-    ).send({ published: false });
-
-    expect(response.status).toBe(404);
-    expect(response.body.error.code).toBe('VERSION_NOT_FOUND');
-  });
-
-  it('does not delete a foreign version addressed through an owned artifact', async () => {
-    const response = await as(
-      ownerToken,
-      'delete',
-      `/api/v1/artifacts/${artifactId}/versions/${otherVersionId}`
-    );
-
-    expect(response.status).toBe(404);
-
-    const foreignStillThere = await request(app).get(
-      `/api/v1/artifacts/${otherArtifactId}/versions/1.0.0`
-    );
-    expect(foreignStillThere.status).toBe(200);
-  });
-
-  it('does not count a download of a version addressed under another artifact', async () => {
-    // The route used to read :versionId alone, so any version could be counted
-    // — and probed for existence — through any artifact's URL.
-    const response = await request(app).post(
-      `/api/v1/artifacts/${artifactId}/versions/${privateVersionId}/download`
+      'get',
+      `/api/v1/artifacts/${artifactId}/versions/${otherOnlyVersion}`
     );
 
     expect(response.status).toBe(404);
@@ -831,7 +750,6 @@ describe('object-level authorization on versions', () => {
       version: '1.0.0',
       source: SOURCE,
       published: true,
-      metadata: { breaking: false, deprecated: false, changelog: 'x' },
     });
 
     expect(response.status).toBe(404);
@@ -920,8 +838,9 @@ describe('route inventory', () => {
       'DELETE /:id',
       'DELETE /:id/star',
       'DELETE /:name',
-      'DELETE /:versionId',
+      'DELETE /:version/yank',
       'DELETE /marks',
+      'DELETE /me',
       'GET /',
       'GET /',
       'GET /',
@@ -959,7 +878,6 @@ describe('route inventory', () => {
       'POST /:id/download',
       'POST /:id/star',
       'POST /:name/record',
-      'POST /:versionId/download',
       'POST /login',
       'POST /logout',
       'POST /refresh',
@@ -968,7 +886,7 @@ describe('route inventory', () => {
       'POST /start',
       'POST /stop',
       'PUT /:id',
-      'PUT /:versionId',
+      'PUT /:version/yank',
     ]);
   });
 });

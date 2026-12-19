@@ -325,12 +325,6 @@ workflow WithContinue {
           message:
             'Unexpected identifier "condition" in workflow body: expected a property with a value at 3:37',
         },
-        { code: 'E_PARSE_001', at: '4:21', message: 'Expected "{" at 4:21' },
-        {
-          code: 'E_PARSE_001',
-          at: '7:7',
-          message: 'Unexpected token: RBRACE at 7:7',
-        },
       ]);
     });
 
@@ -346,14 +340,9 @@ workflow WithContinue {
       ).toEqual([
         {
           code: 'E_PARSE_001',
-          at: '3:30',
-          message: 'Expected property name at 3:30',
-        },
-        { code: 'E_PARSE_001', at: '4:21', message: 'Expected "{" at 4:21' },
-        {
-          code: 'E_PARSE_001',
-          at: '7:7',
-          message: 'Unexpected token: RBRACE at 7:7',
+          at: '3:24',
+          message:
+            '"10 times" puts the bound before the body: a loop is written loop <steps> times 10, and a { } block is not a step at 3:24',
         },
       ]);
     });
@@ -376,18 +365,6 @@ workflow WithContinue {
           at: '3:21',
           message: 'Expected property name at 3:21',
         },
-        { code: 'E_PARSE_001', at: '5:27', message: 'Expected "{" at 5:27' },
-        { code: 'E_PARSE_001', at: '6:34', message: 'Expected "{" at 6:34' },
-        {
-          code: 'E_PARSE_001',
-          at: '9:9',
-          message: 'Unexpected token: RBRACE at 9:9',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '10:7',
-          message: 'Unexpected token: RBRACE at 10:7',
-        },
       ]);
     });
 
@@ -405,12 +382,6 @@ workflow WithContinue {
           code: 'E_PARSE_001',
           at: '3:21',
           message: 'Expected property name at 3:21',
-        },
-        { code: 'E_PARSE_001', at: '4:35', message: 'Expected "{" at 4:35' },
-        {
-          code: 'E_PARSE_001',
-          at: '7:7',
-          message: 'Unexpected token: RBRACE at 7:7',
         },
       ]);
     });
@@ -430,11 +401,6 @@ workflow WithContinue {
           code: 'E_PARSE_001',
           at: '3:27',
           message: 'Expected property name at 3:27',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
         },
       ]);
 
@@ -459,11 +425,6 @@ workflow WithContinue {
           code: 'E_PARSE_001',
           at: '3:27',
           message: 'Expected property name at 3:27',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
         },
       ]);
 
@@ -490,11 +451,6 @@ workflow WithContinue {
           message:
             'Unexpected identifier "item" in workflow body: expected a property with a value at 3:25',
         },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
-        },
       ]);
 
       expect(
@@ -520,11 +476,6 @@ workflow WithContinue {
           message:
             'Unexpected identifier "value" in workflow body: expected a property with a value at 3:26',
         },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
-        },
       ]);
     });
 
@@ -542,11 +493,6 @@ workflow WithContinue {
           at: '3:22',
           message:
             'Unexpected identifier "i" in workflow body: expected a property with a value at 3:22',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
         },
       ]);
 
@@ -862,11 +808,6 @@ workflow FilterTransform {
           at: '7:11',
           message:
             'Unknown retry option "max_delay". Expected: count, delay, backoff, maxDelay, jitter at 7:11',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '10:9',
-          message: 'Unexpected token: KEYWORD at 10:9',
         },
       ]);
     });

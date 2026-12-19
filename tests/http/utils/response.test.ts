@@ -20,14 +20,50 @@ describe('Response Utils', () => {
   let statusMock: ReturnType<typeof vi.fn>;
   let jsonMock: ReturnType<typeof vi.fn>;
 
+  let typeMock: ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     jsonMock = vi.fn();
-    statusMock = vi.fn().mockReturnValue({ json: jsonMock });
+    typeMock = vi.fn();
+    const chain = { json: jsonMock, type: typeMock };
+    typeMock.mockReturnValue(chain);
+    statusMock = vi.fn().mockReturnValue(chain);
     mockedResponse = {
       status: statusMock,
       json: jsonMock,
+      // The query is never echoed: it can carry a token.
+      req: { originalUrl: '/api/v1/things?token=secret' },
     } as unknown as Response;
   });
+
+  /** The problem document an error helper must send (RFC 9457). */
+  function problem(
+    status: number,
+    type: string,
+    title: string,
+    code: string,
+    message: string,
+    extra: Record<string, unknown> = {}
+  ) {
+    const members = {
+      type,
+      title,
+      status,
+      detail: message,
+      instance: '/api/v1/things',
+    };
+    return {
+      ...members,
+      success: false,
+      error: {
+        ...members,
+        code,
+        message,
+        ...extra,
+        timestamp: '2024-01-01T12:00:00.000Z',
+      },
+    };
+  }
 
   describe('sendSuccess', () => {
     it('should send success response with data', () => {
@@ -112,14 +148,16 @@ describe('Response Utils', () => {
       sendError(mockedResponse, 'TEST_ERROR', 'Something went wrong');
 
       expect(statusMock).toHaveBeenCalledWith(500);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'TEST_ERROR',
-          message: 'Something went wrong',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(typeMock).toHaveBeenCalledWith('application/problem+json');
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          500,
+          '/errors/test-error',
+          'Internal Server Error',
+          'TEST_ERROR',
+          'Something went wrong'
+        )
+      );
     });
 
     it('should support custom status code', () => {
@@ -176,15 +214,16 @@ describe('Response Utils', () => {
       sendValidationError(mockedResponse, errors);
 
       expect(statusMock).toHaveBeenCalledWith(400);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Invalid request data',
-          details: errors,
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          400,
+          '/errors/validation-error',
+          'Bad Request',
+          'VALIDATION_ERROR',
+          'Invalid request data',
+          { details: errors }
+        )
+      );
     });
 
     it('should handle multiple validation errors', () => {
@@ -223,14 +262,15 @@ describe('Response Utils', () => {
       sendUnauthorized(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Unauthorized',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          401,
+          '/errors/unauthorized',
+          'Unauthorized',
+          'UNAUTHORIZED',
+          'Unauthorized'
+        )
+      );
     });
 
     it('should support custom message', () => {
@@ -255,14 +295,9 @@ describe('Response Utils', () => {
       sendForbidden(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(403);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'FORBIDDEN',
-          message: 'Forbidden',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(403, '/errors/forbidden', 'Forbidden', 'FORBIDDEN', 'Forbidden')
+      );
     });
 
     it('should support custom message', () => {
@@ -287,14 +322,15 @@ describe('Response Utils', () => {
       sendNotFound(mockedResponse);
 
       expect(statusMock).toHaveBeenCalledWith(404);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'NOT_FOUND',
-          message: 'Resource not found',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          404,
+          '/errors/not-found',
+          'Not Found',
+          'NOT_FOUND',
+          'Resource not found'
+        )
+      );
     });
 
     it('should support custom message', () => {
@@ -319,14 +355,15 @@ describe('Response Utils', () => {
       sendConflict(mockedResponse, 'Resource already exists');
 
       expect(statusMock).toHaveBeenCalledWith(409);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: {
-          code: 'CONFLICT',
-          message: 'Resource already exists',
-          timestamp: '2024-01-01T12:00:00.000Z',
-        },
-      });
+      expect(jsonMock).toHaveBeenCalledWith(
+        problem(
+          409,
+          '/errors/conflict',
+          'Conflict',
+          'CONFLICT',
+          'Resource already exists'
+        )
+      );
     });
 
     it('should handle duplicate email scenario', () => {

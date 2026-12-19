@@ -6,7 +6,7 @@
  */
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import {
   loadConfig,
@@ -46,6 +46,14 @@ describe('Registry Configuration', () => {
       const parts = path.split('/');
       parts.pop();
       return parts.join('/');
+    });
+    vi.mocked(isAbsolute).mockImplementation((path: string) =>
+      path.startsWith('/')
+    );
+    vi.mocked(resolve).mockImplementation((...parts: string[]) => {
+      const last = parts[parts.length - 1]!;
+      if (last.startsWith('/')) return last;
+      return `${parts[0]}/${last}`.replace(/\/\.\//g, '/');
     });
 
     vi.mocked(existsSync).mockReturnValue(false);
@@ -88,7 +96,17 @@ describe('Registry Configuration', () => {
 
       const config = loadConfig();
 
-      expect(config).toEqual(localConfig);
+      // A relative path is the config file's directory's, made absolute at
+      // load: resolved later, against each command's working directory, it
+      // named a different file from every subdirectory.
+      expect(config).toEqual({
+        registry: {
+          default: 'custom',
+          backends: {
+            custom: { type: 'sqlite', path: `${mockCwd}/.pcl/db.sqlite` },
+          },
+        },
+      });
       expect(readFileSync).toHaveBeenCalledWith(mockLocalConfigPath, 'utf-8');
     });
 

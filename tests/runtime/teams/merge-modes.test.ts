@@ -25,9 +25,15 @@ import {
 } from '../../../src/runtime';
 import { createRuntime } from '../../../src/runtime';
 import { parse } from '../../../src/parser';
+import { MockProvider } from '../../../src/runtime/providers/mock';
 import { analyze } from '../../../src/semantic';
 import { ErrorCode, type MergeMode } from '../../../src/types';
 import { MERGE_MODE_SET } from '../../../src/runtime/cognitive';
+import { ScriptedProvider } from '../../../src/eval/scripted-provider';
+import {
+  ProviderInvocationError,
+  WorkflowConfigurationError,
+} from '../../../src/runtime/workflow/errors';
 
 const MESSAGE: Message = {
   id: 'm1',
@@ -44,7 +50,12 @@ function member(
   content: string | ((prompt: string) => string),
   confidence = 0.5
 ): { instance: PersonaInstance; prompts: string[] } {
-  const instance = createPersona(name, name, { intent: `${name} for testing` });
+  const instance = createPersona(
+    name,
+    name,
+    { intent: `${name} for testing` },
+    new MockProvider()
+  );
   const prompts: string[] = [];
 
   instance.process = async (message: Message): Promise<Response> => {
@@ -53,7 +64,7 @@ function member(
       id: `${name}-r`,
       personaId: name,
       content: typeof content === 'string' ? content : content(message.content),
-      confidence,
+      confidence: { value: confidence, source: 'override', basis: 'test' },
       metadata: {},
       timestamp: new Date(),
     };
@@ -131,7 +142,12 @@ describe('chain', () => {
 
   it('fails the run when a link fails: a broken chain is not a shorter chain', async () => {
     const a = member('A', 'first');
-    const broken = createPersona('B', 'B', { intent: 'broken' });
+    const broken = createPersona(
+      'B',
+      'B',
+      { intent: 'broken' },
+      new MockProvider()
+    );
     broken.process = async () => {
       throw new Error('B is down');
     };
@@ -474,20 +490,317 @@ describe('a declared primary', () => {
     const merged = await primary.process(MESSAGE, [a.instance, b.instance]);
     expect(merged.content).toBe('from Beta');
   });
+});
 
-  it('defaults to the first member only under merge: primary', () => {
+// ADR-050 D1 replaced "defaults to the first member only under merge:
+// primary": that test locked a lead the reference contradicted — with
+// `conflict: Beta > Alpha` and no `primary:`, Alpha led because it was listed
+// first. The first member is now the documented last resort (case 3), not
+// the rule.
+describe('the lead under merge: primary (ADR-050 D1)', () => {
+  /** A member whose provider fails every call, transiently. */
+  function failing(name: string): PersonaInstance {
+    const instance = createPersona(
+      name,
+      name,
+      { intent: `${name} fails` },
+      new MockProvider()
+    );
+    instance.process = async (): Promise<Response> => {
+      throw new ProviderInvocationError(name, 'scripted failure');
+    };
+    return instance;
+  }
+
+  it('is the first entry of the conflict order when no primary is declared', async () => {
+    const a = member('Alpha', 'from Alpha');
+    const b = member('Beta', 'from Beta');
+    const team = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'primary',
+      conflictOrder: ['Beta', 'Alpha'],
+    });
+
+    expect(team.getState().primary?.name).toBe('Beta');
+    expect(team.getState().primarySource).toBe('conflict');
+    const merged = await team.process(MESSAGE, [a.instance, b.instance]);
+    expect(merged.content).toBe('from Beta');
+  });
+
+  it('skips a conflict entry that is not a current member', () => {
+    const a = member('Alpha', 'x');
+    const b = member('Beta', 'y');
+    const team = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'primary',
+      conflictOrder: ['Ghost', 'Beta'],
+    });
+
+    expect(team.getState().primary?.name).toBe('Beta');
+    expect(team.getState().primarySource).toBe('conflict');
+  });
+
+  it('falls back to the first listed member when neither primary nor conflict is declared', () => {
     const a = member('Alpha', 'x');
     const b = member('Beta', 'y');
 
+    const explicit = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'primary',
+    });
+    expect(explicit.getState().primary?.name).toBe('Alpha');
+    expect(explicit.getState().primarySource).toBe('members');
+
+    // `primary` is the default mode: a team built without `mergeMode` reads
+    // the lead too. It had none — the default was computed on the partial
+    // configuration, before the default mode was applied.
+    const defaulted = createTeam('t', 'P', [a.instance, b.instance]);
+    expect(defaulted.getState().config.mergeMode).toBe('primary');
+    expect(defaulted.getState().primary?.name).toBe('Alpha');
+    expect(defaulted.getState().primarySource).toBe('members');
+  });
+
+  it('a declared primary wins over the conflict order', async () => {
+    const a = member('Alpha', 'from Alpha');
+    const b = member('Beta', 'from Beta');
+    const team = createTeam(
+      't',
+      'P',
+      [a.instance, b.instance],
+      { mergeMode: 'primary', conflictOrder: ['Beta', 'Alpha'] },
+      'Alpha'
+    );
+
+    expect(team.getState().primary?.name).toBe('Alpha');
+    expect(team.getState().primarySource).toBe('declared');
+    const merged = await team.process(MESSAGE, [a.instance, b.instance]);
+    expect(merged.content).toBe('from Alpha');
+  });
+
+  it('is recomputed when the conflict order or the mode changes', () => {
+    const a = member('Alpha', 'x');
+    const b = member('Beta', 'y');
+    const team = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'primary',
+    });
+    expect(team.getState().primary?.name).toBe('Alpha');
+
+    team.configure({ conflictOrder: ['Beta', 'Alpha'] });
+    expect(team.getState().primary?.name).toBe('Beta');
+    expect(team.getState().primarySource).toBe('conflict');
+
+    const appended = createTeam('t', 'Q', [a.instance, b.instance], {
+      mergeMode: 'append',
+      conflictOrder: ['Beta', 'Alpha'],
+    });
+    expect(appended.getState().primary).toBeNull();
+    appended.configure({ mergeMode: 'primary' });
+    expect(appended.getState().primary?.name).toBe('Beta');
+    expect(appended.getState().primarySource).toBe('conflict');
+
+    // A declared lead survives a reconfiguration; only a derived one moves.
+    const declared = createTeam(
+      't',
+      'R',
+      [a.instance, b.instance],
+      { mergeMode: 'primary' },
+      'Alpha'
+    );
+    declared.configure({ conflictOrder: ['Beta', 'Alpha'] });
+    expect(declared.getState().primary?.name).toBe('Alpha');
+    expect(declared.getState().primarySource).toBe('declared');
+  });
+
+  it('is null under every other mode unless declared', () => {
+    const a = member('Alpha', 'x');
+    const b = member('Beta', 'y');
+    const team = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'append',
+      conflictOrder: ['Beta', 'Alpha'],
+    });
+
+    expect(team.getState().primary).toBeNull();
+    expect(team.getState().primarySource).toBeNull();
+  });
+
+  it('when the lead does not answer, the conflict order among those that answered decides', async () => {
+    const a = member('Alpha', 'from Alpha');
+    const b = member('Beta', 'from Beta');
+    const c = failing('Gamma');
+
+    const ordered = createTeam('t', 'P', [a.instance, b.instance, c], {
+      mergeMode: 'primary',
+      quorum: { required: 2, total: 3 },
+      conflictOrder: ['Gamma', 'Beta', 'Alpha'],
+    });
+    expect(ordered.getState().primary?.name).toBe('Gamma');
+    const merged = await ordered.process(MESSAGE, [a.instance, b.instance, c]);
+    expect(merged.content).toBe('from Beta');
+
+    // Without `conflict:`, the lead is the first listed; when it fails, the
+    // next member in member order answers.
+    const failingFirst = failing('Alpha');
+    const g = member('Gamma', 'from Gamma');
+    const members = [failingFirst, b.instance, g.instance];
+    const unordered = createTeam('t', 'Q', members, {
+      mergeMode: 'primary',
+      quorum: { required: 2, total: 3 },
+    });
+    expect(unordered.getState().primary?.name).toBe('Alpha');
+    const fallback = await unordered.process(MESSAGE, members);
+    expect(fallback.content).toBe('from Beta');
+  });
+
+  it('decides by member name even when a persona id differs from its name', async () => {
+    // `conflict:` names members; a response carries its persona's id. For a
+    // persona a host built with `createPersona(id, name)` the two differ, and
+    // the comparison silently fell back to arrival order.
+    const alpha = createPersona(
+      'id-a',
+      'Alpha',
+      { intent: 'a' },
+      new MockProvider()
+    );
+    const beta = createPersona(
+      'id-b',
+      'Beta',
+      { intent: 'b' },
+      new MockProvider()
+    );
+    const answer =
+      (id: string, content: string) => async (): Promise<Response> => ({
+        id: `${id}-r`,
+        personaId: id,
+        content,
+        confidence: { value: 0.5, source: 'override', basis: 'test' },
+        metadata: {},
+        timestamp: new Date(),
+      });
+    alpha.process = answer('id-a', 'from Alpha');
+    beta.process = answer('id-b', 'from Beta');
+
+    const team = createTeam('t', 'P', [alpha, beta], {
+      mergeMode: 'majority',
+      conflictOrder: ['Beta', 'Alpha'],
+    });
+    const merged = await team.process(MESSAGE, [alpha, beta]);
+    expect(merged.content).toBe('from Beta');
+  });
+
+  it('refuses a declared primary that is not a member', () => {
+    const a = member('Alpha', 'x');
+    const b = member('Beta', 'y');
+
+    expect(() =>
+      createTeam(
+        't',
+        'P',
+        [a.instance, b.instance],
+        { mergeMode: 'primary' },
+        'Ghost'
+      )
+    ).toThrow(WorkflowConfigurationError);
+
+    const team = createTeam('t', 'P', [a.instance, b.instance], {
+      mergeMode: 'primary',
+    });
+    expect(() => team.setMembers([a.instance, b.instance], 'Ghost')).toThrow(
+      /primary "Ghost", which is not one of its members/
+    );
+    // Refused before anything changed.
+    expect(team.getState().primary?.name).toBe('Alpha');
+    expect(team.getState().primarySource).toBe('members');
+  });
+});
+
+describe('the lead under merge: primary, through Runtime (ADR-050 D1)', () => {
+  const PANEL = `
+persona Alpha { intent: "a" }
+persona Beta { intent: "b" }
+team Panel {
+  members: [Alpha, Beta]
+  conflict: Beta > Alpha
+}`;
+
+  function loaded(source: string) {
+    const parsed = parse(source);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors).toEqual([]);
+    const analyzed = analyze(parsed.value.program);
+    if (!analyzed.ok) throw new Error('analyze() is expected to return Ok');
+    expect(analyzed.value.errors.map((d) => d.message)).toEqual([]);
+    const provider = new ScriptedProvider({
+      script: {
+        Alpha: [{ content: 'from Alpha' }, { content: 'from Alpha again' }],
+        Beta: [{ content: 'from Beta' }, { content: 'from Beta again' }],
+      },
+    });
+    const runtime = createRuntime();
+    runtime.setDefaultProvider(provider);
+    runtime.load(parsed.value.program);
+    return { runtime, parsed: parsed.value };
+  }
+
+  it('a file with conflict: and no primary: is led by the head of the order', async () => {
+    const { runtime } = loaded(PANEL);
+    runtime.activateTeam('Panel');
+
+    const state = runtime.getTeam('Panel')!.getState();
+    expect(state.primary?.name).toBe('Beta');
+    expect(state.primarySource).toBe('conflict');
+
+    const result = await runtime.sendToTeam('Panel', 'the question');
+    expect(result.ok && result.value.content).toBe('from Beta');
+  });
+
+  it('a refresh does not promote a default lead to a declared one', () => {
+    const { runtime } = loaded(PANEL);
+    const replacement = parse(`persona Alpha { intent: "a, revised" }`);
+    if (!replacement.ok) throw new Error('parse() is expected to return Ok');
+    const decl = replacement.value.program.statements[0] as never;
+
+    // The swap refreshes every team holding Alpha (`refreshTeams`).
+    const swapped = runtime.replacePersona(decl);
+    expect(swapped.ok).toBe(true);
+
+    const team = runtime.getTeam('Panel')!;
+    expect(team.getState().primary?.name).toBe('Beta');
+    expect(team.getState().primarySource).toBe('conflict');
+    team.configure({ conflictOrder: ['Alpha', 'Beta'] });
+    expect(team.getState().primary?.name).toBe('Alpha');
+    expect(team.getState().primarySource).toBe('conflict');
+  });
+
+  it('a declared lead stays declared across a refresh', () => {
+    const { runtime } = loaded(
+      PANEL.replace(
+        'conflict: Beta > Alpha',
+        'primary: Alpha\n  conflict: Beta > Alpha'
+      )
+    );
+    const replacement = parse(`persona Beta { intent: "b, revised" }`);
+    if (!replacement.ok) throw new Error('parse() is expected to return Ok');
     expect(
-      createTeam('t', 'P', [a.instance, b.instance], {
-        mergeMode: 'primary',
-      }).getState().primary?.name
-    ).toBe('Alpha');
-    expect(
-      createTeam('t', 'P', [a.instance, b.instance], {
-        mergeMode: 'append',
-      }).getState().primary
-    ).toBeNull();
+      runtime.replacePersona(replacement.value.program.statements[0] as never)
+        .ok
+    ).toBe(true);
+
+    const team = runtime.getTeam('Panel')!;
+    expect(team.getState().primary?.name).toBe('Alpha');
+    expect(team.getState().primarySource).toBe('declared');
+  });
+
+  it('refuses a member that is not a loaded persona instead of running a smaller team', () => {
+    // `members: [Inner, C]` with `Inner` a team loaded as a team of one, `C`:
+    // the lead, the quorum and the conflict order were then computed on
+    // members the file never chose.
+    const parsed = parse(`
+persona A { intent: "a" }
+persona B { intent: "b" }
+persona C { intent: "c" }
+team Inner { members: [A, B] }
+team Outer { members: [Inner, C] }`);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    expect(parsed.value.errors).toEqual([]);
+    expect(() => createRuntime().load(parsed.value.program)).toThrow(
+      /Team "Outer" lists "Inner" \(a team: a team member is a persona\), which is not a loaded persona/
+    );
   });
 });

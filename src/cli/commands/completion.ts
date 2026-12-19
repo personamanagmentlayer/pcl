@@ -66,6 +66,9 @@ export const COMPLETION_COMMANDS: readonly {
     pclFile: true,
   },
   { name: 'eval', description: 'Run an offline evaluation suite' },
+  { name: 'fit', description: 'Fit a pinned table from recorded observations' },
+  { name: 'table', description: 'Compare pinned tables' },
+  { name: 'experiment', description: 'Report on an experiment' },
   { name: 'fmt', description: 'Format a PCL file', pclFile: true },
   {
     name: 'format',
@@ -113,8 +116,11 @@ export const SUBCOMMAND_DESCRIPTIONS: Readonly<
     info: 'Show artifact details',
     publish: 'Publish an artifact',
     delete: 'Delete an artifact',
-    export: 'Export a JSON-file registry',
-    import: 'Import into a JSON-file registry',
+    restore: 'Restore a soft-deleted artifact',
+    yank: 'Withdraw a version from new installs',
+    account: 'List or delete the HTTP server accounts',
+    export: 'Export a registry to a file',
+    import: 'Import a file into a registry',
   },
   skill: {
     create: 'Write a new SKILL.md from a template',
@@ -135,6 +141,12 @@ export const SUBCOMMAND_DESCRIPTIONS: Readonly<
   serve: {
     mcp: 'Serve a PCL file to an MCP client over stdio',
     http: 'Start the HTTP registry server',
+  },
+  table: {
+    diff: 'Show what a new pinned table decides differently',
+  },
+  experiment: {
+    report: 'Compare the arms of an experiment from its observations',
   },
 };
 

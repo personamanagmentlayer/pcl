@@ -88,12 +88,25 @@
     "./mcp": {
       "import": "./dist/mcp/index.js",
       "types": "./dist/mcp/index.d.ts"
+    },
+    "./http": {
+      "import": "./dist/http/index.js",
+      "types": "./dist/http/index.d.ts"
+    },
+    "./registry": {
+      "import": "./dist/registry/index.js",
+      "types": "./dist/registry/index.d.ts"
+    },
+    "./loader": {
+      "import": "./dist/loader/index.js",
+      "types": "./dist/loader/index.d.ts"
     }
   },
   "files": [
     "dist",
     "src/grammar",
     "docs/examples",
+    "scripts/migrations/**",
     "README.md",
     "LICENSE"
   ],
@@ -102,20 +115,21 @@
   },
   "scripts": {
     "prepare": "husky",
-    "build": "tsup src/index.ts src/types/index.ts src/ast/index.ts src/lexer/index.ts src/parser/index.ts src/semantic/index.ts src/runtime/index.ts src/codegen/index.ts src/cli/index.ts src/lsp/server.ts src/mcp/index.ts src/providers/index.ts src/eval/index.ts src/observability/index.ts src/verifiers/index.ts src/transactions/index.ts --format esm --dts --clean --splitting --sourcemap --external yaml --external redis --external @elastic/elasticsearch && node scripts/post-build-lsp.mjs",
+    "build": "node --max-old-space-size=6144 node_modules/tsup/dist/cli-default.js src/index.ts src/types/index.ts src/ast/index.ts src/lexer/index.ts src/parser/index.ts src/semantic/index.ts src/runtime/index.ts src/codegen/index.ts src/cli/index.ts src/lsp/server.ts src/mcp/index.ts src/http/index.ts src/registry/index.ts src/providers/index.ts src/eval/index.ts src/observability/index.ts src/verifiers/index.ts src/transactions/index.ts src/loader/index.ts --format esm --dts --clean --splitting --sourcemap --external yaml --external redis --external @elastic/elasticsearch && node scripts/post-build-lsp.mjs",
     "build:watch": "tsup src/index.ts src/cli/index.ts --format esm --dts --watch --sourcemap",
     "dev": "tsx watch src/cli/index.ts",
     "start": "node dist/cli/index.js",
     "test": "vitest run",
     "test:standalone": "node scripts/run-all-tests.mjs",
     "test:full": "node scripts/test-full-features.mjs",
-    "test:parser": "node scripts/test-parser-capabilities.mjs",
     "test:quick": "node tests/test-working.mjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:http": "vitest run --config vitest.http.config.ts",
     "test:benchmarks": "vitest run --config vitest.benchmarks.config.ts",
     "measure:prompt-cache": "node scripts/measure-prompt-cache.mjs",
+    "docs:index": "node scripts/generate-docs-index.mjs",
+    "docs:verify": "node scripts/generate-docs-index.mjs --check",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.public-api.json && tsc --noEmit -p tsconfig.tests.json",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
@@ -137,17 +151,13 @@
   "devDependencies": {
     "@elastic/elasticsearch": "^9.3.4",
     "@eslint/js": "^10.0.1",
-    "@opentelemetry/sdk-trace-base": "^2.6.1",
     "@types/bcrypt": "^6.0.0",
     "@types/compression": "^1.8.1",
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
     "@types/glob": "^8.1.0",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^22.20.2",
     "@types/proper-lockfile": "^4.1.4",
-    "@types/semver": "^7.7.1",
     "@types/supertest": "^6.0.3",
     "@types/swagger-ui-express": "^4.1.8",
     "@types/vscode": "^1.108.1",
@@ -164,8 +174,7 @@
     "typescript": "^5.3.3",
     "typescript-eslint": "^8.70.0",
     "vitest": "^4.1.11",
-    "vscode-languageclient": "^9.0.1",
-    "yaml": "^2.8.3"
+    "vscode-languageclient": "^9.0.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.133.0",
@@ -176,12 +185,17 @@
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/auto-instrumentations-node": "^0.81.0",
     "@opentelemetry/exporter-prometheus": "^0.223.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.223.0",
     "@opentelemetry/instrumentation-http": "^0.223.0",
     "@opentelemetry/resources": "^2.6.1",
     "@opentelemetry/sdk-metrics": "^2.6.1",
     "@opentelemetry/sdk-node": "^0.223.0",
+    "@opentelemetry/sdk-trace-base": "^2.6.1",
     "@opentelemetry/semantic-conventions": "^1.40.0",
     "@sinclair/typebox": "^0.34.49",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/semver": "^7.7.1",
     "bcrypt": "^6.0.0",
     "chokidar": "^5.0.0",
     "commander": "^14.0.2",
@@ -208,18 +222,31 @@
     "vscode-languageserver-textdocument": "^1.0.12",
     "vscode-uri": "^3.1.0",
     "winston": "^3.19.0",
+    "yaml": "^2.8.3",
     "zod": "^3.25.76"
   },
   "peerDependencies": {
+    "@elastic/elasticsearch": "^9.0.0",
     "better-sqlite3": ">=11.0.0",
+    "mongodb": ">=6.0.0",
     "pg": ">=8.11.0",
+    "redis": "^5.0.0",
     "typescript": ">=5.0.0"
   },
   "peerDependenciesMeta": {
+    "@elastic/elasticsearch": {
+      "optional": true
+    },
     "better-sqlite3": {
       "optional": true
     },
+    "mongodb": {
+      "optional": true
+    },
     "pg": {
+      "optional": true
+    },
+    "redis": {
       "optional": true
     },
     "typescript": {

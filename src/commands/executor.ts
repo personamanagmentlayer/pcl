@@ -22,6 +22,7 @@
 
 import type * as AST from '../ast';
 import type { Runtime, TeamInstance } from '../runtime';
+import type { EvalHost } from '../eval/harness';
 import {
   DEPTH_BY_LEVEL,
   MERGE_MODE_SET,
@@ -60,6 +61,19 @@ export { SPAWN_LIMITS } from '../runtime/cognitive';
 export interface CommandContext {
   readonly runtime: Runtime;
   readonly session: CommandSession;
+  /**
+   * The proofs the session's host gave its runtime — signatures, trusted
+   * keys, the audit log — handed to an eval replay (`/persona test`), so a
+   * `risk: critical` case needs exactly what a real run needs (ADR-012 A1).
+   * Read through the runtime's own channel, never from a command line.
+   */
+  readonly replayHost: () => EvalHost;
+}
+
+/** What the runtime that builds an executor hands it besides itself. */
+export interface CommandExecutorOptions {
+  /** See {@link CommandContext.replayHost}; none by default. */
+  readonly replayHost?: () => EvalHost;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -70,8 +84,15 @@ export class CommandExecutor {
   private readonly session = new CommandSession();
   private readonly context: CommandContext;
 
-  constructor(private readonly runtime: Runtime) {
-    this.context = { runtime, session: this.session };
+  constructor(
+    private readonly runtime: Runtime,
+    options: CommandExecutorOptions = {}
+  ) {
+    this.context = {
+      runtime,
+      session: this.session,
+      replayHost: options.replayHost ?? (() => ({})),
+    };
     this.session.attach((handler) => runtime.on(handler));
   }
 
@@ -415,6 +436,21 @@ export class CommandExecutor {
 
     const resolved = this.cognitiveValue(command);
     if ('error' in resolved) return resolved.error;
+
+    // Asked of every persona before any changes (ADR-046 D7): a value one of
+    // them refuses — a constraint of its file, a skill's precondition on it —
+    // refuses the command whole, rather than after the others changed.
+    for (const persona of active) {
+      const refused = persona.comparisonRefusal({
+        [resolved.key]: resolved.value,
+      });
+      if (refused !== null) {
+        return failed(
+          refused.message,
+          "The bound is the file's, and only a different file lifts it: choose a value that satisfies it"
+        );
+      }
+    }
 
     const names: string[] = [];
     for (const persona of active) {

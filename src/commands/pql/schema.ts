@@ -144,7 +144,12 @@ const teams: TableSchema = {
     s('name'),
     n('members'),
     s('memberNames'),
+    // The *effective* lead (ADR-050 D1): declared, else derived under
+    // `merge: primary` from the conflict order or the member order — and
+    // `primarySource` says which, so a query never reads a derived lead as a
+    // declared one. Null when no lead applies.
     s('primary', true),
+    s('primarySource', true),
     s('merge'),
     s('quorum', true),
     s('topic', true),
@@ -159,6 +164,7 @@ const teams: TableSchema = {
         members: state.members.length,
         memberNames: state.members.map((m) => m.name).join(','),
         primary: state.primary?.name ?? null,
+        primarySource: state.primarySource,
         merge: state.config.mergeMode,
         quorum: state.config.quorum
           ? `${state.config.quorum.required}/${state.config.quorum.total}`

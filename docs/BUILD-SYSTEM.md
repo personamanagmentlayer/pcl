@@ -85,6 +85,19 @@ pcl install test-helpers --save-dev
 pcl install --production
 ```
 
+### Draft (unpublished) artifacts (ADR-062)
+
+`--env dev|staging|prod` (or the `PCL_ENV` variable; unset or unrecognized
+means `prod`) decides whether an unpublished artifact may be installed:
+`prod` and `staging` refuse a draft outright, `dev` installs it with a
+warning naming it, and `--allow-unpublished` installs it anywhere with the
+same warning — an explicit, visible override, never a silent default.
+
+```bash
+pcl install my-draft-persona --env dev
+pcl install my-draft-persona --allow-unpublished
+```
+
 ---
 
 ## Project Configuration
@@ -226,7 +239,7 @@ The `pcl.json` file is the project manifest for PCL projects.
 
 **Available Targets**:
 
-- `prompt` - Generate text prompts (.prompt.txt) for each persona
+- `prompt` - Generate the system prompt the runtime sends (.prompt.txt), one file per persona or per variant
 - `json` - Generate JSON representation (.json)
 - `yaml` - Generate YAML representation (.yaml)
 - `typescript` - Generate TypeScript types (.ts)
@@ -256,7 +269,11 @@ Scripts can be run with `npm run <script-name>`.
 
 ### Prompt Target
 
-Generates individual `.prompt.txt` files for each persona.
+Generates one file per instance, holding exactly the system prompt the runtime
+sends (ADR-045): UTF-8, no added newline. A persona without identity parameters
+is one instance, `<Name>.prompt.txt`; a persona with them is one per variant,
+`<Name>[param=Member,...].prompt.txt`; a template (agent `slot`s) is
+`<Name>.template.txt`, its family under a box naming the typed holes.
 
 **Input** (`src/expert.pcl`):
 
@@ -331,11 +348,12 @@ export const PYTHON_EXPERTConfig = {
 export class PYTHON_EXPERTPersona {
   private instance: ReturnType<typeof createPersona>;
 
-  constructor() {
+  constructor(provider?: NonNullable<Parameters<typeof createPersona>[3]>) {
     this.instance = createPersona(
       'PYTHON_EXPERT',
       'PYTHON_EXPERT',
-      PYTHON_EXPERTConfig
+      PYTHON_EXPERTConfig,
+      provider
     );
   }
   // activate, deactivate, process, …
@@ -698,7 +716,11 @@ pcl build --config ./path/to/pcl.json
 
 ---
 
-**Problem**: `No PCL files found in src/`
+**Problem**: `No PCL files found in <srcDir>/ matching <pattern> — nothing was built`
+
+This now fails the build (exit code 1), not just a warning: a CI script that
+runs `pcl build` and checks the exit code would otherwise never see that
+nothing was produced.
 
 **Solution**:
 

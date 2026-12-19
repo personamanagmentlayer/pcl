@@ -28,7 +28,7 @@ Not a phase of its own — a shared resolution step three different consumers wo
 
 `resolveDeclarationName` and `resolveReference` (`scope.ts`) are called by the analyzer (`Scope.lookup` for a path, the E_SEMANTIC_137 pass), the runtime (`resolveKey` behind every persona, interface, capability, fragment, member, step and router resolution), `lookupsFromProgram`, `collectGenerationContext` and the TypeScript target, and the language server (`src/lsp/scope-assist.ts`). No consumer resolves a name otherwise.
 
-`desugarCapabilities` is called by `src/semantic/index.ts` (before the first pass, with the project resolver, so it is the one place `fn` diagnostics come from), `src/runtime/index.ts` (`load`, failing closed on a structural problem), every program-level entry of `src/codegen/index.ts` and `collectGenerationContext`, `src/loader/hot-reload.ts`, `src/cli/commands/sign.ts` and `src/capabilities/declared-names.ts`. `desugarPersona` is called by `generatePrompt` and `generateTeamPrompt`.
+`desugarCapabilities` is called by `src/semantic/index.ts` (before the first pass, with the project resolver, so it is the one place `fn` diagnostics come from), `src/runtime/index.ts` (`load`, failing closed on a structural problem), every program-level entry of `src/codegen/index.ts` and `collectGenerationContext`, `src/loader/hot-reload.ts`, `src/cli/commands/sign.ts` and `src/capabilities/declared-names.ts`. `desugarPersona` is called by `generatePromptInstances` (and so `generatePrompt`).
 
 ## Depends on
 

@@ -87,8 +87,8 @@ describe('merge(mode) merges the block before it, with the team rule', () => {
     );
     expect(result.ok && result.value).toBe(
       appendText([
-        { label: 'A', content: 'yes', confidence: null },
-        { label: 'B', content: 'no', confidence: null },
+        { label: 'A', content: 'yes' },
+        { label: 'B', content: 'no' },
       ])
     );
     expect(result.ok && result.value).toBe('[A]\nyes\n\n---\n\n[B]\nno');
@@ -101,8 +101,8 @@ describe('merge(mode) merges the block before it, with the team rule', () => {
     );
     expect(result.ok && result.value).toBe(
       compareText([
-        { label: 'A', content: 'yes', confidence: null },
-        { label: 'B', content: 'no', confidence: null },
+        { label: 'A', content: 'yes' },
+        { label: 'B', content: 'no' },
       ])
     );
     expect(result.ok && String(result.value)).not.toContain('confidence');

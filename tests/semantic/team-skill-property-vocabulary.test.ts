@@ -120,14 +120,18 @@ describe('E_SEMANTIC_139 — a property on a team', () => {
   });
 
   it('accepts every clause, its hooks and its risk', () => {
+    // Each clause under a mode that reads it: `primary:` under `merge: primary`
+    // alone, `weights { }` under `merge: weighted`, `topic:` under `merge:
+    // debate` (E_SEMANTIC_081, E_SEMANTIC_058).
     expect(
       diagnostics(
         `capability merging { input { team: String, responses: Int } output { ok: Bool } }\n` +
           `persona A { intent: "a" capabilities: [merging] }\n` +
           `persona B { intent: "b" capabilities: [merging] }\n` +
-          `team T {\n  members: [A, B]\n  primary: A\n  merge: weighted\n  quorum: 1/2\n` +
-          `  conflict: A > B\n  delegate { security: A }\n  weights { A: 0.7  B: 0.3 }\n` +
+          `team T {\n  members: [A, B]\n  primary: A\n  merge: primary\n  quorum: 1/2\n` +
+          `  conflict: A > B\n  delegate { security: A }\n` +
           `  timeout: 45s\n  risk: high because "settles payments"\n  @beforeMerge(merging)\n}\n` +
+          `team W {\n  members: [A, B]\n  merge: weighted\n  conflict: A > B\n  weights { A: 0.7  B: 0.3 }\n}\n` +
           `team D {\n  members: [A, B]\n  merge: debate(rounds: 2)\n  topic: "the plan"\n}\n`
       ).errors
     ).toEqual([]);
@@ -135,21 +139,42 @@ describe('E_SEMANTIC_139 — a property on a team', () => {
 });
 
 describe('E_SEMANTIC_001 — a team clause written twice', () => {
+  /**
+   * Two clean bodies, since no mode reads all three of `primary:`, `conflict:`
+   * and `topic:` (E_SEMANTIC_081): `merge: primary` reads the first two,
+   * `merge: debate` the third. The repeated clause follows the body.
+   */
+  const LEAD = [
+    'primary: A',
+    'merge: primary',
+    'quorum: 1/2',
+    'conflict: A > B',
+    'delegate { security: A }',
+    'timeout: 45s',
+  ];
+  const DEBATE = [
+    'merge: debate',
+    'quorum: 1/2',
+    'delegate { security: A }',
+    'topic: "the plan"',
+    'timeout: 45s',
+  ];
+
   it.each([
-    ['primary', 'primary: B'],
-    ['merge', 'merge: debate(rounds: 2)'],
-    ['quorum', 'quorum: 2/2'],
-    ['conflict', 'conflict: B > A'],
-    ['delegate', 'delegate { billing: B }'],
-    ['topic', 'topic: "again"'],
-    ['timeout', 'timeout: 10s'],
-  ])('refuses a second %s at the second', (clause, line) => {
+    ['primary', 'primary: B', LEAD],
+    ['merge', 'merge: debate(rounds: 2)', DEBATE],
+    ['quorum', 'quorum: 2/2', LEAD],
+    ['conflict', 'conflict: B > A', LEAD],
+    ['delegate', 'delegate { billing: B }', LEAD],
+    ['topic', 'topic: "again"', DEBATE],
+    ['timeout', 'timeout: 10s', DEBATE],
+  ])('refuses a second %s at the second', (clause, line, body) => {
     const source =
-      `${PERSONAS}team T {\n  members: [A, B]\n  primary: A\n  merge: debate\n` +
-      `  quorum: 1/2\n  conflict: A > B\n  delegate { security: A }\n` +
-      `  topic: "the plan"\n  timeout: 45s\n  ${line}\n}\n`;
+      `${PERSONAS}team T {\n  members: [A, B]\n` +
+      `${body.map((l) => `  ${l}\n`).join('')}  ${line}\n}\n`;
     const error = only(source, ErrorCode.SEMANTIC_DUPLICATE_MEMBER);
-    expect(at(error)).toEqual([12, 3]);
+    // `team T` is line 3, `members:` line 4, the body from line 5.
+    expect(at(error)).toEqual([5 + body.length, 3]);
     expect(error.message).toContain(`Team "T" declares ${clause} twice`);
   });
 

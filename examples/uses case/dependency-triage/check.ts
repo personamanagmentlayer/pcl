@@ -6,9 +6,10 @@
  *
  *   npx tsx "examples/uses case/dependency-triage/check.ts"
  *
- * Exit code 1 on any error. Warnings are printed and do not fail: the three
- * this file carries are deliberate, and each one is explained in a comment
- * next to the declaration that raises it.
+ * Exit code 1 on any error. Warnings are printed and do not fail: the two
+ * this file carries (`E_SEMANTIC_014`, one per persona — unbound constraints
+ * reaching the system prompt as guidance) are deliberate, and each is
+ * explained in a comment next to the `constraints { }` block that raises it.
  */
 
 import { readFileSync } from 'node:fs';
@@ -42,7 +43,6 @@ if (!parsed.ok) {
 
 const analysis = analyze(parsed.value.program, {
   source: PCL_FILE,
-  sourceCode: source,
 });
 if (!analysis.ok) {
   show('check-error', analysis.error);

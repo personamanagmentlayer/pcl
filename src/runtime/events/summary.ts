@@ -16,7 +16,7 @@
  * @module @pcl/runtime/events/summary
  */
 
-import type { RuntimeEvent, WorkflowState } from '../index.js';
+import type { Response, RuntimeEvent, WorkflowState } from '../index.js';
 
 export type EventLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -65,6 +65,52 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           parameter: event.parameter ?? undefined,
           reason: event.reason,
         })
+      );
+
+    case 'persona:instantiated':
+      // Each slot value as a keyed digest and a length, never in clear
+      // (ADR-044 D9): the event is journalled, and a journal is read.
+      return summary(
+        'info',
+        `Agent "${event.persona}" instantiated from template "${event.template}"`,
+        {
+          persona: event.persona,
+          template: event.template,
+          slots: event.slots,
+          instances: event.instances,
+          templateDigest: event.templateDigest,
+          signed: event.signed,
+        }
+      );
+
+    case 'persona:slot-refused':
+      // A value out of shape is a security signal (ADR-044 D9): the slot,
+      // its shape and why — never the value, nor the character refused.
+      return summary(
+        'warn',
+        `An instantiation was refused (${event.reason}${event.slot === null ? '' : `: slot "${event.slot}"`})`,
+        compact({
+          template: event.template ?? undefined,
+          slot: event.slot ?? undefined,
+          shape: event.shape ?? undefined,
+          reason: event.reason,
+        })
+      );
+
+    case 'persona:retired':
+      // A forced retirement — calls abandoned past the grace — is a warning:
+      // a provider ignored the abort, or a stream was left open.
+      return summary(
+        event.abandonedCalls > 0 ? 'warn' : 'info',
+        event.abandonedCalls > 0
+          ? `Agent "${event.persona}" of template "${event.template}" retired, forced past ${event.abandonedCalls} call(s) still in flight`
+          : `Agent "${event.persona}" of template "${event.template}" retired`,
+        {
+          persona: event.persona,
+          template: event.template,
+          instances: event.instances,
+          abandonedCalls: event.abandonedCalls,
+        }
       );
 
     case 'persona:spawned':
@@ -165,6 +211,18 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
       );
     }
 
+    case 'persona:provider-failed':
+      return summary(
+        'warn',
+        `Persona "${event.persona}": provider "${event.provider}" failed (${event.reason}${event.streaming ? ', streaming' : ''})`,
+        {
+          persona: event.persona,
+          provider: event.provider,
+          reason: event.reason,
+          streaming: event.streaming,
+        }
+      );
+
     case 'persona:contract-failed':
       return summary(
         // A rejected generation followed by another attempt is a warning; the
@@ -249,9 +307,13 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
           // The target as the entity the audit policy is read for (ADR-043
           // D9): `router:selected` is journalled under the policy of who
           // answers, so an audited persona's routing is never unlogged.
+          // An experiment is no persona nor team: `experiment:assigned`,
+          // next, names the arm's target under its audit policy (ADR-067).
           ...(event.targetKind === 'team'
             ? { team: event.target }
-            : { persona: event.target }),
+            : event.targetKind === 'experiment'
+              ? { experiment: event.target }
+              : { persona: event.target }),
           rule: event.rule,
           // A workflow's `route(R)` step (ADR-019 D7): which run, which step.
           ...(event.runId !== undefined && { runId: event.runId }),
@@ -259,17 +321,111 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
-    case 'team:merge':
+    // ADR-067 D6. By experiment and arm only: never the caller, never the
+    // point it hashed to. `persona`/`team` name the arm's target so it is
+    // journalled under the audit policy of who answers.
+    case 'experiment:assigned':
+      return summary(
+        'info',
+        `Experiment "${event.experiment}" assigned the call to the arm "${event.arm}" (${event.target})`,
+        {
+          experiment: event.experiment,
+          arm: event.arm,
+          target: event.target,
+          ...(event.runId !== undefined && { runId: event.runId }),
+          ...(event.stepId !== undefined && { stepId: event.stepId }),
+        }
+      );
+
+    case 'experiment:outcome':
+      return summary(
+        event.outcome === 'pass' ? 'info' : 'warn',
+        `Experiment "${event.experiment}", arm "${event.arm}": ${event.outcome}`,
+        {
+          experiment: event.experiment,
+          arm: event.arm,
+          outcome: event.outcome,
+          ...(event.tokens !== undefined && { tokens: event.tokens }),
+          ...(event.runId !== undefined && { runId: event.runId }),
+          ...(event.stepId !== undefined && { stepId: event.stepId }),
+        }
+      );
+
+    // ADR-054 D8. The states are `fromState`/`toState`, never `from`/`to`:
+    // those keys name the personas an audit policy is read for, and a state
+    // is not one.
+    case 'state_machine:transition':
+      return summary(
+        'info',
+        `State machine "${event.machine}" went from ${event.from} to ${event.to}` +
+          (event.outcome === null ? '' : ` on ${event.outcome}`) +
+          (event.action === null
+            ? ''
+            : ` (${event.action.capability}: ${event.action.outcome})`),
+        compact({
+          machine: event.machine,
+          runId: event.runId,
+          fromState: event.from,
+          toState: event.to,
+          outcome: event.outcome,
+          transitions: event.transitions,
+          capability: event.action?.capability,
+          actionOutcome: event.action?.outcome,
+          argumentsDigest: event.action?.argumentsDigest,
+          resultDigest: event.action?.resultDigest ?? undefined,
+        })
+      );
+
+    case 'state_machine:completed':
+      return summary(
+        'info',
+        `State machine "${event.machine}" ended in ${event.finalState} after ${event.transitions} transition(s)`,
+        {
+          machine: event.machine,
+          runId: event.runId,
+          finalState: event.finalState,
+          transitions: event.transitions,
+        }
+      );
+
+    case 'state_machine:failed':
+      return summary(
+        'error',
+        `State machine "${event.machine}" failed in ${event.state} (${event.errorCode}) after ${event.transitions} transition(s)`,
+        {
+          machine: event.machine,
+          runId: event.runId,
+          state: event.state,
+          errorCode: event.errorCode,
+          transitions: event.transitions,
+        }
+      );
+
+    case 'team:merge': {
+      const mode = event.team.config.mergeMode;
+      // A merge that ranks on confidence (ADR-052) records who won and where
+      // the numbers it ranked came from — identifiers and counters only,
+      // never an answer's content.
+      const ranked =
+        mode === 'majority' || mode === 'weighted'
+          ? {
+              winner: stringOrUndefined(event.merged.metadata.context?.[mode]),
+              confidenceSources: confidenceSourceCounts(event.responses),
+            }
+          : {};
       return summary(
         'info',
         `Team "${event.team.name}" merged ${event.responses.length} responses`,
         {
           teamId: event.team.id,
           team: event.team.name,
-          mergeMode: event.team.config.mergeMode,
+          mergeMode: mode,
           responses: event.responses.length,
+          durationMs: event.durationMs,
+          ...ranked,
         }
       );
+    }
 
     case 'team:debate-round':
       return summary(
@@ -308,8 +464,51 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
     case 'persona:cache-hit':
       return summary(
         'info',
-        `Persona "${event.persona}" answered from its cache (${event.ageMs}ms old), no model call`,
-        { persona: event.persona, key: event.key, ageMs: event.ageMs }
+        `Persona "${event.persona}" answered from its cache (${event.match}${event.rules.length > 0 ? `: ${event.rules.join(', ')}` : ''}, ${event.ageMs}ms old), no model call`,
+        {
+          persona: event.persona,
+          entry: event.entry,
+          match: event.match,
+          rules: event.rules,
+          ageMs: event.ageMs,
+        }
+      );
+
+    case 'persona:outcome':
+      return summary(
+        event.outcome === 'pass' ? 'info' : 'warn',
+        `Persona "${event.persona}" call ${event.outcome === 'pass' ? 'passed' : 'failed'}${event.provider !== null ? ` on "${event.provider}"` : ''}${event.route !== null ? ` (table ${event.route.table}, row ${event.route.key})` : ''}`,
+        {
+          persona: event.persona,
+          declared: event.declared,
+          outcome: event.outcome,
+          provider: event.provider,
+          route: event.route,
+          confidenceBp: event.confidenceBp,
+        }
+      );
+
+    case 'persona:escalation':
+      return summary(
+        event.outcome === 'escalated' ? 'info' : 'warn',
+        event.outcome === 'escalated'
+          ? `Persona "${event.persona}" escalated to "${event.target}": ${event.source} confidence ${event.valueBp} bp below ${event.thresholdBp} bp`
+          : `Persona "${event.persona}" could not decide its escalation to "${event.target}": the answer carried no measured confidence (${event.source ?? 'none'})`,
+        {
+          persona: event.persona,
+          target: event.target,
+          outcome: event.outcome,
+          source: event.source,
+          valueBp: event.valueBp,
+          thresholdBp: event.thresholdBp,
+        }
+      );
+
+    case 'team:member-outcome':
+      return summary(
+        event.outcome === 'pass' ? 'info' : 'warn',
+        `Team "${event.team}" member "${event.member}" ${event.outcome === 'pass' ? 'answered within its contract' : 'failed'}`,
+        { team: event.team, member: event.member, outcome: event.outcome }
       );
 
     case 'knowledge:shared':
@@ -407,6 +606,30 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         })
       );
     }
+
+    case 'workflow:resumed':
+      return summary(
+        'info',
+        `Workflow "${event.workflow.name}" resumed from its checkpoint: ${event.recorded} step(s) recorded, ${event.rerun.length} run again`,
+        {
+          ...run(event.workflow),
+          recorded: event.recorded,
+          rerun: [...event.rerun],
+        }
+      );
+
+    case 'workflow:step-replayed':
+      return summary(
+        'debug',
+        `Workflow "${event.workflow.name}" ${event.step.type} step "${event.step.name}" replayed from its checkpoint`,
+        {
+          ...run(event.workflow),
+          stepId: event.step.id,
+          stepType: event.step.type,
+          step: event.step.name,
+          key: event.key,
+        }
+      );
 
     case 'workflow:completed':
       return summary(
@@ -612,7 +835,7 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         // failure — and so is a bypass: autonomous mode ran it with no human
         // at all (ADR-031 D24), which an operator must see.
         event.outcome === 'approved' ? 'info' : 'warn',
-        `Approval of ${event.kind} ${event.target}${event.persona !== null ? ` for "${event.persona}"` : ''}: ${event.outcome}${event.decider === 'agent' ? ` by agent "${event.agent}"` : ''} (${event.durationMs}ms)`,
+        `Approval of ${event.kind} ${event.target}${event.persona !== null ? ` for "${event.persona}"` : ''}: ${event.outcome}${event.decider === 'agent' ? ` by agent "${event.agent}"` : event.decider === 'scripted' ? ' by an eval fixture (scripted, not a human)' : ''} (${event.durationMs}ms)`,
         compact({
           id: event.id,
           persona: event.persona ?? undefined,
@@ -717,6 +940,20 @@ export function describeRuntimeEvent(event: RuntimeEvent): RuntimeEventSummary {
         }
       );
 
+    case 'persona:images':
+      return summary(
+        'info',
+        `Persona "${event.persona}" sends ${event.count} image(s), ${event.bytes} bytes (~${event.estimatedTokens} tokens), to provider "${event.provider}"`,
+        {
+          persona: event.persona,
+          provider: event.provider,
+          count: event.count,
+          bytes: event.bytes,
+          estimatedTokens: event.estimatedTokens,
+          digests: event.digests,
+        }
+      );
+
     case 'persona:autonomous':
       // Always a warning: controls the level requires are waived (ADR-030 D24).
       return summary(
@@ -805,6 +1042,40 @@ function truncate(text: string): string {
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+/**
+ * How many member answers a ranking merge read from each confidence origin
+ * (ADR-052), and how many host `force` declarations overruled a measurement —
+ * the trace an audit needs to tell a ranking the provider measured from one
+ * the host imposed. Counters only.
+ */
+function confidenceSourceCounts(
+  responses: readonly Response[]
+): Record<string, number> {
+  const counts = {
+    measured: 0,
+    calibrated: 0,
+    estimate: 0,
+    override: 0,
+    aggregate: 0,
+    none: 0,
+    forcedOverMeasurement: 0,
+  };
+  for (const { confidence } of responses) {
+    if (confidence === null) {
+      counts.none += 1;
+      continue;
+    }
+    counts[confidence.source] += 1;
+    if (
+      confidence.source === 'override' &&
+      confidence.replaced?.source === 'measured'
+    ) {
+      counts.forcedOverMeasurement += 1;
+    }
+  }
+  return counts;
 }
 
 /** Drops undefined fields so serialized summaries stay stable. */

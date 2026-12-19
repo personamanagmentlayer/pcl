@@ -293,7 +293,10 @@ async function build(): Promise<Runtime> {
 
   const backend = new MemoryBackend();
   await backend.connect();
-  const registry = new RegistryManager({ backend });
+  const registry = new RegistryManager({
+    principal: { id: 'test:operator', admin: true },
+    backend,
+  });
   const created = await registry.create({
     type: ArtifactType.PERSONA,
     metadata: { name: 'Stored', version: '1.0.0', tags: [] },

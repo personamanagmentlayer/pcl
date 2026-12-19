@@ -104,18 +104,23 @@ describe('every iterative construct carries a bound', () => {
   });
 
   /**
-   * Zero is below the floor but is not reported as a bad bound: the worst case
-   * is zero calls, which is bounded. What the file does not say is why a step
-   * was written that cannot run, so it is the unreachable-code warning.
+   * Zero is below the floor and refused like any other count outside it: a
+   * loop that runs zero times is a step that silently passes its input
+   * through — a configuration mistake, not a bounded loop. It is an error,
+   * no longer an unreachable-code warning, and the fix says to remove it.
    */
-  it('reports a count of zero as unreachable rather than out of range', () => {
-    const { errors, warnings } = analysisOf(workflow('loop Alpha times 0'));
+  it('refuses a count of zero as out of range, at the count', () => {
+    const source = workflow('loop Alpha times 0');
+    const { errors, warnings } = analysisOf(source);
 
-    expect(errors).toEqual([]);
-    expect(codes(warnings)).toEqual([ErrorCode.SEMANTIC_UNREACHABLE_CODE]);
-    expect(warnings[0].message).toContain(
-      'Unreachable code: loop will never execute (count is 0)'
+    expect(codes(errors)).toEqual([ErrorCode.SEMANTIC_INVALID_ITERATION_BOUND]);
+    expect(warnings).toEqual([]);
+    expect(errors[0].span?.start.offset).toBe(source.indexOf('0'));
+    expect(errors[0].span?.end.offset).toBe(source.indexOf('0') + 1);
+    expect(errors[0].message.split('\n')[0]).toBe(
+      'Invalid loop count 0: expected an integer between 1 and 100 — a loop that runs zero times never runs its body'
     );
+    expect(errors[0].message).toContain('Remove the loop');
   });
 });
 

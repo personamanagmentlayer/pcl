@@ -54,6 +54,14 @@ export function canonicalRouter(
   return rewrite(decl, resolver) as AST.RouterDeclaration;
 }
 
+/** An experiment with every arm's target replaced by its key (ADR-067 D6). */
+export function canonicalExperiment(
+  decl: AST.ExperimentDeclaration,
+  resolver: ReferenceResolver
+): AST.ExperimentDeclaration {
+  return rewrite(decl, resolver) as AST.ExperimentDeclaration;
+}
+
 function identifier(name: string, span: Span): AST.Identifier {
   return { kind: 'Identifier', name, span };
 }

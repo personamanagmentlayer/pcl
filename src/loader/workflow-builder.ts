@@ -11,7 +11,7 @@
  *
  * The vocabulary is exactly what the writers emit, and closed: `id`, `input`,
  * `output`, `steps`, `timeout`, `retry`, `fallback`, `when`, `gates`,
- * `onFailure`, `request`; and per step `type` plus that type's own keys. An
+ * `onFailure`, `request`, `images`; and per step `type` plus that type's own keys. An
  * unknown key is refused, never carried.
  *
  * Conditions (`when`, an `if`, a `loop while`) and types are written as PCL
@@ -35,6 +35,7 @@ import type { DocMap, DocValue } from './document';
 import { documentValueToExpression, toIdentifier } from './persona-builder';
 import { buildHooks } from './hook-builder';
 import { buildRisk } from './risk-builder';
+import { buildRetry } from './retry-builder';
 
 /** Keys a workflow document carries -- the writers' vocabulary. */
 const WORKFLOW_KEYS: readonly string[] = [
@@ -49,6 +50,7 @@ const WORKFLOW_KEYS: readonly string[] = [
   'gates',
   'onFailure',
   'request',
+  'images',
   'properties',
   'hooks',
   'risk',
@@ -74,7 +76,6 @@ const STEP_KEYS: Readonly<Record<string, readonly string[]>> = {
 const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
 const SPAWN = /^(\d+)x([A-Za-z_][A-Za-z0-9_]*)$/;
 const LOOP_TYPES = new Set(['times', 'while', 'until', 'for']);
-const BACKOFFS = new Set(['constant', 'linear', 'exponential']);
 
 export interface BuiltWorkflow {
   readonly workflow: AST.WorkflowDeclaration | null;
@@ -247,7 +248,8 @@ class WorkflowReader {
           : null;
       }
       case 'retry': {
-        const config = this.retryOf(value);
+        // ADR-050 D2.7: the reader the team builder shares.
+        const config = buildRetry(value, this.errors);
         return config
           ? { kind: 'WorkflowRetryDeclaration', config, span }
           : null;
@@ -270,9 +272,37 @@ class WorkflowReader {
         return this.onFailureOf(value);
       case 'request':
         return this.requestOf(value);
+      case 'images':
+        return this.imagesOf(value);
       default:
         return null;
     }
+  }
+
+  /**
+   * `images: ["Describe", "Triage"]` (ADR-064 A1) — each entry read as the
+   * reference the writers spell. Whether each designates something the
+   * workflow invokes, and an empty list, are the analyzer's
+   * (E_SEMANTIC_185), with the sentence a `.pcl` gets.
+   */
+  private imagesOf(value: DocValue): AST.WorkflowImagesDeclaration | null {
+    if (value.kind !== 'seq') {
+      this.invalid(
+        '"images" must be a list of the steps handed the run\'s images',
+        value.span,
+        'images: ["Describe"]'
+      );
+      return null;
+    }
+    const recipients = value.items.map((item, i) =>
+      this.referenceOf(item, `images[${i}]`)
+    );
+    if (recipients.some((recipient) => recipient === null)) return null;
+    return {
+      kind: 'WorkflowImagesDeclaration',
+      recipients: recipients as AST.PersonaReference[],
+      span: value.span,
+    };
   }
 
   private gatesOf(value: DocValue): AST.WorkflowGatesDeclaration | null {
@@ -407,67 +437,6 @@ class WorkflowReader {
       });
     }
     return { kind: 'WorkflowRequestDeclaration', fields, span: value.span };
-  }
-
-  private retryOf(
-    value: DocValue
-  ): AST.NumberLiteral | AST.RetryConfigNode | null {
-    if (value.kind === 'scalar') return this.numberOf(value, 'retry');
-    const map = this.mapOf(value, 'retry', [
-      'count',
-      'delay',
-      'backoff',
-      'maxDelay',
-      'jitter',
-    ]);
-    if (!map) return null;
-    const countValue = map.get('count');
-    if (!countValue) {
-      this.invalid('"retry" must carry a count', value.span);
-      return null;
-    }
-    const count = this.numberOf(countValue, 'retry.count');
-    const delay = map.has('delay')
-      ? this.durationOf(map.get('delay')!, 'retry.delay')
-      : null;
-    const maxDelay = map.has('maxDelay')
-      ? this.durationOf(map.get('maxDelay')!, 'retry.maxDelay')
-      : null;
-    let backoff: AST.RetryConfigNode['backoff'] = null;
-    const backoffValue = map.get('backoff');
-    if (backoffValue) {
-      const text = this.stringOf(backoffValue, 'retry.backoff');
-      if (text !== null && !BACKOFFS.has(text)) {
-        this.invalid(
-          `"retry.backoff" must be one of ${[...BACKOFFS].join(', ')}`,
-          backoffValue.span
-        );
-      } else if (text !== null) {
-        backoff = text as AST.RetryConfigNode['backoff'];
-      }
-    }
-    const jitterValue = map.get('jitter');
-    let jitter = true;
-    if (jitterValue) {
-      if (
-        jitterValue.kind !== 'scalar' ||
-        typeof jitterValue.value !== 'boolean'
-      ) {
-        this.invalid('"retry.jitter" must be true or false', jitterValue.span);
-      } else {
-        jitter = jitterValue.value;
-      }
-    }
-    if (!count) return null;
-    return {
-      kind: 'RetryConfigNode',
-      count,
-      delay,
-      backoff,
-      maxDelay,
-      jitter,
-      span: value.span,
-    };
   }
 
   // ── steps ───────────────────────────────────────────────────────────────

@@ -141,9 +141,26 @@ persona B { intent: "b" max_tokens: 50 }`
       .catch((error: unknown) => error as Error);
 
     expect(failure).toBeInstanceOf(Error);
-    expect(failure!.message).toContain('already spent');
+    // The per-call ceiling: nothing already spent counts toward it, so the
+    // message says what one call could cost and names the ceiling for what it
+    // is, rather than reporting a meaningless "0 already spent".
+    expect(failure!.message).toContain('one provider call could cost up to');
+    expect(failure!.message).toContain('per-call ceiling');
     expect(failure!.message).toContain('the budget is 50');
     expect(failure!.message).toContain('lower max_tokens');
+  });
+
+  it('says what a cumulative budget already holds when it refuses', async () => {
+    const runtime = build({ total: 50 }, spender(10));
+
+    const failure = await runtime
+      .getPersona('A')!
+      .process(message('x'))
+      .then(() => null)
+      .catch((error: unknown) => error as Error);
+
+    expect(failure!.message).toContain('0 already spent or reserved');
+    expect(failure!.message).toContain('the budget is 50');
   });
 
   it('is a configuration failure, so a workflow does not retry it', async () => {
@@ -194,12 +211,14 @@ describe('the tracker itself', () => {
     expect(new TokenBudget({ total: 1 }).enforced).toBe(true);
   });
 
-  it('records a spend per persona and in total', () => {
+  it('charges a settled reservation per persona and in total', () => {
     const budget = new TokenBudget({ total: 1_000 });
-    const usage = { promptTokens: 5, completionTokens: 5, totalTokens: 10 };
 
-    budget.record('A', usage);
-    budget.record('B', usage);
+    for (const persona of ['A', 'B']) {
+      const reserved = budget.reserve(persona, 50);
+      if (!reserved.ok) throw new Error('expected the reservation to fit');
+      reserved.reservation.settle(10);
+    }
 
     expect(budget.spentBy('A')).toBe(10);
     expect(budget.spent).toBe(20);

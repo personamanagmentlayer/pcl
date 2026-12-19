@@ -541,7 +541,7 @@ describe('D2 — every /persona command family refuses, whole, before anything r
     const command = parseCommand('/persona snapshot load s');
     if (!command.ok) throw new Error('parse');
     const result = await executeState(
-      { runtime, session },
+      { runtime, session, replayHost: () => ({}) },
       command.value.command as AST.StateCommand
     );
     expect(result.ok).toBe(false);

@@ -4,7 +4,8 @@
  * Compile skill files and output metadata
  */
 
-import { readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { dirname, resolve } from 'path';
 import { parseSkillMd } from '../../../skills/skill-loader.js';
 import { SkillCompiler } from '../../../skills/skill-compiler.js';
 import {
@@ -93,6 +94,7 @@ export async function skillCompileCommand(
             ? formatOutput([compiledData], 'yaml')
             : formatOutput([compiledData], format);
 
+      await mkdir(dirname(resolve(output)), { recursive: true });
       await writeFile(output, outputContent, 'utf-8');
       console.log(`\n✓ Compiled skill written to: ${output}`);
     } else {

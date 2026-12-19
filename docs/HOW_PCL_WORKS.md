@@ -395,8 +395,9 @@ const context = {
 // Select provider based on persona config
 const provider = runtime.getProvider(persona.config.model);
 
-// Generate system prompt
-const systemPrompt = generatePrompt(persona);
+// Build the system prompt: `buildSystemPrompt` (src/runtime/system-prompt.ts),
+// the same function `pcl gen -t prompt` calls
+const systemPrompt = buildSystemPrompt(promptInput);
 
 // Call LLM
 const response = await provider.complete({
@@ -1046,11 +1047,6 @@ runtime's state maps; a single persona is saved and restored as above.
 - [Building Custom Providers](./PROVIDERS.md)
 - [Memory Management](./guides/GOVERNED-EXECUTION.md)
 - [Team Orchestration](./reference/LANGUAGE.md)
-
-### Testing
-
-- [Coverage Roadmap](./testing/COVERAGE_ROADMAP.md)
-- [Testing Status](./testing/TESTING_STATUS.md)
 
 ---
 

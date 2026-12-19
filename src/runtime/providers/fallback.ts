@@ -321,6 +321,15 @@ export class FallbackChain {
   }
 
   /**
+   * Attempts each provider may receive for one request: `maxRetries + 1`. With
+   * {@link getProviderOrder}, the worst-case call count of a send — what a
+   * token budget reserves for it.
+   */
+  attemptsPerProvider(): number {
+    return this.retries() + 1;
+  }
+
+  /**
    * The providers to try, in the order {@link FallbackStrategy} asks for.
    *
    * Health filtering comes first — an unavailable provider is not reordered,

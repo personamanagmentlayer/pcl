@@ -54,7 +54,7 @@ npm install @pcl/sdk
 ### Basic Setup
 
 ```typescript
-import { initTelemetry } from '@pcl/observability';
+import { initTelemetry } from '@pcl/sdk/observability';
 
 // Initialize telemetry
 initTelemetry({
@@ -88,7 +88,7 @@ curl http://localhost:3000/api/v1/health/status
 ### Configuration
 
 ```typescript
-import { initTelemetry, TelemetryConfig } from '@pcl/observability';
+import { initTelemetry, TelemetryConfig } from '@pcl/sdk/observability';
 
 const config: TelemetryConfig = {
   serviceName: 'pcl-runtime',
@@ -96,17 +96,21 @@ const config: TelemetryConfig = {
   environment: 'production',
   enableTracing: true,
   enableMetrics: true,
+  // Spans are exported over OTLP/HTTP (protobuf). Jaeger, Tempo and any
+  // OpenTelemetry Collector ingest it; there is no Jaeger-native exporter.
+  tracing: {
+    enabled: true,
+    endpoint: 'http://localhost:4318/v1/traces',
+  },
+  samplingRatio: 0.25, // keep 25% of root traces; children follow their parent
   exporters: {
     prometheus: {
       port: 9464,
       endpoint: '/metrics',
       host: '0.0.0.0',
     },
-    jaeger: {
-      endpoint: 'http://localhost:14268/api/traces',
-    },
     console: {
-      enabled: true,
+      enabled: true, // OpenTelemetry's own diagnostics on the console
       logLevel: 'info',
     },
   },
@@ -118,32 +122,65 @@ initTelemetry(config);
 ### Shutdown
 
 ```typescript
-import { shutdown } from '@pcl/observability';
+import { shutdown } from '@pcl/sdk/observability';
 
 // Graceful shutdown
 await shutdown();
 ```
 
-### Environment Variables
+### What each signal does when it is off
+
+Every signal is configured explicitly: a signal that is off has no reader, no
+processor and sends nothing. Metrics off means no `/v1/metrics` request and
+no listener; tracing off means no span processor; OpenTelemetry logs are never
+exported. A configuration `initTelemetry` cannot honour — a `samplingRatio`
+outside `[0, 1]`, a non-http(s) or credential-carrying traces URL, an unknown
+log level, `metrics.port` and `exporters.prometheus.port` that disagree —
+throws `TelemetryConfigurationError` before anything starts.
+
+### Configuration options
+
+| Option                              | Effect                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enableMetrics` / `metrics.enabled` | Prometheus listener on `exporters.prometheus` (`host` default `127.0.0.1`, `port` default `9464`)                                                            |
+| `metrics.port`                      | Same as `exporters.prometheus.port`; both given must agree                                                                                                   |
+| `enableTracing` / `tracing.enabled` | Auto-instrumentation and OTLP span export                                                                                                                    |
+| `tracing.endpoint`                  | OTLP/HTTP traces URL. Unset: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, then `OTEL_EXPORTER_OTLP_ENDPOINT` + `/v1/traces`, then `http://localhost:4318/v1/traces` |
+| `samplingRatio`                     | Parent-based ratio sampler; unset leaves `OTEL_TRACES_SAMPLER` in charge (always-on by default)                                                              |
+| `logging` / `exporters.console`     | OpenTelemetry diagnostics on the console at `level`; `logging.level` also sets the default `getLogger()` level                                               |
+
+`telemetryTracesEndpoint()` returns the URL spans are actually sent to.
+
+### Environment variables of `pcl serve http`
 
 ```bash
-# Service identification
-OTEL_SERVICE_NAME=pcl-runtime
-OTEL_SERVICE_VERSION=1.0.0
-
-# Exporter endpoints
-OTEL_EXPORTER_JAEGER_ENDPOINT=http://localhost:14268/api/traces
-OTEL_EXPORTER_PROMETHEUS_PORT=9464
-
-# Logging
-OTEL_LOG_LEVEL=info
+TELEMETRY_ENABLED=true             # false: no telemetry at all
+METRICS_ENABLED=true               # false: no listener, nothing exported
+METRICS_HOST=127.0.0.1
+METRICS_PORT=9464
+TRACING_ENABLED=false
+TRACING_ENDPOINT=http://localhost:4318/v1/traces   # OTLP/HTTP
+TRACING_SAMPLING_RATIO=1
+LOGGING_ENABLED=true
+LOG_LEVEL=info                     # debug | info | warn | error
 ```
+
+`JAEGER_ENDPOINT` is no longer read: a server that finds it set refuses to
+start and names `TRACING_ENDPOINT` as the fix, rather than sending the spans
+somewhere other than where the operator believes.
 
 ---
 
 ## Metrics Collection
 
 ### Available Metrics
+
+Every family below is fed from what actually runs (see [Recording Metrics](#recording-metrics)).
+Labels carry declared names, never instance ids or content: `persona_id` is
+the persona's declared name (a parameterised instance's key), `team_id` the
+team's, so the number of series is bounded by the program, not by traffic.
+Every `_seconds` histogram uses second-scaled buckets — `0.005, 0.01, 0.025,
+0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300` (`SECONDS_BUCKETS`).
 
 #### Persona Metrics
 
@@ -153,7 +190,12 @@ pcl_persona_messages_total{persona_id}
 pcl_persona_tokens_used_total{persona_id}
 pcl_persona_response_duration_seconds{persona_id}
 pcl_active_personas{persona_id}
+pcl_persona_escalations_total{persona_id, target, outcome}
 ```
+
+`pcl_persona_escalations_total` counts each `on_low_confidence: escalate(…)`
+decision: `outcome` is `escalated` (the answer was replaced by `target`'s) or
+`not-measured` (no measured confidence, so nothing could be decided).
 
 #### Team Metrics
 
@@ -166,7 +208,7 @@ pcl_active_teams{team_id}
 #### Workflow Metrics
 
 ```
-pcl_workflow_executions_total{workflow_name, status}
+pcl_workflow_executions_total{workflow_name, status}   # status: completed | failed | cancelled | skipped
 pcl_workflow_duration_seconds{workflow_name, status}
 pcl_workflow_steps_total{workflow_name, step_name}
 pcl_active_workflows{workflow_name}
@@ -176,10 +218,10 @@ pcl_active_workflows{workflow_name}
 
 ```
 pcl_provider_requests_total{provider, model}
-pcl_provider_errors_total{provider, error_type}
+pcl_provider_errors_total{provider, error_type}      # error_type: exception | finish-error
 pcl_provider_latency_seconds{provider, model}
-pcl_provider_tokens_total{provider, model, type}
-pcl_provider_cost_usd{provider, model}
+pcl_provider_tokens_total{provider, model, type}     # type: input | output
+pcl_provider_cost_usd{provider, model}               # priced calls only: an unpriced call adds nothing
 ```
 
 #### Scheduler Metrics
@@ -195,22 +237,44 @@ pcl_scheduler_execution_time_seconds{priority}
 
 ### Recording Metrics
 
+The instruments are fed from event streams, not from calls sprinkled through
+the runtime:
+
+| Source                             | Bridge                              | Feeds                                                                                                                                                       |
+| ---------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a `Runtime` (or workflow executor) | `recordRuntimeMetrics(runtime)`     | `pcl_persona_*`, `pcl_active_personas`, `pcl_team_*`, `pcl_workflow_*`, `pcl_provider_requests_total`, `_latency_seconds`, `_tokens_total`, `_errors_total` |
+| a `CostTrackerRegistry`            | `recordCostMetrics(registry)`       | `pcl_provider_cost_usd`                                                                                                                                     |
+| a `TaskScheduler`                  | `recordSchedulerMetrics(scheduler)` | `pcl_scheduler_*`                                                                                                                                           |
+
+`pcl serve http` wires the first two itself: each request of the execution
+route subscribes its runtime before the program is loaded and unsubscribes it
+when the request ends, taking off the active gauges whatever that runtime left
+on them. It also traces the runtime (`traceWorkflows`). A host embedding the
+runtime calls them:
+
 ```typescript
-import { getMetricsCollector } from '@pcl/observability';
+import {
+  initTelemetry,
+  recordRuntimeMetrics,
+  traceWorkflows,
+} from '@pcl/sdk/observability';
 
-const metrics = getMetricsCollector();
+initTelemetry({
+  serviceName: 'my-app',
+  environment: 'production',
+  enableMetrics: true,
+});
 
-// Record persona activation
-metrics.recordPersonaActivation('researcher');
-
-// Record message processing
-metrics.recordPersonaMessage('researcher', 250, 1500); // 250ms, 1500 tokens
-
-// Record workflow execution
-metrics.recordWorkflowStart('analysis-pipeline');
-// ... workflow execution ...
-metrics.recordWorkflowEnd('analysis-pipeline', 5000, 'success'); // 5000ms
+const runtime = createRuntime();
+const stopMetrics = recordRuntimeMetrics(runtime);
+const stopTracing = traceWorkflows(runtime);
+// … later
+stopMetrics();
+stopTracing();
 ```
+
+A subscription made before `initTelemetry` still records: the default
+collector is rebuilt when the registered meter provider changes.
 
 ### Prometheus Scraping
 
@@ -236,7 +300,7 @@ HTTP requests are automatically instrumented when telemetry is enabled.
 ### Manual Instrumentation
 
 ```typescript
-import { getTracingInstrumentation } from '@pcl/observability';
+import { getTracingInstrumentation } from '@pcl/sdk/observability';
 
 const tracing = getTracingInstrumentation();
 
@@ -294,15 +358,23 @@ const result = tracing.withSpanSync('calculation', (span) => {
 
 ### Jaeger Setup
 
+Jaeger ingests OTLP natively; PCL exports to it over OTLP/HTTP:
+
 ```bash
-# Run Jaeger all-in-one
+# Run Jaeger all-in-one, OTLP/HTTP on 4318
 docker run -d --name jaeger \
   -p 16686:16686 \
-  -p 14268:14268 \
+  -p 4318:4318 \
   jaegertracing/all-in-one:latest
+
+TRACING_ENABLED=true TRACING_ENDPOINT=http://localhost:4318/v1/traces pcl serve http …
 
 # View traces at http://localhost:16686
 ```
+
+Workflow runs and their steps are spans once the runtime is traced
+(`traceWorkflows`); the execution route of `pcl serve http` does it for
+every request.
 
 ---
 
@@ -311,7 +383,7 @@ docker run -d --name jaeger \
 ### Basic Usage
 
 ```typescript
-import { getLogger } from '@pcl/observability';
+import { getLogger } from '@pcl/sdk/observability';
 
 const logger = getLogger({ component: 'workflow-executor' });
 
@@ -335,7 +407,7 @@ workflowLogger.info('Step 1 complete'); // Includes workflow context
 ### Log Levels
 
 ```typescript
-import { createLogger } from '@pcl/observability';
+import { createLogger } from '@pcl/sdk/observability';
 
 const logger = createLogger({
   minLevel: 'warn', // Only log warn and error
@@ -425,7 +497,7 @@ GET /api/v1/health/status
 ### Registering Custom Health Checks
 
 ```typescript
-import { getHealthAggregator } from '@pcl/observability';
+import { getHealthAggregator } from '@pcl/sdk/observability';
 
 const health = getHealthAggregator();
 
@@ -680,10 +752,23 @@ Cost tracking and profiler endpoints may require authentication in production. C
 
 ### Rate Limiting
 
-All API endpoints are subject to rate limiting:
+Verified against `src/http/middleware/rate-limit.ts` (2026-12-18). Limits are
+per IP, and differ by route — **not** a single "100 per minute" default:
 
-- Default: 100 requests per minute per IP
-- Configurable via server configuration
+| Scope                     | Limit                     |
+| ------------------------- | ------------------------- |
+| General API (default)     | 100 requests / 15 minutes |
+| Auth routes (login, etc.) | 5 requests / 15 minutes   |
+| Search                    | 30 requests / minute      |
+| Downloads                 | 50 requests / hour        |
+| Artifact creation         | 10 requests / hour        |
+
+The `/api/v1/execute` and agent-instantiation routes have their own,
+separately configurable per-caller limiter (see
+[EXECUTE-ROUTE.md](guides/EXECUTE-ROUTE.md)), not this table. A limit
+exceeded answers `429` as `application/problem+json`, with a code such as
+`RATE_LIMIT_EXCEEDED` or `AUTH_RATE_LIMIT_EXCEEDED` naming which limiter
+refused it.
 
 ---
 
@@ -708,7 +793,7 @@ histogram_quantile(0.95,
 #### Error Rate
 
 ```promql
-rate(pcl_workflow_executions_total{status="failure"}[5m]) /
+rate(pcl_workflow_executions_total{status="failed"}[5m]) /
 rate(pcl_workflow_executions_total[5m])
 ```
 
@@ -737,7 +822,7 @@ PCL implements Service Level Objectives (SLO) and error budget tracking based on
 ### Configuration
 
 ```typescript
-import { getSLORegistry, CommonSLOs } from '@pcl/observability';
+import { getSLORegistry, CommonSLOs } from '@pcl/sdk/observability';
 
 const registry = getSLORegistry();
 
@@ -830,40 +915,41 @@ PCL implements practices from several industry standards for error handling and 
 
 ### RFC 7807 - Problem Details for HTTP APIs
 
-All HTTP errors include RFC 7807 fields:
+Every HTTP error is one problem document (RFC 9457, which obsoletes 7807),
+sent as `application/problem+json`: `type` (`/errors/<code>`, lower-cased,
+`_` → `-`), `title` (the HTTP reason phrase), `status`, `detail`,
+`instance` (the path, never the query) and, when a span is active,
+`traceId`/`spanId`. `success` and `error` are extension members kept for
+clients reading `error.code`:
 
 ```json
 {
+  "type": "/errors/not-found",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Route GET /api/v1/nope not found",
+  "instance": "/api/v1/nope",
   "success": false,
   "error": {
-    "type": "/errors/validation",
-    "title": "Validation Error",
-    "status": 400,
-    "detail": "Invalid request data",
-    "instance": "/api/v1/artifacts/123",
-    "code": "VALIDATION_ERROR",
-    "traceId": "550e8400e29b41d4a716446655440000"
+    "type": "/errors/not-found",
+    "title": "Not Found",
+    "status": 404,
+    "detail": "Route GET /api/v1/nope not found",
+    "instance": "/api/v1/nope",
+    "code": "NOT_FOUND",
+    "message": "Route GET /api/v1/nope not found",
+    "timestamp": "2026-12-18T02:55:30.907Z"
   }
 }
 ```
 
 ### OpenTelemetry Semantic Conventions
 
-PCL uses semantic conventions for AI/LLM metrics:
-
-```typescript
-// Semantic metric names
-ai.persona.activations.total;
-gen_ai.client.operation.duration;
-gen_ai.client.token.usage;
-
-// Semantic attributes
-gen_ai.system; // "anthropic", "openai"
-gen_ai.request.model; // "claude-3-5-sonnet"
-gen_ai.usage.input_tokens; // Token count
-```
-
-For what is implemented and what is not, see [STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md).
+Workflow spans (`traceWorkflows`) use the GenAI attribute names
+(`gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.provider.name`,
+`gen_ai.response.model`, `gen_ai.usage.*`). The `pcl_*` metric names are
+PCL's own, not GenAI metric conventions. See
+[STANDARDS-COMPLIANCE.md](STANDARDS-COMPLIANCE.md#opentelemetry-semantic-conventions).
 
 ---
 
@@ -928,9 +1014,12 @@ In high-volume scenarios, use trace sampling to reduce overhead:
 ```typescript
 initTelemetry({
   // ... other config
-  samplingRatio: 0.1, // Sample 10% of traces
+  samplingRatio: 0.1, // Keep 10% of root traces; children follow their parent
 });
 ```
+
+`pcl serve http` reads it from `TRACING_SAMPLING_RATIO`. A value outside
+`[0, 1]` is refused at startup.
 
 ### 8. Metric Cardinality
 
@@ -970,7 +1059,7 @@ app.use('/api/v1/costs', authMiddleware);
 
 2. Verify telemetry initialization:
    ```typescript
-   import { isInitialized_ } from '@pcl/observability';
+   import { isInitialized_ } from '@pcl/sdk/observability';
    console.log('Telemetry initialized:', isInitialized_());
    ```
 

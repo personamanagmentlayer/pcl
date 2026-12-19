@@ -19,7 +19,7 @@ Complete working examples for all PCL providers.
 import { GeminiProvider } from '@pcl/sdk';
 
 const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
 });
 
 const response = await provider.generateResponse({
@@ -74,24 +74,38 @@ console.log(response.content);
 
 ## Provider-Specific Examples
 
-### Google Gemini: Multimodal (Vision)
+### Google Gemini: an image with the prompt
+
+Every provider that declares `vision: true` (Anthropic, OpenAI, Azure,
+Gemini, Bedrock, Ollama) takes `images` on the request — inline base64 bytes
+with their media type, never a URL. A provider declaring `vision: false`
+refuses them.
 
 ```typescript
+import { readFileSync } from 'node:fs';
 import { GeminiProvider } from '@pcl/sdk';
-import fs from 'fs';
 
 const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
-  defaultModel: 'gemini-1.5-pro',
+  apiKey: process.env.GOOGLE_API_KEY!,
+  defaultModel: 'gemini-2.5-flash',
 });
 
-// Note: This is a simplified example
-// Actual implementation may vary based on SDK version
 const response = await provider.generateResponse({
-  prompt: 'Describe this image in detail',
-  // Image handling would go here
+  prompt: 'What does this diagram show?',
+  images: [
+    {
+      mediaType: 'image/png',
+      data: readFileSync('diagram.png').toString('base64'),
+    },
+  ],
 });
 ```
+
+Through a persona, the same images go in the send options:
+`runtime.send('Analyst', 'What does this diagram show?', {}, { images })`.
+The runtime refuses them before any call if the persona's provider declares
+no vision, counts them in the token budget, and announces them with a
+`persona:images` event carrying their digests — never the image.
 
 ### DeepSeek: Code Generation
 
@@ -115,9 +129,63 @@ const response = await provider.generateResponse({
 });
 
 console.log(response.content);
-console.log(
-  `\nCost: $${((response.usage.totalTokens / 1_000_000) * 0.14).toFixed(6)}`
-);
+console.log('Tokens used:', response.usage.totalTokens);
+// For an actual cost figure, price the response through the cost tracker
+// (`registry.generateWithTracking`, see Advanced Features below) rather than
+// a rate hand-written here, which would drift from the vendor's own pricing.
+```
+
+### Mistral AI: European Inference
+
+```typescript
+import { MistralProvider } from '@pcl/sdk';
+
+const provider = new MistralProvider({
+  apiKey: process.env.MISTRAL_API_KEY!,
+  defaultModel: 'mistral-large-latest',
+});
+
+const response = await provider.generateResponse({
+  prompt: 'Summarize the GDPR in three sentences',
+  temperature: 0.3,
+});
+
+console.log(response.content);
+```
+
+### Groq: Low-Latency Inference
+
+```typescript
+import { GroqProvider } from '@pcl/sdk';
+
+const provider = new GroqProvider({
+  apiKey: process.env.GROQ_API_KEY!,
+  defaultModel: 'llama-3.1-70b-versatile',
+});
+
+const response = await provider.generateResponse({
+  prompt: 'Explain the CAP theorem in two sentences',
+  temperature: 0.2,
+});
+
+console.log(response.content);
+```
+
+### Cohere: Command Models
+
+```typescript
+import { CohereProvider } from '@pcl/sdk';
+
+const provider = new CohereProvider({
+  apiKey: process.env.COHERE_API_KEY!,
+  defaultModel: 'command-r-plus',
+});
+
+const response = await provider.generateResponse({
+  prompt: 'List three risks of unreviewed LLM output in production',
+});
+
+console.log(response.content);
 ```
 
 ### Ollama: Local LLM Management
@@ -162,8 +230,8 @@ import { AzureOpenAIProvider } from '@pcl/sdk';
 
 const provider = new AzureOpenAIProvider({
   apiKey: process.env.AZURE_OPENAI_API_KEY!,
-  resourceName: process.env.AZURE_RESOURCE_NAME!, // e.g., 'my-company-openai'
-  deployment: process.env.AZURE_DEPLOYMENT_NAME!, // e.g., 'gpt-4-turbo'
+  resourceName: process.env.AZURE_OPENAI_RESOURCE!, // e.g., 'my-company-openai'
+  deployment: process.env.AZURE_OPENAI_DEPLOYMENT!, // e.g., 'gpt-4-turbo'
   apiVersion: '2024-02-15-preview',
 });
 
@@ -357,9 +425,7 @@ const registry = new ProviderRegistry();
 registry.register(
   new DeepSeekProvider({ apiKey: process.env.DEEPSEEK_API_KEY! })
 );
-registry.register(
-  new GeminiProvider({ apiKey: process.env.GOOGLE_AI_API_KEY! })
-);
+registry.register(new GeminiProvider({ apiKey: process.env.GOOGLE_API_KEY! }));
 registry.register(
   new AnthropicProvider({ apiKey: process.env.ANTHROPIC_API_KEY! })
 );
@@ -401,9 +467,9 @@ registry.register(
   }),
   {
     rateLimiter: {
-      requestsPerMinute: 10,
-      tokensPerMinute: 50_000,
-      enableQueuing: true, // Queue excess requests
+      maxRequests: 10,
+      maxTokens: 50_000,
+      queueRequests: true, // Queue excess requests
       maxQueueSize: 100,
     },
   }
@@ -434,9 +500,7 @@ import { ProviderRegistry, GeminiProvider, OpenAIProvider } from '@pcl/sdk';
 
 const registry = new ProviderRegistry();
 
-registry.register(
-  new GeminiProvider({ apiKey: process.env.GOOGLE_AI_API_KEY! })
-);
+registry.register(new GeminiProvider({ apiKey: process.env.GOOGLE_API_KEY! }));
 registry.register(new OpenAIProvider({ apiKey: process.env.OPENAI_API_KEY! }));
 
 // Start health monitoring (check every 5 minutes)
@@ -457,10 +521,11 @@ setInterval(async () => {
     console.error('✗ All providers failed:', error);
   }
 
-  // Check health status
+  // Check health status — HealthCheckResult has status/timestamp/latency/
+  // error, no successRate; that detail is on the monitor's own getStats()
   const status = registry.getHealthStatus();
   for (const [name, health] of status) {
-    console.log(`${name}: ${health.status} (${health.successRate}% success)`);
+    console.log(`${name}: ${health.status}`);
   }
 }, 10_000);
 
@@ -481,7 +546,7 @@ const registry = new ProviderRegistry();
 
 // Use cheap model for drafts
 const draftProvider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
   defaultModel: 'gemini-1.5-flash', // Cheap and fast
 });
 
@@ -578,9 +643,7 @@ import { ProviderRegistry, GeminiProvider, DeepSeekProvider } from '@pcl/sdk';
 const registry = new ProviderRegistry();
 
 // Gemini is good for all languages
-registry.register(
-  new GeminiProvider({ apiKey: process.env.GOOGLE_AI_API_KEY! })
-);
+registry.register(new GeminiProvider({ apiKey: process.env.GOOGLE_API_KEY! }));
 
 // DeepSeek excels at Chinese
 registry.register(

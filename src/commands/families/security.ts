@@ -144,6 +144,9 @@ function audit(context: CommandContext): CommandResult {
         config.manifestPolicy?.forbidCredentialExposure ?? false,
       capabilities: capabilities.offered,
       capabilityRounds: capabilities.rounds,
+      // Where every message goes before the model (ADR-066 D6): a data flow
+      // of the user's text to a host capability, named so it is decided.
+      retrieval: config.retrieval?.source ?? null,
       // Whether this persona's provider can refuse a model id that is not its
       // own. Reported because the check is optional: a provider that declares
       // no namespace is unchecked, and a gap a host cannot see is a gap it
@@ -157,6 +160,7 @@ function audit(context: CommandContext): CommandResult {
 
   const ungoverned = rows.filter((row) => row.contracts.length === 0);
   const invoking = rows.filter((row) => row.capabilities.length > 0);
+  const retrieving = rows.filter((row) => row.retrieval !== null);
   const declarative = rows.filter(
     (row) => row.contracts.length === 0 && row.unverifiedConstraints > 0
   );
@@ -176,6 +180,14 @@ function audit(context: CommandContext): CommandResult {
         (row.credentialPolicy ? ', credential policy' : '') +
         (row.capabilities.length > 0
           ? `, can invoke ${row.capabilities.join('/')} (×${row.capabilityRounds})`
+          : '') +
+        (row.retrieval !== null
+          ? `, sends every message to ${row.retrieval} before answering` +
+            // A source the model is offered too (a fn written in the persona
+            // grants it, ADR-026 D3): grounded and agentic (ADR-066).
+            (row.capabilities.includes(row.retrieval)
+              ? ' (and offers it to the model)'
+              : '')
           : '')
     ),
     ...(invoking.length > 0
@@ -185,6 +197,16 @@ function audit(context: CommandContext): CommandResult {
             `${invoking.map((row) => row.name).join(', ')}. ` +
             'PCL validates the arguments and the result; what the capability ' +
             "does is the host's, and its result reaches the prompt as data.",
+        ]
+      : []),
+    ...(retrieving.length > 0
+      ? [
+          '',
+          `${retrieving.length} persona(s) retrieve before each message: ` +
+            `${retrieving.map((row) => `${row.name} → ${row.retrieval}`).join(', ')}. ` +
+            "The text of each message — in a chain team, the previous member's answer — leaves for the host's capability; " +
+            'the passages reach the request as data and are never remembered; ' +
+            'which documents a caller may read is decided by the host, from the caller and agent PCL hands it.',
         ]
       : []),
     ...(declarative.length > 0
@@ -210,6 +232,7 @@ function audit(context: CommandContext): CommandResult {
     personas: rows,
     governed: rows.length - ungoverned.length,
     ungoverned: ungoverned.map((row) => row.name),
+    retrieving: retrieving.map((row) => row.name),
     uncheckedModelOwnership: unchecked.map((row) => row.name),
   });
 }

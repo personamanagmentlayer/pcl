@@ -5,14 +5,21 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
-import * as searchController from '../../../src/http/controllers/search.controller.js';
-import * as searchService from '../../../src/http/services/search.service.js';
+import { createSearchController } from '../../../src/http/controllers/search.controller.js';
+import type { SearchService } from '../../../src/http/services/search.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
 import { mockResponse } from '../../helpers/http';
 import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock dependencies
-vi.mock('../../../src/http/services/search.service.js');
+// The controller is built over an injected service (ADR-056): a mock of it.
+const searchService = {
+  searchArtifacts: vi.fn(),
+  getSearchSuggestions: vi.fn(),
+} satisfies Record<keyof SearchService, unknown>;
+const searchController = createSearchController(
+  searchService as unknown as SearchService
+);
 vi.mock('../../../src/http/utils/response.js');
 
 describe('Search Controller', () => {

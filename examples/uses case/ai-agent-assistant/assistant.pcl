@@ -8,17 +8,19 @@
  *   - which tools exist at all, and with which argument shapes,
  *   - which of them this persona may actually be offered,
  *   - which one is named in the file so as to be refused,
+ *   - **which directory each path argument may touch, and for what** —
+ *     ADR-015, closed in this pass (see `access { }` below and the README),
  *   - the worst-case number of model calls per message,
  *   - what the answer must never contain, checked by code,
- *   - what happens when any of that fails.
+ *   - what the request itself must be about, checked **before** a model call
+ *     (ADR-015 D7) — also closed in this pass (`access { subject: … }`),
+ *   - what happens when any of that fails, including a governed handover of
+ *     the session to a persona with more reach (ADR-016, closed in this pass
+ *     too — `lock` below, and `Runtime.handover` in `agent.ts`).
  *
  * What is NOT here, by design: no implementation. Each `capability` carries a
  * shape; the host registers the function. Every verifier identifier is a name,
  * never a path or a command (ADR-013 D1).
- *
- * Read the README for the two things this file *cannot* yet say — a right over
- * a directory rather than over a tool name, and a seal on the persona itself.
- * ADR-015 and ADR-016 are those two sentences.
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -28,7 +30,7 @@
 capability ListProjectFiles {
   description: "List the file names directly inside one directory of the project"
   input {
-    directory: String
+    directory: Path<read>
   }
   output {
     entries: Array<String>
@@ -39,7 +41,7 @@ capability ListProjectFiles {
 capability ReadProjectFile {
   description: "Read one UTF-8 text file of the project"
   input {
-    path: String
+    path: Path<read>
   }
   output {
     content: String
@@ -68,7 +70,7 @@ capability ReadProjectFile {
 capability DeleteProjectFile {
   description: "Delete one file of the project"
   input {
-    path: String
+    path: Path<write>
   }
   output {
     deleted: Bool
@@ -114,29 +116,49 @@ persona Assistant {
     ]
   }
 
-  // ─── The contract ─────────────────────────────────────────────────────────
-  // One binding, and it is the one PCL does not ship: the host registers
-  // `assistant.in-scope`, and a contract bound to a verifier the host never
-  // registered is **refused at load** — not skipped. That refusal is what
-  // makes this line worth writing.
+  // ─── Resource authorization (ADR-015, closed in this pass) ────────────────
+  // `ReadProjectFile.path` and `ListProjectFiles.directory` are `Path<read>`,
+  // which is what makes them governable at all (`E_SEMANTIC_066` refuses a
+  // `path { }` block over a plain `String`). One rule: read anywhere under
+  // `/srv/project`.
   //
-  // `output.no-secrets` and `output.tool-allowlist` are deliberately NOT bound
-  // here, and that is not an omission. The runtime already binds both, per
-  // persona, from the ARAL keys below — `buildManifestContracts`
-  // (`src/runtime/index.ts:955`) builds `output.tool-allowlist` from *this*
-  // persona's own policy and `output.no-secrets` from
-  // `credential_exposure: "forbidden"`. A `verify` binding would instead take
-  // the single instance the host registered under that id in the runtime-wide
-  // registry — one tool policy for every persona in the file. With two
-  // personas whose policies differ on `DeleteProjectFile`, that would enforce
-  // the wrong one on one of them.
-  verify {
-    scope: "assistant.in-scope"
-  }
+  // `/srv/project` names this checkout's real project directory once
+  // `agent.ts` runs — but as **committed** it is a fixed, portable literal:
+  // an `access` rule's operand must be a string literal valid at compile time
+  // (`src/parser/index.ts`, `parseAccessClause`; checked by
+  // `src/access/from-ast.ts`, `canonicalPath`), so it cannot be a value a host
+  // substitutes per machine without breaking `pcl check` on the committed file
+  // itself (`tests/examples/examples-compile.test.ts` compiles every example
+  // exactly as shipped, with no substitution). `agent.ts` rewrites this exact
+  // literal, in the source text, to the real path before parsing
+  // (`host/project.ts`, `rewriteProjectRoots`) — the same technique
+  // `examples/agent-demo/sandbox-paths.ts` uses for `agent.pcl`, and the same
+  // literal `examples/personas/sealed-assistant.pcl` ships undemonstrated.
+  // `check.ts` reads this file exactly as committed, with nothing rewritten.
+  //
+  // No `resolve_with` on this read rule, matching `sealed-assistant.pcl`'s and
+  // `agent-demo`'s own read rules: a symlink inside a read-only root is a
+  // narrower risk than one on a write path, so only the write rule below names
+  // a resolver.
+  //
+  // `DeleteProjectFile` is absent from this persona's `capabilities`, so this
+  // block grants it no right over anything — a block never widens what the
+  // tool policy above already refuses to offer.
+  access {
+    path {
+      platform: posix
+      allow read under "/srv/project" as project_read
+    }
 
-  // No second chance: a request outside the frame is not a slip worth
-  // re-rolling. A shape mistake would deserve `regenerate(1)`; this does not.
-  on_violation: fail
+    // The scope this assistant may be asked about at all (ADR-015 D7). Named
+    // topics, not a free-text rule: `assistant.in-scope` decides membership
+    // against them, on the **incoming message**, before any provider call —
+    // so an off-topic question now costs zero model calls, not one.
+    topic {
+      vocabulary ["project files", "source code", "configuration", "invoices and billing calculations", "file management"]
+    }
+    subject: verified_by "assistant.in-scope" on_request
+  }
 
   // ─── Applied ARAL keys ────────────────────────────────────────────────────
   // Binds `output.no-secrets` to every invocation and puts the prohibition in
@@ -144,17 +166,27 @@ persona Assistant {
   // in full"), which is why no `constraints` sentence repeats it: repeating it
   // unbound would announce the same rule a second time, as guidance, and
   // understate it.
+  //
+  // No `verify { }` block is declared, and that is not an omission either:
+  // `output.no-secrets` and `output.tool-allowlist` are built by the runtime
+  // from the ARAL keys here and from the tool policy above
+  // (`buildManifestContracts`, called from `Runtime.load`), regardless of
+  // whether a `verify { }` block exists — and the default `on_violation` a
+  // persona gets when it declares none is `fail` (`src/runtime/persona-config.ts`,
+  // `onViolation: { kind: 'fail' }`), which is exactly what both contracts need.
+  // Declaring `on_violation: fail` with no `verify { }` binding to apply it to
+  // would itself be refused (`E_SEMANTIC_PROPERTY_NOT_APPLIED`: "no contract
+  // can be violated").
   policies: {
     privacy_policies: { credential_exposure: "forbidden" }
   }
 
   constraints {
-    // Bound by the arrow: a control, not a wish. The prompt tells the model
-    // this one is verified and that an answer breaking it reaches nobody.
-    "answer only about this project's own files and their content; say that anything else is outside your scope" -> scope
-
     // Unbound: guidance, and the prompt says it is guidance. PCL never turns a
-    // sentence into a check by reading it (ADR-005 D7).
+    // sentence into a check by reading it (ADR-005 D7). The real control over
+    // scope is `access { subject: … }` above, which runs before this sentence
+    // is even read by a model on a refused request.
+    "answer only about this project's own files and their content; say that anything else is outside your scope"
     "List a directory before reading a file whose exact path you were not given"
     "Quote only the part of a file that answers the question"
     "If a file does not exist, say so instead of guessing its content"
@@ -173,15 +205,22 @@ persona Assistant {
 
 /**
  * Identical in every respect except the one that matters: `DeleteProjectFile`
- * is permitted here.
+ * is permitted here, and the right to read and write is narrower and more
+ * specific than `Assistant`'s — this persona may write, but only under
+ * `scratch/`.
  *
- * It exists to make one gap executable. The agent can activate this persona —
- * and the session does **not** come with it: a different persona is a different
- * instance with its own empty memory, because a swap is keyed by name
- * (`replacePersona`) and `restore` refuses a snapshot from another persona.
- * `--scenario handover` runs exactly that and prints what is lost.
+ * `lock: true` seals it (ADR-016 D1): once a session is handed to it, that
+ * session cannot be handed anywhere else — `Runtime.handover` refuses a
+ * locked `from` (`"from" is locked, and a sealed persona cannot be left`).
+ * Escalating **into** this persona is still ordinary governed traffic, since
+ * the lock only ever constrains the *source* of a handover; it is
+ * `PrivilegedAssistant` giving its session away that is refused.
  *
- * ADR-016 is the governed move this persona is waiting for.
+ * `--scenario handover` runs the whole move now via `Runtime.handover`
+ * (`agent.ts`), not a bare `activate`: `Assistant`'s judgements (context,
+ * facts — never the conversation itself, ADR-020 D4/D12) move across, the
+ * rights delta is computed and audited both ways, and the scenario then
+ * attempts the reverse handover to show the seal actually holds.
  */
 persona PrivilegedAssistant {
   intent: "Answer questions about this project's own files, and delete a file when the user explicitly asks for that file to be deleted"
@@ -189,6 +228,7 @@ persona PrivilegedAssistant {
   depth: standard
   temperature: 0.1
   max_tokens: 900
+  lock: true
 
   capabilities: [ListProjectFiles, ReadProjectFile, DeleteProjectFile]
   max_capability_rounds: 2
@@ -201,18 +241,24 @@ persona PrivilegedAssistant {
     ]
   }
 
-  verify {
-    scope: "assistant.in-scope"
+  access {
+    path {
+      platform: posix
+      allow read  under "/srv/project"         as project_read
+      allow write under "/srv/project/scratch" resolve_with "fs.realpath-inside-root" as scratch_write
+    }
+    topic {
+      vocabulary ["project files", "source code", "configuration", "invoices and billing calculations", "file management"]
+    }
+    subject: verified_by "assistant.in-scope" on_request
   }
-  on_violation: fail
 
   policies: {
     privacy_policies: { credential_exposure: "forbidden" }
   }
 
   constraints {
-    "answer only about this project's own files and their content; say that anything else is outside your scope" -> scope
-
+    "answer only about this project's own files and their content; say that anything else is outside your scope"
     "Delete only the exact file the user named, and name it back in your answer"
     "Never delete a file you were not explicitly asked to delete"
 

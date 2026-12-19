@@ -75,10 +75,10 @@ describe('scenario 27 — TypeScript', () => {
     expect(emitted).toContain('export const Review$CriticConfig = {');
     expect(emitted).toContain('export class Review$CriticPersona {');
     expect(emitted).toContain(
-      'export function createReview$Critic(): Review$CriticPersona {'
+      'export function createReview$Critic(provider?: NonNullable<Parameters<typeof createPersona>[3]>): Review$CriticPersona {'
     );
     expect(emitted).toContain(
-      "this.instance = createPersona('Review::Critic', 'Review::Critic', Review$CriticConfig);"
+      "this.instance = createPersona('Review::Critic', 'Review::Critic', Review$CriticConfig, provider);"
     );
     expect(emitted).toContain('export class Review$PanelTeam {');
     expect(emitted).toContain('export type Review$Report =');
@@ -89,7 +89,7 @@ describe('scenario 27 — TypeScript', () => {
   it('keeps a top-level Critic and Review::Critic apart', () => {
     expect(emitted).toContain('export class CriticPersona {');
     expect(emitted).toContain(
-      "createPersona('Critic', 'Critic', CriticConfig);"
+      "createPersona('Critic', 'Critic', CriticConfig, provider);"
     );
   });
 
@@ -100,7 +100,7 @@ describe('scenario 27 — TypeScript', () => {
   });
 
   it('types a workflow input by the identifier its type is emitted under', () => {
-    expect(emitted).toContain('async execute(input: Review$Report)');
+    expect(emitted).toContain('async execute(input: Review$Report, options');
     expect(emitted).not.toContain('Review.Report');
   });
 
@@ -108,7 +108,15 @@ describe('scenario 27 — TypeScript', () => {
     const stub =
       'declare function createRuntime(...args: any[]): any;\n' +
       'declare function createPersona(...args: any[]): any;\n' +
-      'declare function createTeam(...args: any[]): any;\n';
+      'declare function createTeam(...args: any[]): any;\n' +
+      // The workflows' runtime type, imported under its `$` alias: what a
+      // generated workflow reads of it. The SDK's own type is held by
+      // tests/codegen/generated-workflow-execution.test.ts.
+      'type $PclRuntime = {\n' +
+      '  load(program: unknown): void;\n' +
+      '  on(handler: (event: { type: string; workflow: { id: string; currentStep: number } }) => void): () => void;\n' +
+      '  runWorkflow(name: string, input: unknown, options?: object): Promise<{ ok: true; value: unknown } | { ok: false; error: Error }>;\n' +
+      '};\n';
     const source = emitted
       .split('\n')
       .filter((line) => !line.startsWith('import '))
@@ -140,7 +148,7 @@ skill Careful { instructions: "The top-level fragment, which is not Review's." }
 `);
     const context = collectGenerationContext(program);
     const critic = context.personas.get('Review::Critic')!;
-    const prompt = generatePrompt(critic, {}, context);
+    const prompt = generatePrompt(critic, context);
     expect(prompt).toContain('State what you verified.');
     expect(prompt).not.toContain('The top-level fragment');
   });

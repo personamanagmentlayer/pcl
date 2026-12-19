@@ -15,8 +15,9 @@
  *     matter, every word and its order do — the similarity matcher this
  *     replaced scored an instruction and its inverse 1.0000;
  *   - a persona that declares no `cache:` caches nothing;
- *   - a hit is announced by `persona:cache-hit`, carries a key and an age and
- *     never content, and does not reach the provider;
+ *   - a hit is announced by `persona:cache-hit`, carries an entry ordinal,
+ *     how it matched and an age — never content, never a digest — and does
+ *     not reach the provider;
  *   - a response that asked for a tool call is never replayed;
  *   - `forget()` erases the cached answers with the rest of the persona.
  * ═══════════════════════════════════════════════════════════════════════════════
@@ -109,8 +110,10 @@ describe('the key', () => {
         share: null,
         cache: cached
           ? {
+              mode: 'exact',
               ttl: { kind: 'DurationLiteral', value: 10, unit: 'm' } as never,
               ttlMs: 600_000,
+              equivalence: null,
             }
           : null,
       },
@@ -134,28 +137,31 @@ describe('the key', () => {
   it('is null for a persona that declares no cache, and nothing is kept', () => {
     const plain = binding(false);
 
-    expect(plain.cacheKey(request('x'))).toBeNull();
-    plain.cache('any', 'value');
-    expect(plain.cached('any')).toBeNull();
+    expect(plain.cacheKeys(request('x'))).toBeNull();
+    const any = { key: 'any', exact: 'any' };
+    plain.cache(any, 'value');
+    expect(plain.cached(any)).toBeNull();
   });
 
-  it('is a SHA-256 hex digest', () => {
-    expect(binding(true).cacheKey(request('x'))).toMatch(/^[0-9a-f]{64}$/);
+  it('is a SHA-256 hex digest, the same as the exact key under cache: exact', () => {
+    const keys = binding(true).cacheKeys(request('x'))!;
+    expect(keys.key).toMatch(/^[0-9a-f]{64}$/);
+    expect(keys.exact).toBe(keys.key);
   });
 
   it('does not depend on the order of the request’s keys', () => {
     const b = binding(true);
-    const forward = b.cacheKey({ a: 1, b: { c: 2, d: 3 } });
-    const backward = b.cacheKey({ b: { d: 3, c: 2 }, a: 1 });
+    const forward = b.cacheKeys({ prompt: 'p', a: 1, b: { c: 2, d: 3 } } as never);
+    const backward = b.cacheKeys({ b: { d: 3, c: 2 }, a: 1, prompt: 'p' } as never);
 
-    expect(forward).toBe(backward);
+    expect(forward!.key).toBe(backward!.key);
   });
 
   it('tells an instruction from its inverse', () => {
     const b = binding(true);
 
-    expect(b.cacheKey(request('deploy staging to production'))).not.toBe(
-      b.cacheKey(request('deploy production to staging'))
+    expect(b.cacheKeys(request('deploy staging to production'))!.key).not.toBe(
+      b.cacheKeys(request('deploy production to staging'))!.key
     );
   });
 
@@ -168,18 +174,19 @@ describe('the key', () => {
   ])('changes with %s', (_, extra) => {
     const b = binding(true);
 
-    expect(b.cacheKey(request('same prompt', extra))).not.toBe(
-      b.cacheKey(request('same prompt'))
+    expect(b.cacheKeys(request('same prompt', extra))!.key).not.toBe(
+      b.cacheKeys(request('same prompt'))!.key
     );
   });
 
   it('replays through the binding only for the same key', () => {
     const b = binding(true);
-    const key = b.cacheKey(request('x'))!;
-    b.cache(key, { content: 'answer' });
+    const keys = b.cacheKeys(request('x'))!;
+    b.cache(keys, { content: 'answer' });
 
-    expect(b.cached(key)?.value).toEqual({ content: 'answer' });
-    expect(b.cached(b.cacheKey(request('y'))!)).toBeNull();
+    expect(b.cached(keys)?.value).toEqual({ content: 'answer' });
+    expect(b.cached(keys)?.match).toBe('exact');
+    expect(b.cached(b.cacheKeys(request('y'))!)).toBeNull();
   });
 });
 
@@ -251,12 +258,16 @@ describe('through a persona', () => {
     expect(hits()[0]).toEqual({
       type: 'persona:cache-hit',
       persona: 'A',
-      key: expect.stringMatching(/^[0-9a-f]{64}$/),
+      // The first request (no history) is entry 1; the second, repeated from
+      // then on, is entry 2.
+      entry: 2,
+      match: 'exact',
+      rules: [],
       ageMs: expect.any(Number),
     });
   });
 
-  it('announces a hit with a key and an age, never the content', async () => {
+  it('announces a hit with an entry ordinal and an age, never the content nor a digest', async () => {
     const { persona, hits } = build(CACHED);
     for (let i = 0; i < 3; i++)
       await persona.process(message('secret question'));

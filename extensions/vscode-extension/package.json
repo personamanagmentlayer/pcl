@@ -4,6 +4,7 @@
   "description": "Language support for Persona Configuration Language (PCL)",
   "version": "26.2.2",
   "publisher": "personalayer",
+  "icon": "icons/pcl-icon.png",
   "engines": {
     "vscode": "^1.82.0"
   },

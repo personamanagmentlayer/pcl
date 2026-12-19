@@ -9,6 +9,8 @@ export interface CacheEntry<T> {
   readonly key: string;
   readonly value: T;
   readonly storedAt: number;
+  /** 1 for the first entry stored, then 2, … — never reused. */
+  readonly ordinal: number;
 }
 
 export interface CacheStats {

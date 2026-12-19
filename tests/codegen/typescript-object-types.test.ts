@@ -116,7 +116,7 @@ describe('TypeScript target: object types', () => {
       `)
     );
     expect(text).toContain(
-      'async execute(input: { notice: Notice; urgent?: boolean }): Promise<any> {'
+      "async execute(input: { notice: Notice; urgent?: boolean }, options: NonNullable<Parameters<$PclRuntime['runWorkflow']>[2]> = {}): Promise<any> {"
     );
   });
 

@@ -22,6 +22,15 @@ export const SearchQuerySchema = z.object({
     .string()
     .default('true')
     .transform((val) => val === 'true'),
+  /**
+   * Include artifacts whose current version is yanked (ADR-065). Refused
+   * unless `true` or `false`: a misspelt flag must not change what a
+   * listing shows.
+   */
+  includeYanked: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => (val === undefined ? undefined : val === 'true')),
   limit: z
     .string()
     .default('20')

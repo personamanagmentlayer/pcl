@@ -6,10 +6,11 @@
  *
  * The PCL tools and resources, driven through the protocol the way a client
  * drives them, against a real runtime and a scripted provider — so an
- * "execute" test proves the persona actually answered, not that a placeholder
- * came back. The runtime answers a persona with no provider by
- * `[Name] Response to: … (No provider configured)`; the previous suite passed
- * on that text.
+ * "execute" test proves the persona actually answered. The runtime used to
+ * answer a persona with no provider by `[Name] Response to: … (No provider
+ * configured)`, and a previous suite passed on that text; it now refuses the
+ * call (`WorkflowConfigurationError`), and the server refuses it earlier
+ * still (`NO_PROVIDER`).
  */
 
 import {
@@ -124,7 +125,7 @@ describe('the tool list', () => {
     );
   });
 
-  it('offers discovery only without a provider — no tool that would answer with a placeholder', async () => {
+  it('offers discovery only without a provider — no tool that could only refuse', async () => {
     const server = await serve(runtimeWith(null), { execution: false });
 
     const names = listingOf(
@@ -204,10 +205,10 @@ describe('persona_execute', () => {
     expect(toolResultOf(response).isError).toBe(true);
   });
 
-  it('refuses the placeholder a provider-less runtime produces, even when offered', async () => {
-    // A host that left `execution` on with no provider attached: the runtime
-    // answers with "(No provider configured)", which must not reach a model as
-    // the persona's reply.
+  it('refuses a provider-less persona, even when the tool is offered', async () => {
+    // A host that left `execution` on with no provider attached: the call is
+    // refused with the server's fixed sentence, and no fabricated reply — the
+    // runtime's former "(No provider configured)" text — reaches a model.
     const server = await serve(runtimeWith(null));
 
     const response = await tool(server, 'persona_execute', {
@@ -462,6 +463,28 @@ describe('resources', () => {
     expect(JSON.parse(contents[0].text).members).toEqual(['Writer', 'Critic']);
   });
 
+  it('says where a team lead comes from, in the tool and the resource (ADR-050 D1)', async () => {
+    const server = await serve(
+      runtimeWith(
+        {},
+        `persona Writer { intent: "Write" }
+persona Critic { intent: "Critique" }
+team Review { members: [Writer, Critic] conflict: Critic > Writer }`
+      )
+    );
+
+    expect(
+      textOf(await tool(server, 'team_get', { team: 'Review' }))
+    ).toContain('**Primary**: Critic (from the conflict order)');
+    const { contents } = resultOf<{ contents: { text: string }[] }>(
+      await call(server, McpMethod.ResourcesRead, { uri: 'pcl://team/Review' })
+    );
+    expect(JSON.parse(contents[0].text)).toMatchObject({
+      primary: 'Critic',
+      primarySource: 'conflict',
+    });
+  });
+
   it.each([
     ['pcl://persona/Nobody'],
     ['pcl://team/Nobody'],
@@ -472,6 +495,72 @@ describe('resources', () => {
     const error = errorOf(await call(server, McpMethod.ResourcesRead, { uri }));
 
     expect(error.code).toBe(-32002);
+  });
+});
+
+describe('execution through executeEntry', () => {
+  it('runs a locked persona — active from load, it refuses activate()', async () => {
+    const server = await serve(
+      runtimeWith(
+        { Sealed: [{ content: 'sealed answer' }] },
+        'persona Sealed { intent: "Answer" lock: "production seal" }'
+      )
+    );
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Sealed',
+      input: 'hello',
+    });
+
+    expect(toolResultOf(response).isError).toBeUndefined();
+    expect(textOf(response)).toBe('sealed answer');
+  });
+
+  it('refuses a team whose members have no provider, instead of merging placeholders', async () => {
+    const server = await serve(runtimeWith(null));
+
+    const response = await tool(server, 'team_execute', {
+      team: 'Review',
+      input: 'write',
+    });
+
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(textOf(response)).toContain('has no provider');
+    expect(textOf(response)).not.toContain('Response to:');
+  });
+
+  it('never returns the provider’s own failure text; the log gets it', async () => {
+    const logged: string[] = [];
+    const server = await serve(
+      runtimeWith({
+        Writer: [{ error: 'vendor said: token sk-LEAK revoked' }],
+      }),
+      { log: (line) => logged.push(line) }
+    );
+
+    const response = await tool(server, 'persona_execute', {
+      persona: 'Writer',
+      input: 'hello',
+    });
+
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('sk-LEAK');
+    expect(textOf(response)).toBe('The model provider failed to answer.');
+    expect(logged.join('\n')).toContain('sk-LEAK');
+  });
+
+  it('never returns a workflow failure’s provider text either', async () => {
+    const server = await serve(
+      runtimeWith({ Writer: [{ error: 'vendor said: sk-LEAK2' }] })
+    );
+
+    const response = await tool(server, 'workflow_run', {
+      workflow: 'Draft',
+      input: 'x',
+    });
+
+    expect(toolResultOf(response).isError).toBe(true);
+    expect(JSON.stringify(response)).not.toContain('sk-LEAK2');
   });
 });
 

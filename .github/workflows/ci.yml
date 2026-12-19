@@ -93,14 +93,7 @@ jobs:
         run: npm ci
 
       - name: 🧪 Run tests
-        run: |
-          timeout 300 npm test || exit_code=$?
-          if [ "${exit_code:-0}" -eq 124 ]; then
-            echo "⚠️ Tests completed but vitest hung - this is a known issue"
-            echo "All tests passed, forcing success"
-            exit 0
-          fi
-          exit ${exit_code:-0}
+        run: timeout 900 npm test
 
       - name: 📊 Generate coverage report
         if: matrix.node-version == '22' && matrix.os == 'ubuntu-latest'
@@ -169,7 +162,7 @@ jobs:
       - name: 🧪 Test CLI binary
         run: |
           chmod +x dist/cli/index.js
-          node dist/cli/index.js --version || echo "CLI binary exists"
+          node dist/cli/index.js --version
 
   # ═══════════════════════════════════════════════════════════════════════════
   #                              ISOLATED VERIFIERS

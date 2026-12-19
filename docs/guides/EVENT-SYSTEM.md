@@ -228,16 +228,19 @@ execution.
 ## Error tracking
 
 ```typescript
-import { createErrorTrackingAdapter, getBreadcrumbs } from '@pcl/sdk/runtime';
+import { createErrorTrackingAdapter } from '@pcl/sdk/runtime';
 
-runtime.on(
-  createErrorTrackingAdapter({
-    provider: sentryProvider, // { captureException(error, context?), ... }
-    environment: process.env.NODE_ENV ?? 'development',
-    release: process.env.GIT_SHA,
-    captureBreadcrumbs: true, // default
-  })
-);
+const tracker = createErrorTrackingAdapter({
+  provider: sentryProvider, // { captureException(error, context?), ... }
+  environment: process.env.NODE_ENV ?? 'development',
+  release: process.env.GIT_SHA,
+  captureBreadcrumbs: true, // default
+});
+
+runtime.on(tracker); // the returned value is the handler
+
+// Later, e.g. when opening a support ticket:
+const timeline = tracker.getBreadcrumbs();
 ```
 
 `error` events are captured with the original `Error` object. `workflow:failed`
@@ -247,8 +250,8 @@ your error tracker even though there is no dedicated `workflow:error` event.
 Every other event is recorded as a breadcrumb (bounded ring buffer); the most
 recent ones are attached as context to the next captured error, giving you a
 short timeline of what the workflow was doing right before it failed.
-`getBreadcrumbs()` lets you inspect that buffer directly, e.g. to attach it
-to a support ticket.
+`tracker.getBreadcrumbs()` returns that buffer, oldest first, e.g. to attach
+it to a support ticket; `tracker.clearBreadcrumbs()` empties it.
 
 ---
 
@@ -270,6 +273,9 @@ process.on('beforeExit', () => void db.close());
 
 // Later, e.g. in a health check:
 console.log('dropped events:', db.getDroppedEventCount());
+
+// Write the buffered batch now (`close()` also stops the flush timer):
+await db.flush();
 ```
 
 The adapter batches every event into `pcl_events`, and additionally derives

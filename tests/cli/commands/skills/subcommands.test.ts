@@ -59,6 +59,12 @@ function cli(args: string[], cwd: string): Promise<Run> {
 /** A project directory with its own registry, so no test touches ~/.pcl. */
 function project(): string {
   const dir = mkdtempSync(join(tmpdir(), 'pcl-skill-cli-'));
+  // A project root holds a pcl.json (ADR-066 R3): a `.pcl/` folder alone is
+  // a tool's, and no SKILL.md or text is read from under it.
+  writeFileSync(
+    join(dir, 'pcl.json'),
+    '{"name":"skills-cli","version":"0.0.1"}'
+  );
   mkdirSync(join(dir, '.pcl'));
   writeFileSync(
     join(dir, '.pcl', 'config.json'),
@@ -377,9 +383,65 @@ describe('pcl skill install', () => {
       expect(code).toBe(0);
       expect(out).toContain('Skill installed successfully');
       expect(out).toContain('Source:');
+      // The layout Claude Code reads and `skill X from "name"` resolves
+      // (ADR-053 D7) — not the flat `<name>.md` nothing read back.
+      expect(
+        existsSync(join(dir, 'installed', 'ai-engineer-expert', 'SKILL.md'))
+      ).toBe(true);
       expect(existsSync(join(dir, 'installed', 'ai-engineer-expert.md'))).toBe(
-        true
+        false
       );
+      expect(out).toContain('skill AiEngineerExpert from "ai-engineer-expert"');
+    },
+    TIMEOUT
+  );
+
+  it(
+    'installs where `skill X from` reads, and the text reaches the prompt',
+    async () => {
+      const dir = project();
+      expect(
+        (await cli(['skill', 'install', 'ai-engineer-expert'], dir)).code
+      ).toBe(0);
+      writeFileSync(
+        join(dir, 'engineer.pcl'),
+        'skill AiEngineerExpert from "ai-engineer-expert"\n' +
+          'persona Engineer requires(AiEngineerExpert) { intent: "build ML systems" }\n'
+      );
+
+      const check = await cli(['check', 'engineer.pcl'], dir);
+      expect(check.out).toContain('Check passed');
+      expect(check.code).toBe(0);
+
+      const prompt = await cli(
+        ['gen', 'engineer.pcl', '--target', 'prompt'],
+        dir
+      );
+      expect(prompt.code).toBe(0);
+      expect(prompt.out).toContain('From the AiEngineerExpert skill:');
+      expect(prompt.out).not.toContain('"ai-engineer-expert"');
+    },
+    TIMEOUT
+  );
+
+  it(
+    'refuses a persona composing a skill that is not installed',
+    async () => {
+      const dir = project();
+      writeFileSync(
+        join(dir, 'ghost.pcl'),
+        'skill Ghost from "not-installed"\n' +
+          'persona P requires(Ghost) { intent: "x" }\n' +
+          'workflow W { steps: P }\n'
+      );
+      const check = await cli(['check', 'ghost.pcl'], dir);
+      expect(check.code).not.toBe(0);
+      expect(check.out).toContain('E_SEMANTIC_165');
+      expect(check.out).toContain('pcl skill install not-installed');
+
+      const run = await cli(['run', 'ghost.pcl', '--input', 'x'], dir);
+      expect(run.code).not.toBe(0);
+      expect(run.out).toContain('E_SEMANTIC_165');
     },
     TIMEOUT
   );

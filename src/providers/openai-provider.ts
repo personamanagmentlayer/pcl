@@ -57,7 +57,6 @@ interface OpenAICompletionRequest {
     parameters: Record<string, unknown>;
   }>;
   function_call?: 'auto' | 'none' | { name: string };
-  response_format?: { type: 'json_object' | 'text' };
 }
 
 /**
@@ -118,7 +117,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -140,7 +139,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -162,7 +161,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 16385,
       maxOutputTokens: 4096,
@@ -184,7 +183,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 4096,
@@ -206,7 +205,7 @@ const OPENAI_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 16384,
@@ -264,7 +263,7 @@ export class OpenAIProvider extends BaseProvider {
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 16384,
@@ -511,7 +510,7 @@ export class OpenAIProvider extends BaseProvider {
 
     const result: CompletionResponse = {
       content: choice.message.content || '',
-      finishReason: this.convertFinishReason(choice.finish_reason || 'stop'),
+      finishReason: this.convertFinishReason(choice.finish_reason),
       usage: convertOpenAIUsage(response.usage),
       model: response.model,
     };
@@ -530,8 +529,10 @@ export class OpenAIProvider extends BaseProvider {
    * Convert OpenAI finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'stop':
         return 'stop';
@@ -542,7 +543,7 @@ export class OpenAIProvider extends BaseProvider {
       case 'content_filter':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

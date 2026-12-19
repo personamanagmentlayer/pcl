@@ -157,9 +157,13 @@ checks silently stopped running. Rename one contract, or require one fragment.
 Two fragments naming the _same_ verifier agree, and compose to one check.
 
 **A fragment that would widen a capability.** A fragment declaring
-`tools: ["web.search"]` cannot be composed into a persona whose ARAL tool policy
-denies that tool or omits it from an allowlist. Otherwise `requires(...)` would
-be a way to grant a capability the persona's own manifest refuses.
+`tools: ["web.search"]` cannot be composed into a persona whose own tool
+policy denies that tool or omits it from an allowlist. Otherwise
+`requires(...)` would be a way to grant a capability the persona's own
+manifest refuses. Caught by the semantic analyzer — `pcl check` refuses it,
+not only `Runtime.load` — as
+[E_SEMANTIC_184](../reference/ERROR-CODES.md#e_semantic_184-fragment-tool-outside-policy)
+(verified 2026-12-18).
 
 ## Reading a composed persona
 
@@ -169,18 +173,34 @@ be a way to grant a capability the persona's own manifest refuses.
 
 ```
 Auditor — Audit a change
-  verified:    honest → output.no-unsourced-numbers [from Careful]
+  active:      true
+  tone/depth:  formal / standard, verbosity normal
+  output:      prose
+  context:     standard, 0 message(s) held
+  model:       (provider default)
+  verified:    honest → output.no-unsourced-numbers [from the Careful skill]
   composed of: Careful
   instructions from fragments:
     · Careful: State what you verified, and how.
+  on violation: fail
+  sees:        its own exchanges
   constraints that are checked:
-    ✓ Never state a number you did not check (honest) [from Careful]
+    ✓ Never state a number you did not check (honest) [from the Careful skill]
 ```
+
+(Run on 2026-12-18 against `src/commands/families/observability.ts`'s
+`explain` with `Careful` registered as a verifier; `active`, `tone/depth`,
+`output`, `context`, `model`, `on violation` and `sees` always print,
+even with nothing special to report — `explain` is not just the composed
+parts, it is the whole effective configuration.)
 
 Everything a fragment contributed is marked `[from the … skill]`, and everything
 a parent contributed `[inherited from …]` — the two are different relationships: a
 parent's value can be overridden, a fragment's check cannot be removed. A control
 whose origin is not printed is one the persona declared itself.
+(`[from the … skill]` only when the origin is a composed fragment — an
+inherited-from-a-parent origin, by contrast, prints `[inherited from …]`, never
+the bare `[from X]` shown by an earlier revision of this page.)
 
 ```
 Strict — review a patch under embargo
@@ -190,23 +210,28 @@ Strict — review a patch under embargo
     ✓ never quote a credential (secrets) [inherited from Base]
 ```
 
-## Fragments the host supplies
+## Fragments read from a SKILL.md
 
-A host can hand the runtime fragments it resolved elsewhere — from a registry,
-or from files on disk:
+`RuntimeConfig.skills` (a host-supplied `Map` of fragments) is gone — composing
+a fragment that lives outside the `.pcl` file is now declared **in the file
+itself**, with `from` (ADR-053):
 
-```ts
-const runtime = createRuntime({
-  verifiers,
-  skills: new Map([['Careful', fragment]]),
-});
+```pcl
+skill CodeReview from "code-review"   // .claude/skills/code-review/SKILL.md
+
+persona Reviewer requires(CodeReview) {
+  intent: "Review pull requests"
+}
 ```
 
-The runtime does no I/O to obtain a fragment, for the same reason it does not
-open a verifier registry of its own: persona construction is synchronous and
-deliberately free of file access. A program-declared `skill` shadows a host
-fragment of the same name — never the reverse, so a registry cannot change what
-a file says a persona is bound by.
+The **loader** resolves it (`pcl check`, `gen`, `build`, `run`, `serve`, the
+session, hot reload, `pcl eval`, the editor) — never the runtime, and never
+from a registry or a URL: only an installed name under
+`.claude/skills/<name>/SKILL.md`, or a relative path ending in `.md`. A
+program with no project around it (an HTTP body, a registry artifact, a file
+being signed) cannot read one, and the reference is refused. See
+[Skills from a SKILL.md](../reference/LANGUAGE.md#skills-from-a-skillmd) for
+the full resolution rules and what each SKILL.md field becomes.
 
 ## Teams: delegating a subject
 

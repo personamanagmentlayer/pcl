@@ -122,7 +122,7 @@ describe('what no target emits any more', () => {
     const program = programOf(WITH_FN);
     const persona = program.statements[0] as AST.PersonaDeclaration;
     // A host calling generatePrompt with the raw persona gets the grant too.
-    expect(generatePrompt(persona, {}, collectGenerationContext(program))).toBe(
+    expect(generatePrompt(persona, collectGenerationContext(program))).toBe(
       generate(programOf(WITH_CAPABILITY), { target: 'prompt' })
     );
   });

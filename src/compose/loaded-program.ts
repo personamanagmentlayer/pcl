@@ -158,6 +158,8 @@ const DECLARATION_KINDS: ReadonlySet<string> = new Set<AST.Declaration['kind']>(
     'ModuleDeclaration',
     'CapabilityDeclaration',
     'RouterDeclaration',
+    'ExperimentDeclaration',
+    'StateMachineDeclaration',
   ]
 );
 

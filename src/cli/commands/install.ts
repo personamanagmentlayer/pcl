@@ -6,15 +6,36 @@
 import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { mkdir, writeFile } from 'fs/promises';
-import { join } from 'path';
-import type { PCLLockFile, PCLPackage } from '../../build/package-format.js';
+import { dirname, join } from 'path';
+import type {
+  LockDependency,
+  PCLLockFile,
+  PCLPackage,
+} from '../../build/package-format.js';
 import { validatePackage } from '../../build/package-format.js';
+import { textReferencesOf } from '../../compose/text-sources.js';
+import {
+  assertNotLink,
+  assertTableFolderInside,
+  tableFilesToInstall,
+  tableTarget,
+} from '../table-files.js';
+import { parse } from '../../parser/index.js';
+import { ErrorCode } from '../../types/index.js';
 import { maxSatisfying } from '../../build/semver-range.js';
 import type { IRegistry } from '../../registry/interfaces.js';
-import { createRegistry } from '../config/registry.js';
 import {
+  findProjectManifest,
+  findProjectRoot,
+} from '../config/project-root.js';
+import { createRegistry } from '../config/registry.js';
+import { installPolicy } from '../install-policy.js';
+import {
+  draftVersions,
   publishedArtifact,
   registryVersionSource,
+  yankedVersions,
+  type YankedVersion,
 } from '../registry-version-source.js';
 
 // Color utilities
@@ -31,6 +52,21 @@ interface InstallOptions {
   verbose?: boolean;
   production?: boolean; // Skip devDependencies
   /**
+   * Re-resolve every dependency against the registry and rewrite the lock,
+   * instead of installing the versions and integrities pcl-lock.json already
+   * records. Without it, an existing lock is binding: the install uses its
+   * versions verbatim and refuses a download whose content no longer
+   * matches its recorded integrity.
+   */
+  update?: boolean;
+  /**
+   * Install an artifact that is not published, in any environment, with a
+   * warning (ADR-062). Without it, only `--env dev` / `PCL_ENV=dev` does.
+   */
+  allowUnpublished?: boolean;
+  /** `dev`, `staging` or `prod` (ADR-062); `PCL_ENV` otherwise, `prod` by default. */
+  env?: string;
+  /**
    * Registry to resolve and install from.
    *
    * Defaults to the one the CLI is configured against. Injectable so a test —
@@ -41,23 +77,55 @@ interface InstallOptions {
   registry?: IRegistry;
 }
 
+/** The options, with what the install policy decided about drafts. */
+type ResolvedOptions = InstallOptions & {
+  /** Drafts are offered, and installed with a warning naming `reason`. */
+  readonly includeUnpublished: boolean;
+  readonly reason: string | null;
+};
+
 /**
  * Install PCL packages
  */
 export async function installCommand(
   packages: string[] = [],
-  options: InstallOptions = {}
+  installOptions: InstallOptions = {}
 ): Promise<void> {
-  const cwd = process.cwd();
-  const configPath = options.config || join(cwd, 'pcl.json');
-  const lockPath = join(cwd, 'pcl-lock.json');
-
-  // Load pcl.json
-  if (!existsSync(configPath)) {
-    console.error(color('red', 'Error: pcl.json not found'));
-    console.log(color('dim', 'Run "pcl init" to create a new project'));
+  // Decided first: an unknown environment is refused before anything is read
+  // or written, rather than read as the most permissive one.
+  const policy = installPolicy(installOptions);
+  if (!policy.ok) {
+    console.error(color('red', `Error: ${policy.error}`));
     process.exit(1);
   }
+  const options: ResolvedOptions = {
+    ...installOptions,
+    includeUnpublished: policy.value.unpublished === 'warn',
+    reason: policy.value.reason,
+  };
+
+  // Found by walking up, like `pcl build`, `git` and `npm`: installing from a
+  // subdirectory of a project used to write `pcl-lock.json` and
+  // `pcl_modules/` into that subdirectory instead of the project root,
+  // because the lookup never left `process.cwd()`. An explicit `--config` is
+  // taken as given, the same as in `pcl build`.
+  const configPath = options.config ?? findProjectManifest();
+
+  if (configPath === null || !existsSync(configPath)) {
+    console.error(color('red', 'Error: pcl.json not found'));
+    console.log(
+      color(
+        'dim',
+        findProjectRoot() === null
+          ? 'Run "pcl init" to create a new project'
+          : 'This directory is inside a PCL project that has no pcl.json. Run "pcl init" at its root.'
+      )
+    );
+    process.exit(1);
+  }
+
+  const cwd = dirname(configPath);
+  const lockPath = join(cwd, 'pcl-lock.json');
 
   const pkg: PCLPackage = JSON.parse(readFileSync(configPath, 'utf-8'));
 
@@ -100,8 +168,21 @@ export async function installCommand(
     console.log(color('green', '\n✓ Updated pcl.json'));
   }
 
-  // Generate/update lock file (atomic write)
-  const newLockFile = await generateLockFile(registry, pkg, cwd, options);
+  // Generate/update lock file (atomic write). A package named on the command
+  // line is an explicit request to (re)resolve it, independent of --update:
+  // otherwise `pcl install foo@2.0.0` would install 2.0.0 and then overwrite
+  // the lock entry straight back to whatever version it held before.
+  const requestedNames = new Set(
+    packages.map((spec) => parsePackageSpec(spec).name)
+  );
+  const newLockFile = await generateLockFile(
+    registry,
+    pkg,
+    lockFile,
+    requestedNames,
+    cwd,
+    options
+  );
   const tempLock = `${lockPath}.tmp`;
   await writeFile(tempLock, JSON.stringify(newLockFile, null, 2), 'utf-8');
   await import('fs').then((fs) => fs.promises.rename(tempLock, lockPath));
@@ -119,7 +200,7 @@ async function installPackages(
   pkg: PCLPackage,
   lockFile: PCLLockFile | null,
   cwd: string,
-  options: InstallOptions
+  options: ResolvedOptions
 ): Promise<void> {
   console.log(color('cyan', `Installing ${packages.length} package(s)...\n`));
 
@@ -187,7 +268,7 @@ async function installAllDependencies(
   pkg: PCLPackage,
   lockFile: PCLLockFile | null,
   cwd: string,
-  options: InstallOptions
+  options: ResolvedOptions
 ): Promise<void> {
   const deps = pkg.dependencies || {};
   const devDeps = options.production ? {} : pkg.devDependencies || {};
@@ -208,21 +289,15 @@ async function installAllDependencies(
   // Install dependencies
   for (const [name, versionSpec] of Object.entries(deps)) {
     try {
-      const version = lockFile?.dependencies?.[name]?.version || versionSpec;
-
-      if (options.verbose) {
-        console.log(color('dim', `Installing ${name}@${version}...`));
-      }
-
-      const resolvedVersion = await resolvePackageVersion(
+      await installLockedOrResolved(
         registry,
         name,
-        version,
+        versionSpec as string,
+        lockFile?.dependencies?.[name],
+        cwd,
         options
       );
-      await downloadPackage(registry, name, resolvedVersion, cwd, options);
 
-      console.log(color('green', `✓ ${name}@${resolvedVersion}`));
       installedCount++;
     } catch (error) {
       console.error(
@@ -239,22 +314,16 @@ async function installAllDependencies(
   if (!options.production) {
     for (const [name, versionSpec] of Object.entries(devDeps)) {
       try {
-        const version =
-          lockFile?.devDependencies?.[name]?.version || versionSpec;
-
-        if (options.verbose) {
-          console.log(color('dim', `Installing ${name}@${version} (dev)...`));
-        }
-
-        const resolvedVersion = await resolvePackageVersion(
+        await installLockedOrResolved(
           registry,
           name,
-          version,
-          options
+          versionSpec as string,
+          lockFile?.devDependencies?.[name],
+          cwd,
+          options,
+          ' (dev)'
         );
-        await downloadPackage(registry, name, resolvedVersion, cwd, options);
 
-        console.log(color('green', `✓ ${name}@${resolvedVersion} (dev)`));
         installedCount++;
       } catch (error) {
         console.error(
@@ -317,10 +386,12 @@ async function resolvePackageVersion(
   registry: IRegistry,
   name: string,
   version: string | undefined,
-  options: InstallOptions
+  options: ResolvedOptions
 ): Promise<string> {
   const range = version ?? 'latest';
-  const available = await registryVersionSource(registry).versions(name);
+  const available = await registryVersionSource(registry, {
+    includeUnpublished: options.includeUnpublished,
+  }).versions(name);
 
   if (options.verbose) {
     console.log(
@@ -332,6 +403,38 @@ async function resolvePackageVersion(
   }
 
   const resolved = maxSatisfying(available, range);
+  if (resolved === null) {
+    // A yanked version is never resolved (ADR-065); the one the range would
+    // have reached is named, with its reason, rather than "nothing matches".
+    const yanked = await yankedVersions(registry, name);
+    const withdrawn = maxSatisfying(
+      yanked.map((entry) => entry.version),
+      range
+    );
+    if (withdrawn !== null) {
+      throw new Error(
+        yankRefusal(
+          name,
+          yanked.find((entry) => entry.version === withdrawn)!,
+          available
+        )
+      );
+    }
+  }
+  if (resolved === null && !options.includeUnpublished) {
+    // What exists only as a draft is named, so its author is told to publish
+    // rather than that nothing is there.
+    const drafts = await draftVersions(registry, name);
+    const matching = maxSatisfying(drafts, range);
+    if (matching !== null) {
+      throw new Error(
+        `"${name}@${matching}" exists in the registry but is not published, ` +
+          `and this environment installs published artifacts only. Publish it ` +
+          `(pcl registry publish), or install the draft with --env dev or ` +
+          `--allow-unpublished.`
+      );
+    }
+  }
   if (resolved === null) {
     // Refused, not defaulted: this function used to return '1.0.0' for
     // anything it could not resolve, and the caller printed it as a success.
@@ -348,16 +451,110 @@ async function resolvePackageVersion(
 }
 
 /**
+ * Install one dependency from `pcl.json`, honouring an existing lock entry.
+ *
+ * With a lock entry and no `--update`, this installs exactly the locked
+ * version — no registry round-trip through `resolvePackageVersion`, which
+ * resolves a range and could silently land on a different version than the
+ * one the lock recorded — and refuses a download whose content no longer
+ * matches the locked integrity. Without a lock entry, or under `--update`,
+ * it resolves `versionSpec` against the registry as before.
+ */
+async function installLockedOrResolved(
+  registry: IRegistry,
+  name: string,
+  versionSpec: string,
+  locked: LockDependency | undefined,
+  cwd: string,
+  options: ResolvedOptions,
+  label = ''
+): Promise<void> {
+  const useLock = locked !== undefined && !options.update;
+  const resolvedVersion = useLock
+    ? locked.version
+    : await resolvePackageVersion(registry, name, versionSpec, options);
+
+  if (options.verbose) {
+    console.log(
+      color(
+        'dim',
+        `Installing ${name}@${resolvedVersion}${label}${useLock ? ' (locked)' : ''}...`
+      )
+    );
+  }
+
+  await downloadPackage(
+    registry,
+    name,
+    resolvedVersion,
+    cwd,
+    options,
+    useLock ? { integrity: locked.integrity } : undefined
+  );
+
+  console.log(color('green', `✓ ${name}@${resolvedVersion}${label}`));
+}
+
+/**
+ * The refusal of a yanked version (ADR-065): which one, why, and the way
+ * forward — another version, or the lock that pins it.
+ */
+function yankRefusal(
+  name: string,
+  yanked: YankedVersion,
+  available?: readonly string[]
+): string {
+  const others =
+    available === undefined
+      ? ''
+      : available.length > 0
+        ? ` Installable versions: ${[...available].sort().join(', ')}.`
+        : ` No other version of "${name}" is installable.`;
+  return (
+    `"${name}@${yanked.version}" was yanked` +
+    (yanked.reason ? `: ${yanked.reason}` : '') +
+    `. A yanked version is not installed by a new resolution; only a ` +
+    `pcl-lock.json that already pins it installs it.` +
+    others
+  );
+}
+
+/**
  * Download and install a package
+ *
+ * `pinned` is the lock entry being honoured, if any: it alone may install a
+ * yanked version (ADR-065), and its integrity is checked.
  */
 async function downloadPackage(
   registry: IRegistry,
   name: string,
   version: string,
   cwd: string,
-  options: InstallOptions
+  options: ResolvedOptions,
+  pinned?: { readonly integrity?: string }
 ): Promise<void> {
-  const artifact = await publishedArtifact(registry, name, version);
+  const expectedIntegrity = pinned?.integrity;
+  const artifact = await publishedArtifact(registry, name, version, {
+    includeUnpublished: options.includeUnpublished,
+    includeYanked: pinned !== undefined,
+  });
+  if (artifact === null && pinned === undefined) {
+    const yanked = (await yankedVersions(registry, name)).find(
+      (entry) => entry.version === version
+    );
+    if (yanked !== undefined) {
+      throw new Error(yankRefusal(name, yanked));
+    }
+  }
+  if (artifact === null && !options.includeUnpublished) {
+    if ((await draftVersions(registry, name)).includes(version)) {
+      throw new Error(
+        `"${name}@${version}" is not published, and this environment ` +
+          `installs published artifacts only. Publish it, or install the ` +
+          `draft with --env dev or --allow-unpublished.`
+      );
+    }
+  }
   if (artifact === null) {
     // The version was resolved from this registry a moment ago, so its absence
     // means the registry changed under us. Reported rather than written as an
@@ -368,12 +565,105 @@ async function downloadPackage(
     );
   }
 
+  if (expectedIntegrity !== undefined) {
+    const actualIntegrity = sha256Integrity(artifact.source);
+    if (actualIntegrity !== expectedIntegrity) {
+      // Fail closed: the lock exists to make a later install reproducible,
+      // and a changed artifact under a version that was supposedly locked is
+      // exactly what it exists to catch — not something to install anyway.
+      throw new Error(
+        `"${name}@${version}" failed its integrity check: pcl-lock.json ` +
+          `recorded ${expectedIntegrity}, the registry now serves ` +
+          `${actualIntegrity}. The published artifact changed since it was ` +
+          `locked. Run with --update to accept the new content and ` +
+          `rewrite the lock, or investigate why the registry changed.`
+      );
+    }
+  }
+
+  if (pinned !== undefined) {
+    const yanked = (await yankedVersions(registry, name)).find(
+      (entry) => entry.version === version
+    );
+    if (yanked !== undefined) {
+      console.warn(
+        color(
+          'yellow',
+          `⚠ ${name}@${version} was yanked${yanked.reason ? `: ${yanked.reason}` : ''}. ` +
+            `Installed because pcl-lock.json pins it; run pcl install --update to move to a version that is not.`
+        )
+      );
+    }
+  }
+
+  if (!artifact.published) {
+    console.warn(
+      color(
+        'yellow',
+        `⚠ ${name}@${version} is not published: installed because of ${options.reason ?? 'the install policy'}. ` +
+          `Its source can still change under the same version.`
+      )
+    );
+  }
+
+  // An artifact naming a file's text holds less than it says: the text is
+  // not in what the registry serves, nor in what its integrity covers, and
+  // an installed package has no project of its own to read it from
+  // (ADR-066 D2). Refused before anything is written.
+  const parsedArtifact = parse(artifact.source);
+  const textReferences = parsedArtifact.ok
+    ? textReferencesOf(parsedArtifact.value.program)
+    : [];
+  if (textReferences.length > 0) {
+    throw new Error(
+      `${ErrorCode.SEMANTIC_TEXT_SOURCE_UNRESOLVED}: "${name}@${version}" reads ${textReferences
+        .map((reference) => `"${reference}"`)
+        .join(
+          ', '
+        )} with const … from, and an installed artifact has no project to read it from: ` +
+        'the text is outside what the registry serves and what its integrity covers. Ask its author to publish the text inline.'
+    );
+  }
+
+  // A pinned table (ADR-067 D1) travels with the version that pins it, as
+  // one of its files (D12): each must be there with the text its pin names,
+  // and nothing else may be. The pin is in the source, which the lock's
+  // integrity covers, so the lock covers the tables too. Refused before
+  // anything is written, rather than installed to fail at load.
+  const tables = tableFilesToInstall(
+    `${name}@${version}`,
+    parsedArtifact.ok ? parsedArtifact.value.program : null,
+    artifact.files
+  );
+  if (!tables.ok) throw new Error(tables.message);
+
   const packageDir = join(cwd, 'pcl_modules', name);
+  // Every target is decided, and confined, before the first write.
+  const targets = tables.files.map((file) => ({
+    file,
+    target: tableTarget(packageDir, file.path, `${name}@${version}`),
+  }));
   await mkdir(packageDir, { recursive: true });
+
+  // The tables first, the source after: a source on disk always has its
+  // tables beside it.
+  for (const { file, target } of targets) {
+    await mkdir(dirname(target), { recursive: true });
+    assertTableFolderInside(
+      packageDir,
+      dirname(target),
+      file.path,
+      `${name}@${version}`
+    );
+    assertNotLink(target, `${name}@${version}`);
+    await writeFile(target, file.text, 'utf-8');
+  }
 
   // The artifact's own source, not a placeholder: the previous version wrote a
   // `package.json` with a name and a version and nothing else, and the command
   // reported success.
+  assertNotLink(join(packageDir, `${name}.pcl`), `${name}@${version}`);
+  assertNotLink(join(packageDir, 'pcl.json'), `${name}@${version}`);
   await writeFile(join(packageDir, `${name}.pcl`), artifact.source, 'utf-8');
   await writeFile(
     join(packageDir, 'pcl.json'),
@@ -396,17 +686,34 @@ async function downloadPackage(
     console.log(
       color('dim', `  Wrote ${artifact.source.length} bytes of source`)
     );
+    for (const { file } of targets) {
+      console.log(color('dim', `  Wrote the pinned table ${file.path}`));
+    }
   }
 }
 
 /**
- * Generate lock file from current dependencies
+ * Generate lock file from current dependencies.
+ *
+ * A dependency already in `previousLock` is carried over unchanged, with no
+ * registry call at all: this is what makes the lock binding. It used to
+ * re-resolve every dependency from its `pcl.json` range on every install,
+ * which is indistinguishable from never having a lock file — a dependency
+ * could silently move to a new version the moment the registry published
+ * one, and the "locked" integrity it wrote described content nothing ever
+ * checked again.
+ *
+ * A dependency is re-resolved anyway when `--update` was given, or when its
+ * name is in `forceUpdate` — the packages named explicitly on this command
+ * line, whose own install just (re)resolved them against `versionSpec`.
  */
 async function generateLockFile(
   registry: IRegistry,
   pkg: PCLPackage,
+  previousLock: PCLLockFile | null,
+  forceUpdate: ReadonlySet<string>,
   cwd: string,
-  options: InstallOptions
+  options: ResolvedOptions
 ): Promise<PCLLockFile> {
   const lockFile: PCLLockFile = {
     version: '1.0.0',
@@ -417,19 +724,31 @@ async function generateLockFile(
     integrity: {},
   };
 
+  const lockDependency = async (
+    name: string,
+    versionSpec: string,
+    existing: Record<string, LockDependency> | undefined
+  ): Promise<LockDependency> => {
+    const locked = existing?.[name];
+    if (locked !== undefined && !options.update && !forceUpdate.has(name)) {
+      return locked;
+    }
+    const resolvedVersion = await resolvePackageVersion(
+      registry,
+      name,
+      versionSpec,
+      options
+    );
+    return lockEntry(registry, name, resolvedVersion, options);
+  };
+
   // Add dependencies to lock file
   if (pkg.dependencies) {
     for (const [name, versionSpec] of Object.entries(pkg.dependencies)) {
-      const resolvedVersion = await resolvePackageVersion(
-        registry,
+      lockFile.dependencies![name] = await lockDependency(
         name,
         versionSpec as string,
-        options
-      );
-      lockFile.dependencies![name] = await lockEntry(
-        registry,
-        name,
-        resolvedVersion
+        previousLock?.dependencies
       );
     }
   }
@@ -437,16 +756,10 @@ async function generateLockFile(
   // Add dev dependencies to lock file (unless --production)
   if (!options.production && pkg.devDependencies) {
     for (const [name, versionSpec] of Object.entries(pkg.devDependencies)) {
-      const resolvedVersion = await resolvePackageVersion(
-        registry,
+      lockFile.devDependencies![name] = await lockDependency(
         name,
         versionSpec as string,
-        options
-      );
-      lockFile.devDependencies![name] = await lockEntry(
-        registry,
-        name,
-        resolvedVersion
+        previousLock?.devDependencies
       );
     }
   }
@@ -466,14 +779,17 @@ async function generateLockFile(
 async function lockEntry(
   registry: IRegistry,
   name: string,
-  version: string
+  version: string,
+  options: ResolvedOptions
 ): Promise<{
   version: string;
   resolved: string;
   integrity: string;
   dependencies: Record<string, string>;
 }> {
-  const artifact = await publishedArtifact(registry, name, version);
+  const artifact = await publishedArtifact(registry, name, version, {
+    includeUnpublished: options.includeUnpublished,
+  });
   if (artifact === null) {
     throw new Error(
       `Cannot lock "${name}@${version}": it is not in the configured registry`
@@ -483,11 +799,14 @@ async function lockEntry(
   return {
     version,
     resolved: `registry:${artifact.id}`,
-    integrity: `sha256-${createHash('sha256')
-      .update(artifact.source)
-      .digest('base64')}`,
+    integrity: sha256Integrity(artifact.source),
     // A PCL artifact carries no dependency manifest, so there is nothing to
     // record here. Empty because it is empty, not because it was not read.
     dependencies: {},
   };
+}
+
+/** The lock-file integrity string for one artifact's source. */
+function sha256Integrity(source: string): string {
+  return `sha256-${createHash('sha256').update(source).digest('base64')}`;
 }

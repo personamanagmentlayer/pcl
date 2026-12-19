@@ -59,6 +59,16 @@ export const RefreshTokenSchema = z.object({
 export type RefreshTokenRequest = z.infer<typeof RefreshTokenSchema>;
 
 /**
+ * Account deletion schema (ADR-065): the password, so an access token alone
+ * cannot erase the account it names.
+ */
+export const DeleteAccountSchema = z
+  .object({
+    password: z.string().min(1, 'Password is required'),
+  })
+  .strict();
+
+/**
  * User response schema (public user data)
  */
 export const UserResponseSchema = z.object({

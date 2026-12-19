@@ -41,6 +41,7 @@
 
 import { WorkflowConfigurationError } from './workflow/errors';
 import type { AIProvider } from './providers';
+import { imageTokens, type ImageInput } from './providers/images';
 import type { Message } from './index';
 
 /** What trimming did, so a caller can report it rather than guess. */
@@ -74,17 +75,36 @@ export function fitToContextWindow(input: {
   readonly persona: string;
   readonly systemPrompt: string;
   readonly prompt: string;
+  /** Images sent with the prompt (ADR-063): part of the fixed cost, like it. */
+  readonly images?: readonly ImageInput[];
   readonly history: readonly Message[];
   readonly reserve: number;
+  /**
+   * Blocks the request must carry whole or not at all (ADR-066 N8): the
+   * `<shared>` block a session prepends, and the `<retrieved>` block of this
+   * send, placed right before the prompt. Counted with the fixed cost —
+   * never trimmed like history, never silently dropped — and a request they
+   * do not fit in fails closed.
+   */
+  readonly pinned?: {
+    readonly leading: readonly Message[];
+    readonly trailing: readonly Message[];
+  };
 }): ContextFit {
   const { provider, persona, systemPrompt, prompt, history, reserve } = input;
+  const leading = input.pinned?.leading ?? [];
+  const trailing = input.pinned?.trailing ?? [];
+  const around = (kept: readonly Message[]): readonly Message[] =>
+    leading.length === 0 && trailing.length === 0
+      ? kept
+      : [...leading, ...kept, ...trailing];
   const window = provider.capabilities.maxContextWindow;
 
   // A provider that advertises no window cannot be fitted to one. Nothing is
   // trimmed and nothing is claimed — better than inventing a ceiling.
   if (!Number.isFinite(window) || window <= 0) {
     return {
-      history,
+      history: around(history),
       dropped: 0,
       estimatedTokens: 0,
       window: 0,
@@ -92,7 +112,24 @@ export function fitToContextWindow(input: {
   }
 
   const count = (text: string): number => provider.countTokens(text);
-  const fixed = count(systemPrompt) + count(prompt) + reserve;
+  const pictures = imageTokens(input.images);
+  const blocks = [...leading, ...trailing].reduce(
+    (sum, message) => sum + count(message.content),
+    0
+  );
+  const fixed = count(systemPrompt) + count(prompt) + pictures + reserve;
+
+  if (blocks > 0 && fixed <= window && fixed + blocks > window) {
+    // The data blocks are part of what this send was declared to carry: a
+    // request without them would answer without the grounding or the shared
+    // knowledge the file declares, so it is refused rather than trimmed.
+    throw new WorkflowConfigurationError(
+      `Persona "${persona}" cannot fit its data blocks inside its provider's context window: ` +
+        `the system prompt, the message and the answer's reserve come to about ${fixed} tokens, the retrieved and shared blocks to about ${blocks}, ` +
+        `and the window is ${window}. Lower the retrieval limit, receive fewer shared topics, or use a model with a larger window — ` +
+        'trimming the history cannot help, and a block is never cut.'
+    );
+  }
 
   if (fixed > window) {
     // Rule 2: no amount of trimming helps, so this fails rather than sending a
@@ -100,13 +137,13 @@ export function fitToContextWindow(input: {
     // it is deterministic, so retrying or falling back would replay it.
     throw new WorkflowConfigurationError(
       `Persona "${persona}" cannot fit inside its provider's context window: ` +
-        `the system prompt, the message and the ${reserve} tokens reserved for the answer come to about ${fixed}, ` +
-        `and the window is ${window}. Shorten the persona's instructions, lower max_tokens, or use a model with a larger window — ` +
+        `the system prompt, the message${pictures > 0 ? `, its images (~${pictures} tokens)` : ''} and the ${reserve} tokens reserved for the answer come to about ${fixed}, ` +
+        `and the window is ${window}. Shorten the persona's instructions, lower max_tokens, ${pictures > 0 ? 'send fewer or smaller images, ' : ''}or use a model with a larger window — ` +
         `trimming the history cannot help, because none of this is history.`
     );
   }
 
-  let budget = window - fixed;
+  let budget = window - fixed - blocks;
   const kept: Message[] = [];
 
   // Rule 1: newest first while the budget lasts, so what survives is the end of
@@ -120,7 +157,7 @@ export function fitToContextWindow(input: {
   kept.reverse();
 
   return {
-    history: kept,
+    history: around(kept),
     dropped: history.length - kept.length,
     estimatedTokens: window - budget,
     window,

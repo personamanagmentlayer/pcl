@@ -10,7 +10,13 @@ import type {
   CreateArtifactInput,
   UpdateArtifactInput,
 } from '../../../src/http/schemas/artifact.schema';
-import {
+import { createArtifactService } from '../../../src/http/services/artifact.service';
+import { memoryRegistry } from '../helpers/registry';
+import { listQuery } from '../../helpers/http';
+import { present } from '../../helpers/ast';
+
+// The service of one server, over the registry it serves (ADR-056).
+const {
   createArtifact,
   getArtifactById,
   updateArtifact,
@@ -19,9 +25,7 @@ import {
   starArtifact,
   unstarArtifact,
   trackDownload,
-} from '../../../src/http/services/artifact.service';
-import { listQuery } from '../../helpers/http';
-import { present } from '../../helpers/ast';
+} = createArtifactService(await memoryRegistry());
 
 // ============================================================================
 // Test Data Helpers
@@ -104,7 +108,9 @@ describe('createArtifact', () => {
         authorUsername: username,
       });
       expect(result.id).toBeDefined();
-      expect(result.id).toMatch(/^artifact_/);
+      expect(result.id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
       expect(result.stats).toEqual({
         downloads: 0,
         stars: 0,
@@ -547,10 +553,33 @@ describe('updateArtifact', () => {
       expect(result.metadata.version).toBe(created.metadata.version); // Unchanged
     });
 
-    it('should update artifact source', async () => {
+    it('refuses a new source for a published version: a published version never changes (ADR-059)', async () => {
       const userId = generateUserId();
       const created = await createArtifact(
-        createValidInput(),
+        createValidInput({ published: true }),
+        userId,
+        generateUsername()
+      );
+      const changed = 'persona Changed {\n  description: "Changed"\n}';
+
+      await expect(
+        updateArtifact(created.id, { source: changed }, userId)
+      ).rejects.toMatchObject({ statusCode: 400, code: 'VALIDATION_ERROR' });
+
+      // A new version number takes the new source.
+      const bumped = await updateArtifact(
+        created.id,
+        { source: changed, metadata: { version: '1.1.0' } },
+        userId
+      );
+      expect(bumped.metadata.version).toBe('1.1.0');
+      expect(bumped.source).toBe(changed);
+    });
+
+    it('should update the source of a draft', async () => {
+      const userId = generateUserId();
+      const created = await createArtifact(
+        createValidInput({ published: false }),
         userId,
         generateUsername()
       );

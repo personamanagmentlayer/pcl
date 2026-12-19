@@ -444,3 +444,33 @@ workflow Looped {
               right: (path_member)))
           right: (workflow_reference
             (identifier)))))))
+
+================================================================================
+Steps handed the run's images
+================================================================================
+
+workflow Caption {
+  images: [Describe, Review::Inspect]
+  steps: Describe -> Write
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (workflow_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (array_expression
+          (identifier)
+          (path_expression
+            (identifier)
+            (identifier))))
+      (steps_declaration
+        value: (workflow_binary
+          left: (workflow_reference
+            (identifier))
+          right: (workflow_reference
+            (identifier)))))))

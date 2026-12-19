@@ -39,23 +39,27 @@ type FinalPrice = String
 type CodeChanges = String
 type ApprovedCode = String
 type Dataset = String
-type AnalysisReport = String
+// `A >>> B` collects a list: one reading per step.
+type AnalysisReadings = Array<String>
 type SourceData = String
 type LoadedData = String
 type Items = String
 type ProcessedItems = String
 type SearchQuery = String
 type Result = String
-type RawItems = String
-type FilteredItems = String
+// `loop … for item in input` iterates over a list: its input is one.
+type RawItems = Array<String>
+type FilteredItems = Array<String>
 type Request = String
 type Response = String
 type DataSource = String
-type ProcessedResult = String
+// A chain of `>>>` with `->` inside its operands: `->` binds tighter, so each
+// operand contributes one element — a `||` operand a list of its own.
+type ProcessedResult = [String, Array<String>, String]
 type Order = String
-type Confirmation = String
+type Confirmation = [String, Array<String>, String]
 type UserContent = String
-type ModerationDecision = String
+type ModerationDecision = [String, String]
 type TrainingData = String
 type TrainedModel = String
 
@@ -127,7 +131,7 @@ workflow CollaborativeDesign {
  */
 workflow DataAnalysisPipeline {
   input: Dataset
-  output: AnalysisReport
+  output: AnalysisReadings
   timeout: 30m
 
   // Four independent readings of one dataset; the output is the list of four.
@@ -262,8 +266,9 @@ workflow AdvancedDataPipeline {
   timeout: 10m
   retry: { count: 5, delay: 1s, backoff: exponential, maxDelay: 30s, jitter: true }
 
-  // Compose two workflows, hand the result to an async stage, read it three
-  // ways, then store the list.
+  // Compose two workflows and return their result at once; in the background,
+  // read it three ways — `->` binding tighter than `>>>`, the third reading is
+  // `Aggregate -> Store`. The run's result is Authorize's String.
   steps: (Validate :: Authorize) ~> (Fetch >>> Normalize >>> Aggregate) -> Store
 }
 
@@ -292,7 +297,15 @@ workflow EnterpriseDataProcessing {
   // A precondition over the run input: when it is false no step runs, the run
   // ends `skipped` and returns its input. Verifier registrations are still
   // checked first, so a misconfigured host fails even a run that would skip.
+  // A skipped run's input is returned unchecked against `output:`, by design:
+  // nothing ran, so there is no result to check.
   when: !isEmpty(input)
+
+  // Three elements, `->` binding tighter than `>>>` and `~>`:
+  //   SecurityCheck :: (FetchData ~> ValidateSchema)        -> a String
+  //   (Normalize <->(5) QualityReview) -> (A || B)          -> a list of two
+  //   AggregateResults -> Store                             -> a String
+  // and `~> Notify` runs in the background on that list.
 
   steps:
     SecurityCheck ::
@@ -316,6 +329,9 @@ workflow OrderProcessing {
   timeout: 10m
   fallback: ManualReview
 
+  // Three elements: the inventory check (`~>` returns its left side at once,
+  // ReserveItems running in the background), the three parallel results, the
+  // shipment — `->` binds tighter than `>>>`.
   steps:
     ValidateOrder ::
     (CheckInventory ~> ReserveItems) >>>
@@ -332,6 +348,8 @@ workflow ContentModeration {
   // `constant`, `linear` or `exponential` — those three.
   retry: { count: 3, delay: 1s, backoff: linear }
 
+  // Two elements: the text analysis (`~>` returns its left side at once) and
+  // the final decision — `->` binds tighter than `>>>`.
   steps:
     PreprocessContent ::
     (TextAnalysis ~> ImageAnalysis ~> VideoAnalysis) >>>

@@ -1,810 +1,292 @@
 /**
- * Memory Cache Tests - Phase 1.2C
- * Comprehensive test suite for in-process LRU cache
+ * MemoryCache against the `ICache` contract (ADR-047): every operation
+ * answers a `Result`, `Ok(null)` is a miss, a refused `ttl` is an `Err`
+ * counted in `errors`. Expiry is driven by fake timers, not by sleeping.
  */
 
 import { MemoryCache } from '../../../src/registry/cache/memory-cache';
+import type { CacheStats } from '../../../src/registry/interfaces';
+import type { Result } from '../../../src/types';
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`expected Ok, got ${result.error.code}`);
+  return result.value;
+}
+
+async function statsOf(cache: MemoryCache): Promise<CacheStats> {
+  return value(await cache.stats());
+}
 
 describe('MemoryCache', () => {
   let cache: MemoryCache;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     cache = new MemoryCache({
       maxSize: 100,
-      defaultTTL: 60000, // 1 minute
-      cleanupInterval: 1000, // 1 second
+      defaultTTL: 60_000,
+      cleanupInterval: 1_000,
     });
   });
 
   afterEach(() => {
-    cache.stopCleanup();
     cache.destroy();
+    vi.useRealTimers();
   });
 
-  describe('Basic Operations', () => {
-    it('should set and get values', async () => {
-      await cache.set('key1', 'value1');
-      const result = await cache.get<string>('key1');
-      expect(result).toBe('value1');
+  describe('reads and writes', () => {
+    it('answers what was set', async () => {
+      expect(value(await cache.set('key1', 'value1'))).toBeUndefined();
+      expect(value(await cache.get<string>('key1'))).toBe('value1');
     });
 
-    it('should return null for non-existent keys', async () => {
-      const result = await cache.get<string>('nonexistent');
-      expect(result).toBeNull();
+    it('answers Ok(null) for a miss', async () => {
+      const miss = await cache.get('absent');
+      expect(miss).toEqual({ ok: true, value: null });
     });
 
-    it('should delete values', async () => {
-      await cache.set('key1', 'value1');
-      await cache.delete('key1');
-      const result = await cache.get<string>('key1');
-      expect(result).toBeNull();
-    });
-
-    it('should clear all values', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-      await cache.clear();
-
-      const result1 = await cache.get<string>('key1');
-      const result2 = await cache.get<string>('key2');
-
-      expect(result1).toBeNull();
-      expect(result2).toBeNull();
-    });
-
-    it('should check if key exists', async () => {
-      await cache.set('key1', 'value1');
-
-      const exists = await cache.has('key1');
-      const notExists = await cache.has('key2');
-
-      expect(exists).toBe(true);
-      expect(notExists).toBe(false);
-    });
-
-    it('should get cache size', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-
-      const size = await cache.size();
-      expect(size).toBe(2);
-    });
-
-    it('should handle complex objects', async () => {
+    it('keeps structured values, falsy values included', async () => {
       const obj = { nested: { data: [1, 2, 3] }, flag: true };
-      await cache.set('key', obj);
+      await cache.set('obj', obj);
+      await cache.set('zero', 0);
+      await cache.set('false', false);
+      await cache.set('empty', '');
 
-      const result = await cache.get<typeof obj>('key');
-      expect(result).toEqual(obj);
+      expect(value(await cache.get('obj'))).toEqual(obj);
+      expect(value(await cache.get('zero'))).toBe(0);
+      expect(value(await cache.get('false'))).toBe(false);
+      expect(value(await cache.get('empty'))).toBe('');
     });
 
-    it('should handle arrays', async () => {
-      const arr = [1, 2, 3, 4, 5];
-      await cache.set('key', arr);
-
-      const result = await cache.get<typeof arr>('key');
-      expect(result).toEqual(arr);
-    });
-
-    it('should overwrite existing keys', async () => {
+    it('overwrites an existing key', async () => {
       await cache.set('key', 'value1');
       await cache.set('key', 'value2');
-
-      const result = await cache.get<string>('key');
-      expect(result).toBe('value2');
+      expect(value(await cache.get('key'))).toBe('value2');
     });
 
-    it('should handle null values', async () => {
-      await cache.set('key', null);
+    it('deletes one key', async () => {
+      await cache.set('key1', 'value1');
+      await cache.set('key2', 'value2');
+      value(await cache.delete('key1'));
 
-      const result = await cache.get('key');
-      expect(result).toBeNull();
+      expect(value(await cache.get('key1'))).toBeNull();
+      expect(value(await cache.get('key2'))).toBe('value2');
     });
 
-    it('should handle undefined values', async () => {
-      await cache.set('key', undefined);
-
-      const result = await cache.get('key');
-      expect(result).toBe(undefined);
+    it('does not count the delete of an absent key', async () => {
+      value(await cache.delete('absent'));
+      expect((await statsOf(cache)).deletes).toBe(0);
     });
 
-    it('should handle boolean values', async () => {
-      await cache.set('key1', true);
-      await cache.set('key2', false);
+    it('clears every key', async () => {
+      await cache.set('key1', 'value1');
+      await cache.set('key2', 'value2');
+      value(await cache.clear());
 
-      expect(await cache.get('key1')).toBe(true);
-      expect(await cache.get('key2')).toBe(false);
+      expect(value(await cache.get('key1'))).toBeNull();
+      expect(value(await cache.get('key2'))).toBeNull();
+      expect((await statsOf(cache)).size).toBe(0);
+    });
+  });
+
+  describe('ttl', () => {
+    it('expires an entry after its ttl in seconds', async () => {
+      await cache.set('key', 'value', 10);
+
+      vi.advanceTimersByTime(9_999);
+      expect(value(await cache.get('key'))).toBe('value');
+
+      vi.advanceTimersByTime(1);
+      expect(value(await cache.get('key'))).toBeNull();
     });
 
-    it('should handle numeric values', async () => {
-      await cache.set('zero', 0);
-      await cache.set('negative', -42);
-      await cache.set('float', 3.14);
-
-      expect(await cache.get('zero')).toBe(0);
-      expect(await cache.get('negative')).toBe(-42);
-      expect(await cache.get('float')).toBe(3.14);
+    it('reads ttl 0 as no expiry', async () => {
+      await cache.set('key', 'value', 0);
+      // Moves the clock without firing the sweep once per second of a year.
+      vi.setSystemTime(Date.now() + 365 * 24 * 3_600_000);
+      vi.advanceTimersByTime(1_000);
+      expect(value(await cache.get('key'))).toBe('value');
     });
 
-    it('should handle string values', async () => {
-      await cache.set('empty', '');
-      await cache.set('text', 'hello world');
+    it('takes the configured default, in milliseconds, when ttl is omitted', async () => {
+      await cache.set('key', 'value');
 
-      expect(await cache.get('empty')).toBe('');
-      expect(await cache.get('text')).toBe('hello world');
+      vi.advanceTimersByTime(59_999);
+      expect(value(await cache.get('key'))).toBe('value');
+      vi.advanceTimersByTime(1);
+      expect(value(await cache.get('key'))).toBeNull();
     });
 
-    it('should not count delete of non-existent key', async () => {
-      const initialStats = cache.getStats();
-      await cache.delete('nonexistent');
-      const finalStats = cache.getStats();
+    it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+      'refuses ttl %s with VALIDATION_ERROR, counted, and stores nothing',
+      async (ttl) => {
+        const refused = await cache.set('key', 'value', ttl);
 
-      expect(finalStats.deletes).toBe(initialStats.deletes);
+        expect(refused.ok).toBe(false);
+        if (!refused.ok) expect(refused.error.code).toBe('VALIDATION_ERROR');
+        expect(value(await cache.get('key'))).toBeNull();
+        expect((await statsOf(cache)).errors).toBe(1);
+      }
+    );
+
+    it('counts the delete of an entry found expired', async () => {
+      await cache.set('key', 'value', 1);
+      vi.advanceTimersByTime(1_000);
+
+      expect(value(await cache.get('key'))).toBeNull();
+      expect((await statsOf(cache)).deletes).toBe(1);
     });
 
+    it('sweeps expired entries on its cleanup interval', async () => {
+      await cache.set('a', 1, 0.5);
+      await cache.set('b', 2, 0.5);
+      await cache.set('kept', 3, 0);
+
+      vi.advanceTimersByTime(1_000);
+
+      const stats = await statsOf(cache);
+      expect(stats.size).toBe(1);
+      expect(stats.deletes).toBe(2);
+    });
+  });
+
+  describe('LRU eviction', () => {
     it('spares a key that was read, by moving it to the most recent position', async () => {
-      // Replaces a test that slept 10ms and then asserted only that `get`
-      // returned the value — true whether or not a read updates recency, so it
-      // passed while the recency was a millisecond timestamp and three entries
+      // A test that slept 10ms and asserted only that `get` returned the value
+      // passed while recency was a millisecond timestamp and three entries
       // written in one millisecond were indistinguishable.
       const lru = new MemoryCache({ maxSize: 2 });
 
       await lru.set('read-later', 'a');
       await lru.set('untouched', 'b');
-      expect(await lru.get('read-later')).toBe('a');
+      expect(value(await lru.get('read-later'))).toBe('a');
 
       await lru.set('newcomer', 'c');
 
-      expect(await lru.get('read-later')).toBe('a');
-      expect(await lru.get('untouched')).toBeNull();
-      expect(await lru.get('newcomer')).toBe('c');
+      expect(value(await lru.get('read-later'))).toBe('a');
+      expect(value(await lru.get('untouched'))).toBeNull();
+      expect(value(await lru.get('newcomer'))).toBe('c');
+      lru.destroy();
+    });
+
+    it('counts evictions, and does not evict to overwrite an existing key', async () => {
+      const small = new MemoryCache({ maxSize: 2 });
+
+      await small.set('key1', 'value1');
+      await small.set('key2', 'value2');
+      await small.set('key1', 'updated');
+      expect(value(await small.stats()).evictions).toBe(0);
+
+      await small.set('key3', 'value3');
+      expect(value(await small.stats()).evictions).toBe(1);
+      small.destroy();
+    });
+
+    it('holds one entry at maxSize 1', async () => {
+      const tiny = new MemoryCache({ maxSize: 1 });
+
+      await tiny.set('key1', 'value1');
+      await tiny.set('key2', 'value2');
+
+      expect(value(await tiny.get('key1'))).toBeNull();
+      expect(value(await tiny.get('key2'))).toBe('value2');
+      tiny.destroy();
     });
   });
 
-  describe('TTL Support', () => {
-    it('should expire values after TTL', async () => {
-      await cache.set('key1', 'value1', 0.1); // 100ms
-
-      let result = await cache.get<string>('key1');
-      expect(result).toBe('value1');
-
-      // Wait for expiration
-      await new Promise((resolve) => setTimeout(resolve, 150));
-
-      result = await cache.get<string>('key1');
-      expect(result).toBeNull();
-    });
-
-    it('should return correct TTL for keys', async () => {
-      await cache.set('key1', 'value1', 10); // 10 seconds
-
-      const ttl = await cache.ttl('key1');
-      expect(ttl).toBeGreaterThan(8);
-      expect(ttl).toBeLessThanOrEqual(10);
-    });
-
-    it('should return -1 for keys with no expiry', async () => {
-      await cache.set('key1', 'value1', 0); // No expiry
-
-      const ttl = await cache.ttl('key1');
-      expect(ttl).toBe(-1);
-    });
-
-    it('should return -2 for non-existent keys', async () => {
-      const ttl = await cache.ttl('nonexistent');
-      expect(ttl).toBe(-2);
-    });
-
-    it('should use default TTL when not specified', async () => {
-      await cache.set('key', 'value');
-
-      const ttl = await cache.ttl('key');
-      expect(ttl).toBeGreaterThan(0);
-    });
-
-    it('should handle expired key on has check', async () => {
-      await cache.set('key', 'value', 0.05); // 50ms
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const exists = await cache.has('key');
-      expect(exists).toBe(false);
-    });
-
-    it('should delete expired key on ttl check', async () => {
-      await cache.set('key', 'value', 0.05); // 50ms
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const ttl = await cache.ttl('key');
-      expect(ttl).toBe(-2);
-    });
-
-    it('should track deletes for expired entries', async () => {
-      await cache.set('key', 'value', 0.05);
-      const initialDeletes = cache.getStats().deletes;
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      await cache.get('key'); // Trigger expiry check
-
-      const finalDeletes = cache.getStats().deletes;
-      expect(finalDeletes).toBeGreaterThan(initialDeletes);
-    });
-
-    it('should handle keys with very short TTL', async () => {
-      await cache.set('key', 'value', 0.001); // 1ms
-
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      const result = await cache.get('key');
-      expect(result).toBeNull();
-    });
-
-    it('should convert TTL from seconds to milliseconds', async () => {
-      await cache.set('key', 'value', 5); // 5 seconds
-
-      const ttl = await cache.ttl('key');
-      expect(ttl).toBeGreaterThan(0);
-      expect(ttl).toBeLessThanOrEqual(5);
-    });
-  });
-
-  describe('LRU Eviction', () => {
-    it('should evict least recently used item when max size reached', async () => {
-      const smallCache = new MemoryCache({ maxSize: 3 });
-
-      await smallCache.set('key1', 'value1');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      await smallCache.set('key2', 'value2');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      await smallCache.set('key3', 'value3');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-
-      // Access key1 to make it recently used
-      await smallCache.get('key1');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-
-      // This should evict key2 (least recently used)
-      await smallCache.set('key4', 'value4');
-
-      const result1 = await smallCache.get<string>('key1');
-      const result2 = await smallCache.get<string>('key2');
-      const result4 = await smallCache.get<string>('key4');
-
-      expect(result1).toBe('value1');
-      expect(result2).toBeNull(); // Evicted
-      expect(result4).toBe('value4');
-
-      smallCache.stopCleanup();
-    });
-
-    it('should track evictions in stats', async () => {
-      const smallCache = new MemoryCache({ maxSize: 2 });
-
-      await smallCache.set('key1', 'value1');
-      await smallCache.set('key2', 'value2');
-      await smallCache.set('key3', 'value3'); // Triggers eviction
-
-      const stats = smallCache.getStats();
-      expect(stats.evictions).toBeGreaterThan(0);
-
-      smallCache.stopCleanup();
-    });
-
-    it('should not evict when updating existing key', async () => {
-      const smallCache = new MemoryCache({ maxSize: 2 });
-
-      await smallCache.set('key1', 'value1');
-      await smallCache.set('key2', 'value2');
-
-      const initialEvictions = smallCache.getStats().evictions || 0;
-
-      // Update existing key should not trigger eviction
-      await smallCache.set('key1', 'updated');
-
-      const finalEvictions = smallCache.getStats().evictions || 0;
-      expect(finalEvictions).toBe(initialEvictions);
-
-      smallCache.stopCleanup();
-    });
-
-    it('should handle max size of 1', async () => {
-      const tinyCache = new MemoryCache({ maxSize: 1 });
-
-      await tinyCache.set('key1', 'value1');
-      await tinyCache.set('key2', 'value2');
-
-      const result1 = await tinyCache.get('key1');
-      const result2 = await tinyCache.get('key2');
-
-      expect(result1).toBeNull();
-      expect(result2).toBe('value2');
-
-      tinyCache.stopCleanup();
-    });
-
-    it('should evict based on access time not insertion time', async () => {
-      const smallCache = new MemoryCache({ maxSize: 2 });
-
-      await smallCache.set('old', 'value1');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      await smallCache.set('new', 'value2');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      // Access old key to make it recent
-      await smallCache.get('old');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      // Should evict 'new' as it's least recently accessed
-      await smallCache.set('newest', 'value3');
-
-      expect(await smallCache.get('old')).toBe('value1');
-      expect(await smallCache.get('new')).toBeNull();
-      expect(await smallCache.get('newest')).toBe('value3');
-
-      smallCache.stopCleanup();
-    });
-  });
-
-  describe('Pattern Operations', () => {
-    it('should get keys matching pattern', async () => {
+  describe('invalidate', () => {
+    beforeEach(async () => {
       await cache.set('user:1', 'Alice');
       await cache.set('user:2', 'Bob');
       await cache.set('post:1', 'Hello');
-
-      const userKeys = await cache.keys('user:*');
-      expect(userKeys).toHaveLength(2);
-      expect(userKeys).toContain('user:1');
-      expect(userKeys).toContain('user:2');
     });
 
-    it('should invalidate keys matching pattern', async () => {
-      await cache.set('user:1', 'Alice');
-      await cache.set('user:2', 'Bob');
-      await cache.set('post:1', 'Hello');
+    it('drops the keys a glob matches and answers how many', async () => {
+      expect(value(await cache.invalidate('user:*'))).toBe(2);
 
-      const count = await cache.invalidatePattern('user:*');
-      expect(count).toBe(2);
-
-      const result1 = await cache.get<string>('user:1');
-      const result2 = await cache.get<string>('post:1');
-
-      expect(result1).toBeNull();
-      expect(result2).toBe('Hello');
+      expect(value(await cache.get('user:1'))).toBeNull();
+      expect(value(await cache.get('user:2'))).toBeNull();
+      expect(value(await cache.get('post:1'))).toBe('Hello');
+      expect((await statsOf(cache)).deletes).toBe(2);
     });
 
-    it('should match single character with ?', async () => {
-      await cache.set('a1', 'value');
-      await cache.set('a2', 'value');
-      await cache.set('ab', 'value');
-
-      const keys = await cache.keys('a?');
-      expect(keys).toHaveLength(3);
+    it('matches one character with ?', async () => {
+      expect(value(await cache.invalidate('user:?'))).toBe(2);
     });
 
-    it('should match exact strings without wildcards', async () => {
-      await cache.set('exact', 'value');
-      await cache.set('exact2', 'value');
-
-      const keys = await cache.keys('exact');
-      expect(keys).toEqual(['exact']);
+    it('matches a pattern without wildcards exactly', async () => {
+      await cache.set('user:10', 'Carol');
+      expect(value(await cache.invalidate('user:1'))).toBe(1);
+      expect(value(await cache.get('user:10'))).toBe('Carol');
     });
 
-    it('should handle empty pattern results', async () => {
-      await cache.set('key', 'value');
+    it('reads regex metacharacters literally', async () => {
+      await cache.set('test.key', 'dot');
+      await cache.set('testXkey', 'x');
 
-      const keys = await cache.keys('nonexistent:*');
-      expect(keys).toHaveLength(0);
+      expect(value(await cache.invalidate('test.key'))).toBe(1);
+      expect(value(await cache.get('testXkey'))).toBe('x');
     });
 
-    it('should escape regex special characters in patterns', async () => {
-      await cache.set('test.key', 'value');
-      await cache.set('test+key', 'value');
-
-      const keys = await cache.keys('test.key');
-      expect(keys).toContain('test.key');
-      expect(keys).not.toContain('test+key');
-    });
-
-    it('should return 0 for pattern with no matches', async () => {
-      await cache.set('key', 'value');
-
-      const count = await cache.invalidatePattern('nomatch:*');
-      expect(count).toBe(0);
+    it('answers 0 when nothing matches', async () => {
+      expect(value(await cache.invalidate('nomatch:*'))).toBe(0);
     });
   });
 
-  describe('Bulk Operations', () => {
-    it('should get multiple values', async () => {
+  describe('stats', () => {
+    it('counts hits, misses and the hit rate', async () => {
       await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-      await cache.set('key3', 'value3');
+      await cache.get('key1');
+      await cache.get('key2');
+      await cache.get('key1');
 
-      const results = await cache.mget<string>(['key1', 'key2', 'key4']);
-
-      expect(results.size).toBe(2);
-      expect(results.get('key1')).toBe('value1');
-      expect(results.get('key2')).toBe('value2');
-      expect(results.has('key4')).toBe(false);
-    });
-
-    it('should set multiple values', async () => {
-      const entries = new Map([
-        ['key1', 'value1'],
-        ['key2', 'value2'],
-      ]);
-
-      await cache.mset(entries);
-
-      const result1 = await cache.get<string>('key1');
-      const result2 = await cache.get<string>('key2');
-
-      expect(result1).toBe('value1');
-      expect(result2).toBe('value2');
-    });
-
-    it('should handle empty mget', async () => {
-      const results = await cache.mget([]);
-      expect(results.size).toBe(0);
-    });
-
-    it('should handle empty mset', async () => {
-      const entries = new Map();
-      await cache.mset(entries);
-
-      const size = await cache.size();
-      expect(size).toBe(0);
-    });
-
-    it('should set multiple values with TTL', async () => {
-      const entries = new Map([
-        ['key1', 'value1'],
-        ['key2', 'value2'],
-      ]);
-
-      await cache.mset(entries, 5);
-
-      const ttl1 = await cache.ttl('key1');
-      const ttl2 = await cache.ttl('key2');
-
-      expect(ttl1).toBeGreaterThan(0);
-      expect(ttl2).toBeGreaterThan(0);
-    });
-
-    it('should update stats for bulk operations', async () => {
-      const entries = new Map([
-        ['key1', 'value1'],
-        ['key2', 'value2'],
-      ]);
-
-      await cache.mset(entries);
-
-      const stats = cache.getStats();
-      expect(stats.sets).toBeGreaterThanOrEqual(2);
-    });
-
-    it('should handle mget with all missing keys', async () => {
-      const results = await cache.mget(['missing1', 'missing2']);
-      expect(results.size).toBe(0);
-    });
-
-    it('should handle mget with expired keys', async () => {
-      await cache.set('key1', 'value1', 0.05); // 50ms
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const results = await cache.mget(['key1']);
-      expect(results.size).toBe(0);
-    });
-  });
-
-  describe('Statistics', () => {
-    it('should track hits and misses', async () => {
-      await cache.set('key1', 'value1');
-
-      await cache.get('key1'); // Hit
-      await cache.get('key2'); // Miss
-      await cache.get('key1'); // Hit
-
-      const stats = cache.getStats();
-
+      const stats = await statsOf(cache);
       expect(stats.hits).toBe(2);
       expect(stats.misses).toBe(1);
       expect(stats.hitRate).toBeCloseTo(66.67, 1);
-    });
-
-    it('should track sets and deletes', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-      await cache.delete('key1');
-
-      const stats = cache.getStats();
-
-      expect(stats.sets).toBe(2);
-      expect(stats.deletes).toBeGreaterThanOrEqual(1);
-    });
-
-    it('should track average latency', async () => {
-      await cache.set('key1', 'value1');
-      await cache.get('key1');
-
-      const stats = cache.getStats();
-
       expect(stats.avgLatency).toBeGreaterThanOrEqual(0);
     });
 
-    it('should reset statistics', async () => {
-      await cache.set('key1', 'value1');
-      await cache.get('key1');
-
-      cache.resetStats();
-
-      const stats = cache.getStats();
-
-      expect(stats.hits).toBe(0);
-      expect(stats.misses).toBe(0);
-      expect(stats.sets).toBe(0);
+    it('reports a 0 hit rate before any read', async () => {
+      expect((await statsOf(cache)).hitRate).toBe(0);
     });
 
-    it('should include size in stats', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-
-      const stats = cache.getStats();
-      expect(stats.size).toBe(2);
-    });
-
-    it('should include maxSize in stats', () => {
-      const stats = cache.getStats();
-      expect(stats.maxSize).toBe(100);
-    });
-
-    it('should calculate hit rate correctly with no operations', () => {
-      const stats = cache.getStats();
-      expect(stats.hitRate).toBe(0);
-    });
-
-    it('should handle errors in get operations', async () => {
-      // Force an error by calling get on a corrupted cache state
-      const stats = cache.getStats();
-      expect(stats.errors).toBe(0);
-    });
-  });
-
-  describe('Memory Management', () => {
-    it('should calculate memory usage', () => {
-      const usage = cache.getMemoryUsage();
-      expect(usage).toBeGreaterThanOrEqual(0);
-    });
-
-    it('should get all keys', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-
-      const keys = cache.getAllKeys();
-
-      expect(keys).toHaveLength(2);
-      expect(keys).toContain('key1');
-      expect(keys).toContain('key2');
-    });
-
-    it('should increase memory usage with more entries', async () => {
-      const initialUsage = cache.getMemoryUsage();
+    it('reports size, maxSize and an estimate of memory', async () => {
+      const empty = await statsOf(cache);
+      expect(empty.size).toBe(0);
+      expect(empty.maxSize).toBe(100);
+      expect(empty.memoryUsage).toBe(0);
 
       await cache.set('key1', 'a'.repeat(1000));
-      await cache.set('key2', 'b'.repeat(1000));
-
-      const finalUsage = cache.getMemoryUsage();
-      expect(finalUsage).toBeGreaterThan(initialUsage);
+      const filled = await statsOf(cache);
+      expect(filled.size).toBe(1);
+      expect(filled.memoryUsage).toBeGreaterThan(2000);
     });
 
-    it('should decrease memory usage after clear', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-
-      const beforeClear = cache.getMemoryUsage();
-      await cache.clear();
-      const afterClear = cache.getMemoryUsage();
-
-      expect(afterClear).toBeLessThan(beforeClear);
-    });
-
-    it('should return empty array when no keys', () => {
-      const keys = cache.getAllKeys();
-      expect(keys).toEqual([]);
-    });
-
-    it('should estimate memory for complex objects', async () => {
-      const complex = {
-        nested: { deep: { data: Array(100).fill('x') } },
-      };
-
-      await cache.set('complex', complex);
-
-      const usage = cache.getMemoryUsage();
-      expect(usage).toBeGreaterThan(0);
+    it('reports memory as unknown, not smaller, when a value has no JSON form', async () => {
+      await cache.set('big', 10n);
+      expect((await statsOf(cache)).memoryUsage).toBeUndefined();
     });
   });
 
-  describe('Cleanup Timer', () => {
-    it('should automatically clean up expired entries', async () => {
-      const quickCache = new MemoryCache({
-        defaultTTL: 100, // 100ms
-        cleanupInterval: 200, // 200ms
-      });
-
-      await quickCache.set('key1', 'value1');
-
-      // Wait for expiration and cleanup
-      await new Promise((resolve) => setTimeout(resolve, 350));
-
-      const result = await quickCache.get<string>('key1');
-      expect(result).toBeNull();
-
-      quickCache.stopCleanup();
-    });
-
-    it('should stop cleanup timer', () => {
-      cache.stopCleanup();
-      // Should not throw or cause errors
-      expect(true).toBe(true);
-    });
-
-    it('should handle multiple cleanup cycles', async () => {
-      const quickCache = new MemoryCache({
-        defaultTTL: 50,
-        cleanupInterval: 100,
-      });
-
-      await quickCache.set('key1', 'value1');
-      await quickCache.set('key2', 'value2');
-
-      // Wait for multiple cleanup cycles
-      await new Promise((resolve) => setTimeout(resolve, 250));
-
-      const size = await quickCache.size();
-      expect(size).toBe(0);
-
-      quickCache.stopCleanup();
-    });
-
-    it('should not prevent process exit', async () => {
-      const timerCache = new MemoryCache({
-        cleanupInterval: 1000,
-      });
-
-      // Timer should have unref called
-      expect(timerCache).toBeDefined();
-
-      timerCache.stopCleanup();
-    });
-
-    it('should clean up multiple expired entries in one cycle', async () => {
-      const quickCache = new MemoryCache({
-        defaultTTL: 50,
-        cleanupInterval: 100,
-      });
-
-      await quickCache.set('key1', 'value1');
-      await quickCache.set('key2', 'value2');
-      await quickCache.set('key3', 'value3');
-
-      await new Promise((resolve) => setTimeout(resolve, 150));
-
-      const size = await quickCache.size();
-      expect(size).toBe(0);
-
-      quickCache.stopCleanup();
-    });
-  });
-
-  describe('Destroy', () => {
-    it('should destroy cache and cleanup resources', () => {
-      cache.destroy();
-
-      const stats = cache.getStats();
-      expect(stats.hits).toBe(0);
-    });
-
-    it('should stop cleanup timer on destroy', () => {
-      const spy = vi.spyOn(cache, 'stopCleanup');
-
-      cache.destroy();
-
-      expect(spy).toHaveBeenCalled();
-    });
-
-    it('should clear all entries on destroy', async () => {
-      await cache.set('key1', 'value1');
-      await cache.set('key2', 'value2');
-
-      cache.destroy();
-
-      const size = await cache.size();
-      expect(size).toBe(0);
-    });
-
-    it('should reset stats on destroy', async () => {
-      await cache.set('key', 'value');
+  describe('destroy', () => {
+    it('drops every entry and count and stops the sweep', async () => {
+      await cache.set('key', 'value', 1);
       await cache.get('key');
 
       cache.destroy();
 
-      const stats = cache.getStats();
+      const stats = await statsOf(cache);
+      expect(stats.size).toBe(0);
       expect(stats.hits).toBe(0);
       expect(stats.sets).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 
-  describe('Configuration', () => {
-    it('should use default configuration', () => {
-      const defaultCache = new MemoryCache();
-      expect(defaultCache).toBeDefined();
-      defaultCache.stopCleanup();
-    });
-
-    it('should use custom maxSize', async () => {
-      const smallCache = new MemoryCache({ maxSize: 5 });
-      const stats = smallCache.getStats();
-
-      expect(stats.maxSize).toBe(5);
-      smallCache.stopCleanup();
-    });
-
-    it('should use custom defaultTTL', async () => {
-      const ttlCache = new MemoryCache({ defaultTTL: 5000 });
-      await ttlCache.set('key', 'value');
-
-      const ttl = await ttlCache.ttl('key');
-      expect(ttl).toBeGreaterThan(4);
-
-      ttlCache.stopCleanup();
-    });
-
-    it('should use custom cleanupInterval', () => {
-      const intervalCache = new MemoryCache({ cleanupInterval: 500 });
-      expect(intervalCache).toBeDefined();
-      intervalCache.stopCleanup();
-    });
-  });
-
-  describe('Error Handling', () => {
-    it('should track errors in statistics', async () => {
-      const consoleErrorSpy = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-
-      // Force an error scenario - this is edge case testing
-      const stats = cache.getStats();
-      expect(stats.errors).toBe(0);
-
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should handle concurrent operations', async () => {
-      const promises = [];
-
-      for (let i = 0; i < 10; i++) {
-        promises.push(cache.set(`key${i}`, `value${i}`));
-      }
-
-      await Promise.all(promises);
-
-      const size = await cache.size();
-      expect(size).toBe(10);
-    });
-
-    it('should handle rapid set/get operations', async () => {
-      for (let i = 0; i < 100; i++) {
-        await cache.set(`key${i}`, `value${i}`);
-      }
-
-      const results = await Promise.all(
-        Array.from({ length: 100 }, (_, i) => cache.get(`key${i}`))
-      );
-
-      const validResults = results.filter((r) => r !== null);
-      expect(validResults.length).toBeGreaterThan(0);
-    });
+  it('uses its defaults without a configuration', async () => {
+    const defaults = new MemoryCache();
+    expect(value(await defaults.stats()).maxSize).toBe(1000);
+    defaults.destroy();
   });
 });

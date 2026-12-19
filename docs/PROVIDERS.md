@@ -4,6 +4,20 @@
 
 The PCL Provider System enables seamless integration with multiple AI model providers (Anthropic, OpenAI, Google, etc.) through a unified interface.
 
+> **This page documents the deprecated provider layer** (`src/providers/`,
+> the `Provider` interface over `BaseProvider`/`getProvider()` — see that
+> module's own header comment). It is kept for whoever still holds a
+> `Provider` built this way, until the major version that removes it.
+>
+> The layer every PCL run and `providers { }` declaration is actually built
+> on is `src/runtime/providers` (the `AIProvider` interface), which has ten
+> providers, not eight: this page's `Built-in Providers` section predates
+> ADR-051's addition of Azure OpenAI and AWS Bedrock, which this deprecated
+> layer never had and will not gain. For the current provider surface — the
+> command line's `--provider`/`--provider-name`, the library's root
+> `@pcl/sdk` exports, and every provider's environment variables — see the
+> **[Providers Guide](providers/README.md)**.
+
 ---
 
 ## Table of Contents
@@ -25,7 +39,7 @@ The PCL Provider System enables seamless integration with multiple AI model prov
 ### Features
 
 - **Unified Interface**: Single API for all AI providers
-- **8 Major Providers**: Anthropic, OpenAI, Google, DeepSeek, Ollama, Mistral AI, Groq, Cohere
+- **10 Providers**: Anthropic, OpenAI, Google Gemini, Mistral AI, DeepSeek, Groq, Cohere, Azure OpenAI, AWS Bedrock, Ollama (ADR-051)
 - **Streaming**: Support for streaming responses across all providers
 - **Function Calling**: Tool/function calling support where available
 - **Vision**: Multimodal inputs (text + images) for supported models
@@ -46,7 +60,7 @@ The PCL Provider System enables seamless integration with multiple AI model prov
                            │
                 ┌──────────▼─────────────┐
                 │   Provider Registry    │
-                │   (8 Providers)        │
+                │   (10 Providers)       │
                 └──────────┬─────────────┘
                            │
         ┌──────────────────┼──────────────────┐
@@ -968,21 +982,37 @@ await registry.shutdownAll();
 
 ### Retry Logic
 
-The base provider includes automatic retry logic with exponential backoff:
+**This is the deprecated layer's own retry loop** (`base-provider.ts`
+`withRetry`); it does not apply to `src/runtime/providers` — see the note
+below.
 
 ```typescript
 const provider = await getProvider('anthropic', {
   apiKey: process.env.ANTHROPIC_API_KEY,
-  maxRetries: 3, // Max 3 retry attempts
-  retryDelay: 1000, // Start with 1s delay
+  maxRetries: 3, // default 3 (`??`, so 0 means one attempt only); negative
+  // or fractional values are refused at initialize()
+  retryDelay: 1000, // default 1000ms, the base of the exponential backoff
 });
 
-// Will retry on transient errors (5xx) with exponential backoff:
+// Retried: 429 and 408 (rate-limited / request-timeout — 4xx but transient)
+// and any 5xx or non-HTTP error. NOT retried: every other 4xx (401, 403,
+// 404, 422, ...) — those fail on the first attempt. A server's Retry-After
+// header is honoured when it asks for longer than the backoff would wait,
+// capped at 60s (base-provider.ts isClientError/retryAfterMs).
 // Attempt 1: Immediate
-// Attempt 2: After 1s
-// Attempt 3: After 2s
-// Attempt 4: After 4s
+// Attempt 2: After max(1s, Retry-After)
+// Attempt 3: After max(2s, Retry-After)
+// Attempt 4: After max(4s, Retry-After)
 ```
+
+**The current (non-deprecated) layer has no such loop.** A runtime provider
+(`AnthropicProvider`, `OpenAIProvider`, etc. from `src/runtime/providers`)
+retries only as far as the vendor SDK's own `maxRetries` does (default 2 —
+`anthropic.ts`, `openai.ts`); PCL adds no retry logic on top. Every error a
+runtime provider throws carries a `.status` (the HTTP code) directly, via
+`providerError` in `src/runtime/providers/request-helpers.ts`, for a caller
+that wants to implement its own retry — see
+[Provider Examples](providers/examples.md).
 
 ### Timeout Handling
 
@@ -1139,11 +1169,10 @@ async function getProvider(
   config: ProviderConfig
 ): Promise<Provider>;
 
-// Create new provider instance
-async function createProvider(
-  name: string,
-  config: ProviderConfig
-): Promise<Provider>;
+// There is no exported `createProvider` function on this layer, nor on the
+// package root. A provider instance is always its class's own constructor
+// (`new AnthropicProvider({ ... })`, etc.); the CLI has an internal
+// `createSdkProvider` (src/cli/commands/run.ts) that is not exported.
 
 // Register provider
 function registerProvider(entry: ProviderRegistryEntry): void;
@@ -1209,10 +1238,10 @@ for await (const chunk of stream) {
 ### 5. Check Capabilities
 
 ```typescript
-const capabilities = provider.getCapabilities();
-
-if (!capabilities.vision && request.hasImages) {
-  throw new Error('This model does not support vision');
+// A runtime provider (`@pcl/sdk`, ADR-051) refuses images itself when it
+// declares `vision: false`; reading the flag first avoids building the request.
+if (images.length > 0 && !provider.capabilities.vision) {
+  // Choose a provider that declares vision (ADR-063).
 }
 ```
 
@@ -1313,19 +1342,22 @@ const provider = await getProvider('anthropic', {
 
 ### Available Providers
 
+All 10 are `pcl run --provider <type>` values (ADR-051,
+`src/runtime/providers/`):
+
 - ✅ Anthropic (Claude) - **Available Now**
 - ✅ OpenAI (GPT-4, GPT-3.5) - **Available Now**
-- ✅ Google (Gemini 2.0 Flash, Gemini 1.5 Pro/Flash) - **Available Now**
+- ✅ Google Gemini - **Available Now**
+- ✅ Mistral AI - **Available Now**
 - ✅ DeepSeek (Chat, Coder) - **Available Now**
-- ✅ Ollama (Local models: Llama, Mistral, Gemma, etc.) - **Available Now**
-- ✅ Mistral AI (Large, Small, Codestral, Nemo) - **Available Now**
-- ✅ Groq (Ultra-fast Llama, Mixtral, Gemma) - **Available Now**
-- ✅ Cohere (Command R+, Command R, Command Light) - **Available Now**
+- ✅ Groq - **Available Now**
+- ✅ Cohere - **Available Now**
+- ✅ Azure OpenAI - **Available Now**
+- ✅ AWS Bedrock - **Available Now**
+- ✅ Ollama (local models) - **Available Now**
 
-### Coming Soon
+### Not Implemented
 
-- 🚧 Azure OpenAI
-- 🚧 AWS Bedrock
 - 🚧 Hugging Face Inference
 - 🚧 Perplexity AI
 

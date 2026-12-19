@@ -523,14 +523,6 @@ describe('Advanced Workflow Operators', () => {
           at: '3:23',
           message: 'Expected identifier at 3:23',
         },
-        { code: 'E_PARSE_001', at: '5:31', message: 'Expected "{" at 5:31' },
-        { code: 'E_PARSE_001', at: '6:30', message: 'Expected "{" at 6:30' },
-        {
-          code: 'E_PARSE_001',
-          at: '8:15',
-          message: 'Unexpected token: KEYWORD at 8:15',
-        },
-        { code: 'E_PARSE_001', at: '10:9', message: 'Expected "{" at 10:9' },
       ]);
     });
   });

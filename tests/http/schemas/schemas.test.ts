@@ -24,11 +24,10 @@ import {
 
 import {
   SemverSchema,
-  VersionMetadataSchema,
   CreateVersionSchema,
-  UpdateVersionSchema,
   VersionResponseSchema,
   ListVersionsResponseSchema,
+  YankVersionSchema,
   VersionComparisonSchema,
 } from '../../../src/http/schemas/version.schema';
 
@@ -570,62 +569,36 @@ describe('Version Schemas', () => {
     });
   });
 
-  describe('VersionMetadataSchema', () => {
-    it('should accept valid metadata', () => {
-      const result = VersionMetadataSchema.parse({
-        changelog: 'Fixed bugs',
-        breaking: true,
-      });
-      expect(result.breaking).toBe(true);
-      expect(result.deprecated).toBe(false);
-    });
-
-    it('should default breaking to false', () => {
-      const result = VersionMetadataSchema.parse({});
-      expect(result.breaking).toBe(false);
-    });
-
-    it('should reject changelog that is too long', () => {
-      const longChangelog = 'a'.repeat(2001);
-      expect(() =>
-        VersionMetadataSchema.parse({ changelog: longChangelog })
-      ).toThrow('Changelog must be at most 2000 characters');
-    });
-
-    it('should accept deprecation message', () => {
-      const result = VersionMetadataSchema.parse({
-        deprecated: true,
-        deprecationMessage: 'Use v2.0.0 instead',
-      });
-      expect(result.deprecationMessage).toBe('Use v2.0.0 instead');
-    });
-
-    it('should reject deprecation message that is too long', () => {
-      const longMessage = 'a'.repeat(501);
-      expect(() =>
-        VersionMetadataSchema.parse({ deprecationMessage: longMessage })
-      ).toThrow('Deprecation message must be at most 500 characters');
-    });
-  });
-
   describe('CreateVersionSchema', () => {
     const validVersion = {
       version: '2.0.0',
       source: 'persona Updated { instructions: "Version 2.0" }',
+      published: true,
     };
 
     it('should accept valid version creation', () => {
       const result = CreateVersionSchema.parse(validVersion);
       expect(result.version).toBe('2.0.0');
-      expect(result.published).toBe(false);
+      expect(result.published).toBe(true);
     });
 
-    it('should accept metadata', () => {
-      const result = CreateVersionSchema.parse({
-        ...validVersion,
-        metadata: { breaking: true, changelog: 'Major update' },
-      });
-      expect(result.metadata?.breaking).toBe(true);
+    it('requires published: true — adding a version publishes it, never by omission', () => {
+      const { published: _published, ...withoutFlag } = validVersion;
+      expect(() => CreateVersionSchema.parse(withoutFlag)).toThrow(
+        'A version is published when it is added'
+      );
+      expect(() =>
+        CreateVersionSchema.parse({ ...validVersion, published: false })
+      ).toThrow('A version is published when it is added');
+    });
+
+    it('refuses a field the registry would not record, rather than dropping it', () => {
+      expect(() =>
+        CreateVersionSchema.parse({
+          ...validVersion,
+          metadata: { breaking: true, changelog: 'Major update' },
+        })
+      ).toThrow();
     });
 
     it('should reject invalid semver', () => {
@@ -638,6 +611,74 @@ describe('Version Schemas', () => {
       expect(() =>
         CreateVersionSchema.parse({ ...validVersion, source: 'short' })
       ).toThrow();
+    });
+  });
+
+  describe('VersionResponseSchema', () => {
+    const response = {
+      id: '1.2.0',
+      artifactId: '3f0c2a52-6c0e-4b8a-9d55-0a0b2c3d4e5f',
+      version: '1.2.0',
+      source: 'persona Snapshot { name: "Snapshot" }',
+      published: true,
+      yanked: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    it('accepts a recorded snapshot, with or without a changelog', () => {
+      expect(VersionResponseSchema.parse(response)).toEqual(response);
+      expect(
+        VersionResponseSchema.parse({ ...response, changelog: 'Imported' })
+          .changelog
+      ).toBe('Imported');
+      expect(
+        ListVersionsResponseSchema.parse({ versions: [response], total: 1 })
+          .total
+      ).toBe(1);
+    });
+
+    it('describes no field a snapshot cannot carry', () => {
+      expect(Object.keys(VersionResponseSchema.shape).sort()).toEqual([
+        'artifactId',
+        'changelog',
+        'createdAt',
+        // The pinned tables recorded with the version (ADR-067 D12).
+        'files',
+        'id',
+        'published',
+        'source',
+        'version',
+        'yankReason',
+        'yanked',
+        'yankedAt',
+      ]);
+    });
+
+    it('carries a yank, and requires the flag (ADR-065)', () => {
+      expect(
+        VersionResponseSchema.parse({
+          ...response,
+          yanked: true,
+          yankedAt: '2026-12-18T00:00:00.000Z',
+          yankReason: 'leaks a key',
+        }).yankReason
+      ).toBe('leaks a key');
+      const { yanked: _omitted, ...unflagged } = response;
+      expect(VersionResponseSchema.safeParse(unflagged).success).toBe(false);
+    });
+
+    it('takes an optional yank reason, strictly, within 500 characters', () => {
+      expect(YankVersionSchema.parse({})).toEqual({});
+      expect(YankVersionSchema.parse({ reason: '  broken ' }).reason).toBe(
+        'broken'
+      );
+      for (const body of [
+        { reason: '' },
+        { reason: 'x'.repeat(501) },
+        { reason: 'x', version: '2.0.0' },
+      ]) {
+        expect(YankVersionSchema.safeParse(body).success).toBe(false);
+      }
     });
   });
 

@@ -22,6 +22,7 @@
  */
 
 import type * as AST from '../ast';
+import { sameTopic } from '../compose/topic';
 import { MESSAGE_PRIORITIES, type MessagePriority } from '../types';
 import type { MessageMetadata, RoutingDecision } from './index';
 import { WorkflowConfigurationError } from './workflow/errors';
@@ -48,15 +49,20 @@ const REQUEST_KEYS: ReadonlySet<string> = new Set([
 /**
  * Whether a rule matches this metadata (ADR-018 D3).
  *
- * A rule matches when **every** predicate it declares matches. Per field, the
- * meaning of a list is the meaning of the field:
+ * A rule matches when **every** predicate it declares matches — predicates are
+ * a conjunction across fields. Within one field, a list means **any of**:
  *
- * - `topic` and `priority` hold one value, so a list means **any of**;
- * - `tags` is a set, so a list means **all of**.
+ * - `topic` and `priority` hold one value: it must be one of those listed;
+ * - `tags` is a set: the request must carry **at least one** of those listed
+ *   (a non-empty intersection). `tags: ["billing", "payment"]` matches a
+ *   request tagged only `billing`. Requiring several tags at once is written
+ *   as several rules or a narrower tag, never as one list.
  *
  * An absent field never matches a predicate over it: a message with no topic
- * does not match `topic: "billing"`, it falls through. Topics are compared
- * case-insensitively, exactly as `resolveDelegate` already compares them.
+ * does not match `topic: "billing"`, and a message with no tag — or an empty
+ * tag list — does not match `tags: [...]`; it falls through. Topics are
+ * compared case-insensitively, exactly as `resolveDelegate` already compares
+ * them; tags are compared exactly.
  */
 export function routerRuleMatches(
   rule: AST.RouterRule,
@@ -69,8 +75,7 @@ export function routerRuleMatches(
       case 'topic': {
         const topic = metadata.topic;
         if (topic === undefined) return false;
-        const lowered = topic.toLowerCase();
-        if (!wanted.some((value) => value.toLowerCase() === lowered)) {
+        if (!wanted.some((value) => sameTopic(value, topic))) {
           return false;
         }
         break;
@@ -86,7 +91,7 @@ export function routerRuleMatches(
       case 'tags': {
         const tags = metadata.tags;
         if (tags === undefined) return false;
-        if (!wanted.every((value) => tags.includes(value))) return false;
+        if (!wanted.some((value) => tags.includes(value))) return false;
         break;
       }
 
@@ -105,7 +110,7 @@ export function routerRuleMatches(
  * The target a router selects for this metadata, and which rule decided —
  * `null` for the fallback.
  *
- * `isTeam` only labels the decision; it does not take part in it. A target
+ * `kindOf` only labels the decision; it does not take part in it. A target
  * that is not loaded is still selected, and the caller refuses it: selecting
  * a persona that cannot answer and quietly answering with another would make
  * the table a suggestion (ADR-018 D8).
@@ -114,7 +119,7 @@ export function selectRoute(
   routerName: string,
   declaration: AST.RouterDeclaration,
   metadata: MessageMetadata,
-  isTeam: (name: string) => boolean
+  kindOf: (name: string) => RoutingDecision['targetKind']
 ): RoutingDecision {
   const decide = (
     target: AST.PersonaReference,
@@ -124,7 +129,7 @@ export function selectRoute(
     return {
       router: routerName,
       target: name,
-      targetKind: isTeam(name) ? 'team' : 'persona',
+      targetKind: kindOf(name),
       rule,
     };
   };
@@ -230,8 +235,9 @@ export function validateRequestMetadata(
  *
  * For each field, the first layer that declares it wins; a field no layer
  * declares is absent. `tags` **replaces**: a union would let a declared
- * default silently add a tag to the caller's set and change which rules match
- * under the all-of reading — a wrong answer nobody can see.
+ * default silently add a tag to the caller's set, and under the any-of
+ * reading one added tag is enough to make a rule fire that the caller's own
+ * tags do not match — a wrong answer nobody can see.
  *
  * The result is frozen: the run's metadata are read-only for every step,
  * round, retry and escalation (D2), and a frozen object makes that a property

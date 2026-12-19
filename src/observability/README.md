@@ -8,11 +8,11 @@ Off to the side of the compiler and runtime — this is instrumentation a host a
 
 ## Entry points
 
-`src/observability/index.ts` re-exports all eleven sibling files wholesale (`export * from './telemetry.js'`, etc.): `telemetry.ts` (`initTelemetry` and OTel setup), `logger.ts` (structured logger), `metrics.ts`, `health.ts` (`health.ts`'s checks, consumed by `http/routes/health.ts`), `profiler.ts` (consumed by `commands/families/observability.ts` and `http/routes/profiler.ts`), `tracing.ts`, `semantic-conventions.ts` (OTel semantic-convention constants), `slo.ts` (consumed by `http/routes/slo.ts`), `workflow-tracing.ts` (`traceWorkflows`, attaches to a `Runtime`'s event stream), `redaction.ts` (`redact`, PII/secret scrubbing for log/trace output), `run-recorder.ts` (`createRunRecorder`, records a run's gates and steps).
+`src/observability/index.ts` re-exports its sibling files wholesale (`export * from './telemetry.js'`, etc.): `telemetry.ts` (`initTelemetry` and OTel setup), `logger.ts` (structured logger), `metrics.ts` (the `pcl_*` instruments), `runtime-metrics.ts` (`recordRuntimeMetrics`, `recordCostMetrics`, `recordSchedulerMetrics`: event streams → `pcl_*`), `health.ts` (`health.ts`'s checks, consumed by `http/routes/health.ts`), `profiler.ts` (consumed by `commands/families/observability.ts` and `http/routes/profiler.ts`), `tracing.ts`, `slo.ts` (consumed by `http/routes/slo.ts`), `workflow-tracing.ts` (`traceWorkflows`, attaches to a `Runtime`'s event stream), `redaction.ts` (`redact`, PII/secret scrubbing for log/trace output), `run-recorder.ts` (`createRunRecorder`, records a run's gates and steps).
 
 ## Consumed by
 
-`src/cli/index.ts` (`telemetry.ts`'s `initTelemetry`), `src/commands/families/observability.ts` (`profiler.ts`), `src/http/routes/{health,metrics,profiler,slo}.ts` and `src/http/server.ts` (`telemetry.ts`). `run-recorder.ts` and `workflow-tracing.ts` each import live types from `src/runtime/index.ts` to attach to the runtime's event stream, but — checked 2026-10-11 — **nothing in `src/cli` or `src/commands` constructs a `RunRecorder` or calls `traceWorkflows`**. They are complete, runtime-aware instrumentation with no caller.
+`src/cli/index.ts` (`telemetry.ts`'s `initTelemetry`), `src/commands/families/observability.ts` (`profiler.ts`), `src/http/routes/{health,metrics,profiler,slo}.ts` and `src/http/server.ts` (`telemetry.ts`, `recordCostMetrics`), `src/http/routes/execute.ts` (`recordRuntimeMetrics` and `traceWorkflows`, on each request's runtime, subscribed before `load`). `run-recorder.ts` has no caller in `src/cli` or `src/commands`; `pcl run` does not trace or meter its runs (its telemetry has metrics and tracing off).
 
 ## Depends on
 
@@ -20,16 +20,16 @@ OpenTelemetry SDK packages (external), `src/runtime/index.ts` (type-only event-s
 
 ## Key files
 
-| group                                | files                                                                     | notes                                                                                                                                                                                                                                    |
-| ------------------------------------ | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Telemetry core**                   | `telemetry.ts` (305), `tracing.ts` (330), `semantic-conventions.ts` (241) | OTel SDK initialization; `initTelemetry` throws on a second call within one process (`HTTPRegistryServer.initializeObservability` in `src/http/server.ts` relies on this and documents it) — telemetry is process-wide, not per-request. |
-| **Logging / metrics / redaction**    | `logger.ts` (242), `metrics.ts` (435), `redaction.ts` (139)               | `redaction.ts`'s `redact` is used by `workflow-tracing.ts` before any traced event reaches a sink — see Invariants. `logger.ts` and `metrics.ts` have no consumer outside their own tests and the wholesale re-export.                   |
-| **Health / SLO / profiling**         | `health.ts` (243), `slo.ts` (364), `profiler.ts` (310)                    | Each has a real external consumer via `src/http/routes/*` and/or `src/commands/families/observability.ts` — the three best-wired files in this directory.                                                                                |
-| **Runtime-attached instrumentation** | `workflow-tracing.ts` (306), `run-recorder.ts` (260)                      | `traceWorkflows`/`createRunRecorder` — built against `src/runtime`'s real event types, tested, but with no call site in `src/cli` or `src/commands` (checked 2026-10-11).                                                                |
+| group                                | files                                                          | notes                                                                                                                                                                                                                                                          |
+| ------------------------------------ | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Telemetry core**                   | `telemetry.ts`, `tracing.ts`                                   | OTel SDK initialization; `initTelemetry` throws on a second call within one process (`HTTPRegistryServer.initializeObservability` in `src/http/server.ts` relies on this and documents it) — telemetry is process-wide, not per-request.                       |
+| **Logging / metrics / redaction**    | `logger.ts` (242), `metrics.ts` (435), `redaction.ts` (139)    | `redaction.ts`'s `redact` is used by `workflow-tracing.ts` before any traced event reaches a sink — see Invariants. `metrics.ts` is fed by `runtime-metrics.ts`; `logger.ts` has no consumer outside its tests, `initTelemetry` (its level) and the re-export. |
+| **Health / SLO / profiling**         | `health.ts` (243), `slo.ts` (364), `profiler.ts` (310)         | Each has a real external consumer via `src/http/routes/*` and/or `src/commands/families/observability.ts` — the three best-wired files in this directory.                                                                                                      |
+| **Runtime-attached instrumentation** | `workflow-tracing.ts`, `runtime-metrics.ts`, `run-recorder.ts` | `traceWorkflows` and `recordRuntimeMetrics` are wired by the HTTP execution route; `createRunRecorder` has no call site in `src/`.                                                                                                                             |
 
 ## Declared but unconsumed
 
-`logger.ts`, `metrics.ts`, `semantic-conventions.ts` and `tracing.ts` have no consumer anywhere in `src/` outside the wholesale `export *` in `index.ts` itself (checked 2026-10-11) — each has a dedicated unit test but no call site. `run-recorder.ts`'s `createRunRecorder` and `workflow-tracing.ts`'s `traceWorkflows` are the more significant case: both are built directly against `src/runtime`'s live event-stream types (not speculative shapes), fully tested, and simply never invoked by the CLI or any command family — a `pcl run` does not record a `RunRecord` or trace its workflow through either of these, despite both existing specifically to do that.
+`tracing.ts` and `run-recorder.ts`'s `createRunRecorder` have no call site in `src/` outside the wholesale `export *` (host-facing library surface). `semantic-conventions.ts` was deleted on 2026-12-18: its constants had no consumer, named metrics nothing emitted (`ai.persona.*`, `gen_ai.client.operation.cost`) and the deprecated `gen_ai.system`; the GenAI attributes actually recorded are `workflow-tracing.ts`'s.
 
 ## Published surface
 
@@ -37,7 +37,7 @@ A `tsup` build entry and `./observability` exports subpath (`dist/observability/
 
 ## Tests
 
-`tests/observability/*`: one file per sibling module (`health`, `logger`, `metrics`, `profiler`, `run-recorder`, `semantic-conventions`, `slo`, `telemetry`, `telemetry-signal-flags`, `tracing`, `workflow-tracing`, `workflow-tracing-sdk`). Full per-module unit coverage; no integration test exercises these as attached to an actual `pcl run` invocation, consistent with the wiring gap above.
+`tests/observability/*`: one file per sibling module (`health`, `logger`, `metrics`, `profiler`, `run-recorder`, `runtime-metrics`, `slo`, `telemetry`, `telemetry-signal-flags`, `tracing`, `workflow-tracing`, `workflow-tracing-sdk`). End to end: `tests/http/server.runtime-telemetry.test.ts` scrapes the real Prometheus listener after real executions and records what a real OTLP receiver got; `tests/http/server.telemetry-metrics-off.test.ts` proves metrics off sends no `/v1/metrics`.
 
 ## Invariants and gotchas
 

@@ -202,6 +202,7 @@ dist/
 
 # Dependencies
 node_modules/
+pcl_modules/
 .pnp
 .pnp.js
 

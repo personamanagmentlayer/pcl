@@ -40,13 +40,15 @@
 (*  of these, and no other:                                                  *)
 (*                                                                           *)
 (*    duplicate-option      an option that is not repeatable, given twice    *)
-(*                          (--tier, --request and --approver-role repeat)   *)
+(*                          (--tier, --request, --approver-role,             *)
+(*                          --provider-name, --verifiers, --allow,          *)
+(*                          --signatures and --trusted-signer repeat)       *)
 (*    missing-option        sign and verify without --signer; registry       *)
 (*                          init without --backend; repl --watch with no     *)
 (*                          file                                             *)
 (*    conflicting-options   repl given its file twice (argument and          *)
-(*                          --file); gen --persona or --prompt-style with a  *)
-(*                          target other than prompt; registry export or     *)
+(*                          --file); gen --persona with a target other       *)
+(*                          than prompt; registry export or                  *)
 (*                          import given both --db and --backend; registry   *)
 (*                          init given an option its backend does not read   *)
 (*                          (--db: json-file, sqlite; --host, --port,        *)
@@ -54,9 +56,11 @@
 (*                                                                           *)
 (*  Beyond the command line, a command checks what only it can: that a file  *)
 (*  exists, that --input and --input-file are not both given (run), the      *)
-(*  shape of --tier <tier>=<model> and --request <key>=<value> (run), the    *)
-(*  keys an audit seal needs.  Those refusals are the command's, not the     *)
-(*  parser's, and they are outside this file.                                *)
+(*  shape of --tier <tier>=<model> and --request <key>=<value> (run), of     *)
+(*  --provider-name <name>=<type> and its environment (key, region, host), of *)
+(*  --allow <kind>:<name> and of a duration (serve http), the keys an audit  *)
+(*  seal needs.  Those refusals are the command's, not the parser's, and     *)
+(*  they are outside this file.                                              *)
 (*                                                                           *)
 (*  Exit codes: every refusal of parseArgv exits 2.  A command that runs     *)
 (*  exits 0 when it succeeded and 1 when it failed; pcl run adds 130 for a   *)
@@ -126,6 +130,9 @@ command              = parse_command
                      | gen_command
                      | run_command
                      | eval_command
+                     | fit_command
+                     | table_command
+                     | experiment_command
                      | audit_command
                      | keygen_command
                      | sign_command
@@ -145,7 +152,8 @@ command              = parse_command
 
 (* The words a command is introduced by, aliases included.                 *)
 command_name         = "parse" | "lex" | "tokenize" | "check" | "fmt" | "format"
-                     | "gen" | "generate" | "run" | "eval" | "audit" | "keygen"
+                     | "gen" | "generate" | "run" | "eval" | "fit" | "table"
+                     | "experiment" | "audit" | "keygen"
                      | "sign" | "verify" | "repl" | "cmd" | "init" | "build"
                      | "install" | "registry" | "skill" | "serve" | "completion"
                      | "version" | "help" ;
@@ -169,10 +177,22 @@ ast_format_option    = ( "-f" | "--format" ) , ( "json" | "pretty" ) ;
 rendering_option     = ( "-f" | "--format" ) , rendering ;
 rendering            = "json" | "yaml" | "table" | "list" | "pretty" ;
 
-provider_option      = "--provider" , ( "anthropic" | "openai" ) ;
+provider_option      = "--provider" , provider_type ;
+provider_type        = "anthropic" | "openai" | "gemini" | "mistral"
+                     | "deepseek" | "groq" | "cohere" | "azure" | "bedrock"
+                     | "ollama" ;
+(* A provider a file names (provider: "claude", providers { chain: … }),     *)
+(* registered under that name: <name>=<provider_type>, its configuration    *)
+(* read from the environment.  Repeatable; a name given twice is refused by  *)
+(* the command, as the REPL's .provider refuses it.                          *)
+provider_name_option = "--provider-name" , argument ;    (* <name>=<provider_type>, repeatable *)
 model_option         = "--model" , argument ;
 tier_option          = "--tier" , argument ;             (* <tier>=<model>, repeatable *)
-verifiers_option     = "--verifiers" , argument ;
+(* A verifier gate(...) or verify { } binds by id.  Repeatable, two forms:    *)
+(* <id>=builtin[:<args>] names one of PCL's reference verifiers              *)
+(* (output.no-secrets, output.tool-allowlist) with no configuration file;    *)
+(* any other value is a path to a JSON file of process/container verifiers. *)
+verifiers_option     = "--verifiers" , argument ;        (* <id>=builtin[:<args>] | <path>, repeatable *)
 workspace_option     = "--workspace" , argument ;
 approver_role_option = "--approver-role" , argument ;    (* repeatable *)
 allow_agent_option   = "--allow-agent-approval" ;
@@ -227,32 +247,96 @@ fmt_option           = output_option | quiet_option | no_color ;
 
 gen_command          = ( "gen" | "generate" ) , { gen_option } , word , { gen_option } ;
 gen_option           = gen_target_option | output_option | persona_option
-                     | prompt_style_option | no_color ;
+                     | no_color ;
 gen_target_option    = ( "-t" | "--target" ) , ( "prompt" | "typescript" | "javascript"
                                                 | "json" | "yaml" | "markdown" ) ;
 persona_option       = "--persona" , argument ;
-prompt_style_option  = "--prompt-style" , ( "generic" | "claude" | "openai" | "gemini" ) ;
 
 
 (* ========================================================================= *)
 (*  5. EXECUTION, EVALUATION AND SIGNATURES                                  *)
 (* ========================================================================= *)
 
+(* --resume is refused together with --workflow, --input or --input-file   *)
+(* (conflicting-options): a resumed run's workflow and input come from its  *)
+(* own checkpoint, never from the command line.  --resume implies           *)
+(* --checkpoints.                                                           *)
 run_command          = "run" , { run_option } , word , { run_option } ;
 run_option           = workflow_option | input_option | input_file_option
-                     | provider_option | model_option | tier_option
-                     | request_option | verifiers_option | workspace_option
+                     | image_option
+                     | provider_option | provider_name_option
+                     | model_option | tier_option
+                     | request_option | caller_option | observations_option | verifiers_option
+                     | workspace_option
                      | json_option | quiet_option | strict_option
                      | allow_autonomous_option | allow_agent_option
-                     | approver_role_option | audit_dir_option | no_color ;
+                     | approver_role_option | audit_dir_option
+                     | checkpoints_option | checkpoint_retention_option
+                     | resume_option | run_signature_option | no_color ;
+(* What pcl sign wrote, and the public keys trusted for it (ADR-012), for   *)
+(* every command that builds a runtime: run, eval, serve mcp, serve http,   *)
+(* repl, cmd.  Given, every persona the program loads must verify; a risk:  *)
+(* critical persona never loads without them (ADR-030 D23).  The command    *)
+(* refuses --signatures without --trusted-signer and the reverse,           *)
+(* --require-hybrid without --signatures, a private key, a persona signed   *)
+(* in two files and a label given two keys of one algorithm.                *)
+run_signature_option = signatures_option | trusted_signer_option
+                     | require_hybrid_option ;
+signatures_option    = "--signatures" , argument ;       (* <file.sig>, repeatable *)
+trusted_signer_option = "--trusted-signer" , argument ;  (* <label>=<public-key.pem>, repeatable *)
 workflow_option      = "--workflow" , argument ;
 input_option         = "--input" , argument ;
 input_file_option    = "--input-file" , argument ;
+(* A PNG, JPEG or WebP file sent with the input (ADR-064), repeatable.      *)
+image_option         = "--image" , argument ;
 request_option       = "--request" , argument ;          (* <key>=<value>, repeatable *)
+(* The caller the run is made as (ADR-066 R1): what an experiment assigns  *)
+(* by (ADR-067 D6).  Once.                                                  *)
+caller_option        = "--caller" , argument ;
 allow_autonomous_option = "--allow-autonomous" ;
+(* Records this run's checkpoint under <project>/.pcl/checkpoints          *)
+(* (ADR-055).  Off by default: never implied merely by a .pcl/ directory   *)
+(* existing, only by this flag or by --resume.                             *)
+checkpoints_option   = "--checkpoints" ;
+(* <n>ms | <n>s | <n>m | <n>h, as --timeout (pcl serve http) reads its own *)
+(* durations; default 24h.                                                  *)
+checkpoint_retention_option = "--checkpoint-retention" , argument ;
+resume_option        = "--resume" , argument ;           (* a run id *)
 
 eval_command         = "eval" , { eval_option } , word , { eval_option } ;
-eval_option          = json_option | no_color ;
+(* A replay gets no exemption: a risk: critical case loads only with the    *)
+(* signatures and the audit log pcl run would need.                         *)
+eval_option          = json_option | run_signature_option | audit_dir_option
+                     | observations_option | no_color ;
+
+(* ADR-067: learning offline.  fit needs --observations, --kind, --subject  *)
+(* and --out (missing-option otherwise); --candidates goes with route,      *)
+(* --members and --floor with weights, which the command checks.            *)
+fit_command          = "fit" , { fit_option } ;
+fit_option           = observations_option | fit_kind_option | subject_option
+                     | candidates_option | members_option | min_samples_option
+                     | floor_option | include_eval_option | out_option
+                     | force_option | no_color ;
+observations_option  = "--observations" , argument ;
+fit_kind_option      = "--kind" , ( "route" | "weights" | "calibration" ) ;
+subject_option       = "--subject" , argument ;
+candidates_option    = "--candidates" , argument ;   (* a,b in declared order *)
+members_option       = "--members" , argument ;      (* a,b in declared order *)
+min_samples_option   = "--min-samples" , positive_count ;
+floor_option         = "--floor" , argument ;        (* 5% | 2.5% | 500 *)
+include_eval_option  = "--include-eval" ;
+
+table_command        = "table" , { no_color } , table_diff ;
+table_diff           = "diff" , { no_color } , word , { no_color } , word ,
+                       { no_color } ;
+
+(* experiment report needs --observations and --experiment.                 *)
+experiment_command   = "experiment" , { no_color } , experiment_report ;
+experiment_report    = "report" , { experiment_report_option } ;
+experiment_report_option = observations_option | experiment_option
+                     | min_samples_option | include_eval_option | json_option
+                     | no_color ;
+experiment_option    = "--experiment" , argument ;
 
 audit_command        = "audit" , { no_color } ,
                        ( audit_verify | audit_seal | audit_purge ) ;
@@ -296,9 +380,12 @@ repl_command         = "repl" , { repl_option } , [ word , { repl_option } ] ;
 repl_option          = session_option | watch_option | no_color ;
 
 session_option       = file_option | verifiers_option | tier_option
-                     | provider_option | model_option | quiet_option
+                     | provider_option | provider_name_option
+                     | model_option | quiet_option
                      | approver_role_option | allow_agent_option
-                     | audit_dir_option ;
+                     | audit_dir_option
+                     | checkpoints_option | checkpoint_retention_option
+                     | run_signature_option ;
 
 (* A session line is every argument that is not an option of the session,  *)
 (* joined by one space and handed to parseCommand.  An argument with one    *)
@@ -333,7 +420,14 @@ build_target_option  = ( "-t" | "--target" ) , ( "prompt" | "json" | "yaml"
 
 install_command      = "install" , { word | install_option } ;
 install_option       = config_option | save_option | save_dev_option
-                     | production_option | verbose_option | no_color ;
+                     | production_option | update_option
+                     | allow_unpublished_option | env_option
+                     | verbose_option | no_color ;
+update_option        = "--update" ;
+(* An unpublished version is refused (ADR-062) unless asked for, or unless  *)
+(* the deployment environment allows it.                                    *)
+allow_unpublished_option = "--allow-unpublished" ;
+env_option           = "--env" , ( "dev" | "staging" | "prod" ) ;
 save_option          = "--save" ;
 save_dev_option      = "--save-dev" ;
 production_option    = "--production" ;
@@ -346,16 +440,21 @@ production_option    = "--production" ;
 registry_command     = "registry" , { no_color } ,
                        ( registry_init | registry_create | registry_search
                        | registry_list | registry_info | registry_publish
-                       | registry_delete | registry_export | registry_import ) ;
+                       | registry_delete | registry_restore | registry_yank
+                       | registry_account | registry_export | registry_import ) ;
 
 (* --backend is required (missing-option), and here it is a backend type,  *)
 (* where every other sub-command takes the name of a configured backend.    *)
 registry_init        = "init" , { registry_init_option } ;
 registry_init_option = backend_type_option | scope_option | db_option
                      | host_option | port_option | database_option
-                     | user_option | pool_size_option | force_option
-                     | no_color ;
-backend_type_option  = "--backend" , ( "memory" | "json-file" | "sqlite" | "postgres" ) ;
+                     | user_option | pool_size_option | uri_option
+                     | collection_prefix_option | force_option | no_color ;
+backend_type_option  = "--backend" , ( "memory" | "json-file" | "sqlite" | "postgres"
+                                     | "mongodb" ) ;
+(* MongoDB (ADR-060): the connection URI and the prefix of its collections. *)
+uri_option           = "--uri" , argument ;
+collection_prefix_option = "--collection-prefix" , argument ;
 scope_option         = "--scope" , ( "global" | "local" ) ;
 database_option      = "--database" , argument ;
 user_option          = "--user" , argument ;
@@ -370,8 +469,11 @@ registry_search      = "search" , { registry_search_option } ,
                        [ word , { registry_search_option } ] ;
 registry_search_option = backend_option | artifact_type_option | tags_option
                        | author_option | search_field_option
-                       | published_option | limit_option | offset_option
-                       | rendering_option | no_color ;
+                       | published_option | include_yanked_option
+                       | limit_option | offset_option | rendering_option
+                       | no_color ;
+(* A yanked version (ADR-065) is left out unless asked for.                 *)
+include_yanked_option = "--include-yanked" ;
 (* Repeatable: each names one field the query is matched against; without *)
 (* any, every field but the source.                                        *)
 search_field_option  = "--field" , ( "name" | "description" | "tags" | "skills"
@@ -379,6 +481,7 @@ search_field_option  = "--field" , ( "name" | "description" | "tags" | "skills"
 
 registry_list        = "list" , { registry_list_option } ;
 registry_list_option = backend_option | artifact_type_option | published_option
+                     | include_deleted_option | include_yanked_option
                      | sort_option | order_option | limit_option
                      | offset_option | rendering_option | no_color ;
 sort_option          = "--sort" , ( "name" | "createdAt" | "updatedAt"
@@ -400,6 +503,28 @@ registry_publish_option = backend_option | force_option | no_color ;
 registry_delete      = "delete" , { registry_delete_option } , word ,
                        { registry_delete_option } ;
 registry_delete_option = backend_option | purge_option | force_option | no_color ;
+
+(* A soft-deleted artifact made readable again.                             *)
+registry_restore     = "restore" , { registry_restore_option } , word ,
+                       { registry_restore_option } ;
+registry_restore_option = backend_option | no_color ;
+
+(* <id|slug>@<version>: withdrawn from new installs, kept readable          *)
+(* (ADR-065); --unyank undoes it.                                           *)
+registry_yank        = "yank" , { registry_yank_option } , word ,
+                       { registry_yank_option } ;
+registry_yank_option = backend_option | reason_option | unyank_option | no_color ;
+reason_option        = "--reason" , argument ;
+unyank_option        = "--unyank" ;
+
+(* The HTTP server's accounts (ADR-065): list them, or erase one, moving    *)
+(* the artifacts it owns to --reassign-to.                                  *)
+registry_account     = "account" , { registry_account_option } ,
+                       ( "list" | "delete" , { registry_account_option } , word ) ,
+                       { registry_account_option } ;
+registry_account_option = backend_option | reassign_to_option | force_option
+                       | rendering_option | no_color ;
+reassign_to_option   = "--reassign-to" , argument ;
 
 (* The file is a JSON-file registry: --db names it, or --backend names a    *)
 (* configured JSON-file backend, or the default backend is one.  Not both   *)
@@ -506,11 +631,47 @@ skill_category_option = "--category" , ( "language" | "framework" | "devops" | "
 
 serve_command        = "serve" , { no_color } , ( serve_mcp | serve_http ) ;
 serve_mcp            = "mcp" , { serve_mcp_option } , word , { serve_mcp_option } ;
-serve_mcp_option     = provider_option | model_option | tier_option
-                     | verifiers_option | workspace_option | strict_option
-                     | no_color ;
+serve_mcp_option     = provider_option | provider_name_option | model_option
+                     | tier_option | verifiers_option | workspace_option
+                     | strict_option | max_message_option
+                     | run_signature_option | audit_dir_option
+                     | approve_via_client_option | approver_role_option
+                     | allow_agent_option | no_color ;
+max_message_option   = "--max-message-bytes" , positive_count ;
+(* stdio is the protocol, so no terminal is left to ask on: with this flag  *)
+(* an approval is asked of the client's user through elicitation/create    *)
+(* (MCP 2025-06-18), under the terminal approver's rules.  The command      *)
+(* refuses --approver-role without it.                                       *)
+approve_via_client_option = "--approve-via-client" ;
+
+(* --program mounts POST /api/v1/execute (ADR-049) over that file.  Every   *)
+(* option from --allow on configures that route; given without --program,   *)
+(* or with --program and no --allow, budget or --audit, the start is        *)
+(* refused (exit 2) by the server's preflight, which names what is missing. *)
 serve_http           = "http" , { serve_http_option } ;
-serve_http_option    = host_option | port_option | no_color ;
+serve_http_option    = host_option | port_option | backend_option | program_option
+                     | allow_option | server_budget_option
+                     | invocation_budget_option | caller_budget_option
+                     | caller_window_option | caller_rate_option
+                     | timeout_option | max_concurrent_option
+                     | max_caller_concurrent_option | max_image_bytes_option
+                     | max_images_option | audit_dir_option
+                     | provider_option | provider_name_option | model_option
+                     | tier_option | verifiers_option | workspace_option
+                     | strict_option | run_signature_option | no_color ;
+program_option       = "--program" , argument ;
+allow_option         = "--allow" , argument ;            (* <persona|team|workflow>:<name>, repeatable *)
+server_budget_option = "--server-token-budget" , positive_count ;
+invocation_budget_option = "--invocation-token-budget" , positive_count ;
+caller_budget_option = "--caller-token-budget" , positive_count ;
+caller_window_option = "--caller-budget-window" , argument ;   (* <n>ms|s|m|h *)
+caller_rate_option   = "--caller-rate" , positive_count ;      (* executions per minute *)
+timeout_option       = "--timeout" , argument ;                (* <n>ms|s|m|h *)
+max_concurrent_option = "--max-concurrent" , positive_count ;
+max_caller_concurrent_option = "--max-concurrent-per-caller" , positive_count ;
+(* Opens images on the route (ADR-064); --max-images without it is refused. *)
+max_image_bytes_option = "--max-image-bytes" , positive_count ;
+max_images_option    = "--max-images" , positive_count ;
 
 completion_command   = "completion" , { completion_option } ;
 completion_option    = shell_option | verbose_option | no_color ;

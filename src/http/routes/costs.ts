@@ -15,6 +15,7 @@ import { Request, Response, Router } from 'express';
 import type { CostTrackerRegistry } from '../../runtime/providers/cost-tracker.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
 import { getStringParam } from '../utils/params.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -33,13 +34,12 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
     next: () => void
   ): void => {
     if (!costRegistry) {
-      res.status(503).json({
-        success: false,
-        error: {
-          message: 'Cost tracking not initialized',
-          code: 'COST_TRACKING_DISABLED',
-        },
-      });
+      sendProblem(
+        res,
+        503,
+        'COST_TRACKING_DISABLED',
+        'Cost tracking not initialized'
+      );
       return;
     }
     next();
@@ -168,14 +168,12 @@ export function createCostsRoute(costRegistry?: CostTrackerRegistry): Router {
       } else {
         // The rejected value is not echoed: an error message is not a
         // reflection surface for request input.
-        res.status(400).json({
-          success: false,
-          error: {
-            message:
-              'Invalid value for the format parameter. Supported formats: json, csv',
-            code: 'INVALID_FORMAT',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'INVALID_FORMAT',
+          'Invalid value for the format parameter. Supported formats: json, csv'
+        );
       }
     } catch (error) {
       sendOperationalFailure(

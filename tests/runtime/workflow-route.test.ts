@@ -220,15 +220,13 @@ describe('route(R) dispatches on the run’s request metadata', () => {
   });
 
   it('replaces tags, never unions them', async () => {
-    // A union would add the file's "b" to the caller's ["a"] and silently
-    // match the all-of rule the caller's request does not satisfy.
-    const { steps } = await run(
-      routedThenWriter('request { tags: ["a", "b"] }'),
-      {
-        request: { tags: ['a'] },
-        script: { GENERAL: [{ content: 'g' }], Writer: [{ content: 'w' }] },
-      }
-    );
+    // A union would add the file's "a" to the caller's ["z"] and, under the
+    // any-of tag reading, one added tag is enough to fire the TAGGED rule the
+    // caller's own request does not match.
+    const { steps } = await run(routedThenWriter('request { tags: ["a"] }'), {
+      request: { tags: ['z'] },
+      script: { GENERAL: [{ content: 'g' }], Writer: [{ content: 'w' }] },
+    });
     expect(steps[0]!.route).toMatchObject({ target: 'GENERAL', rule: null });
   });
 
@@ -339,7 +337,7 @@ describe('a route the run cannot honour is refused, never substituted', () => {
       WorkflowConfigurationError
     );
     expect(!result.ok && result.error.message).toContain(
-      '"Support" is not a loaded router (E_SEMANTIC_053)'
+      '"Support" is not a loaded router or experiment (E_SEMANTIC_053)'
     );
     expect(state.steps).toEqual([]);
   });

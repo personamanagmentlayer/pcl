@@ -4,15 +4,18 @@
  */
 
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { initCommand } from '../../../src/cli/commands/registry/init';
 
-// Mock modules
-vi.mock('../../../src/cli/config/registry', () => ({
+// Mock modules; the path resolution is the real one.
+vi.mock('../../../src/cli/config/registry', async (importOriginal) => ({
   saveConfig: vi.fn(),
   initConfigDir: vi.fn(),
   hasConfig: vi.fn(),
   createBackendFromConfig: vi.fn(),
+  resolveUserPath: (
+    await importOriginal<typeof import('../../../src/cli/config/registry')>()
+  ).resolveUserPath,
 }));
 
 describe('PCL Registry Init Command', () => {
@@ -216,12 +219,36 @@ describe('PCL Registry Init Command', () => {
           registry: expect.objectContaining({
             backends: expect.objectContaining({
               local: expect.objectContaining({
-                filePath: customPath,
+                filePath: resolve(customPath),
               }),
             }),
           }),
         }),
         'global'
+      );
+    });
+  });
+
+  describe('Database path', () => {
+    it('stores a relative --db as the absolute path it names from here', async () => {
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({ backend: 'json-file', db: '.pcl/registry.json' });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls[0]![0];
+      expect(saved.registry.backends.local!.filePath).toBe(
+        resolve(process.cwd(), '.pcl/registry.json')
+      );
+    });
+
+    it('expands ~ in --db to the home directory', async () => {
+      const config = await import('../../../src/cli/config/registry');
+
+      await initCommand({ backend: 'sqlite', db: '~/pcl/registry.db' });
+
+      const saved = vi.mocked(config.saveConfig).mock.calls[0]![0];
+      expect(saved.registry.backends.local!.path).toBe(
+        join(homedir(), 'pcl', 'registry.db')
       );
     });
   });
@@ -259,7 +286,7 @@ describe('PCL Registry Init Command', () => {
           registry: expect.objectContaining({
             backends: expect.objectContaining({
               local: expect.objectContaining({
-                path: customPath,
+                path: resolve(customPath),
               }),
             }),
           }),
@@ -474,23 +501,38 @@ describe('PCL Registry Init Command', () => {
     });
   });
 
-  describe('Migration Process', () => {
-    it('should run database migrations', async () => {
+  describe('Schema', () => {
+    // This command printed "Database migrations complete" for every backend,
+    // the memory one included, while no backend applied any schema.
+    const logged = (): string =>
+      consoleLogSpy.mock.calls
+        .map((call: unknown[]) => String(call[0]))
+        .join('\n');
+
+    it('claims no migration for a backend that has no schema', async () => {
       await initCommand({ backend: 'memory' });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Running database migrations')
-      );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Database migrations complete')
-      );
+      expect(logged()).not.toContain('migration');
+      expect(logged()).not.toContain('schema');
     });
 
-    it('should test database connection during migration', async () => {
-      await initCommand({ backend: 'memory' });
+    it('reports the SQLite schema the connection applies', async () => {
+      await initCommand({ backend: 'sqlite' });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Testing database connection')
+      expect(logged()).toContain('SQLite schema in place');
+    });
+
+    it('tells the operator the PostgreSQL schema is theirs to apply', async () => {
+      await initCommand({
+        backend: 'postgres',
+        host: 'localhost',
+        database: 'registry',
+        user: 'registry',
+      });
+
+      expect(logged()).toContain('not applied by this command');
+      expect(logged()).toContain(
+        'scripts/migrations/postgresql/001_initial_schema.sql'
       );
     });
   });

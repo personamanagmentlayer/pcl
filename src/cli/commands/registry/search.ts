@@ -3,6 +3,9 @@
  * PCL — PERSONA CONTROL LANGUAGE
  * CLI Registry Search Command
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * The results are the data and go to stdout; status lines go to stderr, so
+ * `--format json|yaml` output parses as it is.
  */
 
 import { createRegistry } from '../../config/registry';
@@ -28,6 +31,8 @@ export interface SearchOptions {
   format?: CliOutputFormat;
   /** The fields the query is matched against (`--field`, repeatable); every one by default. */
   fields?: SearchCriteria['fields'];
+  /** Find artefacts whose current version is yanked too (ADR-065). */
+  includeYanked?: boolean;
 }
 
 /**
@@ -47,45 +52,34 @@ export async function searchCommand(
     offset = 0,
     format = 'table',
     fields,
+    includeYanked = false,
   } = options;
 
   try {
-    // Connect to registry
     const registry = await createRegistry(backend);
 
-    // Build filter object
-    const filter: QueryFilter = {};
+    // A deleted artefact is not a search result.
+    const filter: QueryFilter = {
+      deleted: false,
+      // Nor is one whose current version is yanked, unless asked for.
+      ...(includeYanked ? {} : { yanked: false }),
+    };
+    if (type) filter.type = type;
+    if (tags) filter.tags = tags.split(',').map((t) => t.trim());
+    if (author) filter.author = author;
+    if (published !== undefined) filter.published = published;
 
-    if (type) {
-      filter.type = type;
-    }
-
-    if (tags) {
-      filter.tags = tags.split(',').map((t) => t.trim());
-    }
-
-    if (author) {
-      filter.author = author;
-    }
-
-    if (published !== undefined) {
-      filter.published = published;
-    }
-
-    // Build search criteria
     const searchCriteria: SearchCriteria = {
       query: query || '',
       filter,
       pagination: { limit, offset },
+      ...(fields ? { fields } : {}),
     };
 
-    // Add fields filter if specified
-    if (fields) {
-      searchCriteria.fields = fields;
+    const structured = format === 'json' || format === 'yaml';
+    if (!structured) {
+      console.error(`Searching registry: "${query || '(all)'}"`);
     }
-
-    // Execute search
-    console.log(`Searching registry: "${query || '(all)'}"`);
     const result = await registry.search(searchCriteria);
 
     if (!result.ok) {
@@ -95,32 +89,31 @@ export async function searchCommand(
     }
 
     const searchResults = result.value;
-
-    // Display results
-    if (searchResults.length === 0) {
-      console.log('No artifacts found');
-    } else {
-      console.log(`\nFound ${searchResults.length} artifact(s):\n`);
-
-      // Extract artifacts from search results
-      const artifacts = searchResults.map((r) => r.artifact);
-      console.log(formatOutput(artifacts, format));
-
-      // Show relevance scores if available
-      if (format === 'table' && query) {
-        console.log('\nRelevance scores:');
-        searchResults.forEach((r, i) => {
-          if (r.artifact) {
-            console.log(
-              `  ${i + 1}. ${r.artifact.metadata.name}: ${(r.score * 100).toFixed(1)}%`
-            );
-          }
-        });
-      }
+    if (searchResults.length === 0 && !structured) {
+      console.error('No artifacts found');
+      return;
     }
 
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
+    if (!structured) {
+      console.error(`Found ${searchResults.length} artifact(s):`);
+    }
+    console.log(
+      formatOutput(
+        searchResults.map((r) => r.artifact),
+        format
+      )
+    );
+
+    if (format === 'table' && query) {
+      console.log('\nRelevance scores:');
+      searchResults.forEach((r, i) => {
+        if (r.artifact) {
+          console.log(
+            `  ${i + 1}. ${r.artifact.metadata.name}: ${(r.score * 100).toFixed(1)}%`
+          );
+        }
+      });
+    }
   } catch (error) {
     console.error(
       formatError(

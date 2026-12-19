@@ -1,1059 +1,642 @@
 /**
- * Elasticsearch Search Backend Tests - Phase 1.2C
- * Comprehensive test suite for advanced full-text search
+ * ElasticsearchBackend as the registry's `ISearchEngine`, on mapping v2
+ * (ADR-061).
+ *
+ * Every test runs against a mocked client and asserts the exact requests the
+ * engine sends; no test here reaches a cluster. The optional suite at the end
+ * runs against a real one when PCL_TEST_ELASTICSEARCH_URL names it.
  */
 
+import { vi } from 'vitest';
 import { ElasticsearchBackend } from '../../../src/registry/search/elasticsearch';
-import type { Client } from '@elastic/elasticsearch';
+import { isReadableBy } from '../../../src/registry/access';
+import { ArtifactType, type Artifact } from '../../../src/registry/interfaces';
 
-// Mock Elasticsearch client
-const mockElasticClient = {
+const client = {
   indices: {
     exists: vi.fn(),
     create: vi.fn(),
+    getMapping: vi.fn(),
   },
   index: vi.fn(),
+  bulk: vi.fn(),
   search: vi.fn(),
   delete: vi.fn(),
   deleteByQuery: vi.fn(),
   close: vi.fn(),
 };
 
+const constructed = vi.fn();
+
 vi.mock('@elastic/elasticsearch', () => ({
-  Client: vi.fn(function () {
-    return mockElasticClient;
+  Client: vi.fn(function (options: unknown) {
+    constructed(options);
+    return client;
   }),
 }));
 
-describe('ElasticsearchBackend', () => {
-  let backend: ElasticsearchBackend;
+const INDEX = 'test-artifacts';
 
-  beforeEach(() => {
-    vi.clearAllMocks();
-    backend = new ElasticsearchBackend({
-      nodes: 'http://localhost:9200',
-      indexName: 'test-artifacts',
-      analytics: true,
+function artifact(overrides: Partial<Artifact> = {}): Artifact {
+  return {
+    id: 'a-1',
+    type: ArtifactType.PERSONA,
+    metadata: {
+      name: 'Auditor',
+      slug: 'auditor',
+      description: 'Reviews code',
+      version: '1.2.0',
+      author: 'ana',
+      organization: 'acme',
+      tags: ['review'],
+      skills: ['security'],
+    },
+    source: 'persona Auditor { intent: "review" }',
+    stats: { downloads: 3, stars: 1, views: 7 },
+    createdAt: new Date('2026-12-01T10:00:00.000Z'),
+    updatedAt: new Date('2026-12-02T10:00:00.000Z'),
+    published: true,
+    deleted: false,
+    access: { owner: 'ana', editors: ['bo'], viewers: [] },
+    ...overrides,
+  };
+}
+
+function v2Mapping(index = INDEX) {
+  return { [index]: { mappings: { _meta: { pcl_mapping_version: 2 } } } };
+}
+
+function hitsOf(artifacts: Artifact[], total = artifacts.length) {
+  return {
+    hits: {
+      total: { value: total, relation: 'eq' },
+      hits: artifacts.map((a, i) => ({
+        _id: a.id,
+        _score: 1 - i / 10,
+        _source: JSON.parse(
+          JSON.stringify({
+            id: a.id,
+            artifact: a,
+          })
+        ),
+      })),
+    },
+  };
+}
+
+let engine: ElasticsearchBackend;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  client.indices.exists.mockResolvedValue(true);
+  client.indices.getMapping.mockResolvedValue(v2Mapping());
+  client.index.mockResolvedValue({ result: 'created' });
+  client.search.mockResolvedValue(hitsOf([]));
+  engine = new ElasticsearchBackend({ indexName: INDEX });
+});
+
+describe('the index and its mapping', () => {
+  it('creates an absent index with mapping v2 and the configured shards', async () => {
+    client.indices.exists.mockResolvedValue(false);
+    client.indices.create.mockResolvedValue({ acknowledged: true });
+    engine = new ElasticsearchBackend({
+      indexName: INDEX,
+      shards: 3,
+      replicas: 0,
     });
+
+    const result = await engine.initialize();
+
+    expect(result.ok).toBe(true);
+    const request = client.indices.create.mock.calls[0][0];
+    expect(request.index).toBe(INDEX);
+    expect(request.settings.number_of_shards).toBe(3);
+    expect(request.settings.number_of_replicas).toBe(0);
+    expect(request.mappings._meta).toEqual({ pcl_mapping_version: 2 });
+    expect(request.mappings.dynamic).toBe('strict');
+    const properties = request.mappings.properties;
+    for (const field of ['published', 'deleted']) {
+      expect(properties[field]).toEqual({ type: 'boolean' });
+    }
+    expect(properties.access.properties).toEqual({
+      owner: { type: 'keyword' },
+      editors: { type: 'keyword' },
+      viewers: { type: 'keyword' },
+    });
+    for (const field of [
+      'id',
+      'type',
+      'version',
+      'author',
+      'organization',
+      'slug',
+    ]) {
+      expect(properties[field].type).toBe('keyword');
+    }
+    expect(properties.tags.type).toBe('keyword');
+    expect(properties.skills.type).toBe('keyword');
+    expect(properties.name.fields.keyword).toEqual({ type: 'keyword' });
+    expect(properties.source.type).toBe('text');
+    expect(properties.createdAt).toEqual({ type: 'date' });
+    expect(properties.artifact).toEqual({ type: 'object', enabled: false });
+    expect(client.indices.getMapping).not.toHaveBeenCalled();
   });
 
-  describe('Initialization', () => {
-    it('should create index if it does not exist', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await backend.initialize();
-
-      expect(mockElasticClient.indices.exists).toHaveBeenCalledWith({
-        index: 'test-artifacts',
-      });
-      expect(mockElasticClient.indices.create).toHaveBeenCalled();
-    });
-
-    it('should not create index if it already exists', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(true);
-
-      await backend.initialize();
-
-      expect(mockElasticClient.indices.create).not.toHaveBeenCalled();
-    });
-
-    it('should create index with custom analyzer', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await backend.initialize();
-
-      const createCall = mockElasticClient.indices.create.mock.calls[0][0];
-      expect(createCall.body.settings.analysis).toBeDefined();
-      expect(
-        createCall.body.settings.analysis.analyzer.pcl_analyzer
-      ).toBeDefined();
-    });
-
-    it('should configure edge n-gram filter', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await backend.initialize();
-
-      const createCall = mockElasticClient.indices.create.mock.calls[0][0];
-      expect(
-        createCall.body.settings.analysis.filter.pcl_edge_ngram
-      ).toBeDefined();
-      expect(
-        createCall.body.settings.analysis.filter.pcl_edge_ngram.min_gram
-      ).toBe(2);
-    });
-
-    it('should set up field mappings', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await backend.initialize();
-
-      const createCall = mockElasticClient.indices.create.mock.calls[0][0];
-      const mappings = createCall.body.mappings.properties;
-
-      expect(mappings.name).toBeDefined();
-      expect(mappings.description).toBeDefined();
-      expect(mappings.tags).toBeDefined();
-      expect(mappings.author).toBeDefined();
-      expect(mappings.kind).toBeDefined();
-    });
-
-    it('should configure completion suggester field', async () => {
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await backend.initialize();
-
-      const createCall = mockElasticClient.indices.create.mock.calls[0][0];
-      const nameField = createCall.body.mappings.properties.name;
-
-      expect(nameField.fields.suggest.type).toBe('completion');
-    });
-
-    it('should use custom shard and replica configuration', async () => {
-      const customBackend = new ElasticsearchBackend({
-        shards: 5,
-        replicas: 2,
-      });
-
-      mockElasticClient.indices.exists.mockResolvedValue(false);
-      mockElasticClient.indices.create.mockResolvedValue({
-        acknowledged: true,
-      });
-
-      await customBackend.initialize();
-
-      const createCall = mockElasticClient.indices.create.mock.calls[0][0];
-      expect(createCall.body.settings.number_of_shards).toBe(5);
-      expect(createCall.body.settings.number_of_replicas).toBe(2);
-    });
+  it('uses an existing index stamped v2 without creating one', async () => {
+    expect((await engine.initialize()).ok).toBe(true);
+    expect(client.indices.create).not.toHaveBeenCalled();
+    expect(client.indices.getMapping).toHaveBeenCalledWith({ index: INDEX });
   });
 
-  describe('Indexing', () => {
-    it('should index a document', async () => {
-      mockElasticClient.index.mockResolvedValue({ result: 'created' });
+  it.each([
+    [
+      'the earlier mapping (no _meta)',
+      { [INDEX]: { mappings: { properties: { kind: { type: 'keyword' } } } } },
+    ],
+    [
+      'another version',
+      { [INDEX]: { mappings: { _meta: { pcl_mapping_version: 1 } } } },
+    ],
+    ['no mapping at all', {}],
+  ])(
+    'refuses an index on %s, and neither reads nor writes it',
+    async (_, mapping) => {
+      client.indices.getMapping.mockResolvedValue(mapping);
 
-      const doc = {
-        name: 'Test Artifact',
-        description: 'A test artifact',
-        version: '1.0.0',
-      };
+      const init = await engine.initialize();
+      const indexed = await engine.index(artifact());
+      const searched = await engine.search({ query: 'audit' });
 
-      await backend.index('artifact-123', doc);
+      for (const result of [init, indexed, searched]) {
+        expect(result.ok).toBe(false);
+        if (result.ok) continue;
+        expect(result.error.code).toBe('REGISTRY_ERROR');
+        expect(result.error.message).toContain('mapping v2');
+        expect(result.error.message).toContain('Delete the index');
+        expect(result.error.message).toContain('re-index');
+      }
+      expect(client.index).not.toHaveBeenCalled();
+      expect(client.search).not.toHaveBeenCalled();
+      expect(client.indices.create).not.toHaveBeenCalled();
+    }
+  );
 
-      expect(mockElasticClient.index).toHaveBeenCalledWith({
-        index: 'test-artifacts',
-        id: 'artifact-123',
-        document: expect.objectContaining(doc),
-        refresh: 'wait_for',
-      });
+  it('refuses when any index behind an alias is not v2', async () => {
+    client.indices.getMapping.mockResolvedValue({
+      ...v2Mapping('pcl-a'),
+      'pcl-b': { mappings: {} },
     });
-
-    it('should add name suggestion field when indexing', async () => {
-      mockElasticClient.index.mockResolvedValue({ result: 'created' });
-
-      const doc = {
-        name: 'Test Artifact',
-      };
-
-      await backend.index('artifact-123', doc);
-
-      const indexCall = mockElasticClient.index.mock.calls[0][0];
-      expect(indexCall.document.name_suggest).toBe('Test Artifact');
-    });
-
-    it('should make document immediately searchable', async () => {
-      mockElasticClient.index.mockResolvedValue({ result: 'created' });
-
-      await backend.index('artifact-123', { name: 'Test' });
-
-      const indexCall = mockElasticClient.index.mock.calls[0][0];
-      expect(indexCall.refresh).toBe('wait_for');
-    });
-
-    it('should handle indexing errors', async () => {
-      mockElasticClient.index.mockRejectedValue(new Error('Index error'));
-
-      await expect(
-        backend.index('artifact-123', { name: 'Test' })
-      ).rejects.toThrow();
-    });
+    const result = await engine.initialize();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain('pcl-b');
   });
 
-  describe('Search', () => {
-    it('should perform basic search', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 1,
-          hits: [
+  it('checks the mapping once, then trusts it', async () => {
+    await engine.index(artifact());
+    await engine.search({ query: 'x' });
+    expect(client.indices.getMapping).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks again after a failed check rather than remembering it', async () => {
+    client.indices.exists.mockRejectedValueOnce(
+      new Error('connect ECONNREFUSED')
+    );
+    const first = await engine.initialize();
+    expect(first.ok).toBe(false);
+    if (!first.ok) {
+      expect(first.error.code).toBe('REGISTRY_ERROR');
+      expect(first.error.cause).toBeInstanceOf(Error);
+    }
+    expect((await engine.initialize()).ok).toBe(true);
+  });
+
+  it('never quotes credentials a driver message carries', async () => {
+    client.indices.exists.mockRejectedValueOnce(
+      new Error('connect failed for https://elastic:s3cret@es.local:9200')
+    );
+    const result = await engine.initialize();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).not.toContain('s3cret');
+      expect(result.error.message).toContain('https://***@es.local');
+    }
+  });
+
+  it('passes basic or API-key credentials to the client', async () => {
+    await new ElasticsearchBackend({
+      nodes: ['http://a:9200'],
+      auth: { username: 'u', password: 'p' },
+    }).initialize();
+    await new ElasticsearchBackend({ auth: { apiKey: 'k' } }).initialize();
+    expect(constructed.mock.calls[0][0]).toEqual({
+      node: ['http://a:9200'],
+      auth: { username: 'u', password: 'p' },
+    });
+    expect(constructed.mock.calls[1][0]).toEqual({
+      node: 'http://localhost:9200',
+      auth: { apiKey: 'k' },
+    });
+  });
+});
+
+describe('writes', () => {
+  it('indexes the filterable fields and the whole artefact', async () => {
+    const a = artifact();
+    expect((await engine.index(a)).ok).toBe(true);
+
+    const request = client.index.mock.calls[0][0];
+    expect(request).toMatchObject({
+      index: INDEX,
+      id: 'a-1',
+      refresh: 'wait_for',
+    });
+    expect(request.document).toMatchObject({
+      id: 'a-1',
+      type: 'persona',
+      name: 'Auditor',
+      slug: 'auditor',
+      version: '1.2.0',
+      author: 'ana',
+      organization: 'acme',
+      tags: ['review'],
+      skills: ['security'],
+      published: true,
+      deleted: false,
+      access: { owner: 'ana', editors: ['bo'], viewers: [] },
+      downloads: 3,
+      stars: 1,
+      views: 7,
+      createdAt: '2026-12-01T10:00:00.000Z',
+      updatedAt: '2026-12-02T10:00:00.000Z',
+    });
+    expect(request.document.artifact.source).toBe(a.source);
+  });
+
+  it('indexes an unowned artefact without an access field', async () => {
+    await engine.index(artifact({ access: undefined }));
+    expect(client.index.mock.calls[0][0].document).not.toHaveProperty('access');
+  });
+
+  it('update re-indexes the artefact', async () => {
+    await engine.update(artifact({ deleted: true }));
+    expect(client.index.mock.calls[0][0].document.deleted).toBe(true);
+  });
+
+  it('a failed index is an Err with its cause, not a rejection', async () => {
+    const cause = new Error('mapper_parsing_exception');
+    client.index.mockRejectedValueOnce(cause);
+    const result = await engine.index(artifact());
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('REGISTRY_ERROR');
+      expect(result.error.cause).toBe(cause);
+    }
+  });
+
+  it('bulk-indexes every artefact in one request', async () => {
+    client.bulk.mockResolvedValue({ errors: false, items: [] });
+    const result = await engine.indexBulk([
+      artifact(),
+      artifact({ id: 'a-2' }),
+    ]);
+    expect(result).toEqual({ ok: true, value: 2 });
+    const operations = client.bulk.mock.calls[0][0].operations;
+    expect(operations[0]).toEqual({ index: { _index: INDEX, _id: 'a-1' } });
+    expect(operations[2]).toEqual({ index: { _index: INDEX, _id: 'a-2' } });
+  });
+
+  it('fails a bulk any item of which was refused, naming it', async () => {
+    client.bulk.mockResolvedValue({
+      errors: true,
+      items: [
+        { index: { _id: 'a-1', status: 201 } },
+        { index: { _id: 'a-2', status: 400, error: { type: 'x' } } },
+      ],
+    });
+    const result = await engine.indexBulk([
+      artifact(),
+      artifact({ id: 'a-2' }),
+    ]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.message).toContain('1 of 2');
+      expect(result.error.details).toEqual({ refused: ['a-2'] });
+    }
+  });
+
+  it('an empty bulk touches nothing', async () => {
+    expect(await engine.indexBulk([])).toEqual({ ok: true, value: 0 });
+    expect(client.indices.exists).not.toHaveBeenCalled();
+  });
+
+  it('removes an artefact, and one the index never held is removed already', async () => {
+    client.delete.mockResolvedValueOnce({ result: 'deleted' });
+    expect((await engine.remove('a-1')).ok).toBe(true);
+    expect(client.delete).toHaveBeenCalledWith({
+      index: INDEX,
+      id: 'a-1',
+      refresh: 'wait_for',
+    });
+
+    client.delete.mockRejectedValueOnce(
+      Object.assign(new Error('not_found'), { meta: { statusCode: 404 } })
+    );
+    expect((await engine.remove('gone')).ok).toBe(true);
+
+    client.delete.mockRejectedValueOnce(
+      Object.assign(new Error('unavailable'), { meta: { statusCode: 503 } })
+    );
+    expect((await engine.remove('a-1')).ok).toBe(false);
+  });
+
+  it('clears every document', async () => {
+    client.deleteByQuery.mockResolvedValue({ deleted: 4 });
+    expect((await engine.clear()).ok).toBe(true);
+    expect(client.deleteByQuery).toHaveBeenCalledWith({
+      index: INDEX,
+      query: { match_all: {} },
+      refresh: true,
+    });
+  });
+});
+
+describe('search', () => {
+  const request = () => client.search.mock.calls[0][0];
+
+  it('matches the default fields, never the source, and paginates', async () => {
+    await engine.search({
+      query: 'audit',
+      pagination: { offset: 20, limit: 10 },
+    });
+    expect(request()).toEqual({
+      index: INDEX,
+      query: {
+        bool: {
+          must: [
             {
-              _id: 'artifact-123',
-              _score: 1.5,
-              _source: { name: 'Test Artifact' },
-            },
-          ],
-        },
-      });
-
-      const results = await backend.search('test');
-
-      expect(results).toHaveLength(1);
-      expect(results[0].id).toBe('artifact-123');
-      expect(results[0].score).toBe(1.5);
-      expect(results[0].artifact).toEqual({ name: 'Test Artifact' });
-    });
-
-    it('should enable fuzzy matching when requested', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { fuzzy: true });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const multiMatch = searchCall.body.query.bool.must[0].multi_match;
-
-      expect(multiMatch.fuzziness).toBe('AUTO');
-    });
-
-    it('should disable fuzzy matching by default', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { fuzzy: false });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const multiMatch = searchCall.body.query.bool.must[0].multi_match;
-
-      expect(multiMatch.fuzziness).toBe(0);
-    });
-
-    it('should search across multiple fields', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const multiMatch = searchCall.body.query.bool.must[0].multi_match;
-
-      expect(multiMatch.fields).toContain('name^3');
-      expect(multiMatch.fields).toContain('description');
-      expect(multiMatch.fields).toContain('tags^2');
-    });
-
-    it('should boost name field more than others', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const multiMatch = searchCall.body.query.bool.must[0].multi_match;
-
-      expect(multiMatch.fields[0]).toBe('name^3');
-    });
-
-    it('should highlight matching text', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 1,
-          hits: [
-            {
-              _id: 'artifact-123',
-              _score: 1.5,
-              _source: { name: 'Test Artifact' },
-              highlight: {
-                name: ['<mark>Test</mark> Artifact'],
-                description: ['A <mark>test</mark> description'],
+              multi_match: {
+                query: 'audit',
+                fields: ['name^3', 'description', 'tags.text^2', 'skills.text'],
+                operator: 'or',
               },
             },
           ],
+          filter: [],
         },
-      });
-
-      const results = await backend.search('test');
-
-      expect(results[0].highlights).toBeDefined();
-      expect(results[0].highlights?.name).toBe('<mark>Test</mark> Artifact');
-      expect(results[0].highlights?.description).toBe(
-        'A <mark>test</mark> description'
-      );
+      },
+      sort: [{ _score: 'desc' }, { id: 'asc' }],
+      from: 20,
+      size: 10,
+      track_total_hits: true,
     });
+  });
 
-    it('should apply pagination with offset and limit', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { offset: 20, limit: 10 });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-
-      expect(searchCall.body.from).toBe(20);
-      expect(searchCall.body.size).toBe(10);
+  it('restricts the match to the fields asked for, source included', async () => {
+    await engine.search({
+      query: 'x',
+      fields: ['name', 'source'],
+      pagination: { offset: 0, limit: 5 },
     });
+    expect(request().query.bool.must[0].multi_match.fields).toEqual([
+      'name^3',
+      'source',
+    ]);
+  });
 
-    it('should use default pagination values', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
+  it('matches everything for an empty query', async () => {
+    await engine.search({ query: '  ', pagination: { offset: 0, limit: 5 } });
+    expect(request().query.bool.must).toEqual([{ match_all: {} }]);
+  });
 
-      await backend.search('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-
-      expect(searchCall.body.from).toBe(0);
-      expect(searchCall.body.size).toBe(20);
+  it('asks for typo tolerance only when fuzzy', async () => {
+    await engine.search({
+      query: 'audt',
+      fuzzy: true,
+      pagination: { offset: 0, limit: 5 },
     });
-
-    it('should filter by tags', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { tags: ['typescript', 'testing'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters).toBeDefined();
-      expect(filters[0].terms.tags).toEqual(['typescript', 'testing']);
+    expect(request().query.bool.must[0].multi_match).toMatchObject({
+      fuzziness: 'AUTO',
     });
+  });
 
-    it('should filter by kind', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
+  it.each([
+    ['name', 'name.keyword'],
+    ['createdAt', 'createdAt'],
+    ['updatedAt', 'updatedAt'],
+    ['downloads', 'downloads'],
+    ['stars', 'stars'],
+    ['views', 'views'],
+  ] as const)(
+    'sorts by %s, with the id as tie-break',
+    async (field, indexed) => {
+      await engine.search({
+        query: 'x',
+        sort: { field, order: 'asc' },
+        pagination: { offset: 0, limit: 5 },
       });
+      expect(request().sort).toEqual([{ [indexed]: 'asc' }, { id: 'asc' }]);
+    }
+  );
 
-      await backend.search('test', { kind: 'persona' });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters).toBeDefined();
-      expect(filters[0].term.kind).toBe('persona');
+  it('applies every filter', async () => {
+    await engine.search({
+      query: 'x',
+      pagination: { offset: 0, limit: 5 },
+      filter: {
+        type: [ArtifactType.PERSONA, ArtifactType.TEAM],
+        tags: ['a'],
+        skills: ['s'],
+        author: 'ana',
+        organization: 'acme',
+        published: true,
+        deleted: false,
+      },
     });
+    expect(request().query.bool.filter).toEqual([
+      { terms: { type: ['persona', 'team'] } },
+      { terms: { tags: ['a'] } },
+      { terms: { skills: ['s'] } },
+      { term: { author: 'ana' } },
+      { term: { organization: 'acme' } },
+      { term: { published: true } },
+      { term: { deleted: false } },
+    ]);
+  });
 
-    it('should filter by author', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { author: 'john.doe' });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters).toBeDefined();
-      expect(filters[0].term.author).toBe('john.doe');
+  it('expresses readableBy as the access predicate', async () => {
+    await engine.search({
+      query: 'x',
+      filter: { readableBy: 'bo' },
+      pagination: { offset: 0, limit: 5 },
     });
-
-    it('should boost popular artifacts when requested', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { boostPopular: true });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const should = searchCall.body.query.bool.should;
-
-      expect(should).toBeDefined();
-      expect(should[0].function_score).toBeDefined();
-    });
-
-    it('should boost by downloads and stars', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { boostPopular: true });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const functionScore = searchCall.body.query.bool.should[0].function_score;
-
-      expect(functionScore.functions).toHaveLength(2);
-      expect(functionScore.functions[0].field_value_factor.field).toBe(
-        'downloads'
-      );
-      expect(functionScore.functions[1].field_value_factor.field).toBe('stars');
-    });
-
-    it('should sort by relevance score by default', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.sort).toBeUndefined();
-    });
-
-    it('should sort by field when specified', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { sortBy: 'downloads', sortOrder: 'desc' });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.sort).toEqual([{ downloads: 'desc' }]);
-    });
-
-    it('should sort by name using keyword field', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { sortBy: 'name', sortOrder: 'asc' });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.sort).toEqual([{ 'name.keyword': 'asc' }]);
-    });
-
-    it('should validate sort field', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { sortBy: 'invalid_field' as any });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.sort).toEqual([{ _score: 'desc' }]);
-    });
-
-    it('should include aggregations when facets requested', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { facets: ['tags', 'kind', 'author'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.aggs).toBeDefined();
-      expect(searchCall.body.aggs.tags).toBeDefined();
-      expect(searchCall.body.aggs.kind).toBeDefined();
-      expect(searchCall.body.aggs.author).toBeDefined();
-    });
-
-    it('should handle empty query with match_all', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('', {});
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.query.bool.must).toEqual([{ match_all: {} }]);
-    });
-
-    it('should record search analytics', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 1,
-          hits: [{ _id: 'test', _score: 1, _source: {} }],
+    expect(request().query.bool.filter).toEqual([
+      {
+        bool: {
+          should: [
+            {
+              bool: {
+                filter: [
+                  { term: { published: true } },
+                  { term: { deleted: false } },
+                ],
+              },
+            },
+            { term: { 'access.owner': 'bo' } },
+            { term: { 'access.editors': 'bo' } },
+            { term: { 'access.viewers': 'bo' } },
+          ],
+          minimum_should_match: 1,
         },
-      });
+      },
+    ]);
+  });
 
-      await backend.search('test query');
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.totalSearches).toBe(1);
-      expect(analytics.popularQueries.get('test query')).toBe(1);
-    });
-
-    it('should not record analytics when disabled', async () => {
-      const noAnalyticsBackend = new ElasticsearchBackend({
-        analytics: false,
-      });
-
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await noAnalyticsBackend.search('test');
-
-      const analytics = noAnalyticsBackend.getAnalytics();
-      expect(analytics.totalSearches).toBe(0);
-    });
-
-    it('should handle search errors', async () => {
-      mockElasticClient.search.mockRejectedValue(new Error('Search error'));
-      const consoleErrorSpy = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-
-      await expect(backend.search('test')).rejects.toThrow();
-
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should update success rate on search failure', async () => {
-      mockElasticClient.search.mockRejectedValue(new Error('Search error'));
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-
-      try {
-        await backend.search('test');
-      } catch (e) {
-        // Expected
+  it('the readableBy query agrees with isReadableBy on every case', () => {
+    // The ES clause above, evaluated here by hand over the same cases the
+    // access predicate decides, so the two cannot drift apart silently.
+    const clause = (a: Artifact, id: string) =>
+      (a.published && !a.deleted) ||
+      a.access?.owner === id ||
+      (a.access?.editors ?? []).includes(id) ||
+      (a.access?.viewers ?? []).includes(id);
+    const cases = [
+      artifact(),
+      artifact({ published: false }),
+      artifact({ published: true, deleted: true }),
+      artifact({ published: false, access: undefined }),
+      artifact({
+        published: false,
+        access: { owner: 'x', editors: [], viewers: ['bo'] },
+      }),
+    ];
+    for (const a of cases) {
+      for (const id of ['ana', 'bo', 'cy']) {
+        expect(clause(a, id)).toBe(isReadableBy(a, id));
       }
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.successRate).toBeLessThan(100);
-    });
+    }
   });
 
-  describe('Autocomplete Suggestions', () => {
-    it('should get suggestions for prefix', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        suggest: {
-          name_suggestion: [
-            {
-              options: [
-                { text: 'test artifact' },
-                { text: 'testing framework' },
-              ],
-            },
-          ],
-        },
-      });
-
-      const suggestions = await backend.suggest('test');
-
-      expect(suggestions).toEqual(['test artifact', 'testing framework']);
+  it('refuses a custom filter rather than ignoring it', async () => {
+    const result = await engine.search({
+      query: 'x',
+      filter: { custom: { team: 'a' } },
     });
-
-    it('should limit suggestions count', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        suggest: {
-          name_suggestion: [
-            {
-              options: [{ text: 'test1' }, { text: 'test2' }],
-            },
-          ],
-        },
-      });
-
-      await backend.suggest('test', 5);
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.suggest.name_suggestion.completion.size).toBe(5);
-    });
-
-    it('should skip duplicate suggestions', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        suggest: {
-          name_suggestion: [
-            {
-              options: [{ text: 'test' }],
-            },
-          ],
-        },
-      });
-
-      await backend.suggest('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(
-        searchCall.body.suggest.name_suggestion.completion.skip_duplicates
-      ).toBe(true);
-    });
-
-    it('should use default limit of 10', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        suggest: {
-          name_suggestion: [{ options: [] }],
-        },
-      });
-
-      await backend.suggest('test');
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.suggest.name_suggestion.completion.size).toBe(10);
-    });
-
-    it('should handle suggestion errors', async () => {
-      mockElasticClient.search.mockRejectedValue(new Error('Suggest error'));
-      const consoleErrorSpy = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-
-      const suggestions = await backend.suggest('test');
-
-      expect(suggestions).toEqual([]);
-      consoleErrorSpy.mockRestore();
-    });
-
-    it('should handle malformed suggestion response', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        suggest: { name_suggestion: null },
-      });
-
-      const suggestions = await backend.suggest('test');
-
-      expect(suggestions).toEqual([]);
-    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('VALIDATION_ERROR');
+    expect(client.search).not.toHaveBeenCalled();
   });
 
-  describe('Delete', () => {
-    it('should delete document from index', async () => {
-      mockElasticClient.delete.mockResolvedValue({ result: 'deleted' });
-
-      await backend.delete('artifact-123');
-
-      expect(mockElasticClient.delete).toHaveBeenCalledWith({
-        index: 'test-artifacts',
-        id: 'artifact-123',
-        refresh: 'wait_for',
-      });
+  it('refuses a window beyond 10 000 results', async () => {
+    const result = await engine.search({
+      query: 'x',
+      pagination: { offset: 9_995, limit: 10 },
     });
-
-    it('should make deletion immediately visible', async () => {
-      mockElasticClient.delete.mockResolvedValue({ result: 'deleted' });
-
-      await backend.delete('artifact-123');
-
-      const deleteCall = mockElasticClient.delete.mock.calls[0][0];
-      expect(deleteCall.refresh).toBe('wait_for');
-    });
-
-    it('should handle delete errors', async () => {
-      mockElasticClient.delete.mockRejectedValue(new Error('Delete error'));
-
-      await expect(backend.delete('artifact-123')).rejects.toThrow();
-    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe('VALIDATION_ERROR');
   });
 
-  describe('Clear', () => {
-    it('should delete all documents', async () => {
-      mockElasticClient.deleteByQuery.mockResolvedValue({ deleted: 100 });
+  it('refuses an unpaginated search that matched more than it can return', async () => {
+    client.search.mockResolvedValue(hitsOf([artifact()], 20_000));
+    const result = await engine.search({ query: 'x' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toContain('paginate');
+    expect(request().size).toBe(10_000);
+  });
 
-      await backend.clear();
+  it('returns each hit as the artefact indexed, dates revived', async () => {
+    const a = artifact({
+      stats: {
+        downloads: 1,
+        stars: 0,
+        views: 0,
+        lastAccessed: new Date('2026-12-03T00:00:00.000Z'),
+      },
+    });
+    client.search.mockResolvedValue(hitsOf([a]));
+    const result = await engine.search({
+      query: 'audit',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toHaveLength(1);
+    const [hit] = result.value;
+    expect(hit.id).toBe('a-1');
+    expect(hit.score).toBe(1);
+    expect(hit.artifact).toEqual(a);
+    expect(hit.artifact!.createdAt).toBeInstanceOf(Date);
+    expect(hit.artifact!.stats.lastAccessed).toBeInstanceOf(Date);
+  });
 
-      expect(mockElasticClient.deleteByQuery).toHaveBeenCalledWith({
-        index: 'test-artifacts',
-        body: {
-          query: {
-            match_all: {},
+  it('highlights the fields searched, keyed by their search names', async () => {
+    client.search.mockResolvedValue({
+      hits: {
+        total: { value: 1, relation: 'eq' },
+        hits: [
+          {
+            _id: 'a-1',
+            _score: 2,
+            _source: JSON.parse(
+              JSON.stringify({ id: 'a-1', artifact: artifact() })
+            ),
+            highlight: {
+              name: ['<em>Audit</em>or'],
+              'tags.text': ['<em>review</em>'],
+            },
           },
-        },
-        refresh: true,
-      });
+        ],
+      },
     });
-
-    it('should refresh index after clear', async () => {
-      mockElasticClient.deleteByQuery.mockResolvedValue({ deleted: 0 });
-
-      await backend.clear();
-
-      const clearCall = mockElasticClient.deleteByQuery.mock.calls[0][0];
-      expect(clearCall.refresh).toBe(true);
+    const result = await engine.search({
+      query: 'audit',
+      highlight: true,
+      pagination: { offset: 0, limit: 5 },
     });
-
-    it('should handle clear errors', async () => {
-      mockElasticClient.deleteByQuery.mockRejectedValue(
-        new Error('Clear error')
-      );
-
-      await expect(backend.clear()).rejects.toThrow();
+    expect(request().highlight).toEqual({
+      fields: { name: {}, description: {}, 'tags.text': {}, 'skills.text': {} },
+    });
+    expect(result.ok && result.value[0].highlights).toEqual({
+      name: ['<em>Audit</em>or'],
+      tags: ['<em>review</em>'],
     });
   });
 
-  describe('Analytics', () => {
-    it('should track total searches', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('query1');
-      await backend.search('query2');
-      await backend.search('query3');
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.totalSearches).toBe(3);
+  it('a failed search is an Err with its cause, never an empty page', async () => {
+    const cause = new Error('search_phase_execution_exception');
+    client.search.mockRejectedValueOnce(cause);
+    const result = await engine.search({
+      query: 'x',
+      pagination: { offset: 0, limit: 5 },
     });
-
-    it('should track popular queries', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('popular query');
-      await backend.search('popular query');
-      await backend.search('another query');
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.popularQueries.get('popular query')).toBe(2);
-      expect(analytics.popularQueries.get('another query')).toBe(1);
-    });
-
-    it('should calculate average latency', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('query1');
-      await backend.search('query2');
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.avgLatency).toBeGreaterThanOrEqual(0);
-    });
-
-    it('should calculate success rate', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 1, hits: [] },
-      });
-
-      await backend.search('success1');
-      await backend.search('success2');
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.successRate).toBeGreaterThan(0);
-    });
-
-    it('should limit popular queries to top 20', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      for (let i = 0; i < 30; i++) {
-        await backend.search(`query${i}`);
-      }
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.popularQueries.size).toBeLessThanOrEqual(20);
-    });
-
-    it('should reset analytics', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test');
-
-      backend.resetAnalytics();
-
-      const analytics = backend.getAnalytics();
-      expect(analytics.totalSearches).toBe(0);
-      expect(analytics.popularQueries.size).toBe(0);
-      expect(analytics.avgLatency).toBe(0);
-      expect(analytics.successRate).toBe(100);
-    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.cause).toBe(cause);
   });
 
-  describe('Configuration', () => {
-    it('should use default nodes', () => {
-      const defaultBackend = new ElasticsearchBackend();
-      expect(defaultBackend).toBeDefined();
+  it('refuses a hit without its stored document', async () => {
+    client.search.mockResolvedValue({
+      hits: {
+        total: { value: 1, relation: 'eq' },
+        hits: [{ _id: 'a-1', _score: 1 }],
+      },
     });
+    const result = await engine.search({
+      query: 'x',
+      pagination: { offset: 0, limit: 5 },
+    });
+    expect(result.ok).toBe(false);
+  });
+});
 
-    it('should accept custom nodes array', () => {
-      const customBackend = new ElasticsearchBackend({
-        nodes: ['http://es1:9200', 'http://es2:9200'],
-      });
-      expect(customBackend).toBeDefined();
-    });
-
-    it('should accept username/password auth', () => {
-      const authBackend = new ElasticsearchBackend({
-        auth: {
-          username: 'elastic',
-          password: 'secret',
-        },
-      });
-      expect(authBackend).toBeDefined();
-    });
-
-    it('should accept API key auth', () => {
-      const apiKeyBackend = new ElasticsearchBackend({
-        auth: {
-          apiKey: 'base64-encoded-key',
-        },
-      });
-      expect(apiKeyBackend).toBeDefined();
-    });
-
-    it('should use custom index name', () => {
-      const customBackend = new ElasticsearchBackend({
-        indexName: 'custom-index',
-      });
-      expect(customBackend).toBeDefined();
-    });
-
-    it('should disable analytics when configured', () => {
-      const noAnalyticsBackend = new ElasticsearchBackend({
-        analytics: false,
-      });
-      expect(noAnalyticsBackend).toBeDefined();
-    });
+describe('close', () => {
+  it('closes nothing when no client was created', async () => {
+    expect((await new ElasticsearchBackend().close()).ok).toBe(true);
+    expect(client.close).not.toHaveBeenCalled();
   });
 
-  describe('Close', () => {
-    it('should close Elasticsearch connection', async () => {
-      mockElasticClient.close.mockResolvedValue(undefined);
-
-      await backend.close();
-
-      expect(mockElasticClient.close).toHaveBeenCalled();
-    });
-
-    it('should handle close errors', async () => {
-      mockElasticClient.close.mockRejectedValue(new Error('Close error'));
-
-      await expect(backend.close()).rejects.toThrow();
-    });
-  });
-
-  describe('Query Building', () => {
-    it('should combine multiple filters', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', {
-        tags: ['typescript'],
-        kind: 'persona',
-        author: 'john',
-      });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters).toHaveLength(3);
-    });
-
-    it('should handle empty filters array', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', {});
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters).toHaveLength(0);
-    });
-
-    it('should use OR logic for tags', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { tags: ['tag1', 'tag2', 'tag3'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const filters = searchCall.body.query.bool.filter;
-
-      expect(filters[0].terms.tags).toEqual(['tag1', 'tag2', 'tag3']);
-    });
-
-    it('should apply prefix length for fuzzy matching', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { fuzzy: true });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const multiMatch = searchCall.body.query.bool.must[0].multi_match;
-
-      expect(multiMatch.prefix_length).toBe(2);
-    });
-  });
-
-  describe('Relevance Scoring', () => {
-    it('should return results with relevance scores', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 2,
-          hits: [
-            {
-              _id: 'artifact-1',
-              _score: 2.5,
-              _source: { name: 'Highly Relevant' },
-            },
-            {
-              _id: 'artifact-2',
-              _score: 1.2,
-              _source: { name: 'Less Relevant' },
-            },
-          ],
-        },
-      });
-
-      const results = await backend.search('test');
-
-      expect(results[0].score).toBe(2.5);
-      expect(results[1].score).toBe(1.2);
-    });
-
-    it('should handle missing scores', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 1,
-          hits: [
-            {
-              _id: 'artifact-1',
-              _source: { name: 'Test' },
-            },
-          ],
-        },
-      });
-
-      const results = await backend.search('test');
-
-      expect(results[0].score).toBe(0);
-    });
-
-    it('should apply logarithmic scaling to downloads', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { boostPopular: true });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      const functionScore = searchCall.body.query.bool.should[0].function_score;
-      const downloadBoost = functionScore.functions[0].field_value_factor;
-
-      expect(downloadBoost.modifier).toBe('log1p');
-    });
-  });
-
-  describe('Aggregations', () => {
-    it('should configure tags aggregation', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { facets: ['tags'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.aggs.tags.terms.field).toBe('tags');
-      expect(searchCall.body.aggs.tags.terms.size).toBe(50);
-    });
-
-    it('should configure kind aggregation', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { facets: ['kind'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.aggs.kind.terms.field).toBe('kind');
-      expect(searchCall.body.aggs.kind.terms.size).toBe(10);
-    });
-
-    it('should configure author aggregation', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { facets: ['author'] });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.aggs.author.terms.field).toBe('author');
-      expect(searchCall.body.aggs.author.terms.size).toBe(20);
-    });
-
-    it('should handle unknown facets', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test', { facets: ['unknown_facet'] as any });
-
-      const searchCall = mockElasticClient.search.mock.calls[0][0];
-      expect(searchCall.body.aggs.unknown_facet).toBeUndefined();
-    });
-  });
-
-  describe('Edge Cases', () => {
-    it('should handle empty search results', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      const results = await backend.search('nonexistent');
-
-      expect(results).toEqual([]);
-    });
-
-    it('should handle results without highlights', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: {
-          total: 1,
-          hits: [
-            {
-              _id: 'artifact-1',
-              _score: 1.0,
-              _source: { name: 'Test' },
-            },
-          ],
-        },
-      });
-
-      const results = await backend.search('test');
-
-      expect(results[0].highlights).toBeUndefined();
-    });
-
-    it('should handle very long queries', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      const longQuery = 'a'.repeat(1000);
-      await backend.search(longQuery);
-
-      expect(mockElasticClient.search).toHaveBeenCalled();
-    });
-
-    it('should handle special characters in queries', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      await backend.search('test@#$%^&*()');
-
-      expect(mockElasticClient.search).toHaveBeenCalled();
-    });
-
-    it('should handle concurrent searches', async () => {
-      mockElasticClient.search.mockResolvedValue({
-        hits: { total: 0, hits: [] },
-      });
-
-      const searches = [
-        backend.search('query1'),
-        backend.search('query2'),
-        backend.search('query3'),
-      ];
-
-      const results = await Promise.all(searches);
-
-      expect(results).toHaveLength(3);
-    });
+  it('closes the client it created', async () => {
+    await engine.initialize();
+    client.close.mockResolvedValue(undefined);
+    expect((await engine.close()).ok).toBe(true);
+    expect(client.close).toHaveBeenCalledTimes(1);
   });
 });

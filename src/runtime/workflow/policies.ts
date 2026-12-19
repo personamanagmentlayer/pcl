@@ -24,7 +24,7 @@ import {
   SUPPORTED_BACKOFF_STRATEGIES,
   VERIFIER_ID_PATTERN,
   WORKFLOW_ESCALATION_LIMITS,
-  WORKFLOW_RETRY_LIMITS,
+  RETRY_LIMITS,
   WORKFLOW_TIMEOUT_LIMITS_MS,
 } from '../../types';
 import type { RequestMetadata } from '../router';
@@ -59,12 +59,22 @@ export interface WorkflowPolicies {
    * overlaid on these, field by field.
    */
   readonly request: RequestMetadata;
+  /**
+   * The heads handed the run's images (ADR-064 A1), by the key each name
+   * designates; null when the workflow declares no `images:` — every
+   * invocation is handed them (ADR-064 D1).
+   */
+  readonly images: ReadonlySet<string> | null;
 }
 
 export const DEFAULT_RETRY_DELAY_MS = 1_000;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 30_000;
 
-const NO_RETRY: RetryPolicy = {
+/**
+ * No retry, with the backoff a declared count would use: what a workflow or a
+ * team without `retry:` runs on, and what the TypeScript target writes for it.
+ */
+export const NO_RETRY: RetryPolicy = {
   count: 0,
   strategy: 'exponential',
   delayMs: DEFAULT_RETRY_DELAY_MS,
@@ -93,6 +103,7 @@ export function resolveWorkflowPolicies(
   let when: AST.Expression | null = null;
   let onFailure: OnFailurePolicy = { kind: 'fail' };
   let request: RequestMetadata = {};
+  let images: Set<string> | null = null;
   const gates = new Map<string, string>();
 
   for (const member of workflow.body.members) {
@@ -103,7 +114,7 @@ export function resolveWorkflowPolicies(
         break;
       case 'WorkflowRetryDeclaration':
         once(member.kind, 'retry');
-        retry = resolveRetry(name, member);
+        retry = resolveRetryPolicy(`Workflow ${name}`, member.config);
         break;
       case 'WorkflowTimeoutDeclaration':
         once(member.kind, 'timeout');
@@ -124,6 +135,10 @@ export function resolveWorkflowPolicies(
       case 'WorkflowRequestDeclaration':
         once(member.kind, 'request');
         request = resolveRequest(name, member);
+        break;
+      case 'WorkflowImagesDeclaration':
+        once(member.kind, 'images');
+        images = resolveImageRecipients(name, member);
         break;
       case 'WorkflowGatesDeclaration':
         once(member.kind, 'gates');
@@ -159,7 +174,41 @@ export function resolveWorkflowPolicies(
     onFailure,
     gates,
     request,
+    images,
   };
+}
+
+/**
+ * `images: [ … ]`, re-checked for an AST that skipped analysis: a list that
+ * designates nothing, a name twice or a spawn is refused (E_SEMANTIC_185),
+ * never read as "every step". Whether each name is a head the workflow
+ * invokes is the executor's preflight, which knows what is loaded.
+ */
+function resolveImageRecipients(
+  name: string,
+  decl: AST.WorkflowImagesDeclaration
+): Set<string> {
+  if (decl.recipients.length === 0) {
+    throw new WorkflowConfigurationError(
+      `Workflow ${name} declares images: [], which hands the run's images to no step (E_SEMANTIC_185)`
+    );
+  }
+  const recipients = new Set<string>();
+  for (const recipient of decl.recipients) {
+    if (recipient.ref.type === 'spawn') {
+      throw new WorkflowConfigurationError(
+        `Workflow ${name}: images: designates a spawn; name the persona (E_SEMANTIC_185)`
+      );
+    }
+    const key = personaReferenceName(recipient);
+    if (recipients.has(key)) {
+      throw new WorkflowConfigurationError(
+        `Workflow ${name}: images: designates "${key}" twice (E_SEMANTIC_185)`
+      );
+    }
+    recipients.add(key);
+  }
+  return recipients;
 }
 
 /** Names of all gates referenced by `gate(...)` steps, in traversal order. */
@@ -204,17 +253,27 @@ export function personaReferenceName(ref: AST.PersonaReference): string {
   }
 }
 
-function resolveRetry(
-  workflow: string,
-  decl: AST.WorkflowRetryDeclaration
+/**
+ * A declared `retry:` value, workflow or team, as the policy the runtime
+ * applies (ADR-050 D2.7). `owner` prefixes every refusal — `Workflow W`,
+ * `Team "T"` — so the message says whose clause is wrong.
+ *
+ * The one resolution of a retry value: the workflow executor, the team loader
+ * and the TypeScript target all call it, so a count, a default delay or a
+ * backoff cannot mean one thing to the runtime and another to a target.
+ * Validated again for an AST that skipped analysis, and refused rather than
+ * clamped (`E_SEMANTIC_019`).
+ */
+export function resolveRetryPolicy(
+  owner: string,
+  config: AST.NumberLiteral | AST.RetryConfigNode
 ): RetryPolicy {
-  const config = decl.config;
   const count =
     config.kind === 'NumberLiteral' ? config.value : config.count.value;
-  const { min, max } = WORKFLOW_RETRY_LIMITS;
+  const { min, max } = RETRY_LIMITS;
   if (!Number.isInteger(count) || count < min || count > max) {
     throw new WorkflowConfigurationError(
-      `Workflow ${workflow}: invalid retry count ${count}, expected an integer between ${min} and ${max} (E_SEMANTIC_019)`
+      `${owner}: invalid retry count ${count}, expected an integer between ${min} and ${max} (E_SEMANTIC_019)`
     );
   }
 
@@ -225,7 +284,7 @@ function resolveRetry(
   const strategy = config.backoff ?? 'exponential';
   if (!(SUPPORTED_BACKOFF_STRATEGIES as readonly string[]).includes(strategy)) {
     throw new WorkflowConfigurationError(
-      `Workflow ${workflow}: backoff strategy '${strategy}' is not supported (E_SEMANTIC_019)`
+      `${owner}: backoff strategy '${strategy}' is not supported (E_SEMANTIC_019)`
     );
   }
 
@@ -245,13 +304,13 @@ function resolveRetry(
       value > WORKFLOW_TIMEOUT_LIMITS_MS.max
     ) {
       throw new WorkflowConfigurationError(
-        `Workflow ${workflow}: invalid retry ${label} (E_SEMANTIC_019)`
+        `${owner}: invalid retry ${label} (E_SEMANTIC_019)`
       );
     }
   }
   if (maxDelayMs < delayMs) {
     throw new WorkflowConfigurationError(
-      `Workflow ${workflow}: retry maxDelay is shorter than delay (E_SEMANTIC_019)`
+      `${owner}: retry maxDelay is shorter than delay (E_SEMANTIC_019)`
     );
   }
 
@@ -262,6 +321,24 @@ function resolveRetry(
     maxDelayMs,
     jitter: config.jitter,
   };
+}
+
+/**
+ * The worst case of one team invocation, in member invocations, known before
+ * anything runs (ADR-025, ADR-050 D2.2): every member answers at most
+ * `1 + retries` times per round, and a debate has `rounds` rounds (1 for every
+ * other mode). A member that is itself a team multiplies by its own worst
+ * case, which the Markdown target prints for that team. A member that
+ * escalates on a low confidence (ADR-067 D10) makes two calls where others
+ * make one — its draft and its target's answer — so it counts twice.
+ */
+export function teamWorstCaseMemberCalls(
+  members: number,
+  retries: number,
+  rounds = 1,
+  escalating = 0
+): number {
+  return (members + escalating) * (1 + retries) * rounds;
 }
 
 function resolveTimeout(

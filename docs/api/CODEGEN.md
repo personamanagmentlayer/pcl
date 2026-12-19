@@ -1,216 +1,257 @@
-# PCL Code Generator API Documentation
+# PCL Code Generator API
 
-**Version:** 1.0.0
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-Ready (80% Enhanced)
+The code generator turns a parsed program into one of five targets. Every
+example on this page was run on 2026-12-08 against the working tree on top of
+commit `77ee372` (the prompt target as ADR-045 changes it is not committed yet).
 
----
+| Target       | `GeneratorTarget`             | What it is                                                         |
+| ------------ | ----------------------------- | ------------------------------------------------------------------ |
+| `prompt`     | `'prompt'`                    | The system prompt the runtime sends, byte for byte (see below)     |
+| `typescript` | `'typescript'`/`'javascript'` | A module whose classes run through `createPersona`                 |
+| `json`       | `'json'`                      | The program as a JSON document, read back by the loader            |
+| `yaml`       | `'yaml'`                      | The program as a YAML document, read back by the loader            |
+| `markdown`   | `'markdown'`                  | Documentation, including teams, merge modes and debate worst cases |
 
-## Overview
-
-The PCL code generator transforms validated AST into various output formats. It supports multiple languages and use cases through a unified API.
-
-**Supported Formats:**
-
-- ✅ **JSON** - Structured data export
-- ✅ **YAML** - Configuration management
-- ✅ **Markdown** - Professional documentation with Mermaid diagrams
-- ✅ **TypeScript** - Executable classes with runtime integration
-- ✅ **Prompts** - Provider-optimized formats (Claude, OpenAI, Gemini, Generic)
-
-**Key Features:**
-
-- Multiple output formats from single source
-- Provider-specific optimizations
-- Type-safe generated code
-- Runtime integration ready
-- Extensible architecture
+The document targets (JSON, YAML, Markdown) and what each carries are
+specified in [Persona formats](../reference/PERSONA-FORMATS.md); the
+constructs' effect on each target is stated per construct in the
+[language reference](../reference/LANGUAGE.md).
 
 ---
 
-## Table of Contents
-
-1. [Quick Start](#quick-start)
-2. [Core API](#core-api)
-3. [Output Formats](#output-formats)
-4. [Provider-Specific Prompts](#provider-specific-prompts)
-5. [Generator Options](#generator-options)
-6. [Examples](#examples)
-7. [Advanced Usage](#advanced-usage)
-
----
-
-## Quick Start
-
-### Basic Usage
+## Quick start
 
 ```typescript
-import { parse, generateCode } from '@pcl/sdk';
+import {
+  parse,
+  generate,
+  generateJSON,
+  generateYAML,
+  generateMarkdown,
+  generateTypeScript,
+} from '@pcl/sdk';
 
-const source = `
-  persona Assistant {
-    intent = "Help users with their tasks"
-    skills {
-      "Task management"
-      "Information retrieval"
-    }
-  }
-`;
+const parsed = parse('persona Assistant { intent: "help users" }');
+if (!parsed.ok || parsed.value.errors.length > 0) {
+  throw new Error('does not parse'); // result.ok alone proves nothing — value.errors is the real check
+}
+const program = parsed.value.program;
 
-const parseResult = parse(source);
-
-// Generate JSON
-const json = generateCode(parseResult.value.program, {
-  format: 'json',
-  pretty: true,
-});
-
-// Generate YAML
-const yaml = generateCode(parseResult.value.program, {
-  format: 'yaml',
-});
-
-// Generate TypeScript
-const ts = generateCode(parseResult.value.program, {
-  format: 'typescript',
-});
-
-// Generate Claude-optimized prompt
-const prompt = generateCode(parseResult.value.program, {
-  format: 'prompt',
-  provider: 'claude',
-});
+generateJSON(program); //       the JSON document
+generateYAML(program); //       the YAML document
+generateMarkdown(program); //   the documentation
+generateTypeScript(program); // the TypeScript module
+generate(program, { target: 'prompt' }); // the system prompt, see below
 ```
 
-### CLI Usage
+`generate(program, { target })` dispatches to the five functions above. It is
+exported from the package root, as are `generateJSON`, `generateYAML`,
+`generateMarkdown`, `generateTypeScript`, `generatePrompt` and
+`generatePromptInstances`. `collectGenerationContext` and `framedPromptInstance`
+are exported from `@pcl/sdk/codegen` only.
+
+### From the command line
 
 ```bash
-# Generate YAML config
 pcl gen personas.pcl -t yaml -o config.yaml
-
-# Generate TypeScript classes
 pcl gen personas.pcl -t typescript -o personas.ts
-
-# Generate a Claude-styled prompt
-pcl gen personas.pcl -t prompt --prompt-style claude -o prompt.txt
-
-# Generate Markdown documentation
-pcl gen personas.pcl -t markdown -o README.md
+pcl gen personas.pcl -t prompt --persona Assistant   # one persona's prompt, alone
+pcl gen personas.pcl -t markdown -o PERSONAS.md
 ```
+
+`-t` / `--target` takes `prompt` (the default), `typescript`, `javascript`,
+`json`, `yaml` or `markdown`. `pcl gen --help` lists the options.
 
 ---
 
-## Core API
-
-### `generateCode(program: AST.Program, options: GeneratorOptions): string`
-
-Main entry point for code generation.
-
-**Parameters:**
-
-- `program: AST.Program` - Validated AST from parser
-- `options: GeneratorOptions` - Output format and configuration
-
-**Returns:** `string` - Generated code in the specified format
-
-### GeneratorOptions
+## GeneratorOptions
 
 ```typescript
 interface GeneratorOptions {
-  format: OutputFormat; // Output format
-  provider?: PromptProvider; // For format: 'prompt'
-  pretty?: boolean; // Pretty print (JSON/TypeScript)
-  indent?: number; // Indentation (2 or 4 spaces)
-  comments?: boolean; // Include comments (TypeScript)
-  includeTypes?: boolean; // Include type definitions
+  target: GeneratorTarget;
+  minify?: boolean; //          JSON: no indentation
+  includeComments?: boolean; // default true
+  includeMetadata?: boolean; // default true
+  indentSize?: number; //       default 2
 }
-
-type OutputFormat = 'json' | 'yaml' | 'markdown' | 'typescript' | 'prompt';
-
-type PromptProvider =
-  | 'generic' // Generic format (default)
-  | 'claude' // Anthropic Claude (XML-style)
-  | 'openai' // OpenAI GPT (Imperative Markdown)
-  | 'gemini'; // Google Gemini (Contextual)
 ```
 
-### Format-Specific Functions
+`generateJSON`, `generateYAML`, `generateMarkdown` and `generateTypeScript` take
+`Partial<GeneratorOptions>` as their second argument and fix `target`
+themselves. The prompt functions take **no options** (below).
 
-```typescript
-// JSON generation
-generateJSON(program: AST.Program, options?: Partial<GeneratorOptions>): string;
-
-// YAML generation
-generateYAML(program: AST.Program, options?: Partial<GeneratorOptions>): string;
-
-// Markdown generation
-generateMarkdown(program: AST.Program, options?: Partial<GeneratorOptions>): string;
-
-// TypeScript generation
-generateTypeScript(program: AST.Program, options?: Partial<GeneratorOptions>): string;
-
-// Prompt generation
-generatePrompt(
-  program: AST.Program,
-  provider?: PromptProvider,
-  options?: Partial<GeneratorOptions>
-): string;
-```
+> **Removed by ADR-045.** `GeneratorOptions.provider`, `.language`, `.maxTokens`
+> and `.lineWidth`, and the `PromptProvider` type, are gone. None of them
+> changed what the runtime sends; they only changed a compiled text no code
+> executed.
 
 ---
 
-## Output Formats
+## The prompt target
 
-### JSON Format
+**The prompt target writes the system prompt the runtime sends.** Both call one
+function, `buildSystemPrompt` in `src/runtime/system-prompt.ts` (ADR-045). There
+is one prompt; there are no provider styles, no `--prompt-style`, and nothing a
+host selects.
 
-Structured data export for programmatic consumption.
+For `persona Assistant { intent: "help users" }` the text is exactly (no
+trailing newline; `pcl gen` to a terminal adds one):
 
-**Use Cases:**
+```text
+You are a persona with the following intent: help users
 
-- Configuration files
-- Data interchange
-- API responses
-- Storage
+Your communication tone should be: formal
 
-**Example Output:**
+Balance breadth and depth appropriately.
+
+Use an appropriate level of detail.
+```
+
+The three defaults the persona did not declare (`tone: formal`, `depth:
+standard`, `verbosity: normal`) are stated, because the runtime states them.
+What the model never receives is not in the prompt: the persona's name,
+`Inherits from`, and its tags. The Markdown target documents those.
+
+What the text is the text _of_: the runtime that has loaded this program alone,
+with no session override. Two inputs a file cannot know are not in it: a session
+setting such as `/persona lang=…`, and an approval-decider designation made by a
+program loaded later into the same runtime.
+
+> **The prompt describes the PCL runtime, not any runtime.** Several sentences
+> are true only when the PCL runtime executes the persona with its verifiers
+> registered: "These constraints are verified automatically. An answer that
+> breaks one is rejected and never reaches anyone", the tool-policy and
+> credential lines ("rejected in full"), the capability bound, resource access
+> and approval. Sending the compiled text to a provider directly, outside the
+> runtime, keeps the words and drops the checks: the model is then told that
+> something is enforced which nothing enforces. Use the compiled prompt to
+> review, diff and sign off what runs, and run it through the runtime.
+
+### API
+
+```typescript
+import {
+  collectGenerationContext,
+  generatePrompt,
+  generatePromptInstances,
+  framedPromptInstance,
+  type PromptInstance,
+} from '@pcl/sdk/codegen';
+
+interface PromptInstance {
+  readonly key: string; //             'Assistant', or 'Reviewer[language=Python]'
+  readonly prompt: string; //          the exact text
+  readonly template: string | null; // for a template: who fills the holes; else null
+}
+
+generatePromptInstances(persona, context?): PromptInstance[]
+generatePrompt(persona, context?): string
+framedPromptInstance(instance): string
+```
+
+`persona` is a `PersonaDeclaration`; `context` is `collectGenerationContext(program)`,
+which supplies the parents and the skill fragments the persona composes. Without
+it, `extends` and `requires(...)` resolve to nothing. `persona` may be taken
+straight from the parsed program: the context maps it to the declaration the
+runtime loads, with its `const` and template values folded (ADR-042), and
+frames it with the approval duty when some `agent(…)` names it where it is
+written — a module's `agent(Critic)` names `Module::Critic`, not a top-level
+`Critic`.
+
+- `generatePromptInstances` returns one entry per instance. A persona without
+  identity parameters ([ADR-043](../reference/LANGUAGE.md#identity-parameters-and-variants))
+  has one; with them it has one per variant, keyed `Name[param=Member,...]`. Use
+  it when you need the exact text of each instance without parsing separators.
+- `generatePrompt` returns the bare text when there is one plain instance.
+  Otherwise it returns the instances framed with `framedPromptInstance`, joined
+  by a blank line.
+- `framedPromptInstance` puts an instance under a box line,
+  `# Variant Reviewer[language=Python] #`, or `# Template Concierge — … #` for a
+  template. The text below each box is exact; the box is not part of it.
+- A template ([agent templates](../reference/LANGUAGE.md#agent-templates-slot))
+  carries each slot as a typed hole `⟨customer: Name, ≤ 48 chars, ≤ 8 words⟩`
+  in place of a value. The **runtime** fills it, when the host instantiates an
+  agent (`runtime.instantiate(template, agent, slots)`): the value is checked
+  against the slot's shape and bound, and journalled as a keyed digest
+  (ADR-044). Replacing the holes by string substitution outside the runtime
+  skips both — the family is for review, never a format to fill.
+- A `requires(...)` fragment the program does not declare (one the host would
+  register) fails closed: the call throws, naming the fragment, rather than
+  returning a prompt with its sentences missing
+  (`tests/codegen/compiled-prompt-is-executed.test.ts`, T5).
+
+Passing an options object (`generatePrompt(persona, { provider: 'claude' })`)
+throws a `TypeError` that names the fix: the second argument is the context, not
+options.
+
+`generate(program, { target: 'prompt' })` returns the prompt of a program with
+**one** persona, and throws when there are several, naming them: a concatenation
+of two system prompts is not a system prompt. Call `generatePrompt` per persona.
+
+### Files and standard output
+
+- `pcl gen -t prompt` with one instance writes exactly the prompt. With several
+  personas it writes each under a `──────── persona X ────────` line, and several
+  variants under their `#` boxes; everything between two separators is exact.
+  `-o file` writes exact bytes.
+- `pcl build -t prompt` writes **one file per instance** under the output
+  directory: `Assistant.prompt.txt`, or `Reviewer[language=Python].prompt.txt`
+  per variant, and `Concierge.template.txt` (box and family) for a template.
+  Bytes are UTF-8, with no added newline. Run on 2026-12-08, a project with
+  `Assistant`, a two-variant `Reviewer` and a template `Concierge` produced
+  `Assistant.prompt.txt`, `Concierge.template.txt`,
+  `Reviewer[language=Python].prompt.txt` and
+  `Reviewer[language=TypeScript].prompt.txt`.
+
+### A team has no system prompt
+
+A team does not send a prompt: each member runs its own persona's. There is
+no `generateTeamPrompt`. The team's members, merge mode, debate rounds,
+consensus and worst case are in `generateMarkdown(program)`; a member's prompt
+is `generatePromptInstances(member, context)`.
+
+### Migration from the prompt styles (ADR-045)
+
+| Before                                                                                                                                                                | After                                                                                                      |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `pcl gen -t prompt --prompt-style claude`                                                                                                                             | `pcl gen -t prompt`; `--prompt-style` exits 2 with `Unknown option --prompt-style` and the hint to drop it |
+| `generatePrompt(persona, context, { provider })`                                                                                                                      | `generatePrompt(persona, context)`                                                                         |
+| several variants parsed out of one string                                                                                                                             | `generatePromptInstances(persona, context)`                                                                |
+| `generateTeamPrompt(team, context)`                                                                                                                                   | `generateMarkdown(program)` for the team, `generatePromptInstances` per member                             |
+| `getLocalizations`, `PromptLocalizations`, `PromptLanguage`, `estimateTokenCount`, `countTokensBySection`, `optimizePromptLength`, `TokenCounterConfig`, `TokenCount` | removed, no replacement                                                                                    |
+
+A compiled prompt you pinned in CI changes once: regenerate it. The text the
+runtime sends did not change (it is pinned by
+`tests/runtime/system-prompt-golden.test.ts`), so provider prompt caches and
+recorded digests stay valid.
+
+---
+
+## The document and code targets
+
+Each is a function of the program, with the options above. Their output is
+specified elsewhere; this page does not repeat it.
+
+```typescript
+generateJSON(program, { minify: false });
+generateYAML(program);
+generateMarkdown(program);
+generateTypeScript(program);
+```
+
+For `persona Assistant { intent: "help users" }`, run on 2026-12-08:
 
 ```json
 {
+  "$schema": "https://pcl-lang.org/schema/v1.json",
   "version": "1.0.0",
   "personas": {
     "Assistant": {
-      "id": "Assistant",
-      "intent": "Help users with their tasks",
-      "skills": ["Task management", "Information retrieval"],
-      "constraints": ["Be concise and helpful"]
+      "intent": "help users"
     }
   }
 }
 ```
-
-**Options:**
-
-```typescript
-generateJSON(program, {
-  pretty: true, // Pretty print with indentation
-  indent: 2, // Spaces per indent level
-});
-```
-
----
-
-### YAML Format
-
-Human-readable configuration format.
-
-**Use Cases:**
-
-- Kubernetes/Docker configs
-- CI/CD pipelines
-- Configuration management
-- Infrastructure as Code
-
-**Example Output:**
 
 ```yaml
 version: '1.0.0'
@@ -218,789 +259,93 @@ $schema: 'https://pcl-lang.org/schema/v1.yaml'
 
 personas:
   Assistant:
-    id: Assistant
-    intent: 'Help users with their tasks'
-    skills:
-      - 'Task management'
-      - 'Information retrieval'
-    constraints:
-      - 'Be concise and helpful'
+    intent: help users
 ```
 
-**Features:**
+JSON and YAML are read back by the loader, and the round trip is a tested
+invariant (`tests/codegen/document-fixed-point.test.ts`). The TypeScript target
+emits `AssistantConfig` and an `AssistantPersona` class built on
+`createPersona` from `@pcl/sdk/runtime`. The JavaScript target
+(`generateJavaScript`) is the same module with its types erased.
 
-- Proper string escaping (`:`, `#`, quotes)
-- Schema metadata
-- Clean indentation (2 spaces)
-- Read back by the YAML loader: the document round trip is a tested invariant (see [Persona formats](../reference/PERSONA-FORMATS.md))
+### A generated persona runs on the provider you give it
 
-**Options:**
+The class and its factory take the provider the persona sends to, and hand it
+to `createPersona` as its fourth argument:
+
+- A persona that declares where it runs (`provider:` or `providers { }`)
+  **requires** it: `createRemote()` without an argument does not compile.
+- A persona that declares none takes it as an **optional** parameter:
+  `createAssistant(myProvider)`, or `new AssistantPersona(myProvider)`. Without
+  it, the instance still remembers, is configured and reports its state, but
+  its first `process()` is refused with a `WorkflowConfigurationError` — never
+  answered with a placeholder. That refusal names `createPersona()`'s fourth
+  argument: this parameter is what the generated class passes there.
+- A persona with identity parameters takes it after its arguments:
+  `createReviewer({ rigor: 'Audit' }, myProvider)`.
 
 ```typescript
-generateYAML(program, {
-  indent: 2, // Spaces per indent level (default: 2)
-});
+import { createAssistant } from './assistant.js'; // pcl gen … --target typescript
+
+const assistant = createAssistant(myProvider); // your AIProvider
+const answer = await assistant.process('Help me organize');
 ```
 
----
+### A generated workflow runs in your runtime
 
-### Markdown Format
-
-Professional documentation with diagrams.
-
-**Use Cases:**
-
-- README files
-- GitHub/GitLab documentation
-- Technical specifications
-- Visual workflow documentation
-
-**Example Output:**
-
-````markdown
-# PCL Documentation
-
-**Generated:** 2026-01-16
-**Version:** 1.0.0
-
----
-
-## Table of Contents
-
-- [Personas](#personas)
-  - [Assistant](#assistant)
-
----
-
-## Personas
-
-### Assistant
-
-**Intent:** Help users with their tasks
-
-**Skills:**
-
-- Task management
-- Information retrieval
-
-**Constraints:**
-
-- Be concise and helpful
-
-**Configuration:**
-
-```json
-{
-  "id": "Assistant",
-  "intent": "Help users with their tasks",
-  "skills": ["Task management", "Information retrieval"]
-}
-```
-````
-
-**Features:**
-
-- Automatic table of contents
-- Syntax-highlighted code blocks
-- Mermaid diagram support (workflows)
-- Clean formatting
-
----
-
-### TypeScript Format
-
-Executable classes with runtime integration.
-
-**Use Cases:**
-
-- Production TypeScript applications
-- Type-safe persona management
-- Runtime integration
-- npm packages
-
-**Example Output:**
+For each `workflow W`, the TypeScript and JavaScript targets emit
+`WWorkflowConfig`, a `WWorkflow` class and `createWWorkflow(runtime)`. The
+workflow does not carry an executor of its own: `execute(input, options?)`
+loads the program the module was compiled from into the runtime you pass, and
+calls `runtime.runWorkflow('W', input, options)`, the same executor `pcl run`
+uses. Steps, feedback loops, gates, `retry`/`timeout`/`fallback`/`on_failure`,
+input and output checks all behave as they do under `pcl run`.
 
 ```typescript
-// Generated by PCL v1.0.0
+import { createRuntime } from '@pcl/sdk/runtime';
+import { createPipelineWorkflow } from './pipeline.js'; // pcl gen … --target typescript
 
-import { createPersona } from '@pcl/runtime';
+const runtime = createRuntime();
+runtime.setDefaultProvider(myProvider); // or setPersonaProvider(name, provider)
 
-// Configuration
-export const AssistantConfig = {
-  id: 'Assistant',
-  intent: 'Help users with their tasks',
-  skills: ['Task management', 'Information retrieval'] as const,
-  constraints: ['Be concise and helpful'] as const,
-} as const;
-
-// Persona class with full runtime integration
-export class AssistantPersona {
-  private instance: ReturnType<typeof createPersona>;
-
-  constructor() {
-    this.instance = createPersona('Assistant', 'Assistant', AssistantConfig);
-  }
-
-  // Lifecycle methods
-  activate(): void {
-    this.instance.activate();
-  }
-
-  deactivate(): void {
-    this.instance.deactivate();
-  }
-
-  getState(): any {
-    return this.instance.getState();
-  }
-
-  // Message processing
-  async process(message: string): Promise<string> {
-    return await this.instance.process(message);
-  }
-
-  // Configuration
-  configure(config: Partial<typeof AssistantConfig>): void {
-    this.instance.configure(config as any);
-  }
-
-  // Context management
-  setContext(key: string, value: unknown): void {
-    this.instance.setContext(key, value);
-  }
-
-  getContext<T = unknown>(key: string): T | undefined {
-    return this.instance.getContext<T>(key);
-  }
-
-  // Memory management
-  remember(key: string, value: unknown): void {
-    this.instance.remember(key, value);
-  }
-
-  recall<T = unknown>(key: string): T | undefined {
-    return this.instance.recall<T>(key);
-  }
-
-  // Event handling
-  on(handler: (event: any) => void): () => void {
-    const unsubscribe = this.instance.on(handler);
-    return unsubscribe;
-  }
-}
-
-// Factory function
-export function createAssistant(): AssistantPersona {
-  return new AssistantPersona();
-}
+const pipeline = createPipelineWorkflow(runtime);
+const answer = await pipeline.execute('the question'); // the last step's answer
+pipeline.getStatus(); // { status: 'completed', currentStep: 3, totalSteps: 3, result, error }
 ```
 
-**Features:**
+What the module relies on:
 
-- Full class implementation (10+ methods)
-- Type-safe with generics
-- Runtime integration via createPersona
-- Memory management (context, facts)
-- Event handling
-- Inheritance support (extends)
-- Factory functions
+- **The runtime is yours.** The constructor refuses anything that is not a
+  runtime (`TypeError`). Providers, capability handlers (`fn` and
+  `capability`), verifiers, the approvals decider and the audit log are
+  configured on that runtime by your code, as for any host. When one is
+  missing, the runtime refuses at load or at the step, and `execute` throws
+  that refusal.
+- **The program is loaded once per runtime.** Each runtime gets its own copy.
+  Do not also load the same file into that runtime yourself: a second load is a
+  reload, and a locked persona refuses it.
+- **Failures throw.** A refused input, a failed step or a cancelled run (the
+  `signal` in `options`) rejects the promise. The workflow is then `failed`, and
+  `getStatus().error` holds the message. No result is returned in its place.
+- **One run at a time per instance.** Calling `execute` while the instance is
+  still running throws. Create another instance for a concurrent run.
+- **`currentStep`** follows the run's own `workflow:step` events.
+  **`totalSteps`** is the number of steps in the `steps:` expression as written.
+  A loop can run more steps than that.
+- **The embedded program is an AST of the SDK version that generated it.**
+  Regenerate the module when you upgrade `@pcl/sdk`. The program is checked
+  when it is generated: a value JSON cannot carry stops the generation with
+  an error, and is never silently changed. File paths are removed from it.
 
-**Usage:**
-
-```typescript
-import { createAssistant } from './personas';
-
-const assistant = createAssistant();
-assistant.activate();
-
-const response = await assistant.process('Help me with my tasks');
-console.log(response);
-
-assistant.setContext('userName', 'Alice');
-assistant.remember('lastTask', 'Review document');
-
-const unsubscribe = assistant.on((event) => {
-  console.log('Event:', event);
-});
-```
+`tests/codegen/generated-workflow-execution.test.ts` runs both dialects
+against the real runtime with a scripted provider. It also type-checks the
+TypeScript module against the SDK's own types.
 
 ---
 
-### Prompt Format
-
-LLM-optimized system prompts.
-
-**Use Cases:**
-
-- Claude deployment
-- OpenAI/GPT-4 deployment
-- Gemini deployment
-- Multi-provider support
-
-See [Provider-Specific Prompts](#provider-specific-prompts) for details.
-
----
-
-## Provider-Specific Prompts
-
-### Generic Format (Default)
-
-Section-based format that works with any LLM.
-
-**Example:**
-
-```
-# Assistant
-
-## Identity
-Help users with their tasks
-
-## Skills
-- Task management
-- Information retrieval
-
-## Guidelines
-- Be concise and helpful
-```
-
-**When to use:** Universal compatibility, testing, fallback
-
----
-
-### Claude Format (XML-style)
-
-Optimized for Anthropic's Claude based on its training data.
-
-**Example:**
-
-```xml
-<persona>
-<name>Assistant</name>
-
-<identity>
-Help users with their tasks
-</identity>
-
-<expertise>
-- Task management
-- Information retrieval
-</expertise>
-
-<guidelines>
-- Be concise and helpful
-</guidelines>
-</persona>
-```
-
-**Features:**
-
-- XML-style tags (matches Claude's training)
-- Hierarchical structure
-- Clear section boundaries
-
-**When to use:** Claude API, Claude in production
-
-**Code:**
-
-```typescript
-const prompt = generatePrompt(program, 'claude');
-```
-
----
-
-### OpenAI Format (Imperative Markdown)
-
-Optimized for OpenAI's GPT models with imperative voice.
-
-**Example:**
-
-```markdown
-# Assistant
-
-You are Assistant.
-
-Your purpose is to help users with their tasks.
-
-## Your Expertise
-
-You have expertise in:
-
-- Task management
-- Information retrieval
-
-## Your Guidelines
-
-You must:
-
-- Be concise and helpful
-```
-
-**Features:**
-
-- Imperative voice ("You are...", "You must...")
-- Markdown structure
-- Direct instructions
-
-**When to use:** OpenAI API, GPT-4, ChatGPT
-
-**Code:**
-
-```typescript
-const prompt = generatePrompt(program, 'openai');
-```
-
----
-
-### Gemini Format (Contextual)
-
-Optimized for Google's Gemini with context-first approach.
-
-**Example:**
-
-```
-Assistant - Help users with their tasks
-
-Context:
-You are an assistant specialized in helping users with their tasks.
-
-Your capabilities include:
-- Task management
-- Information retrieval
-
-Instructions:
-When interacting with users, follow these guidelines:
-- Be concise and helpful
-```
-
-**Features:**
-
-- Contextual framing
-- Capability emphasis
-- Clear instructions section
-
-**When to use:** Google Gemini API, Bard
-
-**Code:**
-
-```typescript
-const prompt = generatePrompt(program, 'gemini');
-```
-
----
-
-## Generator Options
-
-### Default Options
-
-```typescript
-const DEFAULT_OPTIONS: GeneratorOptions = {
-  format: 'json',
-  provider: 'generic',
-  pretty: true,
-  indent: 2,
-  comments: true,
-  includeTypes: true,
-};
-```
-
-### Option Reference
-
-| Option         | Type           | Default     | Description                              |
-| -------------- | -------------- | ----------- | ---------------------------------------- |
-| `format`       | OutputFormat   | `'json'`    | Output format                            |
-| `provider`     | PromptProvider | `'generic'` | Prompt provider (for `format: 'prompt'`) |
-| `pretty`       | boolean        | `true`      | Pretty print output                      |
-| `indent`       | number         | `2`         | Indentation spaces                       |
-| `comments`     | boolean        | `true`      | Include comments (TypeScript)            |
-| `includeTypes` | boolean        | `true`      | Include type definitions                 |
-
----
-
-## Examples
-
-### Example 1: Multi-Format Generation
-
-Generate all formats from a single source:
-
-```typescript
-import {
-  parse,
-  generateJSON,
-  generateYAML,
-  generateMarkdown,
-  generateTypeScript,
-  generatePrompt,
-} from '@pcl/sdk';
-
-const source = `
-  persona SecurityExpert {
-    intent = "Security analysis and threat modeling"
-
-    skills {
-      "Threat modeling"
-      "Vulnerability assessment"
-      "Code review"
-    }
-
-    constraints {
-      "Always assume breach"
-      "Apply least privilege"
-    }
-  }
-`;
-
-const parseResult = parse(source);
-const program = parseResult.value.program;
-
-// Generate all formats
-const outputs = {
-  json: generateJSON(program),
-  yaml: generateYAML(program),
-  markdown: generateMarkdown(program),
-  typescript: generateTypeScript(program),
-  claude: generatePrompt(program, 'claude'),
-  openai: generatePrompt(program, 'openai'),
-  gemini: generatePrompt(program, 'gemini'),
-};
-
-// Save to files
-import { writeFileSync } from 'fs';
-writeFileSync('output.json', outputs.json);
-writeFileSync('config.yaml', outputs.yaml);
-writeFileSync('README.md', outputs.markdown);
-writeFileSync('personas.ts', outputs.typescript);
-writeFileSync('prompt-claude.txt', outputs.claude);
-writeFileSync('prompt-openai.txt', outputs.openai);
-writeFileSync('prompt-gemini.txt', outputs.gemini);
-```
-
-### Example 2: Provider Comparison
-
-Compare prompt formats for the same persona:
-
-```typescript
-const persona = `
-  persona Analyst {
-    intent = "Data analysis and insights"
-    skills { "Data analysis" "Visualization" }
-  }
-`;
-
-const program = parse(persona).value.program;
-
-console.log('=== GENERIC ===');
-console.log(generatePrompt(program, 'generic'));
-
-console.log('\n=== CLAUDE ===');
-console.log(generatePrompt(program, 'claude'));
-
-console.log('\n=== OPENAI ===');
-console.log(generatePrompt(program, 'openai'));
-
-console.log('\n=== GEMINI ===');
-console.log(generatePrompt(program, 'gemini'));
-```
-
-### Example 3: TypeScript Integration
-
-Generate and use TypeScript classes:
-
-```typescript
-// 1. Generate TypeScript code
-const source = `
-  persona Assistant {
-    intent = "Help users"
-    skills { "Task management" }
-  }
-`;
-
-const ts = generateTypeScript(parse(source).value.program);
-writeFileSync('personas.ts', ts);
-
-// 2. Import and use generated code
-import { createAssistant } from './personas';
-
-const assistant = createAssistant();
-assistant.activate();
-
-// Process messages
-const response = await assistant.process('Help me organize my tasks');
-
-// Manage context
-assistant.setContext('userName', 'Alice');
-assistant.remember('preferences', { theme: 'dark' });
-
-// Event handling
-const unsubscribe = assistant.on((event) => {
-  console.log('Assistant event:', event);
-});
-```
-
-### Example 4: Build Pipeline
-
-Integrate into build system:
-
-```typescript
-// build.ts
-import { parse, generateTypeScript, generateYAML } from '@pcl/sdk';
-import { readFileSync, writeFileSync } from 'fs';
-import { glob } from 'glob';
-
-// Find all PCL files
-const pclFiles = glob.sync('src/**/*.pcl');
-
-for (const file of pclFiles) {
-  const source = readFileSync(file, 'utf-8');
-  const program = parse(source).value.program;
-
-  // Generate TypeScript
-  const tsPath = file.replace('.pcl', '.generated.ts');
-  const ts = generateTypeScript(program);
-  writeFileSync(tsPath, ts);
-
-  // Generate YAML config
-  const yamlPath = file.replace('.pcl', '.config.yaml');
-  const yaml = generateYAML(program);
-  writeFileSync(yamlPath, yaml);
-
-  console.log(`✅ Generated ${tsPath} and ${yamlPath}`);
-}
-```
-
-### Example 5: Custom Generator
-
-Extend generator for custom format:
-
-```typescript
-import { CodeGenerator } from '@pcl/sdk';
-
-class TOMLGenerator extends CodeGenerator {
-  generate(program: AST.Program): string {
-    const lines: string[] = [];
-
-    lines.push('# Generated by PCL');
-    lines.push('version = "1.0.0"');
-    lines.push('');
-
-    for (const stmt of program.statements) {
-      if (stmt.kind === 'PersonaDeclaration') {
-        lines.push(`[personas.${stmt.id.name}]`);
-        // ... generate TOML format
-      }
-    }
-
-    return lines.join('\n');
-  }
-}
-
-// Usage
-const generator = new TOMLGenerator({ format: 'toml' });
-const toml = generator.generate(program);
-```
-
----
-
-## Advanced Usage
-
-### Incremental Generation
-
-Generate code incrementally for large files:
-
-```typescript
-class IncrementalGenerator {
-  private buffer: string[] = [];
-
-  generatePersona(decl: AST.PersonaDeclaration): void {
-    this.buffer.push(this.formatPersona(decl));
-  }
-
-  flush(): string {
-    const result = this.buffer.join('\n\n');
-    this.buffer = [];
-    return result;
-  }
-
-  private formatPersona(decl: AST.PersonaDeclaration): string {
-    // ... format logic
-  }
-}
-```
-
-### Stream Generation
-
-Generate code as stream for very large outputs:
-
-```typescript
-import { Writable } from 'stream';
-
-class StreamingGenerator {
-  constructor(private output: Writable) {}
-
-  async generateProgram(program: AST.Program): Promise<void> {
-    this.output.write('{\n');
-    this.output.write('  "version": "1.0.0",\n');
-    this.output.write('  "personas": {\n');
-
-    for (let i = 0; i < program.statements.length; i++) {
-      const stmt = program.statements[i];
-      if (stmt.kind === 'PersonaDeclaration') {
-        await this.generatePersona(stmt, i === program.statements.length - 1);
-      }
-    }
-
-    this.output.write('  }\n');
-    this.output.write('}\n');
-  }
-
-  private async generatePersona(
-    decl: AST.PersonaDeclaration,
-    isLast: boolean
-  ): Promise<void> {
-    // Write in chunks
-    this.output.write(`    "${decl.id.name}": {\n`);
-    // ... write properties
-    this.output.write(isLast ? '    }\n' : '    },\n');
-  }
-}
-```
-
----
-
-## Performance
-
-### Generation Performance
-
-| Program Size | Statements | Generation Time | Output Size |
-| ------------ | ---------- | --------------- | ----------- |
-| Small        | 10         | < 1ms           | ~1 KB       |
-| Medium       | 100        | < 10ms          | ~10 KB      |
-| Large        | 1000       | < 50ms          | ~100 KB     |
-| Very Large   | 10000      | < 500ms         | ~1 MB       |
-
-### Format Comparison
-
-| Format     | Speed  | Output Size | Use Case        |
-| ---------- | ------ | ----------- | --------------- |
-| JSON       | Fast   | Small       | Data exchange   |
-| YAML       | Medium | Medium      | Configuration   |
-| Markdown   | Medium | Large       | Documentation   |
-| TypeScript | Slow   | Large       | Production code |
-| Prompt     | Fast   | Small       | LLM deployment  |
-
-**Optimization Tips:**
-
-1. Use JSON for fastest generation
-2. Use streaming for very large outputs
-3. Cache generated code when possible
-4. Use incremental generation for live editing
-
----
-
-## Testing
-
-### Generator Tests
-
-All generators have comprehensive test coverage:
-
-```bash
-npm run test:codegen
-```
-
-**Test Breakdown:**
-
-- JSON: 8/8 passing
-- YAML: 8/8 passing
-- Markdown: 8/8 passing
-- TypeScript: 12/12 passing
-- Prompts: 8/8 passing
-
-**Total:** 47/47 tests passing (100%)
-
-### Example Test
-
-```typescript
-import { parse, generateTypeScript } from '@pcl/sdk';
-import { describe, it, expect } from 'vitest';
-
-describe('TypeScript Generator', () => {
-  it('generates persona class', () => {
-    const source = `
-      persona Test {
-        intent = "Test persona"
-      }
-    `;
-
-    const program = parse(source).value.program;
-    const ts = generateTypeScript(program);
-
-    expect(ts).toContain('export class TestPersona');
-    expect(ts).toContain('activate(): void');
-    expect(ts).toContain('async process(message: string): Promise<string>');
-  });
-});
-```
-
----
-
-## Known Limitations
-
-### Parser-Related
-
-All generators share the same parser limitations:
-
-- ⚠️ **Teams**: Partial support (parser enhancement needed)
-- ⚠️ **Workflows**: Partial support (parser enhancement needed)
-- ❌ **Skills**: No standalone declarations
-- ❌ **Methods**: No custom method declarations
-
-**Impact:** Generators are ready. Once parser adds support, all formats work immediately.
-
-### Format-Specific
-
-- **JSON**: No comments support (JSON spec)
-- **YAML**: No complex anchors/aliases (intentional)
-- **Markdown**: Limited Mermaid support (awaiting workflow parsing)
-- **TypeScript**: Requires runtime library (@pcl/runtime)
-
----
-
-## Future Enhancements
-
-### Planned Features
-
-1. **Additional Formats**
-   - TOML output
-   - XML output
-   - Protocol Buffers
-   - GraphQL schema
-
-2. **Additional Providers**
-   - Cohere format
-   - LLaMA format
-   - Mistral format
-
-3. **Advanced Features**
-   - Source maps
-   - Incremental generation
-   - Tree shaking
-   - Bundle optimization
-
-4. **Workflow Diagrams**
-   - Complete Mermaid support (pending parser)
-   - PlantUML export
-   - DOT/Graphviz export
-
----
-
-## See Also
-
-- [Parser API](./PARSER.md)
-- [Semantic Analyzer API](./SEMANTIC.md)
-- [Multi-Language Integration](../guides/MULTI-LANGUAGE.md)
-- [Getting Started](../guides/GETTING-STARTED.md)
-
----
-
-**Last Updated:** 2026-01-16
-**Status:** ✅ Production-ready (80% enhanced)
-**Quality:** A+ with comprehensive tests (47/47 passing)
+## See also
+
+- [Persona formats](../reference/PERSONA-FORMATS.md)
+- [Parser API](./PARSER.md), [Semantic Analyzer API](./SEMANTIC.md)
+- [Multi-language integration](../guides/MULTI-LANGUAGE.md)
+- [Getting started](../guides/GETTING-STARTED.md)

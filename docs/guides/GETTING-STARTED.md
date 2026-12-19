@@ -103,8 +103,9 @@ Create `app.ts`:
 ```typescript
 import { createAssistant } from './assistant';
 
-// Create and activate persona
-const assistant = createAssistant();
+// Create and activate persona, on the provider it sends to
+// (without one, process() is refused rather than answered with a placeholder)
+const assistant = createAssistant(myProvider);
 assistant.activate();
 
 // Process a message
@@ -292,11 +293,11 @@ pcl gen assistant.pcl -t prompt -o prompt.txt
 pcl gen assistant.pcl -t prompt --persona Assistant
 ```
 
-> **There is no per-provider prompt flag.** These four commands used to read
-> `--provider claude|openai|gemini`, suggesting a vendor-tuned rendering.
-> `--provider` belongs to `pcl run`, which _invokes_ a provider; a generated
-> prompt is the same text whoever reads it. Choosing the provider is a persona
-> declaration — `provider: anthropic` — not a codegen flag.
+> **There is no per-provider prompt flag, and no prompt style.** `-t prompt`
+> writes the system prompt the runtime sends, byte for byte (ADR-045); it is the
+> same text whoever reads it. `--prompt-style` was removed and now exits 2, and
+> `--provider` belongs to `pcl run`, which _invokes_ a provider. Choosing the
+> provider is a persona declaration — `provider: anthropic` — not a codegen flag.
 
 ---
 
@@ -309,7 +310,7 @@ The generated TypeScript code provides a rich API:
 ```typescript
 import { createAssistant } from './assistant';
 
-const assistant = createAssistant();
+const assistant = createAssistant(myProvider); // your AIProvider
 
 // 1. Lifecycle
 assistant.activate();
@@ -374,8 +375,8 @@ response = client.messages.create(
 import fs from 'fs';
 import Anthropic from '@anthropic-ai/sdk';
 
-// Load Claude-optimized prompt
-const prompt = fs.readFileSync('claude.txt', 'utf-8');
+// Load the compiled prompt (pcl gen -t prompt --persona Assistant -o assistant.txt)
+const prompt = fs.readFileSync('assistant.txt', 'utf-8');
 
 const client = new Anthropic({
   apiKey: process.env.ANTHROPIC_API_KEY,
@@ -542,15 +543,13 @@ import { createAssistant } from './personas';
 ### Workflow 2: Multi-Provider Deployment
 
 ```bash
-# Generate prompts for all providers
-pcl gen persona.pcl -t prompt -o claude.txt
-pcl gen persona.pcl -t prompt -o openai.txt
-pcl gen persona.pcl -t prompt -o gemini.txt
+# One prompt, whichever provider receives it
+pcl gen persona.pcl -t prompt --persona Assistant -o assistant.txt
 
-# Deploy to each provider
-# - Claude: Use claude.txt as system prompt
-# - OpenAI: Use openai.txt as system message
-# - Gemini: Use gemini.txt as context
+# Deploy it to each provider
+# - Claude: use assistant.txt as the system prompt
+# - OpenAI: use assistant.txt as the system message
+# - Gemini: use assistant.txt as the system instruction
 ```
 
 ### Workflow 3: Configuration Management
@@ -591,12 +590,16 @@ pcl --help
 ### Compile Options
 
 ```bash
---format <format>         # Output format (json, yaml, markdown, typescript, prompt)
---provider <provider>     # Prompt provider (claude, openai, gemini, generic)
---output <file>          # Output file path
---pretty                 # Pretty print (JSON/TypeScript)
---indent <spaces>        # Indentation (2 or 4)
+-t, --target <target>   # prompt (default) | typescript | javascript | json | yaml | markdown
+-o, --output <file>     # Write to this file instead of stdout
+--persona <name>        # With -t prompt: emit this persona alone
 ```
+
+`pcl gen` has no `--provider` flag: codegen never picks a vendor's prompt
+style. The ten providers (`anthropic`, `openai`, `gemini`, `mistral`,
+`deepseek`, `groq`, `cohere`, `azure`, `bedrock`, `ollama`) are a `pcl run
+--provider <type>` concern, not a compile-target concern — see the
+[Providers Guide](../providers/README.md).
 
 ### Examples
 
@@ -607,8 +610,8 @@ pcl gen personas.pcl -t json -o personas.json
 # Generate TypeScript with 4-space indent
 pcl gen personas.pcl -t typescript -o personas.ts
 
-# Generate Claude prompt
-pcl gen personas.pcl -t prompt -o claude.txt
+# Generate the system prompt of one persona
+pcl gen personas.pcl -t prompt --persona Assistant -o assistant.txt
 
 # Check syntax only
 pcl check personas.pcl

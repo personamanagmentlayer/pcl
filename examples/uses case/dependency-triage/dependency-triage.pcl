@@ -121,9 +121,15 @@ persona Remediator {
 
   constraints {
     "Answer with exactly one JSON object and no prose around it, holding exactly the keys: package (string), steps (array of 1 to 6 strings), verification (string). No other key is accepted and no nested object is accepted" -> plan
+
+    // Unbound, same reason as Triager's: guidance injected into the prompt,
+    // and the prompt says it is guidance. These three are what E_SEMANTIC_014
+    // reports on this persona — enforced by nothing, read by the model only.
     "The input is the accepted verdict for one package; plan for that package only"
     "Order the steps so that the first one stops the exposure"
     "Name the declared range to change, not a version you were not told about"
+
+    // Checked by the compiler against the literal above.
     temperature <= 0.2
   }
 }

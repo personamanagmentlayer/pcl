@@ -35,7 +35,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -57,7 +57,7 @@ const DEEPSEEK_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -114,7 +114,7 @@ export class DeepSeekProvider extends BaseProvider {
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32000,
       maxOutputTokens: 4096,
@@ -342,8 +342,10 @@ export class DeepSeekProvider extends BaseProvider {
    * Convert DeepSeek finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'stop':
         return 'stop';
@@ -352,7 +354,7 @@ export class DeepSeekProvider extends BaseProvider {
       case 'function_call':
         return 'function_call';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

@@ -25,11 +25,21 @@ import { SESSION_LIMITS } from '../session';
 import type { CommandContext } from '../executor';
 import { done, failed, noop, type CommandResult } from '../result';
 import { describeAccessSurface } from '../../access/prompt';
-import { durationText } from '../../compose/session-settings';
+import { describeCache, durationText } from '../../compose/session-settings';
+import { readExperiment, shareText } from '../../compose/experiment';
+import { routerTargets } from '../../runtime/router';
+import {
+  attachmentPath,
+  comparableSetting,
+  configuredViolation,
+  describeComparison,
+  type ComparisonConstraint,
+} from '../../compose/setting-comparisons';
 import { describeDecider, type ApprovalPolicy } from '../../compose/approval';
+import type { RetrievalSettings } from '../../compose/retrieval';
 import type { PersonaSessionSettings } from '../../runtime/session/binding';
 import type { CapabilityProvenance, PersonaInstance } from '../../runtime';
-import { CAPABILITY_IMPLEMENTATION_DIR } from '../../types';
+import { CAPABILITY_IMPLEMENTATION_DIR, SLOT_LIMITS } from '../../types';
 
 /** Event types a session may watch: the runtime's own, and session events. */
 const KNOWN_EVENT_PREFIXES = [
@@ -407,17 +417,51 @@ function capabilityProvenanceLines(
  * because that distinction is the one a reader of a persona most often gets
  * wrong, and the one ADR-005 exists to make visible.
  */
+/**
+ * What `retrieval { }` does with each message (ADR-066 D6, N18): where the
+ * text goes, the bounds, what it costs and what a failure does — the data
+ * flow an operator must see without reading the file.
+ */
+function retrievalLines(
+  retrieval: RetrievalSettings | null,
+  rounds: number,
+  offered: readonly string[]
+): string[] {
+  if (retrieval === null) return [];
+  // A source the model is offered too — a fn written in the persona grants
+  // it (ADR-026 D3) — is grounded AND agentic: said, not left to infer.
+  const alsoOffered = offered.includes(retrieval.source);
+  return [
+    `  retrieval:   ${retrieval.source} before each message — at most ${retrieval.limit} passage(s), timeout ${retrieval.timeoutMs / 1000}s — applied` +
+      (alsoOffered
+        ? `; grounded AND offered to the model, which may call ${retrieval.source} itself (a fn in the persona is a grant)`
+        : '; not offered to the model'),
+    `  data flow:   the text of every message this persona receives is sent to ${retrieval.source}; in a chain team, that text is the previous member's answer`,
+    `  passages:    reach the request as data inside <retrieved>, right before the message — never the system prompt, never remembered`,
+    `  cost:        1 retrieval + at most ${rounds + 1} model call(s) per message; a failed retrieval refuses the message, never retried`,
+  ];
+}
+
 function explain(
   context: CommandContext,
   command: AST.ObservabilityCommand
 ): CommandResult {
   const name = personaReferenceName(command.targets[0]);
+  // A template has no instance of its own (ADR-044): its family is explained.
+  if (context.runtime.isTemplate(name)) return explainTemplate(context, name);
+  // An experiment is a dispatch, not a persona (ADR-067 D6).
+  if (context.runtime.getExperiment(name) !== undefined) {
+    return explainExperiment(context, name);
+  }
   const persona = instanceForCommand(context.runtime, name);
   if (!persona) return unknownPersona(context, name);
 
   const state = persona.getState();
   const config = state.config;
   const parameterLines = describeParameters(context, persona);
+  const template = context.runtime.agentTemplate(
+    persona.getParams()?.persona ?? state.name
+  );
   const verified = config.constraints.filter((c) => c.contract !== null);
   const guidance = config.constraints.filter((c) => c.contract === null);
   const capabilities = persona.describeCapabilities();
@@ -437,7 +481,12 @@ function explain(
   const decidesFor = context.runtime.approvalPinnedBy(state.name);
 
   const lines = [
-    `${state.name} — ${config.intent || '(no intent declared)'}`,
+    `${state.name} — ${config.intent ? shownText(config.intent) : '(no intent declared)'}`,
+    ...(template !== null
+      ? [
+          `  agent of:    ${template} — its slots fixed when the host instantiated it, its permissions exactly the template's (ADR-044)`,
+        ]
+      : []),
     ...parameterLines,
     `  active:      ${state.active}`,
     // The level and the autonomous mode (ADR-030): an operator must see that
@@ -523,24 +572,31 @@ function explain(
           ...capabilityProvenanceLines(capabilities.implementations),
         ]
       : []),
+    ...retrievalLines(
+      config.retrieval,
+      capabilities.rounds,
+      capabilities.offered
+    ),
     ...accessLines(config.access, capabilities.declared.length > 0),
     ...approvalLines(config.approvals, decidesFor),
     ...sessionLines(persona.sessionSettings()),
+    ...confidencePolicyLines(persona.confidencePolicies()),
     ...(verified.length > 0
       ? [
           '  constraints that are checked:',
           ...verified.map(
             (c) =>
-              `    ✓ ${c.text} (${c.contract})${origin(c.from, config.inheritedFrom, config.composedFrom)}`
+              `    ✓ ${shownText(c.text)} (${c.contract})${origin(c.from, config.inheritedFrom, config.composedFrom)}`
           ),
         ]
       : []),
+    ...comparisonLines(config.comparisons, config),
     ...(guidance.length > 0
       ? [
           '  constraints that are only instructions to the model:',
           ...guidance.map(
             (c) =>
-              `    · ${c.text}${origin(c.from, config.inheritedFrom, config.composedFrom)}`
+              `    · ${shownText(c.text)}${origin(c.from, config.inheritedFrom, config.composedFrom)}`
           ),
         ]
       : []),
@@ -560,6 +616,13 @@ function explain(
     verified: config.verify.map((v) => v.name),
     checkedConstraints: verified.length,
     unverifiedConstraints: guidance.length,
+    comparisons: config.comparisons.map((comparison) => ({
+      rule: describeComparison(comparison),
+      skill: comparison.skill,
+      via: comparison.via,
+      applied: true,
+      holdsNow: configuredViolation([comparison], config) === null,
+    })),
     composedFrom: [...config.composedFrom],
     inheritedFrom: [...config.inheritedFrom],
     accessRules: describeAccessSurface(config.access).length,
@@ -577,6 +640,40 @@ function explain(
     decidesApprovalsFor: [...decidesFor],
     session: sessionData(persona.sessionSettings()),
   });
+}
+
+/**
+ * The comparisons the persona runs under (ADR-046 D8): its own, its
+ * ancestors', and each skill's precondition on it, with the skill and the
+ * path that attached it. Applied: the persona was built only because each
+ * held, and no `configure`, carried session setting or restore may break one.
+ * None reaches the prompt — a precondition is not model guidance.
+ */
+function comparisonLines(
+  comparisons: readonly ComparisonConstraint[],
+  config: object
+): string[] {
+  if (comparisons.length === 0) return [];
+  const values = config as Readonly<Record<string, unknown>>;
+  return [
+    '  compared at load and at every change:',
+    ...comparisons.map((comparison) => {
+      const key = comparableSetting(comparison.field)?.configKey;
+      const now =
+        key === undefined
+          ? ''
+          : `; now ${typeof values[key] === 'string' ? JSON.stringify(values[key]) : String(values[key])}`;
+      const source =
+        comparison.skill === null
+          ? attachmentPath(comparison)
+          : `precondition of the ${comparison.skill} skill, through ${attachmentPath(comparison)}`;
+      const holds =
+        key === undefined || configuredViolation([comparison], values) === null;
+      return holds
+        ? `    ✓ ${describeComparison(comparison)} — ${source} — applied${now}`
+        : `    ⚠ ${describeComparison(comparison)} — ${source} — the declared value is not a constant and was not verified (E_SEMANTIC_014); enforced on every value set at run time${now}`;
+    }),
+  ];
 }
 
 /**
@@ -615,6 +712,24 @@ function approvalLines(
  * caches (ADR-020) — every declared layer named, and the ones that cost
  * reproducibility or fabricate text said to (decision D14 of 2026-10-18).
  */
+/** `on_low_confidence` and `calibration` (ADR-067 D10, D11), as explain says them. */
+function confidencePolicyLines(
+  policies: ReturnType<PersonaInstance['confidencePolicies']>
+): string[] {
+  return [
+    ...(policies.escalation !== null
+      ? [
+          `  on low confidence: escalate to ${policies.escalation.target} below ${(policies.escalation.thresholdBp / 10_000).toFixed(2)} — measured or calibrated only; an estimate decides nothing; the draft is never returned`,
+        ]
+      : []),
+    ...(policies.calibration !== null
+      ? [
+          `  calibration: ${policies.calibration.path} — measured confidence only, pinned`,
+        ]
+      : []),
+  ];
+}
+
 function sessionLines(settings: PersonaSessionSettings | null): string[] {
   if (settings === null) return [];
   const { memory, share, cache } = settings;
@@ -662,7 +777,7 @@ function sessionLines(settings: PersonaSessionSettings | null): string[] {
       : []),
     ...(cache !== null
       ? [
-          `  cache:       exact requests only, ${durationText(cache.ttl)} — a hit is announced, never counted as a model call`,
+          `  cache:       ${describeCache(cache)}, ${durationText(cache.ttl)} — a hit is announced, never counted as a model call`,
         ]
       : []),
   ];
@@ -687,7 +802,18 @@ function sessionData(settings: PersonaSessionSettings | null): unknown {
             encrypted: !settings.memory.store.plaintext,
           },
     share: settings.share,
-    cache: settings.cache === null ? null : durationText(settings.cache.ttl),
+    cache:
+      settings.cache === null
+        ? null
+        : {
+            mode: settings.cache.mode,
+            ttl: durationText(settings.cache.ttl),
+            ...(settings.cache.equivalence !== null && {
+              fold: [...settings.cache.equivalence.fold],
+              ignore: [...settings.cache.equivalence.ignore],
+              synonyms: settings.cache.equivalence.synonyms.map((g) => [...g]),
+            }),
+          },
   };
 }
 
@@ -862,6 +988,79 @@ function booleanValue(command: AST.ObservabilityCommand): boolean | null {
   return null;
 }
 
+/**
+ * `explain E` for an experiment (ADR-067 D6): its arms and their shares, how
+ * a caller is assigned, and every router that can select it — each of which
+ * refuses a call without a caller whenever it does. Never a caller's arm:
+ * no caller is part of the program.
+ */
+function explainExperiment(
+  context: CommandContext,
+  name: string
+): CommandResult {
+  const declaration = context.runtime.getExperiment(name)!;
+  const plan = readExperiment(declaration).plan;
+  const routers = context.runtime
+    .getRouterNames()
+    .filter((router) =>
+      routerTargets(context.runtime.getRouter(router)!).includes(name)
+    );
+  const arms = plan?.arms ?? [];
+  const lines = [
+    `${name} — experiment — applied`,
+    `  assign by:   the authenticated caller — SHA-256 of name, seed and caller; the same caller always gets the same arm`,
+    `  seed:        ${plan === null ? '(refused)' : JSON.stringify(plan.seed)} — changing it reassigns everyone`,
+    ...arms.map(
+      (arm) =>
+        `  arm:         ${arm.name} → ${personaReferenceName(arm.target)} ${shareText(arm.bp)}`
+    ),
+    '  no caller:   refused before any model is called — never a default arm',
+    ...routers.map(
+      (router) =>
+        `  routed by:   ${router} — refuses a call without a caller whenever it selects ${name}`
+    ),
+    '  confers:     nothing — each arm runs with its own contract, tools and capabilities',
+  ];
+  return noop(lines.join('\n'), {
+    experiment: name,
+    seed: plan?.seed ?? null,
+    arms: arms.map((arm) => ({
+      name: arm.name,
+      target: personaReferenceName(arm.target),
+      share: shareText(arm.bp),
+    })),
+    routedBy: routers,
+  });
+}
+
+/**
+ * `explain T` for a template (ADR-044 D7, D12): applied — its family, each
+ * slot with its shape and bound, and what is decided at compile time and
+ * what is not. No agent's value is shown: none is part of the program.
+ */
+function explainTemplate(context: CommandContext, name: string): CommandResult {
+  const template = context.runtime.getTemplate(name)!;
+  const risk = context.runtime.getRisk(name);
+  const lines = [
+    `${name} — template, instantiated by the host — applied`,
+    `  family:      ${template.family ?? '(no intent declared)'}`,
+    ...template.slots.map(
+      (slot) =>
+        `  slot:        ${slot.name}: ${slot.shape}, ≤ ${slot.max} chars${slot.shape === 'Name' ? `, ≤ ${SLOT_LIMITS.maxNameWords} words` : ''} — filled once per agent, never in the file`
+    ),
+    ...(risk !== null
+      ? [`  risk:        ${risk.level} — every agent of it runs at this level`]
+      : []),
+    '  decided at compile time: the shape and length bound of every prompt of the family, and every permission — tools, capabilities, access, approvals, contract, risk, provider — the same for every agent',
+    "  not decided at compile time: the exact words the host places in each hole. A value cannot widen an agent's permissions; it can steer the model within them — bounded, not injection-proof (ADR-044 D7)",
+  ];
+  return noop(lines.join('\n'), {
+    template: name,
+    slots: template.slots,
+    family: template.family,
+  });
+}
+
 /** How many variant keys `explain` lists before it says how many more. */
 const VARIANT_DISPLAY_LIMIT = 8;
 
@@ -917,4 +1116,17 @@ function unknownPersona(context: CommandContext, name: string): CommandResult {
       ? `Loaded personas: ${names.join(', ')}`
       : 'No persona is loaded'
   );
+}
+
+/** The longest prompt text `explain` prints whole (ADR-066 D7). */
+const EXPLAIN_TEXT_CHARS = 200;
+
+/**
+ * A prompt text as `explain` shows it: whole when short, else its first
+ * characters and its length — a text read from a file may be 256 KiB, and
+ * `explain` says where it comes from on the constants line.
+ */
+function shownText(text: string): string {
+  if (text.length <= EXPLAIN_TEXT_CHARS) return text;
+  return `${text.slice(0, EXPLAIN_TEXT_CHARS).replace(/\s+\S*$/, '')}… (${text.length} characters)`;
 }

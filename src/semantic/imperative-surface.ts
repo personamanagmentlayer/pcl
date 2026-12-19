@@ -212,6 +212,31 @@ const VARIABLE_REASON =
 const VARIABLE_FIX =
   'Write `const Name = …`: PCL names a value, it never reassigns one (ADR-042). Read it as `${Name}` in a template, or as `Name` where a value is written';
 
+/** The E_SEMANTIC_063 words for a refusal, whichever phase found it. */
+export function imperativeRefusalText(refusal: ImperativeRefusal): string {
+  return refusal.kind === 'variable'
+    ? `'${refusal.construct}' declares a reassignable variable, and ${refusal.reason}`
+    : `'${refusal.construct}' is not part of PCL: ${refusal.reason}`;
+}
+
+/**
+ * A word that opens no statement the grammar keeps — an `else` with no `if`
+ * before it, a `switch (…) { … }` — refused by the parser, the only phase
+ * that sees it, with the words the analyzer gives an `if`.
+ */
+export function orphanControlRefusal(
+  word: 'else' | 'switch',
+  span: Span
+): ImperativeRefusal {
+  return {
+    kind: 'construct',
+    construct: word,
+    reason: STEP,
+    replacement: STEP_FIX,
+    span,
+  };
+}
+
 /**
  * The refusal a node receives, or null when the node is accepted.
  */

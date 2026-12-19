@@ -493,15 +493,14 @@ Validation complete: 2 valid, 1 invalid
 Once you've imported skills, use them in your personas:
 
 ```pcl
-persona PYTHON_DEVELOPER {
+// Installed into the project first: `pcl skill install python-expert` writes
+// .claude/skills/python-expert/SKILL.md, which the loader reads (ADR-053).
+skill PythonExpert from "python-expert"
+skill Testing from "./skills/testing/SKILL.md"   // a path relative to this file
+
+persona PYTHON_DEVELOPER requires(PythonExpert, Testing) {
   name: "Python Developer"
   version: "1.0.0"
-
-  // Load Claude Code skill
-  skills: [
-    "@claude-code/python-expert",  // From ~/.claude/skills/
-    "@pcl/skills/testing"          // From PCL standard library
-  ]
 
   // Settings are top-level properties, and the intent opens the system
   // prompt (there is no `config:` and no `prompts:` — E_SEMANTIC_138).

@@ -18,6 +18,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { PERSONA_TIERS } from '../types';
 import type { EvalCase, EvalSuite } from './harness';
+import { readSourceText } from '../loader/project-file';
 
 const turnSchema = z
   .object({
@@ -47,6 +48,16 @@ const turnSchema = z
       })
       .strict()
       .optional(),
+    // Token log-probabilities the turn's answer is measured from (ADR-052).
+    logprobs: z.array(z.number().finite().max(0)).min(1).optional(),
+  })
+  .strict();
+
+/** A host confidence declaration (`RuntimeConfig.confidence`, ADR-052). */
+const confidenceOverrideSchema = z
+  .object({
+    value: z.number().min(0).max(1),
+    mode: z.enum(['fallback', 'force']).optional(),
   })
   .strict();
 
@@ -74,7 +85,17 @@ const caseSchema = z
     name: z.string().min(1),
     file: z.string().min(1).optional(),
     source: z.string().optional(),
-    workflow: z.string().min(1),
+    workflow: z.string().min(1).optional(),
+    // A template case (ADR-044 D10): its agent's slots are required — a
+    // template has no agent without them, and the runtime validates each.
+    template: z
+      .object({
+        name: z.string().min(1),
+        agent: z.string().min(1).optional(),
+        slots: z.record(z.unknown()),
+      })
+      .strict()
+      .optional(),
     input: z.unknown(),
     script: z.record(z.array(turnSchema)),
     verifiers: z
@@ -131,11 +152,41 @@ const caseSchema = z
       )
       .optional(),
     simulatePromptCache: z.boolean().optional(),
+    // The caller the case runs as (ADR-066 R1, ADR-067 D6): an identity,
+    // bounded like a live call's.
+    caller: z.string().min(1).max(1024).optional(),
+    // Scripted approval decisions (ADR-031 §5), consumed in the order the
+    // approvals are asked. A fixture, never a human: journalled as
+    // `decider: "scripted"`, `attestation: "scripted-fixture"`.
+    approvals: z
+      .array(
+        z
+          .object({
+            verdict: z.enum(['approved', 'refused']),
+            kind: z.enum(['capability', 'rule', 'handover', 'step']).optional(),
+            target: z.string().min(1).optional(),
+          })
+          .strict()
+      )
+      .min(1)
+      .optional(),
+    // What the replay's runtime declares as confidence (ADR-052): by
+    // provider name (`scripted`), or for all.
+    confidence: z
+      .object({
+        providers: z.record(confidenceOverrideSchema).optional(),
+        all: confidenceOverrideSchema.optional(),
+      })
+      .strict()
+      .optional(),
     expect: expectationsSchema,
   })
   .strict()
   .refine((c) => (c.file === undefined) !== (c.source === undefined), {
     message: 'each case needs exactly one of "file" or "source"',
+  })
+  .refine((c) => (c.workflow === undefined) !== (c.template === undefined), {
+    message: 'each case needs exactly one of "workflow" or "template"',
   });
 
 const suiteSchema = z
@@ -186,7 +237,7 @@ export async function parseEvalSuite(
     let projectDir = root;
     if (file !== undefined) {
       const resolved = await resolveInside(root, file);
-      text = await readFile(resolved, 'utf8');
+      text = readSourceText(resolved);
       sourceName = file;
       projectDir = dirname(resolved);
     }

@@ -340,6 +340,42 @@ export function ownApproval(decl: AST.PersonaDeclaration): {
 }
 
 /**
+ * The block defaults of a persona's own `approval { }` that no entry reads
+ * (`E_SEMANTIC_164`, a warning): a block decider when every entry names its
+ * own, a `default within` when every entry has its own `within`. Only the
+ * block's own entries ever inherit them — an ancestor's entries arrive
+ * resolved, and a descendant's block has its own defaults — so the question
+ * is local to the block. A block with no entry is the same case: there is
+ * nothing to inherit them.
+ */
+export function unusedApprovalDefaults(
+  decl: AST.PersonaDeclaration
+): readonly {
+  readonly what: 'decider' | 'within';
+  readonly span: Span;
+}[] {
+  const block = decl.body.members.find(
+    (member): member is AST.PersonaApprovalDeclaration =>
+      member.kind === 'PersonaApprovalDeclaration'
+  );
+  if (block === undefined) return [];
+  const unused: { what: 'decider' | 'within'; span: Span }[] = [];
+  if (
+    block.decider !== null &&
+    block.entries.every((entry) => entry.decider !== null)
+  ) {
+    unused.push({ what: 'decider', span: block.decider.span });
+  }
+  if (
+    block.defaultWithin !== null &&
+    block.entries.every((entry) => entry.within !== null)
+  ) {
+    unused.push({ what: 'within', span: block.defaultWithin.span });
+  }
+  return unused;
+}
+
+/**
  * What a workflow `approval("reason", within, <decider>)` step means nothing
  * as written — read once for the analyzer and for the runtime's load check, so
  * an AST that skipped analysis is refused for the same reasons. Whether a

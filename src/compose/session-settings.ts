@@ -18,7 +18,23 @@
  */
 
 import type * as AST from '../ast';
-import { durationToMs, type Span } from '../types';
+import {
+  CACHE_EQUIVALENCE_LIMITS,
+  CACHE_FOLD_RULES,
+  CACHE_NEGATIONS,
+  durationToMs,
+  type CacheFoldRule,
+  type Span,
+} from '../types';
+
+/** What `cache: equivalent(…)` declares two prompts may differ by (ADR-067 D8). */
+export interface EquivalenceSettings {
+  readonly fold: readonly CacheFoldRule[];
+  /** Whole words removed; lower case when `fold` holds `case`. */
+  readonly ignore: readonly string[];
+  /** Each group's first member is the one the others are replaced by. */
+  readonly synonyms: readonly (readonly string[])[];
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 //                                  THE MODEL
@@ -70,10 +86,18 @@ export interface ShareSettings {
   readonly retainMs: number | null;
 }
 
-/** `cache: exact(ttl: 10m)` — exact replay only (ADR-020 D9, D15). */
+/**
+ * `cache: exact(ttl: 10m)` — the same request only (ADR-020 D9, D15) — or
+ * `cache: equivalent(ttl: 10m, fold: […], ignore: […], synonyms: […])`: the
+ * same request up to the equivalence the file declares (ADR-067 D8). Never a
+ * similarity score.
+ */
 export interface CacheSettings {
+  readonly mode: 'exact' | 'equivalent';
   readonly ttl: AST.DurationLiteral;
   readonly ttlMs: number;
+  /** Null under `exact`. */
+  readonly equivalence: EquivalenceSettings | null;
 }
 
 export interface SessionSettingsProblem {
@@ -87,6 +111,7 @@ export interface SessionSettingsProblem {
     | 'memory'
     | 'share'
     | 'cache'
+    | 'cache-unsafe'
     | 'nondeterministic'
     | 'plaintext';
   readonly span: Span;
@@ -118,6 +143,15 @@ export const SESSION_SETTING_LIMITS = {
  * decision D13): a reserved name, so no declared capability can shadow it.
  */
 export const SHARE_KNOWLEDGE_TOOL = 'share_knowledge';
+
+/**
+ * Whether `share { }` offers `share_knowledge`: only when it publishes. Asked
+ * by the runtime that registers the tool and by the prompt target that names
+ * it, so the two cannot disagree (ADR-045 D5).
+ */
+export function offersShareTool(share: ShareSettings | null): boolean {
+  return share !== null && share.publish.length > 0;
+}
 
 /** The default view of a persona that declares no `memory { }` (D11). */
 export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
@@ -562,29 +596,248 @@ function readCache(
   if (value.kind === 'SettingCall' && value.name === 'similar') {
     return bad(
       value.span,
-      'a cache replays exact requests only: similarity was removed (ADR-020 D9)',
-      'cache: exact(ttl: 10m) — a similar request is a different request'
+      'a cache never replays by similarity: a threshold replays the answer written for a request that differs by one word (ADR-020 D9, ADR-067 D8)',
+      'cache: exact(ttl: 10m), or cache: equivalent(ttl: 10m, fold: [case, space]) for an equivalence the file declares'
     );
   }
-  if (value.kind !== 'SettingCall' || value.name !== 'exact') {
-    return bad(value.span, 'cache is exact(ttl: d)', 'cache: exact(ttl: 10m)');
-  }
-  const ttlArg = value.arguments.find((a) => a.name === 'ttl');
-  const ttl = ttlArg ? durationOf(ttlArg.value) : null;
-  const { min, max } = SESSION_SETTING_LIMITS.ttlMs;
   if (
-    ttl === null ||
-    value.arguments.length !== 1 ||
-    durationToMs(ttl) < min ||
-    durationToMs(ttl) > max
+    value.kind !== 'SettingCall' ||
+    (value.name !== 'exact' && value.name !== 'equivalent')
   ) {
     return bad(
       value.span,
-      'cache: exact(…) takes one ttl, a duration from 1s to 24h',
+      'cache is exact(ttl: d) or equivalent(ttl: d, …)',
       'cache: exact(ttl: 10m)'
     );
   }
-  return { ttl, ttlMs: durationToMs(ttl) };
+  const mode = value.name;
+  const ttlArg = value.arguments.find((a) => a.name === 'ttl');
+  const ttl = ttlArg ? durationOf(ttlArg.value) : null;
+  const { min, max } = SESSION_SETTING_LIMITS.ttlMs;
+  if (ttl === null || durationToMs(ttl) < min || durationToMs(ttl) > max) {
+    return bad(
+      ttlArg?.span ?? value.span,
+      `cache: ${mode}(…) takes a ttl, a duration from 1s to 24h`,
+      `cache: ${mode}(ttl: 10m${mode === 'equivalent' ? ', fold: [case]' : ''})`
+    );
+  }
+  if (mode === 'exact') {
+    if (value.arguments.length !== 1) {
+      return bad(
+        value.span,
+        'cache: exact(…) takes one ttl and nothing else',
+        'cache: exact(ttl: 10m)'
+      );
+    }
+    return { mode, ttl, ttlMs: durationToMs(ttl), equivalence: null };
+  }
+  const equivalence = readEquivalence(value, problems);
+  return equivalence === null
+    ? null
+    : { mode, ttl, ttlMs: durationToMs(ttl), equivalence };
+}
+
+/**
+ * The arguments of `cache: equivalent(…)` beyond `ttl` (ADR-067 D8): `fold`
+ * a list of closed words, `ignore` a list of strings, `synonyms` a list of
+ * lists of strings. A word written bare where a string is expected is
+ * refused rather than read — `ignore: [5m]` would otherwise be a duration.
+ */
+function readEquivalence(
+  call: AST.SettingCall,
+  problems: SessionSettingsProblem[]
+): EquivalenceSettings | null {
+  const fail = (span: Span, message: string, fix: string): null => {
+    problems.push({ kind: 'cache', span, message, fix });
+    return null;
+  };
+  const unsafe = (span: Span, message: string, fix: string): null => {
+    problems.push({ kind: 'cache-unsafe', span, message, fix });
+    return null;
+  };
+  const seen = new Set<string>();
+  let fold: CacheFoldRule[] = [];
+  let ignore: string[] = [];
+  let synonyms: string[][] = [];
+  const limits = CACHE_EQUIVALENCE_LIMITS;
+
+  for (const arg of call.arguments) {
+    if (arg.name === 'ttl') continue;
+    if (
+      arg.name === null ||
+      !['fold', 'ignore', 'synonyms'].includes(arg.name)
+    ) {
+      return fail(
+        arg.span,
+        'cache: equivalent(…) takes ttl, fold, ignore and synonyms, each named',
+        'cache: equivalent(ttl: 10m, fold: [case, space], ignore: ["the"], synonyms: [["summarize", "sum up"]])'
+      );
+    }
+    if (seen.has(arg.name)) {
+      return fail(
+        arg.span,
+        `cache: equivalent(…) declares ${arg.name} twice`,
+        `Write ${arg.name} once`
+      );
+    }
+    seen.add(arg.name);
+    if (arg.value.kind !== 'SettingList') {
+      return fail(
+        arg.value.span,
+        `${arg.name} is a list`,
+        arg.name === 'fold'
+          ? 'fold: [case, space]'
+          : arg.name === 'ignore'
+            ? 'ignore: ["the"]'
+            : 'synonyms: [["summarize", "sum up"]]'
+      );
+    }
+    const items = arg.value.items;
+    if (arg.name === 'fold') {
+      for (const item of items) {
+        if (
+          item.kind !== 'SettingWord' ||
+          !(CACHE_FOLD_RULES as readonly string[]).includes(item.name)
+        ) {
+          return fail(
+            item.span,
+            `fold is a list of ${CACHE_FOLD_RULES.join(', ')}`,
+            'fold: [case, space, politeness, terminal, width]'
+          );
+        }
+        if (fold.includes(item.name as CacheFoldRule)) {
+          return fail(
+            item.span,
+            `fold names ${item.name} twice`,
+            'Write each rule once'
+          );
+        }
+        fold.push(item.name as CacheFoldRule);
+      }
+    } else if (arg.name === 'ignore') {
+      if (items.length > limits.ignore) {
+        return fail(
+          arg.value.span,
+          `ignore holds at most ${limits.ignore} words`,
+          'Declare fewer words'
+        );
+      }
+      for (const item of items) {
+        const word = declaredWord(item, false);
+        if (typeof word !== 'string') return fail(item.span, word.message, word.fix);
+        ignore.push(word);
+      }
+    } else {
+      if (items.length > limits.synonymGroups) {
+        return fail(
+          arg.value.span,
+          `synonyms holds at most ${limits.synonymGroups} groups`,
+          'Declare fewer groups'
+        );
+      }
+      for (const group of items) {
+        if (
+          group.kind !== 'SettingList' ||
+          group.items.length < 2 ||
+          group.items.length > limits.groupSize
+        ) {
+          return fail(
+            group.span,
+            `a synonyms group is a list of 2 to ${limits.groupSize} strings`,
+            'synonyms: [["summarize", "sum up"]]'
+          );
+        }
+        const members: string[] = [];
+        for (const item of group.items) {
+          const phrase = declaredWord(item, true);
+          if (typeof phrase !== 'string') {
+            return fail(item.span, phrase.message, phrase.fix);
+          }
+          members.push(phrase);
+        }
+        synonyms.push(members);
+      }
+    }
+  }
+
+  if (fold.length === 0 && ignore.length === 0 && synonyms.length === 0) {
+    return fail(
+      call.span,
+      'cache: equivalent(…) declares no equivalence: with no fold, ignore or synonyms it is cache: exact',
+      'cache: exact(ttl: 10m), or declare what two prompts may differ by: fold: [case, space]'
+    );
+  }
+
+  const caseless = fold.includes('case');
+  const normal = (text: string): string =>
+    caseless ? text.toLowerCase() : text;
+  ignore = ignore.map(normal);
+  synonyms = synonyms.map((group) => group.map(normal));
+
+  // A word belongs to one place: one group, or ignored — a partition, so the
+  // replacement of each word is one, whatever order the groups are read in.
+  const placed = new Set<string>();
+  for (const word of [...ignore, ...synonyms.flat()]) {
+    if (placed.has(word)) {
+      return fail(
+        call.span,
+        `"${word}" is declared twice across ignore and synonyms`,
+        'Each word goes in one group, or in ignore — never both, never twice'
+      );
+    }
+    placed.add(word);
+  }
+
+  for (const word of [...ignore, ...synonyms.flat()]) {
+    const negation = word
+      .toLowerCase()
+      .split(' ')
+      .find(
+        (part) =>
+          (CACHE_NEGATIONS as readonly string[]).includes(part) ||
+          /n['’]t$/.test(part)
+      );
+    if (negation !== undefined) {
+      return unsafe(
+        call.span,
+        `"${word}" holds the negation "${negation}": ignoring it, or making it interchangeable, replays the answer to a request for its opposite`,
+        'Remove the negation from ignore and synonyms'
+      );
+    }
+  }
+
+  fold = CACHE_FOLD_RULES.filter((rule) => fold.includes(rule));
+  return { fold, ignore, synonyms };
+}
+
+/** A declared word or phrase, or why it is refused. */
+function declaredWord(
+  item: AST.SettingValue,
+  phrase: boolean
+): string | { readonly message: string; readonly fix: string } {
+  if (item.kind !== 'SettingString') {
+    return {
+      message: 'a declared word is a string',
+      fix: 'Quote it: ignore: ["the"]',
+    };
+  }
+  const text = item.value.normalize('NFC');
+  const words = text.split(' ');
+  const shape = /^[\p{L}\p{N}_'’-]+$/u;
+  if (
+    text.length === 0 ||
+    text.length > CACHE_EQUIVALENCE_LIMITS.wordChars ||
+    !words.every((word) => shape.test(word)) ||
+    (!phrase && words.length !== 1)
+  ) {
+    return {
+      message: phrase
+        ? `a synonym is one to several words of letters, digits, _, ' or -, separated by one space, at most ${CACHE_EQUIVALENCE_LIMITS.wordChars} characters`
+        : `an ignored word is one word of letters, digits, _, ' or -, at most ${CACHE_EQUIVALENCE_LIMITS.wordChars} characters`,
+      fix: phrase ? 'synonyms: [["summarize", "sum up"]]' : 'ignore: ["the"]',
+    };
+  }
+  return text;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -599,8 +852,13 @@ function readCache(
 export function wideningOf(
   parent: SessionSettings,
   child: SessionSettings
-): readonly { readonly kind: 'memory' | 'share'; readonly message: string }[] {
-  const found: { kind: 'memory' | 'share'; message: string }[] = [];
+): readonly {
+  readonly kind: 'memory' | 'share' | 'cache';
+  readonly message: string;
+}[] {
+  const found: { kind: 'memory' | 'share' | 'cache'; message: string }[] = [];
+  const cache = cacheWidening(parent.cache, child.cache);
+  if (cache !== null) found.push({ kind: 'cache', message: cache });
   const parentMemory = parent.memory ?? DEFAULT_MEMORY_SETTINGS;
   if (child.memory !== null) {
     if (parentMemory.see === 'own' && child.memory.see === 'session') {
@@ -645,6 +903,77 @@ export function wideningOf(
     }
   }
   return found;
+}
+
+/**
+ * What a cache replays, in words — the one description `pcl explain` and the
+ * targets print, so the two cannot disagree (ADR-067 D8). Names every
+ * declared rule and word: a reader decides from it whether two requests the
+ * persona will treat as one are really one.
+ */
+export function describeCache(cache: CacheSettings): string {
+  if (cache.equivalence === null) return 'exact requests only';
+  const { fold, ignore, synonyms } = cache.equivalence;
+  const parts = [
+    ...(fold.length > 0 ? [`fold ${fold.join(', ')}`] : []),
+    ...(ignore.length > 0
+      ? [`ignore ${ignore.map((w) => `"${w}"`).join(', ')}`]
+      : []),
+    ...synonyms.map(
+      (group) => `${group.map((w) => `"${w}"`).join(' = ')}`
+    ),
+  ];
+  return `requests equivalent up to ${parts.join('; ')} — never by similarity`;
+}
+
+/**
+ * Why a child's cache replays more than its parent's, or null (ADR-067 D8,
+ * decision U6): a child only narrows. A longer ttl, an equivalence its
+ * parent does not declare, a fold rule, an ignored word or a synonym its
+ * parent does not have — each lets a request the parent would have sent to
+ * the model be answered from memory.
+ *
+ * A parent with no cache lets a child declare `exact`, as before this
+ * decision: the same request, answered again. Not `equivalent`, which
+ * answers requests the parent never treats as one.
+ */
+export function cacheWidening(
+  parent: CacheSettings | null,
+  child: CacheSettings | null
+): string | null {
+  if (child === null) return null;
+  if (parent === null) {
+    return child.mode === 'equivalent'
+      ? 'declares cache: equivalent(…), and its parent caches nothing: a child only narrows what its parent replays'
+      : null;
+  }
+  if (child.ttlMs > parent.ttlMs) {
+    return 'keeps cached answers longer than its parent (a longer ttl)';
+  }
+  if (child.mode === 'exact') return null;
+  if (parent.mode === 'exact') {
+    return 'declares cache: equivalent(…) under a parent that caches exact requests only';
+  }
+  const p = parent.equivalence!;
+  const c = child.equivalence!;
+  const extraFold = c.fold.filter((rule) => !p.fold.includes(rule));
+  if (extraFold.length > 0) {
+    return `folds ${extraFold.join(', ')}, which its parent does not`;
+  }
+  const extraIgnore = c.ignore.filter((word) => !p.ignore.includes(word));
+  if (extraIgnore.length > 0) {
+    return `ignores ${extraIgnore.map((w) => `"${w}"`).join(', ')}, which its parent does not`;
+  }
+  const wider = c.synonyms.find(
+    (group) =>
+      !p.synonyms.some((parentGroup) =>
+        group.every((word) => parentGroup.includes(word))
+      )
+  );
+  if (wider !== undefined) {
+    return `makes ${wider.map((w) => `"${w}"`).join(', ')} synonyms, which no group of its parent holds together`;
+  }
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

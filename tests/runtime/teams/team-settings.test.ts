@@ -19,12 +19,12 @@ import type * as AST from '../../../src/ast';
 import {
   generateJSON,
   generateMarkdown,
-  generateTeamPrompt,
   generateTypeScript,
   generateYAML,
 } from '../../../src/codegen';
 import { parseSource } from '../../../src/loader';
 import { parse } from '../../../src/parser';
+import { MockProvider } from '../../../src/runtime/providers/mock';
 import {
   createRuntime,
   type Message,
@@ -64,6 +64,7 @@ const MESSAGE: Message = {
 
 function loaded(source: string) {
   const runtime = createRuntime();
+  runtime.setDefaultProvider(new MockProvider());
   runtime.load(programOf(source));
   const members = ['A', 'B'].map((name) => {
     const persona = runtime.getPersona(name)!;
@@ -71,7 +72,7 @@ function loaded(source: string) {
       id: name,
       personaId: name,
       content: `${name} answer`,
-      confidence: 0.5,
+      confidence: { value: 0.5, source: 'override', basis: 'test' },
       metadata: {},
       timestamp: new Date(),
     });
@@ -222,23 +223,10 @@ describe('topic and timeout in every target', () => {
     expect(emitted).toContain('topic: TConfig.topic,');
   });
 
-  it('Markdown and the team prompt name them', () => {
+  it('Markdown names them', () => {
     const markdown = generateMarkdown(program);
     expect(markdown).toContain('**Debate topic:** the plan: v2');
     expect(markdown).toContain('**Member timeout:** 45s per attempt');
-    const declaration = program.statements.find(
-      (s): s is AST.TeamDeclaration => s.kind === 'TeamDeclaration'
-    )!;
-    const personas = new Map(
-      program.statements
-        .filter(
-          (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration'
-        )
-        .map((p) => [p.id.name, p])
-    );
-    expect(generateTeamPrompt(declaration, personas)).toContain(
-      'Debate Topic: the plan: v2'
-    );
   });
 
   it.each([

@@ -88,6 +88,11 @@ export function enumMemberCompletions(
     label: member.name.name,
     kind: CompletionItemKind.EnumMember,
     detail: `${written}.${member.name.name} = ${valueSource(member)}`,
+    // `completionItem/resolve` recomputes the full declaration shown in
+    // `enumHover` from these two values (ADR-041 A8's rule needs `offset` to
+    // pick the right scope), rather than carrying the markdown for every
+    // member of every visible enum on every keystroke.
+    data: { kind: 'enum-member', written, offset },
   }));
 }
 

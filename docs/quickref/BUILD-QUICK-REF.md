@@ -10,7 +10,7 @@ pcl init [name] [--force] [--description <text>] [--author <name>] [--license <i
 pcl build [--target <target>] [--config <path>] [--watch] [--verbose]
 
 # Install dependencies
-pcl install [packages...] [--save] [--save-dev] [--production] [--verbose]
+pcl install [packages...] [--save] [--save-dev] [--production] [--update] [--verbose]
 ```
 
 ## Quick Start
@@ -113,21 +113,24 @@ my-project/
 ### Init Options
 
 - `--force` - Overwrite existing pcl.json
-- `--verbose` - Show detailed output
+- `--description <text>`, `--author <name>`, `--license <id>` - set the matching `pcl.json` fields
+
+`pcl init` takes no `--verbose` (refused with exit code 2 if passed) — verified 2026-12-18.
 
 ### Build Options
 
-- `--target <target>` - Build target (prompt, json, typescript, etc.)
+- `--target <target>` / `-t` - Build target: `prompt`, `json`, `yaml`, `typescript` or `markdown` (default: `pcl.json`'s `build.targets`)
 - `--config <path>` - Path to pcl.json
 - `--watch` - Watch for changes
-- `--verbose` - Show detailed output
+- `--verbose` / `-v` - Show detailed output
 
 ### Install Options
 
 - `--save` - Save to dependencies
 - `--save-dev` - Save to devDependencies
 - `--production` - Skip devDependencies
-- `--verbose` - Show detailed output
+- `--update` - re-resolve every dependency against the registry and rewrite the lock, instead of installing what it already locks
+- `--verbose` / `-v` - Show detailed output
 
 ## Troubleshooting
 

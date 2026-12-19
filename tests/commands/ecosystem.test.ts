@@ -43,7 +43,10 @@ async function build(source = PROGRAM, withRegistry = false) {
   if (withRegistry) {
     const backend = new MemoryBackend();
     await backend.connect();
-    registry = new RegistryManager({ backend });
+    registry = new RegistryManager({
+      principal: { id: 'test:operator', admin: true },
+      backend,
+    });
   }
 
   const runtime = createRuntime(registry ? { registry } : {});

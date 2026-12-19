@@ -40,6 +40,24 @@ export abstract class BaseProvider implements Provider {
       ...config,
     };
 
+    const { maxRetries, retryDelay } = this.config;
+    if (
+      maxRetries !== undefined &&
+      (!Number.isInteger(maxRetries) || maxRetries < 0)
+    ) {
+      throw new RangeError(
+        `Provider ${this.name}: maxRetries must be a non-negative integer`
+      );
+    }
+    if (
+      retryDelay !== undefined &&
+      (!Number.isFinite(retryDelay) || retryDelay < 0)
+    ) {
+      throw new RangeError(
+        `Provider ${this.name}: retryDelay must be a non-negative number`
+      );
+    }
+
     // Validate required config
     this.validateConfig(this.config);
 
@@ -115,7 +133,19 @@ export abstract class BaseProvider implements Provider {
     this.assertInitialized();
     this.validateRequest(request);
 
-    yield* this.doStream(request);
+    // Fail closed: a body that ends before its final chunk cannot be told
+    // apart from a truncated answer, so it is an error, not a short success.
+    let finished = false;
+    for await (const chunk of this.doStream(request)) {
+      if (finished) continue;
+      if (chunk.done) finished = true;
+      yield chunk;
+    }
+    if (!finished) {
+      throw new Error(
+        `Provider ${this.name}: the stream ended without a final chunk`
+      );
+    }
   }
 
   /**
@@ -202,8 +232,10 @@ export abstract class BaseProvider implements Provider {
     fn: () => Promise<T>,
     signal?: AbortSignal
   ): Promise<T> {
-    const maxRetries = this.config.maxRetries || 3;
-    const retryDelay = this.config.retryDelay || 1000;
+    // `??`, not `||`: `maxRetries: 0` means one attempt, and `retryDelay: 0`
+    // means no wait. Anything that is not a non-negative integer is refused.
+    const maxRetries = this.config.maxRetries ?? 3;
+    const retryDelay = this.config.retryDelay ?? 1000;
 
     let lastError: Error | undefined;
 
@@ -213,7 +245,7 @@ export abstract class BaseProvider implements Provider {
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
 
-        // Don't retry on client errors (4xx) or on cancelled requests
+        // Don't retry on client errors (4xx except 408/429) or on cancelled requests
         if (this.isClientError(error) || signal?.aborted) {
           throw error;
         }
@@ -223,8 +255,9 @@ export abstract class BaseProvider implements Provider {
           break;
         }
 
-        // Wait before retry with exponential backoff
-        const delay = retryDelay * Math.pow(2, attempt);
+        // Exponential backoff; a server's Retry-After is honoured when longer
+        const backoff = retryDelay * Math.pow(2, attempt);
+        const delay = Math.max(backoff, this.retryAfterMs(error) ?? 0);
         if (this.config.debug) {
           console.log(
             `[${this.name}] Retry attempt ${attempt + 1}/${maxRetries} after ${delay}ms`
@@ -238,14 +271,29 @@ export abstract class BaseProvider implements Provider {
   }
 
   /**
-   * Check if error is a client error (4xx) that shouldn't be retried
+   * Check if error is a client error (4xx) that shouldn't be retried.
+   *
+   * 429 (rate limited) and 408 (request timeout) are 4xx but transient: the
+   * same request succeeds later, so they are retried with backoff.
    */
   protected isClientError(error: unknown): boolean {
     if (error && typeof error === 'object' && 'status' in error) {
       const status = (error as { status: number }).status;
+      if (status === 408 || status === 429) return false;
       return status >= 400 && status < 500;
     }
     return false;
+  }
+
+  /** The wait a 429/503 asked for, in ms, capped at one minute. */
+  private retryAfterMs(error: unknown): number | undefined {
+    if (error && typeof error === 'object' && 'retryAfterMs' in error) {
+      const value = (error as { retryAfterMs: unknown }).retryAfterMs;
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        return Math.min(value, MAX_RETRY_AFTER_MS);
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -349,8 +397,25 @@ export abstract class BaseProvider implements Provider {
       // Ignore JSON parse errors
     }
 
-    const error = new Error(errorMessage);
-    (error as Error & { status: number }).status = status;
+    const error = new Error(errorMessage) as Error & {
+      status: number;
+      retryAfterMs?: number;
+    };
+    error.status = status;
+    const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+    if (retryAfter !== undefined) error.retryAfterMs = retryAfter;
     throw error;
   }
+}
+
+const MAX_RETRY_AFTER_MS = 60_000;
+
+/** `Retry-After` as delay-seconds or an HTTP date, in ms; undefined otherwise. */
+function parseRetryAfter(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return undefined;
+  return Math.max(0, at - Date.now());
 }

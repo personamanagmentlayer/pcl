@@ -62,181 +62,96 @@ which test exercises it.
 
 ## RFC 7807 - Problem Details for HTTP APIs
 
-**Standard:** [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807)
+**Standard:** [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) (obsoletes [RFC 7807](https://datatracker.ietf.org/doc/html/rfc7807))
 **Status:** implemented in `src/`, exercised by the test suite — not certified
 
 ### Response Format
 
-PCL's HTTP error responses now include all RFC 7807 fields:
+Every HTTP error the server answers — route refusals, validation, rate
+limits, unknown routes, unhandled exceptions — is one problem document, built
+by `sendProblem` (`src/http/utils/response.ts`), with
+`Content-Type: application/problem+json`:
 
 ```json
 {
+  "type": "/errors/validation-error",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Invalid request data",
+  "instance": "/api/v1/artifacts",
+  "traceId": "550e8400e29b41d4a716446655440000",
+  "spanId": "00f067aa0ba902b7",
   "success": false,
   "error": {
-    // RFC 7807 standard fields
-    "type": "/errors/validation",
-    "title": "Validation Error",
-    "status": 400,
-    "detail": "Invalid request data",
-    "instance": "/api/v1/artifacts/123",
-
-    // PCL extensions
-    "code": "VALIDATION_ERROR",
-    "message": "Invalid request data",
-    "details": [
-      {
-        "field": "name",
-        "message": "Name is required"
-      }
-    ],
-    "timestamp": "2026-01-23T10:30:45.123Z",
-    "traceId": "a1b2c3d4e5f6g7h8",
-    "spanId": "i9j0k1l2m3n4"
-  }
-}
-```
-
-### Field Mapping
-
-| RFC 7807 Field | PCL Field   | Purpose                          |
-| -------------- | ----------- | -------------------------------- |
-| `type`         | `type`      | URI identifying error type       |
-| `title`        | `title`     | Short summary                    |
-| `status`       | `status`    | HTTP status code                 |
-| `detail`       | `detail`    | Specific explanation             |
-| `instance`     | `instance`  | Request URI                      |
-| -              | `code`      | Machine-readable code            |
-| -              | `message`   | Error message (alias for detail) |
-| -              | `details`   | Validation errors array          |
-| -              | `timestamp` | ISO 8601 timestamp               |
-| -              | `traceId`   | OpenTelemetry trace ID           |
-| -              | `spanId`    | OpenTelemetry span ID            |
-
-### Error Types
-
-PCL uses URI-based error types:
-
-```
-/errors/validation      - Request validation failed
-/errors/unauthorized    - Authentication/authorization failed
-/errors/not-found      - Resource not found
-/errors/conflict       - Resource conflict
-/errors/internal       - Internal server error
-```
-
-### Example: Validation Error
-
-**Request:**
-
-```bash
-POST /api/v1/artifacts
-{
-  "name": ""  # Empty name
-}
-```
-
-**Response:**
-
-```json
-{
-  "success": false,
-  "error": {
-    "type": "/errors/validation",
-    "title": "Validation Error",
+    "type": "/errors/validation-error",
+    "title": "Bad Request",
     "status": 400,
     "detail": "Invalid request data",
     "instance": "/api/v1/artifacts",
+    "traceId": "550e8400e29b41d4a716446655440000",
+    "spanId": "00f067aa0ba902b7",
     "code": "VALIDATION_ERROR",
     "message": "Invalid request data",
-    "details": [
-      {
-        "field": "name",
-        "message": "Name cannot be empty"
-      }
-    ],
-    "timestamp": "2026-01-23T10:30:45.123Z",
-    "traceId": "550e8400e29b41d4a716446655440000",
-    "spanId": "00f067aa0ba902b7"
+    "details": [{ "field": "name", "message": "Name cannot be empty" }],
+    "timestamp": "2026-01-23T10:30:45.123Z"
   }
 }
 ```
+
+The problem members are at the top level, as the RFC requires. `success` and
+`error` are extension members (RFC 9457 §3.2), kept for clients that read
+`error.code`; `error` repeats the problem members beside the PCL fields.
+
+### Field Mapping
+
+| Member              | Meaning                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| `type`              | `/errors/<code>`, the code lower-cased with `_` → `-` (`NOT_FOUND` → `/errors/not-found`) |
+| `title`             | The HTTP reason phrase of `status` (`Not Found`, `Too Many Requests`, …)                  |
+| `status`            | The HTTP status code                                                                      |
+| `detail`            | A fixed sentence for this occurrence — never an exception's message on a hardened server  |
+| `instance`          | The request path, without its query string                                                |
+| `traceId`, `spanId` | The active OpenTelemetry span; absent when tracing is off                                 |
+| `error.code`        | Machine-readable code (`VALIDATION_ERROR`, `SLO_NOT_FOUND`, …)                            |
+| `error.message`     | Same as `detail`                                                                          |
+| `error.details`     | Field-level validation errors, when there are any                                         |
+| `error.timestamp`   | ISO 8601                                                                                  |
 
 ---
 
 ## OpenTelemetry Semantic Conventions
 
-**Standard:** [OpenTelemetry Semantic Conventions](https://opentelemetry.io/docs/specs/semconv/)
-**Status:** implemented in `src/`, exercised by the test suite — not certified
+**Standard:** [OpenTelemetry Semantic Conventions for Generative AI](https://opentelemetry.io/docs/specs/semconv/gen-ai/)
+**Status:** partial — the spans `traceWorkflows` records use the GenAI attribute names below; the `pcl_*` metrics are PCL's own names, not GenAI metric conventions. Not certified.
 
-### Metric Names
+### Span attributes (`traceWorkflows`)
 
-PCL uses OpenTelemetry semantic conventions for AI/LLM metrics:
+`traceWorkflows(runtime)` (`src/observability/workflow-tracing.ts`) records one
+span per workflow run and one per step. A persona step is named
+`invoke_agent <persona>` and carries:
 
-```typescript
-// AI Persona Metrics
-ai.persona.activations.total
-ai.persona.messages.total
-ai.persona.tokens.used{type="input|output"}
-ai.persona.response.duration
-ai.persona.active
-
-// Gen AI Provider Metrics (Official OpenTelemetry Gen AI conventions)
-gen_ai.client.operation.duration
-gen_ai.client.token.usage
-gen_ai.client.operation.cost
+```text
+gen_ai.operation.name                       "invoke_agent"
+gen_ai.agent.name                           the persona
+gen_ai.provider.name                        the provider that answered
+gen_ai.response.model                       the model it reported
+gen_ai.usage.input_tokens                   summed over the step
+gen_ai.usage.output_tokens
+gen_ai.usage.cache_read.input_tokens
+gen_ai.usage.cache_creation.input_tokens
+error.type                                  the error code of a failed step
 ```
 
-### Attributes
+PCL-specific attributes are namespaced `pcl.*` (`pcl.workflow.name`,
+`pcl.step.type`, `pcl.gate.*`, …). No content is recorded unless
+`captureContent` is set, and then it is redacted and truncated.
 
-Standard attribute names aligned with OpenTelemetry:
+### Metrics
 
-```typescript
-// Gen AI Provider Attributes
-gen_ai.system; // "anthropic", "openai"
-gen_ai.request.model; // "claude-3-5-sonnet-20241022"
-gen_ai.usage.input_tokens; // Input token count
-gen_ai.usage.output_tokens; // Output token count
-
-// AI Persona Attributes
-ai.persona.id;
-ai.persona.role;
-ai.persona.tone;
-
-// Workflow Attributes
-workflow.name;
-workflow.status;
-```
-
-### Usage Example
-
-```typescript
-import {
-  SemanticMetrics,
-  SemanticAttributes,
-  createGenAIAttributes,
-} from '@pcl/observability';
-
-// Record provider request with semantic conventions
-const attributes = createGenAIAttributes({
-  system: 'anthropic',
-  model: 'claude-3-5-sonnet-20241022',
-  operation: 'chat.completion',
-  temperature: 0.7,
-  maxTokens: 2000,
-});
-
-metrics.recordProviderRequest('anthropic', 'claude-3-5-sonnet', 245);
-```
-
-### Span Names
-
-```typescript
-workflow.execute; // Workflow execution
-ai.persona.process; // Persona processing
-ai.team.process; // Team collaboration
-gen_ai.client.request; // Provider API call
-task.execute; // Task execution
-```
+The metric names are PCL's (`pcl_persona_*`, `pcl_workflow_*`,
+`pcl_provider_*`, …), listed in [OBSERVABILITY.md](OBSERVABILITY.md#available-metrics).
+They do not implement `gen_ai.client.token.usage` or
+`gen_ai.client.operation.duration`.
 
 ---
 
@@ -248,7 +163,7 @@ task.execute; // Task execution
 ### SLO Configuration
 
 ```typescript
-import { getSLORegistry, CommonSLOs } from '@pcl/observability';
+import { getSLORegistry, CommonSLOs } from '@pcl/sdk/observability';
 
 const registry = getSLORegistry();
 
@@ -500,16 +415,16 @@ tracestate: pcl=t61rcWkgMzE
 A percentage used to stand here. It is replaced by the two things a reader can
 act on: the file that implements the mechanism, and the test that exercises it.
 
-| Standard                           | Implemented in                                                                        | Exercised by                                        | Reachable without a launcher?             |
-| ---------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------- |
-| RFC 7807 problem details           | `src/http/middleware/error-handler.ts`, `src/http/types/response.ts`                  | `tests/http/middleware/error-handler.test.ts`       | no — HTTP only                            |
-| OpenTelemetry semantic conventions | `src/observability/`                                                                  | `tests/observability/semantic-conventions.test.ts`  | yes, as a library                         |
-| SLO and error budget               | `src/observability/slo.ts`                                                            | `tests/observability/slo.test.ts`                   | the computation yes; the `/slo` routes no |
-| `Result<T, E>`                     | `src/types/index.ts`, used across the compiler and runtime                            | the whole suite                                     | yes                                       |
-| Circuit breaker                    | `src/runtime/providers/health.ts`                                                     | `tests/runtime/providers/`                          | yes, as a library                         |
-| Liveness and readiness probes      | `src/http/routes/health.ts`                                                           | `tests/observability/health.test.ts`                | no — HTTP only                            |
-| Prometheus metric naming           | `src/observability/metrics.ts`, `src/http/routes/metrics.ts`                          | `tests/observability/metrics.test.ts`               | the naming yes; the endpoint no           |
-| W3C Trace Context                  | **none of PCL's own** — provided by the OpenTelemetry SDK when the host configures it | `tests/observability/tracing.test.ts` (correlation) | depends on the host                       |
+| Standard                            | Implemented in                                                                        | Exercised by                                        | Reachable without a launcher?             |
+| ----------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------- |
+| RFC 7807 problem details            | `src/http/middleware/error-handler.ts`, `src/http/types/response.ts`                  | `tests/http/middleware/error-handler.test.ts`       | no — HTTP only                            |
+| OpenTelemetry GenAI span attributes | `src/observability/workflow-tracing.ts`                                               | `tests/observability/workflow-tracing.test.ts`      | yes, as a library                         |
+| SLO and error budget                | `src/observability/slo.ts`                                                            | `tests/observability/slo.test.ts`                   | the computation yes; the `/slo` routes no |
+| `Result<T, E>`                      | `src/types/index.ts`, used across the compiler and runtime                            | the whole suite                                     | yes                                       |
+| Circuit breaker                     | `src/runtime/providers/health.ts`                                                     | `tests/runtime/providers/`                          | yes, as a library                         |
+| Liveness and readiness probes       | `src/http/routes/health.ts`                                                           | `tests/observability/health.test.ts`                | no — HTTP only                            |
+| Prometheus metric naming            | `src/observability/metrics.ts`, `src/http/routes/metrics.ts`                          | `tests/observability/metrics.test.ts`               | the naming yes; the endpoint no           |
+| W3C Trace Context                   | **none of PCL's own** — provided by the OpenTelemetry SDK when the host configures it | `tests/observability/tracing.test.ts` (correlation) | depends on the host                       |
 
 Two honest qualifications, both of which the percentage hid:
 
@@ -531,7 +446,7 @@ rather than eyeballing a response:
 ```bash
 npx vitest run tests/http/middleware/error-handler.test.ts  # RFC 7807 shape
 npx vitest run tests/observability/metrics.test.ts          # Prometheus metrics
-npx vitest run tests/observability/semantic-conventions.test.ts
+npx vitest run tests/observability/workflow-tracing.test.ts
 npx vitest run tests/observability/slo.test.ts              # SLO + error budget
 npx vitest run tests/observability/health.test.ts           # health probes
 npx vitest run tests/observability/tracing.test.ts          # trace correlation

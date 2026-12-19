@@ -18,24 +18,18 @@
 import { dirname } from 'node:path';
 import type * as AST from '../../ast';
 import { workflowChildExpressions } from '../../ast';
-import {
-  implementationsFrom,
-  projectAnalysisOptions,
-} from '../../capabilities/analysis-resolver';
-import { programAsLoaded } from '../../compose/loaded-program';
 import { autonomousPersonasIn } from '../../compose/risk';
 import { runEvalSuite, type EvalReport } from '../../eval/harness';
 import { ScriptedProvider } from '../../eval/scripted-provider';
 import { loadEvalSuite } from '../../eval/suite';
-import { parseSource } from '../../loader';
-import { analyze } from '../../semantic';
+import { checkSource } from '../../loader/checked-source';
 import { ArtifactType, type Artifact } from '../../registry/interfaces';
-import { routerTargets } from '../../runtime/router';
 import type { CommandContext } from '../executor';
 import { SESSION_LIMITS } from '../session';
 import { done, failed, noop, type CommandResult } from '../result';
 import { confine } from './paths';
 import { evaluateForAssertion } from './debug';
+import { readSourceText } from '../../loader/project-file';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              REGISTRY
@@ -211,8 +205,7 @@ async function addArtifact(
 
   let source: string;
   try {
-    const { readFile } = await import('node:fs/promises');
-    source = await readFile(path.path, 'utf8');
+    source = readSourceText(path.path);
   } catch (error) {
     return failed(
       `Could not read "${target}": ${error instanceof Error ? error.message : String(error)}`
@@ -447,8 +440,7 @@ async function importModule(
 
   let source: string;
   try {
-    const { readFile } = await import('node:fs/promises');
-    source = await readFile(path.path, 'utf8');
+    source = readSourceText(path.path);
   } catch (error) {
     return failed(
       `Could not read "${file}": ${error instanceof Error ? error.message : String(error)}`
@@ -592,10 +584,9 @@ function moduleDeps(
     // A `route(R)` step depends on every target its router can select; a
     // router this runtime does not have is itself the unresolved reference.
     const referenced = [
-      ...collectWorkflowNames(declaration, (router) => {
-        const table = runtime.getRouter(router);
-        return table ? routerTargets(table) : null;
-      }),
+      ...collectWorkflowNames(declaration, (router) =>
+        runtime.dispatchTargets(router)
+      ),
     ];
     const teams = new Set(
       runtime.getAllTeams().map((team) => team.getState().name)
@@ -828,7 +819,7 @@ async function runSuite(
   if ('error' in loaded) return loaded.error;
 
   const started = Date.now();
-  const evaluation = await runEvalSuite(loaded.suite);
+  const evaluation = await runEvalSuite(loaded.suite, context.replayHost());
   const durationMs = Date.now() - started;
   lastReports.set(context.session, evaluation);
 
@@ -874,7 +865,7 @@ async function benchmark(
 
   for (let index = 0; index < runs; index++) {
     const started = Date.now();
-    last = await runEvalSuite(loaded.suite);
+    last = await runEvalSuite(loaded.suite, context.replayHost());
     timings.push(Date.now() - started);
   }
 
@@ -1082,7 +1073,10 @@ async function watchSuite(
     void (async () => {
       try {
         const suite = await loadEvalSuite(loaded.path);
-        lastReports.set(session, await runEvalSuite(suite));
+        lastReports.set(
+          session,
+          await runEvalSuite(suite, context.replayHost())
+        );
       } catch {
         // A suite saved mid-edit does not parse; the next save re-runs it.
         // Throwing here would take down the process from a file watcher.
@@ -1150,42 +1144,18 @@ function compile(
    */
   projectDir: string | null
 ): { program: AST.Program } | { error: CommandResult } {
-  const parsed = parseSource(source, { file });
-  if (!parsed.ok) {
-    return {
-      error: failed(`"${file}" does not parse`, parsed.error[0]?.message),
-    };
-  }
-  if (parsed.value.errors.length > 0) {
+  const checked = checkSource(source, file, projectDir);
+  if (!checked.ok) {
     return {
       error: failed(
-        `"${file}" does not parse`,
-        parsed.value.errors[0]?.message
+        `"${file}" does not ${checked.stage === 'parse' ? 'parse' : 'check'}`,
+        checked.diagnostics[0]
       ),
     };
   }
-
-  const implementations =
-    projectDir === null
-      ? { ok: true as const }
-      : implementationsFrom(projectDir);
-  if (!implementations.ok) {
-    return {
-      error: failed(`"${file}" does not check`, implementations.error),
-    };
-  }
-  const analysis = analyze(parsed.value.program, {
-    source: file,
-    ...projectAnalysisOptions(implementations),
-  });
-  const errors = analysis.ok ? analysis.value.errors : analysis.error;
-  if (errors.length > 0) {
-    return { error: failed(`"${file}" does not check`, errors[0]?.message) };
-  }
-
   // What every caller loads or reads: `fn` rewritten, `export` unwrapped
   // (ADR-026, ADR-035) — an `export persona` imported here is a persona.
-  return { program: programAsLoaded(parsed.value.program) };
+  return { program: checked.loaded };
 }
 
 /**

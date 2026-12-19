@@ -13,6 +13,7 @@
 import { vi } from 'vitest';
 import { PostgreSQLBackend } from '../../../src/registry/backends/postgresql';
 import { SQLiteBackend } from '../../../src/registry/backends/sqlite';
+import { OptionalDependencyError } from '../../../src/registry/optional-dependency';
 
 vi.mock('pg', () => {
   throw new Error("Cannot find package 'pg'");
@@ -36,7 +37,10 @@ describe('a registry backend whose driver is missing', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error.code).toBe('CONNECTION_ERROR');
+    // The code says what is wrong — not a connection that failed, a package
+    // that is absent — and the cause is the error that said so.
+    expect(result.error.code).toBe('OPTIONAL_DEPENDENCY_MISSING');
+    expect(result.error.cause).toBeInstanceOf(OptionalDependencyError);
     expect(result.error.message).toContain('pg');
     expect(result.error.message).toContain('npm install pg');
     expect(backend.isConnected()).toBe(false);
@@ -49,7 +53,8 @@ describe('a registry backend whose driver is missing', () => {
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error.code).toBe('CONNECTION_ERROR');
+    expect(result.error.code).toBe('OPTIONAL_DEPENDENCY_MISSING');
+    expect(result.error.cause).toBeInstanceOf(OptionalDependencyError);
     expect(result.error.message).toContain('better-sqlite3');
     expect(result.error.message).toContain('npm install better-sqlite3');
     expect(backend.isConnected()).toBe(false);

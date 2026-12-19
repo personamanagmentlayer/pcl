@@ -335,11 +335,11 @@ describe('diagnostics carry a line and a column', () => {
 
 describe('unknown keys are refused, never ignored', () => {
   it('refuses an unknown top-level key in the native schema', () => {
-    const { errors } = read('name: A\nintent: "x"\nmodel: "gpt"\n', 'a.yaml');
+    const { errors } = read('name: A\nintent: "x"\nengine: "gpt"\n', 'a.yaml');
 
     expect(codes(errors)).toEqual([ErrorCode.PARSE_UNKNOWN_FIELD]);
     expect(headlines(errors)[0]).toContain(
-      'Unknown field "model" in a PCL-native persona document'
+      'Unknown field "engine" in a PCL-native persona document'
     );
     expect(errors[0].message).toContain('To write an ARAL manifest instead');
   });

@@ -37,6 +37,7 @@ import {
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
 import { parse } from '../../../src/parser';
+import { MockProvider } from '../../../src/runtime/providers/mock';
 import { parseCommand } from '../../../src/commands';
 
 const MESSAGE: Message = {
@@ -55,14 +56,19 @@ function member(
   confidence: number,
   delayMs = 0
 ): PersonaInstance {
-  const instance = createPersona(name, name, { intent: `${name} for testing` });
+  const instance = createPersona(
+    name,
+    name,
+    { intent: `${name} for testing` },
+    new MockProvider()
+  );
   instance.process = async (): Promise<Response> => {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
     return {
       id: `${name}-r`,
       personaId: name,
       content,
-      confidence,
+      confidence: { value: confidence, source: 'override', basis: 'test' },
       metadata: {},
       timestamp: new Date(),
     };
@@ -137,8 +143,18 @@ describe('the strategy is called with the answers, as data', () => {
       team: 'Panel',
       strategy: 'Synthesize',
       responses: [
-        { member: 'Analyst', content: 'A says', confidence: 0.9 },
-        { member: 'Critic', content: 'C says', confidence: 0.4 },
+        {
+          member: 'Analyst',
+          content: 'A says',
+          confidence: 0.9,
+          confidenceSource: 'override',
+        },
+        {
+          member: 'Critic',
+          content: 'C says',
+          confidence: 0.4,
+          confidenceSource: 'override',
+        },
       ],
       absent: [],
     });
@@ -176,7 +192,12 @@ describe('the strategy is called with the answers, as data', () => {
   });
 
   it('names the members that did not answer, in declaration order', async () => {
-    const failing = createPersona('Builder', 'Builder', { intent: 'fails' });
+    const failing = createPersona(
+      'Builder',
+      'Builder',
+      { intent: 'fails' },
+      new MockProvider()
+    );
     failing.process = async () => {
       throw new Error('provider down');
     };
@@ -204,8 +225,18 @@ describe('the strategy is called with the answers, as data', () => {
       'S',
       ['A'],
       [
-        { member: 'Z', content: '2', confidence: 1 },
-        { member: 'Y', content: '1', confidence: 1 },
+        {
+          member: 'Z',
+          content: '2',
+          confidence: 1,
+          confidenceSource: 'override',
+        },
+        {
+          member: 'Y',
+          content: '1',
+          confidence: 1,
+          confidenceSource: 'override',
+        },
       ]
     );
     const b = customMergeInput(
@@ -213,8 +244,18 @@ describe('the strategy is called with the answers, as data', () => {
       'S',
       ['A'],
       [
-        { member: 'Y', content: '1', confidence: 1 },
-        { member: 'Z', content: '2', confidence: 1 },
+        {
+          member: 'Y',
+          content: '1',
+          confidence: 1,
+          confidenceSource: 'override',
+        },
+        {
+          member: 'Z',
+          content: '2',
+          confidence: 1,
+          confidenceSource: 'override',
+        },
       ]
     );
     expect(a).toEqual(b);
@@ -238,7 +279,8 @@ describe('the output is the contract, or the team fails', () => {
 
     expect(response.personaId).toBe('team:panel-id');
     expect(response.content).toBe('both, reconciled');
-    expect(response.confidence).toBeCloseTo(0.6);
+    expect(response.confidence?.value).toBeCloseTo(0.6);
+    expect(response.confidence?.source).toBe('aggregate');
     expect(response.metadata.context).toEqual({
       merged: true,
       mode: 'custom',
@@ -254,7 +296,7 @@ describe('the output is the contract, or the team fails', () => {
       MESSAGE,
       members
     );
-    expect(response.confidence).toBeCloseTo(0.9);
+    expect(response.confidence?.value).toBeCloseTo(0.9);
   });
 
   const refusals: [string, unknown, RegExp][] = [
@@ -317,7 +359,12 @@ describe('the output is the contract, or the team fails', () => {
   });
 
   it('refuses to credit a member that did not answer', async () => {
-    const failing = createPersona('B', 'B', { intent: 'fails' });
+    const failing = createPersona(
+      'B',
+      'B',
+      { intent: 'fails' },
+      new MockProvider()
+    );
     failing.process = async () => {
       throw new Error('down');
     };
@@ -513,6 +560,7 @@ describe('Runtime.load', () => {
     const runtime = createRuntime({
       capabilities: new Map([['Synthesize', handler]]),
     });
+    runtime.setDefaultProvider(new MockProvider());
     runtime.load(programOf(FILE));
 
     const team = runtime.getTeam('Panel')!;
@@ -526,7 +574,7 @@ describe('Runtime.load', () => {
         id: name,
         personaId: name,
         content: `${name} answer`,
-        confidence: 0.5,
+        confidence: { value: 0.5, source: 'override', basis: 'test' },
         metadata: {},
         timestamp: new Date(),
       });

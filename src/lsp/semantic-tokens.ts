@@ -42,6 +42,7 @@ import type {
   QualifiedIdentifier,
   RiskDeclaration,
   SkillDeclaration,
+  SlotDeclaration,
   TeamDeclaration,
   TypeReference,
   WorkflowDeclaration,
@@ -289,6 +290,26 @@ function classify(node: AnyNode, tokens: RawToken[], at: WalkScope): void {
         tokenModifiers: [],
       });
       break;
+
+    // `slot` is contextual too (ADR-044), and its shape names a type.
+    case 'SlotDeclaration': {
+      const slot = node as unknown as SlotDeclaration;
+      tokens.push({
+        span: node.span,
+        length: 'slot'.length,
+        tokenType: 'keyword',
+        tokenModifiers: [],
+      });
+      if (slot.shape.name !== '') {
+        tokens.push({
+          span: slot.shape.span,
+          length: slot.shape.name.length,
+          tokenType: 'type',
+          tokenModifiers: [],
+        });
+      }
+      break;
+    }
 
     case 'HookDeclaration': {
       const hook = node as unknown as HookDeclaration;

@@ -78,7 +78,6 @@ describe('the prompt target emits the effective persona', () => {
     const source = FAMILY;
     const prompt = generatePrompt(
       personaNamed(source, 'Child'),
-      {},
       collectGenerationContext(program(source))
     );
 
@@ -89,15 +88,16 @@ describe('the prompt target emits the effective persona', () => {
     expect(prompt).toContain('cite sources');
   });
 
-  it('names the ancestry, so a reader can see where values came from', () => {
+  it('says nothing of the ancestry: the model is never told it (ADR-045)', () => {
+    // Where a value came from is for a reader, and the Markdown target writes
+    // it (`**Extends:**` below); the prompt is the text the runtime sends.
     const source = FAMILY;
     const prompt = generatePrompt(
       personaNamed(source, 'Child'),
-      {},
       collectGenerationContext(program(source))
     );
 
-    expect(prompt).toContain('Inherits from: Base');
+    expect(prompt).not.toContain('Base');
   });
 
   it('refuses to emit a child whose parent it cannot see', () => {
@@ -123,7 +123,6 @@ persona Child extends Base {
     expect(() =>
       generatePrompt(
         personaNamed(source, 'Child'),
-        {},
         collectGenerationContext(program(source))
       )
     ).toThrow(/E_SEMANTIC_034/);
@@ -133,7 +132,6 @@ persona Child extends Base {
     const source = COMPOSED;
     const prompt = generatePrompt(
       personaNamed(source, 'Agent'),
-      {},
       collectGenerationContext(program(source))
     );
 
@@ -144,7 +142,6 @@ persona Child extends Base {
     const source = COMPOSED;
     const prompt = generatePrompt(
       personaNamed(source, 'Agent'),
-      {},
       collectGenerationContext(program(source))
     );
 
@@ -159,7 +156,6 @@ persona Child extends Base {
     const source = COMPOSED;
     const prompt = generatePrompt(
       personaNamed(source, 'Agent'),
-      {},
       collectGenerationContext(program(source))
     );
 
@@ -168,29 +164,18 @@ persona Child extends Base {
     expect(prompt).toContain('Never include a credential');
   });
 
-  it.each(['claude', 'openai', 'gemini'] as const)(
-    'carries inheritance and composition in the %s format too',
-    (provider) => {
-      const source = `${FAMILY}\n${COMPOSED}`;
-      const context = collectGenerationContext(program(source));
+  it('carries inheritance and composition in one program context', () => {
+    const source = `${FAMILY}\n${COMPOSED}`;
+    const context = collectGenerationContext(program(source));
 
-      const child = generatePrompt(
-        personaNamed(source, 'Child'),
-        { provider },
-        context
-      );
-      expect(child).toContain('Base');
-      expect(child).toContain('be brief');
+    expect(generatePrompt(personaNamed(source, 'Child'), context)).toContain(
+      'be brief'
+    );
 
-      const agent = generatePrompt(
-        personaNamed(source, 'Agent'),
-        { provider },
-        context
-      );
-      expect(agent).toContain('Careful');
-      expect(agent).toContain('read');
-    }
-  );
+    const agent = generatePrompt(personaNamed(source, 'Agent'), context);
+    expect(agent).toContain('From the Careful skill: Say what you checked.');
+    expect(agent).toContain('You may use only these tools: read.');
+  });
 });
 
 describe('the other three targets', () => {

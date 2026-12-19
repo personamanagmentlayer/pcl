@@ -17,7 +17,7 @@ The PCL Registry System is a production-ready, multi-backend storage solution fo
 - **Transaction Support**: transactional operations (`src/transactions`)
 - **Type Safety**: Full TypeScript type system with branded types
 - **Error Handling**: Comprehensive error hierarchy with context
-- **Full-Text Search**: FTS5 (SQLite) and trigram matching (PostgreSQL)
+- **Search**: `RegistryManager.search` filters the backend's `find()` results, or delegates to an Elasticsearch engine when one is passed; no backend has a full-text index of its own
 - **Performance Optimizations**: Connection pooling, prepared statements, optimized indexes
 
 ### 🔄 In Progress
@@ -71,7 +71,7 @@ The PCL Registry System is a production-ready, multi-backend storage solution fo
 **Usage**:
 
 ```typescript
-import { MemoryBackend } from '@pcl/registry';
+import { MemoryBackend } from '@pcl/sdk/registry';
 
 const backend = new MemoryBackend();
 await backend.connect();
@@ -115,7 +115,7 @@ const artifact = await backend.create({
 **Usage**:
 
 ```typescript
-import { PostgreSQLBackend } from '@pcl/registry';
+import { PostgreSQLBackend } from '@pcl/sdk/registry';
 
 const backend = new PostgreSQLBackend({
   host: 'localhost',
@@ -145,22 +145,21 @@ await backend.connect();
 
 - File-based storage (single `.db` file)
 - WAL mode for better concurrency
-- FTS5 full-text search with Porter stemming
-- Automatic triggers for sync
+- Schema applied by `connect()` from `scripts/migrations/sqlite/001_initial_schema.sql` (recorded as `PRAGMA user_version = 1`); a database it did not migrate is refused
 - No server required
 - Zero configuration
 
 **Schema Highlights**:
 
-- FTS5 virtual table: `artifacts_fts` with automatic sync triggers
-- Views: `artifacts_full`, `artifacts_published`
+- View `artifacts_full`: each artefact with its labels as JSON arrays
+- Slug unique among live artefacts only (partial index), so any number of soft-deleted artefacts may share one
 - Optimized indexes for common queries
 - WAL mode enabled by default
 
 **Usage**:
 
 ```typescript
-import { SQLiteBackend } from '@pcl/registry';
+import { SQLiteBackend } from '@pcl/sdk/registry';
 
 const backend = new SQLiteBackend({
   filename: './pcl-registry.db', // Or ':memory:' for in-memory
@@ -209,11 +208,18 @@ interface Artifact {
   type: ArtifactType;
   metadata: ArtifactMetadata;
   source: string; // PCL source code
+  files?: readonly ArtifactFile[]; // Pinned tables the source names (ADR-067 D12)
   stats: ArtifactStats;
   createdAt: Date;
   updatedAt: Date;
   published: boolean;
   deleted: boolean; // Soft delete flag
+}
+
+// A file carried beside the source: path relative to the .pcl, text as read
+interface ArtifactFile {
+  readonly path: string; // e.g. 'policies/route.json'
+  readonly text: string; // SHA-256 of this text = the pin in `source`
 }
 
 // Metadata
@@ -247,6 +253,7 @@ interface Version {
   artifactId: string;
   version: string;
   source: string;
+  files?: readonly ArtifactFile[]; // Recorded with the version, immutable
   changelog?: string;
   createdAt: Date;
   published: boolean;
@@ -408,8 +415,7 @@ const specificVersion = await backend.getVersion(artifact.id, '1.5.0');
 ## Error Handling
 
 ```typescript
-import { isRegistryError, NotFoundError, DuplicateError } from '@pcl/registry';
-
+// Registry operations answer a `Result`; a failure carries `error.code`.
 const result = await backend.create(artifact);
 
 if (!result.ok) {
@@ -427,22 +433,49 @@ if (!result.ok) {
 
 ## Migration Scripts
 
+All migrations live under `scripts/migrations/` (not `migrations/` at the
+repository root).
+
 ### PostgreSQL
 
 ```bash
 # Run initial schema
-psql -U pcl_user -d pcl_registry -f migrations/postgresql/001_initial_schema.sql
+psql -U pcl_user -d pcl_registry -f scripts/migrations/postgresql/001_initial_schema.sql
 
 # Rollback
-psql -U pcl_user -d pcl_registry -f migrations/postgresql/002_rollback.sql
+psql -U pcl_user -d pcl_registry -f scripts/migrations/postgresql/002_rollback.sql
 ```
+
+`003_object_access.sql` and its rollback `004_rollback_003.sql` add the
+object-level access-control tables (see RBAC below); apply them after
+`001_initial_schema.sql`. `005_artifact_stars.sql` (rollback
+`006_rollback_005.sql`) then adds the one-star-per-principal table and stops
+`updated_at` from moving when a view or download is counted; it records
+schema version 5. `007_accounts_and_yank.sql` (rollback `008_rollback_007.sql`)
+records 7, and `009_artifact_files.sql` (rollback `010_rollback_009.sql`) adds
+the `files` JSONB column of `artifacts` and `versions` and records 9, the only
+version `PostgreSQLBackend` connects to — a database at 7 is refused with the
+name of 009. SQLite applies the same changes itself, as its migrations
+`003_artifact_stars.sql`, `004_accounts_and_yank.sql` and
+`005_artifact_files.sql` (user_version 5). The PostgreSQL SQL is checked
+against a mock pool only: no PostgreSQL server is reachable from the
+development host, so 009 and 010 have not run against one.
 
 ### SQLite
 
 ```bash
-# Migrations are applied automatically on connect
-# Or run manually:
-sqlite3 pcl-registry.db < migrations/sqlite/001_initial_schema.sql
+# Migrations are applied automatically by connect(), recorded as
+# PRAGMA user_version — a database connect() did not migrate is refused.
+# To run manually:
+sqlite3 pcl-registry.db < scripts/migrations/sqlite/001_initial_schema.sql
+sqlite3 pcl-registry.db < scripts/migrations/sqlite/002_object_access.sql
+```
+
+### MongoDB
+
+```bash
+# Index definitions, applied by the MongoDB backend at connect()
+cat scripts/migrations/mongodb/001_initial_indexes.json
 ```
 
 ## Performance Benchmarks (Target)
@@ -455,18 +488,106 @@ sqlite3 pcl-registry.db < migrations/sqlite/001_initial_schema.sql
 | Search    | <10ms  | <100ms     | <50ms  | TBD     |
 | Delete    | <1ms   | <20ms      | <10ms  | TBD     |
 
-## Next Steps
+## Files an artifact carries (ADR-067 D12)
 
-1. ✅ Complete MemoryBackend with 100% test coverage
-2. ✅ Implement PostgreSQL backend with connection pooling
-3. ✅ Implement SQLite backend with FTS5
-4. ⏭️ Implement MongoDB backend
-5. ⏭️ Add caching layer (Redis, in-memory)
-6. ⏭️ Implement RegistryManager high-level API
-7. ⏭️ Add Elasticsearch integration for advanced search
-8. ⏭️ Performance benchmarking suite
-9. ⏭️ Integration tests for all backends
-10. ⏭️ Security features (RBAC, encryption, audit logging)
+A `.pcl` that pins a table — `table("./policies/route.json", sha256: "…")` in
+a persona's `providers { route: … }`, a team's `weights:` or a persona's
+`calibration:` — reads it from its project. Published, it has no project, so
+the registry carries each pinned table beside the source as one of the
+artifact's `files`, and records them with the version that publishes them:
+a version's files are as immutable as its source (republishing a number with
+other files is refused, `DUPLICATE` or `VALIDATION_ERROR` as for other
+source), and an installer always receives a version's own files, never the
+head's.
+
+**Bounds** (`src/registry/files.ts`, applied by `RegistryManager`, by every
+backend on every write and every read, by the HTTP schemas and by `pcl
+install`): at most 16 files; a path relative to the `.pcl`, `/`-separated,
+made of segments of letters, digits, `.`, `_` and `-` that start with a
+letter or a digit — so no `..`, no hidden name, no absolute or drive path —
+at most 8 segments and 255 characters, ending in `.json`, not `pcl.json`,
+not under `node_modules`/`pcl_modules`, not a Windows device name, unique
+without regard to case; a text of UTF-8 (no unpaired surrogate) with no
+control character but tab and line breaks, at most 256 KiB, 1 MiB for all
+files together. An empty list is refused: an artifact with no file has no
+`files` field, which is also how one written before the field existed reads
+— no store invents an empty list. A refusal is `VALIDATION_ERROR`
+(`details.field: 'files'`) naming the file by index or path, never by its
+text. A stored list that breaks the rule is refused when read
+(`REGISTRY_ERROR`), not served.
+
+**Integrity.** The registry does not vouch for a file's text: the source pins
+its SHA-256, the lock file's `integrity` covers the source, and `pcl install`
+refuses a text whose SHA-256 is not the pin — so a lock file covers the
+tables transitively, with no integrity of their own.
+
+**Storage.** Memory and JSON-file keep `files` in the object (an encrypted
+JSON file encrypts them with the rest); SQLite and PostgreSQL in a `files`
+column of `artifacts` and `versions` (JSON text / JSONB, migrations 005 and
+009); MongoDB in the document (no index, schema version unchanged);
+Elasticsearch only inside the unindexed `artifact` copy of mapping v2, so no
+search matches a table's text and no re-indexing is needed.
+
+**HTTP.** `POST /artifacts`, `PUT /artifacts/:id` (`files: null` removes
+them) and `POST /artifacts/:id/versions` accept `files`; the new version
+carries exactly the files sent with it. `GET /artifacts/:id` and
+`GET /artifacts/:id/versions/:version` answer them under the artifact's
+access list; lists, version lists and search results leave them out — no
+route serves a file outside the artifact or version that carries it.
+
+**CLI.** `pcl registry create <file> --publish` reads each pinned table from
+the project with the loader's reader (confined, bounded, no secret) and
+checks it against its pin and kind before anything is recorded; `pcl
+install` writes each file under `pcl_modules/<name>/<path>`, confined to
+that folder, before the `.pcl`. See
+[COMMANDS.md](../reference/COMMANDS.md#publishing-and-installing-pinned-tables).
+
+## Object-Level Access Control (ADR-059)
+
+Every artifact carries an `ArtifactAccess` record (`owner`, `editors`,
+`viewers`). `RegistryManager` calls `allows()` (`src/registry/access.ts`)
+before every operation, and the SQL and MongoDB backends express the same
+read predicate, `isReadableBy`, in their own query language for
+`QueryFilter.readableBy` — a query never has to fetch a row it is not allowed
+to see.
+
+| Role     | May                                                  |
+| -------- | ---------------------------------------------------- |
+| `owner`  | read, update, publish, delete, restore, purge, share |
+| `editor` | read, update, publish                                |
+| `viewer` | read                                                 |
+
+A published, non-deleted artifact is readable by anyone; an unpublished or
+deleted one is readable only by a principal with a role on its access list.
+Only the owner may change who else has access, restore a deleted artifact,
+or purge it permanently.
+
+`RegistryManager`'s `principal: Principal` (`{ id, admin? }`) is **required**,
+not optional — there is no way to construct a manager that acts as nobody.
+`withPrincipal(p)` returns a manager bound to a different principal for one
+request (e.g. a host serving several users from one backend connection); an
+`admin: true` principal bypasses the role checks entirely. Every refusal is
+`FORBIDDEN`; an artifact the principal may not even see comes back as absent
+(`null` / `NOT_FOUND`), never as a distinguishable "exists but forbidden" —
+so a caller cannot probe for an artifact's existence by its error shape.
+`setAccess(id, access)` and `restore(id)` are owner-only operations. The
+CLI acts as `{ id: 'local:<os user>', admin: true }` (`localOperator`,
+`src/cli/config/registry.ts`) — a local CLI session is its own administrator.
+
+There is no `RegistryError` class hierarchy (`src/registry/errors.ts` was
+removed): every failure is a typed `Result` carrying an `ErrorCode`, the same
+pattern as the rest of the SDK.
+
+## Status of this document
+
+Verified against the code on 2026-12-18: the PostgreSQL, SQLite and MongoDB
+backends, `RegistryManager`, the Redis cache layer and the Elasticsearch
+search integration are all implemented (`src/registry/manager.ts`,
+`src/registry/backends/`, `src/registry/cache/redis-cache.ts`,
+`src/registry/search/elasticsearch.ts`). The performance table above is
+still a target, not a measurement — it has not been re-run against the
+current backends in this session, and should be re-measured rather than
+trusted as written.
 
 ## License
 

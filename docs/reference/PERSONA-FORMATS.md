@@ -11,7 +11,7 @@ and a divergence in a document reader is a bug rather than a dialect.
 ```bash
 pcl check personas/auditor.yaml
 pcl check personas/auditor.md
-pcl build                        # picks up **/*.{pcl,yaml,yml,json,md}
+pcl build                        # picks up **/*.{pcl,yaml,yml,json,md,markdown}
 ```
 
 ---
@@ -51,6 +51,7 @@ One key per persona member. Every key is optional except `name`, and `intent`
 | `max_capability_rounds`                                                              | number                                | `max_capability_rounds:`       |
 | `context`                                                                            | `minimal`/`compact`/`standard`/`full` | `context:`                     |
 | `provider`                                                                           | string (a registry key)               | `provider:`                    |
+| `model`                                                                              | string (a model id, ADR-048)          | `model:`                       |
 | `lock`                                                                               | reason string, or `true`              | `lock:`                        |
 | `autonomous`                                                                         | reason string                         | `autonomous:`                  |
 | `display_name`                                                                       | string                                | `name:` (the display name)     |
@@ -64,6 +65,17 @@ One key per persona member. Every key is optional except `name`, and `intent`
 | `on_stream`                                                                          | `auto`/`buffer`/`refuse`              | `on_stream:`                   |
 | `access`                                                                             | map — see below                       | `access { }`                   |
 | `approval`                                                                           | map — see below                       | `approval { }`                 |
+| `extends`                                                                            | a single reference (not a list)       | `extends Parent`                |
+| `implements`                                                                         | list of references                    | `implements [Interface, ...]`  |
+| `requires`                                                                           | list of references                    | `requires(Fragment, ...)`      |
+| `providers`                                                                          | map — `fallback`/`route`/`fuse` as written | `providers { }`           |
+| `capabilities`                                                                       | list of capability names — `capabilities_list` instead when the persona also declares an ARAL `capabilities` manifest section (the two would otherwise collide) | `capabilities: [...]` |
+| `memory`                                                                             | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#memory--) | `memory { }`       |
+| `share`                                                                              | map — the keys of [Memory & Context](../MEMORY_CONTEXT.md#share--)  | `share { }`        |
+| `cache`                                                                              | map — `{ kind: 'exact', ttl }`         | `cache: exact(ttl: ...)`       |
+| `hooks`                                                                              | map of hook name → capability name    | `@onActivate(capability)`      |
+| `risk`                                                                               | map — level, `because`, inheritance origin | `risk: high because "…"`  |
+| `constraints`                                                                        | list — see below — `constraints_block` instead when the persona also declares an ARAL `hard_constraints`/`constraints` manifest section | `constraints { }` |
 
 ```yaml
 name: Auditor
@@ -81,9 +93,15 @@ tags: ['security']
 A word (`tone`, `tier`, …) is written as a plain string and validated against
 the same enumeration `.pcl` uses — a wrong value is an error, not a pass-through.
 
-`outputFormat`, `maxTokens` and `maxCapabilityRounds` are written under their
-canonical key (`output_format`, `max_tokens`, `max_capability_rounds`): one
-setting, one key.
+`instructions`, `outputFormat`, `maxTokens` and `maxCapabilityRounds` are
+written under their canonical key (`intent`, `output_format`, `max_tokens`,
+`max_capability_rounds`): one setting, one key. A document that carries the
+second spelling as a key is refused (`E_PARSE_011`), and the message names the
+canonical one.
+
+`model` is read as a string; its form (`E_SEMANTIC_161`) and its exclusion with
+`tier` (`E_SEMANTIC_162`) are checked by the analyzer on the document exactly as
+on a `.pcl` file.
 
 `properties:` carries what a plain value cannot — a property an interface
 declares, a value with a type annotation, an enum member, a constant or a
@@ -526,6 +544,40 @@ Reading then writing gives the same document, and the program read back has
 the parameters, their defaults, the fixing constant, the bound argument and the
 step's arguments exactly as the grammar builds them
 (`tests/loader/persona-params-documents.test.ts`).
+
+### Template slots
+
+A template's slots (ADR-044) travel under `slots:`, each with its shape and
+bound. This is what `pcl gen --target yaml` writes:
+
+```yaml
+personas:
+  Concierge:
+    slots:
+      customer:
+        shape: Name
+        max: 48
+      tenant:
+        shape: Identifier
+        max: 16
+    properties:
+      intent: '`Assist the customers of ${customer} (tenant ${tenant}) with their bookings`'
+```
+
+- **`slots:`** — each entry has a `shape:` (a name) and a `max:` (a number),
+  and nothing else. Each is read back through the grammar, as `slot name:
+  shape(max: N)`: an entry that is not a mapping, lacks one of the two fields,
+  carries another (a `default:` included — a slot is filled by the host, never
+  in a document) or gives a field of another type is refused by the reader
+  (`E_PARSE_012`); a shape other than `Name` or `Identifier`, or a bound outside
+  1…64, is the analyzer's (`E_SEMANTIC_156`), as in a `.pcl`. JSON writes the
+  same object.
+- **No agent.** A document holds the template, never the agents the host
+  instantiates from it nor their values: those are the host's runtime data.
+
+Reading then writing gives the same document, and the program read back has
+the slots exactly as the grammar builds them
+(`tests/codegen/template-targets.test.ts`).
 
 ---
 

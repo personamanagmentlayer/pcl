@@ -382,19 +382,22 @@ describe('Completion Items Generator', () => {
 
       // memory, share and cache are routed by the parser on a brace or a call;
       // `memory: ` would be a property nothing reads, so they are snippets.
-      const routed = new Set(['memory', 'share', 'cache']);
+      // `retrieval` likewise (ADR-066): a block, refused as `retrieval: `.
+      const routed = new Set(['memory', 'share', 'retrieval', 'cache']);
       items.forEach((item) => {
         if (routed.has(item.label)) {
           expect(item.insertTextFormat).toBe(InsertTextFormat.Snippet);
           expect(item.insertText).toMatch(
-            item.label === 'cache' ? /^cache: exact\(/ : /^(memory|share) \{\n/
+            item.label === 'cache'
+              ? /^cache: exact\(/
+              : /^(memory|share|retrieval) \{\n/
           );
         } else {
           expect(item.insertTextFormat).toBe(InsertTextFormat.PlainText);
           expect(item.insertText).toMatch(/:\s*$/);
         }
       });
-      expect(items.filter((item) => routed.has(item.label))).toHaveLength(3);
+      expect(items.filter((item) => routed.has(item.label))).toHaveLength(4);
     });
 
     it('inserts a non-persona member in its own form, never a persona one', () => {

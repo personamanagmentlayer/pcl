@@ -358,14 +358,19 @@ describe('max_capability_rounds bounds a loop that exists', () => {
 });
 
 describe('a declared capability stays inside the persona tool policy', () => {
-  /** The ARAL `tools` section always carries its own "honoured" note. */
+  /**
+   * The ARAL manifest report only warns when some declared section is
+   * carried without being honoured; a `tools` section fully honoured here
+   * gets no warning at all. This helper tolerates either: zero warnings, or
+   * only E_SEMANTIC_021 ones.
+   */
   function policyErrors(source: string): readonly PCLError[] {
     const { errors, warnings } = analysisOf(source);
     expect(
       codes(warnings).every(
         (code) => code === ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
       ),
-      'the only warnings expected here are the ARAL "section is honoured" notes'
+      'the only warnings expected here, if any, are ARAL manifest notes'
     ).toBe(true);
     return errors;
   }

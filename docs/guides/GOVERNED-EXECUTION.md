@@ -208,9 +208,12 @@ pcl run review.pcl --workflow SafeRefactor \
   `OPENAI_API_KEY`, never from arguments. With both set, Anthropic is used
   unless `--provider openai`. `--model` sets the provider's default model;
   `--tier <tier>=<model>` maps a tier (repeatable).
-- **Verifiers**: `--verifiers` names a JSON allowlist. Unknown keys are
-  rejected; relative process `cwd` values resolve against the file's
-  directory, and `"cwd": "workspace"` uses `--workspace`.
+- **Verifiers**: `--verifiers` is repeatable, and each entry is one of two
+  things.
+
+  A path names a JSON allowlist. Unknown keys are rejected; relative process
+  `cwd` values resolve against the file's directory, and `"cwd": "workspace"`
+  uses `--workspace`.
 
   ```json
   {
@@ -236,6 +239,34 @@ pcl run review.pcl --workflow SafeRefactor \
   The fields are those of `createProcessVerifier` and
   `createContainerVerifier`. Process verifiers run with the privileges of the
   user running `pcl run`: review the file like a script.
+
+  `<id>=builtin[:<args>]` registers one of PCL's reference verifiers
+  (`src/verifiers`) without writing a file at all:
+
+  ```bash
+  pcl run review.pcl --workflow SafeRefactor \
+    --verifiers output.no-secrets=builtin \
+    --verifiers output.tool-allowlist=builtin:ReadFile,WriteFile
+  ```
+
+  `output.no-secrets=builtin` takes no arguments. `output.tool-allowlist`
+  takes either a bare comma list (read as the allowlist, matching a persona's
+  own `tools.allowlist` shorthand) or `allow=<ids>` and/or `deny=<ids>`
+  joined by `;` — e.g. `output.tool-allowlist=builtin:allow=ReadFile,WriteFile;deny=Deploy`.
+  This verifier decides a _claim_ the output makes about itself (ADR-005
+  D6): the policy named here is the host's own, independent of any `tools {
+}` block a loaded persona declares, so keep the two in agreement by hand.
+
+  Entries from every `--verifiers` given are merged into one registry; two
+  entries naming the same id (whichever source) are refused.
+
+  A persona's `verify { secrets: "output.no-secrets" }` block binds a
+  contract name to a verifier id and needs it registered here (or by `pcl
+serve`'s equivalent flag, or a host's own `RuntimeConfig.verifiers`) —
+  independently of `policies.privacy_policies.credential_exposure` and
+  `tools.allowlist`/`tools.denylist`, which the runtime binds to
+  `output.no-secrets` and `output.tool-allowlist` on their own the moment a
+  persona's manifest declares them, with no `--verifiers` entry needed.
 
 - **Output**: progress (content-free event summaries) on stderr, the workflow
   output on stdout. `--json` prints `{ workflow, status, runId, output,
@@ -320,12 +351,44 @@ event counts.
 Use the harness to compare variants — caching on and off, tier mappings,
 escalation bounds — before changing production configuration.
 
+**A caller in a replay.** A case may name the authenticated caller it runs as
+— `"caller": "user-123"` — which every capability handler reads and an
+[experiment](../reference/LANGUAGE.md#experiments) assigns by. A replay of a
+program that reaches an experiment names one, so the arm it takes is the arm
+that caller takes in every run; without one, such a run is refused before its
+first step, exactly as a live one.
+
+**Approvals in a replay.** No human is at a replay, so a case that reaches an
+approval scripts the decision, in the order the approvals are asked; each
+entry may pin the `kind` and `target` it answers:
+
+```json
+"approvals": [{ "verdict": "approved", "kind": "step", "target": "release" }]
+```
+
+A scripted decision is a **fixture, never a human approval**: the
+`approval:decided` event and the audit entry say `decider: "scripted"`,
+`attestation: "scripted-fixture"`, and the `approver` field is the digest of
+the case, not of a person. Only the harness can produce one: `pcl run`,
+`pcl serve`, a session and any host's approver that answers with a scripted
+decision are refused, with that reason. A case without `approvals` has no
+decider, so a program that declares an approval is refused at load; a case
+that scripts more decisions than its run asks for fails.
+
+**What a level requires, a replay requires.** A `risk: critical` case loads
+only with the proofs a real run needs: `pcl eval … --audit <dir> --signatures
+<file.sig> --trusted-signer <label>=<public-key.pem>`. `/persona test run`
+in a session passes the session's own signatures, keys and audit log.
+
 The same harness is available programmatically:
 
 ```typescript
 import { loadEvalSuite, runEvalSuite } from '@pcl/sdk/eval';
 
-const report = await runEvalSuite(await loadEvalSuite('suite.json'));
+const report = await runEvalSuite(await loadEvalSuite('suite.json'), {
+  // Optional: the proofs a real run's host would give (EvalHost).
+  runtime: { requireSignatures: true, signatures, trustedSigners, audit },
+});
 ```
 
 ---

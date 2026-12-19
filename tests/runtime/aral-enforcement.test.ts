@@ -331,17 +331,18 @@ describe('the manifest of applied keys matches what is enforced', () => {
     ]);
   });
 
-  it('reports the applied keys instead of calling the section carried', () => {
+  it('does not call the section carried, and emits no ARAL manifest warning at all', () => {
     const source = persona(`  tools: { allowlist: [{ id: "web.search" }] }`);
     const parsed = parse(source);
     if (!parsed.ok) throw new Error('parse() is expected to return Ok');
     const analysis = analyze(parsed.value.program);
     if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
 
+    const codes = analysis.value.warnings.map((w) => w.code);
+    // Every declared key is honoured: there is nothing to report, so the
+    // ARAL manifest emits no E_SEMANTIC_021 at all (not even a note).
+    expect(codes).not.toContain('E_SEMANTIC_021');
     const messages = analysis.value.warnings.map((w) => w.message).join('\n');
-    expect(messages).toContain('tools.allowlist is applied');
-    // The section is not listed as carried: the only key it declares is one PCL
-    // honours, and saying otherwise would be as wrong as the reverse.
     expect(messages).not.toMatch(/carried but not honoured by PCL: .*tools/);
   });
 

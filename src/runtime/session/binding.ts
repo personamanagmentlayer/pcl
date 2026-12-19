@@ -28,6 +28,7 @@ import type {
 } from '../../compose/session-settings';
 import { DEFAULT_MEMORY_SETTINGS } from '../../compose/session-settings';
 import { ResponseCache, DEFAULT_CACHE_MAX_ENTRIES } from '../cache';
+import { canonicalPrompt, type EquivalenceRule } from '../cache/equivalence';
 import { digestEvidence } from '../gates';
 import type {
   KnowledgeSharing,
@@ -35,6 +36,8 @@ import type {
   SharedKnowledge,
 } from '../memory';
 import { sharedKnowledgeBlock } from '../memory';
+import { markAuthentic } from '../authentic-blocks';
+import { currentCaller } from '../caller';
 import type { Message } from '../index';
 import type { SessionConversation } from './conversation';
 import { buildView, withinWindow, type ViewAction } from './view';
@@ -65,15 +68,20 @@ export class PersonaSessionBinding {
   constructor(
     readonly persona: string,
     readonly settings: PersonaSessionSettings,
-    private readonly services: SessionServices
+    private readonly services: SessionServices,
+    /** The cache's ttl clock: the runtime's, virtual under `pcl eval`. */
+    now?: () => number
   ) {
     this.responses =
       settings.cache === null
         ? null
-        : new ResponseCache<unknown>({
-            ttl: settings.cache.ttlMs,
-            maxEntries: DEFAULT_CACHE_MAX_ENTRIES,
-          });
+        : new ResponseCache<unknown>(
+            {
+              ttl: settings.cache.ttlMs,
+              maxEntries: DEFAULT_CACHE_MAX_ENTRIES,
+            },
+            now
+          );
   }
 
   /** A binding with every setting at its default — today's behaviour. */
@@ -163,15 +171,18 @@ export class PersonaSessionBinding {
 
     const shared = await this.received();
     if (shared.length > 0) {
+      // Built here and marked: the only `<shared>` block a request carries
+      // with its tags (ADR-066 C1); `buildRequest` pins it whole inside the
+      // token budget (N8) and neutralises any other spelling of the tag.
       history = [
-        {
+        markAuthentic({
           id: `shared:${shared.map((e) => `${e.id}@${e.revision}`).join(',')}`,
           from: SHARED_KNOWLEDGE_SOURCE,
           to: this.persona,
           content: sharedKnowledgeBlock(shared),
           metadata: {},
           timestamp: new Date(0),
-        },
+        }),
         ...history,
       ];
       actions.push({ layer: 'shared', dropped: 0, added: shared.length });
@@ -179,19 +190,76 @@ export class PersonaSessionBinding {
     return { history, actions };
   }
 
-  /** The SHA-256 key of a request, or null when this persona caches nothing. */
-  cacheKey(request: unknown): string | null {
-    return this.responses === null ? null : digestEvidence(request);
+  /**
+   * Claims the session for the current call's caller (ADR-067 D0), before
+   * the call reads or writes anything of it.
+   */
+  claim(): void {
+    this.services.conversation.claim(currentCaller());
   }
 
-  cached(
-    key: string
-  ): { readonly value: unknown; readonly ageMs: number } | null {
-    return this.responses?.get(key) ?? null;
+  /**
+   * The keys of a request, or null when this persona caches nothing or the
+   * request has no canonical form to cache under (ADR-067 D8).
+   *
+   * `exact` is the digest of the request as sent; `key` is the one the cache
+   * looks up — the same under `cache: exact`, and under `cache: equivalent`
+   * the digest with the prompt replaced by its canonical form. The session
+   * holder's keyed digest is part of both (ADR-067 D0): a runtime has one
+   * holder, and should that ever change, two callers still never share a
+   * cached answer.
+   */
+  cacheKeys(request: { readonly prompt: string }): {
+    readonly key: string;
+    readonly exact: string;
+    readonly rules: readonly EquivalenceRule[];
+  } | null {
+    const cache = this.settings.cache;
+    if (this.responses === null || cache === null) return null;
+    const holder = this.services.conversation.holderDigest();
+    const exact = digestEvidence({ holder, request });
+    if (cache.equivalence === null) return { key: exact, exact, rules: [] };
+    const canonical = canonicalPrompt(request.prompt, cache.equivalence);
+    if (canonical === null) return null;
+    return {
+      key: digestEvidence({
+        holder,
+        request: { ...request, prompt: canonical.canonical },
+        equivalent: true,
+      }),
+      exact,
+      rules: canonical.rules,
+    };
   }
 
-  cache(key: string, value: unknown): void {
-    this.responses?.set(key, value);
+  /**
+   * The answer cached under `keys`, with how it matched: `exact` when it was
+   * stored for this very request, `equivalent` when for another request of
+   * the same canonical form. `entry` is the entry's ordinal in this cache —
+   * never a digest a reader could test guesses against (ADR-067 C2).
+   */
+  cached(keys: { readonly key: string; readonly exact: string }): {
+    readonly value: unknown;
+    readonly ageMs: number;
+    readonly entry: number;
+    readonly match: 'exact' | 'equivalent';
+  } | null {
+    const hit = this.responses?.get(keys.key) ?? null;
+    if (hit === null) return null;
+    const stored = hit.value as { readonly exact: string; readonly value: unknown };
+    return {
+      value: stored.value,
+      ageMs: hit.ageMs,
+      entry: hit.ordinal,
+      match: stored.exact === keys.exact ? 'exact' : 'equivalent',
+    };
+  }
+
+  cache(
+    keys: { readonly key: string; readonly exact: string },
+    value: unknown
+  ): void {
+    this.responses?.set(keys.key, { exact: keys.exact, value });
   }
 
   /** Writes a judgement through to the long-term store, when declared. */

@@ -8,11 +8,18 @@
  * the password.
  */
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  AGENT_OPERATOR_ENV,
   OPERATOR_ENV,
   readOperatorConfiguration,
 } from '../../../src/http/utils/operator';
+import {
+  createAccountService,
+  ROLE_AGENT_OPERATOR,
+  ROLE_OPERATOR,
+} from '../../../src/http/services/auth.service';
+import { MemoryBackend } from '../../../src/registry/backends/memory';
 import {
   collectStartupProblems,
   formatStartupRefusal,
@@ -136,6 +143,105 @@ describe('the operator account in the preflight', () => {
       env
     );
     expect(block).not.toContain('nolowercase-ONLY');
+  });
+});
+
+describe('the agent operator (ADR-044 D8): a role of its own', () => {
+  const agentFull = {
+    [AGENT_OPERATOR_ENV.username]: 'agentops',
+    [AGENT_OPERATOR_ENV.email]: 'agentops@example.com',
+    [AGENT_OPERATOR_ENV.password]: SECRET_PASSWORD,
+  };
+
+  it('reads its own three variables, and not the operator ones', () => {
+    expect(readOperatorConfiguration(full, AGENT_OPERATOR_ENV)).toEqual({
+      kind: 'absent',
+    });
+    expect(readOperatorConfiguration(agentFull, AGENT_OPERATOR_ENV).kind).toBe(
+      'configured'
+    );
+    expect(readOperatorConfiguration(agentFull).kind).toBe('absent');
+  });
+
+  it('refuses a half-written agent-operator account in the preflight, naming the missing variables', () => {
+    const problems = collectStartupProblems(
+      { origin: '*' },
+      { NODE_ENV: 'development', [AGENT_OPERATOR_ENV.username]: 'agentops' }
+    );
+
+    expect(problems.map((p) => p.setting)).toEqual([
+      'the agent-operator account',
+    ]);
+    expect(problems[0].always).toBe(true);
+    expect(problems[0].problem).toContain(AGENT_OPERATOR_ENV.password);
+  });
+
+  const store = new MemoryBackend();
+  const accounts = createAccountService(store);
+  beforeAll(async () => {
+    await store.connect();
+  });
+
+  it('seeds an account holding agent-operator and not operator', async () => {
+    await accounts.seedOperatorAccount(
+      {
+        username: 'seedagentop',
+        email: 'seedagentop@example.com',
+        password: SECRET_PASSWORD,
+      },
+      ROLE_AGENT_OPERATOR
+    );
+    const signedIn = await accounts.loginUser({
+      username: 'seedagentop',
+      password: SECRET_PASSWORD,
+    });
+    expect(signedIn.user.roles).toEqual(['user', 'agent-operator']);
+    const now = await accounts.findAuthenticatedUser(signedIn.user.id);
+    expect(now?.roles).toEqual(['user', 'agent-operator']);
+  });
+
+  it('refuses to designate a name registered with another password', async () => {
+    await accounts.registerUser({
+      username: 'takenops',
+      email: 'takenops@example.com',
+      password: 'SomeoneElse123',
+    });
+    await expect(
+      accounts.seedOperatorAccount({
+        username: 'takenops',
+        email: 'takenops@example.com',
+        password: SECRET_PASSWORD,
+      })
+    ).rejects.toThrow(/already registered with another password/);
+    const account = await store.findAccount({ username: 'takenops' });
+    if (!account.ok || account.value === null) throw new Error('no account');
+    const roles = await accounts.findAuthenticatedUser(account.value.id);
+    expect(roles?.roles).toEqual(['user']);
+  });
+
+  it('keeps a designation in the service, never in the store (ADR-065)', async () => {
+    await accounts.seedOperatorAccount({
+      username: 'restartops',
+      email: 'restartops@example.com',
+      password: SECRET_PASSWORD,
+    });
+    const account = await store.findAccount({ username: 'restartops' });
+    if (!account.ok || account.value === null) throw new Error('no account');
+    expect(account.value.roles).toEqual(['user']);
+    expect(
+      (await accounts.findAuthenticatedUser(account.value.id))?.roles
+    ).toEqual(['user', ROLE_OPERATOR]);
+
+    // A restart without the designation: the same store, a fresh service.
+    const restarted = createAccountService(store);
+    expect(
+      (await restarted.findAuthenticatedUser(account.value.id))?.roles
+    ).toEqual(['user']);
+    const signedIn = await restarted.loginUser({
+      username: 'restartops',
+      password: SECRET_PASSWORD,
+    });
+    expect(signedIn.user.roles).toEqual(['user']);
   });
 });
 

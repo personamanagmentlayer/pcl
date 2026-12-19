@@ -19,6 +19,7 @@ export * from './logger.js';
 
 // Metrics
 export * from './metrics.js';
+export * from './runtime-metrics.js';
 
 // Health Checks
 export * from './health.js';
@@ -28,9 +29,6 @@ export * from './profiler.js';
 
 // Distributed Tracing
 export * from './tracing.js';
-
-// Semantic Conventions
-export * from './semantic-conventions.js';
 
 // SLO & Error Budget
 export * from './slo.js';

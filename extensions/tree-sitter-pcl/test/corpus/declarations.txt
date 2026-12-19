@@ -1014,3 +1014,90 @@ persona Analyst {
             type: (primitive_type
               (type_arguments
                 (primitive_type)))))))))
+
+================================================================================
+Template slots (ADR-044)
+================================================================================
+
+persona Concierge {
+  slot customer: Name(max: 48)
+  slot tenant: Identifier(max: 16)
+  intent: `Assist ${customer} of ${tenant}`
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (slot_declaration
+        (slot_keyword)
+        name: (identifier)
+        shape: (identifier)
+        bound: (identifier)
+        max: (number))
+      (slot_declaration
+        (slot_keyword)
+        name: (identifier)
+        shape: (identifier)
+        bound: (identifier)
+        max: (number))
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (template_string
+          (template_chars)
+          (template_substitution
+            name: (identifier))
+          (template_chars)
+          (template_substitution
+            name: (identifier)))))))
+
+================================================================================
+Constants read from a project file, and a retrieval (ADR-066)
+================================================================================
+
+const Policy from "./prompts/policy.md"
+const Rules: String from "./rules.txt"
+persona Support {
+  intent: Policy
+  retrieval {
+    source: searchDocs
+    limit: 5
+    timeout: 5s
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    name: (identifier)
+    source: (string))
+  (const_declaration
+    name: (identifier)
+    type: (primitive_type)
+    source: (string))
+  (persona_declaration
+    name: (identifier)
+    body: (body
+      (property_declaration
+        name: (property_name
+          (identifier))
+        value: (identifier))
+      (named_block
+        name: (property_name
+          (identifier))
+        body: (body
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (identifier))
+          (property_declaration
+            name: (property_name
+              (identifier))
+            value: (number))
+          (property_declaration
+            name: (property_name)
+            value: (duration)))))))

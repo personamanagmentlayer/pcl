@@ -25,6 +25,7 @@ export {
   type Breadcrumb,
   type ErrorTrackingProvider,
   type ErrorTrackingAdapterConfig,
+  type ErrorTrackingHandler,
 } from './error-tracking-adapter.js';
 
 export {

@@ -39,6 +39,32 @@ export interface SchedulerOptions {
   readonly priorityWeights: Record<TaskPriority, number>;
 }
 
+/**
+ * What the scheduler did with one task. Identifiers, priorities and timings
+ * only — never the task's function or result.
+ */
+export type SchedulerEvent =
+  | {
+      readonly type: 'task:queued' | 'task:cancelled' | 'task:started';
+      readonly taskId: string;
+      readonly priority: TaskPriority;
+    }
+  | {
+      readonly type: 'task:completed';
+      readonly taskId: string;
+      readonly priority: TaskPriority;
+      readonly waitMs: number;
+      readonly executionMs: number;
+    }
+  | {
+      readonly type: 'task:failed';
+      readonly taskId: string;
+      readonly priority: TaskPriority;
+      readonly waitMs: number;
+    };
+
+export type SchedulerEventHandler = (event: SchedulerEvent) => void;
+
 export interface SchedulerStats {
   readonly queued: number;
   readonly running: number;
@@ -70,6 +96,7 @@ export class TaskScheduler {
   private readonly options: SchedulerOptions;
   private readonly queue: ScheduledTask<any>[] = [];
   private readonly running = new Set<ScheduledTask<any>>();
+  private readonly handlers = new Set<SchedulerEventHandler>();
   private stats = {
     completed: 0,
     failed: 0,
@@ -79,6 +106,23 @@ export class TaskScheduler {
 
   constructor(options: Partial<SchedulerOptions> = {}) {
     this.options = { ...DEFAULT_OPTIONS, ...options };
+  }
+
+  /** Subscribe to what happens to each task; returns the unsubscribe. */
+  on(handler: SchedulerEventHandler): () => void {
+    this.handlers.add(handler);
+    return () => this.handlers.delete(handler);
+  }
+
+  private emit(event: SchedulerEvent): void {
+    for (const handler of this.handlers) {
+      // An observer that throws must not fail, or strand, the task it watched.
+      try {
+        handler(event);
+      } catch {
+        // Observation is best effort by contract; the task's outcome is not.
+      }
+    }
   }
 
   /**
@@ -99,6 +143,11 @@ export class TaskScheduler {
 
       // Add to queue
       this.queue.push(scheduledTask);
+      this.emit({
+        type: 'task:queued',
+        taskId: scheduledTask.id,
+        priority: scheduledTask.priority,
+      });
 
       // Sort by priority (higher priority first)
       this.sortQueue();
@@ -121,10 +170,15 @@ export class TaskScheduler {
    * Cancel all pending tasks
    */
   cancelAll(): void {
-    for (const task of this.queue) {
+    const cancelled = this.queue.splice(0, this.queue.length);
+    for (const task of cancelled) {
+      this.emit({
+        type: 'task:cancelled',
+        taskId: task.id,
+        priority: task.priority,
+      });
       task.reject(new Error('Task cancelled'));
     }
-    this.queue.length = 0;
   }
 
   /**
@@ -134,6 +188,11 @@ export class TaskScheduler {
     const index = this.queue.findIndex((t) => t.id === taskId);
     if (index !== -1) {
       const [task] = this.queue.splice(index, 1);
+      this.emit({
+        type: 'task:cancelled',
+        taskId: task.id,
+        priority: task.priority,
+      });
       task.reject(new Error('Task cancelled'));
       return true;
     }
@@ -181,7 +240,10 @@ export class TaskScheduler {
     });
   }
 
-  private async executeTask(task: ScheduledTask<any>): Promise<void> {
+  private async executeTask(
+    task: ScheduledTask<any>,
+    waitMs: number
+  ): Promise<void> {
     try {
       // Execute with timeout and abort signal
       const result = await this.executeWithTimeout(task);
@@ -192,10 +254,23 @@ export class TaskScheduler {
         task.completedAt.getTime() - task.startedAt!.getTime();
       this.stats.totalExecutionTime += executionTime;
       this.stats.completed++;
+      this.emit({
+        type: 'task:completed',
+        taskId: task.id,
+        priority: task.priority,
+        waitMs,
+        executionMs: executionTime,
+      });
 
       task.resolve(result);
     } catch (error) {
       this.stats.failed++;
+      this.emit({
+        type: 'task:failed',
+        taskId: task.id,
+        priority: task.priority,
+        waitMs,
+      });
       task.reject(error instanceof Error ? error : new Error(String(error)));
     }
   }
@@ -220,9 +295,14 @@ export class TaskScheduler {
     // Calculate wait time
     const waitTime = task.startedAt.getTime() - task.enqueuedAt.getTime();
     this.stats.totalWaitTime += waitTime;
+    this.emit({
+      type: 'task:started',
+      taskId: task.id,
+      priority: task.priority,
+    });
 
     try {
-      await this.executeTask(task);
+      await this.executeTask(task, waitTime);
     } finally {
       // Remove from running
       this.running.delete(task);
@@ -235,21 +315,26 @@ export class TaskScheduler {
   private async executeWithTimeout<T>(task: ScheduledTask<T>): Promise<T> {
     const timeout = task.timeout ?? this.options.defaultTimeout;
 
-    // Create timeout promise
+    // The timer and the abort listener are released however the race ends:
+    // left armed, every completed task kept a timer alive for its whole
+    // timeout (holding the process open) and a listener on the signal.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         reject(new Error(`Task ${task.id} timed out after ${timeout}ms`));
       }, timeout);
-
-      // Clear timeout if task is aborted
-      task.signal?.addEventListener('abort', () => {
-        clearTimeout(timer);
-        reject(new Error(`Task ${task.id} aborted`));
-      });
+      onAbort = () => reject(new Error(`Task ${task.id} aborted`));
+      if (task.signal?.aborted) onAbort();
+      else task.signal?.addEventListener('abort', onAbort, { once: true });
     });
 
-    // Race between task execution and timeout
-    return Promise.race([task.fn(), timeoutPromise]);
+    try {
+      return await Promise.race([task.fn(), timeoutPromise]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) task.signal?.removeEventListener('abort', onAbort);
+    }
   }
 }
 

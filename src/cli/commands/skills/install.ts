@@ -11,6 +11,28 @@ import { SkillResolver } from '../../../skills/skill-resolver.js';
 import { toSkillMd } from '../../../skills/skill-loader.js';
 import { openRegistryOrExit } from '../../config/registry.js';
 import { formatError } from '../../utils/output.js';
+import {
+  INSTALLED_SKILLS_DIR,
+  SKILL_FILE,
+} from '../../../loader/skill-source.js';
+
+/** An Agent Skills name: what a skill directory may be called. */
+function isInstallableName(name: unknown): name is string {
+  return (
+    typeof name === 'string' &&
+    name.length <= 64 &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
+  );
+}
+
+/** `code-review` → `CodeReview`: the declaration name the hint suggests. */
+function identifierFor(name: string): string {
+  const joined = name
+    .split('-')
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join('');
+  return /^[0-9]/.test(joined) ? `Skill${joined}` : joined;
+}
 
 export interface SkillInstallOptions {
   backend?: string;
@@ -56,17 +78,27 @@ export async function skillInstallCommand(
 
     const { skill, source } = result.value;
 
-    // Determine installation directory
-    const installDir = directory || join(process.cwd(), '.claude', 'skills');
-
-    // Ensure directory exists
-    if (!existsSync(installDir)) {
-      await mkdir(installDir, { recursive: true });
+    // The name becomes a directory: a name from a registry or a document
+    // that is not an Agent Skills name (`../x`, `a/b`) would write outside
+    // the skills directory, so it is refused rather than sanitised.
+    if (!isInstallableName(skill.name)) {
+      console.error(
+        formatError(
+          `Cannot install ${skillRef}: its name ${JSON.stringify(skill.name)} is not an Agent Skills name (lowercase letters and digits joined by single hyphens, at most 64 characters)`
+        )
+      );
+      process.exit(1);
     }
 
-    // Generate file path
-    const fileName = `${skill.name}.md`;
-    const filePath = join(installDir, fileName);
+    // `.claude/skills/<name>/SKILL.md` — the layout Claude Code and Agent
+    // Skills read, and the one `skill X from "<name>"` resolves (ADR-053 D7).
+    // A flat `<name>.md` was written here before, which nothing read back.
+    const installDir = directory || join(process.cwd(), INSTALLED_SKILLS_DIR);
+    const skillDir = join(installDir, skill.name);
+    if (!existsSync(skillDir)) {
+      await mkdir(skillDir, { recursive: true });
+    }
+    const filePath = join(skillDir, SKILL_FILE);
 
     // Check if already exists
     if (existsSync(filePath) && !force) {
@@ -91,6 +123,11 @@ export async function skillInstallCommand(
     console.log(`  Version: ${skill.version ?? '(not declared by the skill)'}`);
     console.log(`  File: ${filePath}`);
     console.log(`  Source: ${source}`);
+    console.log('\nCompose it into a persona (run from this project):');
+    console.log(`  skill ${identifierFor(skill.name)} from "${skill.name}"`);
+    console.log(
+      `  persona Reviewer requires(${identifierFor(skill.name)}) { … }`
+    );
 
     // Show dependencies
     if (skill.dependencies && skill.dependencies.length > 0) {

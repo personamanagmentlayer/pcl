@@ -35,6 +35,38 @@ persona Alice {
 
 **Quick Fix**: Check the syntax and ensure all tokens are valid PCL keywords or identifiers.
 
+**Inside `constraints { }`**, where a rule is a sentence or a comparison
+`field op value`, two mistakes are named for what they are rather than as a
+missing operator:
+
+- `max_tokens = 8000` — a value set in a block that holds rules. Reported at
+  the `=`, with the spelling that sets it (a persona property outside the
+  block: `max_tokens: 8000`, `tools: { allowlist: ["read"] }`) and the one that
+  bounds it (`max_tokens <= 8000`). The compiler verifies a comparison with
+  `==`, `!=`, `<`, `<=`, `>=` or `>` when the persona declares the value as a
+  literal; `in` and `matches` are accepted but not verified
+  ([E_SEMANTIC_014](#e_semantic_014-constraint-not-enforced)). In a skill's
+  block, the setting is sent to the persona that requires the skill.
+- `max_tokens is 8000` — a constraint compares with `==`.
+- `max_tokens >=` with nothing after it — reported at the operator, with the
+  bound to write after it.
+
+**A value missing before a closer** — `intent: }`, `f(a, )`, `[1, ]` — is
+reported as `Expected a value before "}"` (or `")"`, `","`…), at the closer,
+rather than as an unexpected token.
+
+**Recovery inside every block.** In any `{ }` block — a persona, skill, team,
+workflow, router, capability, interface, enum or module body, and the blocks
+inside them (`constraints`, `tags`, `skills`, `memory`, `share`, `verify`,
+`access`, `approval`, `providers`, `delegate`, `weights`, `gates`, `request`,
+`retry`, object types, `fn` bodies) — each refusal costs its own item: the
+parser resumes at the next line (an item whose brackets run over several lines
+is skipped whole, to the line they close on), a comma or the block's `}`. The
+rest of the block, the declaration around it and the declarations after it
+are still read and reported. The declaration's own `}` is never reported as an
+unexpected token, and a declaration that failed before its body opened is
+skipped to its own closing `}`, not to the first `}` inside it.
+
 ---
 
 ### E_PARSE_002: Unexpected End of File
@@ -53,6 +85,32 @@ persona Alice {
 ```
 
 **Quick Fix**: Ensure all opening braces `{`, brackets `[`, and parentheses `(` have matching closing symbols.
+
+A block cut short keeps what it read: the declaration is still compiled from
+its members, and the missing `}` is reported once — not once per block left
+open.
+
+**A `{` never closed before the next declaration.** When a file's braces do
+not balance, a declaration that starts a line at the indentation of the
+unclosed block's own line (or left of it) is read as the next top-level
+declaration, never as a member of the block left open:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Alice {
+  intent: "Developer"
+  constraints {
+    "Cite sources"
+                      // the "}" of constraints is missing
+persona Bob {         // E_PARSE_002 here — Bob is still declared
+  intent: "Reviewer"
+}
+```
+
+The diagnostic is reported where the next declaration begins and names the
+`{` left open: `Expected "}" after constraints before "persona Bob" at 7:1:
+the "{" at 4:15 is never closed`. `Alice` keeps the members read before it;
+`Bob` parses as written. A file whose braces balance is never cut this way.
 
 ---
 
@@ -244,6 +302,7 @@ Type errors occur when type checking fails during semantic analysis.
 
 - a constraint operator that does not apply to the field's type — `<`, `<=`, `>`, `>=` on a non-numeric field or against a non-numeric value, `matches` on a field that is not a `String`;
 - a team member or workflow step naming something that is not a persona, a team (or, for a step, a workflow) — a `type`, for instance;
+- the iterable of `loop Step for item in e`, where the loop receives the workflow's own input (the first step, a branch, the body of a counted loop…), when `e` — `input`, `result` or a field chain of either — has a declared type that admits no list: `input: String`, an alias of one, `{ items: String }` read as `input.items`. A non-list fails the loop at run time and a list fails the run's input check, so no input can run the workflow. Reported at the iterable. A loop fed by a previous step's output is not checked: that value's type is declared nowhere. A field the type does not declare is [E_TYPE_004](#e_type_004-missing-property) instead;
 - in a PQL query (the `query` command family, reported in the result's `data.code` with its `span`): a literal of the wrong type (`tokens == "3"`), two compared columns of different types (`tokens < name`), an order comparison on a boolean, `matches` on a non-text column, `SUM`/`AVG` of a non-number, `MIN`/`MAX` of a boolean.
 
 **Example**:
@@ -259,7 +318,18 @@ persona Writer {
 }
 ```
 
-**Quick Fix**: Compare a numeric field with a number literal (`"3"` is a string, not `3`), use `==` / `!=` on a string field, or name a persona or team where one is expected.
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+persona FilterItem { intent: "Filter" }
+type RawItems = String
+
+workflow Filter {
+  input: RawItems
+  steps: loop FilterItem for item in input   // ⛔ E_TYPE_001: 'loop … for' iterates over a list, but 'input' is RawItems (String) by workflow Filter's input
+}
+```
+
+**Quick Fix**: Compare a numeric field with a number literal (`"3"` is a string, not `3`), use `==` / `!=` on a string field, or name a persona or team where one is expected. For a `for` loop, declare the input as a list (`type RawItems = Array<String>`) or iterate over a field that holds one (`input: { items: Array<String> }`, `for item in input.items`).
 
 ---
 
@@ -330,7 +400,8 @@ PCL has no variables and no assignment — `let`, `var` and `a = 2` are [E_SEMAN
 **Description**: A member is read on a type that does not declare it:
 
 - a field of a workflow's declared `input`, read in its `when` condition. The runtime reads a missing field as `undefined`, so `when: input.topci == "billing"` against `input: { topic: String }` would skip the workflow on every run. Only a `when` is checked against the declared input: in a step condition, `input` is what the previous step produced;
-- a field a persona's `constraints { }` names and the persona does not declare — `foo <= 3`;
+- a field a persona's `constraints { }` names and the persona does not declare, itself or through `extends` — `foo <= 3`;
+- a field a skill's `constraints { }` compares that is not a comparable persona setting — `colour == "red"`. A skill's comparison is a precondition on the persona that composes it ([E_SEMANTIC_159](#e_semantic_159-skill-precondition-unmet)), so it names one of `intent`, `tone`, `depth`, `verbosity`, `output_format`, `context`, `temperature`, `max_tokens`, `max_capability_rounds`, `prompt_cache` (or the second spelling `maxTokens`, `outputFormat`, `maxCapabilityRounds`). `provider`, `tier`, `lock` and `autonomous` are refused: the first two name what the host binds to a model, and the host may rebind it without the file (`setPersonaProvider`), so a bound on them would be checked at load and never again; the last two hold a human reason, not a value to bound. Refused at the skill, and by `Runtime.load` for a program that skipped analysis;
 - a member read on a persona, which is not a value;
 - a member an `enum` does not declare — `Channel.Fax` when `Channel` is `{ Email, Sms }` — reported at the member, with the enum's members listed. Left unresolved it would reach the runtime as a name nothing defines.
 
@@ -473,7 +544,10 @@ Suggestion: Change quorum to at most 2/3, or add more team members
 
 **Severity**: Error
 
-**Description**: A circular dependency was detected in team composition (team-in-team cycles).
+**Description**: A circular dependency:
+
+- in team composition (team-in-team cycles);
+- in workflow composition by name (`::`): a workflow that composes itself, directly (`Self :: P` in `Self`) or through other workflows (`B :: P` in A, `A :: P` in B). The runtime refuses such a run before its first call; the analyzer refuses the file. Reported once per cycle, at the reference that closes it, with the chain — `Workflow composition cycle: A :: B :: C :: A`.
 
 **Example**:
 
@@ -486,9 +560,19 @@ team TeamA {
 team TeamB {
   members: [TeamA] // Circular reference: A → B → A
 }
+
+persona P { intent: "x" }
+
+workflow A {
+  steps: B :: P
+}
+
+workflow B {
+  steps: A :: P // ⛔ Workflow composition cycle: A :: B :: A
+}
 ```
 
-**Quick Fix**: Restructure team composition to avoid circular dependencies.
+**Quick Fix**: Restructure team composition to avoid circular dependencies. For workflows, remove the reference that closes the cycle, or move the shared steps into a workflow both compose.
 
 ---
 
@@ -725,7 +809,7 @@ Suggestion: Declare the bound on the operator, e.g. "A <->(3) B" (3 was the impl
 
 **Severity**: Error
 
-**Description**: The bound of a feedback loop (`A <->(N) B`), the count of a counted loop (`loop X times N`) or the `rounds` of a debate (`merge: debate(rounds: N)`, worst case members × N model calls) is not an integer literal between 1 and 100. Larger counts were previously truncated to 100 by the runtime without notice; zero, negative and fractional bounds have no meaningful execution.
+**Description**: The bound of a feedback loop (`A <->(N) B`), the count of a counted loop (`loop X times N`) or the `rounds` of a debate (`merge: debate(rounds: N)`, worst case members × N model calls) is not an integer literal between 1 and 100. Larger counts were previously truncated to 100 by the runtime without notice; zero, negative and fractional bounds have no meaningful execution. `loop Step times 0` in particular is refused here, at the count — it used to be only an [E_SEMANTIC_005](#e_semantic_005-unreachable-code) warning, though a loop that runs zero times is a step passing its input through in silence.
 
 **Example**:
 
@@ -761,7 +845,11 @@ Suggestion: Use a whole number of rounds between 1 and 100, e.g. "A <->(3) B"
 
 **Severity**: Error
 
-**Description**: An expression constraint is contradicted by the literal value the persona declares for the constrained field. The compiler verifies a constraint when the field has a literal value and the constraint compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`.
+**Description**: An expression constraint is contradicted by the value the persona runs with for the constrained field. The compiler verifies a constraint when the field has a literal value and the constraint compares it with a literal using `==`, `!=`, `<`, `<=`, `>` or `>=`.
+
+The value judged is the persona's **effective** one: a field a parent declares is the persona's field, a constant or template is folded first, and a value that reads a persona parameter is judged once per variant, the variant named in the message. A bound a parent declares is held against the value a child redefines — reported at the child's value, as `Constraint 'max_tokens <= 8000' inherited from Base is violated: 'max_tokens' is declared as 9000 in 'Child'`; a value the parent sees too is reported once, at the parent.
+
+The same comparison is judged again wherever the value can change after compilation (ADR-046 D7): `Runtime.load` of a program that skipped analysis, a hot swap, `PersonaInstance.configure`, a session setting carried across a swap (dropped and reported as `overridden`), a snapshot `restore`, `/persona tone=…` applied to several personas (refused whole), and `createPersona`. Each refusal names the code.
 
 **Example**:
 
@@ -799,7 +887,12 @@ Suggestion: Change 'temperature' to a value that satisfies the constraint, or re
 
 **Description**: A constraint is not enforced by anything. Two cases share the code:
 
-1. An **expression constraint** cannot be verified at compile time, and nothing enforces it at runtime: the runtime does not evaluate expression constraints.
+1. An **expression constraint** cannot be verified at compile time. What happens at run time depends on why:
+   - the bound is a literal compared with `==`, `!=`, `<`, `<=`, `>` or `>=`, the field is a setting the runtime applies, and only the **declared value** is not a literal (`max_tokens: 4000 + 4000`, `tone: ("formal")`). Since ADR-048 D6 such a value of `temperature`, `max_tokens`, `intent` or `provider` is itself refused ([E_SEMANTIC_021](#e_semantic_021-property-not-applied), an error), so the file does not compile; this warning still states what the constraint would do: the value the persona runs with is unchecked — the runtime applies no expression, so it runs with the default — and **every value set at run time is judged against the bound**: `configure`, a session setting carried across a swap, a snapshot restore. One that breaks it is refused ([E_SEMANTIC_013](#e_semantic_013-constraint-violation)). `explain` marks the comparison `⚠` while the running value does not satisfy it. The message says so: _"… cannot be verified at compile time: 'max_tokens' is not declared as a literal, so the value it runs with is unchecked; it is enforced on any value set at run time"_;
+   - the bound is not a literal, the operator is `matches` or `in`, or the field is not a setting the runtime applies (a property an interface declares): nothing enforces it at run time, and the message says _"… and is not enforced at runtime"_.
+
+   One the compiler **can** verify is not this warning: it is judged at compile time and again at every runtime path that changes the value ([E_SEMANTIC_013](#e_semantic_013-constraint-violation)). In a skill, an undecidable comparison is an error instead ([E_SEMANTIC_160](#e_semantic_160-skill-precondition-undecidable)).
+
 2. A persona that declares a `verify { }` block leaves **textual constraints unbound**. They reach the system prompt as guidance and no verifier decides them; bind one with `"..." -> contract` to make it a control (ADR-005 D7). Reported once per persona. A persona with no `verify` block is not reported: it has no contract to bind to, and the system prompt already presents its constraints as guidance.
 
 For case 1: This happens when the field has no literal value (`max_tokens: 4000 + 4000`), when the bound is not a literal, or when the operator is `matches` or `in`. `matches` is never evaluated by the compiler, so that author-supplied regular expressions cannot stall the compiler or the language server.
@@ -808,9 +901,9 @@ For case 1: This happens when the field has no literal value (`max_tokens: 4000 
 
 ```pcl
 persona Assistant {
-  max_tokens: 4000 + 4000
+  intent: "Review patches"
   constraints {
-    max_tokens <= 8000
+    intent matches "^Review"
   }
 }
 ```
@@ -818,18 +911,16 @@ persona Assistant {
 **Rich Error Message**:
 
 ```
-Constraint 'max_tokens <= 8000' cannot be verified at compile time and is not enforced at runtime
-
-  assistant.pcl:4:5
-
+warning[E_SEMANTIC_014]: Constraint 'intent matches <expression>' cannot be verified at compile time and is not enforced at runtime
+ --> assistant.pcl:4:5
   |
-4 |     max_tokens <= 8000
-  |     ^
-
-Suggestion: Give 'max_tokens' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model
+   4 |     intent matches "^Review"
+     |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = help: Give 'intent' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model
 ```
 
-**Quick Fix**: Declare a literal value (`max_tokens: 4096`) so the constraint is verified, or enforce the rule where the value is supplied. If the rule is guidance for the model rather than a hard limit, express it as a string constraint.
+**Quick Fix**: Declare a literal value (`max_tokens: 4096`) so the constraint is verified at compile time and the value is applied, or enforce the rule where the value is supplied. If the rule is guidance for the model rather than a hard limit, express it as a string constraint.
 
 ---
 
@@ -842,6 +933,8 @@ Suggestion: Give 'max_tokens' a literal value and compare it with a literal (==,
 **Example**:
 
 ```pcl
+// ⛔ also refused for its declared value: max_tokens: 2000 + 2000 would be
+// dropped (E_SEMANTIC_021, an error since ADR-048 D6)
 persona Assistant {
   max_tokens: 2000 + 2000
   constraints {
@@ -933,17 +1026,19 @@ workflow Release {
 
 **Description**: A failure policy or a condition evaluated by the runtime is outside what the runtime supports:
 
-| Construct                          | Rule                                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------ |
-| `retry: N` / `retry: { count: N }` | `N` is an integer between 0 and 10                                                   |
-| `retry.backoff`                    | `constant`, `linear` or `exponential` (`fibonacci` and `random` are not implemented) |
-| `retry.delay`, `retry.maxDelay`    | between 0 and 24h; `maxDelay` ≥ `delay`                                              |
-| `timeout`                          | between 1ms and 24h — a workflow's whole run, or a team's member attempt             |
-| `on_failure: escalate(P, N)`       | `N` is an integer between 1 and 10                                                   |
-| `when`                             | may reference `input` only                                                           |
-| `if`                               | may reference `input` and `result`                                                   |
-| `loop … while` / `until`           | may reference `input`, `result` and `iteration`                                      |
-| `loop … for x in e`                | `e` may reference `input` and `result`                                               |
+| Construct                          | Rule                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `retry: N` / `retry: { count: N }` | `N` is an integer between 0 and 10 — in a workflow (the whole step) or a team (one member, before the quorum, ADR-050) |
+| `retry.backoff`                    | `constant`, `linear` or `exponential` (`fibonacci` and `random` are not implemented)                                   |
+| `retry.delay`, `retry.maxDelay`    | between 0 and 24h; `maxDelay` ≥ `delay`                                                                                |
+| `timeout`                          | between 1ms and 24h — a workflow's whole run, or a team's member attempt                                               |
+| `on_failure: escalate(P, N)`       | `N` is an integer between 1 and 10                                                                                     |
+| `when`                             | may reference `input` only                                                                                             |
+| `if`                               | may reference `input` and `result`                                                                                     |
+| `loop … while` / `until`           | may reference `input`, `result` and `iteration`                                                                        |
+| `loop … for x in e`                | `e` may reference `input` and `result`                                                                                 |
+
+A retry count is reported on the count and names its owner — `Team "Review": invalid retry count 11, expected an integer between 0 and 10`, or `Workflow "Build": …` — because a team `retry:` and a workflow `retry:` take the same value and are checked by the same rule. A JSON or YAML document is held to the same bounds once read back, and the runtime refuses the same values at load for a program that skipped analysis.
 
 Conditions support literals, comparisons, arithmetic, `!`, `&&`, `||`, member access, parentheses and the functions `length`, `isEmpty`, `isNull` and `isDefined`. The runtime fails a run whose condition uses anything else, instead of treating it as false.
 
@@ -983,13 +1078,15 @@ Suggestion: Only 'input' can be referenced here
 
 ### E_SEMANTIC_021: Property Not Applied
 
-**Severity**: Warning
+**Severity**: Error for a persona setting (since ADR-048 D6); Warning for the ARAL manifest report below
 
-**Description**: A persona setting is written in a form the runtime does not apply: `intent` that is not a string literal, `temperature` / `max_tokens` written as something other than a number literal, or `provider` written as something that is not a provider name.
+**Description**: A persona setting is written in a form the runtime does not apply: `intent` (or its second spelling `instructions`) that is not a string, `temperature` / `max_tokens` written as something other than a number, or `provider` written as something that is not one provider name. A constant or a template that folds to the right form is accepted — `temperature: T` with `const T = 0.2`; arithmetic is not evaluated.
 
-A property **no part of PCL reads** — a custom name, `model`, or `memory` / `share` / `cache` written as a plain value — is no longer a warning: it is refused by [E_SEMANTIC_138](#e_semantic_138-unknown-persona-property), because it reached no target.
+Until ADR-048 this was a **warning**, and the runtime then dropped the value: `temperature: 0.1 + 0.1` ran at the default `0.7`, `provider: 42` ran on the default provider, `intent: 42` reached no prompt. A warning followed by a silent drop is a setting declared and ignored, so it is an error now. When the value is a bare word that names nothing, the free-word refusal ([E_TYPE_002](#e_type_002-unknown-type)) is reported in its place, once.
 
-`provider:` itself **is** applied — it names the single source a persona runs on. Only a value that is neither an identifier nor a non-empty string warns here, because there is nothing to resolve. See [E_SEMANTIC_056](#e_semantic_056-provider-spelling-conflict).
+A property **no part of PCL reads** — a custom name, or `memory` / `share` / `cache` written as a plain value — is refused by [E_SEMANTIC_138](#e_semantic_138-unknown-persona-property), because it reached no target.
+
+`provider:` itself **is** applied — it names the single source a persona runs on. Only a value that is neither an identifier nor a non-empty string is refused here, because there is nothing to resolve. A **list** after `provider:` is not a source list in this version (ADR-048 D3 is deferred): `provider: ["a", "b"]` is refused here, and `provider: [a, b]` parses as a tuple type ([E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic)). Several sources are written `providers { a  b }`. See [E_SEMANTIC_056](#e_semantic_056-provider-spelling-conflict).
 
 A **team** property is no longer reported here either: a team has no property, and each one is refused by [E_SEMANTIC_139](#e_semantic_139-unknown-team-property) with the clause that works. A **skill** property other than `description` is [E_SEMANTIC_140](#e_semantic_140-unknown-skill-property).
 
@@ -998,13 +1095,13 @@ A **team** property is no longer reported here either: a team has no property, a
 ```pcl
 persona Assistant {
   intent: "answer questions"
-  temperature: 0.1 + 0.1   // ⚠ applied only as a number literal
+  temperature: 0.1 + 0.1   // ⛔ applied only as a number — it would be dropped
 }
 ```
 
-**Quick Fix**: Write `temperature` and `max_tokens` as literals, `intent` as a string, and `provider` as the host's registry key.
+**Quick Fix**: Write `temperature` and `max_tokens` as numbers (or constants holding one), `intent` / `instructions` as a string or a template, and `provider` as the host's registry key.
 
-It is also the code of the **ARAL manifest report**: a persona written in the `aral.persona.v1` shape is told, once, which sections PCL carries without honouring — and which keys it does apply (ADR-005 D8). See [LANGUAGE.md](LANGUAGE.md#aral-manifest-sections).
+It is also the code of the **ARAL manifest report**: a persona written in the `aral.persona.v1` shape is told, once, which sections PCL carries without honouring (ADR-005 D8). The report only fires when at least one declared section is inert — a persona whose ARAL keys are all honoured gets no warning, since there would be nothing to report. See [LANGUAGE.md](LANGUAGE.md#aral-manifest-sections).
 
 ---
 
@@ -1109,7 +1206,7 @@ persona Auditor requires(Careful) {   // ⛔ no skill Careful is declared
 }
 ```
 
-**Quick Fix**: Declare `skill Careful { … }`, or remove it from `requires(...)`. A host may also supply the fragment as `RuntimeConfig.skills` (see the [composition guide](../guides/COMPOSITION.md)).
+**Quick Fix**: Declare `skill Careful { … }`, or `skill Careful from "careful"` for a SKILL.md installed under `.claude/skills/careful/` ([E_SEMANTIC_165](#e_semantic_165-skill-source-unresolved) when it cannot be read), or remove it from `requires(...)`. A fragment is always declared in the program: there is no host-supplied registry that bypasses the analysis — `RuntimeConfig.skills` was removed, and `createRuntime` refuses it.
 
 ---
 
@@ -1435,6 +1532,7 @@ persona Researcher { intent: "x" capabilities: [Ghost] }   // ⛔ nothing declar
 - inside a nested object, a method, an index signature, a quoted field name or `readonly`;
 - in an `input { }` / `output { }` block, a `type` or `enum` alias that resolves outside the vocabulary — through a generic alias (`Box<String>`), to a shape with a field that is not carried, or round a cycle (a recursive shape `type Node = { next?: Node }` included). The message names the alias written. The same alias in a `fn` signature is [E_SEMANTIC_065](#e_semantic_065-fn-signature-not-a-shape): one resolution, the code of the spelling.
 - a **workflow `input:`** no value can be checked against (ADR-043 D7) — a run's input is checked whole against its declared type before step 1, so the type must be one the check carries: it names a declaration that is not a type (`input: Reviewer`, `{ by: Reviewer }`). The workflow vocabulary is wider than a tool schema's: scalars, literals, enums, unions, intersections, `T[]` / `Array<T>`, tuples, object types with optional, quoted or readonly fields and an index signature, and `type` aliases — generic and recursive — of those. A name nothing declares is [E_TYPE_002](#e_type_002-unknown-type) instead, and a method in an object type is refused by the parser; neither is reported twice.
+- a **workflow `output:`** no value can be checked against, by the same rules and the same reading as `input:` — the run's result is checked whole against it after the last step (`output: Reviewer`, `{ by: Reviewer }`, `Array<Reviewer>`). The message names the output (`Workflow W returns output …`); `Runtime.load` and `Runtime.saveWorkflow` refuse the same type with the same code.
 
 Every refusal inside a nested shape names the exact path of the part at fault — `"meta.by"`, `"labels[].color"` — and, for one written inline, points at that part.
 
@@ -1579,8 +1677,7 @@ A router selects **who answers**, never **what they may use**: a capability, a s
 
 Reachability is decidable here, and so it is decided. Rule _B_ is unreachable when an earlier rule _A_ subsumes it:
 
-- for `topic` and `priority` — single-valued fields, so a list means _any of_ — _A_ does not constrain the field, or _B_'s values are a subset of _A_'s;
-- for `tags` — a set, so a list means _all of_ — _A_'s required tags are a subset of _B_'s. **Requiring fewer tags matches more messages.**
+- for every field — a list means _any of_, and for `tags` "carries at least one of" — _A_ does not constrain the field, or _B_'s values are a subset of _A_'s. **Listing more tags matches more messages.**
 
 **This diagnostic is the whole reason predicates are set memberships and not expressions**: subsumption between two set constraints is decidable, between two expressions it is not.
 
@@ -1590,8 +1687,8 @@ Reachability is decidable here, and so it is decided. Rule _B_ is unreachable wh
 // ⛔ this block demonstrates the error; it is not meant to compile
 router R {
   rules: [
-    { tags: ["code"], route: DEV },
-    { tags: ["code", "debug"], route: ANALYST }   // ⛔ rule 1 already matched
+    { tags: ["code", "debug"], route: DEV },
+    { tags: ["code"], route: ANALYST }   // ⛔ rule 1 already matched
   ]
   fallback: GENERAL
 }
@@ -1870,6 +1967,8 @@ persona SEC {
 
 **Description**: One capability name has two definitions: a `fn` and a `capability` of the same name, two `fn` of one name, or two implementation files for one name (`scan.ts` and `scan.cap.json`). One name carries one signature and one implementation; arbitrating between two would need a precedence rule, and a silent precedence is a decision nobody wrote (ADR-026 D2, D4).
 
+Two implementation files are refused for a `capability { }` too, not only for a `fn`: a `capability` needs no project file (the host may register its handler), but `pcl run` loads the project's file for every declared name and refuses to load either of two. Checked inside a project only; outside one, nothing is looked up.
+
 **Example**:
 
 ```pcl
@@ -1893,24 +1992,26 @@ fn scan(url: String) -> { findings: Array<String> }
 
 **Description**: The file contains a construct the grammar parses and nothing in PCL consumes. Each one used to be parsed, discarded, and followed by `✓ Check passed`. PCL accepts a construct only when its worst-case cost and its observable effect are decided at compile time; these would need the program to run (ADR-025).
 
-| Construct                                                           | Declarative form                                                                                                                   |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `try`/`catch`, `throw`                                              | `retry { … }`, `fallback: Persona`, `on_failure: fail` / `on_failure: escalate(Persona, N)`                                        |
-| `if`, `for`, `while`, `loop { }` as statements; `break`, `continue` | a workflow `when:` or `if <condition> then A else B` step; `A <->(N) B` or `loop A times N`                                        |
-| `return`                                                            | a workflow's `output:`; a capability returns from its implementation file                                                          |
-| `match` (statement or expression)                                   | a `router`, which picks a persona from the request                                                                                 |
-| `a ? b : c`, `if … then … else` as a value                          | the value itself, or a workflow `if` step                                                                                          |
-| index access `xs[0]`                                                | member access `input.field`, or `length(…)`, `isEmpty(…)`, `isNull(…)`, `isDefined(…)`                                             |
-| anonymous function, arrow function, object method                   | `fn name(arg: Type) -> { field: Type }`, implemented in `capabilities/<name>.ts` (ADR-026)                                         |
-| assignment, `++`, `--`                                              | the value, written once where it is used                                                                                           |
-| `await`, `yield`                                                    | a capability granted with `capabilities: [name]`, which the runtime invokes                                                        |
-| an expression written as a statement (`f(1)` on its own line)       | the value, in the declaration that uses it                                                                                         |
-| a call as a workflow step (`steps: A -> Summarize(input)`)          | the persona or team as the step (`A -> B`), a workflow chained with `::`, or a `fn` granted with `capabilities: [name]`            |
-| `let`, `var` — a reassignable binding                               | `const Name = …`: PCL names a value fixed at compile time, never one that changes ([Named values](LANGUAGE.md#named-values-const)) |
+| Construct                                                                                                       | Declarative form                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `try`/`catch`, `throw`                                                                                          | `retry { … }`, `fallback: Persona`, `on_failure: fail` / `on_failure: escalate(Persona, N)`                                        |
+| `if`, `for`, `while`, `loop { }` as statements; `break`, `continue`; an `else` with no `if`; `switch (…) { … }` | a workflow `when:` or `if <condition> then A else B` step; `A <->(N) B` or `loop A times N`                                        |
+| `return`                                                                                                        | a workflow's `output:`; a capability returns from its implementation file                                                          |
+| `match` (statement or expression)                                                                               | a `router`, which picks a persona from the request                                                                                 |
+| `a ? b : c`, `if … then … else` as a value                                                                      | the value itself, or a workflow `if` step                                                                                          |
+| index access `xs[0]`                                                                                            | member access `input.field`, or `length(…)`, `isEmpty(…)`, `isNull(…)`, `isDefined(…)`                                             |
+| anonymous function, arrow function, object method                                                               | `fn name(arg: Type) -> { field: Type }`, implemented in `capabilities/<name>.ts` (ADR-026)                                         |
+| assignment, `++`, `--`                                                                                          | the value, written once where it is used                                                                                           |
+| `await`, `yield`                                                                                                | a capability granted with `capabilities: [name]`, which the runtime invokes                                                        |
+| an expression written as a statement (`f(1)` on its own line)                                                   | the value, in the declaration that uses it                                                                                         |
+| a call as a workflow step (`steps: A -> Summarize(input)`)                                                      | the persona or team as the step (`A -> B`), a workflow chained with `::`, or a `fn` granted with `capabilities: [name]`            |
+| `let`, `var` — a reassignable binding                                                                           | `const Name = …`: PCL names a value fixed at compile time, never one that changes ([Named values](LANGUAGE.md#named-values-const)) |
 
 It is reported wherever the grammar accepts the construct: at the top level, in a block, a module or an `export`, in a persona, team, skill or workflow body, inside any property value, decorator argument, constraint value or enum initializer, and in the three workflow condition positions (`when:`, an `if` step, a `loop … while`/`until`). Only the outermost construct is reported: an `if` whose body holds a `let` is one diagnostic.
 
 What stays accepted in an expression: literals, identifiers, arrays, objects, templates, and the five forms the workflow evaluator applies — binary, call, member, unary (`!`, `-`, `+`) and parenthesized.
+
+A control statement is refused whole, at its keyword: what its blocks hold is not read, so `if (x) { tone: formal }` in a persona body is this refusal and not an unexpected-token error on `tone`, and a condition may name a setting (`if tone == "formal" { … }`). An `else` with no `if` before it and a `switch (…) { … }` have no node to carry them, so the **parser** reports them, with the same words; `switch: true` and `else: "x"` stay properties.
 
 A `fn` body is not reported here: it is `E_SEMANTIC_060` (ADR-026). A command is [E_SEMANTIC_026](#e_semantic_026-command-in-a-file).
 
@@ -1933,7 +2034,7 @@ persona Reviewer {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A `const` no declaration reads (ADR-042, re-meaning the code ADR-025 D2 gave every variable). A file or module constant that is not exported and that nothing in its unit reads; a persona constant that neither the persona nor any persona extending it in the program reads. A constant of an exported persona is never reported — a descendant in another file may read it — and neither is an exported file or module constant. `let` and `var` are no longer reported here: they are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), with `const` as the fix. A persona **parameter** nothing reads (ADR-043) is refused the same way: no identity text (`intent`, `tone`, `depth`, `verbosity`, `output_format`) and no bound capability argument of the persona, nor of a persona extending it in the program, reads it — except for an exported persona, whose descendants elsewhere may. A name read where its read is refused — a constant whose own value is refused, a persona constant in a constraint ([E_SEMANTIC_147](#e_semantic_147-persona-constant-out-of-property)), a parameter outside an identity site ([E_SEMANTIC_150](#e_semantic_150-parameter-read-outside-identity)), the other names of a template refused for one of them — is reported once, by that refusal, and not also as unread. A constant read only by another constant nothing reads is still unread.
+**Description**: A `const` no declaration reads (ADR-042, re-meaning the code ADR-025 D2 gave every variable). A file or module constant that is not exported and that nothing in its unit reads; a persona constant that neither the persona nor any persona extending it in the program reads. A constant of an exported persona is never reported — a descendant in another file may read it — and neither is an exported file or module constant. `let` and `var` are no longer reported here: they are [E_SEMANTIC_063](#e_semantic_063-imperative-construct-refused), with `const` as the fix. A persona **parameter** nothing reads (ADR-043) is refused the same way: no identity text (`intent`, `tone`, `depth`, `verbosity`, `output_format`) and no bound capability argument of the persona, nor of a persona extending it in the program, reads it — except for an exported persona, whose descendants elsewhere may. A name read where its read is refused — a constant whose own value is refused, a persona constant in a constraint ([E_SEMANTIC_147](#e_semantic_147-persona-constant-out-of-property)), a parameter outside an identity site ([E_SEMANTIC_150](#e_semantic_150-parameter-read-outside-identity)), the other names of a template refused for one of them — is reported once, by that refusal, and not also as unread. A constant read only by another constant nothing reads is still unread. A template **slot** nothing reads (ADR-044 D2) is refused the same way — no `intent` of its persona, nor of a persona extending it in the program, reads it — except for an exported persona; a slot read where its read is refused ([E_SEMANTIC_155](#e_semantic_155-slot-read-outside-identity)) is reported once, by that refusal.
 
 **Example**:
 
@@ -2269,7 +2370,19 @@ persona Reviewer {
 
 **Description**: A hook is declared on an entity where it never fires — `@onStep` on a persona, `@beforeMerge` on a workflow, or `@onActivate`, `@onDeactivate`, `@onSpawn`, `@onDespawn` on a **locked** persona (or a child of one), which is active from its installation and refuses activate, deactivate, spawn and despawn. Each hook fires on the entities listed in [Lifecycle Hooks](LANGUAGE.md#lifecycle-hooks); a hook that never fires would be a declaration that does nothing. Reported on the hook.
 
-**Quick Fix**: Move the hook to an entity it fires on — the message lists them — or remove it.
+`@onRetry` on a team or a workflow that declares **no retry** — no `retry:`, `retry: 0` or `retry: { count: 0 }` — is refused too (ADR-050 D2.6): nothing is ever asked again, so the hook could never fire. On a workflow it used to compile and stay inert.
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+capability notify { input { team: String, member: String, attempt: Int } output { ok: Bool } }
+persona A { intent: "a" capabilities: [notify] }
+team Review {
+  members: [A]
+  @onRetry(notify)   // ⛔ E_SEMANTIC_076 — @onRetry never fires on team "Review": it declares no retry
+}
+```
+
+**Quick Fix**: Move the hook to an entity it fires on — the message lists them — or remove it. For `@onRetry`, declare `retry: N` with N ≥ 1 on the team or the workflow, or remove the hook.
 
 ---
 
@@ -2351,23 +2464,25 @@ team Panel {
 
 ### E_SEMANTIC_081: Merge Not Applicable
 
-**Severity**: Error
+**Severity**: Error · **Emitted by**: the semantic analyzer
 
 **Description**: A merge declaration, or a merge setting, that nothing can apply as written (ADR-028 D2, D7, D12):
 
-| Written                                                | Why                                                                                                                                                                               |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `merge: custom`, `custom()`                            | names no strategy                                                                                                                                                                 |
-| `custom(A, B)`                                         | a strategy takes no arguments in the file: what it computes lives in the project                                                                                                  |
-| `custom("Name")`, `custom(a.b)`                        | a strategy is named by an identifier, which is the only thing ever turned into a file name                                                                                        |
-| `custom(Search)` where `Search` is a `capability`/`fn` | one name carries one role: a capability is offered to a model with its shape, a strategy is called by the team with the answers                                                   |
-| `merge(custom(Name))` as a workflow step               | a workflow `merge(…)` step applies a built-in rule to the outputs before it (E_SEMANTIC_102 lists which); a custom strategy is a team's — declare the team and use it as the step |
-| `merge: { mode: debate, … }`                           | the configuration block was never read: the team merged by `primary` whatever it said, and `{ mode: bogus }` compiled clean                                                       |
-| `merge: vote(rounds: 3)`, `vote(consensus: 0.7)`       | only `debate` revises in rounds and computes an agreement; write `merge: debate(rounds: N, consensus: x)`, or `quorum: 2/3`                                                       |
-| `merge: debate(consensus: 0.7)` with no `rounds`       | a debate's bound is declared, so its worst case — members × rounds — can be read                                                                                                  |
-| any other argument, a positional one, or `debate()`    | only `debate` reads arguments, and only `rounds` and `consensus`; `topic`, `timeout` and `weights` are team settings                                                              |
-| `merge(debate(rounds: 2))` as a workflow step          | a step merges outputs that already exist and cannot ask its branches again; declare the debating team and use it as the step                                                      |
-| `topic: "…"` on a team that does not `merge: debate`   | only `debate` reads a topic: on any other mode it would be carried and never read                                                                                                 |
+| Written                                                                                   | Why                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `merge: custom`, `custom()`                                                               | names no strategy                                                                                                                                                                                                                          |
+| `custom(A, B)`                                                                            | a strategy takes no arguments in the file: what it computes lives in the project                                                                                                                                                           |
+| `custom("Name")`, `custom(a.b)`                                                           | a strategy is named by an identifier, which is the only thing ever turned into a file name                                                                                                                                                 |
+| `custom(Search)` where `Search` is a `capability`/`fn`                                    | one name carries one role: a capability is offered to a model with its shape, a strategy is called by the team with the answers                                                                                                            |
+| `merge(custom(Name))` as a workflow step                                                  | a workflow `merge(…)` step applies a built-in rule to the outputs before it (E_SEMANTIC_102 lists which); a custom strategy is a team's — declare the team and use it as the step                                                          |
+| `merge: { mode: debate, … }`                                                              | the configuration block was never read: the team merged by `primary` whatever it said, and `{ mode: bogus }` compiled clean                                                                                                                |
+| `merge: vote(rounds: 3)`, `vote(consensus: 0.7)`                                          | only `debate` revises in rounds and computes an agreement; write `merge: debate(rounds: N, consensus: x)`, or `quorum: 2/3`                                                                                                                |
+| `merge: debate(consensus: 0.7)` with no `rounds`                                          | a debate's bound is declared, so its worst case — members × rounds — can be read                                                                                                                                                           |
+| any other argument, a positional one, or `debate()`                                       | only `debate` reads arguments, and only `rounds` and `consensus`; `topic`, `timeout` and `weights` are team settings                                                                                                                       |
+| `merge(debate(rounds: 2))` as a workflow step                                             | a step merges outputs that already exist and cannot ask its branches again; declare the debating team and use it as the step                                                                                                               |
+| `topic: "…"` on a team that does not `merge: debate`                                      | only `debate` reads a topic: on any other mode it would be carried and never read                                                                                                                                                          |
+| `primary: X` on a team whose `merge:` is not `primary`                                    | only `merge: primary` keeps its lead's answer; under any other mode, declaring, changing or removing it gives the same answer. A session that switches mode later sets its lead then (`/persona primary=X`, then `/persona merge=primary`) |
+| `conflict: A > B` under `consensus`, `append`, `debate`, `chain`, `random` or `custom(…)` | none of these consults the order — they combine every answer, follow `members:`, or draw by the round. `primary`, `majority`, `weighted`, `vote`, `dissent`, `compare` and `roundrobin` read it                                            |
 
 **Example**:
 
@@ -2379,7 +2494,7 @@ team Panel {
 }
 ```
 
-**Quick Fix**: `merge: custom(Synthesize)` with one name; `merge: debate` for a built-in mode. Each setting the block or the arguments tried to carry has its own spelling in the team body: `weights { A: 0.6  B: 0.4 }` (with `merge: weighted`), `topic: "the release plan"` (with `merge: debate`), `timeout: 45s` (each member attempt, and a custom strategy).
+**Quick Fix**: `merge: custom(Synthesize)` with one name; `merge: debate` for a built-in mode. Each setting the block or the arguments tried to carry has its own spelling in the team body: `weights { A: 0.6  B: 0.4 }` (with `merge: weighted`), `topic: "the release plan"` (with `merge: debate`), `timeout: 45s` (each member attempt, and a custom strategy). For an unread `primary:` or `conflict:`, write the mode that reads it (`merge: primary` for a lead whose answer is the team's, `merge: dissent` for a lead whose answer comes first with the objections after it) or remove the clause.
 
 The workflow `merge(…)` step's own refusals — no block before it, a mode a step cannot apply — are [E_SEMANTIC_101](#e_semantic_101-merge-step-without-a-block) and its neighbour, not this code.
 
@@ -2465,13 +2580,20 @@ persona Analyst {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A persona's `cache:` declares something PCL cannot apply (ADR-020 D9, D15). A cache replays **exact** requests only — similarity-based replay was removed by that decision.
+**Description**: A persona's `cache:` declares something PCL cannot apply (ADR-020 D9, D15, ADR-067 D8). A cache replays the **exact** request (`exact`), or a request **equivalent** to it up to what the file declares (`equivalent`) — never by a similarity score: a threshold of 0.95 replays, for any prompt of thirty words or more, the answer written for a prompt that differs by one word.
 
-| Written                                                                                    | Why                                                                      |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `cache: similar(...)`                                                                      | a cache replays exact requests only: similarity was removed (ADR-020 D9) |
-| `cache:` anything other than `exact(ttl: d)`                                               | `cache` is `exact(ttl: d)`                                               |
-| `exact(...)` with no `ttl`, more than one argument, or a `ttl` outside 1 second – 24 hours | `exact(…)` takes exactly one `ttl`, a duration from 1s to 24h            |
+| Written                                                                          | Why                                                                                                          |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `cache: similar(...)`                                                            | a cache never replays by similarity                                                                          |
+| `cache:` anything other than `exact(ttl: d)` or `equivalent(ttl: d, …)`          | `cache` is `exact(ttl: d)` or `equivalent(ttl: d, …)`                                                        |
+| no `ttl`, or a `ttl` outside 1 second – 24 hours                                 | the ttl is a duration from 1s to 24h                                                                         |
+| `exact(...)` with any argument but `ttl`                                         | `exact(…)` takes one `ttl` and nothing else                                                                  |
+| `equivalent(ttl: d)` with no `fold`, `ignore` or `synonyms`                      | an equivalence that declares nothing is `exact`                                                              |
+| an argument other than `ttl`, `fold`, `ignore`, `synonyms`, or one written twice | `equivalent(…)` takes those four, each named once                                                            |
+| a `fold` word outside `case`, `space`, `politeness`, `terminal`, `width`         | the closed list of what may be folded (general NFKC is not one: it makes `2³` and `23` one)                  |
+| a bare word in `ignore` or `synonyms` (`ignore: [the]`)                          | a declared word is a string: `ignore: ["the"]`                                                               |
+| a word placed twice across `ignore` and `synonyms`                               | each word belongs to one group, or to `ignore`                                                               |
+| a child persona whose cache replays more than its parent's                       | a child only narrows: no longer ttl, no `equivalent` under `exact` or no cache, no extra rule, word or group |
 
 **Example**:
 
@@ -2483,7 +2605,7 @@ persona Analyst {
 }
 ```
 
-**Quick Fix**: `cache: exact(ttl: 10m)` — a similar request is a different request.
+**Quick Fix**: `cache: exact(ttl: 10m)` — a similar request is a different request — or declare what two requests may differ by: `cache: equivalent(ttl: 10m, fold: [case, space, politeness])`.
 
 ---
 
@@ -2603,9 +2725,11 @@ persona Analyst {
 
 ### E_SEMANTIC_091: Risk Requirement Unmet
 
-**Severity**: Error, or Warning on an `autonomous` persona · **Emitted by**: the semantic analyzer
+**Severity**: Error, or Warning on an `autonomous` persona · **Emitted by**: the semantic analyzer, and the runtime at load
 
 **Description**: A persona's declared level requires controls it does not have (ADR-030 D23): `risk: high` requires `because`, an audit configured on the runtime, and approval of every capability that can write to a governed resource and is not already gated by an `access { }` rule under `approval { }`; `risk: critical` requires those plus `lock`, a `verify { }` contract and a signature. A team or workflow at `high` or above requires `because` alone — its members' own requirements are checked on the members.
+
+Each requirement is checked where it can be proved. What the file says — `because`, approval, `lock`, `verify { }` — is checked by the analyzer, so `pcl check` reports it. What only the host can supply — an audit log, and at `critical` a detached signature verified against keys the host trusts (ADR-012) — is checked when the runtime loads the persona, which refuses it with this code: `pcl check` passing on a `critical` persona does not mean it will load. Signing is required by the level itself, whether or not the host turns on `requireSignatures`. Sign the file with `pcl sign`, then pass the signature and the public key it is checked against: `--signatures <file.sig> --trusted-signer <label>=<public-key.pem>` on `pcl run`, `pcl eval`, `pcl repl`, `pcl cmd`, `pcl serve mcp` and `pcl serve http --program`, or `createRuntime({ signatures, trustedSigners })` in an embedding host. The audit log is given the same way: `--audit <dir>` on each of those commands (`pcl serve http` requires it already).
 
 A persona that also declares `autonomous: "…"` does not refuse: it is reported as a **warning**, naming what it runs without, because the waiver only takes effect where the host passes `allowAutonomous` and the audit records each waiver. With both keys turned, no human is asked for the approvals the persona declares in `approval { }` (its own or inherited) either: each one is recorded as `approval:bypassed` on the audit log before its effect, and refused if that record cannot be written. A workflow `approval(...)` step belongs to no persona and always asks a human.
 
@@ -2615,12 +2739,12 @@ A persona that also declares `autonomous: "…"` does not refuse: it is reported
 // ⛔ this block demonstrates the problem; it is not meant to compile
 persona Deployer {
   intent: "deploy"
-  risk: high   // ⛔ E_SEMANTIC_091: lacks because, audit, approval
+  risk: high   // ⛔ E_SEMANTIC_091: lacks because, approval (and, at load, an audit log)
   capabilities: [Deploy]
 }
 ```
 
-**Quick Fix**: Add what is missing — `risk: high because "…"`, configure an audit log (`createRuntime({ audit })`), and `approval { capability Deploy within 15m role("release-manager") }` — or lower the level if it overstates what the persona does.
+**Quick Fix**: Add what is missing — `risk: high because "…"`, configure an audit log (`createRuntime({ audit })`), and `approval { capability Deploy within 15m role("release-manager") }`; at `critical`, also `lock: "…"`, a `verify { }` contract, and a signature (`pcl sign`, then `createRuntime({ signatures, trustedSigners })`) — or lower the level if it overstates what the persona does.
 
 **See also**: [E_SEMANTIC_094](#e_semantic_094-approval-malformed), [E_SEMANTIC_117](#e_semantic_117-approval-with-no-timeout).
 
@@ -2868,7 +2992,7 @@ type Pair = Box<String, Int>   // ⛔ E_SEMANTIC_103: 'Box' takes 1 type argumen
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A persona declares one property twice — under one spelling (`tone` twice), or under both spellings of a setting that has two (`max_tokens` and `maxTokens`, `output_format` and `outputFormat`, `max_capability_rounds` and `maxCapabilityRounds`); reported at the second name. It compiled silently, and which of the two values won depended on who read the file: the runtime kept the last, a document export kept the snake_case one and dropped the other. A **skill** member written twice — `description`, `instructions`, `items`, `category`, `tools`, `dependencies`, `examples` or `verify { }` (not `constraints { }`, which every reader composes) — is refused the same way: two `instructions:` reached the compiled prompt twice and the executed one once, and two `items:` or `verify { }` kept one in every export and both at run time. Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). An `enum` is held to the same rule as the union it denotes: a member named twice (`enum C { A, B, A }`, at the second name), and two members of one value (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`, at the second value) — `C.B` would be `C.A` under another name, and a condition comparing with one would hold for the other. The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide. A **module** is held to the rule too (ADR-041 D5): a module declared twice in one scope is refused — it is not reopened, since its members and exports would be scattered and the runtime kept one copy in silence — and so is a module sharing its name with another declaration of its scope, which would make the head of a path, and an ADR-040 key `Name::tool`, mean either. Reported at the second name. An inner declaration may still reuse an outer name: it shadows it inside its module, and the two run under different keys. A **constant** (ADR-042 D2) shares the names of its scope: two `const Company` in one scope, or a `const Critic` beside a `persona Critic`, so that a path head and a name in `${…}` are never ambiguous; a persona declaring one constant twice is refused at the second name. A **parameter** (ADR-043 D2) shares a persona's constant names: a `param` and a `const` of one name, a parameter declared twice, and a descendant that redeclares an inherited parameter or constant as a `param` — a descendant narrows a choice with `const name = E.Member`, and never reopens or invents one.
+**Description**: A persona declares one property twice — under one spelling (`tone` twice), or under both spellings of a setting that has two (`max_tokens` and `maxTokens`, `output_format` and `outputFormat`, `max_capability_rounds` and `maxCapabilityRounds`); reported at the second name. It compiled silently, and which of the two values won depended on who read the file: the runtime kept the last, a document export kept the snake_case one and dropped the other. A **skill** member written twice — `description`, `instructions`, `items`, `category`, `tools`, `dependencies`, `examples` or `verify { }` (not `constraints { }`, which every reader composes) — is refused the same way: two `instructions:` reached the compiled prompt twice and the executed one once, and two `items:` or `verify { }` kept one in every export and both at run time. Two declarations — persona, team, workflow, `type`, interface, enum or skill — share one name in one scope, or a generic `type` alias lists the same type parameter twice, or a union lists the same literal twice (`"a" | "b" | "a"`, reported at the second). An `enum` is held to the same rule as the union it denotes: a member named twice (`enum C { A, B, A }`, at the second name), and two members of one value (`enum C { A, B = "A" }`, `enum L { Low = 1, High = 1 }`, at the second value) — `C.B` would be `C.A` under another name, and a condition comparing with one would hold for the other. The second is not collected: every reference to the name would otherwise be ambiguous — and a repeated literal is almost always a value the author meant to be a different one, which folding it away would hide. A **module** is held to the rule too (ADR-041 D5): a module declared twice in one scope is refused — it is not reopened, since its members and exports would be scattered and the runtime kept one copy in silence — and so is a module sharing its name with another declaration of its scope, which would make the head of a path, and an ADR-040 key `Name::tool`, mean either. Reported at the second name. An inner declaration may still reuse an outer name: it shadows it inside its module, and the two run under different keys. A **constant** (ADR-042 D2) shares the names of its scope: two `const Company` in one scope, or a `const Critic` beside a `persona Critic`, so that a path head and a name in `${…}` are never ambiguous; a persona declaring one constant twice is refused at the second name. A **parameter** (ADR-043 D2) shares a persona's constant names: a `param` and a `const` of one name, a parameter declared twice, and a descendant that redeclares an inherited parameter or constant as a `param` — a descendant narrows a choice with `const name = E.Member`, and never reopens or invents one. A **slot** (ADR-044 D2) shares them too: a `slot` and a `const` or `param` of one name, a slot declared twice, a descendant that redeclares an inherited slot, and a descendant that **fixes** one with a constant (`const customer = "Acme"`) — that is an ordinary persona with the value in its intent, written without extending the template.
 
 **Example**:
 
@@ -3311,9 +3435,9 @@ team Review { members: [#Analyst] }   // ⛔ `#Analyst`: a persona is referenced
 
 ### E_SEMANTIC_128: Skill Reference Refused
 
-**Severity**: Error · **Emitted by**: the parser (ADR-039 D5)
+**Severity**: Error · **Emitted by**: the parser (ADR-039 D5, ADR-053 D8); the semantic analyzer for a document persona's `skills:` list
 
-**Description**: `@lib::review` inside a `skills { }` block. The item named a library nothing resolves; every consumer — the analyzer, the runtime, every target — skipped it, so the skill was neither applied nor reported. A skill a persona composes comes from `requires(…)`, which resolves it; a `skills { }` item is prose.
+**Description**: `@lib::review` inside a `skills { }` block, or a quoted item spelled like a skill reference — `"@claude-code/code-review"`, `"@org/package/skill@1.0"`. The first named a library nothing resolves, and every consumer skipped it; the second reached the prompt as the literal string while its author believed a skill was composed. A skill a persona composes comes from `requires(…)`, which resolves it; a `skills { }` item is prose. A SKILL.md is composed with `skill X from "name"` (see [E_SEMANTIC_165](#e_semantic_165-skill-source-unresolved)).
 
 **Example**:
 
@@ -3325,7 +3449,7 @@ persona Reviewer {
 }
 ```
 
-**Quick Fix**: Import the skill and compose it — `import { review } from "./review.pcl"` then `persona Reviewer requires(review) { … }` — or write it as prose: `skills { "review" }`.
+**Quick Fix**: Import the skill and compose it — `import { review } from "./review.pcl"` then `persona Reviewer requires(review) { … }` — or write it as prose: `skills { "review" }`. For a SKILL.md: `pcl skill install code-review`, then `skill CodeReview from "code-review"` and `requires(CodeReview)`.
 
 ---
 
@@ -3534,14 +3658,14 @@ workflow Notify {
 
 **Description**: A persona declares a property nothing reads. Reported on the property name, with the nearest accepted name when one is close. A persona property is one of:
 
-- a **setting the runtime applies** — `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context`, `provider`, `lock`, `autonomous` (and the second spellings `outputFormat`, `maxTokens`, `maxCapabilityRounds`);
+- a **setting the runtime applies** — `intent`, `tone`, `depth`, `verbosity`, `output_format`, `temperature`, `max_tokens`, `tier`, `prompt_cache`, `max_capability_rounds`, `context`, `provider`, `model`, `lock`, `autonomous` (and the second spellings `instructions` for `intent`, `outputFormat`, `maxTokens`, `maxCapabilityRounds`);
 - **registry metadata** `pcl registry create` publishes — `name`, `version`, `description`, `author`, `authorEmail`, `organization`, `license`, `slug`;
 - an **ARAL section** or **discriminator** ([LANGUAGE.md](LANGUAGE.md#aral-manifest-sections));
 - a property an **interface** the persona — or one of its ancestors — implements declares, directly or through the interface's `extends`.
 
 Anything else used to compile with at most a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)) and reached no target: `y: Int = 3` or `channel: Channel.Email` vanished from the JSON, YAML, TypeScript and Markdown exports alike. A property named only by an expression constraint (`budget: 5` with `constraints { budget <= 10 }`) is refused too: the constraint compared a literal with a literal and checked a value nothing reads. Whether a property is accepted depends on its **name** alone — an enum member, a type annotation or any other value changes nothing.
 
-Three names get their own fix: `model` (the host maps a model class; declare `tier`, or `provider`), and `memory`, `share`, `cache` written as a value (each is applied only in its block or call form). A member written as a property — `verify: "…"`, `skills: "…"` — is named as the member it is.
+Three names get their own fix: `memory`, `share`, `cache` written as a value (each is applied only in its block or call form). `model` was a fourth until ADR-048: it is a setting now ([E_SEMANTIC_161](#e_semantic_161-model-id-malformed), [E_SEMANTIC_162](#e_semantic_162-model-tier-conflict)), and `instructions` is the second spelling of `intent`. A member written as a property — `verify: "…"`, `skills: "…"` — is named as the member it is.
 
 A JSON or YAML document is held to the same vocabulary: a property it carries under `properties:` is read back and refused here like a `.pcl` one.
 
@@ -3576,9 +3700,9 @@ persona Reviewer implements Staffed {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A team declares a property. Reported on the property name. A team's vocabulary of properties is **empty**: a team is its clauses — `members`, `primary`, `merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic`, `timeout` — its hooks (`@beforeMerge(Cap)`) and its `risk`, and no reader (the runtime, the team document reader, any of the five targets) consumes a team property. The spelling the v1.0.0 documentation taught — `personas:`, `coordinator:`, `mergeMode:`, `config:` — compiled with a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)), and clean before that, into a team with **no members**; `name:`, `version:` and `description:` reached no export.
+**Description**: A team declares a property. Reported on the property name. A team's vocabulary of properties is **empty**: a team is its clauses — `members`, `primary`, `merge`, `quorum`, `conflict`, `delegate { }`, `weights { }`, `topic`, `timeout`, `retry` — its hooks (`@beforeMerge(Cap)`) and its `risk`, and no reader (the runtime, the team document reader, any of the five targets) consumes a team property. The spelling the v1.0.0 documentation taught — `personas:`, `coordinator:`, `mergeMode:`, `config:` — compiled with a warning ([E_SEMANTIC_021](#e_semantic_021-property-not-applied)), and clean before that, into a team with **no members**; `name:`, `version:` and `description:` reached no export.
 
-The message names the clause an older spelling meant (`personas:` → `members: [A, B]`, `coordinator:` → `primary: A`, `mergeMode:` → `merge: debate`, `conflictOrder:` → `conflict: A > B`, `delegates:` → `delegate { }`, `weights:` → `weights { }`, `rounds:` → `merge: debate(rounds: 3)`), or the nearest clause when one is close. A JSON or YAML team document is held to the same rule at read: a key outside its schema is [E_PARSE_011](#e_parse_011-unknown-field).
+The message names the clause an older spelling meant (`personas:` → `members: [A, B]`, `coordinator:` → `primary: A`, `mergeMode:` → `merge: debate`, `conflictOrder:` → `conflict: A > B`, `delegates:` → `delegate { }`, `weights:` → `weights { }`, `rounds:` → `merge: debate(rounds: 3)`, `retries:` / `max_retries:` / `retry_count:` → `retry: 2`, with the difference from `providers { retries }` and a workflow `retry:`), or the nearest clause when one is close. A clause's own name written as a property — `retry 2` without its `:` — is told the clause's form rather than offered back as a "did you mean". A JSON or YAML team document is held to the same rule at read: a key outside its schema is [E_PARSE_011](#e_parse_011-unknown-field).
 
 **Example**:
 
@@ -3646,7 +3770,7 @@ skill Careful {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` / every target for a program nobody analysed
 
-**Description**: A `${…}` holds something other than a name (ADR-042 D7). A template is folded at compile time: each substitution is a constant or an enum member, bare or by path, and the text it names takes its place. Refused: a literal (`${1}`, `${"a"}`), an operator (`${A + B}`), a call (`${length(x)}`), a nested template, a runtime value (`${input}`, `${input.topic}`, `${result}`, `${iteration}`), a member read into a constant (`${Config.mode}` where `Config` is a constant), and a name that denotes a persona, a team or a type. This is the injection boundary: no runtime data is ever concatenated into a prompt's text by a template. The same code refuses a member read into a constant written as a value (`description: Config.mode`).
+**Description**: A `${…}` holds something other than a name (ADR-042 D7). A template is folded at compile time: each substitution is a constant or an enum member, bare or by path, and the text it names takes its place. Refused: a literal (`${1}`, `${"a"}`), an operator (`${A + B}`), a call (`${length(x)}`), a nested template, a runtime value (`${input}`, `${input.topic}`, `${result}`, `${iteration}`), a member read into a constant (`${Config.mode}` where `Config` is a constant), and a name that denotes a persona, a team or a type. This is the injection boundary: no run's data is ever concatenated into a prompt's text by a template. The single exception is a template **slot** (ADR-044), read in `intent` only and filled by the host once per agent with a value validated against its shape and bound — bounded, not injection-proof ([E_SEMANTIC_155](#e_semantic_155-slot-read-outside-identity)). The same code refuses a member read into a constant written as a value (`description: Config.mode`).
 
 **Example**:
 
@@ -3712,7 +3836,9 @@ persona Concierge {
 
 **Description**: A folded value is beyond `NAMED_VALUE_LIMITS` (`src/types`): longer than 262 144 characters, or reached through a chain of more than 32 constants. A constant that cites others is an alias, and aliases amplify — ten constants that each double their predecessor are a megabyte — so the size is computed by arithmetic before any string is built, and the chain is refused before its recursion grows. It is the reason the document reader refuses YAML anchors (the "billion laughs").
 
-**Quick Fix**: Shorten the text, or stop citing the same constant several times over; write a constant deep in a long chain as a literal.
+Two aggregate bounds hold the **sum** of every use (`PROMPT_TEXT_LIMITS`, ADR-066 D4): the text one persona's prompt receives — intent, constraints, skills, composed skill instructions, a SKILL.md's included — at most 524 288 characters per variant, checked by the analyzer and again by the one system-prompt builder before anything is joined; and the text a program folds, at most 4 194 304 characters, counted before each template is built and reported once. A constant is copied wherever it is read: one 200 000-character text read by forty constraints was an 8 000 000-character prompt before these bounds.
+
+**Quick Fix**: Shorten the text, or stop citing the same constant several times over; write a constant deep in a long chain as a literal. A long text is read once — in `intent`, or one constraint — not in every constraint.
 
 ---
 
@@ -3781,7 +3907,7 @@ persona Reviewer {
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
 
-**Description**: A constant is named like a word some position reads bare (ADR-042 D3) — a tone, a depth, a verbosity, an output format, a context size, a tier, a risk level, a merge mode, a runtime condition name (`input`, `output`, `result`, `iteration`) or function (`length`, `isEmpty`, `isNull`, `isDefined`). `tone: formal` must stay the word `formal` whatever a file declares. The list is `BARE_WORD_VOCABULARIES` in `src/types`, one place: a word added to a vocabulary later that collides with an existing constant is this error on that file, never a silent change of meaning. The same code refuses a bare `provider:` key that is also a visible constant — `provider:` names a host registry key, never a value.
+**Description**: A constant is named like a word some position reads bare (ADR-042 D3) — a tone, a depth, a verbosity, an output format, a context size, a tier, a risk level, a merge mode, a runtime condition name (`input`, `output`, `result`, `iteration`) or function (`length`, `isEmpty`, `isNull`, `isDefined`). `tone: formal` must stay the word `formal` whatever a file declares. The list is `BARE_WORD_VOCABULARIES` in `src/types`, one place: a word added to a vocabulary later that collides with an existing constant is this error on that file, never a silent change of meaning. The same code refuses a bare `provider:` key that is also a visible constant — `provider:` names a host registry key, never a value. A persona parameter (ADR-043) and a template slot (ADR-044) are held to it as a constant is (`slot formal: …` is refused).
 
 **Example**:
 
@@ -3930,6 +4056,938 @@ team Desk { members: [Reviewer] }   // ⛔ rigor has no default
 
 ---
 
+### E_SEMANTIC_154: Slot Misplaced
+
+**Severity**: Error · **Emitted by**: the parser; the semantic analyzer for an AST built by hand (`findRefusedForms`)
+
+**Description**: `slot` is declared outside a persona body — a team, a workflow, a skill, an interface, a router, a module or the top of a file has no identity text to fill (ADR-044 D2) — or in a form a slot does not take: a default value (`= "Acme"`: a slot is filled by the **host**, when it instantiates an agent, never in the file), several names (`slot a, b: …`), no shape, a reserved word as its name (`slot team: …`), `override slot` (an inherited slot is inherited as it is). `slot` is contextual: a property named `slot` (`slot: …`) is a property.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+team Desk {
+  slot customer: Name(max: 48)          // ⛔ E_SEMANTIC_154: in a team body
+  members: [Concierge]
+}
+
+persona Concierge {
+  slot customer: Name(max: 48) = "Acme" // ⛔ E_SEMANTIC_154: a default
+  slot a, b: Name(max: 8)               // ⛔ E_SEMANTIC_154: several names
+  intent: `Assist the customers of ${customer}`
+}
+```
+
+**Quick Fix**: One name, one shape, one bound, in a persona body: `slot customer: Name(max: 48)`. A text every agent shares is written in the intent itself.
+
+---
+
+### E_SEMANTIC_155: Slot Read Outside Identity
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (the named-value fold); refused at load and at a swap as well
+
+**Description**: A template slot (ADR-044 D4) is read somewhere other than an identity **text** — `intent`, the one entry of `IDENTITY_TEXT_PROPERTIES` in `src/types`. Refused: a style word (`tone`, `depth`, `verbosity`, `output_format` — a closed vocabulary, and a host value is open text), `description`, `provider`, `model`, `temperature`, `max_tokens`, `tier`, `tools`, a capability argument bound to it (`fn f(x: String = customer)`), a constraint, `verify`, an ARAL section, any other setting. A persona constant that reads a slot carries the restriction — the fold's trace is transitive — and the message names the constant. **A host value may shape what an agent says, never what it may do**: every agent of a template has exactly the template's tools, capabilities, access, approvals, contract, risk level, lock, provider and cost bound, because none of them reads a slot. That is the boundary that holds against a value carrying an instruction — not the characters a value may hold.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Concierge {
+  slot customer: Name(max: 48)
+  intent: `Assist the customers of ${customer}`   // accepted: the identity text
+  description: `For ${customer}`                  // ⛔ E_SEMANTIC_155
+  tone: customer                                  // ⛔ E_SEMANTIC_155
+  constraints { `Only discuss ${customer}` }      // ⛔ E_SEMANTIC_155
+}
+```
+
+**Quick Fix**: Read the slot in `intent` only. A setting or a constraint that depends on the customer belongs to a template per family of settings, or to a persona that writes the value in its file.
+
+---
+
+### E_SEMANTIC_156: Slot Shape
+
+**Severity**: Error · **Emitted by**: the semantic analyzer and `findRefusedForms` (so `Runtime.load` and every target refuse it too); the parser for a bound written under a key other than `max`
+
+**Description**: A slot's shape or bound is not one the language admits (ADR-044 D3). The shape is one of `SLOT_SHAPES` — **never** `String`:
+
+| Shape        | Admitted, after NFC normalisation                                                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Name`       | Unicode letters, combining marks and decimal digits; words separated by **one** space, with `.` `-` `'` `&` `,`; at most 8 words; no leading or trailing space |
+| `Identifier` | `[A-Za-z0-9_-]`                                                                                                                                                |
+
+Neither admits a line break, a quote, a backtick, `$`, braces, angle or square brackets, `#` or `*`: a value can neither close a structure the author wrote nor open one. The bound is `max: N`, a whole number of characters from 1 to 64 (`SLOT_LIMITS.maxLength`), required: absent, not a whole number, below 1 or above 64 is refused. The vocabulary does not grow from a `.pcl`: a new shape is a change to `src/types`, reviewed by the Security Analyst.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Concierge {
+  slot customer: String(max: 48)   // ⛔ E_SEMANTIC_156: a slot is never free text
+  slot tenant: Identifier          // ⛔ E_SEMANTIC_156: no bound
+  slot region: Name(max: 65)       // ⛔ E_SEMANTIC_156: above 64
+  intent: `${customer} ${tenant} ${region}`
+}
+```
+
+**Quick Fix**: `slot customer: Name(max: 48)` for a customer or a brand, `slot tenant: Identifier(max: 32)` for a code.
+
+---
+
+### E_SEMANTIC_157: Template As Agent
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load and at run time as well
+
+**Description**: A **template** — a persona that declares or inherits a slot — is named where the file designates an agent (ADR-044 D2): a router target or fallback, a team member, a workflow step, a workflow `fallback`, an `on_failure: escalate(…)` target, a fusion `judge(…)`, an `agent(…)` approval decider. The host creates agents from a template at run time (`runtime.instantiate`), so a file cannot name one, and naming the template would pick an agent arbitrarily. A template is never activated or addressed itself. `extends` of a template stays permitted: the child is a template too. A program that skipped analysis is refused at load (a team naming a template), or before any model call (a step, a message, a routing).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Concierge {
+  slot customer: Name(max: 48)
+  intent: `Assist the customers of ${customer}`
+}
+
+team Desk { members: [Concierge] }        // ⛔ E_SEMANTIC_157
+workflow Answer { steps: Concierge }      // ⛔ E_SEMANTIC_157
+```
+
+**Quick Fix**: Name a declared persona here. A persona with the value written in its intent — `persona ConciergeAcme { intent: "Assist the customers of Acme" }` — is one the file can name; agents of a template are addressed by the host, by the names it gave them.
+
+---
+
+### E_SEMANTIC_158: Slot In Critical
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load as well
+
+**Description**: A persona whose effective risk level is `critical` declares or inherits a slot (ADR-044 D10). That level requires a signed identity describing the **exact** prompt (ADR-030), and a host value is not in the signed file. Reported at each own slot, or at the `extends` clause when the slot is inherited. `high` admits slots — the audit log it requires is required at load, as for any persona.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Payments {
+  risk: critical because "moves money"
+  slot customer: Name(max: 48)                    // ⛔ E_SEMANTIC_158
+  intent: `Process the payments of ${customer}`
+}
+```
+
+**Quick Fix**: Write the value into the intent — one persona per customer, each signed. A template runs at most at level `high`.
+
+---
+
+### E_SEMANTIC_159: Skill Precondition Unmet
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load, at hot swap, at `configure`, at a snapshot `restore` and by the targets as well
+
+**Description**: A persona composes a skill whose comparison it does not satisfy (ADR-046). A comparison in a skill's `constraints { }` is a **precondition the skill places on every persona that composes it**: `skill Bounded { constraints { max_tokens <= 8000 } }` may only be composed into a persona whose `max_tokens` is at most 8000. The skill declares no setting; it never lowers the persona's value on its behalf.
+
+Each composing persona is judged **independently**, at its own effective value — after `extends`, after the named-value fold, once per variant. There is no aggregation: a persona at 9000 is refused, one at 5000 composing the same skill is not.
+
+Every path that attaches the skill carries the precondition, and the message names it: `requires(Bounded)`, or `requires(Bounded) inherited from Base` when an ancestor's `requires` brought the skill in — reported then at the persona being composed. A skill re-declared by a later `Runtime.load` is judged against every loaded persona composing it; the load is refused whole, the previous skill kept, when one does not satisfy it.
+
+After the build, a value a session or a host sets is held to the same precondition: `configure({ maxTokens: 9000 })` is refused, a session setting carried across a swap is dropped (`overridden`), a snapshot restore is refused. `explain` lists each precondition as applied, with its skill and path; the prompt says nothing of it.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+skill Bounded {
+  instructions: "Answer within a short budget"
+  constraints { max_tokens <= 8000 }
+}
+persona Wide requires(Bounded) { max_tokens: 9000 }    // ⛔ E_SEMANTIC_159
+persona Narrow requires(Bounded) { max_tokens: 5000 }  // accepted
+```
+
+**Rich Error Message**:
+
+```
+Persona 'Wide' cannot compose skill 'Bounded' through requires(Bounded): its precondition 'max_tokens <= 8000' is not met — max_tokens is 9000
+
+Suggestion: Set max_tokens on 'Wide' to a value that satisfies 'max_tokens <= 8000', e.g. max_tokens: 8000, or stop requiring Bounded. A skill's precondition is checked for each persona composing it, never relaxed for one
+```
+
+**Quick Fix**: Give the persona a value that satisfies the precondition, or stop requiring the skill.
+
+---
+
+### E_SEMANTIC_160: Skill Precondition Undecidable
+
+**Severity**: Error · **Emitted by**: the semantic analyzer; refused at load as well
+
+**Description**: A skill's precondition (ADR-046) cannot be decided, so no persona could be checked against it. A persona's own undecidable comparison is a warning ([E_SEMANTIC_014](#e_semantic_014-constraint-not-enforced)); a skill's is an error, because its author asks a guarantee of a host they do not control, and a precondition nobody checks is the inert surface this rule removes. Two places:
+
+- **at the skill**: the operator is `matches` or `in` (only `==`, `!=`, `<`, `<=`, `>`, `>=` are decided at compile time), or the bound is not a constant. A bound that is the wrong type for the setting (`max_tokens <= "8000"`, `tone < "formal"`) is [E_TYPE_001](#e_type_001-type-mismatch); a word outside a setting's vocabulary (`tone == "nonsense"`) is [E_SEMANTIC_007](#e_semantic_007-type-mismatch-semantic);
+- **at a composing persona**: the persona does not declare the field — the runtime default is not a declaration — or its value is not a compile-time constant (a template reading a host slot, an expression). The message names the skill and the attachment path, as for E_SEMANTIC_159.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+skill Bounded {
+  instructions: "Answer within a short budget"
+  constraints { max_tokens <= 8000 }
+}
+persona Silent requires(Bounded) { intent: "Summarise" }   // ⛔ E_SEMANTIC_160
+```
+
+**Rich Error Message**:
+
+```
+Persona 'Silent' cannot compose skill 'Bounded' through requires(Bounded): its precondition 'max_tokens <= 8000' needs 'Silent' to declare max_tokens, and it declares none
+
+Suggestion: Declare max_tokens with a literal that satisfies 'max_tokens <= 8000', e.g. max_tokens: 8000. The runtime default is not a declaration: a skill asks its guarantee of the file
+```
+
+**Quick Fix**: Declare the field on the persona with a literal that satisfies the bound; at the skill, compare with `==`, `!=`, `<`, `<=`, `>` or `>=` against a constant, or write the rule as a sentence for the model.
+
+---
+
+### E_SEMANTIC_161: Model Id Malformed
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (on a `.pcl` file and on a JSON or YAML document alike)
+
+**Description**: `model:` pins the model a persona runs on (ADR-048 D2), and its value is not a model id the compiler can vouch for the form of. A model id is a **string known at compile time** — a literal, or a constant or template that folds to one — that starts with a letter or a digit and holds only letters, digits and `. _ : / @ -`, at most 200 characters. That covers `claude-sonnet-4-5`, `gpt-4.1`, `anthropic.claude-3-5-sonnet-20240620-v1:0`, `models/gemini-1.5-pro` and `llama3:8b`. A space, a quote, a control character or a line break is refused: the id reaches a request, the audit trail and `pcl explain`.
+
+Reported at the value. Refused: a bare word (`model: claude` — quote it), a number, a boolean, an empty string, an id over 200 characters, one outside the form. A parameter read in `model:` is [E_SEMANTIC_150](#e_semantic_150-parameter-read-outside-identity) and a slot read is [E_SEMANTIC_155](#e_semantic_155-slot-read-outside-identity): every variant and every agent of a persona runs on the same model.
+
+What the compiler cannot know is whether the provider **serves** that id: that is checked when the persona is loaded, against the resolved provider's ownership of the id — the same division as for a provider name.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Reviewer {
+  intent: "Review patches"
+  model: claude-sonnet   // ⛔ E_SEMANTIC_161 — a bare word
+}
+```
+
+**Quick Fix**: Write the id the provider documents, quoted — `model: "claude-sonnet-4-5"`. To let the host choose the model, declare a class instead: `tier: deep`.
+
+---
+
+### E_SEMANTIC_162: Model Tier Conflict
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: The effective persona declares both `tier:` and `model:` (ADR-048 D2). A tier is a model class the host maps to a model; `model:` pins the model itself — together they say twice which model runs, and nothing in the file says which wins. Checked on the **effective** persona, as [E_SEMANTIC_046](#e_semantic_046-providers-tier-conflict) is: the two keys do not override each other, so a child cannot switch mechanism — under a parent with `tier:`, a child may restate `tier:` or say nothing, never write `model:`, and the reverse. Reported at the property the persona itself wrote; a persona that inherits both is reported at its name, and its ancestor in its own right.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Base { intent: "review" tier: fast }
+persona Pinned extends Base { model: "gpt-4.1" }   // ⛔ E_SEMANTIC_162
+```
+
+**Quick Fix**: Keep one mechanism along the chain: `model:` to pin the id, or `tier:` to let the host map a class. To pin a model under a parent that uses a tier, change the parent, or declare the persona without `extends`.
+
+---
+
+### E_SEMANTIC_163: Capability Implementation Unresolvable
+
+**Severity**: Error · **Emitted by**: the semantic analyzer
+
+**Description**: Inside a project, the implementation lookup of a declared capability — a `fn` or a `capability { }` — was refused by the project resolver itself (ADR-026 D7): the capability's key is not one the folder can hold (a Windows device name such as `Nul`, `Aux`, `Con`, `Com1`), or its implementation file, or the folder it sits in, is a link leading out of the project. `pcl run` refuses the same lookup at load, so the check refuses it first, at the declaration. Before this code, a `fn` in this case stopped the analyzer with an uncaught error and no span, and a `capability { }` passed the check and could not run.
+
+**Example**:
+
+```pcl
+// ⛔ inside a project: "Nul" cannot name a file on Windows, so it is never looked up
+fn Nul(x: String) -> { y: String }
+```
+
+**Quick Fix**: Rename the capability to an identifier that is not a device name, or replace the link with a file inside the implementation folder.
+
+**See also**: [E_SEMANTIC_061](#e_semantic_061-fn-without-implementation), [E_SEMANTIC_062](#e_semantic_062-fn-capability-collision).
+
+---
+
+### E_SEMANTIC_164: Approval Block Default Unused
+
+**Severity**: Warning · **Emitted by**: the semantic analyzer
+
+**Description**: A persona's `approval { }` block declares a block decider (`role(…)`, `agent(P)`, `requester`) or a `default within` that no entry of the block inherits, because every entry declares its own (ADR-031, ADR-038). Only the block's own entries read its defaults — an ancestor's entries arrive resolved, and a descendant's block has its own — so the value is valid and applied to nothing. Most likely the author believes it applies. A warning, not an error: nothing is unsafe, every entry still has a decider and a timeout.
+
+**Example**:
+
+```pcl
+capability WriteFile {
+  input { path: String, text: String }
+  output { ok: Bool }
+}
+persona Agent {
+  intent: "Write the files it is asked to"
+  capabilities: [WriteFile]
+  approval {
+    default within 10m
+    role("eng-lead")              // ⚠ E_SEMANTIC_164 — no entry inherits it
+    capability WriteFile requester
+  }
+}
+```
+
+**Quick Fix**: Remove the block default, or remove the entry-level decider (or `within`) of the entries it was meant to cover.
+
+**See also**: [E_SEMANTIC_119](#e_semantic_119-approval-with-no-decider), [E_SEMANTIC_117](#e_semantic_117-approval-with-no-timeout).
+
+---
+
+### E_SEMANTIC_165: Skill Source Unresolved
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
+
+**Description**: A `skill X from "…"` names nothing that can be read. Refused: a reference that is neither an installed name nor a relative `.md` path — a registry reference (`@org/package/skill`), a URL, an absolute path, a path with `\`; a program analysed with no project around it (an HTTP body, a registry artefact, `pcl sign`, `analyze()` called without a resolver); a SKILL.md that is absent or unreadable. The same declaration reaching `Runtime.load` or a target unread is refused there too: it never composes as an empty fragment.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+skill Ghost from "does-not-exist"          // ⛔ E_SEMANTIC_165: No skill at .claude/skills/does-not-exist/SKILL.md
+skill Remote from "@org/skills/review"     // ⛔ E_SEMANTIC_165: a registry reference
+persona Haunted requires(Ghost) { intent: "Review" }
+```
+
+**Quick Fix**: Install the skill — `pcl skill install does-not-exist` writes `.claude/skills/does-not-exist/SKILL.md` — or correct the name or path; check or run the file from its project.
+
+---
+
+### E_SEMANTIC_166: Skill Source Outside the Project
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
+
+**Description**: A `skill X from "…"` leaves the project the file sits in — the confinement `import` uses ([E_SEMANTIC_111](#e_semantic_111-import-outside-the-project)). Refused: a path outside the project root; a link inside the project whose real path leads out of it; a path whose case differs from the file on disk; any reference from a file that is in no project.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+skill Shared from "../../other/review/SKILL.md"   // ⛔ E_SEMANTIC_166: leaves the project
+```
+
+**Quick Fix**: Install or copy the skill into the project, write the path with the case it has on disk, or add a `pcl.json` at the project root.
+
+---
+
+### E_SEMANTIC_167: Skill Source Invalid
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
+
+**Description**: The SKILL.md was found and cannot be composed: it has no YAML frontmatter, no `name` or `description`, a `name` other than the installed name referenced, no text after the frontmatter, `hooks` — commands PCL never runs, whose absence could remove a guard the skill's author relies on — or more than 256 KiB.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+// .claude/skills/code-review/SKILL.md declares `name: other-name`
+skill CodeReview from "code-review"   // ⛔ E_SEMANTIC_167: names itself "other-name"
+```
+
+**Quick Fix**: Fix the SKILL.md (frontmatter, name, text), remove its `hooks` from the copy in this project, or reinstall it.
+
+---
+
+### E_SEMANTIC_168: Skill Source Not Applied
+
+**Severity**: Warning · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-053)
+
+**Description**: The SKILL.md declares what PCL carries and does not apply — `model`, `context`, `agent` (how Claude Code runs the skill), `dependencies` (other skills it needs, which are not composed), `conflicts` (which PCL cannot check) — or sits beside files (`scripts/`, `reference.md`) PCL does not load. Only its text and `allowed-tools` are composed. A warning: the composition is valid, and the author is told what it does not include.
+
+**Example**:
+
+```pcl
+// .claude/skills/code-review/SKILL.md declares `model: opus` and ships scripts/
+skill CodeReview from "code-review"   // ⚠ E_SEMANTIC_168 (twice): model not applied; 1 file beside it not loaded
+persona Reviewer requires(CodeReview) { intent: "Review" }
+```
+
+**Quick Fix**: Nothing is required. To compose what a dependency adds, install it and require it too; to rely on a bundled file, put the text it holds into the SKILL.md.
+
+---
+
+### E_SEMANTIC_175: Malformed State Machine
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`, through the same `analyzeStateMachine`)
+
+**Description**: A `state_machine` whose shape decides nothing (ADR-054): `initial`, `states` or `final` missing; a member (`initial`, `final`, `max_transitions`, `states`, `transitions`, `on_transition`) written twice; a state declared twice; `run` or `outcomes` written twice in a state; `outcomes: []`, with which a state could never leave; two outcomes that differ only by case — an answer's outcome is read without case, so they could not be told apart; `max_transitions` outside 1–100; an initial state that is final (a machine that makes no transition is a persona); outcomes on a final state, where no transition leaves.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" }
+state_machine M {
+  initial: A
+  final: [B]
+  max_transitions: 0          // ⛔ E_SEMANTIC_175: 1 to 100
+  states { A { run: Author } B }
+  transitions { A -> B }
+}
+```
+
+**Quick Fix**: The message names the member; keep one of each, and a bound from 1 to 100.
+
+---
+
+### E_SEMANTIC_176: Unknown State
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: `initial`, `final`, a transition or an `on_transition` entry names a state the machine does not declare in `states { }` — or an `on_transition` entry names a pair `From -> To` that is not a declared transition. Reported at the name.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" }
+state_machine M {
+  initial: A
+  final: [B]
+  states { A { run: Author } B }
+  transitions { A -> C }      // ⛔ E_SEMANTIC_176: C is not a state
+}
+```
+
+**Quick Fix**: Declare the state in `states { }`, or correct the name; the suggestion lists the states.
+
+---
+
+### E_SEMANTIC_177: Unreachable State
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: No path from the initial state reaches this state: it is declared and inert. Reported at the state's name.
+
+**Quick Fix**: Add a transition into the state, or remove it.
+
+---
+
+### E_SEMANTIC_178: Transitions Not Deterministic or Not Total
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: The transitions of a state must decide exactly one next state for every answer (ADR-054 D3). Refused: an outcome the source state does not declare; `on` from a state with no outcomes; a declared outcome with no transition (a run whose persona answers it could not go on); an outcome on two transitions; two unconditional transitions from one state; an unconditional transition from a state that declares outcomes; a transition leaving a final state; a non-final state with no transition; a pair `From -> To` written twice.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" }
+persona Reviewer { intent: "review" }
+state_machine M {
+  initial: A
+  final: [Done, Dropped]
+  states { A { run: Author } Check { run: Reviewer, outcomes: [ok, no] } Done Dropped }
+  transitions {
+    A -> Check
+    Check -> Done on ok       // ⛔ E_SEMANTIC_178: outcome "no" has no transition
+  }
+}
+```
+
+**Quick Fix**: Give every outcome exactly one transition, and every non-final state at least one way out.
+
+---
+
+### E_SEMANTIC_179: Invalid State Runner
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: A state's `run:` must name a **persona** or a **workflow** of the program. Refused: a non-final state with no `run:`; a name nothing declares; a team, a router, a capability, a skill or another state machine (a team runs inside a workflow); a spawn (`3 x P`); a workflow whose `input:` does not admit every text — a state hands its runner the previous state's answer; `outcomes` on a state a workflow runs — the outcome instruction would reach the workflow's first step and the answer come from its last. A template (a persona with a `slot`) is refused with `E_SEMANTIC_157`.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" }
+persona Reviewer { intent: "review" }
+team Pair { members: [Author, Reviewer] merge: consensus }
+state_machine M {
+  initial: A
+  final: [B]
+  states { A { run: Pair } B }   // ⛔ E_SEMANTIC_179: Pair is a team
+  transitions { A -> B }
+}
+```
+
+**Quick Fix**: Run a persona, or wrap the team in a workflow (`workflow RunPair { input: String steps: Pair }`) and run that.
+
+---
+
+### E_SEMANTIC_180: No Way to a Final State
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: A state the initial state reaches, from which no final state can be reached: a run entering it would loop until its bound and fail. Reported at each such state.
+
+**Quick Fix**: Add a transition from the state (or a state it leads to) toward a final state.
+
+---
+
+### E_SEMANTIC_181: Transition Bound Missing or Insufficient
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: The worst case of a run must be decided by the file (ADR-054 D5, ADR-025 D4). Refused: a machine with a cycle its initial state reaches and no `max_transitions` (its cost would be decided by the model's answers); a bound below the shortest way from the initial state to a final one (no run could finish); on a machine without a cycle, a bound below its longest path (a declared path could never finish). Without a cycle and without `max_transitions`, the bound is the longest path, computed.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" }
+persona Reviewer { intent: "review" }
+state_machine Loop {          // ⛔ E_SEMANTIC_181: it can loop, and declares no bound
+  initial: A
+  final: [Done]
+  states { A { run: Author } Check { run: Reviewer, outcomes: [ok, redo] } Done }
+  transitions { A -> Check  Check -> Done on ok  Check -> A on redo }
+}
+```
+
+**Quick Fix**: Add `max_transitions: N` (1–100), at least the shortest way to a final state.
+
+---
+
+### E_SEMANTIC_182: Invalid Transition Action
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: An `on_transition` entry names a declared `capability` or `fn` and nothing else (ADR-054 D6). Refused: the call form `notify()` — an action names a capability, it does not call it, and a call is code in a `.pcl` file (ADR-026); a name that is no capability or `fn`; a capability whose input is not exactly `machine: String, from: String, to: String, outcome: String`; two actions on one transition. At load, also a capability the host registered no handler for.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Author { intent: "write" capabilities: [notify] }
+capability notify {
+  input  { machine: String, from: String, to: String, outcome: String }
+  output { sent: Bool }
+}
+state_machine M {
+  initial: A
+  final: [B]
+  states { A { run: Author } B }
+  transitions { A -> B }
+  on_transition { A -> B: notify() }   // ⛔ E_SEMANTIC_182: write A -> B: notify
+}
+```
+
+**Quick Fix**: Write `From -> To: capability`; declare the capability with the transition payload as its input and implement it in `capabilities/<name>.ts` or register a handler.
+
+---
+
+### E_SEMANTIC_183: Transition Action Outside the Rights
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: An action's capability must be granted to every persona the **source** state runs — the persona itself, or every persona a workflow runner invokes (steps, team members, router targets, fallback, escalation). A state machine has no rights of its own: running one never confers a capability (ADR-054 D7, as ADR-027 D6 for hooks).
+
+**Quick Fix**: Add the capability to the `capabilities: [...]` of the persona the source state runs (every persona, for a workflow), or move the action to a transition whose source runs a persona that has it.
+
+---
+
+### E_SEMANTIC_184: Fragment Tool Outside Policy
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`)
+
+**Description**: A skill fragment the persona composes — named in its own `requires(...)` or inherited from an ancestor's — declares a tool (`tools: [...]`, or the `allowed-tools` of a `skill X from "…"` SKILL.md) that the persona's **effective** tool policy denies or leaves outside its allowlist. Composition never widens a tool policy (ADR-009 D5): admitting the fragment would make `requires(...)` a way to grant what the persona's manifest refuses, and running it without the tool it says it needs would change it unannounced. `pcl check` accepted such a file and `Runtime.load` refused it; both now apply the same predicate. Reported at the `requires` entry, or at `extends` when the fragment is inherited.
+
+**Example**:
+
+```pcl
+skill Digger {
+  instructions: "Look things up."
+  tools: ["web.search"]
+}
+
+persona Agent requires(Digger) {   // ⛔ web.search is denied below
+  intent: "x"
+  tools: { denylist: [{ id: "web.search", reason: "no egress" }] }
+}
+```
+
+**Quick Fix**: Allow the tool in the persona's `tools: { allowlist: [...] }` (or remove it from the denylist) if the persona should have it, or drop the fragment from `requires(...)`.
+
+---
+
+### E_SEMANTIC_184: Fragment Tool Outside Policy
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and `Runtime.load`, which re-checks an AST that never went through analysis)
+
+**Description**: A composed fragment (`requires(...)`) declares a tool (`tools: [...]` on a `skill`, including one read from a `SKILL.md`'s `allowed-tools`) that the composing persona's own tool policy denies or omits from its allowlist. Composition only adds instructions and checks (ADR-009 D4); letting it also widen what the persona may invoke would make `requires(...)` a way to grant a capability the persona's own manifest refuses (ADR-009 D5).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the problem; it is not meant to compile
+skill NeedsSearch {
+  instructions: "Search the web for facts."
+  tools: ["web.search"]
+}
+
+persona Locked requires(NeedsSearch) {
+  intent: "answer without browsing"
+  tools: {
+    allowlist: []
+    denylist: [{ id: "web.search", reason: "no browsing allowed" }]
+  }
+}
+// ⛔ E_SEMANTIC_184: 'Locked' cannot compose 'NeedsSearch': the fragment
+//    declares tool "web.search", which the persona's tool policy denies.
+```
+
+**Quick Fix**: Allow the tool in the persona's own `tools:` policy if it should have it, or drop the fragment from `requires(...)`.
+
+**See also**: [Composition — the three refusals](../guides/COMPOSITION.md#the-three-refusals).
+
+---
+
+### E_SEMANTIC_185: Workflow Images Recipient
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (and the workflow executor's preflight, which re-checks an AST that never went through analysis)
+
+**Description**: A workflow's `images: [ … ]` names the invocations that are handed a run's images; every other one is sent none and needs no vision. Each entry must name a head the workflow invokes **directly**: a persona or team step, the router of a `route(R)` step, a workflow composed with `::`, the `fallback:` or the `on_failure: escalate(P)` persona. Refused: a name the workflow does not invoke directly (a persona reached only through a router — designate the router; an `approval(..., agent(P))` decider, which decides on the step's text and is never handed images), a name written twice, a spawn (`3 x P` — name `P`), and an empty list, which would drop a caller's images without a word. Whether a designated step can **see** images depends on the providers the host attaches, so it is checked when a run is given images, before step 1 (`ImagesRefusedError`, naming only the designated steps that cannot).
+
+**Example**:
+
+```pcl
+persona Describe { intent: "Describe the picture" }
+persona Write { intent: "Write the caption" }
+router Pick { rules: [ { topic: "photo", route: Describe } ] fallback: Write }
+
+workflow Caption {
+  request { topic: "photo" }
+  images: [Describe]
+  steps: route(Pick) -> Write
+}
+// ⛔ E_SEMANTIC_185: images: designates "Describe", which workflow "Caption"
+//    does not invoke directly. "Describe" is reached only through route(Pick):
+//    designate the router, images: [Pick].
+```
+
+**Quick Fix**: Name the step as the workflow writes it (`images: [Pick]` for a routed step), or remove `images:` to hand the images to every step.
+
+**See also**: [Workflows — steps handed a run's images](./LANGUAGE.md#steps-handed-a-runs-images).
+
+---
+
+### E_SEMANTIC_186: Text Source Unresolved
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-066); `Runtime.load` for a program nobody read; `pcl install` for an artifact
+
+**Description**: A `const X from "…"` names nothing this language reads. Refused before any disk access: a URL of any scheme (a file never downloads anything), an absolute or drive path, `~`, a bare name, a backslash, a `.pcl` (code, which is imported), any extension but lowercase `.md` or `.txt`. Refused when read: a file that is absent or not a regular file, or one the `.gitignore` files on its path cannot judge — a `.gitignore` over 256 KiB, a line over 1 024 characters, more than 10 000 rules, a path deeper than 64 folders, or rules that would cost more than a fixed budget of steps: a reference nobody could judge is refused, never let through. Refused with no project to read from: a program analysed without a resolver — `pcl sign`, a registry artefact, a checked source, `analyze()` or `compile()` called without `textSources` — and an artifact `pcl install` would write, whose text would sit outside what the registry serves and its integrity covers. The same declaration reaching `Runtime.load` unread is refused there: it never folds as an empty text.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const Page from "https://example.org/policy.md"   // ⛔ E_SEMANTIC_186: a file never downloads anything
+const Lib from "./lib.pcl"                        // ⛔ E_SEMANTIC_186: import it instead
+const Notes from "notes.md"                       // ⛔ E_SEMANTIC_186: write ./notes.md
+```
+
+**Quick Fix**: Save the page in the project and write `from "./…md"`; read live content with a `retrieval { }` or a capability whose URL is a resource (ADR-015); write a path relative to the file, starting with `./` or `../`; check or run the file from its project.
+
+---
+
+### E_SEMANTIC_187: Text Source Forbidden
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-066 D3)
+
+**Description**: A text the loader may not read, judged on the path as written **and** on its real path (a link inside the project cannot lead somewhere the written path would be refused): no project, or a root marked only by a `.pcl/` folder (a `pcl.json` is required); a path outside the root; a link that leads out; a hard link (a file with more than one name, whose other name realpath cannot see); a case that differs from the file on disk; a file replaced between its check and its read; a hidden location — any segment starting with a dot (`.git/`, `.pcl/`, `.env*`, `.claude/`, `.ssh/`); third-party code (`node_modules`, `pcl_modules`); a file a `.gitignore` present on its path excludes — from the repository root down, read in-process (never by running `git`, never `.git/info/exclude`), naming the rule. "Present", not "committed": an uncommitted `.gitignore` refuses too, and an uncommitted `!` negation can re-include a file — this guards against an accidental inclusion, not against a local writer. The message names paths relative to the project, never a path of the machine.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+const Env from "./.env.txt"            // ⛔ E_SEMANTIC_187: ".env.txt" is hidden
+const Draft from "./private/draft.md"  // ⛔ E_SEMANTIC_187: excluded by .gitignore:2
+```
+
+**Quick Fix**: Move the text to a visible, committed folder of the project (such as `prompts/`), copy it instead of linking it, write the path with its case on disk, add a `pcl.json` at the project root.
+
+---
+
+### E_SEMANTIC_188: Text Source Invalid
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-066 D3)
+
+**Description**: The text was found and cannot reach a prompt: more than 256 KiB, or a file whose size changed while it was read (refused, never cut); invalid UTF-8; a lone surrogate (in an editor buffer) or a lone carriage return; NUL or a C0/C1 control but tab and newline; a bidirectional control (Trojan Source, CVE-2021-42574); a default-ignorable character (zero-width characters, the Tags block that smuggles invisible ASCII) outside the three sequences real text needs — a joiner between letters (Persian, Indic scripts), an emoji sequence, a subdivision flag; an empty text; a secret, by the rules of the secrets verifier. A text a reviewer cannot see is not prompt text. The message gives the line and column and the rule, never the text.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+// prompts/policy.md holds U+202E at line 3
+const Policy from "./prompts/policy.md"   // ⛔ E_SEMANTIC_188: a bidirectional control (U+202E) at line 3, column 9
+```
+
+**Quick Fix**: Save the file as UTF-8, remove the character or the secret, shorten or split the text.
+
+---
+
+### E_SEMANTIC_189: Relative Links Not Followed
+
+**Severity**: Warning · **Emitted by**: the semantic analyzer, from what the program loader read (ADR-066 D5)
+
+**Description**: An included Markdown text carries links or images whose target is relative — an inline link or image to `./a.md` or `img/i.png`, a reference definition to `../b.md`. They are not followed: the linked files are not in the prompt, and a model cannot open a link it is shown. The warning gives the count and the lines, never the targets. Absolute links (`https://…`) and anchors (`#top`) are text and are not counted.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+// prompts/policy.md links to ./guide.md
+const Policy from "./prompts/policy.md"   // ⚠ E_SEMANTIC_189: 1 relative link in prompts/policy.md (line 4) is not followed
+persona Reviewer { intent: Policy }
+```
+
+**Quick Fix**: Nothing is required. Include each text the persona needs with its own `const … from`.
+
+---
+
+### E_SEMANTIC_190: Retrieval Invalid
+
+**Severity**: Error · **Emitted by**: the parser (a block outside a persona), the semantic analyzer, and `Runtime.load` (ADR-066 D6)
+
+**Description**: A `retrieval { }` that cannot run: written in any body but a persona's (a team, a workflow, a skill, an interface, a router, a module, the top of a file); declared twice; a key other than `source`, `limit`, `timeout`, or one written twice; no `source`; a source that is not a bare name; a `limit` outside 1–20 or not an integer; a `timeout` outside 1s–60s; a source no capability declares; a source whose input is not `query: String` and `limit: Int` plus fields bound to a persona parameter, or whose output is not exactly `{ passages: Array<{ text: String, source?: String }> }`; a source the persona's **effective** tool policy does not permit — an inherited block is judged again in a child whose policy is narrower.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+capability search {
+  input { query: String }
+  output { results: Array<String> }
+}
+persona Support {
+  intent: "answer from the docs"
+  retrieval { source: search  limit: 50 }   // ⛔ E_SEMANTIC_190: limit 1..20; input lacks limit: Int; output is not passages
+}
+```
+
+**Quick Fix**: Declare the source as `fn searchDocs(query: String, limit: Int) -> { passages: Array<{ text: String, source?: String }> }`, keep `limit` within 1–20 and `timeout` within 1s–60s, permit the source in `tools.allowlist`, and declare the block in the persona that answers.
+
+**See also**: [Retrieval](./LANGUAGE.md#retrieval-passages-before-each-message).
+
+---
+
+### E_SEMANTIC_191: Pinned Table Unresolved
+
+**Severity**: Error · **Emitted by**: the loader, for the semantic analyzer (ADR-067 D1)
+
+**Description**: A `table("…", sha256: "…")` that cannot be read. A pinned table is a `pcl.table.v1` file of the project, written by `pcl fit`, read by the same reader as a `const X from` text (confined to the project, one descriptor, at most 256 KiB, strict UTF-8, no invisible character, no secret).
+
+| Written                                                   | Why                                                                    |
+| --------------------------------------------------------- | ---------------------------------------------------------------------- |
+| a path that is not relative (`./` or `../`), a URL, a `\` | a path names a file of the project, the same on every machine          |
+| a path that does not end in `.json`                       | a pinned table is the `.json` file `pcl fit` wrote                     |
+| a file that does not exist                                | the pin names a text, and there is none                                |
+| a program with no project around it                       | a served, signed or installed artefact has no project to read one from |
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Summarizer {
+  intent: "summarize a thread"
+  providers { anthropic, openai  route: table("policies/summarizer.csv", sha256: "9f2c…") }   // ⛔ E_SEMANTIC_191
+}
+```
+
+**Quick Fix**: Write the path `pcl fit --out` was given, relative to the file: `table("./policies/summarizer.json", sha256: "…")`.
+
+---
+
+### E_SEMANTIC_192: Pinned Table Forbidden
+
+**Severity**: Error · **Emitted by**: the loader, for the semantic analyzer (ADR-067 D1)
+
+**Description**: A pinned table in a place a program may not read: outside the project, through a link that leads out of it, in a hidden location or third-party code (`node_modules`, `pcl_modules`, compared without case), or in one `.gitignore` excludes. The same rule as a text ([E_SEMANTIC_187](#e_semantic_187-text-source-forbidden)), with one exemption: a table read by a `.pcl` whose project is an installed package (under `pcl_modules/`, `pcl.json` in the package and the project above) is judged only by the `.gitignore` files of the package — its SHA-256 pin, checked on the text read, keeps it reproducible ([E_SEMANTIC_193](#e_semantic_193-pinned-table-digest)).
+
+**Quick Fix**: Keep the table inside the project, in a directory that is neither hidden nor ignored (`policies/` is the convention).
+
+---
+
+### E_SEMANTIC_193: Pinned Table Digest
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` (ADR-067 D1)
+
+**Description**: The table is not the one pinned, or the pin is not a SHA-256. The digest is taken on the text as read (a leading BOM removed, CRLF read as LF): a checkout that converts line endings changes nothing, any other change refuses the program. The message names the expected and the actual digest, never the table's text.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Summarizer {
+  intent: "summarize a thread"
+  providers { anthropic, openai  route: table("./policies/summarizer.json", sha256: "abc") }   // ⛔ not a SHA-256
+}
+```
+
+**Quick Fix**: Review the change with `pcl table diff <old> <new>`, then pin the digest `pcl fit` printed — or restore the pinned file.
+
+---
+
+### E_SEMANTIC_194: Pinned Table Invalid
+
+**Severity**: Error · **Emitted by**: the loader, the semantic analyzer and `Runtime.load` (ADR-067 D1)
+
+**Description**: The file is not a `pcl.table.v1` of the kind its site reads (`route` for `providers { route: }`, `weights` for a team's `weights:`): not UTF-8, not JSON, not in canonical form (keys sorted, no space, one final newline — so a key written twice, which a reviewer would read one way and `JSON.parse` the other, is refused), a key outside the closed shape (`__proto__` and `constructor` included), a bound exceeded (64 rows, 5 candidates, 32 members), a route table without a `*` row, an order that is not an order of the candidates, a topic named twice (topics compare case-insensitively), weights that do not sum to exactly 10 000 basis points or fall below the table's floor.
+
+**Quick Fix**: Write the table with `pcl fit`: a pinned table is its output, unedited.
+
+---
+
+### E_SEMANTIC_195: Pinned Table Mismatch
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` (ADR-067 D1)
+
+**Description**: The table was fitted for another site: another persona or team (`subject`), other providers than the route's, other members than the team's. A child persona inherits its parent's table as written: the table's subject is the persona that writes the pin.
+
+**Quick Fix**: Fit the table for this site — `pcl fit --subject <name> --candidates <a,b>` (or `--members`) with the declared names — then pin it.
+
+**See also**: [Routing by a pinned table](./LANGUAGE.md#routing-by-a-pinned-table), `pcl fit` in [COMMANDS.md](./COMMANDS.md).
+
+---
+
+### E_SEMANTIC_196: Experiment Malformed
+
+**Severity**: Error · **Emitted by**: the semantic analyzer and `Runtime.load` (ADR-067 D6)
+
+**Description**: An `experiment` that cannot assign a caller to an arm: no `assign_by`, or a unit other than `caller` — a request field would let a caller choose its own arm; no `seed`, a seed that is not a string (or a constant naming one), empty, or longer than 64 characters; fewer than 2 or more than 8 arms; an arm named twice; an arm with no share, a bare number (`50` — write `50%`), a share of `0%`, or one with more than two decimals (`33.333%`); an arm targeting a spawn (`3 x P`), a router or an experiment — a router may target an experiment, never the reverse, so dispatch is at most two deep; `assign_by`, `seed` or `arms` written twice. An arm targeting something that is not a persona or a team (a capability, a workflow) is refused under this code too; one targeting nothing declared is [E_SEMANTIC_048](#e_semantic_048-unknown-routing-target), two arms targeting one persona are [E_SEMANTIC_055](#e_semantic_055-router-with-a-single-reachable-target).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona WelcomeV1 { intent: "Welcome a new user, briefly" }
+persona WelcomeV2 { intent: "Welcome a new user, warmly" }
+experiment Onboarding {
+  assign_by: topic                              // ⛔ caller only
+  seed: "2026-12"
+  arms { control: WelcomeV1 90  treatment: WelcomeV2 10% }   // ⛔ 90 is not a share: 90%
+}
+```
+
+**Quick Fix**: Write `assign_by: caller`, a seed such as `seed: "2026-12"`, and two to eight arms, each `name: Persona NN%` with at most two decimals.
+
+**See also**: [Experiments](./LANGUAGE.md#experiments).
+
+---
+
+### E_SEMANTIC_197: Experiment Shares
+
+**Severity**: Error · **Emitted by**: the semantic analyzer and `Runtime.load` (ADR-067 D6)
+
+**Description**: An `experiment` whose shares do not add up to exactly 100%. Every caller is assigned to one arm by where the hash of the caller falls among the shares, so shares that leave a gap would assign some callers to nobody, and shares that overlap would be a share no arm receives. The shares are read from their text, never as floats: `12.5%` is exactly 1 250 basis points.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona WelcomeV1 { intent: "Welcome a new user, briefly" }
+persona WelcomeV2 { intent: "Welcome a new user, warmly" }
+experiment Onboarding {
+  assign_by: caller
+  seed: "2026-12"
+  arms { control: WelcomeV1 90%  treatment: WelcomeV2 20% }   // ⛔ 110%
+}
+```
+
+**Quick Fix**: Adjust the shares so they add up to exactly 100%.
+
+**See also**: [Experiments](./LANGUAGE.md#experiments).
+
+---
+
+### E_SEMANTIC_198: Equivalent Cache Unsafe
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-067 D8)
+
+**Description**: A `cache: equivalent(…)` that could answer a request with the answer written for a request of the opposite meaning, or that would replay answers on a persona whose effects are governed:
+
+| Written                                                                                                   | Why                                                                                          |
+| --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| a negation in `ignore:` (`"not"`, `"never"`, `"sans"`, any `…n't`)                                        | ignoring it makes "is it safe" and "is it not safe" one request                              |
+| a negation in a `synonyms:` group (`["do", "don't"]`, `["avec", "sans"]`)                                 | making it interchangeable turns a request into its opposite                                  |
+| `cache: equivalent(…)` on a persona whose effective `risk` is `high` or `critical` (its own or inherited) | an answer written for a request that differs in form would be replayed by a governed persona |
+
+The negations are a closed list (`CACHE_NEGATIONS`, English and French) plus every word ending in `n't`. `cache: exact(…)` stays allowed at any risk: it replays only the very same request.
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Helpdesk {
+  intent: "answer the helpdesk"
+  cache: equivalent(ttl: 10m, fold: [case], ignore: ["not"])   // ⛔ E_SEMANTIC_198
+}
+```
+
+**Quick Fix**: Remove the negation from `ignore:` and `synonyms:`; on a `high` or `critical` persona, use `cache: exact(ttl: 10m)` or no cache.
+
+**See also**: [E_SEMANTIC_084](#e_semantic_084-cache-not-applicable), [Equivalent requests](../MEMORY_CONTEXT.md#equivalent-requests-as-the-file-declares-them).
+
+---
+
+### E_SEMANTIC_199: Low Confidence Invalid
+
+**Severity**: Error · **Emitted by**: the semantic analyzer, and `Runtime.load` for the form (ADR-067 D10)
+
+**Description**: An `on_low_confidence:` that cannot run safely. An escalation hands the original request to another persona when an answer's **measured** (or calibrated) confidence is below a threshold; the draft is neither returned, shown to the target nor kept. Because a low confidence can be provoked by the input, the target may never be a path to more rights, and the escalation is one step.
+
+| Written                                                                                                                                                                                     | Why                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| an action other than `escalate`                                                                                                                                                             | `escalate` is the one action                                                             |
+| a threshold not written `0.d` or `0.dd`, or not inside ]0, 1[ (`0.0`, `1.0`, `.6`, `0.600`)                                                                                                 | the threshold is read from its text, exactly, in basis points                            |
+| the persona itself as target, or a name that is no persona (a team, a router, an experiment)                                                                                                | one request goes to one other persona                                                    |
+| a target with parameters or slots                                                                                                                                                           | one name must call it                                                                    |
+| a target that escalates in turn                                                                                                                                                             | one step, never a chain or a cycle                                                       |
+| a target that does not bind every name of the origin's composed contract (its own `verify { }` and its required fragments', inherited included)                                             | the answer that replaces the origin's would be held to less                              |
+| an origin that holds capabilities                                                                                                                                                           | the effects a draft requested cannot be undone                                           |
+| a target binding an origin's `verify` name to another verifier                                                                                                                              | the replacing answer would be held to another check                                      |
+| a target with a capability, a hook, `share { publish }`, a shared topic it receives and the origin does not, another retrieval source, a wider memory or cache view, or a wider tool policy | a low confidence is provoked by the input: the escalation would be a path to more rights |
+| a target audited, risk-classified or locked less strictly than the origin                                                                                                                   | the replacing answer would escape the origin's controls                                  |
+
+The rule is read on the **effective** persona: a child that inherits an escalation is held to it, and the target is resolved where the clause is written (a module's persona, an ancestor's). It is checked by the analyzer, again by `Runtime.load` (an AST that skipped `pcl check` gets the same refusal — templates included, whose escalation is their agents'), at every hot swap (the batch is refused whole), and before every send. A persona whose provider never measures a confidence is refused at its first send, before any call. An approval decider may not escalate ([E_SEMANTIC_122](#e_semantic_122-approval-agent-does-more-than-decide)).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Drafter {
+  intent: "draft"
+  on_low_confidence: escalate(Drafter, below: 0.6)   // ⛔ to itself
+}
+```
+
+**Quick Fix**: `on_low_confidence: escalate(Senior, below: 0.60)`, with `Senior` a persona whose rights are within the origin's.
+
+---
+
+### E_SEMANTIC_200: Secret in Source
+
+**Severity**: Error · **Emitted by**: the semantic analyzer (ADR-066, user decision of 2026-12-18)
+
+**Description**: A text written in the program — a string, a template's text, a constraint, a skill's instructions or items, a tag, in a `.pcl` or a document — holds what looks like a secret by the rules of the secrets verifier: an AWS, GitHub, Slack, Google, Stripe, Anthropic or OpenAI key, a private key block, a JSON web token. A prompt is sent to the model provider, and a system prompt can be disclosed. The texts are judged as written, before constants are folded, so a constant read in three places is reported once, where it is declared. The message names the rule, never the secret. A text read from a file is judged by its loader ([E_SEMANTIC_188](#e_semantic_188-text-source-invalid)), a SKILL.md likewise ([E_SEMANTIC_167](#e_semantic_167-skill-source-invalid)).
+
+**Example**:
+
+```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
+persona Deployer {
+  intent: "Deploy with key AKIAIOSFODNN7EXAMPLE"   // ⛔ E_SEMANTIC_200: looks like a secret (aws-access-key-id)
+}
+```
+
+**Quick Fix**: Remove the credential. A key belongs to the host — an environment variable, a secrets manager — and reaches a capability handler, never a persona's text.
+
+---
+
 ### E_SEMANTIC_010: Division By Zero
 
 **Severity**: Error · **Emitted by**: the semantic analyzer
@@ -3957,19 +5015,26 @@ or escalates. That decision is the reason the taxonomy exists
 
 Every one extends `WorkflowError` and carries a `code`:
 
-| Class                        | `code`                   | Raised when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ProviderInvocationError`    | `PROVIDER_INVOCATION`    | a provider refused, timed out or returned nothing usable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `TeamQuorumError`            | `TEAM_QUORUM`            | too few members answered for the declared quorum                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `TeamMemberTimeoutError`     | `TEAM_MEMBER_TIMEOUT`    | one member exceeded the team's timeout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `TeamMergeError`             | `TEAM_MERGE`             | a `merge: custom(Name)` strategy threw, timed out, or returned something other than `{ content, attribution }`. **Never retried, never bypassed by `fallback`**; escalation may address it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `GateFailedError`            | `GATE_FAILED`            | a `gate(...)` verifier refused. **Never retried, never bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `PersonaContractError`       | `PERSONA_CONTRACT`       | the output failed a contract the persona's `verify { }` binds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `WorkflowTimeoutError`       | `WORKFLOW_TIMEOUT`       | the whole run exceeded `timeout:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `WorkflowCancelledError`     | `WORKFLOW_CANCELLED`     | the run was cancelled                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `WorkflowConfigurationError` | `WORKFLOW_CONFIGURATION` | the program is not runnable: an unregistered provider or verifier, an unresolvable parent, a quorum nobody can satisfy; a model still asking for a capability at `max_capability_rounds`, or asking for one on a persona that declares none                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `PersonaArgumentError`       | `ARGUMENT_REFUSED`       | a call's persona arguments (ADR-043 D5) — `send(…, { args })`, `sendVia`, `runWorkflow`'s `args`, a step's arguments, `PersonaInstance.process`'s `arguments` — are not a plain object, name no open parameter, leave a required one out, or give a value that is not exactly a member's name (`"python"` and `" Python"` are refused; nothing is trimmed, case-folded or defaulted over). Refused before any model call, memory write or audit intent; journalled as `persona:args-refused`. The message names the persona, the parameter and its enum — never the value, never an unknown key, never the members. **Never retried, escalated or bypassed by `fallback`** |
-| `WorkflowInputRefusedError`  | `WORKFLOW_INPUT_REFUSED` | a run's input is not what the workflow's `input:` declares (ADR-043 D7): checked whole, before step 1 — a field missing, of another type, outside an enum, or undeclared. Each violation names its path and the expected type, never the value nor an undeclared key. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                               |
+| Class                          | `code`                    | Raised when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProviderInvocationError`      | `PROVIDER_INVOCATION`     | a provider refused, timed out or returned nothing usable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `TeamQuorumError`              | `TEAM_QUORUM`             | too few members answered for the declared quorum                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `TeamMemberTimeoutError`       | `TEAM_MEMBER_TIMEOUT`     | one member exceeded the team's timeout                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `TeamMergeError`               | `TEAM_MERGE`              | a `merge: custom(Name)` strategy threw, timed out, or returned something other than `{ content, attribution }`. **Never retried, never bypassed by `fallback`**; escalation may address it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `GateFailedError`              | `GATE_FAILED`             | a `gate(...)` verifier refused. **Never retried, never bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `PersonaContractError`         | `PERSONA_CONTRACT`        | the output failed a contract the persona's `verify { }` binds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `WorkflowTimeoutError`         | `WORKFLOW_TIMEOUT`        | the whole run exceeded `timeout:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `WorkflowCancelledError`       | `WORKFLOW_CANCELLED`      | the run was cancelled                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `WorkflowConfigurationError`   | `WORKFLOW_CONFIGURATION`  | the program is not runnable: an unregistered provider or verifier, an unresolvable parent, a quorum nobody can satisfy; a model still asking for a capability at `max_capability_rounds`, or asking for one on a persona that declares none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `ExperimentCallerMissingError` | `WORKFLOW_CONFIGURATION`  | a call or a run reaches an `experiment` (ADR-067 D6) — `sendVia(E)`, a router selecting it, a `route(E)` step — and carries no authenticated caller (`SendOptions.caller`, `WorkflowRunOptions.caller`, a `pcl eval` case's `caller`). Refused before any provider is called — for a run, before step 1 whenever a step could reach an experiment — never sent to a default arm, which would bias the experiment. Through `executeEntry` it surfaces as the stable code `EXPERIMENT_CALLER_MISSING` with a fixed sentence that names no experiment. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `PersonaArgumentError`         | `ARGUMENT_REFUSED`        | a call's persona arguments (ADR-043 D5) — `send(…, { args })`, `sendVia`, `runWorkflow`'s `args`, a step's arguments, `PersonaInstance.process`'s `arguments` — are not a plain object, name no open parameter, leave a required one out, or give a value that is not exactly a member's name (`"python"` and `" Python"` are refused; nothing is trimmed, case-folded or defaulted over). Refused before any model call, memory write or audit intent; journalled as `persona:args-refused`. The message names the persona, the parameter and its enum — never the value, never an unknown key, never the members. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SlotValueError`               | `SLOT_REFUSED`            | an instantiation of an agent from a template (ADR-044 D5) — `runtime.instantiate(template, agent, slots)`, the HTTP route, a template `pcl eval` case — is refused before any instance, memory write or model call exists: the name given is no loaded template; the agent name is not an `Identifier` of at most 64 or is taken; the slots are not a plain data object; a key names no slot, or a slot is not given; a value is not a string; after **NFC**, a value holds a control, format (bidi controls, zero-width characters, the tag block, the BOM), surrogate, private-use or unassigned code point, a line or paragraph separator, a variation selector or any default-ignorable code point; a value is not of its slot's shape (a `Name` word starts with a letter or a digit or is `&` alone, the first word is no list number, no three combining marks follow each other), longer than its bound, or a `Name` of more than 8 words; the runtime holds `maxTemplateInstances` agent instances (default 1024). Refused, **never escaped, trimmed or repaired**. Journalled as `persona:slot-refused` with the closed reason. The message names the template, the slot and its shape — never the value, the character, an unknown key, an unknown template name or the agent name asked for. **Never retried, escalated or bypassed by `fallback`** |
+| `UnknownAgentError`            | `AGENT_UNKNOWN`           | `runtime.retire(agent, { owner })` named no agent this caller may retire: none of that name, or one another host identity created (ADR-044 D5, D8). The two are one answer, so a caller learns nothing of agents it did not create; the name is not echoed. Distinct from a failed erasure, which is returned as the error that caused it, leaves the agent retiring with its name taken, and is resumed by a second `retire`. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `WorkflowInputRefusedError`    | `WORKFLOW_INPUT_REFUSED`  | a run's input is not what the workflow's `input:` declares (ADR-043 D7): checked whole, before step 1 — a field missing, of another type, outside an enum, or undeclared. Each violation names its path and the expected type, never the value nor an undeclared key. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `WorkflowOutputRefusedError`   | `WORKFLOW_OUTPUT_REFUSED` | a run's result is not what the workflow's `output:` declares: checked whole, after the last step and after a declared `fallback` answered, by the rules `input:` is — and a composed workflow's result before the next step. Each violation names its path (rooted at `output`) and the expected type, never the value, which is model output; the result never leaves the run. HTTP answers it `422 EXECUTE_CONTRACT_REFUSED`. **Never retried, escalated or bypassed by `fallback`**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `StateMachineOutcomeError`     | `STATE_MACHINE_OUTCOME`   | a state machine state with `outcomes:` was answered without a last line `OUTCOME: <word>` naming one of them (ADR-054 D4). The run fails in that state; no transition is ever taken by default. The message never quotes the answer                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `StateMachineBoundError`       | `STATE_MACHINE_BOUND`     | a state machine run took its `max_transitions` without reaching a final state (ADR-054 D5)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `StateMachineActionError`      | `STATE_MACHINE_ACTION`    | the capability an `on_transition` names did not serve — it threw (`failed`), timed out, or was given or returned something outside its shape. The transition is not taken (ADR-054 D6)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 `ModelNotOwnedError` extends `WorkflowConfigurationError`: a persona would
 have sent a model id to a provider that does not own it.
@@ -3985,6 +5050,41 @@ return rather than throw — `RUNTIME_ERROR` (the program parsed but
 `Runtime.load` refused it) and `CODEGEN_ERROR` — alongside the registry and
 transaction codes (`CONNECTION_ERROR`, `NOT_FOUND`, `DUPLICATE`, …). They
 carry no span, by the same logic.
+
+A registry backend whose driver is an optional peer dependency — `pg`,
+`better-sqlite3`, `mongodb`, `redis`, `@elastic/elasticsearch` — loads it on
+first use and raises `OptionalDependencyError` when it cannot:
+`OPTIONAL_DEPENDENCY_MISSING` (not installed; the message names the package and
+the `npm install` command) or `OPTIONAL_DEPENDENCY_FAILED` (installed, failed to
+load — a native binding, a package the driver itself lacks; the `cause` says
+why). The SQL and MongoDB backends' `connect()` returns an `Err` carrying its
+code, with the error as `cause`; the Redis cache and the Elasticsearch search
+index return the same `Err` from the operation. Never read as a cache miss or
+an empty search.
+
+`FORBIDDEN` — `RegistryManager` refused an operation to the principal it acts
+for: its role on the artefact (owner, editor, viewer — ADR-059) does not grant
+it, or it asked what another principal may read. An artefact the principal may
+not even read is not `FORBIDDEN` but absent (`read` answers `null`, a write
+`NOT_FOUND`), so a refusal never confirms that something exists. Do not retry:
+the decision is the same until the access list changes.
+
+`LOCK_TIMEOUT` — a JSON-file registry write waited for the file's exclusive
+lock (`<file>.lock`, ADR-057) longer than `lockTimeoutMs` (10 s by default):
+another process or instance is writing, or holds the file for a session
+(`autoSave: false`) or a transaction. Nothing was written. Retrying later is
+safe; a lock left by a process that died is broken automatically (same host:
+its pid is gone; any host: not refreshed for `lockStaleMs`, 30 s by default).
+
+`CACHE_ERROR` — a registry cache (`ICache`: `MemoryCache`, `RedisCache`,
+`MultiLayerCache` or a host's) could not be read, written or invalidated. It
+is never a miss: a miss is `Ok(null)`. Returned by `RegistryManager.create`,
+`update`, `delete` and `publish` after a write the backend **committed**, when
+the cache could not drop the copies the write made stale; the error carries
+`details: { committed: true, artifactId }`, and the manager stops reading the
+cache until `clearCache()` succeeds. Do not retry the write — it happened;
+call `clearCache()`. In the same position, a search index that could not
+follow the write returns `REGISTRY_ERROR` with the same `details`.
 
 ---
 

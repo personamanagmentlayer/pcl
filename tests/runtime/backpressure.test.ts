@@ -13,8 +13,11 @@ import {
   withRateLimit,
   createBackpressureController,
   createRateLimiter,
+  DEFAULT_RATE_LIMIT_MAX_QUEUE,
+  RateLimitQueueFullError,
   type BackpressureStats,
 } from '../../src/runtime/backpressure';
+import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 
 // Zod schema for stats validation
 const BackpressureStatsSchema = z.object({
@@ -761,6 +764,256 @@ describe('RateLimiter', () => {
       const limiter = createRateLimiter({ requestsPerSecond: 10 });
 
       expect(limiter).toBeInstanceOf(RateLimiter);
+    });
+  });
+});
+
+describe('RateLimiter fails closed', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('refuses a configuration it cannot honour, at construction', () => {
+    it.each([
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ])('requestsPerSecond = %s', (requestsPerSecond) => {
+      expect(() => createRateLimiter({ requestsPerSecond })).toThrow(
+        WorkflowConfigurationError
+      );
+      expect(() => createRateLimiter({ requestsPerSecond })).toThrow(
+        /requestsPerSecond must be a finite number greater than 0/
+      );
+    });
+
+    it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])(
+      'burstSize = %s',
+      (burstSize) => {
+        expect(() =>
+          createRateLimiter({ requestsPerSecond: 10, burstSize })
+        ).toThrow(/burstSize must be a finite number greater than 0/);
+      }
+    );
+
+    it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+      'maxQueue = %s',
+      (maxQueue) => {
+        expect(() =>
+          createRateLimiter({ requestsPerSecond: 10, maxQueue })
+        ).toThrow(/maxQueue must be an integer of 0 or more/);
+      }
+    );
+
+    it('a rate so low that refilling the bucket exceeds what a timer can wait', () => {
+      // 1 token at 1e-9 req/s is 1e12 ms: setTimeout would clamp it to 1ms
+      // and spin, which is the busy loop this refusal exists to prevent.
+      expect(() =>
+        createRateLimiter({ requestsPerSecond: 1e-9, burstSize: 1 })
+      ).toThrow(/above the 2147483647ms a timer can wait/);
+    });
+
+    it('schedules no timer when it refuses', () => {
+      vi.useFakeTimers();
+      expect(() => createRateLimiter({ requestsPerSecond: 0 })).toThrow();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
+  describe('refuses a request that can never be satisfied, immediately', () => {
+    it('acquire(count) above the burst rejects without waiting', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      await expect(limiter.acquire(6)).rejects.toThrow(
+        WorkflowConfigurationError
+      );
+      await expect(limiter.acquire(6)).rejects.toThrow(
+        /burst size is 5, so the bucket never holds that many/
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      expect(limiter.queued()).toBe(0);
+      // Nothing was consumed by the refused calls.
+      expect(limiter.available()).toBe(5);
+    });
+
+    it('acquire(count) equal to the burst is still served', async () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      await expect(limiter.acquire(5)).resolves.toBeUndefined();
+    });
+
+    it('tryAcquire(count) above the burst throws instead of returning false forever', () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 100,
+        burstSize: 5,
+      });
+
+      expect(() => limiter.tryAcquire(6)).toThrow(WorkflowConfigurationError);
+    });
+
+    it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+      'acquire(%s) rejects',
+      async (count) => {
+        const limiter = createRateLimiter({
+          requestsPerSecond: 100,
+          burstSize: 5,
+        });
+
+        await expect(limiter.acquire(count)).rejects.toThrow(
+          /count must be a finite number of 0 or more/
+        );
+        expect(() => limiter.tryAcquire(count)).toThrow(
+          WorkflowConfigurationError
+        );
+      }
+    );
+  });
+
+  describe('bounds its queue', () => {
+    it('refuses the caller beyond maxQueue with RateLimitQueueFullError', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 1,
+        burstSize: 1,
+        maxQueue: 2,
+      });
+
+      void limiter.acquire(); // served from the bucket
+      void limiter.acquire(); // waiter 1
+      void limiter.acquire(); // waiter 2
+      expect(limiter.queued()).toBe(2);
+
+      const refused = limiter.acquire();
+      await expect(refused).rejects.toBeInstanceOf(RateLimitQueueFullError);
+      await expect(refused).rejects.toMatchObject({
+        maxQueue: 2,
+        requested: 1,
+      });
+      await expect(refused).rejects.not.toBeInstanceOf(
+        WorkflowConfigurationError
+      );
+      expect(limiter.queued()).toBe(2);
+    });
+
+    it('applies a default bound when maxQueue is not declared', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({ requestsPerSecond: 1, burstSize: 1 });
+
+      void limiter.acquire();
+      for (let i = 0; i < DEFAULT_RATE_LIMIT_MAX_QUEUE; i++)
+        void limiter.acquire();
+      expect(limiter.queued()).toBe(DEFAULT_RATE_LIMIT_MAX_QUEUE);
+
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+    });
+
+    it('maxQueue: 0 never lets a caller wait', async () => {
+      const limiter = createRateLimiter({
+        requestsPerSecond: 1,
+        burstSize: 1,
+        maxQueue: 0,
+      });
+
+      await limiter.acquire();
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+    });
+
+    it('accepts waiters again once the queue drains', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+        maxQueue: 1,
+      });
+
+      await limiter.acquire();
+      const waiting = limiter.acquire();
+      await expect(limiter.acquire()).rejects.toBeInstanceOf(
+        RateLimitQueueFullError
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(waiting).resolves.toBeUndefined();
+      expect(limiter.queued()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      const next = limiter.acquire();
+      expect(limiter.queued()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(next).resolves.toBeUndefined();
+    });
+  });
+
+  describe('serves waiters in arrival order', () => {
+    it('resolves waiters FIFO, one refill interval apart', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+      });
+      const order: number[] = [];
+
+      await limiter.acquire();
+      const waiters = [1, 2, 3].map((n) =>
+        limiter.acquire().then(() => order.push(n))
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(order).toEqual([1]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(order).toEqual([1, 2]);
+      await vi.advanceTimersByTimeAsync(100);
+      await Promise.all(waiters);
+      expect(order).toEqual([1, 2, 3]);
+    });
+
+    it('a larger request at the head is not overtaken by smaller ones', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 3,
+      });
+      const order: string[] = [];
+
+      await limiter.acquire(3);
+      const big = limiter.acquire(3).then(() => order.push('big'));
+      const small = limiter.acquire(1).then(() => order.push('small'));
+
+      await vi.advanceTimersByTimeAsync(100); // 1 token: enough for small, not big
+      expect(order).toEqual([]);
+      await vi.advanceTimersByTimeAsync(300);
+      await Promise.all([big, small]);
+      expect(order).toEqual(['big', 'small']);
+    });
+
+    it('tryAcquire does not jump ahead of a waiter', async () => {
+      vi.useFakeTimers();
+      const limiter = createRateLimiter({
+        requestsPerSecond: 10,
+        burstSize: 1,
+      });
+
+      await limiter.acquire();
+      const waiting = limiter.acquire();
+      // Time passes but the drain timer has not fired yet.
+      vi.setSystemTime(Date.now() + 1000);
+      expect(limiter.tryAcquire()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(waiting).resolves.toBeUndefined();
     });
   });
 });

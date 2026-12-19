@@ -165,6 +165,65 @@ describe('team', () => {
     ]);
   });
 
+  it('show says where the lead comes from (ADR-050 D1)', async () => {
+    const { runtime } = build(`
+persona Auditor { intent: "a" }
+persona Critic { intent: "c" }
+team Derived { members: [Auditor, Critic] conflict: Critic > Auditor }
+team Listed { members: [Auditor, Critic] }
+team Declared { members: [Auditor, Critic] primary: Auditor conflict: Critic > Auditor }
+team NoLead { members: [Auditor, Critic] merge: consensus }
+`);
+    const show = async (team: string) =>
+      run(runtime, `/persona team show ${team}`);
+
+    const derived = await show('Derived');
+    expect(derived.summary).toContain(
+      'primary:  Critic (from the conflict order)'
+    );
+    expect(derived.data).toMatchObject({
+      primary: 'Critic',
+      primarySource: 'conflict',
+    });
+    expect((await show('Listed')).summary).toContain(
+      'primary:  Auditor (first listed member)'
+    );
+    expect((await show('Declared')).summary).toContain(
+      'primary:  Auditor (declared)'
+    );
+    const none = await show('NoLead');
+    expect(none.summary).toContain('primary:  (none)');
+    expect(none.data).toMatchObject({ primary: null, primarySource: null });
+  });
+
+  it('edit keeps a declared lead it was not given, and re-derives a derived one', async () => {
+    const { runtime } = build(`
+persona Auditor { intent: "a" }
+persona Critic { intent: "c" }
+persona Writer { intent: "w" }
+team Declared { members: [Auditor, Critic] primary: Critic }
+team Derived { members: [Auditor, Critic] }
+`);
+    await run(runtime, '/persona team edit Declared conflict=Auditor>Critic');
+    expect(runtime.getTeam('Declared')!.getState()).toMatchObject({
+      primary: { name: 'Critic' },
+      primarySource: 'declared',
+    });
+
+    await run(runtime, '/persona team edit Derived conflict=Critic>Auditor');
+    expect(runtime.getTeam('Derived')!.getState()).toMatchObject({
+      primary: { name: 'Critic' },
+      primarySource: 'conflict',
+    });
+
+    // A declared lead that is no longer a member is not carried over.
+    await run(runtime, '/persona team edit Declared [Auditor, Writer]');
+    expect(runtime.getTeam('Declared')!.getState()).toMatchObject({
+      primary: { name: 'Auditor' },
+      primarySource: 'conflict',
+    });
+  });
+
   it('refuses to edit a team that does not exist', async () => {
     const { runtime } = build();
     const result = await run(runtime, '/persona team edit Nope merge=vote');

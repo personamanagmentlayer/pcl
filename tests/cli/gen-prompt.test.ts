@@ -87,7 +87,7 @@ persona Auditor requires(Careful) {
 
       expect(code).toBe(0);
       expect(stdout).toContain('State what you verified, and how.');
-      expect(stdout).toContain('VERIFIED CONSTRAINTS');
+      expect(stdout).toContain('These constraints are verified automatically.');
       expect(stdout).toContain('never state a number you did not check');
     },
     TIMEOUT
@@ -100,7 +100,7 @@ persona Auditor requires(Careful) {
         'extends.pcl',
         `persona Base {
   intent: "Base behaviour"
-  tone: formal
+  tone: friendly
 }
 
 persona Child extends Base {
@@ -119,8 +119,9 @@ persona Child extends Base {
       );
 
       expect(code).toBe(0);
-      expect(stdout).toContain('Inherits from: Base');
-      expect(stdout).toContain('Tone: formal');
+      // The parent's tone, in the words the runtime sends (ADR-045).
+      expect(stdout).toContain('Your communication tone should be: friendly');
+      expect(stdout).toContain('the following intent: Specialised behaviour');
     },
     TIMEOUT
   );
@@ -177,8 +178,8 @@ persona Auditor extends Base requires(Careful) {
       );
 
       expect(code).toBe(0);
-      expect(stdout).toContain('Name: Auditor');
-      expect(stdout).not.toContain('Name: Base');
+      expect(stdout).toContain('the following intent: Audit a change');
+      expect(stdout).not.toContain('Base behaviour');
       expect(stdout).not.toContain('──────── persona');
       expect(stderr).not.toContain('personas emitted');
     },
@@ -253,7 +254,7 @@ persona Auditor extends Base requires(Careful) {
         'Audit::Auditor'
       );
       expect(run.code).toBe(0);
-      expect(run.stdout).toContain('Name: Auditor');
+      expect(run.stdout).toContain('the following intent: Audit a change');
 
       const bare = await cli(
         'gen',

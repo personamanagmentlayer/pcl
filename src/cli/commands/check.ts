@@ -8,10 +8,11 @@
  * non-zero exit code when the file is invalid.
  */
 
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
 import { loadProgramFile } from '../../loader/program-loader';
 import { color } from '../utils/colors';
 import { reportLoadedDiagnostics } from '../utils/diagnostics';
+import { readSourceText } from '../../loader/project-file';
 
 export interface CheckOptions {
   /** Treat warnings as errors. */
@@ -34,7 +35,7 @@ export function checkCommand(file: string, options: CheckOptions = {}): number {
     return 1;
   }
 
-  const source = readFileSync(file, 'utf-8');
+  const source = readSourceText(file);
   // The format follows the extension: `.pcl`, `.yaml`, `.yml`, `.json`,
   // `.md` (ADR-006). An `import` is resolved, and the files it names are
   // checked too, each reported against itself (ADR-037). A `fn` is checked

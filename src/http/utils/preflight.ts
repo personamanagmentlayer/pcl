@@ -34,7 +34,15 @@ import {
   resolveHardenedCorsOrigin,
 } from './cors-origin.js';
 import { deploymentPosture, isHardened } from './environment.js';
-import { OPERATOR_ENV, readOperatorConfiguration } from './operator.js';
+import { getTokenExpirationSeconds } from './jwt.js';
+import {
+  AGENT_OPERATOR_ENV,
+  EXECUTOR_ENV,
+  OPERATOR_ENV,
+  readOperatorConfiguration,
+  sharedExecutorAccount,
+} from './operator.js';
+import { isLoopbackHost, readTlsConfiguration, TLS_ENV } from './tls.js';
 
 /** One reason this server will not start, and what to do about it. */
 export interface StartupProblem {
@@ -68,6 +76,24 @@ export interface StartupProblem {
 /** The secret this repository ships, and therefore a public one. */
 const PUBLIC_JWT_SECRET = 'dev-secret-change-in-production';
 
+/**
+ * The longest access-token lifetime the execution route accepts (ADR-049
+ * B2, residual R2): `logout` does not revoke an access token, so on a route
+ * that spends, a stolen token is worth its remaining lifetime.
+ */
+export const EXECUTE_MAX_ACCESS_SECONDS = 60 * 60;
+
+/** What the server knows of its own deployment, beyond the environment. */
+export interface StartupDeployment {
+  /**
+   * The execution route (ADR-049): absent when the host did not configure
+   * it; otherwise what its preparation found missing — empty when nothing.
+   */
+  readonly execute?: { readonly problems: readonly StartupProblem[] };
+  /** The address the server binds. */
+  readonly host?: string;
+}
+
 const GENERATE_SECRET =
   "JWT_SECRET=$(node -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\")";
 
@@ -81,7 +107,8 @@ const GENERATE_SECRET =
  */
 export function collectStartupProblems(
   cors: CorsOptions,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  deployment: StartupDeployment = {}
 ): readonly StartupProblem[] {
   const problems: StartupProblem[] = [];
 
@@ -101,6 +128,157 @@ export function collectStartupProblems(
       },
       always: true,
     });
+  }
+  const agentOperator = readOperatorConfiguration(env, AGENT_OPERATOR_ENV);
+  if (agentOperator.kind === 'invalid') {
+    problems.push({
+      setting: 'the agent-operator account',
+      problem: agentOperator.problem,
+      why: 'the agent instantiation route would stay closed while the configuration reads as if it were open to the agent operator',
+      fix: {
+        kind: 'prose',
+        text: `Set all three of ${AGENT_OPERATOR_ENV.username}, ${AGENT_OPERATOR_ENV.email} and ${AGENT_OPERATOR_ENV.password} (the password follows the registration policy), or none of them.`,
+      },
+      always: true,
+    });
+  }
+
+  const executor = readOperatorConfiguration(env, EXECUTOR_ENV);
+  if (executor.kind === 'invalid') {
+    problems.push({
+      setting: 'the executor account',
+      problem: executor.problem,
+      why: 'the execution route would stay closed while the configuration reads as if it were open to the executor',
+      fix: {
+        kind: 'prose',
+        text: `Set all three of ${EXECUTOR_ENV.username}, ${EXECUTOR_ENV.email} and ${EXECUTOR_ENV.password} (the password follows the registration policy), or none of them.`,
+      },
+      always: true,
+    });
+  }
+
+  // ── The executor shares no account (ADR-049 B2) ─────────────────────────────
+  //
+  // Seeding grants a role to the account already holding the username when
+  // the password verifies, so a shared designation makes one identity hold
+  // both roles — and a leaked dashboard login an executor.
+  for (const pair of sharedExecutorAccount(env)) {
+    problems.push({
+      setting: 'the executor account',
+      problem: `shares an account: ${pair} name the same one`,
+      why: 'a dashboard or agent credential would also spend the model budget',
+      fix: {
+        kind: 'prose',
+        text: 'Give the executor a username and an email of its own.',
+      },
+      always: true,
+    });
+  }
+
+  const tls = readTlsConfiguration(env);
+  if (tls.kind === 'invalid') {
+    problems.push({
+      setting: 'the TLS certificate',
+      problem: tls.problem,
+      why: 'the server would start without the encryption the configuration asks for',
+      fix: {
+        kind: 'prose',
+        text: `Set both ${TLS_ENV.cert} and ${TLS_ENV.key} to readable PEM files, or neither.`,
+      },
+      always: true,
+    });
+  }
+
+  // ── The execution route (ADR-049) ───────────────────────────────────────────
+  //
+  // Everything here is `always`: the route spends a model budget, and no
+  // environment — `test` included — relaxes what protects that.
+  if (deployment.execute === undefined) {
+    if (executor.kind === 'configured') {
+      problems.push({
+        setting: 'the executor account',
+        problem: 'is designated, and no execution route is configured',
+        why: 'an account whose only role opens nothing is an intent this server cannot honour',
+        fix: {
+          kind: 'prose',
+          text: `Configure the route (pcl serve http --program <file> …, or HTTPRegistryServer({ execute })), or unset ${EXECUTOR_ENV.username}, ${EXECUTOR_ENV.email} and ${EXECUTOR_ENV.password}.`,
+        },
+        always: true,
+      });
+    }
+  } else {
+    problems.push(...deployment.execute.problems);
+    if (executor.kind === 'absent') {
+      problems.push({
+        setting: 'the executor account',
+        problem: 'is not designated, and the execution route is configured',
+        why: 'the route would answer 403 to everyone while the configuration reads as if it were open',
+        fix: {
+          kind: 'prose',
+          text: `Set ${EXECUTOR_ENV.username}, ${EXECUTOR_ENV.email} and ${EXECUTOR_ENV.password}.`,
+        },
+        always: true,
+      });
+    }
+    const secret = env.JWT_SECRET ?? '';
+    if (secret === '' || secret === PUBLIC_JWT_SECRET) {
+      problems.push({
+        setting: 'JWT_SECRET',
+        problem:
+          secret === ''
+            ? 'is not set, and the execution route is configured'
+            : 'is the built-in development secret, and the execution route is configured',
+        why: 'anyone could forge an executor token and spend the model budget; no environment relaxes this for a route that spends',
+        fix: { kind: 'command', text: GENERATE_SECRET },
+        always: true,
+      });
+    }
+    const lifetime = env.JWT_EXPIRES_IN;
+    if (
+      lifetime !== undefined &&
+      lifetime !== '' &&
+      /^\d+[smhd]$/.test(lifetime) &&
+      getTokenExpirationSeconds(lifetime) > EXECUTE_MAX_ACCESS_SECONDS
+    ) {
+      problems.push({
+        setting: 'JWT_EXPIRES_IN',
+        problem:
+          'is longer than one hour, and the execution route is configured',
+        why: 'logout does not revoke an access token: a stolen one could spend the model budget until it expires',
+        fix: {
+          kind: 'prose',
+          text: 'Set JWT_EXPIRES_IN to 1h or less, e.g. 15m — or leave it unset: with an executor designated it defaults to 15m.',
+        },
+        always: true,
+      });
+    }
+    const host = deployment.host ?? '127.0.0.1';
+    if (!isLoopbackHost(host)) {
+      if (tls.kind !== 'configured') {
+        problems.push({
+          setting: '--host',
+          problem: `is ${host}, beyond this machine, and no TLS certificate is configured`,
+          why: 'an executor token would cross the network in clear; a proxy in front is not trusted for this (ADR-049 B7)',
+          fix: {
+            kind: 'prose',
+            text: `Set ${TLS_ENV.cert} and ${TLS_ENV.key}: the server terminates TLS 1.3 itself. Or listen on 127.0.0.1.`,
+          },
+          always: true,
+        });
+      }
+      if (!isHardened(env)) {
+        problems.push({
+          setting: 'NODE_ENV',
+          problem: `relaxes the posture, and the execution route listens on ${host}`,
+          why: 'a development or test posture beyond this machine is a deployment that forgot what it is',
+          fix: {
+            kind: 'prose',
+            text: 'Set NODE_ENV=production, or listen on 127.0.0.1.',
+          },
+          always: true,
+        });
+      }
+    }
   }
 
   // ── Token lifetimes ─────────────────────────────────────────────────────────

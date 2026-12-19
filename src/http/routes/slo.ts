@@ -19,6 +19,7 @@ import {
 } from '../../observability/slo.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
 import { getStringParam } from '../utils/params.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -69,13 +70,7 @@ export function createSLORoute(): Router {
       const tracker = registry.get(sloName);
 
       if (!tracker) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${name}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${name}' not found`);
         return;
       }
 
@@ -109,24 +104,22 @@ export function createSLORoute(): Router {
 
       // Validate config
       if (!config.name || !config.target || !config.windowSeconds) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Missing required fields: name, target, windowSeconds',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Missing required fields: name, target, windowSeconds'
+        );
         return;
       }
 
       if (config.target < 0 || config.target > 1) {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Target must be between 0 and 1',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Target must be between 0 and 1'
+        );
         return;
       }
 
@@ -162,13 +155,7 @@ export function createSLORoute(): Router {
       const deleted = registry.unregister(sloName);
 
       if (!deleted) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${name}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${name}' not found`);
         return;
       }
 
@@ -200,26 +187,19 @@ export function createSLORoute(): Router {
       const { success } = (req.body ?? {}) as { success?: unknown };
 
       if (typeof success !== 'boolean') {
-        res.status(400).json({
-          success: false,
-          error: {
-            message: 'Missing or invalid "success" field (must be boolean)',
-            code: 'VALIDATION_ERROR',
-          },
-        });
+        sendProblem(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Missing or invalid "success" field (must be boolean)'
+        );
         return;
       }
 
       const tracker = registry.get(sloName);
 
       if (!tracker) {
-        res.status(404).json({
-          success: false,
-          error: {
-            message: `SLO '${sloName}' not found`,
-            code: 'SLO_NOT_FOUND',
-          },
-        });
+        sendProblem(res, 404, 'SLO_NOT_FOUND', `SLO '${sloName}' not found`);
         return;
       }
 

@@ -26,15 +26,25 @@ import type { ApprovalAudit } from '../../runtime/approval';
 /** The entry type of a terminal approver's declaration. */
 export const APPROVER_DECLARED = 'approval:approver-declared';
 
-/** The log under `directory`, created or continued, or why it cannot be. */
+/**
+ * The log under `directory`, created or continued, or why it cannot be.
+ *
+ * `subjectSalt` keys the pseudonyms of the subjects the log attributes
+ * entries to — required by `pcl serve http --program`, whose every entry is
+ * attributed to a remote caller (ADR-049 B10); the error never echoes it.
+ */
 export function openCliAudit(
   directory: string,
-  cwd: string
+  cwd: string,
+  options: { readonly subjectSalt?: string } = {}
 ): { readonly audit: AuditLog } | { readonly error: string } {
   try {
     return {
       audit: createAuditLog({
         sink: new DirectoryAuditSink(resolve(cwd, directory)),
+        ...(options.subjectSalt !== undefined
+          ? { subjectSalt: options.subjectSalt }
+          : {}),
       }),
     };
   } catch (error) {

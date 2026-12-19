@@ -412,7 +412,18 @@ export class RenameProvider {
   }
 
   /**
-   * Find all references to a symbol
+   * Find all references to a symbol.
+   *
+   * A generic walk over every reachable AST node, rather than a hand-listed
+   * `visitChildren` that descended into a `PersonaDeclaration`, a
+   * `TeamDeclaration` and a `WorkflowDeclaration`'s own fields and nothing
+   * else. `TeamBody.members` is a `PersonaReference[]`, not the `fields`
+   * array `visitChildren`'s `TeamDeclaration` case checked for — so a team's
+   * `members: [X]` was never visited at all, and `X` renamed from another
+   * file never reached the team that referenced it. This is also what this
+   * method is for: `getPreview` passes it every file in `workspaceFiles`
+   * that is not the one the rename was invoked in, so a shape it cannot
+   * walk is a file a cross-file rename silently skips.
    */
   private findAllReferences(
     ast: AST.Program,
@@ -421,49 +432,41 @@ export class RenameProvider {
   ): AST.ASTNode[] {
     const references: AST.ASTNode[] = [];
 
-    // Another file names a module member by its path (`Review::Critic`,
-    // after `import { Review }`): each segment is an identifier of the path.
-    const segments = (node: unknown): void => {
-      if (Array.isArray(node)) {
-        node.forEach(segments);
+    const visit = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
         return;
       }
-      if (typeof node !== 'object' || node === null) return;
-      const value = node as { kind?: unknown; parts?: unknown };
-      if (value.kind === 'QualifiedIdentifier' && Array.isArray(value.parts)) {
-        for (const part of value.parts as AST.Identifier[]) {
+      if (typeof value !== 'object' || value === null) return;
+      const node = value as { kind?: unknown; name?: unknown };
+
+      // No `typeof node.kind !== 'string'` gate on recursion: a
+      // `PersonaReference`'s `ref` is `{ type: 'id', id: Identifier }`, a
+      // plain union tag with no `kind` of its own. Gating on `kind` here —
+      // the way `classify()` in `semantic-tokens.ts` safely can, because it
+      // special-cases `PersonaReference` before deciding whether to recurse
+      // — would stop at `ref` and never reach the `Identifier` inside it.
+
+      if (node.kind === 'Identifier' && node.name === symbolName) {
+        references.push(node as unknown as AST.ASTNode);
+      }
+
+      // A module member's path (`Review::Critic`, after `import { Review
+      // }`): each segment is an identifier of the path.
+      if (node.kind === 'QualifiedIdentifier') {
+        const parts = (node as unknown as AST.QualifiedIdentifier).parts;
+        for (const part of parts) {
           if (part.name === symbolName) references.push(part);
         }
-        return;
       }
+
+      // A declaration's own name (`persona X { … }`) is an `Identifier` at
+      // its `id` field, so the generic recursion below reaches it the same
+      // way it reaches every other identifier — no separate case needed.
       for (const [key, child] of Object.entries(node)) {
-        if (key !== 'span') segments(child);
+        if (key === 'kind' || key === 'span') continue;
+        visit(child);
       }
-    };
-    segments(ast.statements);
-
-    const visit = (node: AST.ASTNode) => {
-      // Check if this node is a reference to the symbol
-      if (
-        node.kind === 'Identifier' &&
-        (node as AST.Identifier).name === symbolName
-      ) {
-        references.push(node);
-      }
-
-      // Visit declaration names
-      if (
-        (node.kind === 'PersonaDeclaration' ||
-          node.kind === 'TeamDeclaration' ||
-          node.kind === 'WorkflowDeclaration' ||
-          node.kind === 'SkillDeclaration') &&
-        (node as any).id?.name === symbolName
-      ) {
-        references.push((node as any).id);
-      }
-
-      // Recursively visit child nodes
-      this.visitChildren(node, visit);
     };
 
     for (const stmt of ast.statements) {
@@ -729,64 +732,6 @@ export class RenameProvider {
     };
   }
 
-  /**
-   * Visit child nodes recursively
-   */
-  private visitChildren(
-    node: AST.ASTNode,
-    visitor: (node: AST.ASTNode) => void
-  ): void {
-    // Visit children based on node type
-    switch (node.kind) {
-      case 'PersonaDeclaration': {
-        const decl = node as AST.PersonaDeclaration;
-        // The header clauses are references like any other: renaming a parent
-        // persona or an interface has to reach the children that name it, or a
-        // rename leaves a file that no longer compiles (ADR-010).
-        if (decl.extends) visitor(decl.extends);
-        for (const shape of decl.implements ?? []) {
-          visitor(shape);
-        }
-        if ((decl.requires ?? []).length > 0) {
-          for (const fragment of decl.requires) {
-            visitor(fragment);
-          }
-        }
-        if (
-          decl.body &&
-          'fields' in decl.body &&
-          Array.isArray(decl.body.fields)
-        ) {
-          for (const field of decl.body.fields) {
-            if (field.value) visitor(field.value);
-          }
-        }
-        break;
-      }
-
-      case 'TeamDeclaration': {
-        const team = node as AST.TeamDeclaration;
-        if (
-          team.body &&
-          'fields' in team.body &&
-          Array.isArray(team.body.fields)
-        ) {
-          for (const field of team.body.fields) {
-            if (field.value) visitor(field.value);
-          }
-        }
-        break;
-      }
-
-      case 'WorkflowDeclaration': {
-        const workflow = node as AST.WorkflowDeclaration;
-        if (workflow.body) visitor(workflow.body);
-        break;
-      }
-
-      // Add more node types as needed
-    }
-  }
 }
 
 /**

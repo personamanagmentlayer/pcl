@@ -389,6 +389,32 @@ describe('AnthropicProvider', () => {
       });
     });
 
+    it.each([
+      ['a string', '{"location":"Paris"}'],
+      ['an array', ['Paris']],
+      ['null', null],
+      ['a number', 42],
+    ])(
+      'refuses tool arguments that are %s, by name, instead of casting them',
+      async (_case, input) => {
+        mockCreate.mockResolvedValueOnce({
+          id: 'msg_123',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-3-7-sonnet-20250219',
+          content: [
+            { type: 'tool_use', id: 'tool_1', name: 'get_weather', input },
+          ],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        });
+
+        await expect(provider.generateResponse(request)).rejects.toThrow(
+          'Tool call "get_weather" carried arguments that are not an object'
+        );
+      }
+    );
+
     it('should handle multiple content blocks', async () => {
       const mockResponse = {
         id: 'msg_123',
@@ -577,6 +603,12 @@ describe('AnthropicProvider', () => {
               text: 'Test',
             },
           };
+          // The API always sends the stop reason in message_delta first.
+          yield {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn' },
+            usage: { output_tokens: 1 },
+          };
           yield {
             type: 'message_stop',
           };
@@ -596,6 +628,40 @@ describe('AnthropicProvider', () => {
       expect(chunks[0].done).toBe(false);
       expect(chunks[1].done).toBe(true);
       expect(chunks[1].finishReason).toBe('stop');
+    });
+
+    // Security review F2 (ADR-051): fail closed.
+    it('reports a stream with no stop reason as an error', async () => {
+      mockStream.mockResolvedValueOnce({
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'message_stop' };
+        },
+      });
+      const chunks = [];
+      for await (const chunk of provider.streamResponse(request)) {
+        chunks.push(chunk);
+      }
+      expect(chunks.at(-1)?.finishReason).toBe('error');
+    });
+
+    it('throws when a stream ends without message_stop', async () => {
+      mockStream.mockResolvedValueOnce({
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: 'content_block_delta',
+            delta: { type: 'text_delta', text: 'partial' },
+          };
+        },
+      });
+      await expect(
+        (async () => {
+          for await (const _chunk of provider.streamResponse(request)) {
+            // drain
+          }
+        })()
+      ).rejects.toThrow(
+        'Anthropic streaming error: the stream ended without message_stop'
+      );
     });
   });
 

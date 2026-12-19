@@ -6,15 +6,21 @@
 
 import { Ok, Err, type Result } from '../../../src/types';
 import type {
+  AccessKind,
   Artifact,
+  ArtifactStats,
   IBackend,
+  NewVersion,
   Query,
+  StarState,
   Version,
+  VersionYank,
 } from '../../../src/registry/interfaces';
 
 export class MockBackend implements IBackend {
   private artifacts: Map<string, Artifact> = new Map();
   private versions: Map<string, Version[]> = new Map();
+  private stars: Map<string, Set<string>> = new Map();
   private connected: boolean = false;
   private shouldFail: boolean = false;
 
@@ -170,7 +176,50 @@ export class MockBackend implements IBackend {
 
     const existed = this.artifacts.has(id);
     this.artifacts.delete(id);
+    this.stars.delete(id);
     return Ok(existed);
+  }
+
+  async recordAccess(
+    id: string,
+    kind: AccessKind
+  ): Promise<Result<ArtifactStats>> {
+    const artifact = this.artifacts.get(id);
+    if (this.shouldFail || !artifact) return this.refusal(id);
+    const stats: ArtifactStats = {
+      ...artifact.stats,
+      ...(kind === 'view'
+        ? { views: artifact.stats.views + 1 }
+        : { downloads: artifact.stats.downloads + 1 }),
+    };
+    this.artifacts.set(id, { ...artifact, stats });
+    return Ok(stats);
+  }
+
+  async setStar(
+    id: string,
+    principalId: string,
+    starred: boolean
+  ): Promise<Result<StarState>> {
+    const artifact = this.artifacts.get(id);
+    if (this.shouldFail || !artifact) return this.refusal(id);
+    const starring = new Set(this.stars.get(id) ?? []);
+    if (starred) starring.add(principalId);
+    else starring.delete(principalId);
+    this.stars.set(id, starring);
+    this.artifacts.set(id, {
+      ...artifact,
+      stats: { ...artifact.stats, stars: starring.size },
+    });
+    return Ok({ starred, total: starring.size });
+  }
+
+  private refusal(id: string): Result<never> {
+    return Err(
+      this.shouldFail
+        ? { code: 'CONNECTION_ERROR', message: 'Mock backend failure' }
+        : { code: 'NOT_FOUND', message: `Artifact ${id} not found` }
+    );
   }
 
   async find(query: Query): Promise<Result<Artifact[]>> {
@@ -212,6 +261,15 @@ export class MockBackend implements IBackend {
 
       if (filter.deleted !== undefined) {
         results = results.filter((a) => a.deleted === filter.deleted);
+      }
+
+      if (filter.yanked !== undefined) {
+        results = results.filter(
+          (a) =>
+            (this.versions.get(a.id) ?? []).some(
+              (v) => v.version === a.metadata.version && v.yanked
+            ) === filter.yanked
+        );
       }
     }
 
@@ -290,9 +348,7 @@ export class MockBackend implements IBackend {
     return Ok(findResult.value[0] || null);
   }
 
-  async createVersion(
-    version: Omit<Version, 'createdAt'>
-  ): Promise<Result<Version>> {
+  async createVersion(version: NewVersion): Promise<Result<Version>> {
     if (this.shouldFail) {
       return Err({
         code: 'CONNECTION_ERROR',
@@ -306,6 +362,7 @@ export class MockBackend implements IBackend {
 
     const created: Version = {
       ...version,
+      yanked: version.yanked === true,
       createdAt: new Date(),
     };
 
@@ -351,6 +408,52 @@ export class MockBackend implements IBackend {
     const found = versions.find((v) => v.version === version);
     return Ok(found || null);
   }
+
+  async setVersionYank(
+    artifactId: string,
+    version: string,
+    yank: VersionYank | null
+  ): Promise<Result<Version>> {
+    const versions = this.versions.get(artifactId) ?? [];
+    const index = versions.findIndex((v) => v.version === version);
+    if (this.shouldFail || index === -1) return this.refusal(artifactId);
+    const { yankReason: _reason, yankedAt: _at, ...rest } = versions[index];
+    const written: Version =
+      yank === null
+        ? { ...rest, yanked: false }
+        : {
+            ...rest,
+            yanked: true,
+            yankedAt: yank.at,
+            ...(yank.reason !== undefined && { yankReason: yank.reason }),
+          };
+    versions[index] = written;
+    return Ok(written);
+  }
+
+  /**
+   * Accounts are not what this mock is for (ADR-065): it refuses them, as it
+   * refuses transactions, rather than training callers against a store that
+   * accepts everything.
+   */
+  private noAccounts(): Promise<Result<never>> {
+    return Promise.resolve(
+      Err({
+        code: 'NOT_IMPLEMENTED',
+        message: 'MockBackend does not store accounts',
+      })
+    );
+  }
+
+  createAccount = () => this.noAccounts();
+  readAccount = () => this.noAccounts();
+  findAccount = () => this.noAccounts();
+  listAccounts = () => this.noAccounts();
+  updateAccount = () => this.noAccounts();
+  deleteAccount = () => this.noAccounts();
+  saveSession = () => this.noAccounts();
+  takeSession = () => this.noAccounts();
+  deleteSessions = () => this.noAccounts();
 
   async search(criteria: any): Promise<any> {
     if (this.shouldFail) {

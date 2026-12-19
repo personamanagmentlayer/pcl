@@ -28,7 +28,6 @@ import {
   generatePrompt,
   generateTypeScript,
   generateYAML,
-  type PromptProvider,
 } from '../../src/codegen';
 import type * as AST from '../../src/ast';
 
@@ -69,11 +68,11 @@ persona Child extends Base { intent: "child" }
     const child = personaNamed(programOf(CHILD), 'Child');
 
     // No context: the parent is in the program and the caller did not pass it.
-    expect(() => generatePrompt(child, {})).toThrow(
+    expect(() => generatePrompt(child)).toThrow(
       /Cannot generate persona Child/
     );
     // And the message says what to do instead, rather than only that it failed.
-    expect(() => generatePrompt(child, {})).toThrow(/collectGenerationContext/);
+    expect(() => generatePrompt(child)).toThrow(/collectGenerationContext/);
   });
 
   it('emits the child correctly once the context is given', () => {
@@ -83,7 +82,6 @@ persona Child extends Base { intent: "child" }
     expect(
       generatePrompt(
         personaNamed(program, 'Child'),
-        {},
         collectGenerationContext(program)
       )
     ).toContain('formal');
@@ -126,16 +124,14 @@ persona Composed requires(Careful) { intent: "c" }
 `);
     const composed = personaNamed(program, 'Composed');
 
-    expect(() => generatePrompt(composed, {})).toThrow(
+    expect(() => generatePrompt(composed)).toThrow(
       /Cannot generate persona Composed: it requires Careful/
     );
-    expect(() => generatePrompt(composed, {})).toThrow(
-      /collectGenerationContext/
-    );
+    expect(() => generatePrompt(composed)).toThrow(/collectGenerationContext/);
 
     // And emits it once the context is given.
     expect(
-      generatePrompt(composed, {}, collectGenerationContext(program))
+      generatePrompt(composed, collectGenerationContext(program))
     ).toContain('verify');
   });
 
@@ -145,8 +141,7 @@ persona Composed requires(Careful) { intent: "c" }
     // call for it.
     expect(
       generatePrompt(
-        personaNamed(programOf('persona Flat { intent: "flat" }'), 'Flat'),
-        {}
+        personaNamed(programOf('persona Flat { intent: "flat" }'), 'Flat')
       )
     ).toContain('flat');
   });
@@ -191,7 +186,7 @@ describe('the generic entry point', () => {
           target: 'prompt',
         }
       )
-    ).toContain('A');
+    ).toContain('the following intent: a');
     expect(generate(programOf('type T = String'), { target: 'prompt' })).toBe(
       ''
     );
@@ -215,7 +210,6 @@ describe('the generic entry point', () => {
     const minimal = programOf('persona P { intent: "p" }');
 
     for (const target of [
-      'prompt',
       'json',
       'yaml',
       'typescript',
@@ -224,6 +218,11 @@ describe('the generic entry point', () => {
     ] as const) {
       expect(generate(minimal, { target })).toContain('P');
     }
+    // The prompt is what the model reads, and the model is never told the
+    // persona's name (ADR-045): its intent is what reaches it.
+    expect(generate(minimal, { target: 'prompt' })).toContain(
+      'the following intent: p'
+    );
   });
 });
 
@@ -277,7 +276,6 @@ persona Worker {
     expect(
       generatePrompt(
         personaNamed(program, 'Worker'),
-        {},
         collectGenerationContext(program)
       )
     ).toContain('review');
@@ -407,62 +405,43 @@ describe('the Markdown target documents a fn', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-//                              THE FOUR PROMPT DIALECTS
+//                              THE ONE PROMPT
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('each prompt dialect states the same persona in its own form', () => {
-  const PROVIDERS: PromptProvider[] = ['generic', 'claude', 'openai', 'gemini'];
-
-  const prompt = (provider: PromptProvider): string => {
+describe('the prompt states the persona in the words the runtime sends', () => {
+  // These rows once ran against four dialects, and `depth` and `verbosity`
+  // were stated by one of them. There is one prompt now (ADR-045), and each
+  // row asserts the runtime's own sentence.
+  const prompt = (): string => {
     const program = programOf(CODE_SHAPED);
     return generatePrompt(
       personaNamed(program, 'Worker'),
-      { provider },
       collectGenerationContext(program)
     );
   };
 
-  it.each(PROVIDERS)('%s states the intent', (provider) => {
-    expect(prompt(provider)).toContain('work');
+  it('states the intent', () => {
+    expect(prompt()).toContain(
+      'You are a persona with the following intent: work'
+    );
   });
 
-  it.each(PROVIDERS)('%s states the declared depth', (provider) => {
-    // `depth` and `verbosity` were emitted by only one of the four dialects
-    // under test coverage: three of these rows were never executed before.
-    expect(prompt(provider)).toContain('thorough');
+  it('states the declared depth', () => {
+    expect(prompt()).toContain('Provide comprehensive analysis with depth.');
   });
 
-  it.each(PROVIDERS)('%s states the declared verbosity', (provider) => {
-    expect(prompt(provider)).toContain('detailed');
+  it('states the declared verbosity', () => {
+    expect(prompt()).toContain('Provide comprehensive explanations.');
   });
 
-  it.each(PROVIDERS)('%s lists what the persona may do', (provider) => {
-    expect(prompt(provider)).toContain('assist');
-    expect(prompt(provider)).toContain('compute');
+  it('lists what the persona may do', () => {
+    expect(prompt()).toContain(
+      'You can invoke these capabilities: assist, compute.'
+    );
   });
 
-  it('wraps the Claude dialect in its tagged sections', () => {
-    expect(prompt('claude')).toContain('<capabilities>');
-    expect(prompt('claude')).toContain('</capabilities>');
-  });
-
-  it('gives the OpenAI dialect markdown headings', () => {
-    expect(prompt('openai')).toContain('## Capabilities');
-  });
-
-  it('gives the Gemini dialect its own labels', () => {
-    expect(prompt('gemini')).toContain('Capabilities:');
-    expect(prompt('gemini')).toContain('Response length: detailed');
-  });
-
-  it.each(PROVIDERS)('%s is byte-stable', (provider) => {
-    expect(prompt(provider)).toBe(prompt(provider));
-  });
-
-  it('the four dialects are genuinely different', () => {
-    // A guard on the rows above: if `provider` were ignored, every assertion
-    // in this block would pass against one single output.
-    expect(new Set(PROVIDERS.map(prompt)).size).toBe(PROVIDERS.length);
+  it('is byte-stable', () => {
+    expect(prompt()).toBe(prompt());
   });
 });
 
@@ -525,7 +504,7 @@ describe('a property outside the vocabulary, in a document', () => {
 persona Worker {
   intent: "work"
   provider: "claude"
-  model: "claude-sonnet-4.5"
+  engine: "claude-sonnet-4.5"
   config: { retries: 3 }
 }
 `;
@@ -539,7 +518,7 @@ persona Worker {
       intent: 'work',
       provider: 'claude',
       properties: {
-        model: '"claude-sonnet-4.5"',
+        engine: '"claude-sonnet-4.5"',
         config: '{ retries: 3 }',
       },
     });
@@ -664,7 +643,6 @@ persona Child extends std::core::Base { intent: "child" }
     expect(
       generatePrompt(
         personaNamed(program, 'Child'),
-        {},
         collectGenerationContext(program)
       )
     ).toContain('formal');
@@ -770,7 +748,7 @@ type Response = String
     const emitted = generateTypeScript(programOf(GOVERNED));
 
     expect(emitted).toContain('export class ReleaseWorkflow {');
-    expect(emitted).toContain('async execute(input: Request)');
+    expect(emitted).toContain('async execute(input: Request, options');
   });
 
   it('Markdown documents the timeout and the retry count', () => {

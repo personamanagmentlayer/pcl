@@ -36,6 +36,7 @@ describe('PCL Registry Delete Command', () => {
       read: vi.fn(),
       find: vi.fn(),
       delete: vi.fn(),
+      purge: vi.fn(),
       close: vi.fn(),
     };
 
@@ -100,10 +101,8 @@ describe('PCL Registry Delete Command', () => {
         deleted: false,
       };
 
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -133,10 +132,8 @@ describe('PCL Registry Delete Command', () => {
         deleted: false,
       };
 
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -155,10 +152,8 @@ describe('PCL Registry Delete Command', () => {
     });
 
     it('should exit when artifact not found', async () => {
-      mockRegistry.read.mockResolvedValue({
-        ok: false,
-        error: new Error('Not found'),
-      });
+      // Absent is `Ok(null)`; an `Err` is the registry failing, never "not found".
+      mockRegistry.read.mockResolvedValue({ ok: true, value: null });
 
       mockRegistry.find.mockResolvedValue({
         ok: true,
@@ -195,10 +190,10 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('already deleted')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Use --purge to permanently delete')
       );
       expect(mockRegistry.delete).not.toHaveBeenCalled();
@@ -221,7 +216,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -229,7 +224,11 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(mockRegistry.delete).toHaveBeenCalled();
+      // A physical erasure, not the soft-delete path: `--purge` on an
+      // already-deleted (soft-deleted) artifact must remove the row, not
+      // flag it a second time.
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
+      expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -290,13 +289,13 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Test Persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('1.0.0')
       );
     });
@@ -324,7 +323,7 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith('Cancelled');
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Cancelled');
       expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
 
@@ -408,7 +407,7 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Deleting artifact (soft delete)')
       );
       expect(mockRegistry.delete).toHaveBeenCalledWith('artifact-123');
@@ -442,7 +441,7 @@ describe('PCL Registry Delete Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Deleted Test Persona')
       );
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('This is a soft delete')
       );
     });
@@ -501,7 +500,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -509,10 +508,14 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleting artifact')
       );
-      expect(mockRegistry.delete).toHaveBeenCalledWith('artifact-123');
+      // `--purge` must call the physical-erasure method, never the
+      // soft-delete one — a json-file backend's `delete` only sets
+      // `deleted: true` and leaves the row in the file.
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
+      expect(mockRegistry.delete).not.toHaveBeenCalled();
     });
 
     it('should display warning for permanent deletion', async () => {
@@ -532,7 +535,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -540,7 +543,7 @@ describe('PCL Registry Delete Command', () => {
 
       await deleteCommand('artifact-123', { purge: true });
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('CANNOT be undone')
       );
       expect(mockReadline.question).toHaveBeenCalledWith(
@@ -566,7 +569,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       mockReadline.question.mockImplementation((q: string, cb: Function) => {
         cb('y');
@@ -577,6 +580,7 @@ describe('PCL Registry Delete Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleted Test Persona')
       );
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
     });
 
     it('should handle purge errors', async () => {
@@ -596,7 +600,7 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({
+      mockRegistry.purge.mockResolvedValue({
         ok: false,
         error: new Error('Purge failed'),
       });
@@ -837,14 +841,15 @@ describe('PCL Registry Delete Command', () => {
         value: mockArtifact,
       });
 
-      mockRegistry.delete.mockResolvedValue({ ok: true });
+      mockRegistry.purge.mockResolvedValue({ ok: true });
 
       await deleteCommand('artifact-123', { force: true, purge: true });
 
       expect(mockReadline.question).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Permanently deleting')
       );
+      expect(mockRegistry.purge).toHaveBeenCalledWith('artifact-123');
     });
   });
 });

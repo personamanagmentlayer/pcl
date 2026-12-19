@@ -36,7 +36,7 @@ Grouped by concern:
 
 ## Declared but unconsumed
 
-`index.ts` and all five `skill-*.ts` files (checked 2026-10-11 via `node C:/tmp/who.mjs lsp` and a direct check of `server.ts`'s import list) — six complete, individually-tested providers with no path from the running `pcl-lsp` process to any of them. This is the same shape of gap as `src/skills/runtime-integration.ts` (see `src/skills/README.md`): skill-awareness was built for the language server and never wired into the server's own startup. Wiring these in (adding the five providers to `server.ts`'s construction, and deciding what `index.ts` should re-export if anything) is the natural next step, not a speculative one — the code and its tests already exist.
+`index.ts` and all five `skill-*.ts` files (checked 2026-10-11 via `node C:/tmp/who.mjs lsp` and a direct check of `server.ts`'s import list) — six complete, individually-tested providers with no path from the running `pcl-lsp` process to any of them. Skill-awareness was built for the language server and never wired into the server's own startup. Wiring these in (adding the five providers to `server.ts`'s construction, and deciding what `index.ts` should re-export if anything) is the natural next step, not a speculative one — the code and its tests already exist.
 
 ## Published surface
 

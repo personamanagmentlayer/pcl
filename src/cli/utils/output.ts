@@ -232,6 +232,18 @@ function formatArtifactsTable(artifacts: Artifact[]): string {
       align: 'right' as const,
       formatter: (value: number) => chalk.green(String(value)),
     },
+    {
+      // A soft-deleted artefact listed without a mark read as a live one.
+      header: 'Status',
+      field: 'status',
+      width: 10,
+      formatter: (value: string) =>
+        value === 'deleted'
+          ? chalk.red(value)
+          : value === 'draft'
+            ? chalk.yellow(value)
+            : chalk.green(value),
+    },
   ];
 
   const rows = artifacts.map((artifact) => ({
@@ -241,6 +253,11 @@ function formatArtifactsTable(artifacts: Artifact[]): string {
     version: artifact.metadata.version,
     downloads: artifact.stats.downloads,
     stars: artifact.stats.stars,
+    status: artifact.deleted
+      ? 'deleted'
+      : artifact.published
+        ? 'published'
+        : 'draft',
   }));
 
   return formatTable(rows, columns);

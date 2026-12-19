@@ -195,12 +195,18 @@ describe('a custom merge in a project', () => {
           {
             member: 'Analyst',
             content: 'analysis',
-            confidence: expect.any(Number),
+            // A scripted provider stamps nothing: null, never a number
+            // nobody produced (ADR-052).
+            confidence: null,
+            confidenceSource: null,
           },
           {
             member: 'Critic',
             content: 'critique',
-            confidence: expect.any(Number),
+            // A scripted provider stamps nothing: null, never a number
+            // nobody produced (ADR-052).
+            confidence: null,
+            confidenceSource: null,
           },
         ],
         absent: [],

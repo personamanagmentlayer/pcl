@@ -52,14 +52,19 @@ closes it. You normally do not run it by hand: the client starts it (step 3).
 Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment of the server
 process. Keys are never read from arguments. With a key, `persona_execute`,
 `team_execute` and `workflow_run` are offered in addition to the five discovery
-tools. Choose with `--provider anthropic|openai`, `--model <model>` and
+tools. Choose with `--provider <type>` — one of `anthropic`, `openai`,
+`gemini`, `mistral`, `deepseek`, `groq`, `cohere`, `azure`, `bedrock` or
+`ollama` (10 total, `src/cli/surface.ts`) — `--model <model>` and
 `--tier <tier>=<model>`; naming a provider whose key is missing exits with
 code 2.
 
 ## 3. Configure the client
 
-Claude Code, Claude Desktop, Cursor and VS Code use the same command form.
-Put this in the client's MCP configuration file:
+The command itself is the same everywhere (`pcl serve mcp <file>`), but the
+**configuration file's shape differs by client** — do not copy one client's
+block into another's config.
+
+**Claude Code, Claude Desktop and Cursor** read `mcpServers` at the root:
 
 ```json
 {
@@ -73,12 +78,40 @@ Put this in the client's MCP configuration file:
 }
 ```
 
-If `pcl` is not on the client's `PATH`:
+**VS Code** (`.vscode/mcp.json`) reads `servers` at the root instead, and each
+entry names its `type`:
+
+```json
+{
+  "servers": {
+    "pcl": {
+      "type": "stdio",
+      "command": "pcl",
+      "args": ["serve", "mcp", "${workspaceFolder}/team.pcl"],
+      "env": { "ANTHROPIC_API_KEY": "<your key>" }
+    }
+  }
+}
+```
+
+If `pcl` is not on the client's `PATH`, run it through `npx` — but pin the
+**package**, not just the bin name, so `npx` cannot resolve `pcl` to some
+other package that happens to publish a binary of that name (a supply-chain
+risk, not a hypothetical one: `npx <bare-command>` has been used this way
+against real projects):
 
 ```json
 {
   "command": "npx",
-  "args": ["pcl", "serve", "mcp", "/absolute/path/to/team.pcl"]
+  "args": [
+    "-y",
+    "-p",
+    "@pcl/sdk",
+    "pcl",
+    "serve",
+    "mcp",
+    "/absolute/path/to/team.pcl"
+  ]
 }
 ```
 

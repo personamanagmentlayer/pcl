@@ -73,13 +73,20 @@ export function mockResponse(): {
   readonly res: Response;
   readonly status: ReturnType<typeof vi.fn>;
   readonly json: ReturnType<typeof vi.fn>;
+  /** `res.type(…)`: an error is sent as `application/problem+json`. */
+  readonly type: ReturnType<typeof vi.fn>;
 } {
   const json = vi.fn();
-  const status = vi.fn().mockReturnValue({ json });
+  const type = vi.fn();
+  // Chainable as Express is: `res.status(…).type(…).json(…)`.
+  const chain = { json, type };
+  type.mockReturnValue(chain);
+  const status = vi.fn().mockReturnValue(chain);
 
   return {
-    res: { status, json } as unknown as Response,
+    res: { status, json, type } as unknown as Response,
     status,
     json,
+    type,
   };
 }

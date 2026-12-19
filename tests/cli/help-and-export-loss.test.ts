@@ -22,7 +22,13 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
@@ -116,7 +122,7 @@ describe('pcl <command> --help', () => {
 //                      A DOCUMENT EXPORT NAMES WHAT IT DROPS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('pcl gen -t prompt --prompt-style', () => {
+describe('pcl gen -t prompt writes the prompt the runtime sends (ADR-045)', () => {
   const PERSONA = `persona Assistant {
   intent: "help users"
 }
@@ -128,34 +134,26 @@ describe('pcl gen -t prompt --prompt-style', () => {
     return dir;
   }
 
-  it.each([
-    ['claude', '<persona>'],
-    ['openai', '# Assistant'],
-    ['gemini', 'Context: You are Assistant'],
-    ['generic', 'PERSONA CONFIGURATION'],
-  ])(
-    'renders the %s dialect',
-    async (style, marker) => {
-      // These four renderings have existed in the library since the prompt
-      // target did; the CLI had no flag for them, and the documentation
-      // advertised `--provider`, which `gen` never read.
-      const run = await cli(
-        withPersona(),
-        'gen',
-        'p.pcl',
-        '-t',
-        'prompt',
-        '--prompt-style',
-        style
-      );
+  it(
+    'writes exactly the executed text to -o',
+    async () => {
+      const dir = withPersona();
+      const run = await cli(dir, 'gen', 'p.pcl', '-t', 'prompt', '-o', 'p.txt');
       expect(run.code).toBe(0);
-      expect(run.stdout).toContain(marker);
+      expect(readFileSync(join(dir, 'p.txt'), 'utf8')).toBe(
+        [
+          'You are a persona with the following intent: help users',
+          'Your communication tone should be: formal',
+          'Balance breadth and depth appropriately.',
+          'Use an appropriate level of detail.',
+        ].join('\n\n')
+      );
     },
     TIMEOUT
   );
 
   it(
-    'refuses an unknown style rather than falling back to generic',
+    'refuses --prompt-style, which ADR-045 removed, and says to drop it',
     async () => {
       const run = await cli(
         withPersona(),
@@ -164,14 +162,13 @@ describe('pcl gen -t prompt --prompt-style', () => {
         '-t',
         'prompt',
         '--prompt-style',
-        'bogus'
+        'claude'
       );
       // A usage error, refused by the command line before the file is read.
       expect(run.code).toBe(2);
-      expect(run.stderr).toContain(
-        'does not accept "bogus" for --prompt-style'
-      );
-      expect(run.stderr).toContain('generic, claude, openai, gemini');
+      expect(run.stderr).toContain('Unknown option --prompt-style');
+      expect(run.stderr).toContain('Removed by ADR-045');
+      expect(run.stderr).toContain('Drop --prompt-style.');
     },
     TIMEOUT
   );

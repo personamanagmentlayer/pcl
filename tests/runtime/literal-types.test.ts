@@ -253,9 +253,9 @@ describe('the targets write the set', () => {
     )!;
     // The prompt is the runtime's own builder: it names what may be invoked;
     // the values travel in the tool schema, asserted above.
-    expect(
-      generatePrompt(persona, {}, collectGenerationContext(ast))
-    ).toContain('You can invoke these capabilities: Classify.');
+    expect(generatePrompt(persona, collectGenerationContext(ast))).toContain(
+      'You can invoke these capabilities: Classify.'
+    );
   });
 
   it.each([

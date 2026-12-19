@@ -76,12 +76,19 @@ describe('every declared error code is emitted by something', () => {
 describe('every error code emitted is declared', () => {
   const declared = new Set<string>(Object.values(ErrorCode));
 
-  /** `code: 'SOMETHING'` in a PCLError, excluding the HTTP envelope. */
+  /**
+   * `code: 'SOMETHING'` in a PCLError, and the first argument of a backend's
+   * `failure('SOMETHING', …)` helper — where the SQL and MongoDB backends
+   * build theirs — excluding the HTTP envelope.
+   */
   const literals = FILES.filter(
     (file) =>
       file.path !== VOCABULARY_FILE && !file.path.startsWith(HTTP_ENVELOPE)
   ).flatMap((file) =>
-    [...file.text.matchAll(/\bcode: '([A-Z][A-Z0-9_]+)'/g)].map((match) => ({
+    [
+      ...file.text.matchAll(/\bcode: '([A-Z][A-Z0-9_]+)'/g),
+      ...file.text.matchAll(/\bfailure\(\s*'([A-Z][A-Z0-9_]+)'/g),
+    ].map((match) => ({
       code: match[1],
       path: file.path,
     }))

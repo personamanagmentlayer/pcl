@@ -26,6 +26,7 @@ import {
 } from '../semantic/aral-persona';
 import {
   ErrorCode,
+  canonicalPersonaProperty,
   type ErrorCodeType,
   type RiskLevel,
   type Span,
@@ -35,6 +36,7 @@ import {
   effectiveNamedValues,
   type EffectiveConstant,
   type EffectiveParam,
+  type EffectiveSlot,
   type NamedValueProblem,
 } from './named-values';
 import {
@@ -117,6 +119,8 @@ export interface EffectiveCapability {
 export interface EffectiveMember {
   readonly member: AST.PersonaMember;
   readonly from: string | null;
+  /** The persona whose body wrote it: where a name it holds resolves (ADR-041 D3). */
+  readonly declaredBy: AST.PersonaDeclaration;
 }
 
 /** One `requires(...)` entry of the effective persona, with its origin. */
@@ -351,6 +355,18 @@ export interface EffectivePersona {
    * representative — never what a variant runs under unless asked.
    */
   readonly variant: ReadonlyMap<string, string> | null;
+  /**
+   * The persona's slots (ADR-044 D1, D2): its ancestors' and its own. A
+   * persona with one is a template — never run itself, only as the agents
+   * the host instantiates from it. The `slot` members are read here and
+   * never as members.
+   */
+  readonly slots: readonly EffectiveSlot[];
+  /**
+   * The agent this resolution folds (ADR-044 D5): each slot's host value.
+   * Null for the template's family, where each slot folds to its hole.
+   */
+  readonly agent: ReadonlyMap<string, string> | null;
   /** Constants the folds of this persona read, as written (E_SEMANTIC_064). */
   readonly constantsRead: ReadonlySet<AST.ConstDeclaration>;
   readonly problems: readonly InheritanceProblem[];
@@ -385,6 +401,8 @@ const RESOLVED_MEMBER_KINDS: ReadonlySet<AST.PersonaMember['kind']> = new Set([
   'ConstDeclaration',
   // `param` becomes `EffectivePersona.params` (ADR-043 D1).
   'ParamDeclaration',
+  // `slot` becomes `EffectivePersona.slots` (ADR-044 D1).
+  'SlotDeclaration',
 ]);
 
 /** `autonomous: …` — a member never inherited (ADR-030 D24). */
@@ -464,8 +482,14 @@ function referenceName(reference: AST.TypeReference): string {
 
 function memberKey(member: AST.PersonaMember): string | null {
   switch (member.kind) {
-    case 'PropertyDeclaration':
-      return `property:${(member as AST.PropertyDeclaration).name.name}`;
+    case 'PropertyDeclaration': {
+      // Keyed by the setting, not the spelling: a child's `maxTokens`
+      // overrides its parent's `max_tokens` (ADR-010 D3). Keyed by spelling,
+      // both survived and the runtime applied whichever came last.
+      // `instructions` overrides `intent` the same way (ADR-048 D1).
+      const name = (member as AST.PropertyDeclaration).name.name;
+      return `property:${canonicalPersonaProperty(name)}`;
+    }
     case 'MethodDeclaration':
       return `method:${(member as AST.MethodDeclaration).name.name}`;
     case 'HookDeclaration':
@@ -489,6 +513,17 @@ function memberKey(member: AST.PersonaMember): string | null {
       // nearest declaration wins whole, and the analyzer refuses a child
       // whose declaration **widens** its parent's (`E_SEMANTIC_082`/`083`) —
       // a boundary only narrows (ADR-010 D5).
+      return member.kind;
+    case 'PersonaCalibrationDeclaration':
+    case 'PersonaLowConfidenceDeclaration':
+      // One calibration, one escalation per persona (ADR-067 D10, D11): the
+      // nearest declaration wins whole — a table is inherited as written,
+      // and a child replaces it entire, never merges or deletes it.
+      return member.kind;
+    case 'PersonaRetrievalDeclaration':
+      // One retrieval per persona (ADR-066 D6): a child's block replaces its
+      // parent's whole, and its source is held to the child's effective tool
+      // policy, which never widens.
       return member.kind;
     default:
       // Blocks (`skills`, `tags`, `constraints`) are unioned, not replaced, so
@@ -604,7 +639,10 @@ export function effectiveProperty(
   for (const entry of effective.members) {
     if (entry.member.kind !== 'PropertyDeclaration') continue;
     const property = entry.member as AST.PropertyDeclaration;
-    if (names.includes(property.name.name)) return property;
+    const name = property.name.name;
+    // Under either spelling of a setting that has two (ADR-048 D1).
+    if (names.includes(name) || names.includes(canonicalPersonaProperty(name)))
+      return property;
   }
   return null;
 }
@@ -838,7 +876,14 @@ export function resolveEffectivePersona(
    * Every member that read a parameter — the persona's own included — is
    * folded again with it.
    */
-  variant?: ReadonlyMap<string, string>
+  variant?: ReadonlyMap<string, string>,
+  /**
+   * One agent of a template (ADR-044 D5): each slot's host value, already
+   * validated by `runtime/slot-values`. Every member that read a slot is
+   * folded again with it; a slot left without a value, or a value for no
+   * slot, throws — an agent never runs with a hole.
+   */
+  agent?: ReadonlyMap<string, string>
 ): EffectivePersona {
   const { chain, problems: ancestryProblems } = resolveAncestry(
     decl,
@@ -858,12 +903,15 @@ export function resolveEffectivePersona(
       { decl, from: null },
     ],
     decl.id.name,
-    variant
+    variant,
+    agent
   );
-  // Without a variant, the persona's own members are the program fold's;
-  // under one, every late-bound member is folded with its members.
+  // Without a variant or an agent, the persona's own members are the program
+  // fold's; under one, every late-bound member is folded with its values.
   const refoldOwn = (member: AST.PersonaMember): AST.PersonaMember =>
-    variant === undefined ? member : named.refold(member);
+    variant === undefined && agent === undefined
+      ? member
+      : named.refold(member);
   for (const problem of named.problems) {
     problems.push({ kind: 'named-value', problem, span: problem.span });
   }
@@ -874,7 +922,11 @@ export function resolveEffectivePersona(
       ancestry: [],
       members: decl.body.members
         .filter((member) => !RESOLVED_MEMBER_KINDS.has(member.kind))
-        .map((member) => ({ member: refoldOwn(member), from: null })),
+        .map((member) => ({
+          member: refoldOwn(member),
+          from: null,
+          declaredBy: decl,
+        })),
       requires: (decl.requires ?? []).map((reference) => ({
         reference,
         from: null,
@@ -890,6 +942,8 @@ export function resolveEffectivePersona(
       constants: named.constants,
       params: named.params,
       variant: variant ?? null,
+      slots: named.slots,
+      agent: agent ?? null,
       constantsRead: named.used,
       problems,
     };
@@ -938,9 +992,9 @@ export function resolveEffectivePersona(
 
       const key = memberKey(member);
       if (key === null) {
-        unioned.push({ member, from: level.from });
+        unioned.push({ member, from: level.from, declaredBy: level.decl });
       } else {
-        keyed.set(key, { member, from: level.from });
+        keyed.set(key, { member, from: level.from, declaredBy: level.decl });
       }
     }
 
@@ -1075,6 +1129,8 @@ export function resolveEffectivePersona(
     constants: named.constants,
     params: named.params,
     variant: variant ?? null,
+    slots: named.slots,
+    agent: agent ?? null,
     constantsRead: named.used,
     problems,
   };

@@ -162,7 +162,7 @@ export const REQUIREMENT_FIX: Readonly<Record<RiskRequirement, string>> = {
   lock: 'declare lock: "…"',
   verify: 'declare a verify { } contract',
   signature:
-    'sign the persona (pcl sign) and load it with createRuntime({ signatures, trustedSigners })',
+    'sign the persona (pcl sign) and load it with createRuntime({ signatures, trustedSigners }), or --signatures <file.sig> --trusted-signer <label>=<public-key.pem>',
 };
 
 /**

@@ -143,7 +143,7 @@ describe('OpenAIProvider', () => {
       expect(caps.streaming).toBe(true);
       expect(caps.functionCalling).toBe(true);
       expect(caps.vision).toBe(true);
-      expect(caps.jsonMode).toBe(true);
+      expect(caps.jsonMode).toBe(false);
       expect(caps.systemMessages).toBe(true);
       expect(caps.maxContextTokens).toBe(128000);
       expect(caps.maxOutputTokens).toBe(16384);

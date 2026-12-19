@@ -13,7 +13,6 @@ import {
   collectGenerationContext,
   generate,
   generatePrompt,
-  generateTeamPrompt,
 } from '../../src/codegen';
 import type * as AST from '../../src/ast';
 import { diagnosticsOf } from '../helpers/diagnostics';
@@ -188,8 +187,13 @@ describe('Code Generation Edge Cases', () => {
         },
         {
           code: 'E_PARSE_001',
-          at: '8:7',
-          message: 'Unexpected token: RBRACE at 8:7',
+          at: '5:11',
+          message: 'Unexpected token in constraint block: false at 5:11',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '6:11',
+          message: 'Unexpected token in constraint block: ! at 6:11',
         },
       ]);
     });
@@ -288,11 +292,6 @@ describe('Code Generation Edge Cases', () => {
           message:
             '@onActivate names the capability it triggers, e.g. @onActivate(notify) at 5:9',
         },
-        {
-          code: 'E_PARSE_001',
-          at: '8:7',
-          message: 'Unexpected token: RBRACE at 8:7',
-        },
       ]);
     });
 
@@ -340,8 +339,9 @@ describe('Code Generation Edge Cases', () => {
 
       const code = generate(parseResult.value.program, { target: 'prompt' });
 
-      expect(code).toContain('CONSTRAINTS & GUIDELINES');
-      expect(code).toContain('Cite a source for every figure');
+      expect(code).toContain(
+        'You must adhere to these constraints:\n- Cite a source for every figure'
+      );
       expect(code).not.toContain('max_tokens');
     });
   });
@@ -482,23 +482,20 @@ describe('Code Generation Edge Cases', () => {
             generate(parseResult.value.program, { target: 'prompt' })
           ).toThrow(/Cannot generate one prompt for 2 personas \(A, B\)/);
 
-          // What a caller wanting a team's prompt actually calls.
-          const personas = new Map(
-            parseResult.value.program.statements
-              .filter((s) => s.kind === 'PersonaDeclaration')
-              .map((s) => [
-                (s as AST.PersonaDeclaration).id.name,
-                s as AST.PersonaDeclaration,
-              ])
-          );
-          const team = parseResult.value.program.statements.find(
-            (s) => s.kind === 'TeamDeclaration'
-          ) as AST.TeamDeclaration;
-
-          const code = generateTeamPrompt(team, personas);
-          expect(code).toContain('A');
-          expect(code).toContain('B');
-          expect(code).toContain('debate');
+          // What a caller wanting the team's prompts actually calls: a team
+          // has no system prompt of its own, each member runs its persona's
+          // (ADR-045 D4).
+          const context = collectGenerationContext(parseResult.value.program);
+          for (const name of ['A', 'B']) {
+            const member = parseResult.value.program.statements.find(
+              (s) =>
+                s.kind === 'PersonaDeclaration' &&
+                (s as AST.PersonaDeclaration).id.name === name
+            ) as AST.PersonaDeclaration;
+            expect(generatePrompt(member, context)).toContain(
+              `the following intent: ${name.toLowerCase()}`
+            );
+          }
         }
       }
     });
@@ -605,8 +602,7 @@ describe('Code Generation Edge Cases', () => {
       ]);
 
       const code = generate(parseResult.value.program, { target: 'prompt' });
-      expect(code).toContain('PERSONA CONFIGURATION');
-      expect(code).toContain('Name: Test');
+      expect(code).toContain('the following intent: test');
     });
 
     it('should handle empty persona', () => {
@@ -698,9 +694,7 @@ describe('Code Generation Edge Cases', () => {
           const context = collectGenerationContext(parseResult.value.program);
           const prompts = parseResult.value.program.statements
             .filter((s) => s.kind === 'PersonaDeclaration')
-            .map((s) =>
-              generatePrompt(s as AST.PersonaDeclaration, {}, context)
-            );
+            .map((s) => generatePrompt(s as AST.PersonaDeclaration, context));
           const duration = performance.now() - start;
 
           expect(prompts).toHaveLength(50);

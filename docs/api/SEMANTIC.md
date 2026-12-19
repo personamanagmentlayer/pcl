@@ -223,7 +223,7 @@ Creates a `PersonaType`:
   skills: ['Threat modeling'],
   constraints: ['Always assume breach'],
   exprConstraints: [
-    { field: 'max_tokens', op: '<=', value: 4000 }
+    { field: 'max_tokens', operator: '<=', valueExpr: /* NumberLiteral 4000 */, span }
   ],
   parent: ExpertPersonaType  // Reference to Expert
 }
@@ -461,8 +461,7 @@ Type representing an expression constraint:
 interface ConstraintExpression {
   field: string; // Field name
   operator: ComparisonOp; // <=, >=, ==, !=, <, >, matches, in
-  value: any; // Evaluated value
-  valueExpr: AST.Expression; // Original expression
+  valueExpr: AST.Expression; // The bound as written, folded where checked
   span: Span; // Source location
 }
 ```

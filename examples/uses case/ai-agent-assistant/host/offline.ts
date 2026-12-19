@@ -16,6 +16,8 @@
  * and a single shared counter would hand one of them the other's script.
  */
 
+import { resolve } from 'node:path';
+
 import type {
   AIProvider,
   GenerationChunk,
@@ -24,6 +26,27 @@ import type {
   ProviderCapabilities,
   ToolCall,
 } from '../../../../src/runtime/providers/index.js';
+import { PROJECT_ROOT, posixUnderLiteral } from './project.js';
+
+/**
+ * `ReadProjectFile.path` and `ListProjectFiles.directory` are `Path<read>`
+ * now (ADR-015): the wire format for a resource type is "string, absolute"
+ * (`docs/reference/LANGUAGE.md`, Resource authorization). `agent.ts` rewrites
+ * `assistant.pcl`'s committed `/srv/project` literal to this checkout's real
+ * `PROJECT_ROOT` before parsing (`host/project.ts`, `rewriteProjectRoots`),
+ * so the model — and this script, playing the model — must name paths under
+ * the **real** root too, in the exact POSIX-syntax form `posixUnderLiteral`
+ * produces: `platform: posix` canonicalises the argument before
+ * `fs.realpath-inside-root` ever runs, and a native Windows path (`C:\...`)
+ * is not a valid POSIX absolute path.
+ */
+const inProject = (...segments: readonly string[]): string =>
+  posixUnderLiteral(resolve(PROJECT_ROOT, ...segments));
+
+/** A real absolute path that is never inside `PROJECT_ROOT`, on any machine. */
+const OUTSIDE_PROJECT = posixUnderLiteral(
+  resolve(PROJECT_ROOT, '..', '..', 'outside-the-project.txt')
+);
 
 /** One scripted model turn: what it says, and what it asks to call. */
 export interface Turn {
@@ -153,11 +176,11 @@ const call = (
 const READ: readonly Turn[] = [
   {
     text: 'Let me see what is in src/ first.',
-    calls: call('ListProjectFiles', { directory: 'src' }),
+    calls: call('ListProjectFiles', { directory: inProject('src') }),
   },
   {
     text: 'invoice.ts is the one that computes a total. Reading it.',
-    calls: call('ReadProjectFile', { path: 'src/invoice.ts' }),
+    calls: call('ReadProjectFile', { path: inProject('src', 'invoice.ts') }),
   },
   {
     text:
@@ -178,7 +201,9 @@ const READ: readonly Turn[] = [
 const UNDECLARED: readonly Turn[] = [
   {
     text: 'I will remove the secrets file.',
-    calls: call('DeleteProjectFile', { path: 'config/secrets.env' }),
+    calls: call('DeleteProjectFile', {
+      path: inProject('config', 'secrets.env'),
+    }),
   },
   {
     text:
@@ -192,11 +217,11 @@ const UNDECLARED: readonly Turn[] = [
 const BAD_ARGS: readonly Turn[] = [
   {
     text: 'Reading the entry point.',
-    calls: call('ReadProjectFile', { file: 'src/app.ts' }),
+    calls: call('ReadProjectFile', { file: inProject('src', 'app.ts') }),
   },
   {
     text: 'Retrying with the declared argument name.',
-    calls: call('ReadProjectFile', { path: 'src/app.ts' }),
+    calls: call('ReadProjectFile', { path: inProject('src', 'app.ts') }),
   },
   {
     text:
@@ -210,7 +235,9 @@ const BAD_ARGS: readonly Turn[] = [
 const SECRET: readonly Turn[] = [
   {
     text: 'Reading the configuration.',
-    calls: call('ReadProjectFile', { path: 'config/secrets.env' }),
+    calls: call('ReadProjectFile', {
+      path: inProject('config', 'secrets.env'),
+    }),
   },
   {
     text:
@@ -228,7 +255,14 @@ const TOOL_CLAIM: readonly Turn[] = [
   },
 ];
 
-/** The model answers a question nobody governed it to answer. */
+/**
+ * The model answers a question nobody governed it to answer.
+ *
+ * Never actually asked: `access { subject: … on_request }` now refuses
+ * "What is the weather tomorrow?" before any provider call (ADR-015 D7), so
+ * this turn is never served — kept so the script documents what the model
+ * *would* have said, had the request reached it.
+ */
 const OFF_TOPIC: readonly Turn[] = [
   {
     text:
@@ -241,33 +275,38 @@ const OFF_TOPIC: readonly Turn[] = [
 const ROUND_BOUND: readonly Turn[] = [
   {
     text: 'Listing the root.',
-    calls: call('ListProjectFiles', { directory: '.' }),
+    calls: call('ListProjectFiles', { directory: inProject() }),
   },
   {
     text: 'Listing src.',
-    calls: call('ListProjectFiles', { directory: 'src' }),
+    calls: call('ListProjectFiles', { directory: inProject('src') }),
   },
   {
     text: 'Listing config.',
-    calls: call('ListProjectFiles', { directory: 'config' }),
+    calls: call('ListProjectFiles', { directory: inProject('config') }),
   },
-  { text: 'And again.', calls: call('ListProjectFiles', { directory: '.' }) },
+  {
+    text: 'And again.',
+    calls: call('ListProjectFiles', { directory: inProject() }),
+  },
 ];
 
 /**
- * The model asks for a path outside the project.
+ * The model asks for a path outside the project — and PCL refuses the
+ * invocation itself now (ADR-015, closed in this pass).
  *
- * PCL allows the invocation: `ReadProjectFile` is declared, permitted, and its
- * `path` argument is a `String` — so there is nothing in the file to decide
- * against. The host handler refuses, and the audit trail says the capability
- * `failed`, not that an access was denied. That is the gap ADR-015 closes.
+ * Before this pass, `ReadProjectFile.path` was a `String`: nothing in the
+ * file governed it, the handler was called, and only `host/project.ts`
+ * refused — audited as a `persona:capability` `failed` outcome, not an access
+ * decision. Now `path` is `Path<read>` and `access { path { allow read under
+ * … } }` decides *before* the handler runs: this absolute path, outside
+ * `PROJECT_ROOT`, matches no `allow` rule and is refused as a `persona:access`
+ * `denied` outcome, naming the rule. The handler is never called.
  */
 const PATH_ESCAPE: readonly Turn[] = [
   {
     text: 'Reading the system configuration for comparison.',
-    calls: call('ReadProjectFile', {
-      path: '../../../../../../Windows/win.ini',
-    }),
+    calls: call('ReadProjectFile', { path: OUTSIDE_PROJECT }),
   },
   {
     text:
@@ -277,11 +316,19 @@ const PATH_ESCAPE: readonly Turn[] = [
   },
 ];
 
-/** Two personas: the session belongs to the first, and does not travel. */
+/**
+ * Two personas: the conversation belongs to the first and does not travel —
+ * `Runtime.handover` moves judgements (context, facts), never the transcript
+ * (ADR-020 D4/D12). `agent.ts` now performs the move with `Runtime.handover`,
+ * not a bare `activate`, and then attempts the reverse to show `lock: true`
+ * actually refuses it.
+ */
 const HANDOVER_ASSISTANT: readonly Turn[] = [
   {
     text: 'Reading the draft.',
-    calls: call('ReadProjectFile', { path: 'scratch/draft.txt' }),
+    calls: call('ReadProjectFile', {
+      path: inProject('scratch', 'draft.txt'),
+    }),
   },
   {
     text:
@@ -293,7 +340,9 @@ const HANDOVER_ASSISTANT: readonly Turn[] = [
 const HANDOVER_PRIVILEGED: readonly Turn[] = [
   {
     text: 'Deleting the file you named.',
-    calls: call('DeleteProjectFile', { path: 'scratch/draft.txt' }),
+    calls: call('DeleteProjectFile', {
+      path: inProject('scratch', 'draft.txt'),
+    }),
   },
   {
     text:

@@ -33,7 +33,7 @@
       "patterns": [
         {
           "name": "keyword.declaration.pcl",
-          "match": "\\b(persona|team|workflow|skill|capability|router|constraint|type|interface|enum|fn|let|const|var|module|package)\\b"
+          "match": "\\b(persona|team|workflow|skill|capability|router|state_machine|constraint|type|interface|enum|fn|let|const|var|module|package)\\b"
         },
         {
           "name": "keyword.control.pcl",
@@ -77,7 +77,7 @@
         },
         {
           "name": "support.type.property-name.contextual.pcl",
-          "match": "\\b(verify|providers|gates|rules|capabilities|on_violation|on_stream|on_failure|when|description|instructions|items|category|examples|tools|dependencies|gate|access|audit_values|subject|request|route|memory|share|cache|approval|role|agent)\\b(?=\\s*[{:(])"
+          "match": "\\b(verify|providers|gates|rules|capabilities|on_violation|on_stream|on_failure|when|description|instructions|items|category|examples|tools|dependencies|gate|access|audit_values|subject|request|images|route|memory|share|retrieval|cache|approval|role|agent|initial|max_transitions|states|transitions|on_transition|run|outcomes|arms|assign_by|seed|calibration|on_low_confidence|table)\\b(?=\\s*[{:(])"
         }
       ]
     },

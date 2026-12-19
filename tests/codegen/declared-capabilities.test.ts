@@ -66,7 +66,6 @@ describe('the system prompt', () => {
       const ast = program();
       const prompt = generatePrompt(
         personaOf(ast),
-        { provider },
         collectGenerationContext(ast)
       );
 
@@ -84,7 +83,6 @@ describe('the system prompt', () => {
     const ast = program('persona Plain { intent: "x" }');
     const prompt = generatePrompt(
       personaOf(ast),
-      {},
       collectGenerationContext(ast)
     );
 
@@ -96,7 +94,6 @@ describe('the system prompt', () => {
 persona P { intent: "x" capabilities: [Ping] }`);
     const prompt = generatePrompt(
       personaOf(ast),
-      {},
       collectGenerationContext(ast)
     );
 
@@ -115,7 +112,6 @@ persona P {
 }`);
     const prompt = generatePrompt(
       personaOf(ast),
-      {},
       collectGenerationContext(ast)
     );
 

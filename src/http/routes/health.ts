@@ -15,6 +15,7 @@ import { Request, RequestHandler, Response, Router } from 'express';
 import { getHealthAggregator } from '../../observability/health.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
 import { getStringParam } from '../utils/params.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -54,13 +55,7 @@ export function createHealthRoute(
           },
         });
       } else {
-        res.status(503).json({
-          success: false,
-          error: {
-            message: 'Service is not alive',
-            code: 'SERVICE_UNHEALTHY',
-          },
-        });
+        sendProblem(res, 503, 'SERVICE_UNHEALTHY', 'Service is not alive');
       }
     } catch (error) {
       sendOperationalFailure(
@@ -92,13 +87,7 @@ export function createHealthRoute(
           },
         });
       } else {
-        res.status(503).json({
-          success: false,
-          error: {
-            message: 'Service is not ready',
-            code: 'SERVICE_NOT_READY',
-          },
-        });
+        sendProblem(res, 503, 'SERVICE_NOT_READY', 'Service is not ready');
       }
     } catch (error) {
       sendOperationalFailure(
@@ -157,13 +146,12 @@ export function createHealthRoute(
         const componentHealth = await aggregator.checkComponent(comp);
 
         if (!componentHealth) {
-          res.status(404).json({
-            success: false,
-            error: {
-              message: `Component '${component}' not found`,
-              code: 'COMPONENT_NOT_FOUND',
-            },
-          });
+          sendProblem(
+            res,
+            404,
+            'COMPONENT_NOT_FOUND',
+            `Component '${component}' not found`
+          );
           return;
         }
 

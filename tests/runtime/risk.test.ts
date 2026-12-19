@@ -30,6 +30,12 @@ import {
 import type * as AST from '../../src/ast';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
 import { MemorySink } from '../audit/helpers';
+import { VerifierRegistry } from '../../src/runtime/gates';
+import {
+  buildManifest,
+  generateSigningKey,
+  signManifest,
+} from '../../src/security/signature';
 
 const POST = `capability Post {
   input { target: Url }
@@ -574,7 +580,9 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
           )
         )
       )
-    ).toThrow(/is risk high, and this runtime keeps no audit log/);
+    ).toThrow(
+      /is risk high, and this runtime keeps no audit log.*\(ADR-030 D23, D24, E_SEMANTIC_091\)/
+    );
   });
 
   it('high with its requirements met loads, without a waiver', () => {
@@ -609,8 +617,68 @@ describe('what a level requires, for a program that skipped the analyzer', () =>
         )
       )
     ).toThrow(
-      /is not signed, and its risk level critical requires a signature/
+      /is not signed, and its risk level critical requires a signature \(ADR-030, E_SEMANTIC_091\)/
     );
+  });
+
+  it('critical signed by a trusted key loads; the same file unsigned, or with no trusted key, does not', () => {
+    // No capability: the persona that passed `pcl check --strict` with lock and
+    // verify — the signature is the requirement only the load can prove.
+    const source =
+      'persona Payer {\n  intent: "settle payments"\n  risk: critical because "settles payments"\n  lock: "seal"\n  verify { secrets: "output.no-secrets" }\n}\n';
+    const parsedProgram = program(source);
+    const decl = parsedProgram.statements[0] as AST.PersonaDeclaration;
+    const key = generateSigningKey('ed25519');
+    const signature = signManifest(
+      buildManifest({
+        persona: 'Payer',
+        own: decl,
+        ancestors: [],
+        fragments: [],
+        capabilities: [],
+      }),
+      'release',
+      { ed25519: key.privateKey }
+    );
+    const trustedSigners = [
+      { signer: 'release', keys: { ed25519: key.publicKey } },
+    ];
+    const verifiers = new VerifierRegistry([
+      {
+        id: 'output.no-secrets',
+        run: async () => ({ status: 'pass' as const, summary: 'ok' }),
+      },
+    ]);
+
+    expect(() => setUp({ verifiers }).runtime.load(program(source))).toThrow(
+      /"Payer" is not signed, and its risk level critical requires a signature \(ADR-030, E_SEMANTIC_091\)/
+    );
+    expect(() =>
+      setUp({
+        verifiers,
+        signatures: new Map([['Payer', signature]]),
+      }).runtime.load(program(source))
+    ).toThrow(
+      /"Payer" is risk critical and must be signed \(ADR-030, E_SEMANTIC_091\).*trusts no key/
+    );
+
+    const { runtime } = setUp({
+      verifiers,
+      signatures: new Map([['Payer', signature]]),
+      trustedSigners,
+    });
+    expect(() => runtime.load(program(source))).not.toThrow();
+    expect(runtime.getPersona('Payer')).toBeDefined();
+
+    // Edited after signing: the signature no longer covers what loads.
+    const edited = source.replace('settle payments', 'settle all payments');
+    expect(() =>
+      setUp({
+        verifiers,
+        signatures: new Map([['Payer', signature]]),
+        trustedSigners,
+      }).runtime.load(program(edited))
+    ).toThrow(/"Payer" failed signature verification/);
   });
 
   it('a prohibited practice, a malformed level, a team below its member', () => {

@@ -390,6 +390,10 @@ describe('PCL Init Command', () => {
 
       const gitignoreContent = gitignoreCall![1] as string;
       expect(gitignoreContent).toContain('node_modules/');
+      // `pcl install` writes every resolved package under `pcl_modules/`
+      // (ADR-006): a generated .gitignore that omitted it committed a
+      // project's entire dependency tree on the first `pcl install`.
+      expect(gitignoreContent).toContain('pcl_modules/');
       expect(gitignoreContent).toContain('.env');
       expect(gitignoreContent).toContain('coverage/');
       expect(gitignoreContent).toContain('.DS_Store');

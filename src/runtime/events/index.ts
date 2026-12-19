@@ -84,6 +84,7 @@ export {
   type Breadcrumb,
   type ErrorTrackingProvider,
   type ErrorTrackingAdapterConfig,
+  type ErrorTrackingHandler,
   DatabaseAdapter,
   createDatabaseAdapter,
   type DatabaseProvider,

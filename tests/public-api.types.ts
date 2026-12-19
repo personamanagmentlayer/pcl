@@ -22,6 +22,7 @@
 
 import type {
   Handover,
+  Message,
   PersonaConfig,
   PersonaState,
   RuntimeEvent,
@@ -93,6 +94,7 @@ const hostFragment: SkillFragment = {
   instructions: null,
   items: [],
   constraints: [],
+  preconditions: [],
   verify: [],
   tools: [],
 };
@@ -124,3 +126,30 @@ export type HandoverIsWhatRuntimeReturns = Assert<
     Handover
   >
 >;
+
+// ── processStream is iterable, not only an iterator ─────────────────────────
+// It was declared `AsyncIterator<…>`, which has no `[Symbol.asyncIterator]`:
+// `for await` over it failed with TS2504 although the async generator behind
+// it was iterable at run time.
+
+type StreamPiece = { chunk: string; done: boolean; response?: unknown };
+
+export type ProcessStreamIsAsyncIterable = Assert<
+  ReturnType<
+    PersonaInstance['processStream']
+  > extends AsyncIterable<StreamPiece>
+    ? true
+    : false
+>;
+
+/** Never called: it exists so `for await` over the public type is compiled. */
+export async function consumeWithForAwait(
+  instance: PersonaInstance,
+  message: Message
+): Promise<string> {
+  let text = '';
+  for await (const piece of instance.processStream(message)) {
+    text += piece.chunk;
+  }
+  return text;
+}

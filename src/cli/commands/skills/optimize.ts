@@ -4,7 +4,8 @@
  * Optimize skills to reduce tokens and improve efficiency
  */
 
-import { readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, writeFile } from 'fs/promises';
+import { dirname, resolve } from 'path';
 import { parseSkillMd, toSkillMd } from '../../../skills/skill-loader.js';
 import { SkillCompiler } from '../../../skills/skill-compiler.js';
 import { formatError } from '../../utils/output.js';
@@ -92,6 +93,7 @@ export async function skillOptimizeCommand(
       const optimizedContent = toSkillMd(optimized);
       const outputPath = output || filePath;
 
+      await mkdir(dirname(resolve(outputPath)), { recursive: true });
       await writeFile(outputPath, optimizedContent, 'utf-8');
 
       console.log(`\n✓ Optimized skill saved to: ${outputPath}`);

@@ -93,6 +93,30 @@ describe('the mechanism a block declares', () => {
   });
 });
 
+describe('a setting written twice (E_SEMANTIC_038, ADR-067 D13)', () => {
+  // `route: cost  route: latency` used to keep `latency` without a word.
+  it.each([
+    ['route', 'providers { a, b  route: cost  route: latency }', '1:56-1:61'],
+    ['order', 'providers { a, b  order: fastest  order: sequential }', '1:59-1:64'],
+    ['retries', 'providers { a, b  retries: 1  retries: 2 }', '1:55-1:62'],
+  ])('refuses %s written twice, at the second one', (key, block, span) => {
+    const parsed = parse(`persona A { intent: "a" ${block} }`);
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const refused = parsed.value.errors.map((e) => ({
+      code: e.code,
+      span: `${e.span!.start.line}:${e.span!.start.column}-${e.span!.end.line}:${e.span!.end.column}`,
+      message: e.message.split('\n')[0],
+    }));
+    expect(refused).toEqual([
+      {
+        code: ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
+        span,
+        message: `providers { } declares ${key} twice, and only one can apply`,
+      },
+    ]);
+  });
+});
+
 describe('a key nothing in this mode consumes (E_SEMANTIC_038)', () => {
   // A weight that weighs nothing reads exactly like a weight that works. This
   // is the defect class the whole repository is built against, so the keys are

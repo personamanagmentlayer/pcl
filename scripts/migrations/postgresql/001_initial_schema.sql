@@ -70,10 +70,12 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     published BOOLEAN DEFAULT FALSE,
-    deleted BOOLEAN DEFAULT FALSE,
+    deleted BOOLEAN DEFAULT FALSE
 
-    -- Constraints
-    CONSTRAINT unique_slug_not_deleted UNIQUE NULLS NOT DISTINCT (slug, deleted)
+    -- Slug uniqueness is the partial index idx_artifacts_slug_live below, not
+    -- a table constraint: UNIQUE NULLS NOT DISTINCT (slug, deleted) allowed one
+    -- soft-deleted artefact per slug (deleting a second one failed) and made
+    -- two live artefacts without a slug conflict (NULL = NULL under it).
 );
 
 -- Versions table (version history)
@@ -142,7 +144,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 -- Artifacts indexes
 CREATE INDEX idx_artifacts_type ON artifacts(type) WHERE deleted = FALSE;
-CREATE INDEX idx_artifacts_slug ON artifacts(slug) WHERE deleted = FALSE;
+-- One live artefact per slug; any number of soft-deleted ones; NULL slugs
+-- never conflict.
+CREATE UNIQUE INDEX idx_artifacts_slug_live ON artifacts(slug) WHERE deleted = FALSE;
 CREATE INDEX idx_artifacts_author ON artifacts(author) WHERE deleted = FALSE;
 CREATE INDEX idx_artifacts_organization ON artifacts(organization) WHERE deleted = FALSE;
 CREATE INDEX idx_artifacts_published ON artifacts(published) WHERE deleted = FALSE;

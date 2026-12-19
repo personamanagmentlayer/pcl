@@ -40,8 +40,14 @@ import {
   type ScopedNode,
 } from '../compose/scope';
 
-/** What a site designates: a declaration of a scope, or a persona parameter. */
-export type SiteDeclaration = ScopedNode | AST.ParamDeclaration;
+/**
+ * What a site designates: a declaration of a scope, a persona parameter or a
+ * template slot (ADR-044).
+ */
+export type SiteDeclaration =
+  | ScopedNode
+  | AST.ParamDeclaration
+  | AST.SlotDeclaration;
 
 /** One identifier of the file and what it designates. */
 export interface NameSite {
@@ -64,12 +70,17 @@ const NAMED_DECLARATIONS: ReadonlySet<string> = new Set([
   'InterfaceDeclaration',
   'EnumDeclaration',
   'RouterDeclaration',
+  'ExperimentDeclaration',
+  'StateMachineDeclaration',
   'ModuleDeclaration',
   'ConstDeclaration',
 ]);
 
-/** A persona's own names: its constants and its parameters. */
-export type PersonaName = AST.ConstDeclaration | AST.ParamDeclaration;
+/** A persona's own names: its constants, its parameters and its slots. */
+export type PersonaName =
+  | AST.ConstDeclaration
+  | AST.ParamDeclaration
+  | AST.SlotDeclaration;
 
 /** Persona names by name, each as the declaration its family shares. */
 type PersonaNames = ReadonlyMap<string, PersonaName>;
@@ -103,7 +114,8 @@ export function personaNames(
     for (const member of level.body.members) {
       if (
         (member.kind === 'ConstDeclaration' ||
-          member.kind === 'ParamDeclaration') &&
+          member.kind === 'ParamDeclaration' ||
+          member.kind === 'SlotDeclaration') &&
         !roots.has(member.id.name)
       ) {
         roots.set(member.id.name, member);
@@ -204,7 +216,8 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
       own ?? lookupBare(scope, identifier.name)?.entry.declaration;
     if (
       declaration?.kind !== 'ConstDeclaration' &&
-      declaration?.kind !== 'ParamDeclaration'
+      declaration?.kind !== 'ParamDeclaration' &&
+      declaration?.kind !== 'SlotDeclaration'
     ) {
       return;
     }
@@ -287,6 +300,16 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
           visit(member.type, scope);
           if (member.default !== null) visit(member.default, scope);
           break;
+        case 'SlotDeclaration':
+          // A slot (ADR-044): its name a declaration of the persona's, so a
+          // rename reaches every `${slot}` its descendants read.
+          sites.push({
+            span: member.id.span,
+            name: member.id.name,
+            declaration: constants.get(member.id.name) ?? member,
+            declares: true,
+          });
+          break;
         case 'MethodDeclaration':
           // `fn f(x: E = p)`: the argument bound to parameter p.
           for (const parameter of member.parameters) {
@@ -303,7 +326,8 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
             declaration: constants.get(member.id.name) ?? member,
             declares: true,
           });
-          value(member.value, scope, constants);
+          // `const X from "…"` reads a file, not a name (ADR-066 D1).
+          if (member.value !== null) value(member.value, scope, constants);
           if (member.type !== null) visit(member.type, scope);
           break;
         case 'PropertyDeclaration':
@@ -371,7 +395,7 @@ export function nameSites(program: AST.Program): readonly NameSite[] {
         return;
       case 'ConstDeclaration': {
         const declaration = node as AST.ConstDeclaration;
-        value(declaration.value, scope, null);
+        if (declaration.value !== null) value(declaration.value, scope, null);
         if (declaration.type !== null) visit(declaration.type, scope);
         return;
       }
@@ -546,6 +570,8 @@ const MEMBER_KINDS: Readonly<Record<string, CompletionItemKind>> = {
   TeamDeclaration: CompletionItemKind.Struct,
   WorkflowDeclaration: CompletionItemKind.Function,
   RouterDeclaration: CompletionItemKind.Function,
+  ExperimentDeclaration: CompletionItemKind.Function,
+  StateMachineDeclaration: CompletionItemKind.Function,
   SkillDeclaration: CompletionItemKind.Module,
   TypeDeclaration: CompletionItemKind.TypeParameter,
   InterfaceDeclaration: CompletionItemKind.Interface,
@@ -602,8 +628,12 @@ export function scopeHover(
   offset: number
 ): string | null {
   const site = siteAt(program, offset);
-  // A persona parameter is described by `namedValueHover`.
-  if (site === null || site.declaration.kind === 'ParamDeclaration') {
+  // A persona parameter and a slot are described by `namedValueHover`.
+  if (
+    site === null ||
+    site.declaration.kind === 'ParamDeclaration' ||
+    site.declaration.kind === 'SlotDeclaration'
+  ) {
     return null;
   }
   const scopes = indexProgramScopes(program.statements);

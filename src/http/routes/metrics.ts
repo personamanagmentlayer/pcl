@@ -17,6 +17,7 @@ import {
   metricsExporterStatus,
 } from '../../observability/telemetry.js';
 import { sendOperationalFailure } from '../utils/route-error.js';
+import { sendProblem } from '../utils/response.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              ROUTE
@@ -42,26 +43,22 @@ export function createMetricsRoute(): Router {
       // Metrics were asked for and the exporter could not bind: not the same
       // answer as "off". Anonymous route, so the fix (a port) stays in the log.
       if (!exporter && status.state === 'unavailable') {
-        res.status(503).json({
-          success: false,
-          error: {
-            message:
-              'The metrics exporter could not start; the server log says why.',
-            code: 'METRICS_UNAVAILABLE',
-          },
-        });
+        sendProblem(
+          res,
+          503,
+          'METRICS_UNAVAILABLE',
+          'The metrics exporter could not start; the server log says why.'
+        );
         return;
       }
 
       if (!exporter) {
-        res.status(503).json({
-          success: false,
-          error: {
-            message:
-              'Metrics exporter not initialized. Enable telemetry with metrics support.',
-            code: 'METRICS_NOT_ENABLED',
-          },
-        });
+        sendProblem(
+          res,
+          503,
+          'METRICS_NOT_ENABLED',
+          'Metrics exporter not initialized. Enable telemetry with metrics support.'
+        );
         return;
       }
 

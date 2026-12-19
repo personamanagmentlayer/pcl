@@ -7,8 +7,8 @@
  * Compiles a PCL file and executes one of its workflows with a real provider.
  *
  * - Provider credentials come from the environment only (ANTHROPIC_API_KEY,
- *   OPENAI_API_KEY): never from command-line arguments, which end up in shell
- *   history and process listings.
+ *   OPENAI_API_KEY, … — see PROVIDER_ENVIRONMENT): never from command-line
+ *   arguments, which end up in shell history and process listings.
  * - Verifiers for `gate(...)` steps come from a host configuration file
  *   (`--verifiers`), validated strictly. Process verifiers run commands with
  *   the privileges of the user running `pcl run`.
@@ -30,12 +30,22 @@ import {
   createRuntime,
   type RuntimeEvent,
   type TierModels,
-  type WorkflowState,
 } from '../../runtime';
 import type { AIProvider } from '../../runtime/providers';
 import { describeRuntimeEvent } from '../../runtime/events/summary';
+import { createRunOutcome, trackOutcome } from '../../runtime/run-outcome';
+import { ObservationRecorder } from '../../observability/observation-recorder';
+import { openObservationsFile } from './observations-file';
 import { VerifierRegistry, type Verifier } from '../../runtime/gates';
 import { AnthropicProvider } from '../../runtime/providers/anthropic';
+import { AzureOpenAIProvider } from '../../runtime/providers/azure';
+import { BedrockProvider } from '../../runtime/providers/bedrock';
+import { CohereProvider } from '../../runtime/providers/cohere';
+import { DeepSeekProvider } from '../../runtime/providers/deepseek';
+import { GeminiProvider } from '../../runtime/providers/gemini';
+import { GroqProvider } from '../../runtime/providers/groq';
+import { MistralProvider } from '../../runtime/providers/mistral';
+import { OllamaProvider } from '../../runtime/providers/ollama';
 import { OpenAIProvider } from '../../runtime/providers/openai';
 import {
   WorkflowCancelledError,
@@ -47,12 +57,21 @@ import {
   createContainerVerifier,
   createProcessVerifier,
 } from '../../verifiers';
+import { createNoSecretsVerifier } from '../../verifiers/no-secrets';
+import {
+  createToolAllowlistVerifier,
+  type ToolPolicy,
+} from '../../verifiers/tool-allowlist';
 import type { CapabilityHandler } from '../../runtime/capabilities';
 import { color } from '../utils/colors';
+import { openCheckpointStore } from '../utils/checkpoint-store';
+import { parseDuration } from '../utils/duration';
 import { reportLoadedDiagnostics } from '../utils/diagnostics';
 import { openProjectCapabilities } from '../utils/project-capabilities';
 import { openSessionStores } from '../utils/session-stores';
 import { openCliAudit, recordApproverDeclaration } from '../utils/cli-audit';
+import { openSignatureTrust } from '../utils/signature-trust';
+import { ImageFileError, readImageFiles } from '../utils/image-files';
 import {
   APPROVAL_SALT_ENV,
   terminalApprover,
@@ -60,6 +79,7 @@ import {
 import { implementationsFrom } from '../../capabilities/analysis-resolver';
 import type { Approver } from '../../runtime/approval';
 import { userInfo } from 'node:os';
+import { readSourceText } from '../../loader/project-file';
 
 export const RUN_EXIT = {
   OK: 0,
@@ -68,13 +88,174 @@ export const RUN_EXIT = {
   CANCELLED: 130,
 } as const;
 
-export type ProviderName = 'anthropic' | 'openai';
+/**
+ * Every provider type the command line constructs (ADR-051), in the order
+ * help and refusals list them: each one a runtime `AIProvider` from
+ * `src/runtime/providers`. `mock` is not one of them — it is a library test
+ * double, and a command line answering from canned text would pass for a real
+ * run.
+ */
+export const PROVIDER_TYPES = [
+  'anthropic',
+  'openai',
+  'gemini',
+  'mistral',
+  'deepseek',
+  'groq',
+  'cohere',
+  'azure',
+  'bedrock',
+  'ollama',
+] as const;
 
-/** Environment variable holding the API key of each provider. */
-export const PROVIDER_API_KEY_ENV: Readonly<Record<ProviderName, string>> = {
-  anthropic: 'ANTHROPIC_API_KEY',
-  openai: 'OPENAI_API_KEY',
+export type ProviderName = (typeof PROVIDER_TYPES)[number];
+
+/** Whether `value` names a provider type the command line constructs. */
+export function isProviderName(value: string): value is ProviderName {
+  return (PROVIDER_TYPES as readonly string[]).includes(value);
+}
+
+/** `anthropic, openai, … or ollama`, for a refusal that lists them. */
+export const PROVIDER_TYPE_LIST = `${PROVIDER_TYPES.slice(0, -1).join(', ')} or ${PROVIDER_TYPES.at(-1)}`;
+
+/**
+ * What each type reads from the environment — never from arguments, which end
+ * up in shell history and process listings. Every `required` variable must be
+ * set and not blank; `optional` ones are read when present. Bedrock's
+ * credentials are not listed: the AWS SDK's default chain finds them
+ * (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, a profile, SSO or an instance
+ * role), and only the region is this command's to require.
+ */
+export const PROVIDER_ENVIRONMENT: Readonly<
+  Record<
+    ProviderName,
+    {
+      readonly required: readonly string[];
+      readonly optional: readonly string[];
+    }
+  >
+> = {
+  anthropic: { required: ['ANTHROPIC_API_KEY'], optional: [] },
+  openai: { required: ['OPENAI_API_KEY'], optional: [] },
+  gemini: { required: ['GOOGLE_API_KEY'], optional: [] },
+  mistral: { required: ['MISTRAL_API_KEY'], optional: [] },
+  deepseek: { required: ['DEEPSEEK_API_KEY'], optional: [] },
+  groq: { required: ['GROQ_API_KEY'], optional: [] },
+  cohere: { required: ['COHERE_API_KEY'], optional: [] },
+  azure: {
+    required: [
+      'AZURE_OPENAI_API_KEY',
+      'AZURE_OPENAI_RESOURCE',
+      'AZURE_OPENAI_DEPLOYMENT',
+    ],
+    optional: ['AZURE_OPENAI_API_VERSION'],
+  },
+  bedrock: { required: ['AWS_REGION'], optional: [] },
+  ollama: { required: [], optional: ['OLLAMA_BASE_URL'] },
 };
+
+/**
+ * The types `--provider` falls back to, in this order, when none is named.
+ * Only these two: a `GOOGLE_API_KEY` or `AWS_REGION` set for some other tool
+ * must not quietly decide which vendor a run is billed to, and `ollama` needs
+ * nothing at all, so it would always be "configured". Every other type is
+ * chosen by name.
+ */
+const DETECTED_PROVIDERS: readonly ProviderName[] = ['anthropic', 'openai'];
+
+/**
+ * What a provider is built from: the environment of its type
+ * ({@link PROVIDER_ENVIRONMENT}), read by {@link readProviderSettings}, and
+ * the default model `--model` names.
+ */
+export interface ProviderSettings {
+  /** The API key, for every type but `bedrock` and `ollama`. */
+  readonly apiKey?: string;
+  /** The default model; for `azure`, the deployment used by default. */
+  readonly model?: string;
+  /** `ollama`: the server URL (`OLLAMA_BASE_URL`). */
+  readonly host?: string;
+  /** `bedrock`: the AWS region (`AWS_REGION`). */
+  readonly region?: string;
+  /** `azure`: the resource name (`AZURE_OPENAI_RESOURCE`). */
+  readonly resourceName?: string;
+  /** `azure`: the deployment (`AZURE_OPENAI_DEPLOYMENT`). */
+  readonly deployment?: string;
+  /** `azure`: the API version (`AZURE_OPENAI_API_VERSION`). */
+  readonly apiVersion?: string;
+}
+
+/** The required variables of `type` that are unset or blank in `env`. */
+export function missingProviderEnvironment(
+  type: ProviderName,
+  env: NodeJS.ProcessEnv
+): string[] {
+  return PROVIDER_ENVIRONMENT[type].required.filter(
+    (name) => !env[name]?.trim()
+  );
+}
+
+/** `the X environment variable`, or `the X, Y and Z environment variables`. */
+export function describeEnvironment(names: readonly string[]): string {
+  if (names.length === 1) return `the ${names[0]} environment variable`;
+  return `the ${names.slice(0, -1).join(', ')} and ${names.at(-1)} environment variables`;
+}
+
+/**
+ * The settings of `type` from `env`, or the required variables that are
+ * missing. Values are trimmed; none is ever echoed in a refusal.
+ */
+export function readProviderSettings(
+  type: ProviderName,
+  env: NodeJS.ProcessEnv,
+  model?: string
+):
+  | { readonly ok: true; readonly settings: ProviderSettings }
+  | { readonly ok: false; readonly missing: readonly string[] } {
+  const missing = missingProviderEnvironment(type, env);
+  if (missing.length > 0) return { ok: false, missing };
+
+  const read = (name: string): string | undefined =>
+    env[name]?.trim() || undefined;
+  const withModel = model !== undefined ? { model } : {};
+
+  switch (type) {
+    case 'azure':
+      return {
+        ok: true,
+        settings: {
+          apiKey: read('AZURE_OPENAI_API_KEY'),
+          resourceName: read('AZURE_OPENAI_RESOURCE'),
+          deployment: read('AZURE_OPENAI_DEPLOYMENT'),
+          ...(read('AZURE_OPENAI_API_VERSION')
+            ? { apiVersion: read('AZURE_OPENAI_API_VERSION') }
+            : {}),
+          ...withModel,
+        },
+      };
+    case 'bedrock':
+      return {
+        ok: true,
+        settings: { region: read('AWS_REGION'), ...withModel },
+      };
+    case 'ollama':
+      return {
+        ok: true,
+        settings: {
+          ...(read('OLLAMA_BASE_URL') ? { host: read('OLLAMA_BASE_URL') } : {}),
+          ...withModel,
+        },
+      };
+    default:
+      return {
+        ok: true,
+        settings: {
+          apiKey: read(PROVIDER_ENVIRONMENT[type].required[0]!),
+          ...withModel,
+        },
+      };
+  }
+}
 
 export interface RunOptions {
   /** Workflow to run; optional when the file declares exactly one. */
@@ -83,8 +264,24 @@ export interface RunOptions {
   readonly input?: string;
   /** File whose content is the workflow input. */
   readonly inputFile?: string;
-  /** `anthropic` or `openai`; detected from the environment when absent. */
+  /**
+   * Image files sent with the input (`--image`, repeatable, ADR-064): to
+   * every persona and team the workflow invokes — or only to the steps its
+   * `images: [ … ]` names (A1) — each of which must have a provider that
+   * declares vision. A resumed run must be given the same ones.
+   */
+  readonly images?: readonly string[];
+  /**
+   * A type of {@link PROVIDER_TYPES}; `anthropic` or `openai` is detected
+   * from the environment when absent.
+   */
   readonly provider?: string;
+  /**
+   * Named providers, `<name>=<type>` each (`--provider-name`,
+   * repeatable): the providers a file names by `provider: "<name>"` or in a
+   * `providers { }` block (ADR-011). See {@link parseNamedProviders}.
+   */
+  readonly namedProviders?: readonly string[];
   /** Default model of the provider. */
   readonly model?: string;
   /** Tier mappings, e.g. `fast=claude-haiku-4-5`. */
@@ -95,8 +292,26 @@ export interface RunOptions {
    * the workflow's `request { }` defaults by the runtime, which validates it.
    */
   readonly request?: readonly string[];
-  /** Verifier configuration file (JSON). */
-  readonly verifiers?: string;
+  /**
+   * `--caller <id>`: the caller the run is made as (ADR-066 R1) — what a
+   * capability handler reads and an `experiment` assigns by (ADR-067 D6).
+   * The host's word for who asks: `pcl run` authenticates nobody, so it is
+   * an identity the operator asserts, as `SendOptions.caller` is a host's.
+   */
+  readonly caller?: string;
+  /**
+   * `--observations <file>`: appends one `pcl.observation.v1` line per
+   * verified outcome (ADR-067 D2) — what `pcl fit` and `pcl experiment
+   * report` read. A line that cannot be written fails the run.
+   */
+  readonly observations?: string;
+  /**
+   * Verifier registrations, repeatable (`--verifiers`): each entry is either
+   * `<id>=builtin[:<args>]`, registering one of PCL's reference verifiers
+   * (`src/verifiers`) without a configuration file, or a path to a JSON file
+   * of `process`/`container` verifiers. See {@link buildVerifierRegistry}.
+   */
+  readonly verifiers?: readonly string[];
   /** Working directory handed to verifiers; defaults to the current directory. */
   readonly workspace?: string;
   /** Print a JSON result on stdout and no progress. */
@@ -127,6 +342,45 @@ export interface RunOptions {
    * created or continued. Absent, the run keeps no log.
    */
   readonly audit?: string;
+  /**
+   * Records this run's checkpoint under `<project>/.pcl/checkpoints`
+   * (ADR-055, `--checkpoints`), so a crash, a provider outage or Ctrl+C can
+   * be carried on later with `--resume <runId>` without running a completed
+   * step again. Off by default: a checkpoint holds the run's full input and
+   * every step's output, so recording it is the operator's call, never the
+   * default merely because a `.pcl/` directory exists (see
+   * `src/cli/utils/checkpoint-store.ts`). Implied when `--resume` is given.
+   */
+  readonly checkpoints?: boolean;
+  /**
+   * How long a checkpoint is kept after its last write (`--checkpoint-
+   * retention`, `<n>ms|s|m|h`), after which it is erased when the store next
+   * opens. Defaults to 24 hours. Meaningless without `--checkpoints` or
+   * `--resume`.
+   */
+  readonly checkpointRetention?: string;
+  /**
+   * Resumes run `<runId>` from its checkpoint (`--resume`, ADR-055) instead
+   * of starting a new run: the workflow, input, arguments and request
+   * metadata all come from the checkpoint's header, never from `--workflow`,
+   * `--input` or `--input-file`, which are refused together with it. Every
+   * step the run already completed answers from its recorded output — no
+   * model call, no capability, no hook; the first one it did not complete
+   * runs live, and so does everything after it. Implies `--checkpoints`: the
+   * resumed run keeps recording its own checkpoint, so a resume interrupted
+   * in turn is resumed the same way.
+   */
+  readonly resume?: string;
+  /**
+   * Detached signatures `pcl sign` wrote (`--signatures`, repeatable), the
+   * public keys trusted for them (`--trusted-signer <label>=<pub>`) and
+   * `--require-hybrid` (ADR-012). Given, every persona the program loads
+   * must verify; a `risk: critical` persona does not load without them
+   * (ADR-030 D23). Read by `openSignatureTrust`.
+   */
+  readonly signatures?: readonly string[];
+  readonly trustedSigners?: readonly string[];
+  readonly requireHybrid?: boolean;
 }
 
 export interface RunDependencies {
@@ -134,7 +388,7 @@ export interface RunDependencies {
   readonly cwd?: string;
   readonly createProvider?: (
     name: ProviderName,
-    config: { readonly apiKey: string; readonly model?: string }
+    settings: ProviderSettings
   ) => AIProvider;
   /** Cancels the run; by default SIGINT does. */
   readonly signal?: AbortSignal;
@@ -177,7 +431,7 @@ export async function runCommand(
     if (!existsSync(path)) {
       throw new UsageError(`File not found: ${file}`);
     }
-    const source = readFileSync(path, 'utf-8');
+    const source = readSourceText(path);
 
     // `pcl check`'s loader: the format by extension (ADR-006), each import
     // resolved and checked, every file reported against itself (ADR-037).
@@ -192,26 +446,89 @@ export async function runCommand(
     }
 
     // Configuration ───────────────────────────────────────────────────────────
-    const workflow = selectWorkflow(
-      loaded.entry.program
-        ? programAsLoaded(loaded.entry.program).statements
-        : [],
-      loaded.program.statements,
-      options
-    );
-    const input = readInput(options, cwd);
+    // `--resume <runId>` (ADR-055): the workflow, input, arguments and
+    // request metadata all come from the run's own checkpoint, never from
+    // `--workflow`/`--input`/`--input-file` — naming both is refused rather
+    // than silently preferring one, since either reading would be a guess.
+    const resumeRunId = options.resume;
+    if (resumeRunId !== undefined && resumeRunId.trim() === '') {
+      throw new UsageError('--resume needs a run id');
+    }
+    if (resumeRunId !== undefined) {
+      const conflicting = (
+        [
+          [options.workflow !== undefined, '--workflow'],
+          [options.input !== undefined, '--input'],
+          [options.inputFile !== undefined, '--input-file'],
+        ] as const
+      )
+        .filter(([given]) => given)
+        .map(([, flag]) => flag);
+      if (conflicting.length > 0) {
+        throw new UsageError(
+          `--resume cannot be combined with ${conflicting.join(', ')}: a resumed run's workflow and input come from its own checkpoint, not from the command line`
+        );
+      }
+    }
+    // One duration syntax for `--checkpoint-retention`, as `pcl serve http
+    // --timeout` already uses for its own durations.
+    let checkpointRetainMs: number | undefined;
+    if (options.checkpointRetention !== undefined) {
+      const parsed = parseDuration(options.checkpointRetention);
+      if (parsed === null) {
+        throw new UsageError(
+          `Invalid --checkpoint-retention "${options.checkpointRetention}": expected <n>ms, <n>s, <n>m or <n>h, e.g. 24h`
+        );
+      }
+      checkpointRetainMs = parsed;
+    }
+    // `--resume` implies `--checkpoints`: the resumed run keeps recording its
+    // own checkpoint, exactly as the run it continues did.
+    const checkpointsEnabled =
+      options.checkpoints === true || resumeRunId !== undefined;
+
+    // `workflow`/`input` come from `--workflow`/the file's one declared
+    // workflow and from `--input`/`--input-file`, exactly as they always
+    // did — except when resuming, where both instead come from the run's own
+    // checkpoint header once `checkResume` reads it (below), and are left
+    // unresolved here so a bad `--workflow` never fails a resume that never
+    // reads it.
+    let workflow = '';
+    let input = '';
+    if (resumeRunId === undefined) {
+      workflow = selectWorkflow(
+        loaded.entry.program
+          ? programAsLoaded(loaded.entry.program).statements
+          : [],
+        loaded.program.statements,
+        options
+      );
+      input = readInput(options, cwd);
+    }
     const request = parseRequestPairs(options.request ?? []);
+    let images: ReturnType<typeof readImageFiles> | undefined;
+    try {
+      images =
+        options.images !== undefined && options.images.length > 0
+          ? readImageFiles(options.images, cwd)
+          : undefined;
+    } catch (error) {
+      if (error instanceof ImageFileError) throw new UsageError(error.message);
+      throw error;
+    }
     const tierModels = parseTierModels(options.tiers ?? []);
     const workspace = resolveWorkspace(options.workspace, cwd);
-    const verifiers = options.verifiers
-      ? loadVerifierConfig(resolve(cwd, options.verifiers))
-      : new VerifierRegistry();
+    const verifiers = buildVerifierRegistry(options.verifiers, cwd);
     const providerName = selectProvider(options.provider, env);
-    const apiKey = env[PROVIDER_API_KEY_ENV[providerName]]!;
-    const provider = (deps.createProvider ?? createSdkProvider)(providerName, {
-      apiKey,
-      model: options.model,
-    });
+    const provider = (deps.createProvider ?? createSdkProvider)(
+      providerName,
+      providerSettings(providerName, env, options.model)
+    );
+    const namedProviders = parseNamedProviders(
+      options.namedProviders ?? [],
+      env,
+      deps.createProvider ?? createSdkProvider
+    );
 
     // What a declared capability actually runs comes from the project, in union
     // with anything the host wired by hand (ADR-026 D4). A broken
@@ -241,6 +558,23 @@ export async function runCommand(
       return RUN_EXIT.USAGE;
     }
 
+    // Where this run's checkpoint lives (ADR-055, `--checkpoints`/`--resume`):
+    // opened only when asked, never merely because `.pcl/` exists (a
+    // checkpoint records the run's full input and every step's output).
+    const checkpointsOpened = openCheckpointStore({
+      from: dirname(path),
+      env,
+      enabled: checkpointsEnabled,
+      ...(checkpointRetainMs !== undefined
+        ? { retainMs: checkpointRetainMs }
+        : {}),
+      warn: (line) => err(color('yellow', line)),
+    });
+    if ('error' in checkpointsOpened) {
+      err(color('red', `Error: ${checkpointsOpened.error}`));
+      return RUN_EXIT.USAGE;
+    }
+
     // Human approval (ADR-031): the project's timeout, and a human at this
     // terminal — or none, and a program that needs one is refused at load.
     const project = implementationsFrom(dirname(path));
@@ -255,6 +589,20 @@ export async function runCommand(
       return RUN_EXIT.USAGE;
     }
     const audit = auditOpened?.audit;
+    const observationsOpened =
+      options.observations !== undefined
+        ? openObservationsFile(options.observations, cwd)
+        : null;
+    if (observationsOpened !== null && 'error' in observationsOpened) {
+      err(color('red', `Error: ${observationsOpened.error}`));
+      return RUN_EXIT.USAGE;
+    }
+    const recorder =
+      observationsOpened === null
+        ? null
+        : new ObservationRecorder(observationsOpened.sink, 'run');
+    const signed = openSignatureTrust(options, cwd);
+    if ('error' in signed) throw new UsageError(signed.error);
     const approval =
       deps.approver !== undefined
         ? { approver: deps.approver }
@@ -282,6 +630,7 @@ export async function runCommand(
         ? { allowAgentApproval: true }
         : {}),
       ...(audit !== undefined ? { audit } : {}),
+      ...(signed.trust ?? {}),
       ...stores,
       ...(opened.capabilities.size > 0
         ? { capabilities: opened.capabilities }
@@ -290,6 +639,10 @@ export async function runCommand(
       // registers itself, and a collision is refused at createRuntime.
       ...(opened.resolvers.ids().length > 0
         ? { projectResolvers: opened.resolvers }
+        : {}),
+      ...(namedProviders.size > 0 ? { providers: namedProviders } : {}),
+      ...(checkpointsOpened.store !== undefined
+        ? { checkpoints: checkpointsOpened.store }
         : {}),
     });
     runtime.setDefaultProvider(provider);
@@ -324,6 +677,7 @@ export async function runCommand(
       trackOutcome(outcome, event);
       if (!options.json && !options.quiet) printProgress(event, err);
     });
+    if (recorder !== null) runtime.on(recorder.record);
 
     const controller = new AbortController();
     const onSignal = () => controller.abort();
@@ -336,13 +690,39 @@ export async function runCommand(
 
     let result;
     try {
-      result = await runtime.runWorkflow(workflow, input, {
-        signal: controller.signal,
-        workspace,
-        // Validated by the runtime, before the first step, with the code
-        // that validates a host's call — never by a second validator here.
-        ...(request !== undefined && { request: request as never }),
-      });
+      if (resumeRunId !== undefined) {
+        // Checked before anything runs ({@link Runtime.checkResume}): no
+        // checkpoint, already ended, still running, program changed, or a
+        // step that may have half-run an effect. Thrown as-is — every
+        // refusal is a `WorkflowConfigurationError`, which the catch below
+        // already reports as `Error: …` and exits {@link RUN_EXIT.USAGE}.
+        const plan = runtime.checkResume(resumeRunId);
+        if (!plan.ok) throw plan.error;
+        workflow = plan.value.header.workflow;
+        result = await runtime.resumeWorkflow(resumeRunId, {
+          signal: controller.signal,
+          awaitBackground: true,
+          ...(images !== undefined && { images }),
+          // A resumed run that reaches an experiment needs its caller too
+          // (ADR-067 D6): the same caller takes the same arm.
+          ...(options.caller !== undefined && { caller: options.caller }),
+        });
+      } else {
+        result = await runtime.runWorkflow(workflow, input, {
+          signal: controller.signal,
+          workspace,
+          // `pcl run` exits when it reports: a background branch (`A ~> B`)
+          // is awaited first, or the exit would cut it short with no event —
+          // its failure is printed, and its tokens are counted.
+          awaitBackground: true,
+          // Validated by the runtime, before the first step, with the code
+          // that validates a host's call — never by a second validator here.
+          ...(request !== undefined && { request: request as never }),
+          ...(images !== undefined && { images }),
+          // Validated by the runtime (`withCaller`), like a host's caller.
+          ...(options.caller !== undefined && { caller: options.caller }),
+        });
+      }
     } finally {
       if (deps.signal) deps.signal.removeEventListener('abort', onSignal);
       else process.removeListener('SIGINT', onSignal);
@@ -350,6 +730,19 @@ export async function runCommand(
       // and exits (ADR-027 D5): a process that exited under them would cut
       // a declared effect short, silently.
       await runtime.settleHooks();
+    }
+
+    // Observations with a hole in them bias every table fitted from them:
+    // a line that could not be written fails the run (ADR-067 D2).
+    const unrecorded = recorder?.failed() ?? null;
+    if (unrecorded !== null) {
+      err(
+        color(
+          'red',
+          `Error: --observations ${options.observations}: a line could not be written (${unrecorded.message}); the observations of this run are incomplete`
+        )
+      );
+      return RUN_EXIT.FAILED;
     }
 
     const state = outcome.workflow;
@@ -546,48 +939,184 @@ function resolveWorkspace(workspace: string | undefined, cwd: string): string {
   return path;
 }
 
+/**
+ * The provider type a command runs with. Named (`--provider <type>`), it must
+ * be a type of {@link PROVIDER_TYPES} whose environment is complete. Not
+ * named, it is the first of {@link DETECTED_PROVIDERS} whose key is set.
+ */
 export function selectProvider(
   requested: string | undefined,
   env: NodeJS.ProcessEnv
 ): ProviderName {
-  const has = (name: ProviderName) =>
-    Boolean(env[PROVIDER_API_KEY_ENV[name]]?.trim());
-
   if (requested !== undefined) {
-    if (requested !== 'anthropic' && requested !== 'openai') {
+    if (!isProviderName(requested)) {
       throw new UsageError(
-        `Unknown provider "${requested}": expected anthropic or openai`
+        `Unknown provider "${requested}": expected ${PROVIDER_TYPE_LIST}`
       );
     }
-    if (!has(requested)) {
+    const missing = missingProviderEnvironment(requested, env);
+    if (missing.length > 0) {
       throw new UsageError(
-        `Provider "${requested}" requires the ${PROVIDER_API_KEY_ENV[requested]} environment variable`
+        `Provider "${requested}" requires ${describeEnvironment(missing)}`
       );
     }
     return requested;
   }
-  if (has('anthropic')) return 'anthropic';
-  if (has('openai')) return 'openai';
+  const detected = DETECTED_PROVIDERS.find(
+    (type) => missingProviderEnvironment(type, env).length === 0
+  );
+  if (detected) return detected;
   throw new UsageError(
-    'No AI provider configured: set ANTHROPIC_API_KEY or OPENAI_API_KEY (API keys are never read from arguments)'
+    `No AI provider configured: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one of ${PROVIDER_TYPE_LIST} with --provider (credentials are never read from arguments)`
   );
 }
 
 /**
- * Builds the SDK provider for a name and a key. Exported so `pcl repl` and
- * `pcl <command>` attach a provider exactly as `pcl run` does, rather than
- * growing a second construction that can drift from it.
+ * The settings of `type` from the environment, refused by name when a
+ * required variable is missing. The one reading for `pcl run`, `pcl cmd`,
+ * `pcl repl` and both servers, so none can read a provider differently.
+ */
+export function providerSettings(
+  type: ProviderName,
+  env: NodeJS.ProcessEnv,
+  model?: string
+): ProviderSettings {
+  const read = readProviderSettings(type, env, model);
+  if (!read.ok) {
+    throw new UsageError(
+      `Provider "${type}" requires ${describeEnvironment(read.missing)}`
+    );
+  }
+  return read.settings;
+}
+
+/**
+ * Builds the map `createRuntime({ providers })` reads from `<name>=type`
+ * specs: the registry a persona's bare `provider: "<name>"` field, or a
+ * `providers { chain/route/fuse }` block, resolves against (ADR-011).
+ * `--provider`/`setDefaultProvider` never satisfies this — it is a
+ * *different* lookup, keyed by the declared name, not by "the" provider —
+ * so a file declaring `provider: "claude"` is refused at load until `claude`
+ * is registered here, however the default provider is configured.
+ *
+ * The one reader of a provider registration, whatever wrote it:
+ * `--provider-name <name>=<type>` (repeatable) on `pcl run`, `pcl cmd`,
+ * `pcl repl`, `pcl serve mcp` and `pcl serve http`, and `pcl repl`'s
+ * `.provider <name> <type>` (`./session`). The refusals are the same
+ * everywhere: a malformed pair, a type not in {@link PROVIDER_TYPES}, a name
+ * given twice, a type whose environment is incomplete. `createRuntime({
+ * providers })` is read once, at construction, which is why a registration
+ * is a launch option and the REPL's `.provider` reopens its session.
+ */
+export function parseNamedProviders(
+  specs: readonly string[],
+  env: NodeJS.ProcessEnv,
+  createProvider: (
+    name: ProviderName,
+    settings: ProviderSettings
+  ) => AIProvider = createSdkProvider
+): ReadonlyMap<string, AIProvider> {
+  const providers = new Map<string, AIProvider>();
+  for (const spec of specs) {
+    const separator = spec.indexOf('=');
+    const name = spec.slice(0, separator).trim();
+    const type = spec.slice(separator + 1).trim();
+    if (separator < 0 || name === '') {
+      throw new UsageError(
+        `Invalid provider registration "${spec}": expected <name>=<type>, the type one of ${PROVIDER_TYPE_LIST}`
+      );
+    }
+    if (!isProviderName(type)) {
+      throw new UsageError(
+        `Invalid provider registration "${spec}": "${type}" is not one of ${PROVIDER_TYPE_LIST}`
+      );
+    }
+    if (providers.has(name)) {
+      throw new UsageError(`Provider "${name}" is registered twice`);
+    }
+    const read = readProviderSettings(type, env);
+    if (!read.ok) {
+      throw new UsageError(
+        `Registering "${name}" as ${type} requires ${describeEnvironment(read.missing)}`
+      );
+    }
+    providers.set(name, createProvider(type, read.settings));
+  }
+  return providers;
+}
+
+/**
+ * Builds the runtime provider of a type from its settings. Exported so
+ * `pcl repl`, `pcl <command>` and the servers attach a provider exactly as
+ * `pcl run` does, rather than growing a second construction that can drift
+ * from it.
+ *
+ * A provider that refuses its configuration (an Azure resource name that is
+ * not a host label, an Ollama URL that is not http(s), a malformed AWS
+ * region) is a usage error: nothing has run, and the operator fixes the
+ * environment. The refusal names the variable, never its value.
  */
 export function createSdkProvider(
   name: ProviderName,
-  config: { readonly apiKey: string; readonly model?: string }
+  settings: ProviderSettings
 ): AIProvider {
-  return name === 'anthropic'
-    ? new AnthropicProvider({
-        apiKey: config.apiKey,
-        defaultModel: config.model,
-      })
-    : new OpenAIProvider({ apiKey: config.apiKey, defaultModel: config.model });
+  const need = (value: string | undefined, variable: string): string => {
+    if (value === undefined) {
+      throw new UsageError(
+        `Provider "${name}" requires ${describeEnvironment([variable])}`
+      );
+    }
+    return value;
+  };
+  const defaultModel =
+    settings.model !== undefined ? { defaultModel: settings.model } : {};
+  const key = () =>
+    need(settings.apiKey, PROVIDER_ENVIRONMENT[name].required[0]!);
+
+  try {
+    switch (name) {
+      case 'anthropic':
+        return new AnthropicProvider({ apiKey: key(), ...defaultModel });
+      case 'openai':
+        return new OpenAIProvider({ apiKey: key(), ...defaultModel });
+      case 'gemini':
+        return new GeminiProvider({ apiKey: key(), ...defaultModel });
+      case 'mistral':
+        return new MistralProvider({ apiKey: key(), ...defaultModel });
+      case 'deepseek':
+        return new DeepSeekProvider({ apiKey: key(), ...defaultModel });
+      case 'groq':
+        return new GroqProvider({ apiKey: key(), ...defaultModel });
+      case 'cohere':
+        return new CohereProvider({ apiKey: key(), ...defaultModel });
+      case 'azure':
+        // On Azure a model is a deployment: `--model` names the one used when
+        // a persona names none, in place of AZURE_OPENAI_DEPLOYMENT.
+        return new AzureOpenAIProvider({
+          apiKey: key(),
+          resourceName: need(settings.resourceName, 'AZURE_OPENAI_RESOURCE'),
+          deployment:
+            settings.model ??
+            need(settings.deployment, 'AZURE_OPENAI_DEPLOYMENT'),
+          ...(settings.apiVersion ? { apiVersion: settings.apiVersion } : {}),
+        });
+      case 'bedrock':
+        return new BedrockProvider({
+          region: need(settings.region, 'AWS_REGION'),
+          ...defaultModel,
+        });
+      case 'ollama':
+        return new OllamaProvider({
+          ...(settings.host ? { host: settings.host } : {}),
+          ...defaultModel,
+        });
+    }
+  } catch (error) {
+    if (error instanceof UsageError) throw error;
+    throw new UsageError(
+      `Provider "${name}" refused its configuration: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -645,10 +1174,11 @@ const verifierConfigSchema = z
   .strict();
 
 /**
- * Loads the verifier allowlist from a JSON file. Relative `cwd` values of
- * process verifiers are resolved against the configuration file's directory.
+ * Loads the `process`/`container` verifiers of a JSON configuration file.
+ * Relative `cwd` values of process verifiers are resolved against the
+ * configuration file's directory.
  */
-export function loadVerifierConfig(path: string): VerifierRegistry {
+function loadVerifierConfigFile(path: string): Verifier[] {
   if (!existsSync(path)) {
     throw new UsageError(`Verifier configuration not found: ${path}`);
   }
@@ -672,22 +1202,20 @@ export function loadVerifierConfig(path: string): VerifierRegistry {
 
   const baseDir = dirname(path);
   try {
-    return new VerifierRegistry(
-      parsed.data.verifiers.map((entry): Verifier => {
-        if (entry.type === 'process') {
-          const { type: _type, cwd, ...rest } = entry;
-          return createProcessVerifier({
-            ...rest,
-            cwd:
-              cwd === undefined || cwd === 'workspace'
-                ? cwd
-                : resolve(baseDir, cwd),
-          });
-        }
-        const { type: _type, ...rest } = entry;
-        return createContainerVerifier(rest);
-      })
-    );
+    return parsed.data.verifiers.map((entry): Verifier => {
+      if (entry.type === 'process') {
+        const { type: _type, cwd, ...rest } = entry;
+        return createProcessVerifier({
+          ...rest,
+          cwd:
+            cwd === undefined || cwd === 'workspace'
+              ? cwd
+              : resolve(baseDir, cwd),
+        });
+      }
+      const { type: _type, ...rest } = entry;
+      return createContainerVerifier(rest);
+    });
   } catch (error) {
     throw new UsageError(
       `Invalid verifier configuration ${path}: ${error instanceof Error ? error.message : String(error)}`
@@ -695,54 +1223,140 @@ export function loadVerifierConfig(path: string): VerifierRegistry {
   }
 }
 
+/**
+ * Ids `--verifiers <id>=builtin[:<args>]` and the REPL's `.verifier <id>
+ * builtin[:<args>]` can name: the reference verifiers PCL ships
+ * (`src/verifiers`), registrable without a JSON configuration file.
+ */
+export const BUILTIN_VERIFIER_IDS = [
+  'output.no-secrets',
+  'output.tool-allowlist',
+] as const;
+
+/** Matches `<id>=builtin` or `<id>=builtin:<args>`, never a file path. */
+const BUILTIN_VERIFIER_SPEC = /^([^=]+)=builtin(?::(.*))?$/;
+
+/**
+ * `output.tool-allowlist=builtin:<args>`, where `<args>` is a bare
+ * comma-separated list (read as the allowlist, matching the persona's own
+ * `tools.allowlist` shorthand) or `allow=<ids>` and/or `deny=<ids>` joined by
+ * `;` — e.g. `builtin:ReadFile,WriteFile` or
+ * `builtin:allow=ReadFile,WriteFile;deny=Deploy,db.migrate`.
+ *
+ * This verifier decides a *claim* the persona's output makes about itself
+ * (ADR-005 D6): the policy named here is the host's own, independent of any
+ * `tools { }` block a loaded persona declares, and the two are expected to
+ * agree only because the operator configured them to.
+ */
+function parseToolPolicySpec(id: string, args: string): ToolPolicy {
+  if (args === '') {
+    throw new UsageError(
+      `Invalid verifier "${id}=builtin": output.tool-allowlist needs an allowlist, a denylist, or both — e.g. ${id}=builtin:ReadFile,WriteFile or ${id}=builtin:allow=ReadFile,WriteFile;deny=Deploy`
+    );
+  }
+  let allow: string[] | undefined;
+  let deny: string[] | undefined;
+  for (const segment of args.split(';')) {
+    const separator = segment.indexOf('=');
+    const key = separator < 0 ? 'allow' : segment.slice(0, separator).trim();
+    const list = (separator < 0 ? segment : segment.slice(separator + 1))
+      .split(',')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0);
+    if (key === 'allow') {
+      if (allow !== undefined) {
+        throw new UsageError(
+          `Invalid verifier "${id}=builtin:${args}": "allow" is given twice`
+        );
+      }
+      allow = list;
+    } else if (key === 'deny') {
+      if (deny !== undefined) {
+        throw new UsageError(
+          `Invalid verifier "${id}=builtin:${args}": "deny" is given twice`
+        );
+      }
+      deny = list;
+    } else {
+      throw new UsageError(
+        `Invalid verifier "${id}=builtin:${args}": "${key}" is neither "allow" nor "deny"`
+      );
+    }
+  }
+  return {
+    allowlist: allow ?? null,
+    ...(deny !== undefined ? { denylist: deny } : {}),
+  };
+}
+
+/** Builds the one of {@link BUILTIN_VERIFIER_IDS} named by `id`, from `args`. */
+function createBuiltinVerifier(id: string, args: string): Verifier {
+  switch (id) {
+    case 'output.no-secrets':
+      if (args !== '') {
+        throw new UsageError(
+          `Invalid verifier "${id}=builtin:${args}": output.no-secrets takes no arguments; write ${id}=builtin`
+        );
+      }
+      return createNoSecretsVerifier();
+    case 'output.tool-allowlist':
+      try {
+        return createToolAllowlistVerifier(parseToolPolicySpec(id, args));
+      } catch (error) {
+        if (error instanceof UsageError) throw error;
+        throw new UsageError(
+          `Invalid verifier "${id}=builtin:${args}": ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    default:
+      throw new UsageError(
+        `"${id}" is not a builtin verifier: expected one of ${BUILTIN_VERIFIER_IDS.join(', ')}`
+      );
+  }
+}
+
+/**
+ * Builds the `VerifierRegistry` `createRuntime({ verifiers })` reads from
+ * `--verifiers` (repeatable). Each entry is either:
+ *
+ * - `<id>=builtin[:<args>]` — one of {@link BUILTIN_VERIFIER_IDS}, registered
+ *   without a configuration file (e.g. `output.no-secrets=builtin`,
+ *   `output.tool-allowlist=builtin:ReadFile,WriteFile`); or
+ * - a path to a JSON file of `process`/`container` verifiers
+ *   ({@link loadVerifierConfigFile}).
+ *
+ * Entries are merged into one registry; `VerifierRegistry.register` refuses a
+ * second verifier under the same id, whichever source it came from.
+ *
+ * The one builder of `--verifiers`, whatever wrote it: `pcl run`, `pcl cmd`,
+ * `pcl repl` (and its `.verifier <id> builtin[:<args>]`, `./session`), `pcl
+ * serve mcp` and `pcl serve http`.
+ */
+export function buildVerifierRegistry(
+  specs: readonly string[] | undefined,
+  cwd: string
+): VerifierRegistry {
+  const verifiers: Verifier[] = [];
+  for (const spec of specs ?? []) {
+    const builtin = BUILTIN_VERIFIER_SPEC.exec(spec);
+    if (builtin) {
+      verifiers.push(createBuiltinVerifier(builtin[1]!, builtin[2] ?? ''));
+    } else {
+      verifiers.push(...loadVerifierConfigFile(resolve(cwd, spec)));
+    }
+  }
+  try {
+    return new VerifierRegistry(verifiers);
+  } catch (error) {
+    throw new UsageError(
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              OUTPUT
 // ═══════════════════════════════════════════════════════════════════════════════
-
-interface RunOutcome {
-  /** Final workflow state, from the terminal workflow event. */
-  workflow: WorkflowState | null;
-  errorCode: string | null;
-  readonly tokens: {
-    prompt: number;
-    completion: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-  };
-}
-
-function createRunOutcome(): RunOutcome {
-  return {
-    workflow: null,
-    errorCode: null,
-    tokens: { prompt: 0, completion: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-function trackOutcome(outcome: RunOutcome, event: RuntimeEvent): void {
-  switch (event.type) {
-    case 'workflow:completed':
-    case 'workflow:skipped':
-      outcome.workflow = event.workflow;
-      break;
-    case 'workflow:failed':
-      outcome.workflow = event.workflow;
-      outcome.errorCode = event.errorCode ?? null;
-      break;
-    case 'persona:response': {
-      const usage = event.response.metadata.usage;
-      if (usage) {
-        outcome.tokens.prompt += usage.promptTokens;
-        outcome.tokens.completion += usage.completionTokens;
-        outcome.tokens.cacheRead += usage.cacheReadTokens ?? 0;
-        outcome.tokens.cacheWrite += usage.cacheWriteTokens ?? 0;
-        outcome.tokens.total += usage.totalTokens;
-      }
-      break;
-    }
-  }
-}
 
 function printProgress(event: RuntimeEvent, err: (line: string) => void): void {
   const { level, message } = describeRuntimeEvent(event);

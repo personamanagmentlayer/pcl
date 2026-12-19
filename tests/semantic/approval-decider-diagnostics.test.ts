@@ -196,6 +196,8 @@ describe('E_SEMANTIC_122 — the agent only decides (G2)', () => {
     ],
     ['memory', '  memory { see: session }'],
     ['cache', '  cache: exact(ttl: 10m)'],
+    // ADR-067 D10: a decision is the decider's own, never handed on.
+    ['escalation', '  on_low_confidence: escalate(Writer, below: 0.60)'],
     ['verify', '  verify { honest: "output.no-unsourced-numbers" }'],
   ])('%s', (violation, member) => {
     const source = requester(

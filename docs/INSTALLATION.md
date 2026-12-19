@@ -140,7 +140,7 @@ Create `.env` file or set environment variables:
 # API Keys (if using cloud providers)
 export ANTHROPIC_API_KEY="your-api-key"
 export OPENAI_API_KEY="your-api-key"
-export GOOGLE_AI_API_KEY="your-api-key"
+export GOOGLE_API_KEY="your-api-key"
 
 # Registry configuration
 export PCL_REGISTRY_BACKEND="json-file"
@@ -168,7 +168,7 @@ Or install from VSIX:
 code --install-extension pcl-language-*.vsix
 ```
 
-See [VSCODE_SETUP.md](VSCODE_SETUP.md) for detailed configuration.
+See [guides/VSCODE-SETUP.md](guides/VSCODE-SETUP.md) for VS Code workspace configuration — note this guide covers contributing to the `pcl-lite` codebase (build/test/lint tasks), not the PCL Language extension's own settings.
 
 ### Other IDEs
 

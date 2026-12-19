@@ -126,9 +126,13 @@ describe('a binding must resolve', () => {
     expect(headlines(errors)).toEqual([
       "Constraint is bound to contract 'citations', but persona 'Assistant' declares no verify block",
     ]);
+    // The fix names the contract and leaves the verifier to the author: a
+    // citation rule bound to `output.no-secrets`, which the help once
+    // proposed, is a check that could never decide it.
     expect(errors[0].message).toContain(
-      'verify { citations: "output.no-secrets" }'
+      'verify { citations: "<verifier id>" }'
     );
+    expect(errors[0].message).not.toContain('citations: "output.no-secrets"');
   });
 
   it('marks the contract name, not the whole constraint', () => {

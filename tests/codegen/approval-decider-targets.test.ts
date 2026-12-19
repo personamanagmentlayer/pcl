@@ -4,8 +4,8 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  *
  * What each target says about who decides: the prompt target lists the
- * deciders without naming an agent and frames the agent with its duty, in
- * every prompt dialect; the Markdown target never titles an agent's decision
+ * deciders without naming an agent and frames the agent with its duty, as
+ * the runtime does (ADR-045); the Markdown target never titles an agent's decision
  * "human approval"; the TypeScript target carries the decider the runtime
  * reads; `explain` names an agent as a filter and the agent as pinned. A file
  * that names only roles compiles to exactly what it did before ADR-038.
@@ -18,7 +18,6 @@ import {
   generateMarkdown,
   generatePrompt,
   generateTypeScript,
-  type PromptProvider,
 } from '../../src/codegen';
 import { buildApprovalDutyPrompt } from '../../src/compose/approval';
 import { parseCommand } from '../../src/commands';
@@ -64,44 +63,36 @@ function persona(program: AST.Program, name: string): AST.PersonaDeclaration {
   ) as AST.PersonaDeclaration;
 }
 
-const prompt = (source: string, name: string, provider?: PromptProvider) => {
+const prompt = (source: string, name: string) => {
   const program = programOf(source);
   return generatePrompt(
     persona(program, name),
-    provider ? { provider } : {},
     collectGenerationContext(program)
   );
 };
 
 describe('the prompt target', () => {
-  it.each([
-    ['generic', undefined, 'APPROVAL DUTY', 'APPROVAL'],
-    ['claude', 'claude', '<approval_duty>', '<approval>'],
-    ['openai', 'openai', '## Approval Duty', '## Approval'],
-    ['gemini', 'gemini', 'Approval Duty:', 'Approval:'],
-  ] as const)(
-    '%s: frames the agent with its duty, and titles the list "approval"',
-    (_label, provider, duty, list) => {
-      const reviewer = prompt(SOURCE, 'SafetyReviewer', provider);
-      expect(reviewer).toContain(duty);
-      for (const line of buildApprovalDutyPrompt().split('\n'))
-        expect(reviewer).toContain(line);
-      const operator = prompt(SOURCE, 'Operator', provider);
-      expect(operator).toContain(list);
-      expect(operator).not.toMatch(/human approval/i);
-      expect(operator).not.toContain('SafetyReviewer');
-      expect(operator).not.toContain(duty);
-    }
-  );
-
-  it('a file naming only roles compiles as before: "human approval", no duty anywhere', () => {
-    const operator = prompt(ROLES_ONLY, 'Operator', 'claude');
+  it('frames the agent with its duty, and says a decision — not a human one — is awaited', () => {
+    const duty = buildApprovalDutyPrompt();
+    const reviewer = prompt(SOURCE, 'SafetyReviewer');
+    expect(reviewer.endsWith(duty)).toBe(true);
+    const operator = prompt(SOURCE, 'Operator');
     expect(operator).toContain(
-      '<human_approval>\nSome actions wait for a human decision before they run:'
+      'Some actions wait for a decision before they run:'
+    );
+    expect(operator).not.toContain('human decision');
+    expect(operator).not.toContain('SafetyReviewer');
+    expect(operator).not.toContain(duty);
+  });
+
+  it('a file naming only roles compiles as before: a human decision, no duty anywhere', () => {
+    const operator = prompt(ROLES_ONLY, 'Operator');
+    expect(operator).toContain(
+      'Some actions wait for a human decision before they run:'
     );
     expect(operator).toContain('only the human holding the role decides.');
-    expect(prompt(ROLES_ONLY, 'SafetyReviewer', 'claude')).not.toContain(
-      'approval_duty'
+    expect(prompt(ROLES_ONLY, 'SafetyReviewer')).not.toContain(
+      buildApprovalDutyPrompt()
     );
   });
 });

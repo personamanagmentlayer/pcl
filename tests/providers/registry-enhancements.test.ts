@@ -43,7 +43,8 @@ describe('ProviderRegistry Enhancements', () => {
       const status = registry.getHealthStatus();
       expect(status.has('mock')).toBe(true);
       const mockStatus = status.get('mock');
-      expect(mockStatus?.status).toBe('healthy');
+      // No probe has run: the status is not asserted healthy without one.
+      expect(mockStatus?.status).toBe('unknown');
     });
 
     test('detects unhealthy providers after failures', async () => {

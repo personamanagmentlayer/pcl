@@ -546,7 +546,7 @@ persona P implements Routed { intent: "p"
       );
       expect(errorsOf(single)).toEqual([]);
       const prompt = generate(single, { target: 'prompt' });
-      expect(prompt).toContain('Name: P');
+      expect(prompt).toContain('You are a persona with the following intent');
       expect(prompt).not.toContain('Review::Channel.');
     });
 

@@ -2,8 +2,8 @@
 
 **PCL Standard Library** · **Last verified against the compiler:** 2026-10-16
 
-A guide for designing AI personas with the standard library's **213** expert
-skills.
+A guide for designing AI personas with the standard library's **203** expert
+skills (counted under `stdlib/`, 2026-12-18).
 
 > **Read this as a design guide, not as a syntax reference.**
 >
@@ -156,7 +156,7 @@ persona "AuthAPIBuilder" {
   + ["stdlib/data/postgresql-expert"]
 
   // 4. API patterns
-  + ["stdlib/integration/rest-api-expert"]
+  + ["stdlib/api/api-design-expert"]
 
   // 5. Security
   + ["stdlib/security/cryptography-expert"]
@@ -174,7 +174,6 @@ persona "MicroservicesArchitect" {
   skills = [
     // Application Layer
     "stdlib/languages/go-expert",
-    "stdlib/frameworks/gin-expert",
 
     // Data Layer
     "stdlib/data/postgresql-expert",
@@ -208,7 +207,7 @@ persona "HealthcareDataProcessor" {
   skills = [
     // Domain Expertise (PRIMARY)
     "stdlib/domains/healthcare-expert",
-    "stdlib/security/hipaa-expert",
+    "stdlib/security/gdpr-expert",
 
     // Technical Implementation (SECONDARY)
     "stdlib/languages/python-expert",
@@ -245,7 +244,7 @@ persona "DevOpsEngineer" {
     "stdlib/cloud/aws-expert",
 
     // CI/CD
-    "stdlib/devops/github-actions-expert",
+    "stdlib/devops/cicd-expert",
     "stdlib/devops/argocd-expert",
 
     // Monitoring
@@ -254,7 +253,7 @@ persona "DevOpsEngineer" {
 
     // Scripting
     "stdlib/languages/python-expert",
-    "stdlib/languages/bash-expert"
+    "stdlib/devops/cicd-expert"
   ]
 }
 ```
@@ -275,26 +274,25 @@ persona "FullStackWebDev" {
     "stdlib/languages/typescript-expert",
     "stdlib/frameworks/react-expert",
     "stdlib/frameworks/nextjs-expert",
-    "stdlib/specialized/tailwind-expert",
 
     // Backend
     "stdlib/languages/nodejs-expert",
-    "stdlib/frameworks/express-expert",
+    "stdlib/frameworks/nestjs-expert",
 
     // Database
     "stdlib/data/postgresql-expert",
     "stdlib/data/redis-expert",
 
     // API
-    "stdlib/integration/rest-api-expert",
-    "stdlib/integration/graphql-expert",
+    "stdlib/api/api-design-expert",
+    "stdlib/api/graphql-expert",
 
     // DevOps
     "stdlib/devops/docker-expert",
     "stdlib/cloud/aws-expert",
 
     // Tools
-    "stdlib/devops/git-expert",
+    "stdlib/tools/git-expert",
     "stdlib/qa/jest-expert",
     "stdlib/qa/playwright-expert"
   ]
@@ -326,14 +324,14 @@ persona "DataPlatformEngineer" {
   skills = [
     // Languages
     "stdlib/languages/python-expert",
-    "stdlib/languages/sql-expert",
+    "stdlib/data/sql-expert",
 
     // Data Warehousing
     "stdlib/data/snowflake-expert",
     "stdlib/data/databricks-expert",
 
     // Data Processing
-    "stdlib/data/apache-spark-expert",
+    "stdlib/data/stream-processing-expert",
     "stdlib/data/airflow-expert",
     "stdlib/data/dbt-expert",
 
@@ -436,8 +434,8 @@ persona "MobileDeveloper" {
     // OR: "stdlib/frameworks/flutter-expert" + "stdlib/languages/dart-expert"
 
     // Backend Integration
-    "stdlib/integration/rest-api-expert",
-    "stdlib/integration/graphql-expert",
+    "stdlib/api/api-design-expert",
+    "stdlib/api/graphql-expert",
 
     // State Management
     "stdlib/frameworks/react-expert",
@@ -447,7 +445,7 @@ persona "MobileDeveloper" {
     "stdlib/qa/playwright-expert",
 
     // DevOps
-    "stdlib/devops/git-expert"
+    "stdlib/tools/git-expert"
   ]
 
   governance {
@@ -474,7 +472,7 @@ persona "CloudArchitect" {
 
     // Infrastructure as Code
     "stdlib/devops/terraform-expert",
-    "stdlib/infrastructure/ansible-expert",
+    "stdlib/devops/ansible-expert",
 
     // Container Orchestration
     "stdlib/devops/kubernetes-expert",
@@ -489,7 +487,7 @@ persona "CloudArchitect" {
     "stdlib/security/zero-trust-expert",
 
     // Networking
-    "stdlib/specialized/networking-expert"
+    "stdlib/security/zero-trust-expert"
   ]
 
   governance {
@@ -529,12 +527,11 @@ persona "MLEngineer" {
     "stdlib/languages/python-expert",
 
     // ML Frameworks
-    "stdlib/specialized/machine-learning-expert",
-    "stdlib/specialized/deep-learning-expert",
+    "stdlib/ai/ml-expert",
 
     // Data Processing
-    "stdlib/data/apache-spark-expert",
-    "stdlib/languages/sql-expert",
+    "stdlib/data/stream-processing-expert",
+    "stdlib/data/sql-expert",
 
     // Data Storage
     "stdlib/data/postgresql-expert",
@@ -609,8 +606,11 @@ persona "EnterpriseArchitect" {
 ### Pattern 2: Context-Dependent Skills
 
 A `.pcl` file is decided at compile time, so a persona cannot pick its skills
-from a variable or a conditional: `let`, `if` and `a ? b : c` are refused
-(`E_SEMANTIC_064`, `E_SEMANTIC_063`). Write one persona per context and let a
+from a variable or a conditional: `let`, `if` and `a ? b : c` are all refused
+as imperative constructs under the single code
+[E_SEMANTIC_063](reference/ERROR-CODES.md#e_semantic_063-imperative-construct-refused)
+(`E_SEMANTIC_064` is unrelated — it refuses a `const` nothing reads, not `let`
+or `if`). Write one persona per context and let a
 `router` choose between them from the request's metadata:
 
 ```pcl
@@ -659,7 +659,7 @@ Create base personas and extend:
 // Base persona
 persona "BaseDeveloper" {
   skills = [
-    "stdlib/devops/git-expert",
+    "stdlib/tools/git-expert",
     "stdlib/qa/jest-expert"
   ]
 
@@ -673,7 +673,7 @@ persona "JavascriptDeveloper" extends "BaseDeveloper" {
   skills = base.skills + [
     "stdlib/languages/typescript-expert",
     "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nodejs-expert"
+    "stdlib/languages/nodejs-expert"
   ]
 }
 
@@ -681,7 +681,7 @@ persona "JavascriptDeveloper" extends "BaseDeveloper" {
 persona "FullStackJSDeveloper" extends "JavascriptDeveloper" {
   skills = base.skills + [
     "stdlib/data/postgresql-expert",
-    "stdlib/integration/rest-api-expert",
+    "stdlib/api/api-design-expert",
     "stdlib/devops/docker-expert"
   ]
 }
@@ -697,14 +697,13 @@ skill_groups {
   "modern_web_stack" = [
     "stdlib/languages/typescript-expert",
     "stdlib/frameworks/react-expert",
-    "stdlib/frameworks/nextjs-expert",
-    "stdlib/specialized/tailwind-expert"
+    "stdlib/frameworks/nextjs-expert"
   ]
 
   "python_data_stack" = [
     "stdlib/languages/python-expert",
-    "stdlib/data/pandas-expert",
-    "stdlib/data/apache-spark-expert"
+    "stdlib/ai/data-science-expert",
+    "stdlib/data/stream-processing-expert"
   ]
 
   "cloud_native_stack" = [
@@ -968,10 +967,19 @@ and which constructs PCL applies:
 - **enterprise-integration-specialist.pcl** — resilience where the runtime
   applies it: `retry`, `on_failure: escalate(P, N)`, `timeout`, `fallback`
 
-A risk classification, an approval matrix and a framework list are **not**
-declarable: PCL carries them as ARAL manifest sections and applies none of them.
-`aral-manifest.pcl` writes a complete manifest and `pcl check` reports, once per
-persona, exactly which sections are carried.
+A **risk classification is declarable and enforced**: `risk: high because "…"`
+(ADR-030) requires `because`, a configured audit, and approval on every
+capability that writes to a governed resource; `risk: critical` additionally
+requires `lock`, a `verify { }` contract and a signature — see
+[ERROR-CODES.md](reference/ERROR-CODES.md#e_semantic_091-risk-requirement-unmet)
+and [LANGUAGE.md](reference/LANGUAGE.md#approval). **Per-capability approval is
+also declarable and enforced**: `approval { }` (ADR-031, ADR-038) names which
+capabilities need a decision, by whom, and within what time — nothing under it
+runs without one, and no answer within the time is a refusal. What is **not**
+declarable is a compliance **framework list** (SOC 2, HIPAA, …): PCL carries
+those only as ARAL manifest sections and applies none of them.
+`aral-manifest.pcl` writes a complete manifest and `pcl check` reports, once
+per persona, exactly which sections are carried versus applied.
 
 ## Best Practices Checklist
 

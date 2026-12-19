@@ -4,8 +4,24 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import type { GenerationRequest } from '../../../src/runtime/providers/index';
-import { OllamaProvider } from '../../../src/runtime/providers/ollama';
+import { Ollama } from 'ollama';
+import {
+  boundedFetch,
+  OllamaProvider,
+} from '../../../src/runtime/providers/ollama';
 import { message } from '../../helpers/result';
+import {
+  PROVIDER_ESTIMATE_BASIS,
+  UNMEASURED_CONFIDENCE_ESTIMATE,
+} from '../../../src/runtime/providers/confidence';
+
+/** The declared estimate every answer of this provider carries (ADR-052). */
+const estimate = (provider: string) => ({
+  value: UNMEASURED_CONFIDENCE_ESTIMATE,
+  source: 'estimate' as const,
+  basis: PROVIDER_ESTIMATE_BASIS,
+  provider,
+});
 
 // Mock Ollama SDK
 vi.mock('ollama', () => {
@@ -87,7 +103,7 @@ describe('OllamaProvider', () => {
   describe('capabilities', () => {
     test('should have correct capabilities', () => {
       expect(provider.capabilities.streaming).toBe(true);
-      expect(provider.capabilities.toolCalling).toBe(false);
+      expect(provider.capabilities.toolCalling).toBe(true);
       expect(provider.capabilities.vision).toBe(true);
       expect(provider.capabilities.maxTokens).toBe(4096);
       expect(provider.capabilities.maxContextWindow).toBe(8192);
@@ -99,8 +115,10 @@ describe('OllamaProvider', () => {
       expect(provider.capabilities.streaming).toBe(true);
     });
 
-    test('should not support tool calling', () => {
-      expect(provider.capabilities.toolCalling).toBe(false);
+    // Ollama's chat endpoint takes `tools`; a model without tool support is
+    // refused by the server rather than having its tools dropped here.
+    test('declares tool calling, and sends and reads tools (see below)', () => {
+      expect(provider.capabilities.toolCalling).toBe(true);
     });
 
     test('should support vision', () => {
@@ -649,5 +667,300 @@ describe('OllamaProvider', () => {
         })
       );
     });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Tools, reported usage, configuration refusals, cancellation and timeout
+  // ───────────────────────────────────────────────────────────────────────────
+
+  describe('tools', () => {
+    const tool = {
+      name: 'lookup',
+      description: 'Look a word up',
+      parameters: {
+        type: 'object' as const,
+        properties: { word: { type: 'string' } },
+        required: ['word'],
+      },
+    };
+
+    test('sends the tools in the chat request', async () => {
+      mockChat.mockResolvedValueOnce({
+        model: 'llama3.1',
+        message: { role: 'assistant', content: 'plain' },
+        done: true,
+        done_reason: 'stop',
+      });
+      await provider.generateResponse({ prompt: 'x', tools: [tool] });
+      expect(mockChat.mock.calls[0][0].tools).toEqual([
+        {
+          type: 'function',
+          function: {
+            name: 'lookup',
+            description: 'Look a word up',
+            parameters: tool.parameters,
+          },
+        },
+      ]);
+    });
+
+    test('sends no tools field when the request offers none', async () => {
+      mockChat.mockResolvedValueOnce({
+        model: 'llama3.1',
+        message: { role: 'assistant', content: 'plain' },
+        done: true,
+      });
+      await provider.generateResponse({ prompt: 'x' });
+      expect('tools' in mockChat.mock.calls[0][0]).toBe(false);
+    });
+
+    test('reads tool calls, with positional ids, as a tool_use answer', async () => {
+      mockChat.mockResolvedValueOnce({
+        model: 'llama3.1',
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { function: { name: 'lookup', arguments: { word: 'a' } } },
+            { function: { name: 'lookup', arguments: { word: 'b' } } },
+          ],
+        },
+        done: true,
+        done_reason: 'stop',
+      });
+      const response = await provider.generateResponse({
+        prompt: 'x',
+        tools: [tool],
+      });
+      expect(response.finishReason).toBe('tool_use');
+      expect(response.toolCalls).toEqual([
+        { id: 'ollama-call-0', name: 'lookup', arguments: { word: 'a' } },
+        { id: 'ollama-call-1', name: 'lookup', arguments: { word: 'b' } },
+      ]);
+    });
+  });
+
+  describe('usage', () => {
+    test("uses the server's own counts when it reports them", async () => {
+      mockChat.mockResolvedValueOnce({
+        model: 'llama2',
+        message: { role: 'assistant', content: 'four score' },
+        done: true,
+        prompt_eval_count: 17,
+        eval_count: 5,
+      });
+      const response = await provider.generateResponse({ prompt: 'x' });
+      expect(response.usage).toEqual({
+        promptTokens: 17,
+        completionTokens: 5,
+        totalTokens: 22,
+      });
+    });
+
+    test('approximates from the text when the server reports nothing', async () => {
+      mockChat.mockResolvedValueOnce({
+        model: 'llama2',
+        message: { role: 'assistant', content: '12345678' },
+        done: true,
+      });
+      const response = await provider.generateResponse({ prompt: '1234' });
+      expect(response.usage).toEqual({
+        promptTokens: 1,
+        completionTokens: 2,
+        totalTokens: 3,
+      });
+    });
+
+    test('a stream reports usage on its final chunk only', async () => {
+      mockChat.mockResolvedValueOnce(
+        (async function* () {
+          yield { message: { content: 'Hel' }, done: false };
+          yield { message: { content: 'lo' }, done: false };
+          yield {
+            message: { content: '' },
+            done: true,
+            done_reason: 'length',
+            prompt_eval_count: 9,
+            eval_count: 2,
+          };
+        })()
+      );
+      const chunks = [];
+      for await (const chunk of provider.streamResponse({ prompt: 'x' })) {
+        chunks.push(chunk);
+      }
+      expect(chunks).toEqual([
+        { content: 'Hel', done: false },
+        { content: 'lo', done: false },
+        {
+          content: '',
+          done: true,
+          finishReason: 'length',
+          usage: { promptTokens: 9, completionTokens: 2, totalTokens: 11 },
+          confidence: estimate('ollama'),
+        },
+      ]);
+    });
+  });
+
+  describe('configuration refusals', () => {
+    test.each(['not a url', 'file:///etc/passwd', 'ftp://host:21'])(
+      'refuses the host %j',
+      (host) => {
+        expect(() => new OllamaProvider({ host })).toThrow(/Ollama base URL/);
+      }
+    );
+
+    test.each([0, -1, 1.5, Number.NaN])('refuses the timeout %j', (timeout) => {
+      expect(() => new OllamaProvider({ timeout })).toThrow(
+        'Ollama timeout must be a positive integer'
+      );
+    });
+
+    test('builds the client on the host, with the bounded fetch', () => {
+      vi.mocked(Ollama).mockClear();
+      new OllamaProvider({ host: 'https://ollama.internal:8443' });
+      const config = vi.mocked(Ollama).mock.calls[0]![0]!;
+      expect(config.host).toBe('https://ollama.internal:8443');
+      expect(typeof config.fetch).toBe('function');
+    });
+  });
+
+  describe('cancellation and timeout', () => {
+    test("the client's fetch carries the signal of the call it runs under", async () => {
+      let seen: AbortSignal | undefined;
+      // Replaced before the provider exists: its fetch wraps the global one.
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+        seen = init?.signal ?? undefined;
+        return new Response('{}');
+      }) as typeof fetch;
+      vi.mocked(Ollama).mockClear();
+      const provider = new OllamaProvider();
+      const clientFetch = vi.mocked(Ollama).mock.calls[0]![0]!.fetch!;
+      const client = (provider as any).client;
+      // The real client calls its fetch from inside `chat`: so does this one.
+      client.chat.mockImplementationOnce(async () => {
+        await clientFetch('http://localhost:11434/api/chat', {
+          method: 'POST',
+        });
+        return {
+          model: 'llama2',
+          message: { role: 'assistant', content: 'ok' },
+          done: true,
+        };
+      });
+      try {
+        const controller = new AbortController();
+        await provider.generateResponse({
+          prompt: 'x',
+          signal: controller.signal,
+        });
+        expect(seen).toBeDefined();
+        expect(seen!.aborted).toBe(false);
+        controller.abort();
+        expect(seen!.aborted).toBe(true);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
+
+    test('boundedFetch aborts on the timeout', async () => {
+      let seen: AbortSignal | undefined;
+      const fetch = boundedFetch(5, (async (_input, init) => {
+        seen = init?.signal ?? undefined;
+        return new Response('{}');
+      }) as typeof globalThis.fetch);
+      await fetch('http://localhost:11434/api/tags');
+      expect(seen!.aborted).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(seen!.aborted).toBe(true);
+      expect(seen!.reason).toBeInstanceOf(DOMException);
+      expect((seen!.reason as DOMException).name).toBe('TimeoutError');
+    });
+
+    test("boundedFetch keeps the client's own signal (a stream's abort)", async () => {
+      let seen: AbortSignal | undefined;
+      const fetch = boundedFetch(60_000, (async (_input, init) => {
+        seen = init?.signal ?? undefined;
+        return new Response('{}');
+      }) as typeof globalThis.fetch);
+      const own = new AbortController();
+      await fetch('http://localhost:11434/api/chat', { signal: own.signal });
+      expect(seen!.aborted).toBe(false);
+      own.abort();
+      expect(seen!.aborted).toBe(true);
+    });
+  });
+});
+
+// Security review F2/F3 (ADR-051): an allow-list of finish reasons, a stream
+// without its done chunk fails, tool arguments must be an object.
+describe('OllamaProvider fails closed', () => {
+  let provider: OllamaProvider;
+  let chat: any;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    provider = new OllamaProvider();
+    chat = (provider as any).client.chat;
+  });
+
+  const reply = (over: Record<string, unknown>) => ({
+    model: 'llama2',
+    message: { role: 'assistant', content: 'x' },
+    ...over,
+  });
+
+  test.each([
+    [
+      'an unknown reason',
+      { done: true, done_reason: 'something_new' },
+      'error',
+    ],
+    ['load', { done: true, done_reason: 'load' }, 'error'],
+    ['an answer not marked done', { done: false }, 'error'],
+    ['done without a reason (older servers)', { done: true }, 'stop'],
+    ['stop', { done: true, done_reason: 'stop' }, 'stop'],
+    ['length', { done: true, done_reason: 'length' }, 'length'],
+  ])('%s', async (_case, over, expected) => {
+    chat.mockResolvedValueOnce(reply(over));
+    const response = await provider.generateResponse({ prompt: 'x' });
+    expect(response.finishReason).toBe(expected);
+  });
+
+  test('a stream that ends without its done chunk fails', async () => {
+    chat.mockResolvedValueOnce(
+      (async function* () {
+        yield { message: { content: 'partial' }, done: false };
+      })()
+    );
+    const seen: string[] = [];
+    await expect(
+      (async () => {
+        for await (const chunk of provider.streamResponse({ prompt: 'x' })) {
+          seen.push(chunk.content);
+        }
+      })()
+    ).rejects.toThrow(
+      'Ollama streaming failed: the stream ended without a done chunk'
+    );
+    expect(seen).toEqual(['partial']);
+  });
+
+  test('refuses tool-call arguments that are not an object', async () => {
+    chat.mockResolvedValueOnce(
+      reply({
+        done: true,
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ function: { name: 'f', arguments: 'NOT_AN_OBJECT' } }],
+        },
+      })
+    );
+    await expect(provider.generateResponse({ prompt: 'x' })).rejects.toThrow(
+      'Tool call "f" carried arguments that are not an object'
+    );
   });
 });

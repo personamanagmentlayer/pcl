@@ -115,7 +115,7 @@ describe('the one-way targets', () => {
       (s): s is AST.PersonaDeclaration =>
         s.kind === 'PersonaDeclaration' && s.id.name === 'P'
     )!;
-    const prompt = generatePrompt(persona, {}, collectGenerationContext(ast));
+    const prompt = generatePrompt(persona, collectGenerationContext(ast));
     expect(prompt).not.toContain('onActivate');
     expect(prompt).not.toContain('hook');
   });

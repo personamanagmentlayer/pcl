@@ -6,30 +6,27 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import type {
-  ModuleDeclaration,
-  PersonaDeclaration,
-  Program,
-  Statement,
-  WorkflowDeclaration,
-} from '../ast';
+import type { PersonaDeclaration, Program } from '../ast';
 import type { BuildTarget } from '../build/package-format';
-import type { GeneratorTarget, PromptProvider } from '../codegen';
+import type { GeneratorTarget } from '../codegen';
 import type {
   ArtifactType,
+  IBackend,
   QuerySort,
   SearchCriteria,
 } from '../registry/interfaces';
 import type { SkillFormat } from '../skills/skill-formats';
 import type { PCLError } from '../types';
 import type { CompletionOptions } from './commands/completion';
+import type { FitKind } from './commands/fit';
 import type { InitOptions as RegistryInitOptions } from './commands/registry/init';
 import type { SkillCreateOptions } from './commands/skills/create';
 import type { SkillSearchOptions } from './commands/skills/search';
 import { COMMAND_HELP, HELP } from './help';
+import { reportUnwritableMembers } from './report-unwritable-members.js';
 import {
   ARGV_EXIT_USAGE,
   parseArgv,
@@ -139,7 +136,8 @@ async function commandParse(
     return 1;
   }
 
-  const source = readFileSync(file, 'utf-8');
+  const { readSourceText } = await import('../loader/project-file.js');
+  const source = readSourceText(file);
   const { parse } = await import('../parser/index.js');
   const result = parse(source, { source: file });
 
@@ -160,7 +158,7 @@ async function commandParse(
     const output = formatAST(result.value.program, options.format ?? 'pretty');
 
     if (options.output) {
-      writeFileSync(options.output, output);
+      writeOutputFile(options.output, output);
       console.log(color('green', `✓ AST written to ${options.output}`));
     } else {
       console.log(output);
@@ -188,7 +186,8 @@ async function commandLex(
     return 1;
   }
 
-  const source = readFileSync(file, 'utf-8');
+  const { readSourceText } = await import('../loader/project-file.js');
+  const source = readSourceText(file);
   const { tokenize } = await import('../lexer/index.js');
   const result = tokenize(source, { source: file });
 
@@ -262,97 +261,6 @@ async function declaredPersonas(program: Program): Promise<DeclaredPersona[]> {
 /**
  * Gen command - generate code from a PCL file
  */
-/**
- * Names what a document export leaves behind, on stderr.
- *
- * `PERSONA-FORMATS.md` said these members were "reported rather than dropped
- * quietly", and `unwritableMembers` was written to do exactly that — but
- * nothing in the CLI ever called it. A `fn` in a persona passed `✓`, vanished
- * from the generated YAML, and the re-import passed `✓` again: the silent loss
- * the paragraph next to it says ADR-006 fixed.
- *
- * JSON and YAML only: those two are **inputs** as well as outputs, so a loss
- * there is a persona that comes back different. The prompt, Markdown and
- * TypeScript targets are one-way renderings and lose a great deal by design.
- *
- * On stderr, never stdout: the output may be piped into a file or a tool.
- */
-async function reportUnwritableMembers(
-  program: Program,
-  target: string
-): Promise<void> {
-  const { unwritableMembers, unwritableWorkflowMembers } =
-    await import('../loader/index.js');
-  const { programAsDeclared, programAsLoaded } =
-    await import('../compose/loaded-program.js');
-
-  // What the writers write (ADR-042 D8): a persona as declared — its
-  // constants and templates travel — and a workflow folded, since its
-  // properties have no spelling for a reference. The two programs align by
-  // position, modules included, and a module's members are exported too.
-  const pairs: { declared: Statement; folded: Statement }[] = [];
-  const align = (
-    declared: readonly Statement[],
-    folded: readonly Statement[]
-  ): void => {
-    declared.forEach((statement, index) => {
-      const counterpart = folded[index] ?? statement;
-      if (statement.kind === 'ModuleDeclaration') {
-        align(
-          (statement as ModuleDeclaration).body,
-          (counterpart as ModuleDeclaration).body
-        );
-        return;
-      }
-      pairs.push({ declared: statement, folded: counterpart });
-    });
-  };
-  align(
-    programAsDeclared(program).statements,
-    programAsLoaded(program).statements
-  );
-
-  for (const { declared: statement, folded } of pairs) {
-    // A workflow export loses what it has no spelling for — a property whose
-    // value is an expression, a hook — and says so the same way.
-    if (statement.kind === 'WorkflowDeclaration') {
-      const workflow = folded as WorkflowDeclaration;
-      const lost = unwritableWorkflowMembers(workflow);
-      if (lost.length === 0) continue;
-      console.error(
-        color(
-          'yellow',
-          `warning: workflow ${workflow.id.name} declares ${lost.join(', ')}, which ${target.toUpperCase()} has no spelling for`
-        )
-      );
-      console.error(
-        color(
-          'dim',
-          `         The export omits ${lost.length > 1 ? 'them' : 'it'}; re-importing gives a different workflow. Keep this one in .pcl.`
-        )
-      );
-      continue;
-    }
-    if (statement.kind !== 'PersonaDeclaration') continue;
-    const persona = statement as PersonaDeclaration;
-    const lost = unwritableMembers(persona);
-    if (lost.length === 0) continue;
-
-    console.error(
-      color(
-        'yellow',
-        `warning: persona ${persona.id.name} declares ${lost.join(', ')}, which ${target.toUpperCase()} has no spelling for`
-      )
-    );
-    console.error(
-      color(
-        'dim',
-        `         The export omits ${lost.length > 1 ? 'them' : 'it'}; re-importing gives a different persona. Keep this one in .pcl.`
-      )
-    );
-  }
-}
-
 async function commandGen(
   file: string,
   options: CommandOptions
@@ -362,7 +270,8 @@ async function commandGen(
     return 1;
   }
 
-  const source = readFileSync(file, 'utf-8');
+  const { readSourceText } = await import('../loader/project-file.js');
+  const source = readSourceText(file);
   // The format follows the extension, as for `pcl check` and `pcl run`
   // (ADR-006): `gen` read every file as PCL, so a `.yaml` that `check`
   // accepted failed here on its first colon. The loader is `pcl check`'s:
@@ -404,6 +313,7 @@ async function commandGen(
     collectGenerationContext,
     generate,
     generateJSON,
+    generateJavaScript,
     generateMarkdown,
     generatePrompt,
     generateTypeScript,
@@ -452,25 +362,20 @@ async function commandGen(
           return 1;
         }
 
-        // One prompt is emitted verbatim, so it can be piped into a provider
-        // unchanged. Several are separated by a header, because the other four
-        // targets emit every persona of the file and `pcl build --target
-        // prompt` writes one file per persona: a prompt target that printed
-        // the first persona and said nothing about the rest was the odd one
-        // out, and the omission was invisible.
-        // A style outside `PromptProvider` was refused by `parseArgv`.
-        const promptOptions = {
-          provider: (options.promptStyle ?? 'generic') as PromptProvider,
-        };
-
+        // One prompt is emitted verbatim — the text the runtime sends
+        // (ADR-045) — so it can be piped into a provider unchanged. Several are
+        // separated by a header, because the other four targets emit every
+        // persona of the file and `pcl build --target prompt` writes one file
+        // per instance: a prompt target that printed the first persona and
+        // said nothing about the rest was the odd one out.
         output =
           selected.length === 1
-            ? generatePrompt(selected[0].declaration, promptOptions, context)
+            ? generatePrompt(selected[0].declaration, context)
             : selected
                 .map(
                   ({ name, declaration }) =>
                     `──────── persona ${name} ────────\n\n` +
-                    generatePrompt(declaration, promptOptions, context)
+                    generatePrompt(declaration, context)
                 )
                 .join('\n\n');
 
@@ -492,8 +397,10 @@ async function commandGen(
         output = generateJSON(loaded.declared);
         break;
       case 'typescript':
-      case 'javascript':
         output = generateTypeScript(program);
+        break;
+      case 'javascript':
+        output = generateJavaScript(program);
         break;
       case 'markdown':
         output = generateMarkdown(program);
@@ -508,7 +415,7 @@ async function commandGen(
     }
 
     if (options.output) {
-      writeFileSync(options.output, output);
+      writeOutputFile(options.output, output);
       console.log(
         color('green', `✓ Generated ${target} output to ${options.output}`)
       );
@@ -540,7 +447,8 @@ async function commandFmt(
     return 1;
   }
 
-  const source = readFileSync(file, 'utf-8');
+  const { readSourceText } = await import('../loader/project-file.js');
+  const source = readSourceText(file);
 
   // Parse to check for errors
   const { parse } = await import('../parser/index.js');
@@ -565,26 +473,35 @@ async function commandFmt(
       spaceAfterColon: true,
     });
 
-    // Check if already formatted
-    if (formatted === source || formatted === source + '\n') {
+    const alreadyFormatted = formatted === source;
+
+    // `-o <file>` names an explicit destination: it is written every time,
+    // formatted or not, so a caller scripting `pcl fmt x.pcl -o out.pcl` can
+    // rely on `out.pcl` existing afterwards. Only *in-place* formatting (no
+    // `-o`) is a no-op when the file is already canonical — there is nothing
+    // else it could write to, and leaving the file's mtime alone is correct.
+    if (options.output) {
+      writeOutputFile(options.output, formatted);
+      console.log(
+        alreadyFormatted
+          ? color(
+              'dim',
+              `✓ Already formatted; wrote unchanged output to ${options.output}`
+            )
+          : color('green', `✓ Formatted output written to ${options.output}`)
+      );
+      return 0;
+    }
+
+    if (alreadyFormatted) {
       if (!options.quiet) {
         console.log(color('dim', `File already formatted: ${file}`));
       }
       return 0;
     }
 
-    // Write formatted output
-    if (options.output) {
-      writeFileSync(options.output, formatted);
-      console.log(
-        color('green', `✓ Formatted output written to ${options.output}`)
-      );
-    } else {
-      // In-place formatting
-      writeFileSync(file, formatted);
-      console.log(color('green', `✓ Formatted ${file}`));
-    }
-
+    writeFileSync(file, formatted);
+    console.log(color('green', `✓ Formatted ${file}`));
     return 0;
   } catch (error) {
     console.error(
@@ -600,6 +517,12 @@ async function commandFmt(
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              HELPERS
 // ═══════════════════════════════════════════════════════════════════════════════
+
+/** `-o <path>`: the directories it names are created, as `mkdir -p` would. */
+function writeOutputFile(path: string, content: string): void {
+  mkdirSync(dirname(resolve(path)), { recursive: true });
+  writeFileSync(path, content);
+}
 
 /** `json` or `pretty`: `parseArgv` refuses any other `pcl parse -f`. */
 function formatAST(program: Program, format: string): string {
@@ -668,23 +591,33 @@ function prettyPrintAST(node: unknown, indent: number = 0): string {
 async function main(): Promise<number> {
   // Initialize observability for CLI
   if (process.env.TELEMETRY_ENABLED === 'true') {
-    const { initTelemetry } = await import('../observability/telemetry.js');
-    initTelemetry({
-      serviceName: 'pcl-cli',
-      environment: process.env.NODE_ENV || 'development',
-      metrics: {
-        enabled: false, // Disabled for CLI by default
-      },
-      tracing: {
-        enabled: false, // Disabled for CLI by default
-      },
-      logging: {
-        enabled: true,
-        level:
-          (process.env.LOG_LEVEL as 'debug' | 'info' | 'warn' | 'error') ||
-          'warn',
-      },
-    });
+    const { initTelemetry, TelemetryConfigurationError } =
+      await import('../observability/telemetry.js');
+    try {
+      initTelemetry({
+        serviceName: 'pcl-cli',
+        environment: process.env.NODE_ENV || 'development',
+        metrics: {
+          enabled: false, // Disabled for CLI by default
+        },
+        tracing: {
+          enabled: false, // Disabled for CLI by default
+        },
+        logging: {
+          enabled: true,
+          // Validated by telemetry: an unknown level is refused, not cast.
+          level: (process.env.LOG_LEVEL?.trim() || 'warn') as
+            | 'debug'
+            | 'info'
+            | 'warn'
+            | 'error',
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof TelemetryConfigurationError)) throw error;
+      console.error(color('red', `Error: ${error.message}`));
+      return ARGV_EXIT_USAGE;
+    }
   }
 
   const parsed = parseArgv(process.argv.slice(2));
@@ -762,10 +695,14 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       workflow: options.workflow,
       input: options.input,
       inputFile: options.inputFile,
+      images: options.images,
       provider: options.provider,
+      namedProviders: options.providerNames,
       model: options.model,
       tiers: options.tiers,
       request: options.request,
+      caller: options.caller,
+      observations: options.observations,
       verifiers: options.verifiers,
       workspace: options.workspace,
       json: options.json,
@@ -775,11 +712,20 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       allowAgentApproval: options.allowAgentApproval,
       approverRoles: options.approverRoles,
       audit: options.audit,
+      checkpoints: options.checkpoints,
+      checkpointRetention: options.checkpointRetention,
+      resume: options.resume,
+      ...signatureTrustFlags(options),
     });
   },
   eval: async ({ positionals, options }) => {
     const { evalCommand } = await import('./commands/eval.js');
-    return evalCommand(resolve(positionals[0]!), { json: options.json });
+    return evalCommand(resolve(positionals[0]!), {
+      json: options.json,
+      audit: options.audit,
+      observations: options.observations,
+      ...signatureTrustFlags(options),
+    });
   },
   repl: async ({ positionals, options }) => {
     const { replCommand } = await import('./commands/session.js');
@@ -823,6 +769,9 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       save: options.save,
       saveDev: options.saveDev,
       production: options.production,
+      update: options.update,
+      allowUnpublished: options.allowUnpublished,
+      env: options.env,
       verbose: options.verbose,
     });
     return 0;
@@ -833,17 +782,49 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
     const { serveHttpCommand, serveMcpCommand } =
       await import('./commands/serve.js');
     if (subcommand === 'http') {
-      return serveHttpCommand({ port: options.port, host: options.host });
-    }
-    return serveMcpCommand(
-      positionals[0]!,
-      {
+      return serveHttpCommand({
+        port: options.port,
+        host: options.host,
+        backend: options.backend,
+        program: options.program,
+        allow: options.allow,
+        serverTokenBudget: options.serverTokenBudget,
+        invocationTokenBudget: options.invocationTokenBudget,
+        callerTokenBudget: options.callerTokenBudget,
+        callerBudgetWindow: options.callerBudgetWindow,
+        callerRate: options.callerRate,
+        timeout: options.timeout,
+        maxConcurrent: options.maxConcurrent,
+        maxConcurrentPerCaller: options.maxConcurrentPerCaller,
+        maxImageBytes: options.maxImageBytes,
+        maxImages: options.maxImages,
+        audit: options.audit,
         provider: options.provider,
+        namedProviders: options.providerNames,
         model: options.model,
         tiers: options.tiers,
         verifiers: options.verifiers,
         workspace: options.workspace,
         strict: options.strict,
+        ...signatureTrustFlags(options),
+      });
+    }
+    return serveMcpCommand(
+      positionals[0]!,
+      {
+        provider: options.provider,
+        namedProviders: options.providerNames,
+        model: options.model,
+        tiers: options.tiers,
+        verifiers: options.verifiers,
+        workspace: options.workspace,
+        strict: options.strict,
+        maxMessageBytes: options.maxMessageBytes,
+        ...signatureTrustFlags(options),
+        audit: options.audit,
+        approveViaClient: options.approveViaClient,
+        approverRoles: options.approverRoles,
+        allowAgentApproval: options.allowAgentApproval,
       },
       { version: VERSION }
     );
@@ -855,6 +836,35 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
       verbose: options.verbose,
     });
     return 0;
+  },
+  fit: async ({ options }) => {
+    const { fitCommand } = await import('./commands/fit.js');
+    return fitCommand({
+      observations: options.observations!,
+      kind: options.kind as FitKind,
+      subject: options.subject!,
+      out: options.out!,
+      candidates: options.candidates,
+      members: options.members,
+      minSamples: options.minSamples,
+      floor: options.floor,
+      includeEval: options.includeEval,
+      force: options.force,
+    });
+  },
+  table: async ({ positionals }) => {
+    const { tableDiffCommand } = await import('./commands/fit.js');
+    return tableDiffCommand(positionals[0]!, positionals[1]!);
+  },
+  experiment: async ({ options }) => {
+    const { experimentReportCommand } = await import('./commands/fit.js');
+    return experimentReportCommand({
+      observations: options.observations!,
+      experiment: options.experiment!,
+      minSamples: options.minSamples,
+      includeEval: options.includeEval,
+      json: options.json,
+    });
   },
   // `pcl audit verify|seal|purge <dir>` (ADR-029): the CLI holds the keys.
   audit: async ({ subcommand, positionals, options }) => {
@@ -905,39 +915,47 @@ const COMMAND_HANDLERS: Readonly<Record<CommandName, Handler>> = {
 };
 
 /**
- * The JSON-file registry `registry export` reads and `registry import` writes:
- * `--db`, or the configured backend `--backend` names (the default one
- * without it). Those two sub-commands handed `undefined` to `resolve()` and
- * failed on every invocation, whatever was given.
+ * The registry `registry export` reads and `registry import` writes: the JSON
+ * file `--db` names, or the configured backend `--backend` names (the default
+ * one without it), of any type. Not connected yet: the command connects it.
  */
-async function jsonRegistryFile(
+async function transferRegistry(
   options: CommandOptions
-): Promise<string | undefined> {
-  if (options.db !== undefined) return options.db;
-  const { getBackendConfig } = await import('./config/registry.js');
+): Promise<{ readonly backend: IBackend; readonly label: string } | undefined> {
+  const config = await import('./config/registry.js');
+  if (options.db !== undefined) {
+    const filePath = config.resolveUserPath(options.db, process.cwd());
+    const { JSONFileBackend } = await import('../registry/index.js');
+    return { backend: new JSONFileBackend({ filePath }), label: filePath };
+  }
   const name = options.backend;
-  const backend = getBackendConfig(name);
-  if (backend === null) {
+  const backendConfig = config.getBackendConfig(name);
+  if (backendConfig === null) {
     console.error(
       color(
         'red',
         `Error: no registry backend ${name === undefined ? 'is configured' : `named "${name}" is configured`}`
       )
     );
-    console.error('Run pcl registry init, or name the file with --db <path>.');
+    console.error(
+      'Run pcl registry init, or name a JSON file with --db <path>.'
+    );
     return undefined;
   }
-  if (backend.type !== 'json-file' || backend.filePath === undefined) {
+  try {
+    return {
+      backend: await config.createBackendFromConfig(backendConfig),
+      label: `${name ?? 'default'} (${backendConfig.type})`,
+    };
+  } catch (error) {
     console.error(
       color(
         'red',
-        `Error: export and import work on a JSON-file registry, and the backend is ${backend.type}`
+        `Error: ${error instanceof Error ? error.message : String(error)}`
       )
     );
-    console.error('Name the JSON file with --db <path>.');
     return undefined;
   }
-  return backend.filePath;
 }
 
 async function registryCommand({
@@ -962,6 +980,8 @@ async function registryCommand({
         database: options.database,
         user: options.user,
         poolSize: options.poolSize,
+        uri: options.uri,
+        collectionPrefix: options.collectionPrefix,
         force: options.force,
       });
       return 0;
@@ -981,6 +1001,7 @@ async function registryCommand({
         author: options.author,
         fields: options.fields as SearchCriteria['fields'],
         published: options.published,
+        includeYanked: options.includeYanked,
         limit: options.limit,
         offset: options.offset,
         format,
@@ -991,6 +1012,8 @@ async function registryCommand({
         backend,
         type,
         published: options.published,
+        includeDeleted: options.includeDeleted,
+        includeYanked: options.includeYanked,
         sort: options.sort as QuerySort['field'] | undefined,
         order: options.order as QuerySort['order'] | undefined,
         limit: options.limit,
@@ -1016,12 +1039,34 @@ async function registryCommand({
         force: options.force,
       });
       return 0;
+    case 'restore':
+      await registry.restoreCommand(arg!, { backend });
+      return 0;
+    case 'account':
+      if (arg === 'list') {
+        await registry.accountListCommand({ backend, format });
+      } else {
+        await registry.accountDeleteCommand(positionals[1]!, {
+          backend,
+          reassignTo: options.reassignTo,
+          force: options.force,
+        });
+      }
+      return 0;
+    case 'yank':
+      await registry.yankCommand(arg!, {
+        backend,
+        reason: options.reason,
+        unyank: options.unyank,
+      });
+      return 0;
     case 'export': {
-      const file = await jsonRegistryFile(options);
-      if (file === undefined) return ARGV_EXIT_USAGE;
+      const target = await transferRegistry(options);
+      if (target === undefined) return ARGV_EXIT_USAGE;
       await registry.exportCommand.handler({
         output: arg!,
-        registry: file,
+        registry: target.backend,
+        registryLabel: target.label,
         includeVersions: options.includeVersions,
         includeDeleted: options.includeDeleted,
         compress: options.compress,
@@ -1030,11 +1075,12 @@ async function registryCommand({
       return 0;
     }
     default: {
-      const file = await jsonRegistryFile(options);
-      if (file === undefined) return ARGV_EXIT_USAGE;
+      const target = await transferRegistry(options);
+      if (target === undefined) return ARGV_EXIT_USAGE;
       await registry.importCommand.handler({
         input: arg!,
-        registry: file,
+        registry: target.backend,
+        registryLabel: target.label,
         merge: options.merge,
         skipDuplicates: options.skipDuplicates,
         compressed: options.compressed,
@@ -1171,15 +1217,31 @@ async function skillCommand({
   }
 }
 
+/** `--signatures`, `--trusted-signer`, `--require-hybrid`, as given. */
+function signatureTrustFlags(options: CommandOptions): {
+  signatures?: readonly string[];
+  trustedSigners?: readonly string[];
+  requireHybrid?: boolean;
+} {
+  return {
+    ...(options.signatures ? { signatures: options.signatures } : {}),
+    ...(options.trustedSigners
+      ? { trustedSigners: options.trustedSigners }
+      : {}),
+    ...(options.requireHybrid ? { requireHybrid: true } : {}),
+  };
+}
+
 /** The session options both command surfaces take, from the parsed flags. */
 function sessionOptions(
   options: CommandOptions,
   file: string | undefined
 ): {
   file?: string;
-  verifiers?: string;
+  verifiers?: readonly string[];
   tiers?: readonly string[];
   provider?: string;
+  namedProviders?: readonly string[];
   model?: string;
   json?: boolean;
   quiet?: boolean;
@@ -1187,20 +1249,31 @@ function sessionOptions(
   approverRoles?: readonly string[];
   audit?: string;
   allowAgentApproval?: boolean;
+  checkpoints?: boolean;
+  checkpointRetention?: string;
+  signatures?: readonly string[];
+  trustedSigners?: readonly string[];
+  requireHybrid?: boolean;
 } {
   return {
+    ...signatureTrustFlags(options),
     ...(options.approverRoles ? { approverRoles: options.approverRoles } : {}),
     ...(options.audit ? { audit: options.audit } : {}),
     ...(file ? { file } : {}),
     ...(options.verifiers ? { verifiers: options.verifiers } : {}),
     ...(options.tiers ? { tiers: options.tiers } : {}),
     ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.providerNames ? { namedProviders: options.providerNames } : {}),
     ...(options.model ? { model: options.model } : {}),
     ...(options.json ? { json: options.json } : {}),
     ...(options.quiet ? { quiet: options.quiet } : {}),
     ...(options.watch ? { watch: options.watch } : {}),
     ...(options.allowAgentApproval
       ? { allowAgentApproval: options.allowAgentApproval }
+      : {}),
+    ...(options.checkpoints ? { checkpoints: options.checkpoints } : {}),
+    ...(options.checkpointRetention
+      ? { checkpointRetention: options.checkpointRetention }
       : {}),
   };
 }

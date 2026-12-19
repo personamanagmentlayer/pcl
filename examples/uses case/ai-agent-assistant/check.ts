@@ -6,9 +6,20 @@
  *
  *   npx tsx "examples/uses case/ai-agent-assistant/check.ts"
  *
- * Exit code 1 on any error. Warnings are printed and do not fail: the three
- * this file carries are deliberate, and each one is explained in a comment
- * next to the declaration that raises it.
+ * Reads the file as committed, exactly as `tests/examples/examples-compile.test.ts`
+ * does for every shipped example — `access { path { } }` names the fixed
+ * literal `/srv/project`, never this checkout's real path (`host/project.ts`),
+ * so nothing here needs rewriting before `parseSource` sees it. `agent.ts` is
+ * the one script that rewrites that literal, because it is the one script
+ * that actually touches disk.
+ *
+ * Exit code 1 on any error. This file currently carries no warnings: neither
+ * persona declares a `verify { }` block any more (the scope check moved to
+ * `access { subject: … }`, ADR-015 D7), and `E_SEMANTIC_014` ("constraints
+ * reach the system prompt and are enforced by nothing") is reported only when
+ * a persona has a contract to bind a constraint to in the first place
+ * (`src/semantic/index.ts`, `checkConstraintBindings`) — measured by running
+ * this file, 2026-12-17.
  */
 
 import { readFileSync } from 'node:fs';
@@ -42,7 +53,6 @@ if (!parsed.ok) {
 
 const analysis = analyze(parsed.value.program, {
   source: PCL_FILE,
-  sourceCode: source,
 });
 if (!analysis.ok) {
   show('check-error', analysis.error);

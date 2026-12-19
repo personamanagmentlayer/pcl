@@ -17,6 +17,13 @@
 (merge_mode) @constant.builtin
 (input_output) @variable.builtin
 (parameter name: (property_name) @variable.parameter)
+; Contextual words decided lexically (ADR-043, ADR-044).
+(param_keyword) @keyword
+(slot_keyword) @keyword
+(param_declaration name: (identifier) @variable.parameter)
+(slot_declaration name: (identifier) @variable.parameter)
+(slot_declaration shape: (identifier) @type)
+(slot_declaration bound: (identifier) @property)
 
 ; --- Declarations ---------------------------------------------------------
 
@@ -25,6 +32,7 @@
 (workflow_declaration name: (identifier) @type)
 (skill_declaration name: (identifier) @type)
 (router_declaration name: (identifier) @type)
+(state_machine_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
 (type_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
@@ -79,8 +87,28 @@
     "verify" "providers" "gates" "on_violation" "on_stream" "on_failure"
     "when" "capabilities" "rules" "description" "instructions"
     "items" "category" "examples" "tools" "dependencies" "access"
-    "audit_values" "subject" "request" "route" "memory" "share" "cache"
-    "approval" "role" "agent" "requester" "within"))
+    "audit_values" "subject" "request" "images" "route" "memory" "share" "retrieval" "cache"
+    "approval" "role" "agent" "requester" "within" "arms" "assign_by" "seed"
+    "calibration" "on_low_confidence" "table"))
+
+; --- State machines (ADR-054) --------------------------------------------------
+
+(state_machine_declaration "state_machine" @keyword)
+(state_machine_initial "initial" @keyword)
+(state_machine_final "final" @keyword)
+(state_machine_bound "max_transitions" @keyword)
+(state_machine_states "states" @keyword)
+(state_machine_transitions "transitions" @keyword)
+(state_machine_actions "on_transition" @keyword)
+(state_declaration ["run" "outcomes"] @keyword)
+(state_transition "on" @keyword)
+(state_declaration name: (identifier) @constant)
+(state_machine_initial state: (identifier) @constant)
+(state_transition from: (identifier) @constant)
+(state_transition to: (identifier) @constant)
+(state_action from: (identifier) @constant)
+(state_action to: (identifier) @constant)
+(state_action capability: (identifier) @function.call)
 
 ; --- Approval and its deciders (ADR-031, ADR-038) -----------------------------
 

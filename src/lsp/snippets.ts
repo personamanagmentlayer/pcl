@@ -131,7 +131,7 @@ export const PCL_SNIPPETS: SnippetDefinition[] = [
     label: 'settings',
     detail: 'Add model settings',
     documentation:
-      'The model class and sampling settings the runtime applies. The host maps a tier to a model (createRuntime({ tierModels })); a `model:` property is refused (E_SEMANTIC_138).',
+      'The model class and sampling settings the runtime applies. The host maps a tier to a model (createRuntime({ tierModels })); to pin the id itself, write `model: "…"` instead of `tier` — never both (E_SEMANTIC_162).',
     snippet: `tier: \${1|${PERSONA_TIERS.join(',')}|}
 temperature: \${2:0.7}
 max_tokens: \${3:2000}`,

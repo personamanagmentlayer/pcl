@@ -39,8 +39,11 @@ import {
 import { AnthropicProvider } from '../../../src/runtime/providers/anthropic';
 import { AzureOpenAIProvider } from '../../../src/runtime/providers/azure';
 import { BedrockProvider } from '../../../src/runtime/providers/bedrock';
+import { CohereProvider } from '../../../src/runtime/providers/cohere';
 import { DeepSeekProvider } from '../../../src/runtime/providers/deepseek';
 import { GeminiProvider } from '../../../src/runtime/providers/gemini';
+import { GroqProvider } from '../../../src/runtime/providers/groq';
+import { MistralProvider } from '../../../src/runtime/providers/mistral';
 import { MockProvider } from '../../../src/runtime/providers/mock';
 import { OllamaProvider } from '../../../src/runtime/providers/ollama';
 import { OpenAIProvider } from '../../../src/runtime/providers/openai';
@@ -55,6 +58,8 @@ function shippedProviders(): readonly AIProvider[] {
     new BedrockProvider({ region: 'eu-west-1' }),
     new DeepSeekProvider({ apiKey: KEY }),
     new GeminiProvider({ apiKey: KEY }),
+    new MistralProvider({ apiKey: KEY }),
+    new CohereProvider({ apiKey: KEY }),
     new MockProvider(),
   ];
 }
@@ -68,6 +73,7 @@ function unconstrainedProviders(): readonly AIProvider[] {
       deployment: 'any',
     }),
     new OllamaProvider({}),
+    new GroqProvider({ apiKey: KEY }),
   ];
 }
 
@@ -124,7 +130,7 @@ describe('the model namespaces of the shipped providers do not overlap', () => {
 
   it('declares a namespace for every shipped provider', () => {
     // A provider added without one is unchecked, and silence is how that would
-    // ship. The two unconstrained ones are named, with a reason each.
+    // ship. The unconstrained ones are named, with a reason each.
     for (const provider of shippedProviders()) {
       expect(
         provider.capabilities.modelNamespace?.kind,

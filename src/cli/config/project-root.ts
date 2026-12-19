@@ -64,6 +64,39 @@ export function findProjectRoot(from: string = process.cwd()): string | null {
   }
 }
 
+/** The root a project's code and texts are read from, or why there is none. */
+export type ManifestRoot =
+  | { readonly ok: true; readonly root: string }
+  /** No marker at all above `from`. */
+  | { readonly ok: false; readonly reason: 'none' }
+  /** The nearest marker is a `.pcl/` folder, with no `pcl.json` beside it. */
+  | {
+      readonly ok: false;
+      readonly reason: 'no-manifest';
+      readonly root: string;
+    };
+
+/**
+ * The project whose files PCL reads **and runs** — `fn` implementations,
+ * resource resolvers, included texts, SKILL.md, imports (ADR-066 R3): the
+ * nearest marked folder, which must hold a `pcl.json`.
+ *
+ * The nearest marker decides; there is no climb past it. A `.pcl/` folder
+ * alone may be a tool's, left in a parent, and taking it for a project would
+ * make the whole parent one — its `capabilities/` folder code PCL executes.
+ * So `proj/pcl.json` with `proj/sub/.pcl/` gives `proj/sub` for a file under
+ * `sub`, refused here (`no-manifest`), never `proj`. Local configuration and
+ * the registry keep {@link findProjectRoot}: nothing there is executed.
+ */
+export function findManifestRoot(from: string = process.cwd()): ManifestRoot {
+  const root = findProjectRoot(from);
+  if (root === null) return { ok: false, reason: 'none' };
+  if (!existsSync(join(root, 'pcl.json'))) {
+    return { ok: false, reason: 'no-manifest', root };
+  }
+  return { ok: true, root };
+}
+
 /**
  * The project's `pcl.json`, found from anywhere inside the project.
  *

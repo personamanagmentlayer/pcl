@@ -10,6 +10,7 @@
 import type { Express } from 'express';
 import request from 'supertest';
 import { HTTPRegistryServer } from '../../../src/http/server.js';
+import { memoryRegistry } from '../helpers/registry.js';
 
 let app: Express;
 let server: HTTPRegistryServer;
@@ -37,7 +38,10 @@ function authedPost(path: string) {
 }
 
 beforeAll(async () => {
-  server = new HTTPRegistryServer({ port: 0 });
+  server = new HTTPRegistryServer({
+    port: 0,
+    registry: await memoryRegistry(),
+  });
   app = server.getApp();
 
   const registered = await request(app).post('/api/v1/auth/register').send({
@@ -348,11 +352,16 @@ describe('version input', () => {
   });
 
   it('refuses a duplicate version with 409 and does not overwrite the first', async () => {
+    // Its own draft: no version of it is recorded yet.
+    const fresh = await authedPost('/api/v1/artifacts').send(
+      validArtifact('Duplicate Version Fixture')
+    );
+    expect(fresh.status).toBe(201);
+    const artifactId = fresh.body.data.id as string;
     const body = {
       version: '1.0.0',
       source: VALID_SOURCE,
       published: true,
-      metadata: { breaking: false, deprecated: false, changelog: 'first' },
     };
 
     const created = await authedPost(
@@ -378,7 +387,6 @@ describe('version input', () => {
       version: '2.0.0',
       source: VALID_SOURCE,
       published: true,
-      metadata: { breaking: true, deprecated: false, changelog: 'two' },
     });
 
     const response = await authedPost(
@@ -387,7 +395,6 @@ describe('version input', () => {
       version: '1.5.0',
       source: VALID_SOURCE,
       published: true,
-      metadata: { breaking: false, deprecated: false, changelog: 'back' },
     });
 
     expect(response.status).toBe(400);

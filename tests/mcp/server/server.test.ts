@@ -397,7 +397,7 @@ describe('tool registration', () => {
           description: 'd',
           inputSchema: {
             type: 'object',
-            properties: { list: { type: 'array' as never } },
+            properties: { list: { type: 'null' as never } },
           },
         },
         ok

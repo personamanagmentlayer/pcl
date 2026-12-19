@@ -544,9 +544,9 @@ describe('OllamaProvider', () => {
       expect(caps.functionCalling).toBe(false);
     });
 
-    it('should support JSON mode', () => {
+    it('declares no JSON mode: no request field can ask for it', () => {
       const caps = provider.getCapabilities();
-      expect(caps.jsonMode).toBe(true);
+      expect(caps.jsonMode).toBe(false);
     });
 
     it('should support temperature control', () => {

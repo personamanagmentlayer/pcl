@@ -88,6 +88,28 @@ avoids a collision or a silent loss:
   PostgreSQL backend, `registry init --pool-size <n>`. An option `registry
 init` would not use for the chosen backend (`--db` for PostgreSQL, `--host`
   for a JSON file) is refused rather than ignored.
+- **`pcl registry yank <id|slug>@<version> [--reason <text>]`** withdraws a
+  published version from new installs without erasing it (ADR-065);
+  `--unyank` withdraws the yank, and `--reason` with `--unyank` is refused.
+  The reason (at most 500 characters, no control characters) is shown to
+  whoever tries to install the version. A yanked version stays readable at
+  its number — `registry info` marks it `(yanked: <reason>)` — while
+  `registry list` and `registry search` leave out an artifact whose current
+  version is yanked unless `--include-yanked` is given. `pcl install` never
+  resolves a range to a yanked version and refuses one named exactly,
+  quoting the reason; a version `pcl-lock.json` already pins is still
+  installed, with a warning, and `pcl install --update` moves the lock to a
+  version that is not yanked.
+- **`pcl registry account list [-f <format>]`** lists the accounts the HTTP
+  server authenticates against — they live in the registry backend it serves
+  (ADR-065) — with no password hash. **`pcl registry account delete <id>
+[--reassign-to <id>] [--force]`** erases an account and its sessions for a
+  third party (the operator's side of an erasure request; `DELETE
+/api/v1/auth/me` is the user's own): the artifacts it owns move to the
+  `--reassign-to` account, and its editor and viewer grants are removed. An
+  account that owns artifacts is refused without `--reassign-to`, and nothing
+  changes. Named with an id whose account is already gone, it reassigns what
+  still names that id. It asks for confirmation unless `--force` is given.
 - **`pcl skill export <skill> --format claude-code|agentskills|pcl`** writes
   a skill in one of three formats, each with its own writer:
 
@@ -103,6 +125,227 @@ init` would not use for the chosen backend (`--db` for PostgreSQL, `--host`
   SKILL.md or a `.pcl` file declaring one skill, so each format reads back
   into the others; `tests/skills/skill-formats.test.ts` holds every writer to
   a golden file and every reader to a read → write → read fixed point.
+
+- **`pcl run --image <file>`** (repeatable, ADR-064) sends a PNG, JPEG or
+  WebP image with the workflow input to every persona and team the workflow
+  invokes — or, when the workflow declares
+  [`images: [ … ]`](./LANGUAGE.md#steps-handed-a-runs-images), only to the
+  steps it names — at most 20, 5 MiB each, the type read from the file's first
+  bytes, never its name. Every persona and team member that would be handed
+  them must have a provider that declares vision, or the run is refused
+  before its first step. A checkpoint keeps the images' digests only: `--resume` must be
+  given the same `--image` files, in the same order, or it is refused.
+  `pcl serve mcp --max-message-bytes <n>` (default 4 MiB) bounds one MCP
+  message, images included.
+
+- **`--provider <type>`** selects the provider `pcl run` builds for a file
+  with no `provider: "<name>"` declaration and no `providers { }` block, on
+  `pcl run`, `pcl cmd`, `pcl repl`, `pcl serve mcp` and `pcl serve http`.
+  `<type>` is one of the ten the command line constructs (ADR-051):
+  `anthropic`, `openai`, `gemini`, `mistral`, `deepseek`, `groq`, `cohere`,
+  `azure`, `bedrock`, `ollama`. Left unset, it is detected as `anthropic` or
+  `openai` from whichever of `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` is set —
+  the only two types ever auto-detected, so a `GOOGLE_API_KEY` or
+  `AWS_REGION` set for an unrelated tool never silently decides which vendor
+  a run is billed to. Credentials are never read from `--provider` or any
+  other argument, only from the environment, each type's own variables
+  (`PROVIDER_ENVIRONMENT` in `src/cli/commands/run.ts`; the canonical list is
+  `.env.example`):
+
+  | Type        | Required                                                                   | Optional                   |
+  | ----------- | -------------------------------------------------------------------------- | -------------------------- |
+  | `anthropic` | `ANTHROPIC_API_KEY`                                                        | —                          |
+  | `openai`    | `OPENAI_API_KEY`                                                           | —                          |
+  | `gemini`    | `GOOGLE_API_KEY`                                                           | —                          |
+  | `mistral`   | `MISTRAL_API_KEY`                                                          | —                          |
+  | `deepseek`  | `DEEPSEEK_API_KEY`                                                         | —                          |
+  | `groq`      | `GROQ_API_KEY`                                                             | —                          |
+  | `cohere`    | `COHERE_API_KEY`                                                           | —                          |
+  | `azure`     | `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_RESOURCE`, `AZURE_OPENAI_DEPLOYMENT` | `AZURE_OPENAI_API_VERSION` |
+  | `bedrock`   | `AWS_REGION`                                                               | —                          |
+  | `ollama`    | —                                                                          | `OLLAMA_BASE_URL`          |
+
+  `bedrock` requires only the region: credentials come from the AWS SDK's own
+  default chain (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, a profile, SSO
+  or an instance role), never from a variable this command reads itself —
+  and because `BedrockProvider` builds a stock AWS SDK v3
+  `BedrockRuntimeClient`, that same SDK also honors `AWS_ENDPOINT_URL` (or
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`) when set, redirecting Bedrock calls to
+  another endpoint (a VPC endpoint, a local test double) with no PCL code
+  involved. A missing required variable refuses the run naming it, never the
+  provider's error text.
+
+- **`--provider-name <name>=<type>`** registers a provider a file names —
+  `provider: "claude"`, or a name in a `providers { }` block — on the same
+  five commands as `--provider`. It is repeatable, `<type>` is the same list
+  of ten, its environment is read exactly as above, and it refuses what the
+  REPL's `.provider` refuses: a type whose required variables are not set, a
+  name given twice. Without it, a file naming its provider is refused at
+  load: `pcl run team.pcl --provider-name claude=anthropic`.
+- **`--verifiers <id>=builtin[:<args>]|<path>`** registers a verifier a
+  `gate(...)` step or a persona's `verify { }` block binds, on `pcl run`, `pcl
+cmd`, `pcl repl` (and its `.verifier <id> builtin[:<args>]`), `pcl serve
+mcp` and `pcl serve http`. It is repeatable and the entries merge into one
+  registry; `<id>=builtin` registers one of PCL's reference verifiers
+  (`output.no-secrets`, `output.tool-allowlist`) with no configuration file,
+  and anything else is a path to a JSON allowlist of `process`/`container`
+  verifiers. See the [governed execution
+  guide](../guides/GOVERNED-EXECUTION.md#running-from-the-command-line).
+- **`pcl serve http --program <file>`** mounts `POST /api/v1/execute`
+  (ADR-049) over that file, for the one `executor` account, over the targets
+  `--allow <kind>:<name>` lists, within `--server-token-budget` and
+  `--invocation-token-budget`, journalled in `--audit <dir>`. The bounds are
+  `--caller-token-budget`, `--caller-budget-window`, `--caller-rate`,
+  `--timeout`, `--max-concurrent` and `--max-concurrent-per-caller`.
+  `--max-image-bytes <n>` opens images on the route (ADR-064) — the decoded
+  bytes every image of one call may take together — and `--max-images <n>`
+  bounds their count (default 20, refused without `--max-image-bytes`). Every
+  route option without `--program` is refused (exit 2), and so is a
+  `--program` missing what the route needs — named in one block:
+  `pcl serve http --program team.pcl --allow persona:Reviewer --audit audit --server-token-budget 200000 --invocation-token-budget 8000`.
+  See the [execution route guide](../guides/EXECUTE-ROUTE.md).
+- **`pcl serve http --backend <name>`** serves the registry backend
+  `pcl registry init` configured under that name — the default one without
+  the flag — so `/api/v1/artifacts` and `/api/v1/search` read and write
+  exactly what `pcl registry publish`, `list` and `install` do. A memory
+  backend belongs to one process, and a JSON-file backend configured with
+  `"autoSave": false` holds its file lock for as long as it is open, so the
+  CLI could not write while the server runs: both are refused with exit 2,
+  naming the fix. Who may read, change or delete an
+  artifact over HTTP is the registry's access list (owner, editors,
+  viewers): an artifact you may not read answers 404, one you may read but
+  not change answers 403.
+
+#### Learning offline: `pcl fit`, `pcl table diff`, `pcl experiment report`
+
+What a run verified can inform a later run — which provider routes a topic,
+how a team's members are weighted, how a measured confidence is read — only
+through a **pinned table** (ADR-067): a file learned offline, adopted by
+changing its digest in the `.pcl`, and read frozen at load. Nothing a run does
+changes what the next run decides. All three commands read
+`pcl.observation.v1` lines (JSON Lines): one line per decision, declared names
+and a verified outcome only — never a prompt, an answer or a caller.
+
+`outcome` is what the runtime checked: `pass` means the answer arrived and
+passed the persona's contract; `fail` means the provider failed or the
+contract refused the answer. It is **not** a quality score — nothing in PCL
+measures one — and every score below is the lower bound of the 95% Wilson
+interval of that pass rate, in basis points.
+
+- **`pcl fit --observations <file> --kind route|weights|calibration --subject
+<name> --out <table.json>`** writes a `pcl.table.v1` table and prints the
+  line to pin it with. The same observations, **in any order**, give the same
+  file byte for byte: the arithmetic is integer fixed point, every order is by
+  code unit, and the table's provenance names the lines read by a digest of
+  the sorted lines (not of the file's bytes).
+  - `--kind route --candidates a,b` — a persona's providers, in the order it
+    declares them: one order per topic whose candidates all reach
+    `--min-samples` (default 30), a `*` row for every other topic. A topic
+    without enough data gets no row; a `*` row without enough data keeps the
+    declared order. A provider observed but not listed is refused.
+  - `--kind weights --members a,b` — a team's members, from each member's
+    **own** outcome (never from being picked by the fusion, which the weights
+    decide). Weights sum to exactly 10 000 basis points, none below `--floor`
+    (default 5%; `2.5%` or a number of basis points). A member under
+    `--min-samples` refuses the fit, naming it and its count.
+  - `--kind calibration` — a monotone step function per provider from
+    measured confidences (isotonic regression over 100-basis-point buckets,
+    at most 64 steps). A provider under `--min-samples` is not calibrated, and
+    the command says so.
+  - Scripted `source: "eval"` lines are left out unless `--include-eval`.
+    Every line not used is counted, by reason, and printed.
+  - An existing `--out` is never replaced without `--force`, and a refit of a
+    weights table never lowers the floor of the table it replaces (without
+    `--floor`, the old floor is kept). Exit 0 written, 1 the data cannot
+    support the fit (nothing written), 2 usage or an unreadable file.
+- **`pcl table diff <before.json> <after.json>`** prints what the new table
+  decides differently — per topic, member or provider — with the counts and
+  bounds behind each change. Changing a pin is reviewed with it, not by
+  reading two digests. Both tables are checked as a run checks them.
+- **`pcl experiment report --observations <file> --experiment <name>`** prints,
+  per arm, the calls, the pass rate and its 95% Wilson interval, and mean
+  tokens rounded down when the lines carry them. A difference is
+  **established** only when two arms' intervals do not overlap and both reach
+  `--min-samples`; otherwise the report says none is established. No p-value,
+  and no arm is promoted: promoting one is an edit of the file. `--json`
+  prints the report as canonical JSON.
+
+These four commands, run on 80 member lines (and one broken line) and 200
+arm lines — `panel20.json` being the same fit with `--floor 20%` —
+
+```bash
+pcl fit --observations runs.jsonl --kind weights --subject Panel --members SecurityExpert,Auditor --floor 10% --out panel.json
+pcl fit --observations runs.jsonl --kind weights --subject Panel --members SecurityExpert,Auditor --min-samples 50 --out p2.json
+pcl table diff panel.json panel20.json
+pcl experiment report --observations arms.jsonl --experiment Onboarding
+```
+
+printed, in order:
+
+```text
+80 observation(s) used, 1 skipped (not-json: 1) — sha256:2dce0459c142b0de8a151ccbfd64e197e9b72ed49c9151ae0e686d45b81d7f18
+✓ weights table for Panel written to panel.json
+  sha256: b7a65348d2c904e284e41586d8326dad892bdee94133dd31686decf205de0870
+  pin it: table("./panel.json", sha256: "b7a65348d2c904e284e41586d8326dad892bdee94133dd31686decf205de0870")
+  The path is relative to this directory: write it relative to the .pcl that pins it.
+
+80 observation(s) used, 1 skipped (not-json: 1) — sha256:2dce0459c142b0de8a151ccbfd64e197e9b72ed49c9151ae0e686d45b81d7f18
+Error: member "SecurityExpert" has 40 observation(s), and a weight is fitted from at least 50: record more runs, or lower --min-samples knowingly
+
+floor: 10.00% → 20.00%
+weight Auditor: 35.11% → 38.83%
+weight SecurityExpert: 64.89% → 61.17%
+
+Experiment Onboarding — 200 observation(s) used, 0 skipped (sha256:15ac20fe4f3d80b12a05f3cb691fba68c93205b14476f5d2fbbd6aeb7087d60f)
+  control: 100 call(s), 50 passed — pass rate 50.00%, 95% interval [40.38%, 59.62%]; 120 tokens per call, rounded down, over 100 call(s)
+  treatment: 100 call(s), 95 passed — pass rate 95.00%, 95% interval [88.82%, 97.85%]; 120 tokens per call, rounded down, over 100 call(s)
+  control vs treatment: difference established — treatment passes more (intervals do not overlap)
+```
+
+#### Publishing and installing pinned tables
+
+A file that pins a table is published with it (ADR-067 D12): the registry
+carries each pinned table as one of the version's `files`
+([bounds](../api/REGISTRY-SYSTEM.md#files-an-artifact-carries-adr-067-d12)).
+
+- **`pcl registry create <file> --publish`** reads every table the file pins
+  from its project — with the same reader as `pcl check`: confined to the
+  project, at most 256 KiB, no hidden or ignored file, no secret — checks each
+  against its pin and its kind, and records it with the version at its path
+  relative to the `.pcl` (`./policies/../policies/route.json` is recorded as
+  `policies/route.json`). Refused, with nothing recorded: a table that cannot
+  be read or does not match its pin (refused by the check, as `pcl check`
+  refuses it), a table above the `.pcl`'s folder (`E_SEMANTIC_192`: a package
+  holds nothing outside its own folder — move the table beside or under the
+  `.pcl`), more than 16 tables or 1 MiB. A `const … from` text is still
+  refused: the registry carries tables, not prose.
+- **`pcl install`** writes each table of the installed version under
+  `pcl_modules/<name>/<path>`, before the `.pcl`, after checking — before
+  anything is written — that every table the source pins is carried
+  (`E_SEMANTIC_191` otherwise), that each text has the SHA-256 its pin names
+  (`E_SEMANTIC_193`, naming both digests, never the text) and is a table of
+  its kind (`E_SEMANTIC_194`), that no carried file is pinned by nothing, and
+  that no path leaves the package folder, links included (`E_SEMANTIC_192`).
+  The pin is in the source and `pcl-lock.json`'s integrity covers the source,
+  so a locked install covers its tables too. The installed program re-checks
+  every pin when it is loaded.
+- **`.gitignore` and an installed table.** `pcl init` writes `pcl_modules/`
+  into `.gitignore`. For a **pinned table** read by a `.pcl` whose own
+  project is an installed package — its folder's parent is named exactly
+  `pcl_modules`, and both the package and the project above hold a
+  `pcl.json` — the `.gitignore` is judged from the package down: its SHA-256
+  pin, checked on the text read, is what makes the table reproducible. That
+  is the one exemption. A text (`const X from`) is never exempt; a persona of
+  your own project still never reads under `pcl_modules/` (`E_SEMANTIC_192`,
+  third-party code); a link out of the package, a hidden place and a
+  `.gitignore` inside the package still refuse the table; a table that is not
+  the pinned one is `E_SEMANTIC_193`. The install writes nothing through a
+  link already at an install path.
+
+```bash
+pcl registry create summarizer.pcl --publish
+pcl install
+```
 
 ### Prefixes
 
@@ -285,8 +528,28 @@ An inline pipeline is read by the real parser, not by a second dialect of `->`.
 `on_stream` come from the file; a snapshot that could put back a different
 `verify` block would let a session edit a file. Memory, statistics and
 cognitive settings are restored; teams are not (their configuration comes from
-their declaration), and a workflow run is not resumable from a record of where
-it was.
+their declaration).
+
+**A workflow run is resumed from its checkpoint** when the host keeps them
+(`RuntimeConfig.checkpoints`, off by default — a checkpoint holds the run's
+input and its steps' outputs). `snapshot load`, `session load` and `import`
+resume each run the snapshot recorded; `snapshot list` also lists the
+unfinished runs of the checkpoint store, `snapshot load <run id>` resumes one
+that no snapshot recorded (a process that crashed), and
+`snapshot delete <run id>` erases its checkpoint. A step the run completed
+answers from its recorded output — no model call, no capability, no hook —
+and the run carries on from the first step it did not complete.
+
+The resume is **refused before anything is restored or run** when a step the
+run started and never completed can reach an effect outside PCL — a declared
+capability, a bound `@onMessage`/`@onComplete`/`@onError` hook, a team's
+hooks, the workflow's `on_failure: escalate(P)` persona, or the workflow's
+`@onStep`/`@onRetry` hook: running it again could write a file or call a
+service a second time. The refusal names the step and the cause; check
+whether the effect happened, erase the checkpoint and run the workflow again.
+It is also refused when the loaded program is not the one the run executed.
+A run with nothing to resume — completed, still running, no checkpoint — is
+reported, never silently skipped.
 
 `export` and `import` accept a path **inside the working directory** only.
 
@@ -340,6 +603,16 @@ default and this variant's member — a line per parameter a descendant fixed,
 and a `variants:` line listing every instance. `diff` and `debug inspect`
 read the same variant; `test mock` answers every variant from the script.
 
+A template (ADR-044) has no instance of its own. `explain Concierge` states
+it — status `applied` — as its **family**: the intent with each slot shown as
+a typed, bounded hole (`⟨customer: Name, ≤ 48 chars, ≤ 8 words⟩`), a `slot:`
+line per slot, its risk level, and what is decided at compile time (the shape
+and bound of every prompt of the family, and every permission) and what is not
+(the exact words the host places in each hole). No agent's value appears. An
+agent is explained as any persona, with an `agent of:` line naming its
+template. No command instantiates or retires an agent: the host's code does,
+with `runtime.instantiate` and `runtime.retire`.
+
 ### Approvals and the session
 
 No command decides an approval, and none can make an agent decider allowed:
@@ -351,6 +624,7 @@ provides:
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | --------------------------------------------- |
 | `pcl run`                | asked at the terminal, for a role you declared with `--approver-role <role>` (repeatable, self-attested)                                                         | asked at the terminal, **no `--approver-role` needed** | decided by `P`, with `--allow-agent-approval` |
 | `pcl repl`, `pcl cmd`    | asked at the terminal, for a role declared with `--approver-role <role>` — in the REPL, at its own prompt, which pauses command input until the decision is made | asked at the terminal, no `--approver-role` needed     | decided by `P`, with `--allow-agent-approval` |
+| `pcl serve mcp`          | with `--approve-via-client` only: asked of the MCP client's user through `elicitation/create`, for a role declared with `--approver-role <role>`                 | the same, no `--approver-role` needed                  | decided by `P`, with `--allow-agent-approval` |
 | a host (`createRuntime`) | its `approvals` approver                                                                                                                                         | its `approvals` approver, with `role: null`            | `allowAgentApproval: true`                    |
 
 The terminal approver needs an interactive terminal and `PCL_AUDIT_SALT`;
@@ -358,7 +632,18 @@ without either there is none, and a program declaring an approval is refused
 when it is loaded, with a note saying why. The roles are self-attested and
 fixed when the session starts: nothing typed at the prompt adds one.
 
-`--audit <dir>` (all three commands) writes the
+`pcl serve mcp` speaks the protocol on stdio, so no terminal is left to ask
+on. With `--approve-via-client` it puts each approval to the client's user as
+an MCP elicitation (protocol revision 2025-06-18), under the terminal
+approver's rules: `PCL_AUDIT_SALT` required, roles self-attested and fixed at
+start, a role nobody declared refused without a question, only an explicit
+**Approve** approves — a decline, a dismissal, a malformed answer, a timeout,
+or a client that did not declare elicitation all refuse. It trusts the client
+to show the question to a human and not to its model, which PCL cannot check:
+that is why it is opt-in, and why the decision is recorded as self-attested.
+
+`--audit <dir>` (`pcl run`, `pcl repl`, `pcl cmd`, `pcl serve mcp`, `pcl
+eval`) writes the
 [sealed audit log](../guides/AUDIT-LOG.md) there, created or continued: the
 session's declaration — the approver's pseudonym, the roles and
 `attestation: "self"` — once, before anything runs, then every decision as
@@ -428,6 +713,14 @@ resolved over the network by `pcl install`; this command makes no network call.
 
 `test mock` replaces the **provider**, never the contract: a mocked persona
 still runs its `verify` block, so mocking cannot slip past a control.
+
+`test run`, `test benchmark` and `test watch` replay a suite with the proofs
+the session's host gave its runtime — `--signatures`, `--trusted-signer`,
+`--require-hybrid`, `--audit` — so a `risk: critical` case needs exactly
+what a real run of the session needs, and fails without them. An approval
+in a replay is decided by the suite's scripted `approvals`, journalled as
+`decider: "scripted"` — a fixture, never a human; no other runtime accepts
+one ([governed execution guide](../guides/GOVERNED-EXECUTION.md#evaluating-workflows-offline)).
 
 A benchmark measures PCL — parsing, analysis, orchestration, verification —
 because the provider is scripted. It is not a measure of a model.
@@ -514,7 +807,7 @@ Operators: `==` (or `=`), `!=` (or `<>`), `<`, `<=`, `>`, `>=`, `in [..]` (or
 | Table            | Columns                                                                                                                                                                           |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `personas`       | **name**, active, intent, tone, depth, verbosity, output, language, context, tier, model, verified, contracts, constraints, skills, tags, messages, tokens, activations, provider |
-| `teams`          | **name**, members, memberNames, primary, merge, quorum, topic, requests, conflicts                                                                                                |
+| `teams`          | **name**, members, memberNames, primary, primarySource, merge, quorum, topic, requests, conflicts                                                                                 |
 | `team_members`   | team, persona, position, primary, weight                                                                                                                                          |
 | `workflows`      | **name**, declarations, running                                                                                                                                                   |
 | `runs`           | **id**, workflow, status, paused, heldBy, step, stepName, stepStatus — the workflow runs in progress                                                                              |
@@ -717,6 +1010,39 @@ Two refuse, and each names why:
   ([migration guide](../guides/SIGNATURE-MIGRATION.md)). `security verify`
   answers here.
 
+What `pcl sign` wrote reaches a runtime at the shell, never from a session
+line: `pcl run`, `pcl eval`, `pcl repl`, `pcl cmd`, `pcl serve mcp` and `pcl
+serve http --program` take `--signatures <file.sig>` and `--trusted-signer
+<label>=<public-key.pem>` (both repeatable; give the label twice for both
+halves of a hybrid pair), and `--require-hybrid`:
+
+```bash
+pcl run settle.pcl --audit audit --signatures settle.pcl.sig --trusted-signer release=release.ed25519.pub
+```
+
+Given, they turn verification on for **every** persona the program loads — a
+`.load`, a `--watch` reload and a hot swap included — and a persona that is
+unsigned, edited after signing or signed by an untrusted key is refused at
+load (exit 2). A `risk: critical` persona never loads without them
+([E_SEMANTIC_091](ERROR-CODES.md#e_semantic_091-risk-requirement-unmet)). A
+private key given to `--trusted-signer` is refused: a run holds public keys
+only. A level from `high` up also needs an audit log at load: give `--audit
+
+<dir>` as well, on every one of these commands. `pcl eval` gets no exemption
+for being offline: a `critical` case replays only with the same proofs.
+
+**`--signatures` and `--signature` are two options, on purpose.**
+
+| Option                | Commands                                                | Takes                                                                                                          |
+| --------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--signatures <file>` | `run`, `eval`, `repl`, `cmd`, `serve mcp`, `serve http` | every signature file the program needs, **repeatable** — a program spread over imports has one `.sig` per file |
+| `--signature <file>`  | `verify`, `sign --migrate`                              | the one signature file of the one file being checked or migrated, given once; `<file>.sig` when left out       |
+
+The plural loads signatures into a runtime and needs `--trusted-signer`; the
+singular names the file a signing command reads, with keys given as
+`--key-ed25519` / `--key-ml-dsa-65`. A command given the other spelling
+refuses it (exit 2) and names its own options.
+
 `security encrypt` and `decrypt` were **removed** on 2026-09-30 rather than left
 refusing. A persona carries no secret material — secrets come from the host,
 never from the file, and `security scan` exists to catch any that slip in — so
@@ -764,3 +1090,4 @@ must not be how the process runs out of memory.
 - `docs/reference/LANGUAGE.md` — the declarative language
 - `docs/reference/ERROR-CODES.md` — diagnostics, including `E_SEMANTIC_026`
 - `docs/guides/GOVERNED-EXECUTION.md` — gates, verifiers and contracts
+- `docs/guides/EXECUTE-ROUTE.md` — `pcl serve http --program`, the execution route

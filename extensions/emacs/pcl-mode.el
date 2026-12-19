@@ -105,8 +105,10 @@ highlighted so a legacy body remains readable while the server reports it.")
   '("capability" "router" "capabilities" "verify" "providers" "gates" "rules"
     "on_violation" "on_stream" "on_failure" "when" "description"
     "instructions" "items" "category" "examples" "tools" "dependencies"
-    "gate" "access" "audit_values" "subject" "request" "route" "memory"
-    "share" "cache" "approval" "role" "agent" "requester")
+    "gate" "access" "audit_values" "subject" "request" "images" "route" "memory"
+    "share" "retrieval" "cache" "approval" "role" "agent" "requester" "state_machine"
+    "initial" "max_transitions" "states" "transitions" "on_transition" "run"
+    "outcomes" "arms" "assign_by" "seed" "calibration" "on_low_confidence" "table")
   "Words the lexer does not reserve but the parser gives a meaning.
 They are highlighted only where they open a block or name a member, so a
 file that uses one as an ordinary identifier is not repainted.")
@@ -116,8 +118,8 @@ file that uses one as an ordinary identifier is not repainted.")
   "Words of an `access { }' block that no other construct uses.")
 
 (defconst pcl-mode-named-declarations
-  '("persona" "team" "workflow" "skill" "capability" "router" "interface"
-    "enum" "type" "fn" "module")
+  '("persona" "team" "workflow" "skill" "capability" "router" "state_machine"
+    "interface" "enum" "type" "fn" "module")
   "Declaration words that are followed by the name they declare.")
 
 ;;;; Syntax
@@ -227,7 +229,8 @@ colours it correctly unless its text contains a double quote.")
            1))
    '(("Personas" . "persona") ("Teams" . "team") ("Workflows" . "workflow")
      ("Skills" . "skill") ("Capabilities" . "capability")
-     ("Routers" . "router") ("Interfaces" . "interface") ("Enums" . "enum")
+     ("Routers" . "router") ("State machines" . "state_machine")
+     ("Interfaces" . "interface") ("Enums" . "enum")
      ("Types" . "type") ("Functions" . "fn")))
   "Imenu index: one section per kind of declaration.")
 

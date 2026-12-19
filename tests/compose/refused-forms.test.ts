@@ -22,7 +22,6 @@ import {
   collectGenerationContext,
   generate,
   generatePrompt,
-  generateTeamPrompt,
 } from '../../src/codegen';
 import {
   decoratorRefusal,
@@ -291,13 +290,6 @@ describe('every consumer past the analyzer fails closed', () => {
           (s as AST.PersonaDeclaration).id.name === 'Outer'
       ) as AST.PersonaDeclaration;
       expect(() => generatePrompt(persona)).toThrow(code);
-      expect(() =>
-        generateTeamPrompt(
-          programOf('team T { members: [Outer] }')
-            .statements[0] as AST.TeamDeclaration,
-          new Map([['Outer', persona]])
-        )
-      ).toThrow(code);
     }
   );
 

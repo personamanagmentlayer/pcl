@@ -299,18 +299,9 @@ describe('Parser Complex Structures', () => {
       expect(diagnosticsOf(result)).toEqual([
         {
           code: 'E_PARSE_001',
-          at: '3:29',
-          message: 'Expected property name at 3:29',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '6:13',
-          message: 'Unexpected token: ARROW at 6:13',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '8:7',
-          message: 'Unexpected token: RBRACE at 8:7',
+          at: '3:23',
+          message:
+            '"3 times" puts the bound before the body: a loop is written loop <steps> times 3, and a { } block is not a step at 3:23',
         },
       ]);
     });
@@ -331,11 +322,6 @@ describe('Parser Complex Structures', () => {
           at: '3:25',
           message:
             'Unexpected identifier "item" in workflow body: expected a property with a value at 3:25',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '6:7',
-          message: 'Unexpected token: RBRACE at 6:7',
         },
       ]);
     });
@@ -358,21 +344,6 @@ describe('Parser Complex Structures', () => {
           at: '3:37',
           message:
             'Unexpected identifier "condition" in workflow body: expected a property with a value at 3:37',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '4:21',
-          message: 'Expected "{" at 4:21',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '5:26',
-          message: 'Expected "{" at 5:26',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '8:7',
-          message: 'Unexpected token: RBRACE at 8:7',
         },
       ]);
     });
@@ -402,10 +373,33 @@ describe('Parser Complex Structures', () => {
           at: '6:19',
           message: 'Expected "/" in quorum expression at 6:19',
         },
+        // Read past the quorum now, the body's other faults are reported.
         {
           code: 'E_PARSE_001',
-          at: '13:7',
-          message: 'Unexpected token: RBRACE at 13:7',
+          at: '7:19',
+          message: 'Expected identifier at 7:19',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '10:9',
+          message:
+            '@onActivate names the capability it triggers, e.g. @onActivate(notify) at 10:9',
+        },
+        // A team body has no `fn` member: it is read as properties.
+        {
+          code: 'E_PARSE_003',
+          at: '10:9',
+          message: 'Property "fn" has no value at 10:9',
+        },
+        {
+          code: 'E_PARSE_003',
+          at: '10:12',
+          message: 'Property "init" has no value at 10:12',
+        },
+        {
+          code: 'E_PARSE_001',
+          at: '10:16',
+          message: 'Expected property name at 10:16',
         },
       ]);
     });
@@ -427,11 +421,6 @@ describe('Parser Complex Structures', () => {
           code: 'E_PARSE_001',
           at: '4:25',
           message: 'Expected property name at 4:25',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '8:7',
-          message: 'Unexpected token: RBRACE at 8:7',
         },
       ]);
     });
@@ -591,8 +580,9 @@ describe('Parser Complex Structures', () => {
         },
         {
           code: 'E_PARSE_001',
-          at: '7:7',
-          message: 'Unexpected token: RBRACE at 7:7',
+          at: '5:19',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:19',
         },
       ]);
     });
@@ -617,8 +607,9 @@ describe('Parser Complex Structures', () => {
         },
         {
           code: 'E_PARSE_001',
-          at: '7:7',
-          message: 'Unexpected token: RBRACE at 7:7',
+          at: '5:15',
+          message:
+            'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 5:15',
         },
       ]);
     });
@@ -693,11 +684,6 @@ describe('Parser Complex Structures', () => {
           at: '2:22',
           message: 'Expected "{" at 2:22',
         },
-        {
-          code: 'E_PARSE_001',
-          at: '5:7',
-          message: 'Unexpected token: RBRACE at 5:7',
-        },
       ]);
     });
   });
@@ -723,16 +709,6 @@ describe('Parser Complex Structures', () => {
           code: 'E_PARSE_001',
           at: '7:19',
           message: 'Expected "]" at 7:19',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '10:9',
-          message: 'Unexpected token: RBRACE at 10:9',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '11:7',
-          message: 'Unexpected token: RBRACE at 11:7',
         },
       ]);
     });
@@ -816,28 +792,16 @@ describe('Parser Complex Structures', () => {
       const parser = new Parser(input);
       const result = parser.parse();
 
-      expect(diagnosticsOf(result)).toEqual([
-        {
-          code: 'E_PARSE_001',
-          at: '9:13',
-          message: 'Unexpected token: KEYWORD at 9:13',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '10:13',
-          message: 'Unexpected token: KEYWORD at 10:13',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '13:9',
-          message: 'Unexpected token: RBRACE at 13:9',
-        },
-        {
-          code: 'E_PARSE_001',
-          at: '14:7',
-          message: 'Unexpected token: RBRACE at 14:7',
-        },
-      ]);
+      // The `try` is refused whole, so its blocks are not read: `fallback`, a
+      // keyword, no longer turns the refusal into an unexpected-token error
+      // inside the second `catch`. The fn body is refused by the analyzer.
+      expect(diagnosticsOf(result)).toEqual([]);
+      if (!result.ok) throw new Error('parse() is expected to return Ok');
+      const analysis = analyze(result.value.program);
+      if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+      expect(analysis.value.errors.map((e) => e.code)).toContain(
+        'E_SEMANTIC_060'
+      );
     });
   });
 });

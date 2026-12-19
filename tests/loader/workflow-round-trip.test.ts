@@ -18,7 +18,12 @@
  * through this same reader (proven below).
  */
 
-import { generateJSON, generateYAML } from '../../src/codegen';
+import {
+  generateJSON,
+  generateMarkdown,
+  generateTypeScript,
+  generateYAML,
+} from '../../src/codegen';
 import { parseSource, unwritableWorkflowMembers } from '../../src/loader';
 import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
@@ -48,6 +53,7 @@ workflow Full {
   gates { tests: "typescript.test" }
   on_failure: escalate(Debugger, 2)
   request { topic: "404", tags: ["eu", "refund"], priority: high }
+  images: [A, Inner, Safe, Debugger]
   steps: A -> (B || C) -> merge(vote) -> (A | B) -> gate(tests)
     -> route(Support) -> (A <->(3) B) -> (A ~> B) -> (A >>> Pair)
     -> merge(append) -> Inner :: C
@@ -125,6 +131,61 @@ describe.each([
     expect(first).not.toContain('Unknown');
     expect(first).toContain('{ text: String, n?: Int, pair: [String, Int] }');
     expect(first).toContain('(String | Int)');
+  });
+});
+
+describe('images: [ … ] survives the trip (ADR-064 A1)', () => {
+  it('is written by JSON and YAML, read back, and printed by TypeScript and Markdown', () => {
+    const source = program(EVERYTHING);
+    const json = JSON.parse(generateJSON(source)) as {
+      workflows: Record<string, { images?: unknown }>;
+    };
+    expect(json.workflows.Full!.images).toEqual([
+      'A',
+      'Inner',
+      'Safe',
+      'Debugger',
+    ]);
+    expect(json.workflows.Plain!.images).toBeUndefined();
+    expect(generateYAML(source)).toContain(
+      'images: ["A", "Inner", "Safe", "Debugger"]'
+    );
+
+    for (const [text, format] of [
+      [generateJSON(source), 'json'],
+      [generateYAML(source), 'yaml'],
+    ] as const) {
+      const member = workflowOf(
+        reread(text, format).program,
+        'Full'
+      ).body.members.find(
+        (m): m is AST.WorkflowImagesDeclaration =>
+          m.kind === 'WorkflowImagesDeclaration'
+      );
+      expect(
+        member?.recipients.map((r) => r.ref.type === 'id' && r.ref.id.name)
+      ).toEqual(['A', 'Inner', 'Safe', 'Debugger']);
+    }
+
+    expect(generateTypeScript(source)).toContain(
+      'images: ["A","Inner","Safe","Debugger"],'
+    );
+    expect(generateMarkdown(source)).toContain(
+      '**Images:** handed only to `A`, `Inner`, `Safe`, `Debugger` _(every other step is sent none)_'
+    );
+  });
+
+  it('refuses a document images that is not a list of references', () => {
+    const read = reread(
+      JSON.stringify({
+        personas: { A: { intent: 'a' } },
+        workflows: { W: { steps: { type: 'persona', ref: 'A' }, images: 'A' } },
+      }),
+      'json'
+    );
+    expect(read.errors.map((e) => e.message.split('\n')[0])).toContainEqual(
+      '"images" must be a list of the steps handed the run\'s images'
+    );
   });
 });
 

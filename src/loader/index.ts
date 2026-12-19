@@ -32,6 +32,8 @@ import { buildEnum, buildTypeAlias } from './type-builder';
 import { buildSkill } from './skill-builder';
 import { buildTeam } from './team-builder';
 import { buildRouter } from './router-builder';
+import { buildExperiment } from './experiment-builder';
+import { buildStateMachine } from './state-machine-builder';
 import { buildWorkflow } from './workflow-builder';
 import { readConstants } from './named-value-builder';
 import { qualifiedModuleRefusal } from '../compose/refused-forms';
@@ -84,7 +86,9 @@ const PROGRAM_KEYS = new Set([
   'capabilities',
   'teams',
   'routers',
+  'experiments',
   'workflows',
+  'state_machines',
   'skills',
   'modules',
   'version',
@@ -279,6 +283,18 @@ function readProgram(
     if (built.router) statements.push(built.router);
   }
 
+  // Experiments beside the routers (ADR-067 D6): a router may target one,
+  // and resolution does not depend on the order.
+  for (const item of mappings(
+    section(map, 'experiments'),
+    'experiments',
+    errors
+  )) {
+    const built = buildExperiment(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.experiment) statements.push(built.experiment);
+  }
+
   // Workflows after the personas and teams their steps name. `workflows` was
   // in PROGRAM_KEYS and read by nothing: an export re-imported without a
   // single workflow, and said nothing.
@@ -286,6 +302,19 @@ function readProgram(
     const built = buildWorkflow(item.key, item.value, item.keySpan);
     errors.push(...built.errors);
     if (built.workflow) statements.push(built.workflow);
+  }
+
+  // State machines last: their states run the personas and workflows above
+  // (ADR-054 D10). Resolution does not depend on the order; the order fixes
+  // the AST a document reads as, so a read → write → read is a fixed point.
+  for (const item of mappings(
+    section(map, 'state_machines'),
+    'state_machines',
+    errors
+  )) {
+    const built = buildStateMachine(item.key, item.value, item.keySpan);
+    errors.push(...built.errors);
+    if (built.machine) statements.push(built.machine);
   }
 
   return statements;

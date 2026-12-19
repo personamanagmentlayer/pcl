@@ -31,11 +31,23 @@
  * as an unmapped `tier`. A rule that silently skipped an unmeasured provider
  * would route by "who happens to have data".
  *
+ * **A pinned table** (`route: table("…", sha256: "…")`, ADR-067 D4) is the
+ * fourth rule: an order per request topic, fitted offline by `pcl fit` from
+ * what earlier runs verified, pinned in the file. The choice is still a pure
+ * function — of the request's topic and a table that cannot change under the
+ * run — so two runs of one file, against one table, route alike.
+ *
+ * The choice travels **with the answer** (`GenerationResponse.route`), never
+ * on the route: a route kept the last choice in a field, which two requests
+ * in flight would have overwritten for each other, and nothing read it.
+ *
  * @module @pcl/runtime/providers/declared-route
  */
 
 import type * as AST from '../../ast';
+import { routeOrder, type RouteTable } from '../../compose/pinned-table';
 import { PROVIDER_ROUTES, type ProviderRoute } from '../../types';
+import { PLANNED_CALLS, type MultiCallProvider } from '../token-budget';
 import { WorkflowConfigurationError } from '../workflow/errors';
 import type {
   AIProvider,
@@ -132,18 +144,46 @@ export function assertRoutable(
   );
 }
 
-/** What a route reports after answering, for the run record (ADR-011 D11). */
-export interface RouteOutcome {
-  readonly route: ProviderRoute;
-  readonly provider: string;
-  /** The score that won, so a reader can check the decision. */
-  readonly score: number;
-  /** Every candidate and its score, in declaration order. */
-  readonly considered: readonly {
-    readonly provider: string;
-    readonly score: number;
-  }[];
-}
+/** What a route reports with each answer, for the run record (ADR-011 D11). */
+export type RouteOutcome =
+  | {
+      readonly route: ProviderRoute;
+      readonly provider: string;
+      /** The score that won, so a reader can check the decision. */
+      readonly score: number;
+      /** Every candidate and its score, in declaration order. */
+      readonly considered: readonly {
+        readonly provider: string;
+        readonly score: number;
+      }[];
+    }
+  | {
+      readonly route: 'table';
+      /** The pinned table's path, as written. */
+      readonly table: string;
+      /** The persona the table was fitted for: the one that wrote the pin. */
+      readonly subject: string;
+      /** The row that decided: the request's topic, or `*`. */
+      readonly key: string;
+      readonly provider: string;
+      /** The row's whole order; the first answered. */
+      readonly order: readonly string[];
+    };
+
+/** The rule a declared route applies. */
+export type DeclaredRoute =
+  | {
+      readonly kind: 'rule';
+      readonly route: ProviderRoute;
+      readonly metrics: ReadonlyMap<string, ProviderMetrics>;
+    }
+  | {
+      readonly kind: 'table';
+      /** The path as written, for the outcome. */
+      readonly path: string;
+      /** Read and checked against its pin at load (`loadPinnedTable`). */
+      readonly table: RouteTable;
+    };
 
 /**
  * An `AIProvider` that chooses one of several by a declared rule.
@@ -152,82 +192,140 @@ export interface RouteOutcome {
  * any of them, so a capability only some have is one this provider cannot
  * promise. Same reasoning as a chain, and the same direction — narrowing only.
  */
-export class DeclaredRouteProvider implements AIProvider {
+export class DeclaredRouteProvider implements MultiCallProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities;
 
   private readonly candidates: readonly string[];
   private readonly members: ReadonlyMap<string, AIProvider>;
-  private readonly metrics: ReadonlyMap<string, ProviderMetrics>;
-  private readonly route: ProviderRoute;
-  private lastOutcome: RouteOutcome | null = null;
+  private readonly rule: DeclaredRoute;
 
   constructor(
-    route: ProviderRoute,
+    rule: DeclaredRoute,
     candidates: readonly string[],
     members: ReadonlyMap<string, AIProvider>,
-    metrics: ReadonlyMap<string, ProviderMetrics>,
     capabilities: ProviderCapabilities
   ) {
-    this.route = route;
+    this.rule = rule;
     this.candidates = candidates;
     this.members = members;
-    this.metrics = metrics;
     this.capabilities = capabilities;
-    this.name = `route:${route}(${candidates.join(', ')})`;
+    this.name =
+      rule.kind === 'rule'
+        ? `route:${rule.route}(${candidates.join(', ')})`
+        : `route:table(${candidates.join(', ')})`;
   }
 
-  /** The decision behind the last answer. Null before the first one. */
-  outcome(): RouteOutcome | null {
-    return this.lastOutcome;
+  async generateResponse(
+    request: GenerationRequest
+  ): Promise<GenerationResponse> {
+    const { provider, outcome } = this.pick(request);
+    const answer = await provider.generateResponse(request);
+    return { ...answer, route: outcome, answeredBy: outcome.provider };
   }
 
-  generateResponse(request: GenerationRequest): Promise<GenerationResponse> {
-    return this.pick().generateResponse(request);
-  }
-
-  streamResponse(request: GenerationRequest): AsyncIterable<GenerationChunk> {
-    return this.pick().streamResponse(request);
+  async *streamResponse(
+    request: GenerationRequest
+  ): AsyncIterable<GenerationChunk> {
+    const { provider, outcome } = this.pick(request);
+    for await (const chunk of provider.streamResponse(request)) {
+      yield chunk.done
+        ? { ...chunk, route: outcome, answeredBy: outcome.provider }
+        : chunk;
+    }
   }
 
   /**
-   * Token count of the provider the rule picks **now**.
-   *
-   * The rule is a function of the host's table, which does not change inside a
-   * request, so this is the tokenizer of the provider that will answer.
+   * The one call a route makes: to the candidate its rule picks **for this
+   * request**, so the token budget judges that candidate's own tokenizer and
+   * output ceiling, not the intersection's smaller one.
    */
-  countTokens(text: string): number {
-    return this.pick().countTokens(text);
+  [PLANNED_CALLS](request: GenerationRequest): readonly AIProvider[] {
+    return [this.pick(request).provider];
   }
 
-  private pick(): AIProvider {
-    const chosen = chooseByRoute(this.route, this.candidates, this.metrics);
-    const field = METRIC_OF[this.route].field;
-    this.lastOutcome = {
-      route: this.route,
-      provider: chosen,
-      score: this.metrics.get(chosen)![field]!,
-      considered: this.candidates.map((name) => ({
-        provider: name,
-        score: this.metrics.get(name)![field]!,
-      })),
+  /**
+   * Token count of the provider that will answer. A rule over the host's
+   * table picks the same one for every request; a pinned table picks by the
+   * request's topic, which a bare text does not carry — so the count is the
+   * largest of the candidates', the worst case a budget may refuse on.
+   */
+  countTokens(text: string): number {
+    if (this.rule.kind === 'rule') {
+      return this.chooseByRule(this.rule).provider.countTokens(text);
+    }
+    return Math.max(
+      ...this.candidates.map((name) => this.members.get(name)!.countTokens(text))
+    );
+  }
+
+  /**
+   * The choice this route makes for `request`, before any call: what an
+   * observation of a **failed** call is attributed to (ADR-067 D2) — a table
+   * learned from successes only would read every source as always passing.
+   * The same pure function the call itself takes.
+   */
+  decide(request: GenerationRequest): RouteOutcome {
+    return this.pick(request).outcome;
+  }
+
+  /** The source the rule picks for `request`, and why — a pure function. */
+  private pick(request: GenerationRequest): {
+    readonly provider: AIProvider;
+    readonly outcome: RouteOutcome;
+  } {
+    if (this.rule.kind === 'rule') return this.chooseByRule(this.rule);
+    const { key, order } = routeOrder(this.rule.table, request.metadata?.topic);
+    const chosen = order[0]!;
+    return {
+      provider: this.members.get(chosen)!,
+      outcome: {
+        route: 'table',
+        table: this.rule.path,
+        subject: this.rule.table.subject,
+        key,
+        provider: chosen,
+        order,
+      },
     };
-    return this.members.get(chosen)!;
+  }
+
+  private chooseByRule(
+    rule: Extract<DeclaredRoute, { readonly kind: 'rule' }>
+  ): { readonly provider: AIProvider; readonly outcome: RouteOutcome } {
+    const chosen = chooseByRoute(rule.route, this.candidates, rule.metrics);
+    const field = METRIC_OF[rule.route].field;
+    return {
+      provider: this.members.get(chosen)!,
+      outcome: {
+        route: rule.route,
+        provider: chosen,
+        score: rule.metrics.get(chosen)![field]!,
+        considered: this.candidates.map((name) => ({
+          provider: name,
+          score: rule.metrics.get(name)![field]!,
+        })),
+      },
+    };
   }
 }
 
-/** Reads `route:` off a block, refusing a word outside the vocabulary. */
+/**
+ * Reads `route:` off a block: a rule word, a pinned table, or null. A word
+ * outside the vocabulary is refused.
+ */
 export function routeOf(
   block: AST.PersonaProvidersDeclaration
-): ProviderRoute | null {
+): ProviderRoute | AST.PinnedTableReference | null {
   if (!block.route) return null;
-  const word = block.route.value.name;
-  if (!(PROVIDER_ROUTES as readonly string[]).includes(word)) {
+  const value = block.route.value;
+  if (value.kind === 'PinnedTableReference') return value;
+  if (!(PROVIDER_ROUTES as readonly string[]).includes(value.name)) {
     // The analyzer refuses this (E_SEMANTIC_038); re-checked because a Runtime
     // can be handed an AST that never went through `pcl check`.
     throw new WorkflowConfigurationError(
-      `Unknown provider route "${word}": expected one of ${PROVIDER_ROUTES.join(', ')}`
+      `Unknown provider route "${value.name}": expected one of ${PROVIDER_ROUTES.join(', ')}, or table(…)`
     );
   }
-  return word as ProviderRoute;
+  return value.name as ProviderRoute;
 }

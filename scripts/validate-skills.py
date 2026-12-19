@@ -73,7 +73,7 @@ class SkillValidator:
         \bCFPB\b      | \bFinCEN\b          | \bFINRA\b     | \bGDPR\b |
         \bPSD2\b      | \bMiFID\b           | \bBasel\b     | \bIFRS\b |
         \bIAS\b       | \bSOX\b             | \bHIPAA\b     | \bUCC\b |
-        \bDodd-Frank\b| \bBSA\b
+        \bDodd-Frank\b| \bBSA\b             | \bISO\b
         ''')
 
     # --- Security rules ----------------------------------------------------

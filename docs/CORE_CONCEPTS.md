@@ -85,7 +85,7 @@ project, supplies the code. The two are compared side by side in
 pub team ArchitectureReview {
   members: [ARCHI, SEC, DEV, CRITIC]
   primary: ARCHI
-  merge: consensus
+  merge: primary
   quorum: 3/4
 }
 ```
@@ -97,10 +97,10 @@ A team is made of these clauses and nothing else — any other name is refused
 and each clause is written once:
 
 - **members**: List of personas
-- **primary**: Lead persona (optional)
+- **primary**: The member whose answer `merge: primary` keeps — read by that mode alone
 - **merge**: Strategy for combining outputs
 - **quorum**: How many members must answer, `required/total`
-- **conflict**: Precedence when a merge has to pick one answer
+- **conflict**: Precedence read by `primary`, `majority`, `weighted`, `vote`, `dissent`, `compare` and `roundrobin` — never by `consensus`, `append`, `debate`, `chain`, `random` or `custom(…)`
 - **delegate { }**: Subjects routed to one member
 - **weights { }**: What `merge: weighted` weighs
 - **topic**: The subject `merge: debate` presents
@@ -113,8 +113,7 @@ A backup when the team fails is a workflow's `fallback:`, not a team's.
 ```pcl
 pub team SecurityReview {
   members: [SEC, AUDIT, ARCHI, CRITIC]
-  primary: SEC
-  merge: debate
+  merge: dissent
   conflict: SEC > AUDIT > ARCHI > CRITIC
 }
 
@@ -231,6 +230,13 @@ team DecisionMakers {
 }
 ```
 
+A confidence is measured from the provider's token log-probabilities where
+its API returns them, is otherwise the provider's declared estimate (the same
+0.5 for every vendor), and can be declared by the host — each labelled with
+its source. A member with no guaranteed source is refused rather than ranked
+on an invented number. See
+[Where a confidence comes from](reference/LANGUAGE.md#where-a-confidence-comes-from).
+
 Use when: Democratic decision-making needed
 
 ### Weighted
@@ -323,18 +329,34 @@ persona Developer requires(CodeReview) {
 }
 ```
 
-### External Skills
+### External Skills (SKILL.md)
+
+A skill published as a `SKILL.md` (Claude Code, Agent Skills) is installed into
+the project, then declared once and composed like any other skill:
+
+```bash
+pcl skill install python-expert        # writes .claude/skills/python-expert/SKILL.md
+```
 
 ```pcl
-// Import from agentskills.io
-persona PythonDev {
-  skills: [
-    "@agentskills/python-expert",
-    "@claude-code/code-review",
-    "@pcl/skills/testing"
-  ]
+skill PythonExpert from "python-expert"              // .claude/skills/python-expert/SKILL.md
+skill Review from "./skills/review/SKILL.md"         // or a path relative to this file
+
+persona PythonDev requires(PythonExpert, Review) {
+  intent: "write and review Python services"
 }
 ```
+
+The SKILL.md is read by the loader (`pcl check`, `run`, `gen`, `eval`, the
+editor), never by the compiler, and only inside the project. Its text is added
+to the system prompt with attribution; its `allowed-tools` are held to the
+persona's tool policy. A reference that cannot be read — not installed, outside
+the project, a registry or URL reference — is an error, never a silent string.
+
+A `skills { }` item is prose: `skills { "@claude-code/code-review" }` is
+refused (`E_SEMANTIC_128`), because nothing would resolve it. See
+[`skill … from`](reference/LANGUAGE.md#skills-from-a-skillmd) for what is
+composed and what is only reported.
 
 ---
 
@@ -499,17 +521,19 @@ Rules are read **in order**, and the first one whose predicates **all** match
 selects the target. `fallback` is mandatory, so a router that compiles always
 names someone.
 
-| Predicate                             | Matches when                            |
-| ------------------------------------- | --------------------------------------- |
-| `topic: "billing"`                    | the topic equals it, case-insensitively |
-| `topic: ["billing", "invoice"]`       | the topic is **one of** them            |
-| `priority: urgent` / `[high, urgent]` | the priority is one of them             |
-| `tags: ["code", "debug"]`             | the message carries **all** of them     |
+| Predicate                             | Matches when                                 |
+| ------------------------------------- | -------------------------------------------- |
+| `topic: "billing"`                    | the topic equals it, case-insensitively      |
+| `topic: ["billing", "invoice"]`       | the topic is **one of** them                 |
+| `priority: urgent` / `[high, urgent]` | the priority is one of them                  |
+| `tags: ["code", "debug"]`             | the message carries **at least one** of them |
 
-A single-valued field takes _any of_; a multi-valued one takes _all of_ —
-"the subject is one of these" and "the message carries these tags". Any-of
-over tags is two rules, which also makes the precedence between them visible
-instead of hidden inside one.
+Within a field, a list means _any of_ — "the subject is one of these" and "the
+message carries one of these tags". Across fields a rule is a conjunction.
+**Requiring several tags at once: write `tags:` twice in the same rule** —
+`{ tags: ["billing"], tags: ["payment"] }` needs both, since each occurrence
+of `tags:` is kept as its own clause (see
+[Routers](reference/LANGUAGE.md#routers) for the full semantics).
 
 An absent field never matches a predicate over it: a message with no topic
 falls through rather than matching `topic: "billing"`.
@@ -519,9 +543,11 @@ falls through rather than matching `topic: "billing"`.
 The design was narrowed on the way (ADR-018), and each cut has a reason:
 
 - **No `condition: complexity > 0.8`, no `confidence_threshold`.** Nothing in
-  PCL produces a complexity or a confidence, so a predicate reading them would
-  read nothing. `response.confidence` is the standing lesson: escalation
-  triggers leaned on it and it never existed.
+  PCL produces a complexity, and a confidence exists only **after** a model
+  answered — a router decides before any call, so a predicate reading it
+  would read nothing. `response.confidence` is the standing lesson: until
+  ADR-052 it was a constant 0.9 that no provider produced, and escalation
+  triggers once leaned on it.
 - **No `priority: 10` on a rule.** Textual order is already a total order, so
   there are no ties to break — and a second ordering would be a second place
   to look.
@@ -562,23 +588,80 @@ request. The `router:selected` event carries both.
 
 ### State Machine
 
+A `state_machine` is a finite graph written as data (ADR-054): its states,
+who runs each one, the outcomes a deciding state may answer with, the
+transitions and the bound are all in the file, so the compiler decides
+before anything runs that the machine is deterministic, total, has no
+unreachable state and no dead end, and how many transitions a run can take
+at most.
+
 ```pcl
+persona Author    { intent: "Write and revise the draft"  capabilities: [notify_reviewers] }
+persona Reviewer  { intent: "Review the draft and decide" capabilities: [send_approval] }
+persona Publisher { intent: "Prepare the approved draft for publication" }
+
+// What a transition invokes is a declared capability: a shape here, a
+// handler the host registers (or, declared as `fn`, an implementation in the
+// project's capabilities/ folder). It receives the transition — never the
+// content of an answer.
+capability notify_reviewers {
+  input  { machine: String, from: String, to: String, outcome: String }
+  output { sent: Bool }
+}
+capability send_approval {
+  input  { machine: String, from: String, to: String, outcome: String }
+  output { sent: Bool }
+}
+
 state_machine ReviewProcess {
   initial: Draft
+  final: [Published, Rejected]
+  max_transitions: 12
 
   states {
-    Draft -> InReview
-    InReview -> [Approved, Rejected, NeedsWork]
+    Draft     { run: Author }
+    InReview  { run: Reviewer, outcomes: [approved, rejected, needs_work] }
+    NeedsWork { run: Author }
+    Approved  { run: Publisher }
+    Published
+    Rejected
+  }
+
+  transitions {
+    Draft     -> InReview
+    InReview  -> Approved  on approved
+    InReview  -> Rejected  on rejected
+    InReview  -> NeedsWork on needs_work
     NeedsWork -> InReview
-    Approved -> Published
+    Approved  -> Published
   }
 
   on_transition {
-    Draft -> InReview: notify_reviewers()
-    InReview -> Approved: send_approval()
+    Draft     -> InReview: notify_reviewers
+    NeedsWork -> InReview: notify_reviewers
+    InReview  -> Approved: send_approval
   }
 }
 ```
+
+How it runs (`runtime.runStateMachine('ReviewProcess', input)`):
+
+- Each state's `run:` — a persona or a workflow of the program — receives the
+  previous state's answer (the run's input for the initial state).
+- A state with `outcomes:` is told, after its input, to end its answer with
+  one line `OUTCOME: <outcome>`; the runtime reads it and takes the transition
+  declared for that outcome. An answer without a declared outcome fails the
+  run — there is no default transition.
+- An `on_transition` capability runs **before** its transition is taken; if it
+  fails, the transition is not taken and the run fails.
+- A run stops at a `final` state, or fails when it has taken `max_transitions`
+  transitions. A machine with a reachable cycle must declare that bound; one
+  without a cycle is bounded by its longest path.
+
+What this does not promise: the outcome is the model's choice, bounded to the
+words you declared. A decision that must rest on objective evidence belongs to
+a workflow with `gates { }` run as a state. The full rules and the nine
+diagnostics are in the [language reference](reference/LANGUAGE.md#state-machines).
 
 ### Snapshot and Restore
 
@@ -589,6 +672,25 @@ workflow LongRunning {
   on_failure: fail
 }
 ```
+
+A host that keeps checkpoints (`RuntimeConfig.checkpoints`, for example a
+`DirectoryCheckpointStore` under the project, encrypted, with a retention)
+records each step of a run as it starts and as it completes. When the run is
+interrupted — a crash, a provider outage, a cancellation — after `Step2`,
+`runtime.resumeWorkflow(runId)` (or `/persona snapshot load <run id>`) walks
+the workflow again with the same input: `Step1` and `Step2` answer from their
+recorded outputs without calling the model, and the run carries on from
+`Step3`.
+
+A step that started and never completed may have done part of its work. If it
+can reach a declared capability or a bound hook, the resume is refused before
+anything runs, naming the step and the capability: an effect is never run a
+second time silently. Checkpoints are off by default, erased when their run
+completes, and refused when the loaded program is not the one the run
+executed. A run given images (`runWorkflow(…, { images })`, `pcl run
+--image`) keeps only their digests: its resume must be handed the same images,
+in the same order (`resumeWorkflow(runId, { images })`), or it is refused. See
+[Commands — State](reference/COMMANDS.md#state).
 
 ---
 

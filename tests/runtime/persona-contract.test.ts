@@ -843,6 +843,10 @@ team T {
     A: [{ content: 'from A' }],
     B: [{ content: 'from B' }],
   };
+  // `majority` ranks on confidence (ADR-052): a scripted provider declares no
+  // estimate, so the tie is made explicit — every answer carries 0.5.
+  const equallyConfidentProvider = () =>
+    new ScriptedProvider({ script: equallyConfident, confidenceEstimate: 0.5 });
 
   it('carries the declared order into the team config', () => {
     const { runtime } = build(team('primary'));
@@ -904,7 +908,9 @@ team T { members: [A, B] primary: B merge: primary }
   });
 
   it('breaks a confidence tie in majority', async () => {
-    const { runtime } = build(team('majority'), { script: equallyConfident });
+    const { runtime } = build(team('majority'), {
+      provider: equallyConfidentProvider(),
+    });
     runtime.activate('A');
     runtime.activate('B');
 
@@ -914,7 +920,9 @@ team T { members: [A, B] primary: B merge: primary }
   });
 
   it('counts a resolved conflict in the team stats', async () => {
-    const { runtime } = build(team('majority'), { script: equallyConfident });
+    const { runtime } = build(team('majority'), {
+      provider: equallyConfidentProvider(),
+    });
     runtime.activate('A');
     runtime.activate('B');
     await runtime.sendToTeam('T', 'hello');
@@ -924,7 +932,7 @@ team T { members: [A, B] primary: B merge: primary }
 
   it('counts nothing when the order agrees with arrival order', async () => {
     const { runtime } = build(team('majority', 'conflict: A > B'), {
-      script: equallyConfident,
+      provider: equallyConfidentProvider(),
     });
     runtime.activate('A');
     runtime.activate('B');
@@ -942,7 +950,7 @@ persona A { intent: "a" }
 persona B { intent: "b" }
 team T { members: [A, B] merge: majority }
 `,
-      { script: equallyConfident }
+      { provider: equallyConfidentProvider() }
     );
     runtime.activate('A');
     runtime.activate('B');

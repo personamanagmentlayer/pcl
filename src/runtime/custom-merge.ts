@@ -36,6 +36,7 @@
 
 import type { CapabilityHandler } from './capabilities';
 import { sanitizeUntrustedText } from './gates';
+import type { ConfidenceSource } from './providers/confidence';
 import { TeamMergeError, WorkflowCancelledError } from './workflow/errors';
 
 /**
@@ -52,7 +53,17 @@ export const MAX_CUSTOM_MERGE_CONTENT_CHARS = 262_144;
 export interface CustomMergeAnswer {
   readonly member: string;
   readonly content: string;
-  readonly confidence: number;
+  /**
+   * The answer's confidence in [0, 1], or `null` when it has none — never a
+   * number nobody produced (ADR-052).
+   */
+  readonly confidence: number | null;
+  /**
+   * Where `confidence` comes from: `measured` by the provider, its declared
+   * `estimate`, a host `override`, or `null` with a null confidence. A
+   * strategy that ranks on confidence should read this before trusting it.
+   */
+  readonly confidenceSource: ConfidenceSource | null;
 }
 
 /** What a strategy is called with (ADR-028 D4). */

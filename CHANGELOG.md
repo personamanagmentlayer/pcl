@@ -19,6 +19,984 @@ caching; an offline evaluation harness, workflow tracing and git transactions
 complete the governed execution toolchain. See the
 [governed execution guide](docs/guides/GOVERNED-EXECUTION.md).
 
+### Added — prompts in project files, cited links, and grounded answers (ADR-066)
+
+- `const X from "./x.md"`: a constant whose value is the text of a `.md` or
+  `.txt` file of the project, read by the loader and held to every check a
+  literal at the same place meets. The file must be inside a project with a
+  `pcl.json`, visible, committed (not excluded by a `.gitignore`), a single
+  name (no hard link), at most 256 KiB of UTF-8, with no invisible or control
+  character and no secret (`E_SEMANTIC_186`–`188`). Relative links in an
+  included Markdown text are counted and never followed (`E_SEMANTIC_189`,
+  a warning). Documents write the reference, never the text.
+- Links are text: PCL never fetches a URL, at any phase.
+- `retrieval { source, limit, timeout }`: a declared capability the runtime
+  invokes before the model, once per send, with the message as the query.
+  Passages reach the history — never the system prompt — sanitized and
+  delimited; every failure fails the send with no model call
+  (`E_SEMANTIC_190`, `RetrievalError`, HTTP `EXECUTE_RETRIEVAL_FAILED`).
+  Capability handlers receive `agent` and the HTTP `caller`. See the
+  [guide](docs/guides/PROJECT-TEXT-AND-RETRIEVAL.md).
+
+### Changed — breaking (ADR-066)
+
+- A persona's prompt holds at most 524 288 characters of text per variant, and
+  a program folds at most 4 194 304 (`E_SEMANTIC_144`): a constant is counted
+  wherever it is read.
+- Every `.pcl` read — entry or import — is bounded at 1 MiB and read through a
+  descriptor; an import that is a hard link, or from a root marked only by a
+  `.pcl/` folder, is refused (`E_SEMANTIC_111`). A SKILL.md is held to the same
+  reading as an included text, secrets included.
+- A capability handler's exception text is no longer sent to the model.
+- `sanitizeUntrustedText` also removes C1, bidirectional, Tags and other
+  invisible characters from third-party data; forged `<retrieved>`,
+  `<shared>` and `<capability_result>` tags are neutralized before a request
+  is sent.
+- `pcl install` refuses an artifact that contains `const … from`.
+- A secret written in any literal of a program — `.pcl` or document — is refused at
+  compile time (`E_SEMANTIC_200`), naming the rule, never the secret.
+- Diagnostics of `import` and `skill … from` no longer contain absolute paths.
+- A project whose root holds only a `.pcl/` folder, and no `pcl.json`, no longer
+  provides `fn` implementations: `capabilities/` is code PCL runs, and a stray
+  `.pcl/` in a parent folder made the whole parent a project. Add a `pcl.json`
+  (`pcl init` writes one); `E_SEMANTIC_061` now says so.
+
+### Added — a `risk: critical` persona runs from every host, with the proofs its level requires (ADR-012 A1, ADR-030, ADR-031)
+
+A `critical` persona needs, at load, an audit log and a signature verified
+against a key the host trusts; `pcl check` cannot know either and never
+claimed to. No host the package ships could give them, so such a persona was
+refused everywhere. Every host can now:
+
+- `execute(source, { runtime })` (root `@pcl/sdk`): new optional `runtime:
+Partial<RuntimeConfig>`, handed to `createRuntime` — signatures, trusted
+  keys, audit log, approver, providers. Additive: a call without it behaves as
+  before. `onEvent` and `runtime` are no longer passed to the analyzer.
+- `pcl run`, `pcl eval`, `pcl repl`, `pcl cmd`, `pcl serve mcp`, `pcl serve
+http --program`: `--signatures <file.sig>` and `--trusted-signer
+<label>=<public-key.pem>` (repeatable), `--require-hybrid`. Given, **every**
+  persona the program loads must verify; a private key is refused.
+- `pcl serve mcp`: `--audit <dir>`, `--allow-agent-approval`, and
+  `--approve-via-client` with `--approver-role` — an approval put to the MCP
+  client's user through `elicitation/create`, self-attested, opt-in.
+- `elicitationApprover` and its types, exported from `@pcl/sdk/mcp`, for a
+  library host serving `PclServer` over stdio or streamable HTTP.
+- `pcl eval` and `/persona test`: a replay needs the same proofs as a run
+  (`--audit`, signatures; a session passes its own). A suite case may script
+  its approvals (`approvals: [{ verdict, kind?, target? }]`): journalled as
+  `decider: "scripted"`, `attestation: "scripted-fixture"`, never a human, and
+  accepted by no runtime but a replay's.
+- `E_SEMANTIC_091` is also the code of the load-time refusals (missing audit
+  log, missing or untrusted signature).
+
+### Added — images through workflows, `POST /api/v1/execute`, the MCP server and `pcl run` (ADR-064)
+
+- `Runtime.runWorkflow(…, { images })` hands a run's images (ADR-063's
+  `{ mediaType, data }`) to every persona and team the workflow invokes —
+  each step, a `route(R)` target, the escalation persona, the fallback, a
+  `::` workflow's steps. Every persona and team member the run can reach must
+  have a provider that declares vision, or the run is refused before step 1
+  (`ImagesRefusedError`, a `WorkflowConfigurationError`). A checkpoint keeps
+  their `sha256:` digests only; `resumeWorkflow(runId, { images })` must be
+  handed the same images, in order, or is refused (`ResumeRefusedError`,
+  refusal `images`).
+- A team refuses images, before any member is called, whenever one of its
+  members cannot see them — from `sendToTeam`, a workflow's team step or a
+  server alike (the check moved from `sendToTeam` into `TeamInstance`).
+- `executeEntry` takes `images`; a target that cannot see them fails with the
+  new code `IMAGES_REFUSED` and a sentence that names no provider.
+- `POST /api/v1/execute` takes `images` once the host opens them
+  (`execute.images: { maxTotalBytes, maxImages? }`, or
+  `pcl serve http --max-image-bytes <n> [--max-images <n>]`); closed by
+  default. New code
+  `413 EXECUTE_IMAGES_TOO_LARGE`; the journal records the images' count, size
+  and keyed digests.
+- `persona_execute`, `team_execute` and `workflow_run` take `images`, each an
+  MCP image content `{ type: "image", data, mimeType }`. The MCP server's
+  argument validator now enforces arrays (`items`, a required `maxItems`),
+  closed nested objects and string `enum`s.
+  `pcl serve mcp --max-message-bytes <n>` bounds one message (default 4 MiB).
+- `pcl run --image <file>` (repeatable) sends images with a workflow's
+  input; the type is read from the file's first bytes.
+
+### Changed (BREAKING) — the execution route reads its body behind the gate (ADR-064)
+
+- `POST /api/v1/execute` now reads a body only once the caller is
+  authenticated, holds `executor` and has a slot of the in-flight bound. An
+  anonymous request is answered `401` without its body being read (it used
+  to be parsed first, so a malformed or undecompressible anonymous body got
+  `400`); a body whose `Content-Length` exceeds what the route reads is still
+  refused `413` unread, before the gate. A saturated server answers `503`
+  before reading a body.
+- `EXECUTE_BODY_TOO_LARGE`'s sentence no longer names 64 KiB: the limit grows
+  when images are opened, and a route with images states its own.
+
+### Changed — HTTP accounts live in the registry; versions can be yanked (ADR-065)
+
+Accounts:
+
+- `pcl registry account list` lists the HTTP server's accounts (no password
+  hash); `pcl registry account delete <id> [--reassign-to <id>] [--force]`
+  erases one for an administrator, moving the artifacts it owns to the
+  `--reassign-to` account and removing its grants — refused, with nothing
+  changed, when it owns artifacts and no target is given. On an id whose
+  account is already gone it reassigns what still names it.
+  `RegistryManager.listAccounts` / `deleteAccount` (administrators only) and
+  `IBackend.listAccounts` back them.
+- The HTTP server's accounts and refresh sessions are stored in the registry
+  backend it serves, by all five backends (SQLite migration `004`, applied by
+  `connect()`; PostgreSQL `007_accounts_and_yank.sql`, rolled back by
+  `008_rollback_007.sql`, applied by hand; MongoDB `002_accounts_and_yank.json`,
+  applied by `connect()`). A restart keeps a user's principal id, so they keep
+  write access to the artifacts they own; usernames and emails stay unique
+  (without regard to case) across restarts, decided by the store.
+- A refresh session is stored as the SHA-256 digest of its token, never the
+  token, and is spent atomically: two concurrent refreshes with one token
+  cannot both succeed. An account keeps at most `MAX_SESSIONS_PER_ACCOUNT`
+  (20) live sessions; expired ones are removed when a new one is saved.
+- Privileged designations (`operator`, `agent-operator`, `executor`) are not
+  stored: they are made from the environment at each start. A restart without
+  a designation revokes the role; the account itself remains.
+- `DELETE /api/v1/auth/me` erases the caller's account and its sessions
+  (RGPD art. 17); it requires the password in the body as well as the token,
+  and is rate limited as sign-in. The artifacts the account owned stay, owned
+  by an id nobody can sign in as; an administrator reassigns or purges them.
+- A server given no registry keeps its accounts in a memory store of its own;
+  the start banner says which (`Accounts:` line).
+
+Yank:
+
+- A published version can be yanked: withdrawn from new installs and from
+  default listings without being erased. `Version` gains `yanked`,
+  `yankReason` and `yankedAt`; `RegistryManager.yank(id, version, reason?)`
+  and `unyank(id, version)` require the new `'yank'` grant (owner and
+  editors). A reason is at most 500 characters and may carry no control or
+  bidirectional-override character. Yanking again replaces the reason and
+  keeps the first date; publishing the same version again does not unyank it.
+- `QueryFilter.yanked` selects on the current version being yanked; every
+  backend applies it before pagination. The Elasticsearch search engine
+  refuses it (its index does not carry yanks).
+- HTTP: `PUT` / `DELETE /api/v1/artifacts/:id/versions/:version/yank`
+  (owner or editor; 404 for what the caller may not read, 403 for what it may
+  read but not change). `GET /artifacts`, `/artifacts/:id/versions` and
+  `/search` leave yanked items out unless `includeYanked=true` (any other
+  value is `400`); `versions/latest` skips yanked versions; a yanked version
+  stays readable at its number.
+- CLI: `pcl registry yank <id|slug>@<version> [--reason <text>] [--unyank]`;
+  `--include-yanked` on `registry list` and `registry search`; `registry info`
+  marks yanked versions.
+- `pcl install` never resolves a range to a yanked version, and refuses one
+  named exactly, quoting its reason. A version a `pcl-lock.json` already pins
+  is still installed, with a warning; `--update` moves the lock off it.
+- `registry export`/`import` carry a yank; an import with `--merge` adds a
+  yank the export records and never withdraws one held locally.
+
+**Breaking:**
+
+- `IBackend` gains `setVersionYank` and eight account and session methods
+  (`createAccount`, `readAccount`, `findAccount`, `updateAccount`,
+  `deleteAccount`, `saveSession`, `takeSession`, `deleteSessions`); a host
+  backend must implement them. `createVersion` takes a `NewVersion`.
+- `@pcl/sdk/http` no longer exports `authenticate`, `optionalAuthenticate`
+  and `seedOperatorAccount`: use `createAccountService(store)`,
+  `createAuthMiddleware(accounts)` and `HTTPRegistryServer.getAccounts()`.
+  `createRoutes` requires `accounts`; the default `routes` export is removed.
+- A version in an HTTP response carries a required `yanked`.
+- A PostgreSQL database at schema version 5 is refused until
+  `007_accounts_and_yank.sql` is applied.
+
+### Changed (BREAKING) — the HTTP API serves the CLI's registry, object by object (ADR-056)
+
+- `/api/v1/artifacts` and `/api/v1/search` read and write the registry the CLI
+  uses — `pcl serve http --backend <name>`, the default backend without it —
+  instead of stores of their own that vanished at every restart. A server
+  built without a registry answers `503 REGISTRY_UNAVAILABLE` there.
+  `HTTPRegistryServer({ registry })` and `createRoutes({ registry })` take it.
+- Authorization is the registry's access list (owner, editors, viewers):
+  an artifact the caller may not read is `404` on every route; one the caller
+  may read without the grant is `403`.
+- Versions are the registry's immutable snapshots. `POST
+/artifacts/:id/versions` publishes the artifact at a new version and requires
+  `"published": true`; unknown fields are refused. `PUT` and `DELETE
+/artifacts/:id/versions/:versionId` and `POST …/versions/:versionId/download`
+  are removed; a version's `id` is its semantic version; `metadata`,
+  `downloads` and `updatedAt` leave the version response.
+- Changing the source of a published artifact requires a new version number
+  (`400` otherwise).
+- `pcl serve http` refuses a memory backend, and a JSON-file backend with
+  `"autoSave": false`, which cannot be shared with the CLI (exit 2).
+- Registry: `recordAccess` (views, downloads) and `star`/`unstar` require only
+  the `read` grant and leave `updatedAt` alone. PostgreSQL schema version 5
+  (`005_artifact_stars.sql`), SQLite schema version 3, applied on connect.
+
+### Removed (BREAKING) — `RuntimeConfig.skills`; `pcl check` refuses what loading refuses
+
+- `RuntimeConfig.skills` is removed (ADR-053 A1). It was reachable only by an
+  AST that skipped the analyzer: `compile()` refuses a `requires(X)` naming an
+  undeclared `X` (`E_SEMANTIC_027`). A SKILL.md becomes a fragment through
+  `skill X from "…"` alone, resolved by `loadProgramFile()` or
+  `compile(source, { skillSources })`. `createRuntime({ skills })` is refused
+  with that replacement named, never ignored.
+- `E_SEMANTIC_184`: a composed fragment whose `tools` (or SKILL.md
+  `allowed-tools`) the persona's effective tool policy denies or leaves outside
+  its allowlist is refused by `pcl check`, at the `requires` entry (or
+  `extends` when inherited). `Runtime.load` refused it alone before, so a
+  checked file could fail to load.
+- A control statement is refused whole (`E_SEMANTIC_063`): `if (x) { tone:
+formal }` in a persona body was a generic `E_PARSE_001` on `tone`. An
+  `else` with no `if` and `switch (…) { … }` are refused by the parser with
+  the same words.
+- `tone: formal` with `constraints { tone == "formal" }` no longer reports
+  `E_TYPE_002 Unknown identifier: formal`: the constraint reads the word as
+  the value the setting applies.
+- Semantic analysis is linear in the number of personas: `access { }` rebuilt
+  the set of descendants by resolving every persona for every persona (1000
+  personas took about 20 s on the 2026-12-18 measurement; 0.34 s after).
+- `-o <path>` creates missing parent directories for `pcl gen`, `pcl parse`,
+  `pcl fmt`, `pcl skill compile` and `pcl skill optimize` (was `ENOENT`).
+- `pcl build`'s default include is derived from the extensions the loader
+  reads, so a `.markdown` persona `pcl check` accepts is built too.
+- Removed the inert `ParserOptions.experimental` and
+  `ConstraintExpression.value` (always `null`, read by nothing), and the
+  `test:parser` script, which printed "Parse succeeded" for sources with
+  errors; `test:full` reads `../dist` again.
+
+### Fixed (BREAKING) — telemetry does what its configuration says, and every HTTP error is a problem document
+
+- The 23 documented `pcl_*` metrics had no caller: a scrape after real
+  executions held only `target_info`. They are fed now from event streams —
+  `recordRuntimeMetrics(runtime)`, `recordCostMetrics(registry)`,
+  `recordSchedulerMetrics(scheduler)` — and `pcl serve http` wires the runtime
+  of every execution request and its cost registry. Every `_seconds`
+  histogram uses second-scaled buckets (`SECONDS_BUCKETS`); the SDK default
+  is milliseconds and put every call in the first bucket.
+- `pcl_workflow_*{status}` is the run's terminal status — `completed`,
+  `failed`, `cancelled`, `skipped` — not `success`/`failure`;
+  `MetricsCollector.recordWorkflowEnd` takes that status.
+- New runtime event `persona:provider-failed` (`persona`, `provider`,
+  `reason`, `streaming`), emitted before each `ProviderInvocationError`;
+  `team:merge` carries `durationMs`. A response's `context.provider` falls
+  back to the provider's registered name.
+- Tracing exported to the OTLP default whatever was configured, and the
+  server logged "exporting to Jaeger". Spans now go over OTLP/HTTP to
+  `tracing.endpoint` (`TRACING_ENDPOINT`), which Jaeger ingests on port 4318;
+  `exporters.jaeger` and `JaegerConfig` are removed, and a server that finds
+  `JAEGER_ENDPOINT` set refuses to start. `telemetryTracesEndpoint()` reports
+  the URL in use.
+- Metrics off still POSTed `/v1/metrics` (and logs `/v1/logs`) to the OTLP
+  default: every signal is configured explicitly, and one that is off sends
+  nothing.
+- `samplingRatio` (`TRACING_SAMPLING_RATIO`), `metrics.port` and `logging`
+  are read. A configuration that cannot be honoured — ratio outside `[0, 1]`,
+  non-http(s) or credential-carrying endpoint, unknown log level, port `0`
+  (it was silently replaced by 9464), contradictory duplicates — throws
+  `TelemetryConfigurationError` before anything starts.
+- Every HTTP error is an RFC 9457 problem document,
+  `application/problem+json`, with `type` (`/errors/not-found`), `title`,
+  `status`, `detail`, `instance` and `traceId` at the top level, through one
+  path (`sendProblem`). `success`/`error` remain as extension members; `type`
+  spellings change (`/errors/validation` → `/errors/validation-error`,
+  `/errors/internal` → `/errors/internal-error`) and `title` is the HTTP
+  reason phrase.
+- `SemanticMetrics`, `SemanticAttributes`, `SemanticSpans`, `MetricUnits`
+  and the `create*Attributes` helpers are removed: nothing used them, and
+  they named metrics nothing emitted and a deprecated attribute.
+- `createDatabaseAdapter` returns `flush` and `getDroppedEventCount`;
+  `createErrorTrackingAdapter` returns a handler carrying `getBreadcrumbs`
+  and `clearBreadcrumbs`.
+- The SLO tracker's cleanup timer no longer keeps a process alive; the task
+  scheduler clears its timeout timer and abort listener when a task settles,
+  and announces tasks through `scheduler.on`.
+
+### Changed (BREAKING) — an answer's confidence is measured, estimated or declared, never a constant (ADR-052)
+
+- `Response.confidence` was the constant 0.9 on every answer, produced by no
+  provider: `merge: majority` always tied and picked by order, `merge:
+weighted` picked the heaviest member, and `merge: compare` printed the
+  constant to the user. It is now `ResponseConfidence | null` —
+  `{ value, source, basis }` with `source` one of `measured`, `estimate`,
+  `override`, `aggregate` — and `null` when nothing produced one.
+- Providers stamp `GenerationResponse.confidence` (and the final
+  `GenerationChunk`): **measured** as exp(mean token log-probability) by
+  OpenAI, Azure OpenAI and DeepSeek when constructed with `logprobs: true`,
+  by Cohere with `logprobs: true` (buffered only), and by Gemini when the
+  answer carries `avgLogprobs` (buffered only); otherwise the provider's
+  declared **estimate**, `UNMEASURED_CONFIDENCE_ESTIMATE` (0.5), the same for
+  every vendor. Anthropic, Bedrock, Ollama, Groq and Mistral never measure.
+  `ProviderCapabilities.confidence` declares both.
+- `RuntimeConfig.confidence` declares values by provider name or for `all`,
+  in `fallback` mode (replaces the estimate) or `force` mode (replaces a
+  measurement too). Malformed values (outside [0, 1], `NaN`, unknown mode)
+  are refused by `createRuntime`, which keeps a frozen copy (editing the `Map`
+  afterwards changes nothing), by `PersonaInstance.setConfidenceOverrides`,
+  and at every use. An override's confidence records what it displaced in
+  `replaced`; the `team:merge` summary of a `majority` / `weighted` team
+  carries the winner and a count of each origin. A provider whose declared
+  estimate is not a number in [0, 1], `'per-member'` or `null` is refused when
+  attached; a stamp whose `basis` or `provider` is not a string of at most 256
+  characters is refused.
+- `merge: majority` and `merge: weighted` refuse, at load or before any member
+  is called, a member whose provider declares no estimate and has no host
+  declaration — a host-written `AIProvider` without
+  `capabilities.confidence`, an ensemble, a `ScriptedProvider`.
+  **Migration:** declare `capabilities.confidence` on your provider, or pass
+  `RuntimeConfig.confidence`.
+- `merge: compare` prints each confidence with its source, or
+  `not available`; a workflow `merge(compare)` step prints none, as before.
+- A custom merge strategy receives `confidence: number | null` and
+  `confidenceSource`.
+- `pcl eval`: a scripted turn may carry `logprobs`, and a case may declare
+  `confidence` (`{ providers: { scripted: { value } } }`), so a
+  confidence-ranked team replays offline.
+- `MockProvider` takes `confidenceEstimate` (default 0.5, `null` for none);
+  `ScriptedProvider` takes `confidenceEstimate` (default none).
+
+### Added — resuming a workflow run from its checkpoint (ADR-055)
+
+- `RuntimeConfig.checkpoints` (off by default) takes a `CheckpointStore`;
+  `DirectoryCheckpointStore` writes one JSONL file per run, `fsync`ed,
+  confined to the project, AES-256-GCM unless `plaintext: true`, erased after
+  `retainMs` and when its run completes. Every step occurrence is recorded
+  `started` before it runs and `completed` with its output before it is
+  reported.
+- `Runtime.resumeWorkflow(runId)` walks the workflow again with the recorded
+  input: a step the run completed on the same input answers from its
+  checkpoint (`workflow:step-replayed`, no model call, no capability, no
+  hook) and the run carries on from the first step it did not complete
+  (`workflow:resumed`). `checkResume`, `listCheckpoints` and
+  `removeCheckpoint` inspect and erase without running anything.
+- **Refused before anything runs** (`ResumeRefusedError`, code
+  `WORKFLOW_CONFIGURATION`) when a step started and never completed can reach
+  a declared capability or a bound hook, naming the step and the cause; when
+  the loaded program is not the one the run executed; when the run ended or
+  still runs. A completed step with such an effect that would have to run
+  again on another input stops the resume before it.
+- `snapshot load`, `session load` and `import` resume the runs a snapshot
+  recorded instead of reporting them "not resumable"; `snapshot list` shows
+  unfinished runs, `snapshot load <run id>` resumes one, `snapshot delete
+<run id>` erases its checkpoint.
+
+### Added — `skill X from "…"`: a SKILL.md of the project, composed by `requires` (ADR-053)
+
+- `skill CodeReview from "code-review"` reads
+  `.claude/skills/code-review/SKILL.md`; `from "./skills/x/SKILL.md"` reads a
+  path relative to the file. `persona P requires(CodeReview)` composes its text
+  into the system prompt, attributed, and holds its `allowed-tools` to the
+  persona's tool policy. The loader reads it — `pcl check`, `gen`, `build`,
+  `run`, `serve`, the session, hot reload, `pcl eval` and the editor (hover,
+  completion of installed names) — inside the project only.
+- A reference that cannot be read is refused: `E_SEMANTIC_165` (not
+  installed, a registry or URL reference, no project), `E_SEMANTIC_166`
+  (outside the project), `E_SEMANTIC_167` (a SKILL.md that cannot be
+  composed, including one declaring `hooks`). `E_SEMANTIC_168` warns about
+  frontmatter PCL carries and does not apply. `Runtime.load` and every target
+  refuse a declaration the loader did not read.
+- JSON and YAML write `skills: { X: { from: "code-review" } }` and read it back.
+
+### Changed (BREAKING) — skill references are no longer prose
+
+- `skills { "@claude-code/code-review" }` (and a document's `skills:` list) is
+  refused with `E_SEMANTIC_128`: the text reached the prompt as written while
+  nothing resolved it. Declare `skill X from "name"` and `requires(X)`.
+- `pcl skill install` writes `.claude/skills/<name>/SKILL.md` instead of a flat
+  `.claude/skills/<name>.md` that nothing read, refuses a skill whose name is
+  not an Agent Skills name, and prints the declaration that composes it.
+- Hot reload refuses a reload in which a skill's fragment changed (in the file
+  or in its SKILL.md) instead of reporting personas swapped while they kept
+  the old text; restart the run to load it.
+
+### Changed (BREAKING) — a generated workflow executes its steps, in the runtime you pass
+
+- In the TypeScript and JavaScript targets, `execute()` of a generated workflow
+  ran no step. It was a `// TODO` that returned its input unchanged and reported
+  `completed`. It now loads the program the module was compiled from into a
+  runtime and calls `Runtime.runWorkflow`, the executor `pcl run` uses. A
+  refused input, a failed step or a cancelled run throws.
+- `create<W>Workflow()` and `new <W>Workflow()` now **require the runtime**:
+  `create<W>Workflow(runtime)`. That runtime holds the providers, capability
+  handlers, verifiers and approvals your host configured. The second argument
+  of `execute` takes `runWorkflow`'s options (`signal`, `args`, `request`, …).
+  To migrate, create a runtime with `createRuntime()`, register its
+  providers, then pass it in. See
+  [the codegen API](docs/api/CODEGEN.md#a-generated-workflow-runs-in-your-runtime).
+- Regenerate the module when you upgrade `@pcl/sdk`: the program it embeds is
+  that version's AST.
+
+### Changed (BREAKING) — a persona without a provider refuses instead of answering a placeholder
+
+- A persona with no AI provider answered `process()`, `processStream()`,
+  `Runtime.send()` and the generated TypeScript/JavaScript class's
+  `process()` with a fabricated text —
+  `[Name] Response to: … (No provider configured)`, `tokensUsed: 100`,
+  `confidence: 0.8` — that every caller read as the model's answer, and that
+  was written to the persona's memory as its own turn. The call now fails
+  with `WorkflowConfigurationError` (`WORKFLOW_CONFIGURATION`), the class the
+  workflow executor and `executeEntry` (`NO_PROVIDER`) already refused such a
+  persona with: deterministic, so never retried and never failed over. It is
+  refused before the request verifiers run, before the message is remembered
+  and before any event announces it; `Runtime.send` returns it as
+  `Err(error)`. An unmapped `tier:` is still reported first.
+- An `agent(P)` approval decider without a provider is refused with the same
+  typed error instead of an untyped `Error` (the approval is still refused).
+- `persona:stream-mode` no longer carries `reason: "no-provider"`: a stream
+  without a provider is refused before it starts.
+- **Breaking**: code that relied on the placeholder — a test asserting on
+  `(No provider configured)`, a host using a provider-less persona as an
+  echo — now receives the error. Attach a provider: `createRuntime({ providers })`,
+  `runtime.setDefaultProvider()`, `runtime.setPersonaProvider()`, or the
+  fourth argument of `createPersona()`.
+- The generated TypeScript/JavaScript class of a persona that declares no
+  provider took no provider at all, so after this change it could only
+  refuse. Its constructor and factory now take one, optionally —
+  `createAssistant(myProvider)`, `new AssistantPersona(myProvider)` — and pass
+  it to `createPersona()` as that fourth argument; a variant persona takes it
+  after its arguments (`createReviewer(args, myProvider)`). Without it, the
+  first `process()` is refused as above. A persona that declares
+  `provider:`/`providers { }` still requires it.
+
+### Changed (BREAKING) — a workflow's result is checked against its `output:`
+
+- `output:` was read by the analyzer and by every target, and never checked:
+  a workflow declaring `output: AnalysisReport` (`type AnalysisReport = String`)
+  completed returning a list. The result is now checked **after the last
+  step** — and after a declared `fallback` answered — by the rules and the
+  type language `input:` is checked by (ADR-043 D7): nothing coerced, an
+  undeclared field refused. A mismatch fails the run with
+  `WorkflowOutputRefusedError` (`WORKFLOW_OUTPUT_REFUSED`), each violation
+  naming its path (`output.items[0]`) and the expected type, never the value;
+  the result never leaves the run (`workflow:failed`, recorded output null).
+  Never retried, escalated or bypassed by `fallback`. A workflow composed
+  with `::` has its result checked before the next step receives it.
+- **Breaking**: a file whose `output:` does not describe what its steps
+  return now fails where it completed — `A >>> B` returns an array,
+  `loop … times N` an array, a persona step a string. Declare the type the
+  steps produce (`output: Array<String>`) or remove `output:`.
+- An `output:` type no value can be checked against (a persona's name, a
+  method) is refused at `load`, `saveWorkflow` and `runWorkflow(declaration)`
+  with `E_SEMANTIC_043`, as an `input:` one is. `pcl check` does not report it
+  yet (the analyzer checks `input:` only).
+- HTTP: `POST /api/v1/execute` answers it `422 EXECUTE_CONTRACT_REFUSED`.
+
+### Fixed — a workflow's background branch (`A ~> B`) is never lost
+
+- On the production path (`Runtime.runWorkflow`: `pcl run`, MCP, HTTP), the
+  event forwarder was unsubscribed when the foreground returned: a failing
+  `B` reached no handler — the run reported `completed` with **no** `error`
+  event, while the executor alone emitted one. The run now stays subscribed,
+  in `getRunningWorkflows()` and counted against `maxWorkflows` until every
+  background branch settled; its `timeout:` and its cancellation reach the
+  branch until then (they were released at once, so `B` ran unbounded).
+- A background failure — cancellation and timeout included — is always an
+  `error` event, with
+  `context: { source: 'workflow:async-pipe', runId, workflow, errorCode }`.
+- New run option `awaitBackground` (`WorkflowRunOptions`): the call resolves
+  only once background branches settled. `pcl run` (which exits when it
+  reports), `executeEntry` (MCP, HTTP: the branch stays under the call's
+  signal, timeout and concurrency slot, and its tokens and events are counted
+  in the call) and `pcl eval` set it. **Behaviour change**: on those paths a
+  call now returns after `B`, still with `A`'s output.
+- `WorkflowExecutor.hasBackgroundWork()` and `backgroundSettled()`; an
+  executor refuses a new run (`WORKFLOW_CONFIGURATION`) while a previous run's
+  background branch still runs.
+
+### Fixed — composed workflows running at once keep their own policies
+
+- `(W1 :: A) || (W2 :: B)` shared one "current workflow" on the executor: the
+  second branch to enter overwrote the first's policies, so W1's `gate(g)` was
+  refused as "no registered verifier" (looked up in W2's gates block), its
+  retry and escalation were W2's, and the first to leave restored the wrong
+  frame for the rest of the run. Each branch — a background one included —
+  now runs in its own immutable frame.
+
+### Fixed — workflow composition is tracked by key, and `times 0` is refused at run time
+
+- The executor tracked composed workflows by bare name: `module B`'s `W`
+  composing `module A`'s `W` — two workflows, no cycle, accepted by the
+  analyzer — was refused at run time as "Workflow composition cycle: Top :: W
+  :: W", and a module workflow composing itself was caught one level late. The
+  run, its preflight and each composed workflow are now keyed by the key they
+  are loaded under (`A::W`).
+- `loop … times 0` in an AST that skipped `analyze()` ran as a no-op loop; it
+  is refused (`E_SEMANTIC_012`) as at compile time. `MAX_WORKFLOW_NESTING`
+  moves to `src/types` beside `WORKFLOW_ITERATION_LIMITS`, for the analyzer to
+  read the same bound (no compile-time depth diagnostic yet).
+
+### Fixed — a provider stream without its terminal chunk is a provider failure
+
+- A stream that ended without a `done: true` chunk was treated as finished: the
+  caller held a prefix with no response, finish reason, usage or whole-output
+  check. A stream that sent chunks after its terminal one was answered,
+  recorded and billed again. Both are now a `ProviderInvocationError` — a
+  safety net for host-written providers; the shipped ones already fail on
+  their side.
+
+### Fixed — `pcl eval` runs the production path
+
+- The replay built its own `WorkflowExecutor`, skipping the input check
+  (ADR-043 D7), the argument preflight, approvals, routers and the refusal of
+  forms ADR-039 refuses: a case could pass under `pcl eval` and be refused by
+  `pcl run`. It now calls `Runtime.runWorkflow`. Its virtual clock, fixed
+  jitter and recorded-not-slept retry delays move to a new
+  `RuntimeConfig.workflowTiming`. A run refused before its first step is
+  reported `failed` with its code (it was `completed`).
+
+### Fixed — `Runtime.reset()` and `deleteWorkflow` leave nothing runnable
+
+- `reset()` left the executable workflows, their approval deciders and input
+  readings, the routers, the persona-parameter registry, the enum keys and the
+  scope index behind: `runWorkflow('W')` still found W after a reset, and
+  `getRouterNames()` still listed the routers. All are cleared.
+  `deleteWorkflow` forgets the input reading too.
+- `runWorkflow(declaration)` checks a handed-in declaration's input against
+  its own `input:` — it was checked against a loaded workflow of the same
+  name, or not at all. A run composes from a copy of the workflow table, as
+  it already did for the cast and the routers.
+
+### Added (BREAKING) — `retry:` in a team: more attempts of one member, before the quorum (ADR-050 D2)
+
+- A team declares `retry: 2` or
+  `retry: { count: 3, delay: 500ms, backoff: exponential, maxDelay: 5s, jitter: true }`:
+  at most N more attempts of **one member** that failed transiently (provider
+  failure, member timeout, a nested team's quorum), before the quorum is
+  evaluated. A member that answered is never asked again, and a merge is never
+  retried. It was refused `E_SEMANTIC_139` before, so no file changes meaning.
+- The value is the workflow's: one parser function (`parseRetryValue`), one
+  bound (`RETRY_LIMITS`, formerly `WORKFLOW_RETRY_LIMITS`, which also bounds
+  `providers { retries }`), one resolution (`resolveRetryPolicy`, exported from
+  `src/runtime/workflow/policies.ts`), one document writer and one document
+  reader (`src/loader/retry-builder.ts`) for both clauses.
+- Refused: a count outside 0–10, `backoff: fibonacci`/`random`, a delay outside
+  0–24h, a `maxDelay` shorter than `delay` (`E_SEMANTIC_019`, the message names
+  the team or the workflow); `retry:` twice (`E_SEMANTIC_001`); `retries:`,
+  `max_retries:`, `retry_count:` in a team (`E_SEMANTIC_139`, naming `retry: 2`
+  and the two other retry levels).
+- JSON and YAML write and read the clause back (fixed point tested); the
+  TypeScript target hands the resolved policy to `createTeam`; the Markdown
+  target prints it with the worst case, `members × (1 + N)` member calls
+  (`× rounds` under `merge: debate`), and now prints a workflow `retry:` in its
+  block form too, which it used to omit.
+- **Breaking**: `@onRetry` on a team or a **workflow** that declares no retry
+  (or `retry: 0`) is refused `E_SEMANTIC_076`: it could never fire. On a
+  workflow it used to compile and stay inert. Migration: declare `retry: N`
+  (N ≥ 1), or remove the hook. `@onRetry` on a team passes
+  `team: String, member: String, attempt: Int`.
+- The retry count message of a workflow now names the workflow:
+  `Workflow "W": invalid retry count 11, expected an integer between 0 and 10`.
+
+### Added — `POST /api/v1/execute`: running a program for one trusted integration (ADR-049)
+
+- `pcl serve http --program <file>` (or `HTTPRegistryServer({ execute })`)
+  mounts a route that runs a persona, a team or a workflow of that program.
+  **Off by default**: without it the path is the catch-all 404 and is absent
+  from the served OpenAPI document. Configured, it requires everything below
+  or the server refuses to start (exit 2), naming what is missing in one
+  block. See [the guide](docs/guides/EXECUTE-ROUTE.md).
+- One role, `executor`, held only by the account `PCL_HTTP_EXECUTOR_USERNAME`,
+  `_EMAIL` and `_PASSWORD` designate, seeded before the server listens, read
+  from the store at every request, implied by no other role and implying none.
+  The executor may not share a username or an email with the operator or the
+  agent operator.
+- Only the targets `--allow <persona|team|workflow>:<name>` lists run; any
+  other is answered with the bytes of a name nothing declares, and journalled.
+  The list is checked against the program at startup, and the program is
+  loaded there by the runtime itself — an approval without a decider, an
+  unregistered provider, an autonomous persona refuse the start.
+- A strict body `{ kind, target, input, request? }` read by a 64 KiB parser
+  of the route's own, ahead of the server's 10 MB one; the input reaches the
+  user message only.
+- Budgets are mandatory: the server's (`--server-token-budget`,
+  `--invocation-token-budget`), one instance shared by every request, plus a
+  sliding budget per caller. A per-caller limiter, an in-flight bulkhead that
+  refuses rather than queues, a deadline, and a client disconnection abort the
+  call down to the provider.
+- A closed error vocabulary (`EXECUTE_*`), documented in the OpenAPI
+  document, with fixed sentences: no provider text, trace or budget figure
+  reaches a client.
+- Every call is journalled before the provider is called and its end before
+  the answer is sent, under a keyed pseudonym of the caller, with keyed
+  digests of the input and output (`AuditLog.contentDigest`) — never the
+  content. A failed write stops the call or withholds the answer, and takes
+  the server out of readiness. Refusals are counted by closed reason in
+  `pcl_http_execute_refusals_total{reason}`.
+- Each request runs on a runtime of its own over a frozen copy of the
+  program: no history, exact cache or workflow state crosses callers. A
+  program declaring `share { }` or a disk memory store cannot be served.
+- Beyond `127.0.0.1` the server terminates TLS 1.3 itself
+  (`PCL_HTTP_TLS_CERT`, `PCL_HTTP_TLS_KEY`) or refuses to start; no proxy
+  header is trusted (`trust proxy` is explicitly off).
+
+### Changed — with the execution route configured, no environment relaxes the server
+
+- `JWT_SECRET` is required, and the built-in development secret refused, in
+  every environment — `NODE_ENV=test` and `development` included — once the
+  route is configured. So are the per-address and sign-in rate limiters,
+  which a test environment used to switch off.
+- With an executor designated, access tokens default to 15 minutes instead of
+  24 hours, and `JWT_EXPIRES_IN` above one hour refuses the start: logout
+  does not revoke an access token.
+
+### Changed — a provider that reports no usage is charged its reserved worst case
+
+- The token budget charged such a call the estimate of what was sent and
+  received; it is now charged the worst case it reserved, never less
+  (ADR-049 B5 e), on the buffered path and the incremental stream alike.
+- `TokenBudget` takes a sliding window and a label
+  (`new TokenBudget(limits, parents, { windowMs, label })`), reports its
+  limits (`budget.limits`), and a refusal carries the refusing budget's label.
+  `executeEntry` reports a budget refusal's scope and label
+  (`EntryExecutionError.budget`), never its numbers.
+
+### Fixed — `PersonaInstance.processStream()` is consumable with `for await`
+
+- Its return type was declared `AsyncIterator<…>`, which has no
+  `[Symbol.asyncIterator]`: `for await (const piece of instance.processStream(m))`
+  failed to compile (TS2504) although it ran. It is now typed as the async
+  generator it is, `AsyncGenerator<{ chunk, done, response? }, void, undefined>`
+  — still an iterator, so `.next()` callers are unchanged. Guarded at compile
+  time by `tests/public-api.types.ts`.
+
+### Fixed — a send that makes several provider calls reserves all of them
+
+- An ensemble (N sources) or a chain (sources × (retries + 1) attempts)
+  reserved the worst case of **one** call on the cumulative budgets, so a
+  `total` sized for one such send let several run at once. A send now
+  reserves the sum of the worst cases of every call it may make before the
+  first leaves, and settles on the calls made: the reported usage plus the
+  worst case of each call that failed after reaching its provider.
+- `perInvocation` is stated and enforced as a **per-call ceiling**: it judges
+  each provider call alone (its own tokenizer and output ceiling), is never
+  multiplied, and is judged before any cumulative budget, so a call it
+  refuses takes nothing. `perPersona` and `total` judge the sum. Either may be
+  set without the other.
+- `TokenBudget.reserve` and `refusalFor` take one worst case or one per call;
+  a `BudgetRefusal` carries `calls`, the number of provider calls its
+  `worstCase` covers.
+
+### Added — `--provider-name <name>=<anthropic|openai>` on `pcl run`, `cmd`, `repl` and `serve`
+
+- A file that names its provider (`provider: "claude"`, a `providers { }`
+  block) could run only in a REPL, through `.provider`. The flag registers it
+  on every command that attaches a provider, repeatable, its key from the
+  environment, with `.provider`'s refusals: a missing key, a name given twice.
+
+### Changed (BREAKING) — a router's `tags:` list matches on any one tag (ADR-018 D3, amended)
+
+- In a `router` rule, `tags: ["billing", "payment"]` now matches a request
+  carrying **at least one** of the listed tags. It used to require **all** of
+  them, so a request tagged only `billing` fell through to `fallback:`. The
+  three routing fields now read the same way: within a field a list means
+  _any of_; across fields a rule is still a conjunction
+  (`{ priority: urgent, tags: ["incident"] }` needs both).
+- Who is affected: a router whose rule lists several tags and relied on all of
+  them being present. Such a rule now fires on any one of them, and a single
+  `tags:` list can no longer require two tags at once: name that case with one
+  tag of its own.
+- The unreachable-rule check (`E_SEMANTIC_050`) follows the new reading: a rule
+  listing **more** tags now subsumes one listing a subset of them. The order
+  `{ tags: ["code", "debug"] }` then `{ tags: ["code"] }` — accepted before —
+  is now refused, and the reverse order now compiles.
+- Fixed with it: a rule writing the same field twice
+  (`{ tags: ["x"], tags: ["y"] }`) is required on both at runtime, but the
+  unreachable-rule check kept only the last one and could refuse a later rule
+  that is reachable. The check now reads both predicates as the runtime does.
+- The Markdown target prints such a predicate as "carries at least one of".
+- Unchanged: a caller's tags still **replace** a workflow's declared
+  `request { tags }` default rather than uniting with it; under the any-of
+  reading a union would let a single declared default tag fire a rule the
+  caller's own tags do not match.
+
+### Changed (BREAKING) — `instructions:` is `intent`, `model:` is applied, a dropped value is an error (ADR-048)
+
+- `instructions:` is accepted on a persona as the second spelling of `intent:`
+  — one setting, one inheritance key, written under `intent` by JSON and YAML.
+  Writing both in one body is `E_SEMANTIC_104`. It was refused before
+  (`E_SEMANTIC_138`).
+- `model: "<id>"` pins the model a persona runs on. It was refused before
+  (`E_SEMANTIC_138`). The id is a compile-time string of the form
+  `^[A-Za-z0-9][A-Za-z0-9._:/@-]*$`, at most 200 characters — otherwise the new
+  `E_SEMANTIC_161`. `tier:` and `model:` are exclusive on the effective persona,
+  inherited ones included — the new `E_SEMANTIC_162`: a child keeps its
+  parent's mechanism. Carried by all five targets (`Model` row in Markdown,
+  `model` in the TypeScript config and in JSON/YAML; no prompt text).
+- **Breaking:** `E_SEMANTIC_021` on a persona setting is an **error** instead of
+  a warning. `temperature: 0.1 + 0.1`, `max_tokens: (4000)`, `intent: 42`,
+  `provider: 42` and `provider: ["a", "b"]` used to compile with a warning and
+  then be dropped at run time (the persona ran on the default temperature, the
+  default provider, an empty intent). Write a number, a string or a constant
+  holding one; several providers are `providers { a  b }`.
+- `provider: [a, b]` as a source list is **not** part of this release
+  (ADR-048 D3 is deferred); its diagnostics are unchanged.
+- The generated TypeScript factory of a persona that declares its provider
+  takes that provider (`createP(provider)`); it called a constructor that
+  requires it with no argument.
+
+### Changed (BREAKING) — the shipped registry caches implement `ICache` (ADR-047)
+
+`RegistryManager` takes an `ICache`, but `MemoryCache`, `RedisCache` and
+`MultiLayerCache` implemented a second interface, `CacheBackend`, so none of
+them could be passed to it. `CacheBackend` is removed and all three implement
+`ICache`: every operation answers a `Result`, `Ok(null)` is a miss and a
+failure is an `Err` — a Redis outage, a corrupt entry or a missing `redis`
+package is no longer read as a miss.
+
+- `invalidatePattern` is `invalidate`; `getStats()` is `await stats()`;
+  `has`, `ttl`, `keys`, `size`, `mget`, `mset`, `warmCache`, `resetStats`,
+  `getAllKeys`, `getMemoryUsage` (now `stats().memoryUsage`), `getLayer` and
+  `getLayerCount` are removed. `RedisCache.connect()`/`disconnect()` answer a
+  `Result` instead of throwing. `MultiLayerCache`'s layers are `ICache`, and
+  `propagateDeletes` is removed: dropping L1 only let the next L1 miss serve
+  the copy L2 still held.
+- `ttl` is in seconds, `0` means no expiry in every cache (`RedisCache` read
+  `0` as its default), and a negative or non-finite `ttl` is refused
+  `VALIDATION_ERROR`.
+- `RedisCache` walks `SCAN` instead of `KEYS`, which blocked the server, and
+  escapes glob characters in its key prefix.
+- `RegistryManager.create`/`update`/`delete`/`publish` return the new
+  operational code `CACHE_ERROR` — with `details.committed: true` — when the
+  backend committed the write but the cache could not drop the copies it made
+  stale; the manager then stops reading the cache until `clearCache()`
+  succeeds. A search index that could not follow a committed write returns
+  `REGISTRY_ERROR` with the same `details`. Both were ignored, so a deleted
+  artefact stayed readable for up to `cacheTTL`.
+- `create` now drops cached list pages, and `update`/`delete` drop every slug
+  key: a new artefact was missing from a cached page, and a deleted or renamed
+  one stayed readable by its old slug.
+
+### Added (BREAKING) — a skill's comparison is a precondition on every persona composing it (ADR-046)
+
+`skill Bounded { constraints { max_tokens <= 8000 } }` parsed, analysed clean
+and was checked by nothing. It now means: this skill may only be composed into
+a persona whose `max_tokens` is at most 8000. Each composing persona is judged
+on its own effective value — after `extends`, the named-value fold and per
+variant — through its own `requires(...)` or one inherited from an ancestor,
+the path named in the message (`E_SEMANTIC_159`). A persona that does not
+declare the field, or whose value is not a compile-time constant, cannot
+compose the skill (`E_SEMANTIC_160`), and a skill comparison on a field that is
+not a comparable persona setting (`E_TYPE_004`), with `matches`/`in` or a
+non-constant bound (`E_SEMANTIC_160`) is refused where it is written. The
+runtime judges the same preconditions at `Runtime.load`, at hot swap, when a
+later load re-declares the skill (its personas are rebuilt, or the load is
+refused and the previous skill kept), at `configure`, for a session setting
+carried across a swap, at snapshot `restore`, for a `/persona` command applied
+to several personas, and at `createPersona`. `explain` lists each as applied
+with its skill and path; the prompt carries none. The TypeScript target writes
+`comparisons` into the generated configuration and the Markdown target
+documents them; JSON and YAML already carried `{ field, op, value }`.
+
+The value judged is the value applied: a setting is read by the one decoder
+the runtime applies it with (`max_tokens: (4000)` is applied as nothing, and
+satisfies nothing), and a child's `maxTokens` now overrides its parent's
+`max_tokens` — the two spellings were keyed apart by inheritance, both
+survived, and the runtime applied whichever came last. A later load whose
+rebuild of existing personas (re-declared skill or interface) would be
+refused, or whose own personas would be, is now refused before it loads
+anything, and leaves the skill registry as it was; the rebuild is installed in
+one batch across modules. `PersonaInstance.restore` now takes only what a
+session may set from a snapshot (`tone`, `depth`, `verbosity`,
+`outputFormat`, `language`, `contextSize`) — every other key is the file's —
+and `configure` refuses `tier`, which is resolved to a model at load. A host
+fragment in `RuntimeConfig.skills` must be registered under its own name.
+A load refused before its first install leaves every registry as it was
+(skills, capabilities, interfaces, persona sources, scopes), and a dry run
+binds no hook and leaves the audit policy; one refused after installing says
+it was partly applied and names what it installed and rebuilt.
+
+A persona's own comparison whose declared value is not a literal
+(`max_tokens: 4000 + 4000`) is still a warning (`E_SEMANTIC_014`, reworded),
+and is now carried: `configure`, a carried session setting and a snapshot
+restore are judged against its literal bound, and `explain` marks it `⚠`
+while the running value does not satisfy it.
+
+**Breaking:** a skill whose comparison its personas violate, or do not declare,
+no longer composes. `SkillFragment` gains `preconditions` (`[]` when none) — a
+host fragment passed through `RuntimeConfig.skills` without it is refused —
+and `PersonaConfig` gains `comparisons`, which `configure` refuses to set.
+
+### Fixed — a persona's own comparison is judged at its effective value, at every path
+
+The same `case 'ExprConstraint': break;` dropped a persona's own
+`constraints { max_tokens <= 8000 }` on every path past the analyzer:
+`Runtime.load` of an AST that skipped analysis loaded a persona at 9000,
+`configure({ maxTokens: 9000 })` was applied, a hot swap and a snapshot restore
+were never checked. Each is now refused (`E_SEMANTIC_013`). The analyzer read
+only the persona's own members: a field a parent declared was "unknown"
+(`E_TYPE_004`) and a bound a parent declared was never held against the value
+a child redefined. Both now read the effective persona, judged per variant.
+
+### Fixed — `field = value` inside `constraints { }` is named, and costs one line
+
+`constraints { max_tokens = 8000 }` reported "Expected a comparison operator"
+and then a stray "Unexpected token: RBRACE", and the whole persona was dropped
+from the parse. It is now refused at the `=` (`E_PARSE_001`) as a value set in a
+block that holds rules, with the spellings that work: a persona property outside
+the block (`max_tokens: 8000`, `tools: { allowlist: ["read"] }`) or a comparison
+inside it (`max_tokens <= 8000`). Any malformed constraint now costs its own
+line: the parser resumes at the next line, a comma or the block's `}`, so later
+rules and the rest of the declaration are still read and reported.
+
+### Fixed — a malformed item in any block costs one item, and a missing `}` never swallows the next declaration
+
+The same recovery now holds in every `{ }` block of the grammar — persona,
+skill, team, workflow, router, capability, interface, enum and module bodies,
+and the blocks inside them. A malformed item used to drop its whole
+declaration and report the declaration's own `}` as "Unexpected token:
+RBRACE" (sometimes several); it is now one diagnostic at the item, and the
+rest is read. A declaration that fails in its header is skipped to its own
+closing `}`, not to the first `}` inside it. When a file's braces do not
+balance, a declaration that starts a line at the unclosed block's indentation
+is read as the next declaration: the unclosed one ends there with one
+`E_PARSE_002` naming the `{` left open, keeps what it read, and the next
+declaration parses as written. A value missing before a closer (`intent: }`,
+`f(a, )`) is reported as `Expected a value before "}"`. A method signature in
+an interface now accepts `->` as the `fn` form does, so it is refused whole
+(`E_SEMANTIC_131`) instead of failing at the arrow.
+
+### Fixed (BREAKING for the registry's network backends) — `@pcl/sdk` loads for every consumer
+
+`import '@pcl/sdk'` failed with `ERR_MODULE_NOT_FOUND` for any project that
+installed the package: the root re-exported the registry's Redis cache, which
+imported `redis` — never installed for a consumer — at load. The two network
+backends now live in **`@pcl/sdk/registry`** (`RedisCache`,
+`ElasticsearchBackend`; the rest of the registry stays on the root as well),
+`redis` and `@elastic/elasticsearch` are **optional peer dependencies** like
+`pg` and `better-sqlite3`, and each backend loads its driver on first use.
+Used without it, the first operation fails with `OptionalDependencyError`
+(`OPTIONAL_DEPENDENCY_MISSING`, naming the package and the install command) —
+never a silent cache miss or an empty search; a driver that is installed but
+cannot load is `OPTIONAL_DEPENDENCY_FAILED`. Migration: import `RedisCache`
+and `ElasticsearchBackend` from `@pcl/sdk/registry`, and install the driver
+the backend needs. Also fixed: `yaml`, `@types/express`, `@types/cors` and
+`@types/semver` are dependencies — the first is imported at load, the others
+are used by the published declarations.
+
+### Changed (BREAKING) — the compiled prompt is the prompt the runtime sends (ADR-045)
+
+`pcl gen -t prompt` and `pcl build -t prompt` used to write a text no code
+executed: the runtime built its system prompt with one function and the prompt
+target built four others (`generic`, `claude`, `openai`, `gemini`), none of
+which equalled the executed text. Both now call one function,
+`buildSystemPrompt` (`src/runtime/system-prompt.ts`). What the runtime sends is
+unchanged, byte for byte (`tests/runtime/system-prompt-golden.test.ts`), so
+provider prompt caches, `pcl eval` scripts and recorded `promptDigest` values
+stay valid. No `.pcl` file, grammar or document format changes.
+
+- **`--prompt-style` is removed** (`generic`, `claude`, `openai`, `gemini`).
+  Passing it exits 2 with `Unknown option --prompt-style`. There is one prompt;
+  drop the flag.
+- **The compiled text changes for every persona**, in every former style. It no
+  longer carries the persona's name, `Inherits from` or tags (the model never
+  received them; the Markdown target documents them), and it now states the
+  defaults the runtime states (`tone: formal`, `depth: standard`,
+  `verbosity: normal`). **Regenerate any compiled prompt you pinned** in CI or
+  committed; from now on a diff in it is a diff in what runs.
+- **`pcl build -t prompt` writes one file per instance**: `<Name>.prompt.txt`,
+  `<Name>[param=Member,...].prompt.txt` per variant of a persona with identity
+  parameters (ADR-043), `<Name>.template.txt` for a template (ADR-044). Bytes
+  are exact (UTF-8, no added newline). `pcl gen -o file` writes exact bytes;
+  on stdout the terminal newline is added.
+- **Library API.** `generatePrompt(persona, context?)` no longer takes an
+  options argument; passing one throws a `TypeError` naming the fix. New:
+  `generatePromptInstances(persona, context?): PromptInstance[]`
+  (`{ key, prompt, template }`, also from the package root) and
+  `framedPromptInstance(instance)`. A `requires(...)` fragment the program does
+  not declare makes the call throw, naming it.
+- **Fixed: `generatePrompt` on a parsed declaration with named values.** A
+  declaration taken from the parsed program whose properties read a `const` or
+  a template (ADR-042) was refused with "Unfolded named value … load it with
+  programAsLoaded()" — a function the package does not export. The generation
+  context now maps it to the declaration the runtime loads, folded.
+- **The approval-duty frame follows the decider the runtime pins.** A module's
+  `agent(SafetyReviewer)` used to frame a top-level persona of the same name
+  too; deciders are now resolved where they are written, by the function the
+  runtime pins them with.
+- **A declared `share_knowledge` capability beside `share { publish }`** (an
+  AST that skipped analysis; the analyzer refuses it as `E_SEMANTIC_083`) is
+  refused by the prompt target as by the runtime; the target used to drop it
+  in silence.
+- **Removed:** `generateTeamPrompt` (a team has no system prompt; each member
+  runs its persona's); the `PromptProvider` type; `GeneratorOptions.provider`,
+  `.language`, `.maxTokens` and `.lineWidth`; and, from `@pcl/sdk/codegen`,
+  `getLocalizations`, `PromptLocalizations`, `PromptLanguage`,
+  `estimateTokenCount`, `countTokensBySection`, `optimizePromptLength`,
+  `TokenCounterConfig` and `TokenCount`. None changed what the runtime sends.
+- **Removed from `src/skills`** (never a package subpath): `PromptIntegration`
+  and its own `PromptProvider` enum, `SkillRuntimeIntegration` /
+  `createSkillRuntime`, `SkillMerger`, `ConflictStrategy`, `ProviderFormat`,
+  and `SkillContext` / `createSkillContext` / `LoadingStrategy` / `SkillEvent`
+  (whose only consumer was the deleted runtime integration). A skill's prose
+  reaches a persona's prompt only through `requires(...)`.
+- **`pcl build` refuses two artefacts on one path** — paths equal once
+  case-folded (`Bot` and `bot`, enum members `Python` and `python`) or the
+  same persona declared in two files. It used to overwrite one with the other
+  in silence; the build now fails, names both, and writes nothing of the
+  second. Files build in sorted order, so which is refused no longer depends
+  on the file system.
+
+**Migration:**
+
+| You used                                              | Now                                                                                             |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pcl gen -t prompt --prompt-style X`                  | `pcl gen -t prompt` (drop the flag)                                                             |
+| `generatePrompt(persona, { provider })`               | `generatePrompt(persona, context)`; for variants, `generatePromptInstances`                     |
+| `generateTeamPrompt(team, context)`                   | `generateMarkdown(program)` for the team; `generatePromptInstances(member, context)` per member |
+| localisation or token helpers from `@pcl/sdk/codegen` | none; removed without replacement                                                               |
+| a pinned or committed compiled prompt                 | regenerate once                                                                                 |
+
+### Added — agent templates: `slot` (ADR-044)
+
+A persona written once can be run as many **named agents**, each created by
+the host's code with its own text: `slot customer: Name(max: 48)` declares a
+typed hole read in the intent, and
+`runtime.instantiate('Concierge', 'concierge-acme', { customer: 'Acme Corp' })`
+creates an agent whose prompt holds the value, for its whole life. A persona
+with a slot is a **template**: never run itself, never named where the file
+designates an agent. Every value is validated by one validator before
+anything exists — NFC, then a refusal of control, invisible formatting,
+default-ignorable, private-use and unassigned characters, then the slot's shape (`Name` or
+`Identifier`, never `String`), its bound (at most 64) and a cap of 8 words —
+and refused, never escaped or repaired. A slot is read in `intent` only, so
+every agent has exactly the template's permissions: **a value cannot widen
+what an agent may do; it is not injection-proof** — an instruction in plain
+words fits in a name. The instantiation is journalled whatever the level, each
+value as an HMAC digest under `subjectSalt`, never in clear, and so is every
+digest of an agent's prompt (a plain hash of a public template would confirm a
+guessed value); it requires a keyed audit log. `maxTemplateInstances` (default 1024) bounds the agent instances, at creation and across a template swap;
+`runtime.retire` makes the agent unreachable, aborts and awaits its calls in
+flight, erases its memory, and only then frees its name; a template swap
+re-folds every agent or is refused whole. A program cannot declare an agent's
+name, and the MCP server never lists, reads or runs an agent. Every prompt of a
+template is listable **as a family** (its holes typed and bounded), not word
+for word: an amendment to the language boundary (ADR-025 D1) the user chose.
+Diagnostics `E_SEMANTIC_154`…`158`; `SlotValueError` (`SLOT_REFUSED`); events
+`persona:instantiated`, `persona:slot-refused`, `persona:retired`. JSON and
+YAML carry `slots:`; the TypeScript target emits the slot types and an
+`instantiate<Template>` wrapper, never a persona class; `pcl explain`, the
+prompt and Markdown targets show the family; `pcl eval` takes a template case
+with its `slots`. An HTTP route to instantiate agents exists in the registry
+server, published as **`@pcl/sdk/http`** (the server, router, auth middleware
+and roles, for a host to run beside its own runtime), off by default; when a
+host enables it, it requires the new
+`agent-operator` role — designated by `PCL_HTTP_AGENT_OPERATOR_USERNAME`,
+`_EMAIL` and `_PASSWORD`, never implied by `operator` — and limits creations
+and retirements per caller.
+
+### Added — persona parameters: `param` (ADR-043)
+
+`param language: Language = Language.TypeScript` declares a choice among the
+members of an `enum`, made per call: a caller names a member, the prompt
+receives its declared value, and no caller text ever reaches a prompt. A
+parameter read in an identity site (`intent`, `tone`, `depth`, `verbosity`,
+`output_format`) makes one isolated instance per variant
+(`Reviewer[language=Python,rigor=Audit]`, at most 64, all built at load); one
+read only as a bound capability argument (`fn search(q: String, region: Region
+= region)`) keeps one instance and is withheld from the model's tool schema.
+Arguments are validated before any model call (`PersonaArgumentError`,
+`ARGUMENT_REFUSED`); a workflow's input is checked whole against its `input:`
+type before step 1 (`WorkflowInputRefusedError`). Diagnostics
+`E_SEMANTIC_149`…`153`; events `persona:variant-selected` and
+`persona:args-refused`. JSON and YAML carry `params:`, bound arguments and
+step `args:`.
+
 ### Added — named values: `const` and templates (ADR-042)
 
 `const Company = "Acme Corp"` names a value fixed at compile time — never

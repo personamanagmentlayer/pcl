@@ -119,7 +119,7 @@ beforeAll(async () => {
   });
   app = server.getApp();
 
-  token = await operatorToken(app, 'obsfailuser');
+  token = await operatorToken(server, 'obsfailuser');
 });
 
 afterAll(async () => {

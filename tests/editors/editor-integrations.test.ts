@@ -121,6 +121,27 @@ describe('the command every editor launches is the one the package declares', ()
       extensions: ['.pcl'],
     });
   });
+
+  it('the VS Code extension declares a marketplace icon that exists as a real PNG', () => {
+    const vscode = JSON.parse(
+      read('extensions/vscode-extension/package.json')
+    ) as { icon?: string };
+
+    expect(vscode.icon).toBeDefined();
+    const iconPath = resolve(
+      REPO_ROOT,
+      'extensions/vscode-extension',
+      vscode.icon!
+    );
+    expect(existsSync(iconPath)).toBe(true);
+
+    const png = readFileSync(iconPath);
+    const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(png.subarray(0, 8).equals(PNG_SIGNATURE)).toBe(true);
+    // A marketplace icon must be square; the extension host has no renderer
+    // to check anything beyond that here (see the file header).
+    expect(png.readUInt32BE(16)).toBe(png.readUInt32BE(20));
+  });
 });
 
 describe('the Lua files are structurally sound', () => {

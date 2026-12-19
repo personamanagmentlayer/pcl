@@ -28,6 +28,7 @@ export {
   CommandExecutor,
   SPAWN_LIMITS,
   type CommandContext,
+  type CommandExecutorOptions,
   type CommandResult,
 } from './executor';
 

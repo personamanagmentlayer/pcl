@@ -6,6 +6,7 @@
 import type { Express } from 'express';
 import request from 'supertest';
 import { HTTPRegistryServer } from '../../src/http/server.js';
+import { memoryRegistry } from './helpers/registry.js';
 import { ArtifactType } from '../../src/registry/interfaces';
 
 describe('HTTP Registry Integration Tests', () => {
@@ -18,7 +19,10 @@ describe('HTTP Registry Integration Tests', () => {
 
   beforeAll(async () => {
     // Create server instance (test mode, no actual listening)
-    server = new HTTPRegistryServer({ port: 0 }); // Port 0 = don't listen
+    server = new HTTPRegistryServer({
+      port: 0, // Port 0 = don't listen
+      registry: await memoryRegistry(),
+    });
     app = server.getApp();
   });
 
@@ -314,10 +318,6 @@ describe('HTTP Registry Integration Tests', () => {
           version: '1.1.0',
           source:
             'persona PythonExpert {\n  expertise: ["python", "testing", "async"]\n}',
-          metadata: {
-            changelog: 'Added async programming expertise',
-            breaking: false,
-          },
           published: true,
         });
 
@@ -325,7 +325,8 @@ describe('HTTP Registry Integration Tests', () => {
       expect(response.body.success).toBe(true);
       expect(response.body.data.version).toBe('1.1.0');
       expect(response.body.data.artifactId).toBe(artifactId);
-      expect(response.body.data.metadata.changelog).toContain('async');
+      // A version is addressed by its artifact and its semantic version.
+      expect(response.body.data.id).toBe('1.1.0');
 
       versionId = response.body.data.id;
     });
@@ -352,8 +353,9 @@ describe('HTTP Registry Integration Tests', () => {
         .post(`/api/v1/artifacts/${artifactId}/versions`)
         .set('Authorization', `Bearer ${authToken}`)
         .send({
-          version: '1.0.0',
+          version: '0.9.0',
           source: 'older version',
+          published: true,
         });
 
       expect(response.status).toBe(400);
@@ -393,13 +395,13 @@ describe('HTTP Registry Integration Tests', () => {
       expect(response.body.data.version).toBe('1.1.0');
     });
 
-    it('should track version download', async () => {
-      const response = await request(app).post(
-        `/api/v1/artifacts/${artifactId}/versions/${versionId}/download`
+    it('serves the version it published, under the id it answered', async () => {
+      const response = await request(app).get(
+        `/api/v1/artifacts/${artifactId}/versions/${versionId}`
       );
 
       expect(response.status).toBe(200);
-      expect(response.body.success).toBe(true);
+      expect(response.body.data.source).toContain('async');
     });
   });
 

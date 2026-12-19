@@ -10,10 +10,10 @@ description: >-
   explicite. Mode léger ou complet selon le risque, dossier de preuve audité par un harnais
   exécutable, protocole anti-preuve-synthétique et hooks pour agents IA, intégrations SDD, BDD,
   TDD, ADR, Lean/PDCA, CI/CD, SRE, ISO 9001. Logiciel comme projets de vie (budget, apprentissage,
-  déménagement, travaux). Utiliser quand l'utilisateur dit PICCIA, veut structurer un projet, un
-  bug, un refactoring, une optimisation, un ajout, une livraison ou une Definition of Done avec
-  critères et preuves, ou quand un agent doit prouver qu'une tâche est finie sans étendre le
-  périmètre (acceptance criteria, evidence, verification loop, scope creep).
+  déménagement, travaux). Use when the user says PICCIA or PICIA, wants to structure a project, a
+  bug fix, a refactor, an optimization, a feature addition, a delivery or a Definition of Done
+  with acceptance criteria and evidence, or when an agent must prove a task is finished without
+  scope creep.
 license: Apache-2.0
 tags:
   [

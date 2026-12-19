@@ -100,19 +100,62 @@ export function constantFromSource(
   const marked = /^override\s/.test(text);
   const rest = marked ? text.slice('override'.length).trim() : text;
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || rest === '') return null;
-  const property = sourceProperty(rest);
-  if (property === null || property.initializer === null) return null;
-  if (!isConstantForm(property.initializer)) return null;
   const modifiers: AST.Modifier[] = marked
     ? [{ kind: 'Modifier', type: 'override', span }]
     : [];
+  const fromFile = textSourceConstant(rest, span);
+  if (fromFile !== undefined) {
+    if (fromFile === null) return null;
+    return {
+      kind: 'ConstDeclaration',
+      modifiers,
+      id: { kind: 'Identifier', name, span: nameSpan },
+      type: fromFile.type,
+      value: null,
+      source: fromFile.source,
+      span,
+    };
+  }
+  const property = sourceProperty(rest);
+  if (property === null || property.initializer === null) return null;
+  if (!isConstantForm(property.initializer)) return null;
   return {
     kind: 'ConstDeclaration',
     modifiers,
     id: { kind: 'Identifier', name, span: nameSpan },
     type: property.type === null ? null : respan(property.type, span),
     value: respan(property.initializer, span),
+    source: null,
     span,
+  };
+}
+
+/**
+ * `[Type] from "./x.md"` (ADR-066 D1) as the parser's own `const` rule reads
+ * it — undefined when `text` is not that spelling, null when it is and the
+ * parser refuses it. The file is not read here: the loader resolves it from
+ * the document's project, exactly as for a `.pcl`.
+ */
+function textSourceConstant(
+  text: string,
+  span: Span
+):
+  | { readonly type: AST.TypeNode | null; readonly source: AST.TextSource }
+  | null
+  | undefined {
+  const match = /^(?:(.+?)\s+)?from\s+("(?:[^"\\]|\\.)*")$/s.exec(text);
+  if (match === null) return undefined;
+  const type = match[1];
+  const parsed = parse(
+    `const __Document${type === undefined ? '' : `: ${type}`} from ${match[2]}`
+  );
+  if (!parsed.ok || parsed.value.errors.length > 0) return null;
+  const [only, ...rest] = parsed.value.program.statements;
+  if (rest.length > 0 || only?.kind !== 'ConstDeclaration') return null;
+  if (only.source === null) return null;
+  return {
+    type: only.type === null ? null : respan(only.type, span),
+    source: respan(only.source, span),
   };
 }
 
@@ -210,6 +253,108 @@ Suggestion: ${example}`,
       errors.push({
         code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
         message: `"params.${item.key}" is not a parameter: { type: <enum>, default?: <member> }${unknown === undefined ? '' : ` — "${unknown.key}" is not one of its fields`}
+
+Suggestion: ${example}`,
+        span: entry.span,
+      });
+      continue;
+    }
+    out.push(declaration);
+  }
+  return out;
+}
+
+/**
+ * `customer: { shape: Name, max: 48 }` as the slot a `.pcl` declares
+ * (ADR-044 D12), or null. Read by the parser's own `slot` rule inside a fixed
+ * wrapper, so a document's slot is the node a `.pcl` produces and the
+ * analyzer judges its shape and bound by the same rule (E_SEMANTIC_156).
+ */
+function slotFromDocument(
+  name: string,
+  shape: string,
+  max: number,
+  span: Span,
+  nameSpan: Span
+): AST.SlotDeclaration | null {
+  if (
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(shape) ||
+    !Number.isFinite(max)
+  ) {
+    return null;
+  }
+  const parsed = parse(
+    `persona __Document {
+slot ${name}: ${shape}(max: ${String(max)})
+}`
+  );
+  if (!parsed.ok || parsed.value.errors.length > 0) return null;
+  const [only, ...rest] = parsed.value.program.statements;
+  if (rest.length > 0 || only?.kind !== 'PersonaDeclaration') return null;
+  const [member, ...others] = only.body.members;
+  if (others.length > 0 || member?.kind !== 'SlotDeclaration') return null;
+  return {
+    kind: 'SlotDeclaration',
+    id: { kind: 'Identifier', name, span: nameSpan },
+    shape: { ...member.shape, span },
+    max: member.max === null ? null : respan(member.max, span),
+    span,
+  };
+}
+
+/**
+ * A persona document's `slots:` (ADR-044 D12): each entry `{ shape, max }`.
+ * An entry of another form is refused with its place
+ * (`PARSE_INVALID_FIELD_TYPE`); a shape or bound the language refuses is
+ * read as written and refused by the analyzer, as in a `.pcl`.
+ */
+export function readSlots(
+  value: DocValue,
+  errors: PCLError[]
+): AST.SlotDeclaration[] {
+  const example = 'slots: { customer: { shape: Name, max: 48 } }';
+  if (value.kind !== 'map') {
+    errors.push({
+      code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+      message: `"slots" must map a slot's name to its shape and bound
+
+Suggestion: ${example}`,
+      span: value.span,
+    });
+    return [];
+  }
+  const out: AST.SlotDeclaration[] = [];
+  for (const item of value.entries) {
+    const entry = item.value;
+    const fields =
+      entry.kind === 'map'
+        ? new Map(entry.entries.map((field) => [field.key, field.value]))
+        : null;
+    const shape = fields?.get('shape');
+    const max = fields?.get('max');
+    const unknown =
+      entry.kind === 'map'
+        ? entry.entries.find((field) => !['shape', 'max'].includes(field.key))
+        : undefined;
+    const declaration =
+      unknown === undefined &&
+      shape?.kind === 'scalar' &&
+      typeof shape.value === 'string' &&
+      max?.kind === 'scalar' &&
+      typeof max.value === 'number'
+        ? slotFromDocument(
+            item.key,
+            shape.value,
+            max.value,
+            entry.span,
+            item.keySpan
+          )
+        : null;
+    if (declaration === null) {
+      errors.push({
+        code: ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        message: `"slots.${item.key}" is not a slot: { shape: Name | Identifier, max: <1 to 64> }${unknown === undefined ? '' : ` — "${unknown.key}" is not one of its fields`}
 
 Suggestion: ${example}`,
         span: entry.span,

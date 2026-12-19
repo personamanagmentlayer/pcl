@@ -14,13 +14,31 @@
  * route inventory there; a line here without a documented path fails here.
  */
 
+import { gzipSync } from 'node:zlib';
 import type { Express } from 'express';
 import request, { type Test } from 'supertest';
 import { openApiSpec } from '../../../src/http/docs/openapi';
+import {
+  EXECUTE_BODY_LIMIT_BYTES,
+  EXECUTE_ERRORS,
+} from '../../../src/http/routes/execute';
 import { HTTPRegistryServer } from '../../../src/http/server';
-import { operatorToken } from '../helpers/accounts';
+import { operatorToken, registerUser } from '../helpers/accounts';
+import { agentHost } from '../helpers/agents';
+import { memoryRegistry } from '../helpers/registry';
+import {
+  executeFixture,
+  executorToken,
+  untilAborted,
+} from '../helpers/execute';
 
-type Access = 'anonymous' | 'optional' | 'token' | 'operator';
+type Access =
+  | 'anonymous'
+  | 'optional'
+  | 'token'
+  | 'operator'
+  | 'agent-operator'
+  | 'executor';
 
 const API: readonly [method: string, path: string, access: Access][] = [
   ['post', '/auth/register', 'anonymous'],
@@ -28,6 +46,7 @@ const API: readonly [method: string, path: string, access: Access][] = [
   ['post', '/auth/refresh', 'anonymous'],
   ['post', '/auth/logout', 'token'],
   ['get', '/auth/me', 'token'],
+  ['delete', '/auth/me', 'token'],
   ['get', '/artifacts', 'optional'],
   ['post', '/artifacts', 'token'],
   ['get', '/artifacts/{id}', 'optional'],
@@ -40,9 +59,8 @@ const API: readonly [method: string, path: string, access: Access][] = [
   ['post', '/artifacts/{artifactId}/versions', 'token'],
   ['get', '/artifacts/{artifactId}/versions/latest', 'optional'],
   ['get', '/artifacts/{artifactId}/versions/{version}', 'optional'],
-  ['put', '/artifacts/{artifactId}/versions/{versionId}', 'token'],
-  ['delete', '/artifacts/{artifactId}/versions/{versionId}', 'token'],
-  ['post', '/artifacts/{artifactId}/versions/{versionId}/download', 'optional'],
+  ['put', '/artifacts/{artifactId}/versions/{version}/yank', 'token'],
+  ['delete', '/artifacts/{artifactId}/versions/{version}/yank', 'token'],
   ['get', '/search', 'anonymous'],
   ['get', '/search/suggestions', 'anonymous'],
   ['get', '/metrics', 'anonymous'],
@@ -70,6 +88,12 @@ const API: readonly [method: string, path: string, access: Access][] = [
   ['get', '/slo/{name}', 'operator'],
   ['delete', '/slo/{name}', 'operator'],
   ['post', '/slo/{name}/record', 'operator'],
+  // ADR-044 D8: off by default, documented for the host that enables them.
+  ['get', '/agents/templates', 'agent-operator'],
+  ['post', '/agents', 'agent-operator'],
+  ['delete', '/agents/{name}', 'agent-operator'],
+  // ADR-049: off by default, documented for the host that configures it.
+  ['post', '/execute', 'executor'],
 ];
 
 interface Operation {
@@ -118,6 +142,35 @@ describe('the OpenAPI document', () => {
         expect(bearer && !anonymousAllowed).toBe(true);
         expect(operation['x-required-role']).toBe('operator');
         break;
+      case 'agent-operator':
+        expect(bearer && !anonymousAllowed).toBe(true);
+        expect(operation['x-required-role']).toBe('agent-operator');
+        break;
+      case 'executor':
+        expect(bearer && !anonymousAllowed).toBe(true);
+        expect(operation['x-required-role']).toBe('executor');
+        break;
+    }
+  });
+
+  // ADR-049 B9: the closed vocabulary of the execution route, written by
+  // hand in the document, is exactly the route's table. That the route emits
+  // nothing outside the table is proven on the wire, below.
+  it('every execute error code is documented, and the document names no other', () => {
+    const documented = (
+      paths['/execute']!.post as unknown as { 'x-error-codes': string[] }
+    )['x-error-codes'];
+    expect([...documented].sort()).toEqual(Object.keys(EXECUTE_ERRORS).sort());
+    // Each status the route can answer is a documented response.
+    const responses = Object.keys(
+      (
+        paths['/execute']!.post as unknown as {
+          responses: Record<string, unknown>;
+        }
+      ).responses
+    );
+    for (const { status } of Object.values(EXECUTE_ERRORS)) {
+      expect(responses, String(status)).toContain(String(status));
     }
   });
 
@@ -126,6 +179,197 @@ describe('the OpenAPI document', () => {
     expect(openApiSpec.servers.map((s) => s.url)).toEqual([
       'http://127.0.0.1:3000/api/v1',
     ]);
+  });
+});
+
+/**
+ * ADR-049 B9 on the wire: what the execution route actually answers.
+ *
+ * The table above is compared with the document; this compares it with the
+ * responses. Every refusal the route can be driven into — at each layer a
+ * request crosses (the route's own parser ahead of authentication, the shared
+ * gate, the body schema, the allowlist, the runtime) — is sent to the live
+ * app, and every non-2xx answer must carry a code of `EXECUTE_ERRORS` with
+ * that code's status. A path that escaped to the server's generic handler
+ * (`INTERNAL_ERROR`, `VALIDATION_ERROR`, a body-parser problem document)
+ * fails here, whatever the document says.
+ */
+describe('the execution route emits its closed vocabulary and nothing else', () => {
+  let server: HTTPRegistryServer | undefined;
+  let app: Express;
+  let fixture: ReturnType<typeof executeFixture>;
+  let executor: string;
+  let user: string;
+
+  beforeAll(async () => {
+    fixture = executeFixture({
+      timeoutMs: 200,
+      rate: { windowMs: 60_000, max: 100 },
+    });
+    server = new HTTPRegistryServer({ port: 0, execute: fixture.config });
+    app = server.getApp();
+    executor = await executorToken(server, 'vocabexec');
+    user = await registerUser(app, 'vocabuser');
+  });
+
+  afterAll(async () => {
+    await server?.stop();
+  });
+
+  const ECHO = { kind: 'persona', target: 'Echo', input: 'hello' };
+  const echoBytes = Buffer.from(JSON.stringify(ECHO));
+
+  /** A raw request: bytes sent as given, headers as given. */
+  const raw = (
+    token: string | null,
+    headers: Readonly<Record<string, string>>,
+    body: Buffer | string
+  ) => {
+    const call = request(app).post('/api/v1/execute');
+    return (
+      token === null ? call : call.set('Authorization', `Bearer ${token}`)
+    )
+      .set(headers)
+      .serialize((data: unknown) => data as string)
+      .send(body);
+  };
+  const json = { 'Content-Type': 'application/json' };
+
+  it('answers every refusal from EXECUTE_ERRORS, at its status', async () => {
+    const gzip = gzipSync(echoBytes);
+    // Body-level refusals are sent both anonymous and as the executor: an
+    // anonymous one is refused by the gate (or, for a body that is not JSON
+    // or announces more than the route reads, ahead of it, unread), the
+    // executor's by the route's parser — both must stay closed.
+    const bodyCases: readonly [
+      string,
+      Record<string, string>,
+      Buffer | string,
+    ][] = [
+      ['malformed JSON', json, '{"kind":'],
+      ['a JSON array', json, '[1,2]'],
+      ['a JSON string', json, '"persona"'],
+      [
+        'an unsupported charset',
+        { 'Content-Type': 'application/json; charset=latin1' },
+        echoBytes,
+      ],
+      [
+        'an unsupported content encoding',
+        { ...json, 'Content-Encoding': 'compress' },
+        echoBytes,
+      ],
+      ['corrupt gzip', { ...json, 'Content-Encoding': 'gzip' }, 'not gzip'],
+      [
+        'truncated gzip',
+        { ...json, 'Content-Encoding': 'gzip' },
+        gzip.subarray(0, gzip.length - 12),
+      ],
+      [
+        'corrupt deflate',
+        { ...json, 'Content-Encoding': 'deflate' },
+        'not deflate',
+      ],
+      ['corrupt brotli', { ...json, 'Content-Encoding': 'br' }, 'not brotli'],
+      [
+        'a body over the limit',
+        json,
+        JSON.stringify({
+          ...ECHO,
+          input: 'x'.repeat(EXECUTE_BODY_LIMIT_BYTES),
+        }),
+      ],
+      [
+        'a form body',
+        { 'Content-Type': 'application/x-www-form-urlencoded' },
+        'kind=persona&target=Echo&input=x',
+      ],
+      ['a text body', { 'Content-Type': 'text/plain' }, 'hello'],
+    ];
+    const answered: { label: string; status: number; body: unknown }[] = [];
+    const send = async (
+      label: string,
+      pending: ReturnType<typeof raw>
+    ): Promise<void> => {
+      const response = await pending;
+      answered.push({ label, status: response.status, body: response.body });
+    };
+
+    for (const [label, headers, body] of bodyCases) {
+      await send(`${label} (anonymous)`, raw(null, headers, body));
+      await send(`${label} (executor)`, raw(executor, headers, body));
+    }
+    await send('no token', raw(null, json, JSON.stringify(ECHO)));
+    await send(
+      'a user without the role',
+      raw(user, json, JSON.stringify(ECHO))
+    );
+    await send('an empty object', raw(executor, json, '{}'));
+    await send(
+      'an undeclared field',
+      raw(executor, json, JSON.stringify({ ...ECHO, model: 'x' }))
+    );
+    await send(
+      'images on a route that did not open them',
+      raw(
+        executor,
+        json,
+        JSON.stringify({
+          ...ECHO,
+          images: [{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }],
+        })
+      )
+    );
+    await send(
+      'an unlisted target',
+      raw(executor, json, JSON.stringify({ ...ECHO, target: 'Hidden' }))
+    );
+
+    fixture.provider.behaviour = async () => {
+      throw new Error('MARKER-upstream');
+    };
+    await send('a provider failure', raw(executor, json, JSON.stringify(ECHO)));
+    fixture.provider.behaviour = untilAborted;
+    await send('a deadline', raw(executor, json, JSON.stringify(ECHO)));
+    fixture.provider.behaviour = async () => ({
+      content: 'AKIAABCDEFGHIJKLMNOP',
+      finishReason: 'stop',
+    });
+    await send(
+      'a contract refusal',
+      raw(executor, json, JSON.stringify({ ...ECHO, target: 'Guarded' }))
+    );
+
+    const table = EXECUTE_ERRORS as Record<string, { status: number }>;
+    for (const { label, status, body } of answered) {
+      const code = (body as { error?: { code?: unknown } }).error?.code;
+      expect(
+        typeof code === 'string' && code in table,
+        `${label}: ${status} ${JSON.stringify(body)}`
+      ).toBe(true);
+      expect(status, `${label}: ${String(code)}`).toBe(
+        table[code as string]!.status
+      );
+    }
+    // The battery reached every layer, not only the parser.
+    expect(
+      new Set(
+        answered.map(
+          ({ body }) => (body as { error: { code: string } }).error.code
+        )
+      )
+    ).toEqual(
+      new Set([
+        'EXECUTE_INVALID_BODY',
+        'EXECUTE_BODY_TOO_LARGE',
+        'UNAUTHORIZED',
+        'FORBIDDEN',
+        'EXECUTE_NOT_FOUND',
+        'EXECUTE_PROVIDER_FAILED',
+        'EXECUTE_TIMEOUT',
+        'EXECUTE_CONTRACT_REFUSED',
+      ])
+    );
   });
 });
 
@@ -150,9 +394,18 @@ describe('the OpenAPI document against the router', () => {
   // hook timed out before it had built anything. Loaded at collection, the
   // hook only builds the app and seeds the operator (about 0.5 s).
   beforeAll(async () => {
-    server = new HTTPRegistryServer({ port: 0 });
+    // With agent instantiation enabled, so every documented operation is
+    // served (ADR-044 D8); `agents-off.test.ts` proves the default serves none.
+    server = new HTTPRegistryServer({
+      port: 0,
+      // The artifact, version and search routes exist over a registry
+      // (ADR-056); without one they are a single 503 gate.
+      registry: await memoryRegistry(),
+      agents: { host: agentHost(), templates: ['Concierge'] },
+      execute: executeFixture().config,
+    });
     app = server.getApp();
-    token = await operatorToken(app, 'openapiops');
+    token = await operatorToken(server, 'openapiops');
   });
 
   afterAll(async () => {

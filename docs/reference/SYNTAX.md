@@ -117,7 +117,7 @@ metadata: published by `pcl registry create`, never applied at runtime.
 team Review {
   members: [Auditor, Writer]
   primary: Auditor
-  merge: consensus
+  merge: primary
   quorum: 2/2
   conflict: Auditor > Writer
   delegate {
@@ -134,14 +134,16 @@ no members.
 
 ### Merge modes
 
-Seven pick **one** answer and consult `conflict:`; five **combine** every
-answer.
+Seven pick **one** answer; five **combine** every answer. `conflict:` is read
+by `primary`, `majority`, `weighted`, `vote`, `roundrobin`, `dissent` and
+`compare`, and `primary:` by `merge: primary` alone; either clause under a mode
+that never reads it is refused (`E_SEMANTIC_081`).
 
 | Picks one                                                                  | Combines all                                          |
 | -------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `primary`, `majority`, `weighted`, `vote`, `roundrobin`, `random`, `chain` | `consensus`, `append`, `debate`, `dissent`, `compare` |
 
-Modes are **lower-case**. `merge: debate` is refused — it used to compile and
+Modes are **lower-case**. `merge: Debate` is refused — it used to compile and
 silently mean `primary`.
 
 `merge: weighted` requires a `weights { }` block, and the block requires the

@@ -7,20 +7,46 @@ Complete guide to using the PCL Registry System for managing AI personas, teams,
 ### Installation
 
 ```bash
-npm install @pcl/registry
+npm install @pcl/sdk
 ```
+
+The registry is `@pcl/sdk/registry`. The SQL backends and the network
+backends each need a driver of their own, an optional peer dependency that a
+plain install leaves out, loaded only when a host uses that backend:
+
+| Backend                                                              | Install                              |
+| -------------------------------------------------------------------- | ------------------------------------ |
+| `MemoryBackend`, `JSONFileBackend`, `MemoryCache`, `MultiLayerCache` | nothing more                         |
+| `SQLiteBackend`                                                      | `npm install better-sqlite3`         |
+| `PostgreSQLBackend`                                                  | `npm install pg`                     |
+| `RedisCache`                                                         | `npm install redis`                  |
+| `ElasticsearchBackend`                                               | `npm install @elastic/elasticsearch` |
+
+Used without its driver, a backend fails on its first operation with
+`OptionalDependencyError` (`code: 'OPTIONAL_DEPENDENCY_MISSING'`), naming the
+package to install — never with a silent cache miss or an empty search.
+`RedisCache` returns it as the `cause` of an `Err` carrying that code; the
+other backends throw it or return it as the cause of a `CONNECTION_ERROR`.
+`RedisCache` and `ElasticsearchBackend` are exported by `@pcl/sdk/registry`
+only; the rest of the registry is also exported by `@pcl/sdk`.
 
 ### Basic Usage
 
 ```typescript
-import { RegistryManager, MemoryBackend } from '@pcl/registry';
+import { RegistryManager, MemoryBackend } from '@pcl/sdk/registry';
 
 // Create backend
 const backend = new MemoryBackend();
 await backend.connect();
 
 // Create registry manager
-const registry = new RegistryManager({ backend });
+// Who acts: every operation is checked against this principal's role on
+// the artifact (owner, editor, viewer). Build it from what your host
+// authenticated; `registry.withPrincipal(p)` gives a per-request view.
+const registry = new RegistryManager({
+  backend,
+  principal: { id: 'user:ada' },
+});
 
 // Create an artifact
 const result = await registry.create({
@@ -48,7 +74,7 @@ if (result.ok) {
 **Best for**: Unit tests, development, temporary storage
 
 ```typescript
-import { MemoryBackend } from '@pcl/registry';
+import { MemoryBackend } from '@pcl/sdk/registry';
 
 const backend = new MemoryBackend();
 await backend.connect();
@@ -70,7 +96,7 @@ await backend.connect();
 **Best for**: Desktop apps, local development, single-server deployments
 
 ```typescript
-import { SQLiteBackend } from '@pcl/registry';
+import { SQLiteBackend } from '@pcl/sdk/registry';
 
 const backend = new SQLiteBackend({
   filename: './pcl-registry.db',
@@ -84,7 +110,7 @@ await backend.connect();
 
 - File-based persistence
 - No server required
-- FTS5 full-text search
+- Schema applied on first connect
 - Handles 10k-1M artifacts
 
 **Cons**:
@@ -97,7 +123,7 @@ await backend.connect();
 **Best for**: Production deployments, high-concurrency, enterprise applications
 
 ```typescript
-import { PostgreSQLBackend } from '@pcl/registry';
+import { PostgreSQLBackend } from '@pcl/sdk/registry';
 
 const backend = new PostgreSQLBackend({
   host: 'localhost',
@@ -130,13 +156,18 @@ await backend.connect();
 ### Example 1: Create and Publish a Persona
 
 ```typescript
-import { RegistryManager, SQLiteBackend, ArtifactType } from '@pcl/registry';
+import {
+  RegistryManager,
+  SQLiteBackend,
+  ArtifactType,
+} from '@pcl/sdk/registry';
 
 const backend = new SQLiteBackend({ filename: './registry.db' });
 await backend.connect();
 
 const registry = new RegistryManager({
   backend,
+  principal: { id: 'user:ada' },
   autoGenerateSlugs: true,
   validateArtifacts: true,
 });
@@ -269,77 +300,64 @@ if (v1Result.ok && v1Result.value) {
 
 ### Example 4: With Caching (Redis)
 
+`RegistryManager` takes any `ICache`. The three shipped caches implement it —
+`MemoryCache`, `RedisCache`, and `MultiLayerCache` over any of them — so they
+are passed as they are:
+
 ```typescript
-import { RegistryManager, PostgreSQLBackend } from '@pcl/registry';
-import Redis from 'ioredis';
+import {
+  MemoryCache,
+  MultiLayerCache,
+  PostgreSQLBackend,
+  RedisCache,
+  RegistryManager,
+} from '@pcl/sdk/registry';
 
-// Simple Redis cache implementation
-class RedisCache implements ICache {
-  constructor(private redis: Redis) {}
-
-  async get<T>(key: string): Promise<Result<T | null>> {
-    const value = await this.redis.get(key);
-    return Ok(value ? JSON.parse(value) : null);
-  }
-
-  async set<T>(key: string, value: T, ttl?: number): Promise<Result<void>> {
-    const serialized = JSON.stringify(value);
-    if (ttl) {
-      await this.redis.setex(key, ttl, serialized);
-    } else {
-      await this.redis.set(key, serialized);
-    }
-    return Ok(undefined);
-  }
-
-  async delete(key: string): Promise<Result<void>> {
-    await this.redis.del(key);
-    return Ok(undefined);
-  }
-
-  async invalidate(pattern: string): Promise<Result<number>> {
-    const keys = await this.redis.keys(pattern);
-    if (keys.length > 0) {
-      await this.redis.del(...keys);
-    }
-    return Ok(keys.length);
-  }
-
-  async clear(): Promise<Result<void>> {
-    await this.redis.flushdb();
-    return Ok(undefined);
-  }
-
-  async stats(): Promise<Result<CacheStats>> {
-    // Implement cache statistics
-    return Ok({ hits: 0, misses: 0, hitRate: 0, entries: 0 });
-  }
-}
-
-// Use with registry
 const backend = new PostgreSQLBackend({
   /* config */
 });
-const cache = new RedisCache(new Redis());
+
+const redis = new RedisCache({ url: process.env.REDIS_URL });
+const connected = await redis.connect();
+if (!connected.ok) throw new Error(connected.error.message);
+
+// L1 in this process, L2 shared by every process using the registry.
+const cache = new MultiLayerCache({
+  l1: new MemoryCache({ maxSize: 1000 }),
+  l2: redis,
+});
 
 const registry = new RegistryManager({
   backend,
+  principal: { id: 'user:ada' },
   cache,
-  cacheTTL: 3600, // 1 hour
+  cacheTTL: 3600, // seconds
 });
 
-// First read: hits backend
-const result1 = await registry.read(artifactId); // Slow (DB query)
-
-// Second read: hits cache
-const result2 = await registry.read(artifactId); // Fast (Redis)
+const first = await registry.read(artifactId); // backend, then cached
+const second = await registry.read(artifactId); // cache
 ```
+
+What a cache failure means is fixed by the `ICache` contract, not left to
+each cache:
+
+- A read the cache fails to answer is a miss to the manager: it reads the
+  backend, which is authoritative.
+- A write whose cache **invalidation** failed returns `CACHE_ERROR` with
+  `details.committed: true` — the backend write happened — and the manager
+  stops reading the cache until `registry.clearCache()` succeeds, so it never
+  serves the copy it could not drop. Another process sharing the cache may
+  still serve it until then or until the entry expires.
+- A cache answers `Ok(null)` for a miss and `Err` for a failure — never a miss
+  for a failure. A `ttl` is in seconds; `0` means no expiry.
+
+A host cache over another client implements the same six methods (`get`,
+`set`, `delete`, `invalidate`, `clear`, `stats`), each answering a `Result`.
 
 ### Example 5: Error Handling
 
 ```typescript
-import { isRegistryError } from '@pcl/registry';
-
+// Registry operations answer a `Result`; a failure carries `error.code`.
 const result = await registry.create(artifact);
 
 if (!result.ok) {
@@ -462,6 +480,7 @@ if (statsResult.ok) {
 ```typescript
 const registry = new RegistryManager({
   backend,
+  principal: { id: 'user:ada' },
   validateArtifacts: true, // Enable validation
   autoGenerateSlugs: true, // Auto-generate slugs
 });
@@ -502,6 +521,7 @@ if (!result.ok) {
 ```typescript
 const registry = new RegistryManager({
   backend,
+  principal: { id: 'user:ada' },
   cache: redisCache,
   cacheTTL: 3600, // Cache for 1 hour
 });
@@ -607,8 +627,13 @@ if (!result.ok && result.error.code === 'DUPLICATE') {
 
 ```typescript
 // Enable caching
-const cache = new RedisCache(redis);
-const registry = new RegistryManager({ backend, cache });
+const cache = new MemoryCache({ maxSize: 1000 });
+const registry = new RegistryManager({
+  backend,
+  principal: { id: 'user:ada' },
+  cache,
+  principal: { id: 'user:ada' },
+});
 
 // Use pagination for large result sets
 const result = await registry.find({

@@ -7,6 +7,7 @@ import { getNodeAutoInstrumentations } from '@opentelemetry/auto-instrumentation
 import { PrometheusExporter } from '@opentelemetry/exporter-prometheus';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { NodeSDK } from '@opentelemetry/sdk-node';
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import {
   initTelemetry,
   isInitialized_,
@@ -56,15 +57,27 @@ describe('initTelemetry signal flags', () => {
     expect(sdkOptions().instrumentations).toEqual([]);
   });
 
-  it('lets the SDK configure exporters when tracing is enabled', () => {
+  it('registers its own OTLP span processor when tracing is enabled', () => {
     initTelemetry({ serviceName: 'test', enableTracing: true });
-    expect(sdkOptions()).not.toHaveProperty('spanProcessors');
+    // Never left to the SDK: from the environment it would export to the
+    // OTLP default whatever endpoint was configured.
+    expect(sdkOptions().spanProcessors).toEqual([
+      expect.any(BatchSpanProcessor),
+    ]);
     expect(getNodeAutoInstrumentations).toHaveBeenCalled();
   });
 
   it('honors the nested tracing option', () => {
     initTelemetry({ serviceName: 'test', tracing: { enabled: true } });
-    expect(sdkOptions()).not.toHaveProperty('spanProcessors');
+    expect(sdkOptions().spanProcessors).toHaveLength(1);
+  });
+
+  it('registers no metric reader and no log processor for a signal that is off', () => {
+    initTelemetry({ serviceName: 'test', enableTracing: true });
+    // Left unset, the SDK builds a periodic OTLP metric exporter and an OTLP
+    // log exporter from the environment: metrics off still POSTed /v1/metrics.
+    expect(sdkOptions().metricReaders).toEqual([]);
+    expect(sdkOptions().logRecordProcessors).toEqual([]);
   });
 
   it('honors the nested metrics option', () => {

@@ -21,7 +21,6 @@
  */
 
 import { watch, type FSWatcher } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import type * as AST from '../ast';
 import type { InterfaceReplacement, PersonaSwap, Runtime } from '../runtime';
 import { lookupsFromProgram } from '../compose/capability-desugar';
@@ -29,6 +28,8 @@ import { runKey } from '../compose/capability-identity';
 import type { PCLError } from '../types';
 import { formatOf, parseFile } from './index';
 import { loadProgramFile } from './program-loader';
+import { fragmentFromDeclaration } from '../runtime/persona-config';
+import { readSourceText } from './project-file';
 
 /** Milliseconds of quiet before a change is acted on. */
 export const HOT_RELOAD_DEBOUNCE_MS = 50;
@@ -85,7 +86,7 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
   const reload = async (): Promise<HotReloadOutcome> => {
     let source: string;
     try {
-      source = await readFile(options.file, 'utf8');
+      source = readSourceText(options.file);
     } catch (error) {
       return refuse(
         'read',
@@ -105,11 +106,15 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
       return refuse('parse', first(errors), errors);
     }
     const loaded = loadProgramFile(options.file, source);
-    watchFiles(
-      loaded.files
+    // And every SKILL.md a `skill X from "…"` read (ADR-053 D6): its text
+    // is the fragment's body, so saving it is editing the program.
+    watchFiles([
+      ...loaded.files
         .filter((loadedFile) => loadedFile !== loaded.entry)
-        .map((loadedFile) => loadedFile.file)
-    );
+        .map((loadedFile) => loadedFile.file),
+      ...loaded.files.flatMap((loadedFile) => loadedFile.skillFiles),
+      ...loaded.files.flatMap((loadedFile) => loadedFile.textFiles),
+    ]);
 
     const unread = loaded.files.flatMap((loadedFile) =>
       loadedFile.analysed ? [] : loadedFile.errors
@@ -131,6 +136,14 @@ export function createHotReloader(options: HotReloadOptions): HotReloader {
     // changed or new signature is refused, and the message says what does work.
     const drift = capabilityDrift(options.runtime, program.statements, '');
     if (drift !== null) return refuse('swap', drift, []);
+
+    // Nor of skill fragments: `replacePersonas` rebuilds a persona against
+    // the fragments the runtime already holds, so a skill whose text changed
+    // — in the file, or in the SKILL.md a `skill X from "…"` reads (ADR-053
+    // D6) — would be reported swapped while running the old text. Refused,
+    // and the message says what does work.
+    const skillChange = skillDrift(options.runtime, program.statements, '');
+    if (skillChange !== null) return refuse('swap', skillChange, []);
 
     const personas = program.statements.filter(
       (statement): statement is AST.PersonaDeclaration =>
@@ -328,6 +341,51 @@ function signatureOf(decl: AST.CapabilityDeclaration): string {
  * The first capability this file declares differently from the runtime, as the
  * refusal to print, or null when every signature is the one already loaded.
  */
+/**
+ * The first skill of the program whose fragment differs from the one the
+ * runtime composes under that name, said as a refusal; null when none does.
+ */
+function skillDrift(
+  runtime: Runtime,
+  statements: readonly AST.Statement[],
+  namespace: string
+): string | null {
+  for (const statement of statements) {
+    const declaration =
+      statement.kind === 'ExportDeclaration'
+        ? (statement as AST.ExportDeclaration).declaration
+        : statement;
+    if (!declaration) continue;
+    if (declaration.kind === 'ModuleDeclaration') {
+      const module = declaration as AST.ModuleDeclaration;
+      const name = module.id.name;
+      const inner = skillDrift(
+        runtime,
+        module.body,
+        namespace === '' ? name : `${namespace}::${name}`
+      );
+      if (inner !== null) return inner;
+      continue;
+    }
+    if (declaration.kind !== 'SkillDeclaration') continue;
+    const decl = declaration as AST.SkillDeclaration;
+    const name =
+      namespace === '' ? decl.id.name : `${namespace}::${decl.id.name}`;
+    const loaded = runtime.getSkillFragment(name);
+    const where = decl.source?.file ? ` (${decl.source.file})` : '';
+    if (loaded === null) {
+      return `skill "${name}"${where} is new in this file. Hot reload swaps personas, not skill fragments — restart the run to load it.`;
+    }
+    if (
+      JSON.stringify(loaded) !==
+      JSON.stringify(fragmentFromDeclaration(decl, name))
+    ) {
+      return `skill "${name}"${where} changed. Hot reload swaps personas, not skill fragments, and every persona composing it would keep the old text — restart the run to load it.`;
+    }
+  }
+  return null;
+}
+
 function capabilityDrift(
   runtime: Runtime,
   statements: readonly AST.Statement[],

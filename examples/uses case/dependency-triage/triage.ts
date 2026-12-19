@@ -159,7 +159,6 @@ async function main(): Promise<number> {
   }
   const analysis = analyze(parsed.value.program, {
     source: PCL_FILE,
-    sourceCode: source,
   });
   if (!analysis.ok) {
     for (const error of analysis.error)

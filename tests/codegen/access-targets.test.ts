@@ -88,11 +88,7 @@ describe('each of the six targets carries the access policy', () => {
   it.each(['generic', 'claude', 'openai', 'gemini'] as const)(
     'prompt (%s) states the effective rules, denies first',
     (provider) => {
-      const text = generatePrompt(
-        worker(p),
-        { provider },
-        collectGenerationContext(p)
-      );
+      const text = generatePrompt(worker(p), collectGenerationContext(p));
       expect(text).toContain(
         'Resource access is enforced before a capability runs'
       );
@@ -238,11 +234,7 @@ describe('the compiled prompt and the runtime say the same thing', () => {
     const section = buildAccessPrompt(effective.access, true);
     expect(section).not.toBe('');
 
-    const compiled = generatePrompt(
-      worker(p),
-      { provider: 'generic' },
-      collectGenerationContext(p)
-    );
+    const compiled = generatePrompt(worker(p), collectGenerationContext(p));
     expect(compiled).toContain(section);
 
     const provider = new ScriptedProvider({

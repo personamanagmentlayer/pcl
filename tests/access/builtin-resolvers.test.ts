@@ -246,6 +246,11 @@ describe('net.resolves-public — the address classes', () => {
     ['64:ff9b::8.8.8.8', true],
     ['2002:0a00:0001::1', false],
     ['::10.0.0.1', false],
+    // Local-use NAT64 (RFC 8215, ADR-066 N17): judged by its own range,
+    // never by an IPv4 read at bytes 12-15 — where a /48 does not put it.
+    ['64:ff9b:1::808:808', false],
+    ['64:ff9b:1:abcd::8.8.8.8', false],
+    ['64:ff9b:1:ffff:ffff:ffff:ffff:ffff', false],
   ])('%s → public: %s', (text, expected) => {
     expect(isPublicAddress(ip(text))).toBe(expected);
   });

@@ -8,7 +8,14 @@ import {
   ANTHROPIC_MODEL_CATALOG,
   DEFAULT_ANTHROPIC_MODEL,
   rejectsSamplingParameters,
-} from '../../providers/anthropic-models';
+} from './anthropic-models';
+import {
+  providerError,
+  requireApiKey,
+  validatedBaseUrl,
+} from './request-helpers';
+import { stampConfidence, UNMEASURED_CONFIDENCE_ESTIMATE } from './confidence';
+import { validateImages } from './images';
 import {
   historyRole,
   modelsNamed,
@@ -60,17 +67,40 @@ export class AnthropicProvider implements AIProvider {
     ),
     models: ANTHROPIC_MODEL_CATALOG.map((m) => m.id),
     modelNamespace: modelsNamed('Anthropic model ids (claude-*)', 'claude-'),
+    // The Messages API returns no token log-probabilities (none in
+    // @anthropic-ai/sdk 0.133.0, read 2026-12-17), so nothing is measured:
+    // every answer carries the declared estimate (ADR-052).
+    confidence: { measured: null, estimate: UNMEASURED_CONFIDENCE_ESTIMATE },
   };
 
   private client: Anthropic;
   private defaultModel: string;
 
   constructor(config: AnthropicProviderConfig) {
-    this.client = new Anthropic({
-      apiKey: config.apiKey,
-      maxRetries: config.maxRetries ?? 2,
-      baseURL: config.baseURL,
-    });
+    // Without a key the SDK resolves one itself, on the first request, from
+    // ANTHROPIC_API_KEY, a profile or a credentials file: not the host's.
+    requireApiKey('Anthropic', config.apiKey);
+    const baseURL = validatedBaseUrl(
+      'Anthropic',
+      config.baseURL ?? 'https://api.anthropic.com'
+    );
+    // Every option the SDK would otherwise take from `process.env` is pinned,
+    // and the constructor runs with no ANTHROPIC_* variable visible: it merges
+    // ANTHROPIC_CUSTOM_HEADERS over the authentication header (a shell's
+    // `x-api-key` replaced the host's key, a gateway token exported for
+    // another tool was sent along) and ANTHROPIC_LOG=debug prints request
+    // bodies. `logLevel` is the SDK default, stated so no variable decides it.
+    this.client = withoutAnthropicEnvironment(
+      () =>
+        new Anthropic({
+          apiKey: config.apiKey,
+          authToken: null,
+          webhookKey: null,
+          logLevel: 'warn',
+          maxRetries: config.maxRetries ?? 2,
+          baseURL,
+        })
+    );
 
     this.defaultModel = config.defaultModel || DEFAULT_ANTHROPIC_MODEL;
   }
@@ -91,9 +121,7 @@ export class AnthropicProvider implements AIProvider {
       return this.parseResponse(response, dropped);
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`Anthropic API error: ${error.message}`, {
-          cause: error,
-        });
+        throw providerError(`Anthropic API error: ${error.message}`, error);
       }
       throw error;
     }
@@ -118,6 +146,7 @@ export class AnthropicProvider implements AIProvider {
       let usage: TokenUsage | undefined;
       let startUsage: Anthropic.Usage | undefined;
       let stopReason: string | null = null;
+      let stopped = false;
 
       for await (const event of stream) {
         if (
@@ -133,19 +162,27 @@ export class AnthropicProvider implements AIProvider {
             usage = toTokenUsage(startUsage, event.usage.output_tokens);
           }
         } else if (event.type === 'message_stop') {
+          stopped = true;
           yield {
             content: '',
             done: true,
             finishReason: mapStopReason(stopReason),
             usage,
+            confidence: this.confidence(),
           };
         }
       }
+      if (!stopped) {
+        // Fail closed: without message_stop the answer cannot be told apart
+        // from a truncated one.
+        throw new Error('the stream ended without message_stop');
+      }
     } catch (error) {
       if (error instanceof Error) {
-        throw new Error(`Anthropic streaming error: ${error.message}`, {
-          cause: error,
-        });
+        throw providerError(
+          `Anthropic streaming error: ${error.message}`,
+          error
+        );
       }
       throw error;
     }
@@ -218,7 +255,7 @@ export class AnthropicProvider implements AIProvider {
     const messages: Anthropic.MessageParam[] = (request.history ?? []).map(
       (msg) => ({ role: historyRole(msg, persona), content: msg.content })
     );
-    messages.push({ role: 'user', content: request.prompt });
+    messages.push({ role: 'user', content: promptContent(request) });
     return messages;
   }
 
@@ -241,9 +278,22 @@ export class AnthropicProvider implements AIProvider {
       if (block.type === 'text') {
         content += block.text;
       } else if (block.type === 'tool_use') {
+        // The SDK types `input` as `unknown`: a value that is not an object is
+        // refused, not coerced, so nothing runs on arguments the model never
+        // gave (ADR-013).
+        const input: unknown = block.input;
+        if (
+          typeof input !== 'object' ||
+          input === null ||
+          Array.isArray(input)
+        ) {
+          throw new Error(
+            `Tool call "${block.name}" carried arguments that are not an object`
+          );
+        }
         toolCalls.push({
           name: block.name,
-          arguments: block.input as Record<string, unknown>,
+          arguments: input as Record<string, unknown>,
           id: block.id,
         });
       }
@@ -254,6 +304,7 @@ export class AnthropicProvider implements AIProvider {
       finishReason: mapStopReason(response.stop_reason),
       usage: toTokenUsage(response.usage, response.usage.output_tokens),
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+      confidence: this.confidence(),
       metadata: {
         provider: 'anthropic',
         model: response.model,
@@ -262,6 +313,11 @@ export class AnthropicProvider implements AIProvider {
         ...(dropped.length > 0 && { droppedParameters: dropped }),
       },
     };
+  }
+
+  /** The declared estimate: this API measures nothing (ADR-052). */
+  private confidence() {
+    return stampConfidence(this.name, this.capabilities.confidence, null);
   }
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -284,6 +340,52 @@ export class AnthropicProvider implements AIProvider {
    */
   getDefaultModel(): string {
     return this.defaultModel;
+  }
+}
+
+/**
+ * The final user turn: the prompt alone, or — with images (ADR-063) — one
+ * base64 image block per image, in order, then the prompt as a text block.
+ * Anthropic recommends images before the text that refers to them.
+ */
+function promptContent(
+  request: GenerationRequest
+): string | Anthropic.ContentBlockParam[] {
+  if (request.images === undefined || request.images.length === 0) {
+    return request.prompt;
+  }
+  validateImages(request.images);
+  return [
+    ...request.images.map(
+      (image): Anthropic.ImageBlockParam => ({
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: image.mediaType,
+          data: image.data,
+        },
+      })
+    ),
+    { type: 'text', text: request.prompt },
+  ];
+}
+
+/**
+ * Runs `build` with every `ANTHROPIC_*` variable removed from `process.env`,
+ * then puts them back. `build` is synchronous, so no other code can observe
+ * the gap. @anthropic-ai/sdk 0.133.0 reads ANTHROPIC_CUSTOM_HEADERS only in
+ * its constructor (client.js:117); if a later version read it per request,
+ * `provider-hardening.test.ts`, which watches the request on the wire, fails.
+ */
+function withoutAnthropicEnvironment<T>(build: () => T): T {
+  const hidden = Object.keys(process.env)
+    .filter((name) => name.toUpperCase().startsWith('ANTHROPIC_'))
+    .map((name) => [name, process.env[name] ?? ''] as const);
+  for (const [name] of hidden) delete process.env[name];
+  try {
+    return build();
+  } finally {
+    for (const [name, value] of hidden) process.env[name] = value;
   }
 }
 
@@ -311,14 +413,18 @@ function toTokenUsage(
 function mapStopReason(
   reason: string | null
 ): GenerationResponse['finishReason'] {
+  // An allow-list: refusal, pause_turn, a missing reason and any value added
+  // later are 'error', never a clean stop over an answer nobody said was done.
   switch (reason) {
+    case 'end_turn':
+    case 'stop_sequence':
+      return 'stop';
     case 'max_tokens':
+    case 'model_context_window_exceeded':
       return 'length';
     case 'tool_use':
       return 'tool_use';
-    case 'refusal':
-      return 'error';
     default:
-      return 'stop';
+      return 'error';
   }
 }

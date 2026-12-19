@@ -25,6 +25,7 @@
  *  - **pure** — `route()` reads no clock, no history and no model.
  */
 
+import { generateMarkdown } from '../../src/codegen';
 import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
 import { analyze } from '../../src/semantic';
@@ -108,13 +109,47 @@ describe('route()', () => {
     expect(decide({ tags: ['incident'] }).rule).not.toBe(0);
   });
 
-  it('reads tags as all-of, which is the only non-trap reading', () => {
-    expect(decide({ tags: ['code', 'debug'] }).target).toBe('DEV');
-    // `code` alone does not carry both tags, so the rule does not fire.
+  it('reads tags as any-of: one listed tag is enough (ADR-018 D3, amended)', () => {
+    // User decision 2026-12-16: `tags: [...]` matches a request that carries
+    // at least one of the listed tags. It used to require all of them.
+    expect(decide({ tags: ['code', 'debug'] })).toMatchObject({
+      target: 'DEV',
+      rule: 1,
+    });
     expect(decide({ tags: ['code'] })).toMatchObject({
+      target: 'DEV',
+      rule: 1,
+    });
+    expect(decide({ tags: ['debug'] })).toMatchObject({
+      target: 'DEV',
+      rule: 1,
+    });
+    // An unlisted tag beside a listed one does not prevent the match.
+    expect(decide({ tags: ['unrelated', 'debug'] }).rule).toBe(1);
+  });
+
+  it('falls back when the request carries none of the listed tags', () => {
+    expect(decide({ tags: ['weather'] })).toMatchObject({
       target: 'GENERAL',
       rule: null,
     });
+    // An empty tag list carries nothing, so it matches no tag predicate.
+    expect(decide({ tags: [] })).toMatchObject({
+      target: 'GENERAL',
+      rule: null,
+    });
+  });
+
+  it('compares tags exactly, unlike topics', () => {
+    expect(decide({ tags: ['Code'] }).rule).toBeNull();
+  });
+
+  it('keeps a rule a conjunction across fields under the any-of tag reading', () => {
+    // Rule 0 wants `priority: urgent` AND one of its tags; the tag alone and
+    // the priority alone each fall through to a later rule or the fallback.
+    expect(decide({ priority: 'urgent', tags: ['incident'] }).rule).toBe(0);
+    expect(decide({ priority: 'normal', tags: ['incident'] }).rule).toBeNull();
+    expect(decide({ priority: 'urgent', tags: ['code'] }).rule).toBe(1);
   });
 
   it('reads topic as any-of, because the field holds one value', () => {
@@ -151,6 +186,62 @@ describe('route()', () => {
     expect(!decision.ok && decision.error.message).toContain(
       'Loaded routers: Support'
     );
+  });
+});
+
+describe('route() on several listed tags, as a support desk writes it', () => {
+  // The case that surfaced the defect: `tags: ["billing"]` alone reached
+  // TriageAgent (rule null) because the rule required both tags.
+  const runtime = createRuntime({});
+  runtime.load(
+    program(`persona BillingSupport { intent: "billing" }
+persona TriageAgent { intent: "triage" }
+router SupportRouter {
+  rules: [
+    { tags: ["billing", "payment"], route: BillingSupport }
+  ]
+  fallback: TriageAgent
+}`)
+  );
+  const decide = (metadata: Record<string, unknown>) => {
+    const decision = runtime.route('SupportRouter', metadata);
+    if (!decision.ok) throw decision.error;
+    return decision.value;
+  };
+
+  it.each([[['billing']], [['payment']], [['billing', 'payment']]])(
+    'routes %j to BillingSupport by rule 0',
+    (tags) => {
+      expect(decide({ tags })).toMatchObject({
+        target: 'BillingSupport',
+        rule: 0,
+      });
+    }
+  );
+
+  it.each([[{ tags: ['shipping'] }], [{ tags: [] }], [{}]])(
+    'falls back to TriageAgent for %j',
+    (metadata) => {
+      expect(decide(metadata)).toMatchObject({
+        target: 'TriageAgent',
+        rule: null,
+      });
+    }
+  );
+
+  it('is documented by the Markdown target in the words route() applies', () => {
+    const markdown = generateMarkdown(
+      program(`persona BillingSupport { intent: "billing" }
+persona TriageAgent { intent: "triage" }
+router SupportRouter {
+  rules: [ { tags: ["billing", "payment"], route: BillingSupport } ]
+  fallback: TriageAgent
+}`)
+    );
+    expect(markdown).toContain(
+      '| 1 | carries at least one of `billing`, `payment` | BillingSupport |'
+    );
+    expect(markdown).not.toContain('carries all of');
   });
 });
 
@@ -266,20 +357,76 @@ describe('the analyzer', () => {
   });
 
   it('refuses a rule that can never fire', () => {
-    // Requiring fewer tags matches more messages, so rule 1 subsumes rule 2.
+    // Under the any-of reading, listing more tags matches more messages:
+    // every request carrying `code` already matched rule 1.
     const { codes, messages } = check(
-      'router R {\n  rules: [\n    { tags: ["code"], route: DEV },\n    { tags: ["code", "debug"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}'
+      'router R {\n  rules: [\n    { tags: ["code", "debug"], route: ANALYST },\n    { tags: ["code"], route: DEV }\n  ]\n  fallback: GENERAL\n}'
     );
     expect(codes).toEqual([ErrorCode.SEMANTIC_ROUTER_UNREACHABLE_RULE]);
     expect(messages[0]).toContain('rule 1 matches every request it matches');
   });
 
   it('accepts the same two rules in the order that makes both reachable', () => {
+    // A request tagged only `debug` skips rule 1 and reaches rule 2.
     expect(
       check(
-        'router R {\n  rules: [\n    { tags: ["code", "debug"], route: ANALYST },\n    { tags: ["code"], route: DEV }\n  ]\n  fallback: GENERAL\n}'
+        'router R {\n  rules: [\n    { tags: ["code"], route: DEV },\n    { tags: ["code", "debug"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}'
       ).codes
     ).toEqual([]);
+  });
+
+  it('accepts overlapping tag lists that neither contains', () => {
+    // `debug` reaches rule 2 alone; `code` reaches rule 1 alone.
+    expect(
+      check(
+        'router R {\n  rules: [\n    { tags: ["code", "review"], route: DEV },\n    { tags: ["code", "debug"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}'
+      ).codes
+    ).toEqual([]);
+  });
+
+  it('reads a field written twice in one rule as the runtime does: both hold', () => {
+    // The runtime needs `x` AND `y`, so a `y`-only request skips rule 1 and
+    // reaches rule 2. The check once kept only the last predicate, read
+    // rule 1 as `tags: ["y"]` and refused rule 2 as unreachable.
+    const router =
+      'router R {\n  rules: [\n    { tags: ["x"], tags: ["y"], route: DEV },\n    { tags: ["y"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}';
+    expect(check(router).codes).toEqual([]);
+    const runtime = runtimeWith(router);
+    const decision = runtime.route('R', { tags: ['y'] });
+    expect(decision.ok && decision.value).toMatchObject({
+      target: 'ANALYST',
+      rule: 1,
+    });
+    expect(runtime.route('R', { tags: ['x', 'y'] })).toMatchObject({
+      ok: true,
+      value: { target: 'DEV', rule: 0 },
+    });
+  });
+
+  it('still refuses a rule the twice-constrained earlier rule does subsume', () => {
+    // Rule 2 needs one of `x` and also `y`: every such request carries `y`,
+    // which rule 1 (`y` or `z`) already matches.
+    expect(
+      check(
+        'router R {\n  rules: [\n    { tags: ["y", "z"], route: DEV },\n    { tags: ["x"], tags: ["y"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}'
+      ).codes
+    ).toEqual([ErrorCode.SEMANTIC_ROUTER_UNREACHABLE_RULE]);
+  });
+
+  it('agrees with the runtime on what the analyzer accepted', () => {
+    // The subsumption the analyzer decides must be the one route() applies:
+    // the accepted order really does reach rule 2 on a `debug`-only request.
+    const runtime = runtimeWith(
+      'router R {\n  rules: [\n    { tags: ["code"], route: DEV },\n    { tags: ["code", "debug"], route: ANALYST }\n  ]\n  fallback: GENERAL\n}'
+    );
+    const decide = (tags: string[]) => {
+      const decision = runtime.route('R', { tags });
+      if (!decision.ok) throw decision.error;
+      return decision.value;
+    };
+    expect(decide(['code'])).toMatchObject({ target: 'DEV', rule: 0 });
+    expect(decide(['debug'])).toMatchObject({ target: 'ANALYST', rule: 1 });
+    expect(decide(['other'])).toMatchObject({ target: 'GENERAL', rule: null });
   });
 
   it('decides subsumption on a single-valued field too', () => {

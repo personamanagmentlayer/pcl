@@ -9,11 +9,18 @@
  * persona or a team, run a workflow, read what is loaded. Nothing more — no
  * tool loads a file, changes a persona or reaches the host's disk. The
  * execution tools are offered only when the host says a provider is attached;
- * otherwise the runtime answers with a placeholder (`(No provider
- * configured)`) that a model would read as a real answer.
+ * otherwise every call would be refused (`NO_PROVIDER`), and a tool that can
+ * only fail is better absent.
  */
 
+import { executeEntry } from '../../runtime/entry-execution.js';
+import {
+  IMAGE_LIMITS,
+  IMAGE_MEDIA_TYPES,
+  type ImageInput,
+} from '../../runtime/providers/images.js';
 import type { Runtime } from '../../runtime/index.js';
+import { describeTeamLead } from '../../runtime/team-lead.js';
 import type { McpResource, McpToolCallResult } from '../types/mcp.js';
 import {
   PclMcpServer,
@@ -33,8 +40,8 @@ export interface PclServerConfig extends McpServerConfig {
   /**
    * Whether to offer the tools that invoke a model: `persona_execute`,
    * `team_execute`, `workflow_run`. Pass `false` when no provider is attached
-   * — the tools are then absent rather than present and answering with a
-   * placeholder. Defaults to `true`.
+   * — the tools are then absent rather than present and refusing every
+   * call. Defaults to `true`.
    */
   readonly execution?: boolean;
 
@@ -76,6 +83,56 @@ const argsProperty = {
 } as const;
 
 /**
+ * Images sent with the input (ADR-064), in the shape MCP gives an image
+ * everywhere it carries one — `ImageContent`, `{ type: "image", data,
+ * mimeType }` — rather than a shape of PCL's own. MCP defines no image
+ * *argument*: a tool's arguments are JSON its input schema describes, so
+ * the schema below is the contract, and `ImageContent`'s member names make
+ * a client's image block passable as it is. Its optional `annotations` and
+ * `_meta` are refused, not ignored: neither would be honoured.
+ *
+ * The bounds are ADR-063's, declared here so the server's own validator
+ * refuses an oversized list before the handler runs; the transport's
+ * message bound (4 MiB by default over stdio) caps a call before that.
+ */
+const imagesProperty = {
+  type: 'array',
+  description: `Images sent with the input, each MCP image content { "type": "image", "data": <base64>, "mimeType": ${IMAGE_MEDIA_TYPES.map((type) => `"${type}"`).join(' | ')} }: inline bytes (padded standard base64, never a URL), at most ${IMAGE_LIMITS.maxImages}, ${IMAGE_LIMITS.maxBytes} bytes decoded and ${IMAGE_LIMITS.maxEdge} px a side each. Refused when the target cannot be shown images.`,
+  maxItems: IMAGE_LIMITS.maxImages,
+  items: {
+    type: 'object',
+    properties: {
+      type: { type: 'string', enum: ['image'] },
+      data: {
+        type: 'string',
+        minLength: 4,
+        maxLength: Math.ceil(IMAGE_LIMITS.maxBytes / 3) * 4,
+      },
+      mimeType: { type: 'string', enum: [...IMAGE_MEDIA_TYPES] },
+    },
+    required: ['type', 'data', 'mimeType'],
+  },
+} as const;
+
+/** MCP image content, as the schema above admitted it. */
+interface McpImageArgument {
+  readonly type: 'image';
+  readonly data: string;
+  readonly mimeType: string;
+}
+
+/** The images of a call in the runtime's shape (ADR-063 D1), or none. */
+function imagesOf(value: unknown): readonly ImageInput[] | undefined {
+  if (value === undefined) return undefined;
+  return (value as readonly McpImageArgument[]).map((image) => ({
+    // Checked against the closed set by the schema, then by the runtime's
+    // one image validator, which `executeEntry` runs before anything else.
+    mediaType: image.mimeType as ImageInput['mediaType'],
+    data: image.data,
+  }));
+}
+
+/**
  * PCL-specific MCP Server
  *
  * Registers PCL personas, teams, and workflows as MCP tools
@@ -83,6 +140,8 @@ const argsProperty = {
 export class PclServer extends PclMcpServer {
   private readonly runtime: Runtime;
   private readonly workspace: string | undefined;
+  /** Where a failed execution's detail goes: never to the client. */
+  private readonly entryLog: (line: string) => void;
 
   constructor(config: PclServerConfig) {
     super({
@@ -97,6 +156,7 @@ export class PclServer extends PclMcpServer {
 
     this.runtime = config.runtime;
     this.workspace = config.workspace;
+    this.entryLog = config.log ?? (() => {});
 
     this.registerDiscoveryTools();
     if (config.execution !== false) this.registerExecutionTools();
@@ -186,16 +246,19 @@ export class PclServer extends PclMcpServer {
             persona: nameProperty('persona'),
             input: inputProperty('persona'),
             args: argsProperty,
+            images: imagesProperty,
           },
           required: ['persona', 'input'],
         },
         annotations: invokes,
       },
-      async (args) =>
+      async (args, context) =>
         this.executePersona(
           args.persona as string,
           args.input as string,
-          args.args as Record<string, unknown> | undefined
+          args.args as Record<string, unknown> | undefined,
+          imagesOf(args.images),
+          context
         )
     );
 
@@ -209,13 +272,19 @@ export class PclServer extends PclMcpServer {
           properties: {
             team: nameProperty('team'),
             input: inputProperty('team'),
+            images: imagesProperty,
           },
           required: ['team', 'input'],
         },
         annotations: invokes,
       },
-      async (args) =>
-        this.executeTeam(args.team as string, args.input as string)
+      async (args, context) =>
+        this.executeTeam(
+          args.team as string,
+          args.input as string,
+          imagesOf(args.images),
+          context
+        )
     );
 
     this.registerTool(
@@ -236,6 +305,7 @@ export class PclServer extends PclMcpServer {
               maxLength: MAX_INPUT,
             },
             args: argsProperty,
+            images: imagesProperty,
           },
           required: ['workflow'],
         },
@@ -247,60 +317,59 @@ export class PclServer extends PclMcpServer {
           args.input as string | undefined,
           args.input_json as string | undefined,
           args.args as Record<string, unknown> | undefined,
+          imagesOf(args.images),
           context
         )
     );
   }
 
   /**
-   * Execute a persona
+   * Execute a persona — through `executeEntry`, the one entry point every
+   * server shares: it activates only an inactive persona (a locked one is
+   * active and refuses activation), forwards the client's cancellation to
+   * the provider, refuses a persona without a provider, and answers a failure
+   * with a fixed sentence while the detail goes to this server's log.
    */
   private async executePersona(
     name: string,
     input: string,
-    args: Readonly<Record<string, unknown>> | undefined
+    args: Readonly<Record<string, unknown>> | undefined,
+    images: readonly ImageInput[] | undefined,
+    context: ToolCallContext
   ): Promise<McpToolCallResult> {
-    // A persona with parameters has no instance under its own name (ADR-043).
-    if (!this.runtime.hasPersona(name)) {
-      return failure(`Persona not found: ${name}`);
-    }
-    const activated = this.runtime.activate(name);
-    if (!activated.ok) return failure(activated.error.message);
-
-    const result = await this.runtime.send(
-      name,
-      input,
-      {},
-      args === undefined ? {} : { args }
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        {
+          kind: 'persona',
+          name,
+          input,
+          ...(args !== undefined && { args }),
+          ...(images !== undefined && { images }),
+        },
+        { signal: context.signal, log: this.entryLog }
+      )
     );
-    if (!result.ok) return failure(result.error.message);
-
-    // The runtime answers a persona with no provider by a placeholder. Handing
-    // it to a model as the persona's answer would be a fabricated reply.
-    if (result.value.metadata.context?.noProvider === true) {
-      return failure(
-        `Persona ${name} has no provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY where the server runs`
-      );
-    }
-    return text(result.value.content);
   }
 
   /**
-   * Execute a team
+   * Execute a team — the same entry point: a member without a provider is
+   * refused before any member is called, so no member that has one spends
+   * on an answer the team cannot give.
    */
   private async executeTeam(
     name: string,
-    input: string
+    input: string,
+    images: readonly ImageInput[] | undefined,
+    context: ToolCallContext
   ): Promise<McpToolCallResult> {
-    if (!this.runtime.getTeam(name)) {
-      return failure(`Team not found: ${name}`);
-    }
-    const activated = this.runtime.activateTeam(name);
-    if (!activated.ok) return failure(activated.error.message);
-
-    const result = await this.runtime.sendToTeam(name, input);
-    if (!result.ok) return failure(result.error.message);
-    return text(result.value.content);
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        { kind: 'team', name, input, ...(images !== undefined && { images }) },
+        { signal: context.signal, log: this.entryLog }
+      )
+    );
   }
 
   /**
@@ -311,9 +380,11 @@ export class PclServer extends PclMcpServer {
     input: string | undefined,
     inputJson: string | undefined,
     args: Readonly<Record<string, unknown>> | undefined,
+    images: readonly ImageInput[] | undefined,
     context: ToolCallContext
   ): Promise<McpToolCallResult> {
-    if (!this.runtime.getWorkflow(name)) {
+    if (this.runtime.getWorkflow(name) === undefined) {
+      // Answered before the input is read, as it always was.
       return failure(`Workflow not found: ${name}`);
     }
     if ((input === undefined) === (inputJson === undefined)) {
@@ -330,24 +401,55 @@ export class PclServer extends PclMcpServer {
         return failure('input_json is not a JSON document');
       }
     }
-    const result = await this.runtime.runWorkflow(name, value, {
-      signal: context.signal,
-      ...(this.workspace !== undefined ? { workspace: this.workspace } : {}),
-      ...(args !== undefined ? { args } : {}),
-    });
+    return this.answer(
+      await executeEntry(
+        this.runtime,
+        {
+          kind: 'workflow',
+          name,
+          input: value,
+          ...(args !== undefined && { args }),
+          ...(images !== undefined && { images }),
+        },
+        {
+          signal: context.signal,
+          log: this.entryLog,
+          ...(this.workspace !== undefined && { workspace: this.workspace }),
+        }
+      )
+    );
+  }
+
+  /** An entry's outcome as a tool result: its output, or its fixed sentence. */
+  private answer(
+    result: Awaited<ReturnType<typeof executeEntry>>
+  ): McpToolCallResult {
     if (!result.ok) return failure(result.error.message);
+    const output = result.value.output;
     return text(
-      typeof result.value === 'string'
-        ? result.value
-        : JSON.stringify(result.value, null, 2)
+      typeof output === 'string' ? output : JSON.stringify(output, null, 2)
     );
   }
 
   /**
    * List all available personas
    */
+  /**
+   * An agent a host instantiated from a template (ADR-044): its prompt
+   * holds the host's value, so no MCP tool or resource lists, reads or runs
+   * it — this server serves the program's personas.
+   */
+  private isAgent(name: string): boolean {
+    // An agent's own name too: one with identity parameters runs only as
+    // `name[p=M]`, and its bare name selects a variant (ADR-043).
+    return this.runtime.agentTemplate(name) !== null;
+  }
+
   private listPersonas(): McpToolCallResult {
-    const personas = this.runtime.getAllPersonas();
+    const agents = this.runtime.agentInstanceNames();
+    const personas = this.runtime
+      .getAllPersonas()
+      .filter((persona) => !agents.has(persona.getState().name));
     if (personas.length === 0) {
       return text('The loaded program declares no persona.');
     }
@@ -368,7 +470,9 @@ export class PclServer extends PclMcpServer {
     const persona =
       this.runtime.getPersona(name) ??
       this.runtime.getPersonaInstances(name)[0];
-    if (!persona) return failure(`Persona not found: ${name}`);
+    if (!persona || this.isAgent(persona.getState().name)) {
+      return failure(`Persona not found: ${name}`);
+    }
 
     const state = persona.getState();
     const params = this.runtime.getPersonaParameters(
@@ -431,7 +535,9 @@ export class PclServer extends PclMcpServer {
         `**Team**: ${state.name}`,
         `**Members**: ${state.members.map((m) => m.name).join(', ')}`,
         `**Merge Mode**: ${state.config.mergeMode}${state.config.mergeStrategy ? `(${state.config.mergeStrategy})` : ''}`,
-        `**Primary**: ${state.primary?.name || 'None'}`,
+        // Where the lead comes from (ADR-050 D1): a derived lead is never
+        // shown as if it had been declared.
+        `**Primary**: ${describeTeamLead({ name: state.primary?.name ?? null, source: state.primarySource }) ?? 'None'}`,
         `**Requests Processed**: ${state.stats.requestsProcessed}`,
         `**Consensus Reached**: ${state.stats.consensusReached}`,
         `**Conflicts Resolved**: ${state.stats.conflictsResolved}`,
@@ -467,17 +573,20 @@ export class PclServer extends PclMcpServer {
       },
       {
         list: () =>
-          this.runtime.getAllPersonas().map(
-            (persona): McpResource => ({
-              uri: `pcl://persona/${encodeURIComponent(persona.getState().name)}`,
-              name: persona.getState().name,
-              description: 'PCL persona',
-              mimeType: 'application/json',
-            })
-          ),
+          this.runtime
+            .getAllPersonas()
+            .filter((persona) => !this.isAgent(persona.getState().name))
+            .map(
+              (persona): McpResource => ({
+                uri: `pcl://persona/${encodeURIComponent(persona.getState().name)}`,
+                name: persona.getState().name,
+                description: 'PCL persona',
+                mimeType: 'application/json',
+              })
+            ),
         read: async (uri, { name }) => {
           const persona = this.runtime.getPersona(name);
-          if (!persona) return null;
+          if (!persona || this.isAgent(name)) return null;
           const state = persona.getState();
           return {
             uri,
@@ -528,6 +637,7 @@ export class PclServer extends PclMcpServer {
                 name: state.name,
                 members: state.members.map((m) => m.name),
                 primary: state.primary?.name,
+                primarySource: state.primarySource,
                 config: state.config,
                 stats: state.stats,
               },

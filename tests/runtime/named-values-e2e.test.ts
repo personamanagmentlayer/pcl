@@ -150,11 +150,7 @@ describe('every target carries the same text', () => {
       (s): s is AST.PersonaDeclaration =>
         s.kind === 'PersonaDeclaration' && s.id.name === name
     )!;
-    const prompt = generatePrompt(
-      persona,
-      {},
-      collectGenerationContext(source)
-    );
+    const prompt = generatePrompt(persona, collectGenerationContext(source));
     expect(prompt).toContain(EXPECTED[name]);
     expect(prompt).not.toContain('${');
   });

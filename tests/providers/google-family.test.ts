@@ -80,7 +80,7 @@ describe('GoogleProvider', () => {
       expect(pro!.capabilities.streaming).toBe(true);
       expect(pro!.capabilities.functionCalling).toBe(true);
       expect(pro!.capabilities.vision).toBe(true);
-      expect(pro!.capabilities.jsonMode).toBe(true);
+      expect(pro!.capabilities.jsonMode).toBe(false);
       expect(pro!.capabilities.maxContextTokens).toBe(2000000);
     });
 
@@ -125,7 +125,7 @@ describe('GoogleProvider', () => {
       expect(caps.streaming).toBe(true);
       expect(caps.functionCalling).toBe(true);
       expect(caps.vision).toBe(true);
-      expect(caps.jsonMode).toBe(true);
+      expect(caps.jsonMode).toBe(false);
       expect(caps.systemMessages).toBe(true);
       expect(caps.temperature).toBe(true);
       expect(caps.topP).toBe(true);

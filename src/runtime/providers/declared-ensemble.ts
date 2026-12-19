@@ -17,6 +17,15 @@
  * host's `verifyCandidate` is the very method the persona uses on its own
  * output.
  *
+ * **Budget.** One send is N provider calls, so the ensemble lists them
+ * (`PLANNED_CALLS`): the persona's token budget judges each against the
+ * per-call ceiling and reserves their sum on the cumulative budgets before
+ * any source is called. The answer then reports, beside the summed `usage`,
+ * the worst case of every source that was reached and reported no cost
+ * (`unreportedCallTokens`), so the budget settles on all N calls — a source
+ * that failed transiently is not free because the quorum absorbed it. The
+ * judge is a persona of its own and reserves on its own path.
+ *
  * `capabilities.streaming` is false, deliberately: all candidates are needed
  * before fusing, and a released byte cannot be withdrawn. The persona's
  * `resolveStreamMode` then reports `buffered` with reason `provider`, which is
@@ -27,6 +36,7 @@
 
 import type * as AST from '../../ast';
 import {
+  ImagesRefusedError,
   isRetryable,
   WorkflowConfigurationError,
   WorkflowError,
@@ -45,7 +55,15 @@ import type {
   GenerationChunk,
   GenerationRequest,
   GenerationResponse,
+  TokenUsage,
 } from './index';
+import type { ImageInput } from './images';
+import {
+  PLANNED_CALLS,
+  unreportedCallCost,
+  type MultiCallProvider,
+} from '../token-budget';
+import { reportedUsage } from './cost-meter';
 
 /**
  * What the runtime lends an ensemble: the two things a provider cannot know.
@@ -57,8 +75,19 @@ import type {
 export interface EnsembleHost {
   /** Null when the candidate passes; otherwise why it was refused. */
   verifyCandidate(text: string, id: string): Promise<string | null>;
-  /** Runs the judge on an assembled prompt. Absent for a `weighted_vote`. */
-  runJudge?(prompt: string): Promise<string>;
+  /**
+   * Runs the judge on an assembled prompt, shown the request's images when it
+   * carried some (ADR-063): a judge reconciling answers about a picture must
+   * see the picture. Absent for a `weighted_vote`.
+   */
+  runJudge?(prompt: string, images?: readonly ImageInput[]): Promise<string>;
+  /**
+   * Whether the judge's provider declares vision **now** — asked before any
+   * source is called when a request carries images, so a judge that could not
+   * be shown them refuses the send before N calls are spent. Absent for a
+   * `weighted_vote`, which shows the judge nothing.
+   */
+  judgeSeesImages?(): boolean;
 }
 
 /** What an ensemble reports after answering, for the run record (D11). */
@@ -76,7 +105,7 @@ export interface EnsembleOutcome {
   readonly tally: VoteTally | null;
 }
 
-export class DeclaredEnsembleProvider implements AIProvider {
+export class DeclaredEnsembleProvider implements MultiCallProvider {
   readonly name: string;
   readonly capabilities;
 
@@ -116,6 +145,10 @@ export class DeclaredEnsembleProvider implements AIProvider {
       // All candidates are needed before fusing, and a released byte cannot be
       // withdrawn: an ensemble is always buffered (D10).
       streaming: false,
+      // The fused answer is no member's answer — a voted value or a judge's
+      // text — so no member's measurement or estimate describes it (ADR-052).
+      // It stamps none; a confidence-ranking team needs a host override.
+      confidence: { measured: null, estimate: null },
     };
   }
 
@@ -124,11 +157,30 @@ export class DeclaredEnsembleProvider implements AIProvider {
     return this.lastOutcome;
   }
 
+  /** Every source, once: an ensemble calls each of them on every send. */
+  [PLANNED_CALLS](): readonly AIProvider[] {
+    return this.sources.map((source) => this.members.get(source.provider)!);
+  }
+
   async generateResponse(
     request: GenerationRequest
   ): Promise<GenerationResponse> {
+    if (
+      request.images !== undefined &&
+      request.images.length > 0 &&
+      this.fusion.kind === 'PersonaFusionJudge' &&
+      this.host.judgeSeesImages?.() !== true
+    ) {
+      throw new ImagesRefusedError(
+        `Ensemble of persona "${this.personaName}" fuses with a judge whose provider declares no vision, and the request carries images. ` +
+          'Refused before any source is called: the judge would reconcile answers about a picture it was never shown.'
+      );
+    }
     const weights = normalizeWeights(this.sources);
-    const candidates = await this.collect(request, weights);
+    const { candidates, usage, unreportedCallTokens } = await this.collect(
+      request,
+      weights
+    );
 
     const shortfall = quorumShortfall(candidates, this.quorum);
     if (shortfall) {
@@ -139,7 +191,10 @@ export class DeclaredEnsembleProvider implements AIProvider {
       );
     }
 
-    return this.fuse(request, candidates);
+    return {
+      ...(await this.fuse(request, candidates, usage)),
+      unreportedCallTokens,
+    };
   }
 
   /**
@@ -156,7 +211,15 @@ export class DeclaredEnsembleProvider implements AIProvider {
   ): AsyncIterable<GenerationChunk> {
     const response = await this.generateResponse(request);
     yield { content: response.content, done: false };
-    yield { content: '', done: true, finishReason: response.finishReason };
+    yield {
+      content: '',
+      done: true,
+      finishReason: response.finishReason,
+      usage: response.usage,
+      ...(response.unreportedCallTokens !== undefined
+        ? { unreportedCallTokens: response.unreportedCallTokens }
+        : {}),
+    };
   }
 
   /** Token count of the first source; see the chain for why not an average. */
@@ -179,7 +242,11 @@ export class DeclaredEnsembleProvider implements AIProvider {
   private async collect(
     request: GenerationRequest,
     weights: ReadonlyMap<string, number>
-  ): Promise<readonly Candidate[]> {
+  ): Promise<{
+    readonly candidates: readonly Candidate[];
+    readonly usage: TokenUsage;
+    readonly unreportedCallTokens: number;
+  }> {
     const answers = await Promise.all(
       this.sources.map(async (source) => {
         const provider = this.members.get(source.provider)!;
@@ -187,7 +254,9 @@ export class DeclaredEnsembleProvider implements AIProvider {
           const response = await provider.generateResponse(request);
           return {
             source,
+            provider,
             text: response.content,
+            usage: reportedUsage(response.usage),
             error: null as string | null,
           };
         } catch (error) {
@@ -213,7 +282,9 @@ export class DeclaredEnsembleProvider implements AIProvider {
             throw error;
           return {
             source,
+            provider,
             text: null,
+            usage: undefined,
             error: error instanceof Error ? error.message : String(error),
           };
         }
@@ -221,6 +292,35 @@ export class DeclaredEnsembleProvider implements AIProvider {
     );
 
     const candidates: Candidate[] = [];
+    // What the sources that answered reported, summed: the N calls this send
+    // made. A source that failed reported nothing, and is not invented here.
+    const usage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    // The calls whose cost nobody reported, for the token budget only: a
+    // source that failed after being reached (billed or not, unknowable) at
+    // its worst case, one that answered without usage at its worst case or
+    // more. Summing only the reported usage charged both nothing.
+    let unreportedCallTokens = 0;
+    for (const answer of answers) {
+      if (answer.usage) {
+        usage.promptTokens += answer.usage.promptTokens;
+        usage.completionTokens += answer.usage.completionTokens;
+        usage.totalTokens += answer.usage.totalTokens;
+        usage.cacheReadTokens += answer.usage.cacheReadTokens ?? 0;
+        usage.cacheWriteTokens += answer.usage.cacheWriteTokens ?? 0;
+      } else {
+        unreportedCallTokens += unreportedCallCost(
+          answer.provider,
+          request,
+          answer.text
+        );
+      }
+    }
     for (const answer of answers) {
       const weight = weights.get(answer.source.provider) ?? 0;
 
@@ -248,15 +348,14 @@ export class DeclaredEnsembleProvider implements AIProvider {
       });
     }
 
-    return candidates;
+    return { candidates, usage, unreportedCallTokens };
   }
 
   private async fuse(
     request: GenerationRequest,
-    candidates: readonly Candidate[]
+    candidates: readonly Candidate[],
+    usage: TokenUsage
   ): Promise<GenerationResponse> {
-    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-
     if (this.fusion.kind === 'PersonaFusionWeightedVote') {
       const options = this.fusion.options.map((option) => option.name);
       const tally = tallyWeightedVote(candidates, options);
@@ -303,7 +402,8 @@ export class DeclaredEnsembleProvider implements AIProvider {
 
     this.record(candidates, null);
     const content = await this.host.runJudge(
-      assembleJudgePrompt(request.prompt, candidates)
+      assembleJudgePrompt(request.prompt, candidates),
+      request.images
     );
     return { content, finishReason: 'stop', usage };
   }

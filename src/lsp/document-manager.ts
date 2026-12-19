@@ -341,6 +341,14 @@ export class DocumentManager {
   clearCache(): void {
     this.cache.clear();
   }
+
+  /**
+   * Applies `pcl.maxCachedDocuments` from the client's initialization
+   * options (ADR-034), evicting immediately if the new limit is lower.
+   */
+  setMaxCachedDocuments(maxSize: number): void {
+    this.cache.setMaxSize(maxSize);
+  }
 }
 
 /**

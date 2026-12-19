@@ -11,6 +11,7 @@
 (workflow_declaration name: (identifier) @local.definition.type)
 (skill_declaration name: (identifier) @local.definition.type)
 (router_declaration name: (identifier) @local.definition.type)
+(state_machine_declaration name: (identifier) @local.definition.type)
 (interface_declaration name: (identifier) @local.definition.type)
 (type_declaration name: (identifier) @local.definition.type)
 (enum_declaration name: (identifier) @local.definition.type)
@@ -19,6 +20,8 @@
 (enum_member name: (identifier) @local.definition.constant)
 (type_parameter name: (identifier) @local.definition.type)
 (parameter name: (property_name) @local.definition.parameter)
+(param_declaration name: (identifier) @local.definition.parameter)
+(slot_declaration name: (identifier) @local.definition.parameter)
 (import_specifier (identifier) @local.definition.import)
 (namespace_import (identifier) @local.definition.import)
 

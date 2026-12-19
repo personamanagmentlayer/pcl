@@ -9,10 +9,15 @@
  */
 
 import * as passwordUtils from '../../../src/http/utils/password';
-import {
-  loginUser,
-  registerUser,
-} from '../../../src/http/services/auth.service';
+import { createAccountService } from '../../../src/http/services/auth.service';
+import { MemoryBackend } from '../../../src/registry/backends/memory';
+
+const store = new MemoryBackend();
+const accounts = createAccountService(store);
+
+beforeAll(async () => {
+  await store.connect();
+});
 
 const PASSWORD = 'SecurePass123';
 
@@ -21,7 +26,7 @@ afterEach(() => {
 });
 
 async function makeUser(username: string): Promise<void> {
-  const registered = await registerUser({
+  const registered = await accounts.registerUser({
     username,
     email: `${username}@example.com`,
     password: PASSWORD,
@@ -35,7 +40,7 @@ describe('rehash on login', () => {
 
     const hashSpy = vi.spyOn(passwordUtils, 'hashPassword');
 
-    await loginUser({ username: 'rehashcurrent', password: PASSWORD });
+    await accounts.loginUser({ username: 'rehashcurrent', password: PASSWORD });
 
     expect(hashSpy).not.toHaveBeenCalled();
   });
@@ -46,7 +51,7 @@ describe('rehash on login', () => {
     vi.spyOn(passwordUtils, 'needsRehash').mockReturnValue(true);
     const hashSpy = vi.spyOn(passwordUtils, 'hashPassword');
 
-    const session = await loginUser({
+    const session = await accounts.loginUser({
       username: 'rehashstale',
       password: PASSWORD,
     });
@@ -62,12 +67,12 @@ describe('rehash on login', () => {
     await makeUser('rehashusable');
 
     vi.spyOn(passwordUtils, 'needsRehash').mockReturnValueOnce(true);
-    await loginUser({ username: 'rehashusable', password: PASSWORD });
+    await accounts.loginUser({ username: 'rehashusable', password: PASSWORD });
 
     vi.restoreAllMocks();
 
     // The replacement hash must verify the same password.
-    const second = await loginUser({
+    const second = await accounts.loginUser({
       username: 'rehashusable',
       password: PASSWORD,
     });
@@ -81,7 +86,7 @@ describe('rehash on login', () => {
     const hashSpy = vi.spyOn(passwordUtils, 'hashPassword');
 
     await expect(
-      loginUser({ username: 'rehashwrongpw', password: 'WrongPass123' })
+      accounts.loginUser({ username: 'rehashwrongpw', password: 'WrongPass123' })
     ).rejects.toMatchObject({
       statusCode: 401,
       code: 'INVALID_CREDENTIALS',
@@ -96,7 +101,7 @@ describe('rehash on login', () => {
     const rehashSpy = vi.spyOn(passwordUtils, 'needsRehash');
 
     await expect(
-      loginUser({ username: 'noSuchAccount', password: PASSWORD })
+      accounts.loginUser({ username: 'noSuchAccount', password: PASSWORD })
     ).rejects.toMatchObject({
       statusCode: 401,
       code: 'INVALID_CREDENTIALS',

@@ -113,7 +113,9 @@ export type Declaration =
   | ExportDeclaration
   | ModuleDeclaration
   | CapabilityDeclaration
-  | RouterDeclaration;
+  | RouterDeclaration
+  | ExperimentDeclaration
+  | StateMachineDeclaration;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //                           Persona Declaration
@@ -182,12 +184,42 @@ export type PersonaMember =
   | PersonaApprovalDeclaration
   | PersonaMemoryDeclaration
   | PersonaShareDeclaration
+  | PersonaRetrievalDeclaration
   | PersonaCacheDeclaration
+  | PersonaCalibrationDeclaration
+  | PersonaLowConfidenceDeclaration
   | HookDeclaration
   | RiskDeclaration
   | ConstDeclaration
   | ParamDeclaration
+  | SlotDeclaration
   | ImperativeMember;
+
+/**
+ * `calibration: table("./policies/x.json", sha256: "…")` — a calibration of
+ * the measured confidence, fitted offline by `pcl fit --kind calibration`
+ * and pinned (ADR-067 D11). Read by `confidenceOf`: a measurement becomes
+ * `source: calibrated`; nothing else is ever calibrated.
+ */
+export interface PersonaCalibrationDeclaration extends ASTNode {
+  readonly kind: 'PersonaCalibrationDeclaration';
+  readonly table: PinnedTableReference;
+}
+
+/**
+ * `on_low_confidence: escalate(Senior, below: 0.60)` — when an answer's
+ * measured (or calibrated) confidence is below the threshold, the target
+ * answers the original request instead (ADR-067 D10). The first answer is
+ * neither returned, nor shown to the target, nor kept in the history.
+ */
+export interface PersonaLowConfidenceDeclaration extends ASTNode {
+  readonly kind: 'PersonaLowConfidenceDeclaration';
+  /** `escalate`; any other word is refused by the analyzer (E_SEMANTIC_199). */
+  readonly action: Identifier;
+  readonly target: Identifier;
+  /** As written: its text is the threshold (`0.d` or `0.dd`). */
+  readonly below: NumberLiteral;
+}
 
 /**
  * `memory { see: session  dedupe: exact  store: disk(retain: 30d) }` — what a
@@ -207,6 +239,17 @@ export interface PersonaMemoryDeclaration extends ASTNode {
 /** `share { publish: [incidents]  receive: [incidents]  limit: 5 }` (ADR-020 D7). */
 export interface PersonaShareDeclaration extends ASTNode {
   readonly kind: 'PersonaShareDeclaration';
+  readonly entries: readonly SettingEntry[];
+}
+
+/**
+ * `retrieval { source: searchDocs  limit: 5  timeout: 5s }` (ADR-066 D6): a
+ * declared capability the runtime invokes before the model, once per send,
+ * with the message as the query. Raw settings, read once by
+ * `readRetrieval` (`src/compose/retrieval.ts`).
+ */
+export interface PersonaRetrievalDeclaration extends ASTNode {
+  readonly kind: 'PersonaRetrievalDeclaration';
   readonly entries: readonly SettingEntry[];
 }
 
@@ -326,7 +369,8 @@ export type SkillItem =
 
 /**
  * The skill a `skills { }` item names: `"code review"` and `review` alike.
- * (`@lib::review` is refused by the parser, E_SEMANTIC_128.)
+ * (`@lib::review` and `"@org/name"` are refused, E_SEMANTIC_128: a skill
+ * from a SKILL.md is `skill X from "name"`, composed by `requires(X)`.)
  *
  * Every consumer goes through this. The runtime once kept the quoted form only,
  * so `skills { review }` was in the compiled prompt and absent from the prompt
@@ -724,7 +768,29 @@ export interface PersonaProviderOrder extends ASTNode {
 /** `route: cost | quality | latency` — which single source answers. */
 export interface PersonaProviderRoute extends ASTNode {
   readonly kind: 'PersonaProviderRoute';
-  readonly value: Identifier;
+  /** A rule word (`cost`, `quality`, `latency`) or a pinned table (ADR-067 D4). */
+  readonly value: Identifier | PinnedTableReference;
+}
+
+/**
+ * `table("./policies/x.json", sha256: "…")` — a `pcl.table.v1` file of the
+ * project, pinned by the SHA-256 of its text (ADR-067 D1).
+ *
+ * As parsed, `text` and `file` are null: the parser reads no file. The
+ * loader's expansion (`expandTextSources`, the channel ADR-066 opened for a
+ * project's texts) fills them, and every reader — the analyzer, the runtime
+ * at load — checks the text against the pin through `readPinnedTable`.
+ */
+export interface PinnedTableReference extends ASTNode {
+  readonly kind: 'PinnedTableReference';
+  /** The path as written: relative to the file, `./` or `../`, `.json`. */
+  readonly path: StringLiteral;
+  /** The pin as written: 64 lowercase hexadecimal digits. */
+  readonly sha256: StringLiteral;
+  /** The table's text as the project reader returned it; null until read. */
+  readonly text: string | null;
+  /** The project-relative path read, `/`-separated; null until read. */
+  readonly file: string | null;
 }
 
 export type PersonaProviderFusion =
@@ -858,8 +924,10 @@ export type TeamMember =
   | TeamConflictDeclaration
   | TeamDelegateDeclaration
   | TeamWeightsDeclaration
+  | TeamWeightsTableDeclaration
   | TeamTopicDeclaration
   | TeamTimeoutDeclaration
+  | TeamRetryDeclaration
   | PropertyDeclaration
   | HookDeclaration
   | RiskDeclaration
@@ -904,6 +972,22 @@ export interface TeamTopicDeclaration extends ASTNode {
 export interface TeamTimeoutDeclaration extends ASTNode {
   readonly kind: 'TeamTimeoutDeclaration';
   readonly duration: DurationLiteral;
+}
+
+/**
+ * `retry: 2` or `retry: { count: 2, delay: 500ms, backoff: exponential }` —
+ * at most N more attempts of **one** member that failed transiently, before
+ * the quorum is evaluated (ADR-050 D2).
+ *
+ * `TeamConfig.retry` was consumed by the member collection and had no file
+ * spelling: only a host building a team by hand could set it. The value is
+ * the workflow's `retry:` value, the same node, read by the same parser
+ * function and resolved by the same `resolveRetryPolicy`: a member that
+ * answered is never asked again, and a merge is never retried.
+ */
+export interface TeamRetryDeclaration extends ASTNode {
+  readonly kind: 'TeamRetryDeclaration';
+  readonly config: NumberLiteral | RetryConfigNode;
 }
 
 export interface TeamQuorumDeclaration extends ASTNode {
@@ -983,6 +1067,51 @@ export interface RouterDeclaration extends ASTNode {
   readonly fallbackSpans: readonly Span[];
 }
 
+/**
+ * `experiment Onboarding { assign_by: caller  seed: "2026-12"  arms { … } }`
+ * (ADR-067 D6) — a dispatch, sibling of `router`: each call goes to one arm,
+ * chosen by hashing the authenticated caller with the experiment's name and
+ * seed. Never a draw: the same caller, the same seed, the same arm, in every
+ * process. Its arms are personas or teams; a router may target an
+ * experiment, an experiment targets nothing that dispatches (depth two at
+ * most, ADR-018 D5 as amended).
+ */
+export interface ExperimentDeclaration extends ASTNode {
+  readonly kind: 'ExperimentDeclaration';
+  readonly decorators: readonly Decorator[];
+  readonly modifiers: readonly Modifier[];
+  readonly id: Identifier;
+  /** `assign_by: caller` — the only unit; null when absent. */
+  readonly assignBy: Identifier | null;
+  /** `seed: "…"` or a constant (ADR-042), folded to a string; null when absent. */
+  readonly seed: Expression | null;
+  readonly arms: readonly ExperimentArm[];
+  /** Spans of every `assign_by:`, `seed:` and `arms { }` member, so a repeat is reported in place. */
+  readonly assignBySpans: readonly Span[];
+  readonly seedSpans: readonly Span[];
+  readonly armsSpans: readonly Span[];
+}
+
+/** `control: WelcomeV1 90%` — a name, a target, a share. */
+export interface ExperimentArm extends ASTNode {
+  readonly kind: 'ExperimentArm';
+  readonly name: Identifier;
+  readonly target: PersonaReference;
+  /** Null when no share follows the target. */
+  readonly share: ExperimentShare | null;
+}
+
+/**
+ * A share as written: the number's own text, never a float, and whether a
+ * `%` followed it. `90%` and `12.5%` are shares; `90` and `12.555%` are
+ * refused by the analyzer (E_SEMANTIC_196).
+ */
+export interface ExperimentShare extends ASTNode {
+  readonly kind: 'ExperimentShare';
+  readonly raw: string;
+  readonly percent: boolean;
+}
+
 /** One row of the table: a conjunction of predicates, and the target. */
 export interface RouterRule extends ASTNode {
   readonly kind: 'RouterRule';
@@ -994,10 +1123,10 @@ export interface RouterRule extends ASTNode {
 /**
  * One field constrained by one rule.
  *
- * A single-valued field (`topic`, `priority`) takes **any of** its values; a
- * multi-valued one (`tags`) takes **all of** them. That is the only reading of
- * each that is not a trap — "the subject is one of these" and "the message
- * carries these tags" — and `explain` prints it in those words.
+ * Every field takes **any of** its values: a single-valued field (`topic`,
+ * `priority`) must be one of them, and the multi-valued `tags` must carry
+ * **at least one** of them — "the subject is one of these" and "the message
+ * carries one of these tags". The Markdown target prints it in those words.
  */
 export interface RouterPredicate extends ASTNode {
   readonly kind: 'RouterPredicate';
@@ -1011,9 +1140,105 @@ export interface RouterPredicateValue extends ASTNode {
   readonly value: string;
 }
 
+/**
+ * `state_machine ReviewProcess { initial: … final: [ … ] states { … }
+ * transitions { … } on_transition { … } }` — ADR-054.
+ *
+ * A finite graph written as data: every state, every outcome, every
+ * transition and the bound are in the file, so the analyzer decides
+ * determinism, totality, reachability, the existence of a way out and the
+ * worst case (`analyzeStateMachine`, `src/compose/state-machine.ts`). Nothing
+ * in it is code: a state runs a declared persona or workflow, an outcome is a
+ * word of a closed list the persona answers with, and an action names a
+ * declared capability.
+ *
+ * The parser records what it saw, duplicates included, and decides nothing:
+ * every refusal is the analyzer's, with its span (E_SEMANTIC_175…183).
+ */
+export interface StateMachineDeclaration extends ASTNode {
+  readonly kind: 'StateMachineDeclaration';
+  readonly decorators: readonly Decorator[];
+  readonly modifiers: readonly Modifier[];
+  readonly id: Identifier;
+  /** Null only on a malformed machine the analyzer refuses (E_SEMANTIC_175). */
+  readonly initial: Identifier | null;
+  readonly final: readonly Identifier[];
+  /** `max_transitions: N` as written; null when not declared. */
+  readonly maxTransitions: NumberLiteral | null;
+  readonly states: readonly StateMachineState[];
+  readonly transitions: readonly StateMachineTransition[];
+  readonly actions: readonly StateMachineAction[];
+  /** Every member as written, in order, so a duplicate is reported in place. */
+  readonly members: readonly StateMachineMemberSpan[];
+}
+
+/** The six members a `state_machine` body admits. */
+export type StateMachineMemberName =
+  | 'initial'
+  | 'final'
+  | 'max_transitions'
+  | 'states'
+  | 'transitions'
+  | 'on_transition';
+
+export interface StateMachineMemberSpan {
+  readonly name: StateMachineMemberName;
+  readonly span: Span;
+}
+
+/**
+ * `InReview { run: Reviewer, outcomes: [approved, rejected] }`, or a bare
+ * `Published` — a state with no body runs nothing (a final state).
+ */
+export interface StateMachineState extends ASTNode {
+  readonly kind: 'StateMachineState';
+  readonly name: Identifier;
+  /** A persona or a workflow of the program; null when not written. */
+  readonly run: PersonaReference | null;
+  /** The closed vocabulary of the state's outcomes; null when not written. */
+  readonly outcomes: readonly Identifier[] | null;
+  /** Every member as written, so `run` or `outcomes` twice is reported. */
+  readonly members: readonly {
+    readonly name: 'run' | 'outcomes';
+    readonly span: Span;
+  }[];
+}
+
+/** `From -> To`, `From -> To on outcome`, `From -> To on [a, b]`. */
+export interface StateMachineTransition extends ASTNode {
+  readonly kind: 'StateMachineTransition';
+  readonly from: Identifier;
+  readonly to: Identifier;
+  /** Null for an unconditional transition. */
+  readonly outcomes: readonly Identifier[] | null;
+}
+
+/**
+ * `From -> To: capability` — the capability the transition invokes before it
+ * is taken (ADR-052 D6). `call` is the span of a `( … )` written after the
+ * name: read so it can be refused (E_SEMANTIC_182), never applied.
+ */
+export interface StateMachineAction extends ASTNode {
+  readonly kind: 'StateMachineAction';
+  readonly from: Identifier;
+  readonly to: Identifier;
+  readonly capability: Identifier;
+  readonly call: Span | null;
+}
+
 export interface TeamWeightsDeclaration extends ASTNode {
   readonly kind: 'TeamWeightsDeclaration';
   readonly entries: readonly TeamWeightEntry[];
+}
+
+/**
+ * `weights: table("./policies/panel.json", sha256: "…")` — the weights
+ * `merge: weighted` applies, fitted offline by `pcl fit` and pinned
+ * (ADR-067 D5). Exclusive with `weights { }`.
+ */
+export interface TeamWeightsTableDeclaration extends ASTNode {
+  readonly kind: 'TeamWeightsTableDeclaration';
+  readonly table: PinnedTableReference;
 }
 
 export interface TeamWeightEntry extends ASTNode {
@@ -1063,6 +1288,7 @@ export type WorkflowMember =
   | WorkflowGatesDeclaration
   | WorkflowOnFailureDeclaration
   | WorkflowRequestDeclaration
+  | WorkflowImagesDeclaration
   | PropertyDeclaration
   | HookDeclaration
   | RiskDeclaration
@@ -1157,6 +1383,21 @@ export interface WorkflowRequestField extends ASTNode {
   readonly values: readonly RouterPredicateValue[];
   /** True when the value was written as a list, `[ … ]`. */
   readonly list: boolean;
+}
+
+/**
+ * `images: [Describe, Triage, Inspect]` — which invocations of this workflow
+ * are handed the run's images (ADR-064 Amendment A1). Each entry names a
+ * head the workflow invokes **directly**: a persona or team step, the router
+ * of a `route(R)` step, a workflow composed with `::`, the `fallback:` or the
+ * `on_failure: escalate(P)` persona. Only those receive the images, and only
+ * those must be able to see them; every other invocation is sent none.
+ * Absent, every invocation receives them (ADR-064 D1). A composed workflow
+ * designated here applies its own `images:` inside itself.
+ */
+export interface WorkflowImagesDeclaration extends ASTNode {
+  readonly kind: 'WorkflowImagesDeclaration';
+  readonly recipients: readonly PersonaReference[];
 }
 
 /**
@@ -1591,6 +1832,26 @@ export interface ParamDeclaration extends ASTNode {
 }
 
 /**
+ * `slot customer: Name(max: 48)` — a typed hole in a persona's identity
+ * text (ADR-044 D1), filled by the host once, when it instantiates a named
+ * agent from the persona, and immutable for that agent's life. A persona
+ * declaring or inheriting one is a **template**: never run itself, only
+ * through its agents.
+ *
+ * The shape and the bound are kept as written — `String`, `max: "48"` —
+ * and judged by `findRefusedForms` (`E_SEMANTIC_156`) for the analyzer, the
+ * runtime and every target alike, so the slot's read sites do not cascade.
+ * A shape written as anything but one name has the empty name.
+ */
+export interface SlotDeclaration extends ASTNode {
+  readonly kind: 'SlotDeclaration';
+  readonly id: Identifier;
+  readonly shape: Identifier;
+  /** The value written after `max:`, or null when no bound is written. */
+  readonly max: Expression | null;
+}
+
+/**
  * `const Company = "Acme"`, `const Rounds: Int = 3` — a name for a value
  * fixed at compile time (ADR-042 D1). Nothing in the grammar writes into a
  * name: it is never reassigned and never mutated, and every reader sees the
@@ -1607,7 +1868,33 @@ export interface ConstDeclaration extends ASTNode {
   readonly modifiers: readonly Modifier[];
   readonly id: Identifier;
   readonly type: TypeNode | null;
-  readonly value: Expression;
+  /**
+   * The value written after `=`; null for `const X from "…"` until the
+   * loader has read the file (ADR-066 D1). Exactly one of `value` and
+   * `source` is non-null as parsed; an expanded declaration carries both.
+   */
+  readonly value: Expression | null;
+  /** `const X from "./x.md"` (ADR-066 D1); null for `= value`. */
+  readonly source: TextSource | null;
+}
+
+/**
+ * Where a `const X from "…"` reads its text (ADR-066 D1–D3).
+ *
+ * As parsed, `file` and `digest` are null and the declaration has no value.
+ * `expandTextSources` (`src/compose/text-sources.ts`) gives it the file's
+ * text as a string literal and sets both; a declaration still without a
+ * value past the loader is refused by the fold, so it never reaches a
+ * prompt as an empty text.
+ */
+export interface TextSource extends ASTNode {
+  readonly kind: 'TextSource';
+  /** The reference as written: a relative `.md` / `.txt` path. */
+  readonly specifier: StringLiteral;
+  /** The project-relative path the loader read, `/`-separated; null until it has. */
+  readonly file: string | null;
+  /** SHA-256 of the normalized text, hex; null until read. */
+  readonly digest: string | null;
 }
 
 export interface VariableDeclaration extends ASTNode {
@@ -1702,6 +1989,43 @@ export interface SkillDeclaration extends ASTNode {
   readonly id: Identifier;
   readonly typeParameters: readonly TypeParameter[];
   readonly body: SkillBody;
+  /**
+   * `skill X from "code-review"` (ADR-053): the fragment is a SKILL.md of the
+   * project, read by the host — never by the compiler. Null for a skill
+   * written with a body.
+   */
+  readonly source: SkillSource | null;
+}
+
+/**
+ * Where a `skill X from "…"` reads its text (ADR-053 D1, D2).
+ *
+ * As parsed, `file` is null and the body is empty. The loader resolves the
+ * reference inside the project and hands the runtime and the targets a skill
+ * whose body is the SKILL.md's (`description`, `instructions`, `tools`), with
+ * `file` set to the path it read. A declaration still carrying `file: null`
+ * past the loader is refused by every consumer (`fragmentFromDeclaration`),
+ * so it can never compose as an empty fragment.
+ */
+export interface SkillSource extends ASTNode {
+  readonly kind: 'SkillSource';
+  /** The reference as written: a skill name, or a relative `.md` path. */
+  readonly specifier: StringLiteral;
+  /** The project-relative path the loader read; null until it has. */
+  readonly file: string | null;
+}
+
+/**
+ * Whether a `skills { }` text is spelled like a skill reference —
+ * `@agentskills/python-expert`, `@org/package/skill@1.0` — rather than an
+ * expertise label (ADR-053 D8).
+ *
+ * Such an item used to reach the prompt as the literal string while its
+ * author believed a skill was composed. It is refused (E_SEMANTIC_128) by
+ * the parser and by the document reader, both through this predicate.
+ */
+export function isSkillReferenceText(text: string): boolean {
+  return /^@[\w.-]+\/[\w./@-]+$/.test(text.trim());
 }
 
 export interface SkillBody extends ASTNode {

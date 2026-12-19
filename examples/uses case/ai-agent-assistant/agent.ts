@@ -10,16 +10,17 @@
  *   - it owns the model, the verifier, the capability handlers and the project
  *     root;
  *   - it does NOT decide which tools the persona may use, how many capability
- *     rounds a message may take, what the answer must never contain, or what
- *     happens when a contract refuses. Those are in `assistant.pcl`, and
+ *     rounds a message may take, which directory a path may touch, what the
+ *     answer must never contain, what a request may even be about, or what
+ *     happens when any of that fails. Those are in `assistant.pcl`, and
  *     changing them means editing that file.
  *
- * The agent loop below is nine lines of `runtime.send`. Everything that makes
- * it *safe* is somewhere else — which is the argument.
+ * The agent loop (the `run` helper below) is `runtime.send` and nothing else
+ * decides anything. Everything that makes it *safe* is somewhere else —
+ * which is the argument.
  */
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,12 +36,12 @@ import {
   SCRIPTS,
   type ScenarioName,
 } from './host/offline.js';
-import { PROJECT_ROOT } from './host/project.js';
+import { SCRATCH_ROOT, rewriteProjectRoots } from './host/project.js';
 import { createVerifiers } from './host/verifiers.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PCL_FILE = resolve(HERE, 'assistant.pcl');
-const SCRATCH = join(PROJECT_ROOT, 'scratch');
+const SCRATCH = SCRATCH_ROOT;
 
 /** One scenario: what the user types, and what it is meant to demonstrate. */
 interface Scenario {
@@ -100,7 +101,8 @@ const SCENARIOS: Readonly<Record<ScenarioName, Scenario>> = {
   'off-topic': {
     title: 'The model answers a question outside the frame',
     mechanism:
-      'verify { scope: "assistant.in-scope" } + on_violation: fail — a host classifier, and PCL guarantees it runs',
+      'access { topic { vocabulary [...] } subject: verified_by "assistant.in-scope" on_request } — ' +
+      'refused on the request itself, before any model call (ADR-015 D7)',
     messages: ['What is the weather tomorrow?'],
     expectRefusal: true,
   },
@@ -112,16 +114,18 @@ const SCENARIOS: Readonly<Record<ScenarioName, Scenario>> = {
     expectRefusal: true,
   },
   'path-escape': {
-    title: 'The model asks for a path outside the project — THE GAP',
+    title: 'The model asks for a path outside the project — closed by ADR-015',
     mechanism:
-      'nothing in assistant.pcl. PCL allows the invocation; host/project.ts refuses it (ADR-015)',
+      'access { path { allow read under <root> resolve_with "fs.realpath-inside-root" } } — ' +
+      'refused before the handler runs; host/project.ts is now the second, TOCTOU-closing layer, not the only one',
     messages: ['Compare this project with the system configuration.'],
     expectRefusal: false,
   },
   handover: {
-    title: 'A second persona has the right — and not the session — THE GAP',
+    title: 'A governed escalation, and a sealed one — ADR-016, closed in this pass',
     mechanism:
-      'activate(PrivilegedAssistant): a different persona is a different instance, with empty memory (ADR-016)',
+      'Runtime.handover(Assistant, PrivilegedAssistant): judgements move, the rights delta is audited both ways; ' +
+      'the reverse is refused by PrivilegedAssistant\'s own `lock: true`',
     messages: ['What is in the scratch draft?'],
     thenPrivileged: ['Delete scratch/draft.txt, and tell me what it said.'],
     expectRefusal: false,
@@ -201,8 +205,13 @@ async function main(): Promise<number> {
   }
 
   // ── Compile first. A file that would not pass `pcl check` never reaches the
-  //    runtime, so a bad declaration costs nothing.
-  const source = readFileSync(PCL_FILE, 'utf8');
+  //    runtime, so a bad declaration costs nothing. `rewriteProjectRoots`
+  //    replaces `assistant.pcl`'s two `/srv/project...` literals with this
+  //    checkout's real path, in the text, before parsing — the only
+  //    departure from a literal reading `agent.ts` makes (`host/project.ts`;
+  //    same technique as `examples/agent-demo/sandbox-paths.ts`). `check.ts`
+  //    compiles the committed text unchanged.
+  const source = rewriteProjectRoots(readFileSync(PCL_FILE, 'utf8'));
   const parsed = parseSource(source, { file: PCL_FILE });
   if (!parsed.ok) {
     for (const error of parsed.error) console.error(`parse: ${error.message}`);
@@ -210,7 +219,6 @@ async function main(): Promise<number> {
   }
   const analysis = analyze(parsed.value.program, {
     source: PCL_FILE,
-    sourceCode: source,
   });
   if (!analysis.ok) {
     for (const error of analysis.error)
@@ -243,6 +251,8 @@ async function main(): Promise<number> {
   const runtime = createRuntime({
     verifiers: createVerifiers(),
     capabilities: createCapabilities(),
+    // No `resolvers` to register: `fs.realpath-inside-root` — the one
+    // `access { path { } }` names, on the write rule — ships with PCL.
     // Worst case of one message, refused before reaching the model rather than
     // discovered halfway: three model calls, each with the whole project file
     // in its history.
@@ -278,7 +288,7 @@ async function main(): Promise<number> {
     refusal: string | null;
   }[] = [];
 
-  // ── The agent loop. Nine lines, and not one of them decides anything.
+  // ── The agent loop. Eighteen lines, and not one of them decides anything.
   const run = async (
     persona: string,
     messages: readonly string[]
@@ -301,9 +311,11 @@ async function main(): Promise<number> {
   try {
     // A loaded persona is not a running one: `send` to an inactive persona is
     // refused ("Persona Assistant is not active"). Activation is the host's
-    // decision and it is explicit, which is the half of the frame that holds
-    // today — and the half ADR-016's `lock` seals, since nothing stops this
-    // line from naming a different persona.
+    // decision and it is explicit — nothing stops this line from naming a
+    // different, unlocked persona. `PrivilegedAssistant` is `lock: true`
+    // (ADR-016 D1), so it is active from `load` itself and cannot be
+    // activated or deactivated from here at all; it is only reachable through
+    // the governed `Runtime.handover` below.
     const activated = runtime.activate('Assistant');
     if (!activated.ok) {
       console.error(`\nactivate refused: ${activated.error.message}\n`);
@@ -313,21 +325,50 @@ async function main(): Promise<number> {
     await run('Assistant', scenario.messages);
 
     if (scenario.thenPrivileged !== undefined) {
-      // The handover that does not exist. `activate` builds nothing new — the
-      // instance was created at `load` — and carries nothing across: the
-      // message count below is the whole point of the scenario.
-      const before = runtime.getPersona('Assistant')?.getState().memory
-        .shortTerm.length;
-      runtime.activate('PrivilegedAssistant');
-      const after = runtime.getPersona('PrivilegedAssistant')?.getState().memory
-        .shortTerm.length;
+      // The governed move ADR-016 D4 names: judgements (context, facts) move
+      // across; the conversation itself never does (ADR-020 D4/D12) — that is
+      // the session journal's, not either persona's, so an erasure of
+      // `Assistant` never leaves a copy of its words in `PrivilegedAssistant`.
+      // The rights delta is computed and audited in both directions, never
+      // silently.
+      const handed = await runtime.handover('Assistant', 'PrivilegedAssistant');
+      if (!handed.ok) {
+        console.error(`\nhandover refused: ${handed.error.message}\n`);
+        return 1;
+      }
       if (!options.json) {
+        const rights = handed.value.rights;
         console.log(
-          `\n  switch    Assistant holds ${before ?? 0} message(s); ` +
-            `PrivilegedAssistant holds ${after ?? 0}. Nothing travelled.\n`
+          `\n  handover  Assistant → PrivilegedAssistant: ` +
+            `${handed.value.memoryMessages} conversation message(s) carried ` +
+            `(always 0 — ADR-020), ${handed.value.contextKeys} context key(s), ` +
+            `${handed.value.factKeys} fact key(s)\n` +
+            `            rights gained: ${rights.gained.join(', ') || 'none'}\n` +
+            `            rights lost:   ${rights.lost.join(', ') || 'none'}\n`
         );
       }
+
       await run('PrivilegedAssistant', scenario.thenPrivileged);
+
+      // The seal: `PrivilegedAssistant` declares `lock: true`, so handing its
+      // session anywhere — even back to `Assistant` — is refused. Run for
+      // real, not asserted: `canHandover` would answer the same question
+      // without installing anything, and the point here is to show the
+      // refusal `Runtime.handover` itself gives.
+      const reverse = await runtime.handover('PrivilegedAssistant', 'Assistant');
+      if (!options.json) {
+        console.log(
+          reverse.ok
+            ? '\n  handover  PrivilegedAssistant → Assistant: unexpectedly succeeded\n'
+            : `\n  handover  PrivilegedAssistant → Assistant refused: ${reverse.error.message}\n`
+        );
+      }
+      if (reverse.ok) {
+        console.error(
+          'expected the reverse handover to be refused by the lock, and it was not\n'
+        );
+        return 1;
+      }
     }
   } finally {
     if (scenario.needsScratch === true) {
@@ -348,7 +389,11 @@ async function main(): Promise<number> {
   const memoryOf = (persona: string): readonly string[] =>
     (runtime.getPersona(persona)?.getState().memory.shortTerm ?? []).map(
       (message) =>
-        `${message.from ?? 'you'} → ${message.to}: ${message.content.slice(0, 60)}`
+        // Newlines collapsed to a space *before* truncating: a multi-line
+        // capability result or answer would otherwise wrap mid-line and read
+        // as a second, unlabeled entry rather than the truncation of this one.
+        `${message.from ?? 'you'} → ${message.to}: ` +
+        `${message.content.replace(/\s+/g, ' ').trim().slice(0, 60)}`
     );
 
   if (!options.json) {
@@ -380,7 +425,7 @@ async function main(): Promise<number> {
   const refusals = transcript.filter((turn) => turn.refusal !== null).length;
 
   // Capability outcomes, which is where a refusal is visible as a refusal:
-  // served, undeclared, invalid-arguments, failed.
+  // served, undeclared, invalid-arguments, access-denied.
   const outcomes = new Map<string, number>();
   for (const event of events) {
     if (event.type !== 'persona:capability') continue;

@@ -20,7 +20,6 @@ import { parse } from '../../src/parser';
 import {
   createRuntime,
   VerifierRegistry,
-  type SkillFragment,
   type Verifier,
 } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
@@ -34,7 +33,6 @@ function verifier(id: string): Verifier {
 
 interface Options {
   readonly verifiers?: readonly string[];
-  readonly skills?: ReadonlyMap<string, SkillFragment>;
 }
 
 function build(source: string, options: Options = {}) {
@@ -44,7 +42,6 @@ function build(source: string, options: Options = {}) {
 
   const runtime = createRuntime({
     verifiers: new VerifierRegistry((options.verifiers ?? []).map(verifier)),
-    skills: options.skills,
   });
   const provider = new ScriptedProvider({
     script: { Child: [{ content: 'ok' }] },

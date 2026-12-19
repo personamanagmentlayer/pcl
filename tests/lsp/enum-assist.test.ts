@@ -87,6 +87,27 @@ describe('an enum in the editor', () => {
     ]);
   });
 
+  it('resolves a member item to the enum declaration, lazily', async () => {
+    const items = await session.completion(URI, 4, 33);
+    const smsItem = items.find((item) => item.label === 'Sms')!;
+
+    // Not computed eagerly: the item from `textDocument/completion` itself
+    // carries no documentation yet.
+    expect(smsItem.documentation).toBeUndefined();
+
+    const resolved = await session.resolveCompletionItem(smsItem);
+    const value = (resolved.documentation as { value: string }).value;
+    expect(value).toContain('**Channel.Sms** `(enum member)`');
+    expect(value).toContain('Value: `"text"`');
+  });
+
+  it('resolves an item with no recognised data unchanged, rather than failing', async () => {
+    const plain = { label: 'persona' };
+    await expect(session.resolveCompletionItem(plain)).resolves.toEqual(
+      plain
+    );
+  });
+
   it('offers no member after a name that is not an enum', async () => {
     const items = await session.completion(URI, 4, 14);
     expect(items.map((item) => item.label)).not.toContain('Email');

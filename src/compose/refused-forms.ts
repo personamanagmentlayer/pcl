@@ -23,8 +23,15 @@
  * @module pcl/compose/refused-forms
  */
 
-import { ErrorCode, HOOK_TYPES, type Span } from '../types';
+import {
+  ErrorCode,
+  HOOK_TYPES,
+  SLOT_LIMITS,
+  SLOT_SHAPES,
+  type Span,
+} from '../types';
 import { nearestName } from '../utils/nearest-name';
+import { isSkillReferenceText } from '../ast';
 
 export type RefusedFormKind =
   | 'decorator'
@@ -33,10 +40,14 @@ export type RefusedFormKind =
   | 'nested-persona'
   | 'persona-literal'
   | 'skill-reference'
+  // `skills { "@org/x" }` (ADR-053 D8): a typed node, kept by a document
+  // reader, so analysis goes on past it.
+  | 'skill-reference-text'
   | 'interface-member'
   | 'qualified-module'
   | 'const-form'
-  | 'param-form';
+  | 'param-form'
+  | 'slot-form';
 
 /** One refused form: a diagnostic's code, words and place. */
 export interface RefusedForm {
@@ -148,6 +159,32 @@ export function skillReferenceRefusal(
     code: ErrorCode.SEMANTIC_SKILL_REFERENCE_REFUSED,
     message: `\`@${parts.join('::')}\` names a skill nothing resolves`,
     suggestion: `import { ${name} } from "./${name}.pcl" then requires(${name}); or write it as prose: "${name}"`,
+    span,
+  };
+}
+
+/**
+ * `skills { "@org/code-review" }` — E_SEMANTIC_128 (ADR-053 D8). The text
+ * reached the prompt as written while its author believed a skill had been
+ * composed; a SKILL.md is composed by `skill X from "name"` + `requires(X)`.
+ */
+export function skillReferenceTextRefusal(
+  text: string,
+  span: Span
+): RefusedForm {
+  const last = text.trim().split('/').pop() ?? 'skill';
+  const name = last.replace(/@.*$/, '') || 'skill';
+  const identifier =
+    name
+      .split(/[^A-Za-z0-9]+/)
+      .filter(Boolean)
+      .map((part) => part[0]!.toUpperCase() + part.slice(1))
+      .join('') || 'Skill';
+  return {
+    kind: 'skill-reference-text',
+    code: ErrorCode.SEMANTIC_SKILL_REFERENCE_REFUSED,
+    message: `"${text}" is spelled like a skill reference, and a skills { } item is prose: nothing would resolve it`,
+    suggestion: `Install it (pcl skill install ${text.trim()}), declare skill ${identifier} from "${name}" and compose it with requires(${identifier}); or write an expertise label without the @`,
     span,
   };
 }
@@ -341,6 +378,138 @@ export function paramFormRefusal(
   }
 }
 
+/** Why a `slot` is refused by form or by place (ADR-044 D1, D2). */
+export type SlotFormReason =
+  | 'several'
+  | 'no-type'
+  | 'default'
+  | 'override'
+  | 'misplaced'
+  | 'reserved-word';
+
+/**
+ * A `slot` written in a form a slot does not take, or outside a persona
+ * body — E_SEMANTIC_154. `where` is the body it sits in, for `misplaced`.
+ */
+export function slotFormRefusal(
+  reason: SlotFormReason,
+  name: string,
+  span: Span,
+  where = 'this body'
+): RefusedForm {
+  const base = {
+    kind: 'slot-form' as const,
+    code: ErrorCode.SEMANTIC_SLOT_MISPLACED,
+    span,
+  };
+  const shape = `slot ${name || 'name'}: Name(max: 48)`;
+  switch (reason) {
+    case 'several':
+      return {
+        ...base,
+        message: `\`slot ${name}, …\` declares several slots in one member`,
+        suggestion: `A slot is one name, one shape, one bound: write one \`slot\` per name — ${shape}`,
+      };
+    case 'no-type':
+      return {
+        ...base,
+        message: `Slot '${name}' has no shape`,
+        suggestion: `Give it a shape and a bound: ${shape}, or slot ${name || 'name'}: Identifier(max: 32)`,
+      };
+    case 'default':
+      return {
+        ...base,
+        message: `Slot '${name}' has a default value`,
+        suggestion: `A slot is filled by the host at instantiation, never in the file: remove the value — ${shape}. A text every agent shares is written in the intent itself`,
+      };
+    case 'override':
+      return {
+        ...base,
+        message: `\`override slot ${name}\`: a slot is never redeclared`,
+        suggestion:
+          'An inherited slot is inherited as it is: a descendant of a template is a template, and its agents fill the slot',
+      };
+    case 'reserved-word':
+      return {
+        ...base,
+        message: `Slot '${name}' is named by a reserved word, and a reserved word is never read as a value`,
+        suggestion: `Name it otherwise — e.g. ${name}Name: a slot is read by its name in \${…}`,
+      };
+    case 'misplaced':
+      return {
+        ...base,
+        message: `Slot '${name}' is declared in ${where}, where no slot is declared`,
+        suggestion:
+          'Declare it in a persona body: a slot is a hole in what one persona says, filled by the host when it creates a named agent from it. A team, a workflow, a skill, an interface, a router or a file has no identity text to fill',
+      };
+  }
+}
+
+/**
+ * A slot's shape and bound as written (ADR-044 D3), judged — E_SEMANTIC_156
+ * for each: a shape outside {@link SLOT_SHAPES} (`String` included), a bound
+ * absent, not a whole number, or outside 1…`SLOT_LIMITS.maxLength`. Read on
+ * the node's shape alone, so a hand-built slot is judged as a parsed one.
+ */
+function slotShapeRefusals(node: {
+  readonly id?: unknown;
+  readonly shape?: unknown;
+  readonly max?: unknown;
+  readonly span: Span;
+}): RefusedForm[] {
+  const found: RefusedForm[] = [];
+  const name = nameOf(node.id).join('::');
+  const shape = isNode(node.shape) ? nameOf(node.shape).join('::') : '';
+  const shapeSpan = isNode(node.shape) ? node.shape.span : node.span;
+  const base = {
+    kind: 'slot-form' as const,
+    code: ErrorCode.SEMANTIC_SLOT_SHAPE,
+  };
+  if (!(SLOT_SHAPES as readonly string[]).includes(shape)) {
+    found.push({
+      ...base,
+      message:
+        shape === ''
+          ? `Slot '${name}' is typed with a form that is not a shape`
+          : shape === 'String'
+            ? `Slot '${name}' is typed String, and a slot is never free text`
+            : `Slot '${name}' has shape '${shape}', which is not a slot shape`,
+      suggestion: `A slot takes one of ${SLOT_SHAPES.join(', ')}: Name for a customer or brand (letters, digits, single spaces, . - ' & ,), Identifier for a code ([A-Za-z0-9_-]) — slot ${name || 'name'}: Name(max: 48)`,
+      span: shapeSpan,
+    });
+  }
+  const max = node.max;
+  const limit = SLOT_LIMITS.maxLength;
+  const fix = `Bound it in characters, from 1 to ${limit}: ${shape || 'Name'}(max: 48)`;
+  if (!isNode(max)) {
+    found.push({
+      ...base,
+      message: `Slot '${name}' has no bound: a slot value's length is decided at compile time`,
+      suggestion: fix,
+      span: shapeSpan,
+    });
+  } else if (
+    max.kind !== 'NumberLiteral' ||
+    typeof max.value !== 'number' ||
+    !Number.isInteger(max.value)
+  ) {
+    found.push({
+      ...base,
+      message: `The bound of slot '${name}' is not a whole number of characters`,
+      suggestion: fix,
+      span: max.span,
+    });
+  } else if (max.value < 1 || max.value > limit) {
+    found.push({
+      ...base,
+      message: `The bound of slot '${name}' is ${max.value}, outside 1…${limit}`,
+      suggestion: fix,
+      span: max.span,
+    });
+  }
+  return found;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 //                              The walk
 // ─────────────────────────────────────────────────────────────────────────────
@@ -510,6 +679,16 @@ function refusalsOf(
     found.push(personaLiteralRefusal(nameOf(node.id).join('::'), node.span));
   } else if (node.kind === 'RefSkill') {
     found.push(skillReferenceRefusal(nameOf(node.ref), node.span));
+  } else if (
+    node.kind === 'StringSkill' &&
+    isSkillReferenceText((node as unknown as { value: string }).value)
+  ) {
+    found.push(
+      skillReferenceTextRefusal(
+        (node as unknown as { value: string }).value,
+        node.span
+      )
+    );
   } else if (node.kind === 'PersonaDeclaration' && parent === PERSONA_BODY) {
     found.push(
       nestedPersonaRefusal(nameOf(node.id).join('::'), persona, node.span)
@@ -530,6 +709,19 @@ function refusalsOf(
         node.span,
         describeHolder(parent)
       )
+    );
+  } else if (node.kind === 'SlotDeclaration') {
+    found.push(
+      ...(parent === PERSONA_BODY
+        ? slotShapeRefusals(node)
+        : [
+            slotFormRefusal(
+              'misplaced',
+              nameOf(node.id).join('::'),
+              node.span,
+              describeHolder(parent)
+            ),
+          ])
     );
   } else if (node.kind === 'ConstDeclaration' && !CONST_HOLDERS.has(parent)) {
     found.push(

@@ -5,13 +5,24 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
-import * as versionController from '../../../src/http/controllers/version.controller.js';
-import * as versionService from '../../../src/http/services/version.service.js';
+import { createVersionController } from '../../../src/http/controllers/version.controller.js';
+import type { VersionService } from '../../../src/http/services/version.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
 import { mockResponse, testUser } from '../../helpers/http';
 
 // Mock dependencies
-vi.mock('../../../src/http/services/version.service.js');
+// The controller is built over an injected service (ADR-056): a mock of it.
+const versionService = {
+  createVersion: vi.fn(),
+  getArtifactVersion: vi.fn(),
+  listArtifactVersions: vi.fn(),
+  getLatestVersion: vi.fn(),
+  yankVersion: vi.fn(),
+  unyankVersion: vi.fn(),
+} satisfies Record<keyof VersionService, unknown>;
+const versionController = createVersionController(
+  versionService as unknown as VersionService
+);
 vi.mock('../../../src/http/utils/response.js');
 
 describe('Version Controller', () => {
@@ -36,24 +47,16 @@ describe('Version Controller', () => {
     const validVersionData = {
       version: '2.0.0',
       source: 'persona UpdatedPersona { skills: ["advanced-testing"] }',
-      metadata: {
-        changelog: 'Added advanced testing capabilities',
-        breaking: true,
-        deprecated: false,
-      },
-      published: true,
+      published: true as const,
     };
 
     const mockCreatedVersion = {
-      id: 'version_123',
+      id: '2.0.0',
       artifactId: 'artifact_123',
       version: '2.0.0',
       source: validVersionData.source,
-      metadata: validVersionData.metadata,
       published: true,
-      downloads: 0,
       createdAt: '2026-01-01T00:00:00Z',
-      updatedAt: '2026-01-01T00:00:00Z',
     };
 
     it('should create version successfully with valid data', async () => {
@@ -99,11 +102,12 @@ describe('Version Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(versionService.createVersion).not.toHaveBeenCalled();
     });
 
@@ -170,15 +174,14 @@ describe('Version Controller', () => {
       expect(responseUtils.sendValidationError).toHaveBeenCalled();
     });
 
-    it('should handle validation errors for long changelog', async () => {
+    it('refuses a field the registry would not record, rather than dropping it', async () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
         body: {
           version: '1.0.0',
           source: 'valid source code here for testing',
-          metadata: {
-            changelog: 'x'.repeat(2001), // Too long
-          },
+          published: true,
+          metadata: { changelog: 'A changelog the snapshot cannot carry' },
         },
         user: testUser({ sub: 'user_123', username: 'testuser' }),
       };
@@ -190,6 +193,34 @@ describe('Version Controller', () => {
       );
 
       expect(responseUtils.sendValidationError).toHaveBeenCalled();
+      expect(versionService.createVersion).not.toHaveBeenCalled();
+    });
+
+    it('refuses a body that does not say published: true', async () => {
+      mockRequest = {
+        params: { artifactId: 'artifact_123' },
+        body: {
+          version: '1.0.0',
+          source: 'valid source code here for testing',
+        },
+        user: testUser({ sub: 'user_123', username: 'testuser' }),
+      };
+
+      await versionController.create(
+        mockRequest as Request,
+        mockedResponse,
+        mockNext
+      );
+
+      const call = vi.mocked(responseUtils.sendValidationError).mock.calls[0];
+      expect(call[1]).toEqual([
+        {
+          field: 'published',
+          message:
+            'A version is published when it is added: send "published": true. Save a draft with PUT /artifacts/:id instead.',
+        },
+      ]);
+      expect(versionService.createVersion).not.toHaveBeenCalled();
     });
 
     it('should validate field paths in error messages', async () => {
@@ -425,6 +456,7 @@ describe('Version Controller', () => {
     it('should list all versions successfully', async () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
+        query: {},
       };
 
       vi.mocked(versionService.listArtifactVersions).mockResolvedValue(
@@ -439,7 +471,8 @@ describe('Version Controller', () => {
 
       expect(versionService.listArtifactVersions).toHaveBeenCalledWith(
         'artifact_123',
-        undefined
+        undefined,
+        false
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
@@ -451,6 +484,7 @@ describe('Version Controller', () => {
     it('should handle array params', async () => {
       mockRequest = {
         params: { artifactId: ['artifact_123'] as any },
+        query: {},
       };
 
       vi.mocked(versionService.listArtifactVersions).mockResolvedValue(
@@ -465,13 +499,15 @@ describe('Version Controller', () => {
 
       expect(versionService.listArtifactVersions).toHaveBeenCalledWith(
         'artifact_123',
-        undefined
+        undefined,
+        false
       );
     });
 
     it('should return empty list for artifact with no versions', async () => {
       mockRequest = {
         params: { artifactId: 'artifact_new' },
+        query: {},
       };
 
       const emptyResponse = { versions: [], total: 0 };
@@ -495,6 +531,7 @@ describe('Version Controller', () => {
     it('should call next on error', async () => {
       mockRequest = {
         params: { artifactId: 'artifact_123' },
+        query: {},
       };
 
       const error = new Error('Database error');
@@ -508,354 +545,138 @@ describe('Version Controller', () => {
 
       expect(mockNext).toHaveBeenCalledWith(error);
     });
-  });
 
-  describe('update', () => {
-    const updateData = {
-      source: 'persona UpdatedPersona { skills: ["new-skill"] }',
-      metadata: {
-        deprecated: true,
-        deprecationMessage: 'Use version 3.0.0 instead',
-      },
-      published: false,
-    };
-
-    const mockUpdatedVersion = {
-      id: 'version_123',
-      artifactId: 'artifact_123',
-      version: '2.0.0',
-      source: updateData.source,
-      metadata: {
-        changelog: 'Original changelog',
-        breaking: false,
-        deprecated: true,
-        deprecationMessage: 'Use version 3.0.0 instead',
-      },
-      published: false,
-      downloads: 42,
-      createdAt: '2026-01-01T00:00:00Z',
-      updatedAt: '2026-01-02T00:00:00Z',
-    };
-
-    it('should update version successfully', async () => {
+    it('passes includeYanked=true through, and refuses a misspelt flag (ADR-065)', async () => {
       mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        body: updateData,
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
+        params: { artifactId: 'artifact_123' },
+        query: { includeYanked: 'true' },
       };
-
-      vi.mocked(versionService.updateVersion).mockResolvedValue(
-        mockUpdatedVersion
+      vi.mocked(versionService.listArtifactVersions).mockResolvedValue(
+        mockListResponse
       );
-
-      await versionController.update(
+      await versionController.list(
         mockRequest as Request,
         mockedResponse,
         mockNext
       );
-
-      expect(versionService.updateVersion).toHaveBeenCalledWith(
+      expect(versionService.listArtifactVersions).toHaveBeenCalledWith(
         'artifact_123',
-        'version_123',
-        updateData,
-        'user_123'
+        undefined,
+        true
       );
-      expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockedResponse,
-        mockUpdatedVersion,
-        200
-      );
-    });
 
-    it('should return 401 when user is not authenticated', async () => {
+      vi.clearAllMocks();
       mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        body: updateData,
-        user: undefined,
+        params: { artifactId: 'artifact_123' },
+        query: { includeYanked: 'yes' },
       };
-
-      await versionController.update(
+      await versionController.list(
         mockRequest as Request,
         mockedResponse,
         mockNext
       );
-
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
-      expect(versionService.updateVersion).not.toHaveBeenCalled();
-    });
-
-    it('should handle array params', async () => {
-      mockRequest = {
-        params: {
-          artifactId: ['artifact_123', 'artifact_456'] as any,
-          versionId: ['version_123', 'version_456'] as any,
-        },
-        body: updateData,
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
-      };
-
-      vi.mocked(versionService.updateVersion).mockResolvedValue(
-        mockUpdatedVersion
-      );
-
-      await versionController.update(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(versionService.updateVersion).toHaveBeenCalledWith(
-        'artifact_123',
-        'version_123',
-        updateData,
-        'user_123'
-      );
-    });
-
-    it('should handle validation errors', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        body: {
-          source: 'x', // Too short
-        },
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
-      };
-
-      await versionController.update(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
+      expect(versionService.listArtifactVersions).not.toHaveBeenCalled();
       expect(responseUtils.sendValidationError).toHaveBeenCalled();
     });
-
-    it('should handle partial updates', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        body: {
-          metadata: {
-            deprecated: true,
-          },
-        },
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
-      };
-
-      vi.mocked(versionService.updateVersion).mockResolvedValue(
-        mockUpdatedVersion
-      );
-
-      await versionController.update(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(versionService.updateVersion).toHaveBeenCalled();
-    });
-
-    it('should call next for service errors', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        body: updateData,
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
-      };
-
-      const forbiddenError = new Error('Not authorized');
-      vi.mocked(versionService.updateVersion).mockRejectedValue(forbiddenError);
-
-      await versionController.update(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(mockNext).toHaveBeenCalledWith(forbiddenError);
-    });
   });
 
-  describe('deleteById', () => {
-    it('should delete version successfully', async () => {
+  describe('yank and unyank (ADR-065)', () => {
+    const yanked = {
+      id: '1.0.0',
+      artifactId: 'artifact_123',
+      version: '1.0.0',
+      source: 'persona V1 {}',
+      published: true,
+      yanked: true,
+      yankReason: 'broken',
+      yankedAt: '2026-12-18T00:00:00.000Z',
+      createdAt: '2026-12-01T00:00:00.000Z',
+    };
+
+    it('yanks with a reason for the signed-in user', async () => {
       mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
+        params: { artifactId: 'artifact_123', version: '1.0.0' },
+        body: { reason: 'broken' },
+        user: testUser({ sub: 'user_yanker' }),
       };
-
-      vi.mocked(versionService.deleteVersion).mockResolvedValue(undefined);
-
-      await versionController.deleteById(
+      vi.mocked(versionService.yankVersion).mockResolvedValue(yanked);
+      await versionController.yank(
         mockRequest as Request,
         mockedResponse,
         mockNext
       );
-
-      expect(versionService.deleteVersion).toHaveBeenCalledWith(
+      expect(versionService.yankVersion).toHaveBeenCalledWith(
         'artifact_123',
-        'version_123',
-        'user_123'
+        '1.0.0',
+        { reason: 'broken' },
+        'user_yanker'
       );
       expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
         mockedResponse,
-        { message: 'Version deleted successfully' },
+        yanked,
         200
       );
     });
 
-    it('should return 401 when user is not authenticated', async () => {
+    it('refuses an unknown body field and an anonymous caller', async () => {
       mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        user: undefined,
+        params: { artifactId: 'artifact_123', version: '1.0.0' },
+        body: { reason: 'x', published: false },
+        user: testUser({ sub: 'user_yanker' }),
       };
-
-      await versionController.deleteById(
+      await versionController.yank(
         mockRequest as Request,
         mockedResponse,
         mockNext
       );
+      expect(versionService.yankVersion).not.toHaveBeenCalled();
+      expect(responseUtils.sendValidationError).toHaveBeenCalled();
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(versionService.deleteVersion).not.toHaveBeenCalled();
+      mockRequest = {
+        params: { artifactId: 'artifact_123', version: '1.0.0' },
+        body: {},
+      };
+      await versionController.unyank(
+        mockRequest as Request,
+        mockedResponse,
+        mockNext
+      );
+      expect(versionService.unyankVersion).not.toHaveBeenCalled();
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalled();
     });
 
-    it('should handle array params', async () => {
+    it('unyanks for the signed-in user', async () => {
       mockRequest = {
-        params: {
-          artifactId: ['artifact_123'] as any,
-          versionId: ['version_123'] as any,
-        },
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
+        params: { artifactId: 'artifact_123', version: '1.0.0' },
+        user: testUser({ sub: 'user_yanker' }),
       };
-
-      vi.mocked(versionService.deleteVersion).mockResolvedValue(undefined);
-
-      await versionController.deleteById(
+      vi.mocked(versionService.unyankVersion).mockResolvedValue({
+        ...yanked,
+        yanked: false,
+      });
+      await versionController.unyank(
         mockRequest as Request,
         mockedResponse,
         mockNext
       );
-
-      expect(versionService.deleteVersion).toHaveBeenCalledWith(
+      expect(versionService.unyankVersion).toHaveBeenCalledWith(
         'artifact_123',
-        'version_123',
-        'user_123'
+        '1.0.0',
+        'user_yanker'
       );
-    });
-
-    it('should call next on error', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        user: testUser({ sub: 'user_123', username: 'testuser' }),
-      };
-
-      const error = new Error('Version has dependencies');
-      vi.mocked(versionService.deleteVersion).mockRejectedValue(error);
-
-      await versionController.deleteById(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(mockNext).toHaveBeenCalledWith(error);
     });
   });
 
-  describe('download', () => {
-    it('should track version download successfully', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-      };
-
-      vi.mocked(versionService.trackVersionDownload).mockResolvedValue(
-        undefined
-      );
-
-      await versionController.download(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'artifact_123',
-        'version_123',
-        undefined
-      );
-      expect(responseUtils.sendSuccess).toHaveBeenCalledWith(
-        mockedResponse,
-        { message: 'Download tracked' },
-        200
-      );
-    });
-
-    it('should work for unauthenticated users', async () => {
-      mockRequest = {
-        params: { artifactId: 'artifact_123', versionId: 'version_123' },
-        user: undefined,
-      };
-
-      vi.mocked(versionService.trackVersionDownload).mockResolvedValue(
-        undefined
-      );
-
-      await versionController.download(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'artifact_123',
-        'version_123',
-        undefined
-      );
-    });
-
-    it('should handle array params', async () => {
-      mockRequest = {
-        params: {
-          artifactId: ['artifact_123', 'artifact_456'] as any,
-          versionId: ['version_123', 'version_456'] as any,
-        },
-      };
-
-      vi.mocked(versionService.trackVersionDownload).mockResolvedValue(
-        undefined
-      );
-
-      await versionController.download(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(versionService.trackVersionDownload).toHaveBeenCalledWith(
-        'artifact_123',
-        'version_123',
-        undefined
-      );
-    });
-
-    it('should call next on error', async () => {
-      mockRequest = {
-        params: { versionId: 'nonexistent' },
-      };
-
-      const error = new Error('Version not found');
-      vi.mocked(versionService.trackVersionDownload).mockRejectedValue(error);
-
-      await versionController.download(
-        mockRequest as Request,
-        mockedResponse,
-        mockNext
-      );
-
-      expect(mockNext).toHaveBeenCalledWith(error);
-    });
+  it('serves no handler to change, remove or count a recorded version', () => {
+    // A yank changes a version's status, never its source (ADR-065).
+    expect(Object.keys(versionController).sort()).toEqual([
+      'create',
+      'getByVersion',
+      'latest',
+      'list',
+      'unyank',
+      'yank',
+    ]);
   });
 
   describe('latest', () => {

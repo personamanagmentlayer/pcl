@@ -21,7 +21,6 @@ import {
 } from '../../src/codegen';
 import { programAsLoaded } from '../../src/compose/loaded-program';
 import * as runtimeModule from '../../src/runtime';
-import { ScriptedProvider } from '../../src/eval/scripted-provider';
 
 const SOURCE = `
 enum Language { TypeScript = "TypeScript", Python = "Python" }
@@ -50,7 +49,7 @@ describe('the prompt target writes one prompt per variant', () => {
       (statement): statement is AST.PersonaDeclaration =>
         statement.kind === 'PersonaDeclaration'
     )!;
-    return generatePrompt(reviewer, {}, collectGenerationContext(program()));
+    return generatePrompt(reviewer, collectGenerationContext(program()));
   };
 
   it('titles each by its instance key, with the text its members fold to', () => {
@@ -73,59 +72,9 @@ describe('the prompt target writes one prompt per variant', () => {
     expect(generate(program(), { target: 'prompt' })).toBe(text());
   });
 
-  it('carries, per variant, the identity text the runtime sends that instance — and no other variant’s', async () => {
-    const source = `
-enum Language { TypeScript = "TypeScript", Python = "Python" }
-enum Rigor { Quick = "a quick pass", Audit = "a line-by-line audit" }
-persona Reviewer {
-  param language: Language = Language.TypeScript
-  param rigor: Rigor = Rigor.Quick
-  intent: \`Review \${language} code with \${rigor}\`
-}
-`;
-    const compiled = generate(program(source), { target: 'prompt' });
-    const sections = new Map(
-      compiled
-        .split(/^#+\n# Variant /m)
-        .slice(1)
-        .map((section) => {
-          const key = section.slice(0, section.indexOf(' #'));
-          return [key, section] as const;
-        })
-    );
-    const intents = new Map([
-      ['TypeScript,Quick', 'Review TypeScript code with a quick pass'],
-      ['TypeScript,Audit', 'Review TypeScript code with a line-by-line audit'],
-      ['Python,Quick', 'Review Python code with a quick pass'],
-      ['Python,Audit', 'Review Python code with a line-by-line audit'],
-    ]);
-    for (const [members, intent] of intents) {
-      const [language, rigor] = members.split(',') as [string, string];
-      const key = `Reviewer[language=${language},rigor=${rigor}]`;
-      const provider = new ScriptedProvider({
-        script: { '*': [{ content: 'ok' }] },
-      });
-      const runtime = runtimeModule.createRuntime();
-      runtime.setDefaultProvider(provider);
-      runtime.load(program(source));
-      expect(runtime.activate('Reviewer').ok).toBe(true);
-      const sent = await runtime.send(
-        'Reviewer',
-        'review this',
-        {},
-        { args: { language, rigor } }
-      );
-      expect(sent.ok).toBe(true);
-      const executed = provider.requests[0]!.systemPrompt ?? '';
-      expect(executed).toContain(intent);
-      expect(sections.get(key)).toContain(intent);
-      for (const [other, text] of intents) {
-        if (other === members) continue;
-        expect(executed).not.toContain(text);
-        expect(sections.get(key)).not.toContain(text);
-      }
-    }
-  });
+  // Per variant, compiled === executed byte for byte: ADR-045 T1,
+  // tests/codegen/compiled-prompt-is-executed.test.ts. The substring parity
+  // that stood here is subsumed by it.
 
   it('writes one prompt, untitled, for a persona with function parameters only', () => {
     const prompt = generate(

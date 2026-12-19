@@ -41,6 +41,10 @@
  */
 
 import { digestEvidence } from './gates';
+import {
+  isScriptedFixtureApprover,
+  type ScriptedFixtureDecision,
+} from './scripted-approver';
 import { AGENT_VERDICT_LIMITS, type ApprovalKind } from '../compose/approval';
 
 /** Who an approval is asked of (ADR-038). */
@@ -206,13 +210,20 @@ export interface ApprovalDecidedRecord {
    * Who decided: the decider asked, or `autonomous` when both keys bypassed it
    * (D34). On a failure, the decider that was asked and did not answer.
    */
-  readonly decider: ApprovalDeciderKind | 'autonomous';
+  readonly decider: ApprovalDeciderKind | 'autonomous' | 'scripted';
   readonly role: string | null;
   readonly agent: string | null;
   readonly outcome: 'approved' | 'bypassed' | ApprovalFailure;
-  /** The pseudonym, never the identity; null when no human decided. */
+  /**
+   * The pseudonym, never the identity; null when no human decided. For a
+   * `scripted` decision, the digest of the eval fixture — never a person.
+   */
   readonly approver: string | null;
-  readonly attestation: 'host' | 'self' | null;
+  /**
+   * `scripted-fixture`: a `pcl eval` replay's scripted decision — no human
+   * decided, and `decider` says `scripted` too.
+   */
+  readonly attestation: 'host' | 'self' | 'scripted-fixture' | null;
   /** SHA-256 of an agent's rationale, never its text; null otherwise (G7). */
   readonly rationaleDigest: string | null;
   readonly durationMs: number;
@@ -343,13 +354,18 @@ export async function obtainApproval(
   const decided = (
     outcome: 'approved' | 'bypassed' | ApprovalFailure,
     approver: string | null,
-    attestation: 'host' | 'self' | null,
+    attestation: 'host' | 'self' | 'scripted-fixture' | null,
     rationaleDigest: string | null = null
   ): void =>
     context.emit({
       type: 'approval:decided',
       ...base,
-      decider: outcome === 'bypassed' ? 'autonomous' : request.decider,
+      decider:
+        outcome === 'bypassed'
+          ? 'autonomous'
+          : attestation === 'scripted-fixture'
+            ? 'scripted'
+            : request.decider,
       outcome,
       approver,
       attestation,
@@ -406,14 +422,30 @@ export async function obtainApproval(
   );
   if ('failure' in decision) return refuse(decision.failure, decision.reason);
 
-  const answer = decision.answer;
+  const answer = decision.answer as ApprovalDecision | ScriptedFixtureDecision;
+  // A scripted fixture (ADR-031 §5) is recognised by either of its marks, so
+  // a decision carrying one and not the other is malformed, never human.
+  const scripted =
+    typeof answer === 'object' &&
+    answer !== null &&
+    ((answer as { decider?: unknown }).decider === 'scripted' ||
+      (answer as { attestation?: unknown }).attestation === 'scripted-fixture');
+  if (scripted && !isScriptedFixtureApprover(approver)) {
+    return refuse(
+      'malformed',
+      'the approver answered with a scripted fixture (decider "scripted", attestation "scripted-fixture"), which only a pcl eval replay accepts: a test fixture is never evidence that a human approved'
+    );
+  }
   if (
     typeof answer !== 'object' ||
     answer === null ||
     (answer.verdict !== 'approved' && answer.verdict !== 'refused') ||
     typeof answer.approver !== 'string' ||
     !PSEUDONYM.test(answer.approver) ||
-    (answer.attestation !== 'host' && answer.attestation !== 'self') ||
+    (scripted
+      ? answer.decider !== 'scripted' ||
+        answer.attestation !== 'scripted-fixture'
+      : answer.attestation !== 'host' && answer.attestation !== 'self') ||
     (answer.role !== null && typeof answer.role !== 'string')
   ) {
     return refuse(
@@ -421,7 +453,7 @@ export async function obtainApproval(
       'the approver answered with something that is not a decision (a verdict, decider "human", the role, a 64-hex pseudonym and an attestation)'
     );
   }
-  if ((answer as { decider?: unknown }).decider !== 'human') {
+  if (!scripted && (answer as { decider?: unknown }).decider !== 'human') {
     return refuse(
       'malformed',
       'the approver\'s decision does not say decider: "human". Since ADR-038 a host approver attests that a human decided in every decision it returns; a decision without it is not read as one'
@@ -440,20 +472,22 @@ export async function obtainApproval(
     return {
       approved: false,
       outcome: 'refused',
-      reason:
-        request.role === null
+      reason: scripted
+        ? 'the eval fixture scripted a refusal'
+        : request.role === null
           ? 'the person driving the session refused'
           : `a human holding "${request.role}" refused`,
     };
   }
 
-  // On disk before the caller acts on it (ADR-029 D18).
+  // On disk before the caller acts on it (ADR-029 D18). A scripted fixture
+  // is journalled as one: `decider: "scripted"`, never the human it stands in for.
   if (context.audit !== null) {
     try {
       context.audit.intent('approval', request.persona, {
         ...base,
         subjectDigest: request.subjectDigest,
-        decider: request.decider,
+        decider: scripted ? 'scripted' : request.decider,
         approver: answer.approver,
         attestation: answer.attestation,
       });

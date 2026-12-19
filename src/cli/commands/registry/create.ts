@@ -5,17 +5,21 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import { programAsLoaded } from '../../../compose/loaded-program';
-import { readFileSync, existsSync } from 'fs';
-import { resolve } from 'path';
-import { parse } from '../../../parser';
+import { existsSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { checkSource } from '../../../loader/checked-source';
 import { createRegistry } from '../../config/registry';
 import { formatSuccess, formatError, formatWarning } from '../../utils/output';
 import { formatArtifactDetails } from '../../utils/output';
-import { ArtifactType } from '../../../registry/interfaces';
+import { ArtifactType, type Artifact } from '../../../registry/interfaces';
 import type * as AST from '../../../ast';
 import { skillItemName } from '../../../ast';
-import { REGISTRY_METADATA_KEYS } from '../../../types';
+import { ErrorCode, REGISTRY_METADATA_KEYS } from '../../../types';
+import { primaryDeclaration } from '../../utils/primary-declaration';
+import { readSourceText } from '../../../loader/project-file';
+import { textSourcesFor } from '../../../loader/text-source';
+import type { TextSourceResolver } from '../../../semantic';
+import { tableFilesToPublish } from '../../table-files';
 
 export interface CreateOptions {
   backend?: string;
@@ -25,7 +29,14 @@ export interface CreateOptions {
 }
 
 /**
- * Create an artifact from a PCL file
+ * Create an artifact from a PCL file — or record a new version of the
+ * artifact already registered under the file's slug.
+ *
+ * The file is judged as `pcl check` judges it, through the same check the
+ * session's `registry add` uses (`checkSource`): this command used to stop at
+ * the parser and published files `pcl check` refuses.
+ *
+ * Progress goes to stderr; the artifact, or the dry run's metadata, to stdout.
  */
 export async function createCommand(
   filePath: string,
@@ -34,131 +45,178 @@ export async function createCommand(
   const { backend, publish = false, dryRun = false, force = false } = options;
 
   try {
-    // Validate file exists
     const absolutePath = resolve(filePath);
     if (!existsSync(absolutePath)) {
       console.error(formatError(`File not found: ${filePath}`));
       process.exit(1);
     }
 
-    // Read PCL file
-    console.log(`Reading PCL file: ${filePath}`);
-    const source = readFileSync(absolutePath, 'utf-8');
+    // Any format PCL reads (`.pcl`, `.yaml`, `.yml`, `.json`, `.md`), through
+    // the format-detecting front end `pcl check` uses.
+    console.error(`Reading persona file: ${filePath}`);
+    const source = readSourceText(absolutePath);
 
-    // Parse PCL source
-    console.log('Parsing PCL source...');
-    const parseResult = parse(source);
-
-    if (!parseResult.ok) {
-      console.error(formatError('Failed to parse PCL file'));
-      console.error(parseResult.error.map((e) => e.message).join('\n'));
+    // Its pinned tables are read from its project, by the loader's reader;
+    // a text (`const … from`) is refused as before: the registry carries
+    // tables, never prose an installed package would send to a model unread.
+    const projectFiles = textSourcesFor(absolutePath).resolver;
+    const tablesOnly: TextSourceResolver = {
+      resolve(specifier, as = 'text') {
+        if (as === 'table') return projectFiles.resolve(specifier, 'table');
+        return {
+          ok: false,
+          code: ErrorCode.SEMANTIC_TEXT_SOURCE_UNRESOLVED,
+          message: `"${specifier}" is a text of the project, and a published artifact carries no text file`,
+          suggestion:
+            'Write the text inline in the file you publish: the registry carries pinned tables only (ADR-066 D2, ADR-067 D12)',
+        };
+      },
+    };
+    const checked = checkSource(
+      source,
+      absolutePath,
+      dirname(absolutePath),
+      tablesOnly
+    );
+    if (!checked.ok) {
+      console.error(
+        formatError(
+          checked.stage === 'parse'
+            ? 'Failed to parse persona file'
+            : 'The persona file does not pass pcl check'
+        )
+      );
+      console.error(checked.diagnostics.join('\n'));
       process.exit(1);
     }
 
-    // Extract artifact metadata from AST
-    const metadata = extractMetadata(parseResult.value.program, filePath);
+    const metadata = extractMetadata(checked.parsed, filePath);
+
+    // Each table the file pins goes with it (ADR-067 D12), read by the same
+    // reader the check used, and checked against its pin. A table that cannot
+    // be carried refuses the publication: an artifact installed without it
+    // could not load.
+    const tables = tableFilesToPublish(checked.parsed, tablesOnly);
+    if (!tables.ok) {
+      console.error(formatError(tables.message));
+      process.exit(1);
+    }
+    const files = tables.files;
 
     if (dryRun) {
-      console.log(formatWarning('Dry run mode - artifact will not be created'));
-      console.log('\nExtracted Metadata:');
+      console.error(
+        formatWarning('Dry run mode - artifact will not be created')
+      );
       console.log(JSON.stringify(metadata, null, 2));
       return;
     }
 
-    // Connect to registry
-    console.log(`Connecting to registry (backend: ${backend || 'default'})...`);
+    console.error(
+      `Connecting to registry (backend: ${backend || 'default'})...`
+    );
     const registry = await createRegistry(backend);
 
-    // Check if artifact already exists (search by slug)
+    const fields = {
+      name: metadata.name,
+      version: metadata.version,
+      description: metadata.description,
+      tags: metadata.tags || [],
+      author: metadata.author,
+      authorEmail: metadata.authorEmail,
+      organization: metadata.organization,
+      license: metadata.license,
+      skills: metadata.skills,
+      slug: metadata.slug,
+    };
+
+    let existing: Artifact | undefined;
     if (metadata.slug) {
-      const existing = await registry.find({
-        filter: {
-          deleted: false,
-        },
-      });
-
-      if (existing.ok && existing.value) {
-        const duplicate = existing.value.find(
-          (a) => a.metadata.slug === metadata.slug
-        );
-
-        if (duplicate && !force) {
-          console.error(
-            formatError(
-              `Artifact already exists: ${duplicate.metadata.name} (${duplicate.id})`
-            )
-          );
-          console.error('Use --force to overwrite');
-          process.exit(1);
-        }
-
-        if (duplicate) {
-          console.log(
-            formatWarning(
-              `Overwriting existing artifact: ${duplicate.metadata.name}`
-            )
-          );
-        }
+      const live = await registry.find({ filter: { deleted: false } });
+      if (!live.ok) {
+        console.error(formatError('Failed to read the registry'));
+        console.error(live.error.message);
+        process.exit(1);
       }
+      existing = live.value.find((a) => a.metadata.slug === metadata.slug);
     }
 
-    // Create artifact
-    console.log(`Creating ${metadata.type} artifact: ${metadata.name}...`);
-    const createResult = await registry.create({
-      type: metadata.type,
-      source: source,
-      metadata: {
-        name: metadata.name,
-        version: metadata.version,
-        description: metadata.description,
-        tags: metadata.tags || [],
-        author: metadata.author,
-        authorEmail: metadata.authorEmail,
-        organization: metadata.organization,
-        license: metadata.license,
-        skills: metadata.skills,
-        slug: metadata.slug,
-      },
-      stats: {
-        downloads: 0,
-        stars: 0,
-        views: 0,
-      },
-      published: false,
-      deleted: false,
-    });
-
-    if (!createResult.ok) {
-      console.error(formatError('Failed to create artifact'));
-      console.error(createResult.error.message);
-      process.exit(1);
+    let artifact: Artifact;
+    if (existing === undefined) {
+      console.error(`Creating ${metadata.type} artifact: ${metadata.name}...`);
+      const created = await registry.create({
+        type: metadata.type,
+        source,
+        ...(files.length > 0 && { files }),
+        metadata: fields,
+        stats: { downloads: 0, stars: 0, views: 0 },
+        published: publish,
+        deleted: false,
+      });
+      if (!created.ok) {
+        console.error(formatError('Failed to create artifact'));
+        console.error(created.error.message);
+        process.exit(1);
+      }
+      artifact = created.value;
+      console.error(formatSuccess(`Created artifact: ${artifact.id}`));
+    } else {
+      const refusal = updateRefusal(existing, metadata.version, source, {
+        publish,
+        force,
+      });
+      if (refusal !== null) {
+        console.error(formatError(refusal));
+        process.exit(1);
+      }
+      const newVersion = existing.metadata.version !== metadata.version;
+      console.error(
+        newVersion
+          ? `Recording ${metadata.name} ${metadata.version} (was ${existing.metadata.version})...`
+          : formatWarning(
+              `Overwriting the draft ${metadata.name} ${metadata.version}`
+            )
+      );
+      const updated = await registry.update(existing.id, {
+        type: metadata.type,
+        source,
+        // The head's files are the ones this source pins, or none.
+        files: files.length > 0 ? files : null,
+        metadata: fields,
+        ...(publish ? { published: true } : {}),
+      });
+      if (!updated.ok) {
+        console.error(formatError('Failed to update artifact'));
+        console.error(updated.error.message);
+        process.exit(1);
+      }
+      artifact = updated.value;
     }
 
-    const artifact = createResult.value;
-    console.log(formatSuccess(`Created artifact: ${artifact.id}`));
-
-    // Publish if requested
     if (publish) {
-      console.log('Publishing artifact...');
-      const publishResult = await registry.publish(
+      // Idempotent for what `create`/`update` already published; the call
+      // that records the snapshot when it was not.
+      const published = await registry.publish(
         artifact.id,
         artifact.metadata.version
       );
-
-      if (!publishResult.ok) {
+      if (!published.ok) {
         console.error(formatError('Failed to publish artifact'));
-        console.error(publishResult.error.message);
+        console.error(published.error.message);
         process.exit(1);
       }
-
-      console.log(formatSuccess('Artifact published successfully'));
+      // What is displayed is read back, so "Published" says what is stored.
+      const reread = await registry.read(artifact.id);
+      if (!reread.ok || reread.value === null) {
+        console.error(
+          formatError('The artifact was published but could not be read back')
+        );
+        process.exit(1);
+      }
+      artifact = reread.value;
+      console.error(formatSuccess('Artifact published successfully'));
     }
 
-    // Display artifact details
-    console.log('\n' + formatArtifactDetails(artifact));
-
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
+    console.log(formatArtifactDetails(artifact));
   } catch (error) {
     console.error(
       formatError(
@@ -167,6 +225,41 @@ export async function createCommand(
     );
     process.exit(1);
   }
+}
+
+/**
+ * Why `create` will not write over `existing`, or null.
+ *
+ * - The same version of a published artifact never changes.
+ * - A new version of a published artifact is published when it is recorded,
+ *   so it is asked for with `--publish`, never done implicitly.
+ * - A draft at the same version is overwritten only with `--force`.
+ */
+function updateRefusal(
+  existing: Artifact,
+  version: string,
+  source: string,
+  options: { publish: boolean; force: boolean }
+): string | null {
+  const sameVersion = existing.metadata.version === version;
+  if (existing.published && sameVersion) {
+    return existing.source === source
+      ? `${existing.metadata.name} ${version} is already published with this source: nothing to record.`
+      : `${existing.metadata.name} ${version} is published and cannot change. Give the file a new version.`;
+  }
+  if (existing.published && !options.publish) {
+    return (
+      `${existing.metadata.name} is published at ${existing.metadata.version}; ` +
+      `recording ${version} publishes it. Rerun with --publish.`
+    );
+  }
+  if (!existing.published && sameVersion && !options.force) {
+    return (
+      `Artifact already exists: ${existing.metadata.name} (${existing.id}), a draft at ${version}. ` +
+      `Use --force to overwrite the draft, or give the file a new version.`
+    );
+  }
+  return null;
 }
 
 /**
@@ -187,11 +280,33 @@ interface ExtractedMetadata {
 }
 
 /**
- * Property names copied straight from a declaration into the metadata — the
- * one list the analyzer's workflow vocabulary is also built from
- * (`E_SEMANTIC_105`), so the two cannot drift.
+ * Property names copied straight from a declaration into the metadata: the
+ * registry metadata (one list with the analyzer's workflow vocabulary), plus
+ * `name`, the persona's display name (LANGUAGE.md, "Registry metadata").
+ * `name` is a persona-only property — the parser never produces it as a
+ * `PropertyDeclaration` on a team, workflow or skill body.
  */
 const STRING_PROPERTIES: ReadonlySet<string> = new Set(REGISTRY_METADATA_KEYS);
+const DISPLAY_NAME = 'name';
+
+/** The published subset of an ARAL `metadata: { … }` object (LANGUAGE.md,
+ * "ARAL manifest sections" → `metadata`): the rest of that section is
+ * carried, not published. */
+const METADATA_BLOCK_KEYS: ReadonlySet<string> = new Set([
+  'name',
+  'version',
+  'description',
+  'author',
+  'license',
+  'slug',
+]);
+
+/** An `ObjectKeyValueProperty`'s key, whichever literal form the parser kept. */
+function objectKeyName(
+  key: AST.Identifier | AST.StringLiteral | AST.NumberLiteral
+): string {
+  return key.kind === 'Identifier' ? key.name : String(key.value);
+}
 
 /**
  * Read a string out of a property initializer. Only literals carry a value
@@ -230,11 +345,46 @@ function skillValues(block: AST.SkillBlock): string[] {
   return block.items.map(skillItemName);
 }
 
+/** The artifact type a declaration kind is published as. */
+const ARTIFACT_TYPE_OF: Readonly<Record<string, ArtifactType>> = {
+  PersonaDeclaration: ArtifactType.PERSONA,
+  TeamDeclaration: ArtifactType.TEAM,
+  WorkflowDeclaration: ArtifactType.WORKFLOW,
+  SkillDeclaration: ArtifactType.SKILL,
+};
+
+/** Applies an ARAL `metadata: { … }` object's published fields (name,
+ * version, description, author, license, slug) onto `metadata`. Carried
+ * fields (`id`, `status`, `tags`, …) are left for `pcl check` to report. */
+function applyMetadataBlock(
+  metadata: ExtractedMetadata,
+  block: AST.ObjectExpression
+): void {
+  for (const property of block.properties) {
+    if (property.kind !== 'ObjectKeyValueProperty') continue;
+    const key = objectKeyName(property.key);
+    if (!METADATA_BLOCK_KEYS.has(key)) continue;
+    const value = literalString(property.value);
+    if (value !== undefined) {
+      metadata[
+        key as
+          | 'name'
+          | 'version'
+          | 'description'
+          | 'author'
+          | 'license'
+          | 'slug'
+      ] = value;
+    }
+  }
+}
+
 /**
  * Extract artifact metadata from a parsed PCL program.
  *
- * The first persona, team, workflow or skill declaration in the file
- * determines the artifact type and name.
+ * The persona (or, absent one, the team, then workflow, then skill)
+ * declared in the file determines the artifact type and name — see
+ * {@link primaryDeclaration}.
  */
 function extractMetadata(
   program: AST.Program,
@@ -247,36 +397,60 @@ function extractMetadata(
     tags: [],
   };
 
-  const DECLARATION_TYPES: Record<string, ArtifactType> = {
-    PersonaDeclaration: ArtifactType.PERSONA,
-    TeamDeclaration: ArtifactType.TEAM,
-    WorkflowDeclaration: ArtifactType.WORKFLOW,
-    SkillDeclaration: ArtifactType.SKILL,
-  };
-
   // An `export persona` is the persona the artifact publishes (ADR-035).
-  for (const statement of programAsLoaded(program).statements) {
-    const artifactType = DECLARATION_TYPES[statement.kind];
-    if (!artifactType) {
-      continue;
-    }
+  const declaration = primaryDeclaration(program);
+  const artifactType = declaration
+    ? ARTIFACT_TYPE_OF[declaration.kind]
+    : undefined;
 
-    const declaration = statement as unknown as {
+  if (declaration && artifactType) {
+    const decl = declaration as unknown as {
       id?: AST.Identifier;
       body?: { members?: readonly { kind: string }[] };
     };
 
     metadata.type = artifactType;
-    metadata.name = declaration.id?.name ?? metadata.name;
+    metadata.name = decl.id?.name ?? metadata.name;
 
-    for (const member of declaration.body?.members ?? []) {
+    // The ARAL `metadata: { … }` object is applied first, as a baseline, so
+    // a flat top-level property of the same name always wins regardless of
+    // which one appears first in the source — the flat spelling is the
+    // PCL-native one.
+    for (const member of decl.body?.members ?? []) {
+      if (
+        member.kind === 'PropertyDeclaration' &&
+        (member as unknown as AST.PropertyDeclaration).name.name === 'metadata'
+      ) {
+        const initializer = (member as unknown as AST.PropertyDeclaration)
+          .initializer;
+        if (initializer?.kind === 'ObjectExpression') {
+          applyMetadataBlock(metadata, initializer as AST.ObjectExpression);
+        }
+      }
+    }
+
+    for (const member of decl.body?.members ?? []) {
       if (member.kind === 'PropertyDeclaration') {
         const property = member as unknown as AST.PropertyDeclaration;
         const key = property.name.name;
-        const value = literalString(property.initializer);
+        if (key === 'metadata') continue;
 
-        if (value !== undefined && STRING_PROPERTIES.has(key)) {
-          metadata[key as (typeof REGISTRY_METADATA_KEYS)[number]] = value;
+        const value = literalString(property.initializer);
+        if (
+          value !== undefined &&
+          (key === DISPLAY_NAME || STRING_PROPERTIES.has(key))
+        ) {
+          metadata[
+            key as
+              | 'name'
+              | 'version'
+              | 'description'
+              | 'author'
+              | 'authorEmail'
+              | 'organization'
+              | 'license'
+              | 'slug'
+          ] = value;
         }
         continue;
       }
@@ -290,9 +464,6 @@ function extractMetadata(
         metadata.skills = skillValues(member as unknown as AST.SkillBlock);
       }
     }
-
-    // The first declaration wins: a file describes one artifact.
-    break;
   }
 
   // Fallback: try to infer from file name
@@ -300,7 +471,7 @@ function extractMetadata(
     const fileName = filePath
       .split(/[\\/]/)
       .pop()
-      ?.replace(/\.pcl$/, '');
+      ?.replace(/\.(pcl|ya?ml|json|md|markdown)$/i, '');
     if (fileName) {
       metadata.name = fileName
         .split(/[-_]/)

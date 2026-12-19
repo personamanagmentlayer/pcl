@@ -16,14 +16,24 @@
  * | PersonaContractError           | no    | yes      | **no**   |
  * | PersonaRequestRefusedError     | no    | no       | **no**   |
  * | PersonaArgumentError           | no    | no       | **no**   |
+ * | SlotValueError                 | no    | no       | **no**   |
+ * | UnknownAgentError              | no    | no       | **no**   |
  * | WorkflowInputRefusedError      | no    | no       | **no**   |
- * | LockedPersonaError             | no    | no       | no       |
+ * | WorkflowOutputRefusedError     | no    | no       | **no**   |
+ * | LockedPersonaError            | no    | no       | no       |
  * | HandoverRefusedError           | no    | no       | no       |
  * | ApprovalRefusedError           | no    | no       | **no**   |
+ * | StateMachineOutcomeError       | no    | no       | no       |
+ * | StateMachineBoundError         | no    | no       | no       |
+ * | StateMachineActionError        | no    | no       | no       |
  * | WorkflowTimeoutError           | no    | no       | no       |
  * | WorkflowCancelledError         | no    | no       | no       |
  * | WorkflowConfigurationError     | no    | no       | no       |
+ * |   CheckpointUnavailableError   | no    | no       | no       |
+ * |   ResumeRefusedError           | no    | no       | no       |
+ * |   ImagesRefusedError           | no    | no       | no       |
  * | AuditUnavailableError          | no    | no       | no       |
+ * | RetrievalError                 | no    | no       | **no**   |
  *
  * A gate failure is never recovered by `fallback`: a fallback that ran after a
  * failed verification would let unverified work through. The same holds for a
@@ -51,7 +61,10 @@ export type WorkflowErrorCode =
   | 'PERSONA_CONTRACT'
   | 'PERSONA_REQUEST_REFUSED'
   | 'ARGUMENT_REFUSED'
+  | 'SLOT_REFUSED'
+  | 'AGENT_UNKNOWN'
   | 'WORKFLOW_INPUT_REFUSED'
+  | 'WORKFLOW_OUTPUT_REFUSED'
   | 'PERSONA_LOCKED'
   | 'HANDOVER_REFUSED'
   | 'APPROVAL_REFUSED'
@@ -59,7 +72,11 @@ export type WorkflowErrorCode =
   | 'WORKFLOW_CANCELLED'
   | 'WORKFLOW_CONFIGURATION'
   | 'HOOK_FAILED'
-  | 'AUDIT_UNAVAILABLE';
+  | 'STATE_MACHINE_OUTCOME'
+  | 'STATE_MACHINE_BOUND'
+  | 'STATE_MACHINE_ACTION'
+  | 'AUDIT_UNAVAILABLE'
+  | 'RETRIEVAL_FAILED';
 
 /** Base class of every classified workflow failure. */
 export abstract class WorkflowError extends Error {
@@ -403,6 +420,112 @@ function describeArgumentRefusal(
 }
 
 /**
+ * Why an instantiation was refused (ADR-044 D5, D9) — a closed set, and the
+ * only words the refusal, its event and its audit entry carry about it.
+ */
+export type SlotRefusal =
+  /** The name given is not a loaded template. */
+  | 'template'
+  /** The slots are not a plain object of named strings. */
+  | 'not-an-object'
+  /** A key names no slot of the template. */
+  | 'unknown'
+  /** A slot of the template was not given. */
+  | 'missing'
+  /** A value is not a string. */
+  | 'not-a-string'
+  /** A control, separator, format, private-use or unassigned character, a variation selector. */
+  | 'forbidden-character'
+  /** A value is not of its slot's shape. */
+  | 'shape'
+  /** A value is longer than its slot's bound, after NFC. */
+  | 'too-long'
+  /** A `Name` of more than `SLOT_LIMITS.maxNameWords` words. */
+  | 'too-many-words'
+  /** The agent's name is not an `Identifier`, or is taken. */
+  | 'agent-name'
+  /** The runtime holds `maxTemplateInstances` agent instances already. */
+  | 'instance-limit';
+
+/**
+ * An agent was not instantiated from a template, before any instance,
+ * memory write or model call existed (ADR-044 D5): nothing of it exists.
+ *
+ * The message names the template, the slot and its shape — **never** the
+ * value received, nor the character that was refused, nor an unknown key,
+ * nor the agent name asked for: each is the caller's content. A value is
+ * refused, never escaped, trimmed or repaired. Not retryable and never
+ * fallback-eligible: the same values are refused again.
+ */
+export class SlotValueError extends WorkflowError {
+  readonly code = 'SLOT_REFUSED' as const;
+
+  constructor(
+    /** The template; null when the name given is not one (not echoed). */
+    readonly template: string | null,
+    /** The slot refused; null for a refusal about the call as a whole. */
+    readonly slot: string | null,
+    /** The slot's shape; null when `slot` is. */
+    readonly shape: string | null,
+    readonly reason: SlotRefusal
+  ) {
+    super(
+      template === null
+        ? `Instantiation refused: ${describeSlotRefusal('the template', slot, shape, reason)}`
+        : `Template "${template}" refused the instantiation: ${describeSlotRefusal(template, slot, shape, reason)}`
+    );
+  }
+}
+
+function describeSlotRefusal(
+  template: string,
+  slot: string | null,
+  shape: string | null,
+  reason: SlotRefusal
+): string {
+  const of =
+    slot === null ? '' : `slot "${slot}" (${shape ?? 'unknown shape'})`;
+  switch (reason) {
+    case 'template':
+      return 'the name given is not a loaded template — a persona that declares a slot';
+    case 'not-an-object':
+      return 'slots are a plain object of slot names to strings';
+    case 'unknown':
+      return `a key names no slot of ${template}`;
+    case 'missing':
+      return `${of} was not given: every slot takes a value, and none has a default`;
+    case 'not-a-string':
+      return `the value of ${of} is not a string`;
+    case 'forbidden-character':
+      return `the value of ${of} holds a control, separator, invisible formatting, private-use, unassigned or variation-selector character — it is refused, never cleaned`;
+    case 'shape':
+      return `the value of ${of} is not of its shape`;
+    case 'too-long':
+      return `the value of ${of} is longer than its bound`;
+    case 'too-many-words':
+      return `the value of ${of} has more words than a Name holds`;
+    case 'agent-name':
+      return 'the agent name is not an Identifier of at most 64 characters, or is already the name of an agent, a persona, a team or a router';
+    case 'instance-limit':
+      return 'this runtime holds as many agent instances as maxTemplateInstances allows: retire one first';
+  }
+}
+
+/**
+ * `retire` named no agent this caller may retire (ADR-044 D5, D8): none of
+ * that name, or one another host identity created. The two are one answer,
+ * so a caller learns nothing of agents it did not create; the name is not
+ * echoed.
+ */
+export class UnknownAgentError extends WorkflowError {
+  readonly code = 'AGENT_UNKNOWN' as const;
+
+  constructor() {
+    super('Unknown agent');
+  }
+}
+
+/**
  * A workflow's input is not what its `input:` declares (ADR-043 D7), refused
  * before step 1. Each violation names its path and the expected type — never
  * the value, which is the caller's content, and never an undeclared key's
@@ -418,6 +541,34 @@ export class WorkflowInputRefusedError extends WorkflowError {
   ) {
     super(
       `Workflow "${workflow}" refused its input before step 1: ${violations.join('; ')}`
+    );
+  }
+}
+
+/**
+ * A workflow's result is not what its `output:` declares, checked after its
+ * last step — and after a declared `fallback` answered — before the run is
+ * reported completed. The symmetric of {@link WorkflowInputRefusedError}: the
+ * same type language, the same strictness (nothing coerced, an undeclared
+ * field refused), each violation naming its path and the expected type —
+ * never the value, which is model output. The result never leaves the run:
+ * the run fails and its recorded output is null.
+ *
+ * Not retryable — the steps answered, and re-running them to re-roll a
+ * stochastic model until its shape happens to conform is not a check — not
+ * escalatable, and never fallback-eligible: the fallback's answer is checked
+ * against the same declaration, and a fallback that ran because the declared
+ * shape was refused would return exactly what the declaration refuses.
+ */
+export class WorkflowOutputRefusedError extends WorkflowError {
+  readonly code = 'WORKFLOW_OUTPUT_REFUSED' as const;
+
+  constructor(
+    readonly workflow: string,
+    readonly violations: readonly string[]
+  ) {
+    super(
+      `Workflow "${workflow}" refused its result after its last step: ${violations.join('; ')}`
     );
   }
 }
@@ -447,6 +598,139 @@ export class WorkflowCancelledError extends WorkflowError {
  */
 export class WorkflowConfigurationError extends WorkflowError {
   readonly code = 'WORKFLOW_CONFIGURATION' as const;
+}
+
+/**
+ * A call carries images that some model it would reach cannot be shown: a
+ * provider that declares no vision, a team member, a judge or a workflow step
+ * that would answer about a picture it never saw (ADR-063). Refused before
+ * anything is spent. A `WorkflowConfigurationError` — deterministic, never
+ * retried or failed over — distinguished so a server can tell its caller the
+ * images were refused without naming the host's providers.
+ */
+export class ImagesRefusedError extends WorkflowConfigurationError {}
+
+/**
+ * The checkpoint store could not record what a run needs to be resumable, so
+ * the step it would have recorded did not start (or the run is not reported
+ * completed). A deployment failure — `WORKFLOW_CONFIGURATION`, never retried,
+ * escalated or recovered by a fallback: a step run without its `started`
+ * record is a step a resume could replay a second time without knowing it.
+ * The storage error travels as `cause`, never a recorded value.
+ */
+export class CheckpointUnavailableError extends WorkflowConfigurationError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(
+      options?.cause === undefined
+        ? message
+        : `${message}: ${describeCause(options.cause)}`,
+      options
+    );
+  }
+}
+
+/**
+ * A resume from a checkpoint was refused before anything ran, or stopped
+ * before a step it could not safely run again.
+ *
+ * `steps` names each step occurrence in cause and `causes` what it can
+ * trigger outside the process — a declared capability, a bound hook. Never a
+ * recorded input or output.
+ */
+export type ResumeRefusal =
+  /** The runtime keeps no checkpoint store. */
+  | 'no-store'
+  /** No checkpoint is recorded for the run (completed and erased, expired). */
+  | 'no-checkpoint'
+  /** The run already completed, or was skipped. */
+  | 'ended'
+  /** The run is still running in this runtime. */
+  | 'running'
+  /** Its workflow is not loaded. */
+  | 'not-loaded'
+  /** The loaded program is not the one the run executed. */
+  | 'program-changed'
+  /** A step started and never completed can reach an effect. */
+  | 'unsafe'
+  /** A completed step with an effect would run again on another input. */
+  | 'diverged'
+  /** The checkpoint changed between the check and the resume. */
+  | 'changed'
+  /**
+   * The run was given images, and the resume is not handed the same ones —
+   * by digest, in order (ADR-064).
+   */
+  | 'images';
+
+export class ResumeRefusedError extends WorkflowConfigurationError {
+  constructor(
+    readonly runId: string,
+    readonly refusal: ResumeRefusal,
+    readonly reason: string,
+    readonly steps: readonly {
+      readonly step: string;
+      readonly causes: readonly string[];
+    }[] = []
+  ) {
+    super(
+      `Run ${runId} cannot be resumed: ${reason}` +
+        (steps.length === 0
+          ? ''
+          : ` — ${steps
+              .map(
+                (entry) => `step "${entry.step}" (${entry.causes.join(', ')})`
+              )
+              .join('; ')}`)
+    );
+  }
+}
+
+/**
+ * The host's own exception behind a failed capability call (ADR-066 R6),
+ * held on the error under this symbol: non-enumerable, so `JSON.stringify`,
+ * `util.inspect`, an event, a log line built from the error and the HTTP
+ * route carry none of it. A host reads it explicitly, in its own process.
+ */
+export const HOST_FAILURE: unique symbol = Symbol('pcl.hostFailure');
+
+/**
+ * A persona's `retrieval { }` did not produce its passages, so the persona
+ * did not answer (ADR-066 D6): the source refused the arguments or the
+ * result, exceeded its bounds or its timeout, was refused by access or
+ * approval, could not be journalled, or threw.
+ *
+ * Failing closed is the point: an answer without the grounding the file
+ * declares is the silent degradation the declaration exists to prevent. Not
+ * retryable (the runtime never retries a retrieval) and never
+ * fallback-eligible — a fallback persona would answer without it too. The
+ * message names the persona, the capability and the outcome, **never** the
+ * host's text, which sits under {@link HOST_FAILURE}.
+ */
+export class RetrievalError extends WorkflowError {
+  readonly code = 'RETRIEVAL_FAILED' as const;
+  declare readonly [HOST_FAILURE]?: unknown;
+
+  constructor(
+    readonly persona: string,
+    readonly capability: string,
+    /** The `persona:capability` outcome: `failed`, `timeout`, `invalid-result`… */
+    readonly outcome: string,
+    reason: string,
+    hostFailure: unknown = null
+  ) {
+    super(
+      `Persona "${persona}" did not answer: its retrieval through "${capability}" failed (${outcome}) — ${reason}. ` +
+        'A persona that declares retrieval { } never answers without it (ADR-066 D6).'
+    );
+    if (hostFailure !== null && hostFailure !== undefined) {
+      Object.defineProperty(this, HOST_FAILURE, {
+        value: hostFailure,
+        enumerable: false,
+        writable: false,
+        configurable: false,
+      });
+    }
+  }
 }
 
 /** Failures worth retrying: transient execution failures of a persona or team. */
@@ -502,6 +786,65 @@ export class HookFailedError extends WorkflowError {
   ) {
     super(
       `@${hook}(${capability}) did not complete (${outcome}): what it precedes was not run`
+    );
+  }
+}
+
+/**
+ * A state machine state with outcomes was answered without one it declares
+ * (ADR-054 D4): no last line `OUTCOME: <word>`, or a word that is not one of
+ * the state's outcomes. The run fails closed — no transition is ever taken by
+ * default. The answer itself is never quoted: it can carry anything.
+ */
+export class StateMachineOutcomeError extends WorkflowError {
+  readonly code = 'STATE_MACHINE_OUTCOME' as const;
+
+  constructor(
+    readonly machine: string,
+    readonly state: string,
+    readonly outcomes: readonly string[]
+  ) {
+    super(
+      `State "${state}" of state machine "${machine}" was answered without a declared outcome: the answer's last line must be OUTCOME: ${outcomes.join(' | ')}`
+    );
+  }
+}
+
+/**
+ * A state machine run took its bound of transitions without reaching a final
+ * state (ADR-054 D5). Only a machine with a reachable cycle can get here.
+ */
+export class StateMachineBoundError extends WorkflowError {
+  readonly code = 'STATE_MACHINE_BOUND' as const;
+
+  constructor(
+    readonly machine: string,
+    readonly state: string,
+    readonly bound: number
+  ) {
+    super(
+      `State machine "${machine}" took ${bound} transitions (its max_transitions) and is in "${state}", not a final state: the run stops`
+    );
+  }
+}
+
+/**
+ * The capability a transition invokes did not serve — it threw, timed out,
+ * was given or returned something outside its shape (ADR-054 D6). The action
+ * is a precondition: the transition is not taken and the run fails closed.
+ */
+export class StateMachineActionError extends WorkflowError {
+  readonly code = 'STATE_MACHINE_ACTION' as const;
+
+  constructor(
+    readonly machine: string,
+    readonly from: string,
+    readonly to: string,
+    readonly capability: string,
+    readonly outcome: string
+  ) {
+    super(
+      `on_transition ${from} -> ${to} of state machine "${machine}": ${capability} did not complete (${outcome}), so the transition was not taken`
     );
   }
 }

@@ -255,7 +255,10 @@ describe('refusals, each with its code and span', () => {
       load('main.pcl', 'import { X } from "./linked/x.pcl"\n')
     );
     expect(error.code).toBe('E_SEMANTIC_111');
-    expect(error.message).toContain('outside the project');
+    expect(error.message).toContain('leads out of the project');
+    // No path of this machine in a diagnostic (ADR-066 S10).
+    expect(error.message).not.toContain(outside);
+    expect(error.message).not.toContain(root);
     expect(error.text).toBe('"./linked/x.pcl"');
   });
 

@@ -503,7 +503,10 @@ describe('SkillRegistry', () => {
     it('reads a skill through a RegistryManager', async () => {
       const store = new MemoryBackend();
       await store.connect();
-      const manager = new RegistryManager({ backend: store });
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
       const viaManager = createSkillRegistry(manager);
 
       const created = await manager.create({
@@ -535,7 +538,10 @@ describe('SkillRegistry', () => {
     it('searches skills through a RegistryManager and gets real rows back', async () => {
       const store = new MemoryBackend();
       await store.connect();
-      const manager = new RegistryManager({ backend: store });
+      const manager = new RegistryManager({
+        principal: { id: 'test:operator', admin: true },
+        backend: store,
+      });
       const viaManager = createSkillRegistry(manager);
 
       await manager.create({

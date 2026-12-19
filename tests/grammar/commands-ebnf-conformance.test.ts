@@ -630,9 +630,21 @@ function goodValue(
   return [values?.[0] ?? VALUE_FOR[spec.value]];
 }
 
+/**
+ * A positional whose words are a closed vocabulary the command checks while
+ * parsing: `x.pcl` would make every probe of it an invalid base, and a
+ * duplicate option on an invalid base is refused for the base, not for the
+ * duplicate — so the probe would test nothing.
+ */
+const VALID_POSITIONALS: Readonly<Record<string, readonly string[]>> = {
+  'registry account': ['list'],
+};
+
 /** A smallest invocation the table accepts, for each command path. */
 function minimal(path: CommandPath): string[] {
   const args = [...path.words];
+  const valid = VALID_POSITIONALS[path.label];
+  if (valid !== undefined) return [...args, ...valid];
   for (const positional of path.spec.positionals) {
     if (positional.required) args.push('x.pcl');
   }

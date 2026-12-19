@@ -227,7 +227,9 @@ test('should detect unreachable until loop body (condition already true)', () =>
   expect(unreachableWarning).toBeDefined();
 });
 
-test('should detect unreachable loop with count 0', () => {
+// Legacy script (excluded from vitest, runs against dist/): a zero count is
+// now refused as E_SEMANTIC_012, no longer warned as unreachable.
+test('should refuse a loop with count 0', () => {
   const source = `
     persona A { intent: "Test" }
 
@@ -240,10 +242,10 @@ test('should detect unreachable loop with count 0', () => {
   expect(result.ok).toBe(true);
   if (!result.ok) return;
 
-  const unreachableWarning = result.value.warnings.find((w) =>
-    w.message.includes('Unreachable code') && w.message.includes('count is 0')
+  const zeroCount = result.value.errors.find(
+    (e) => e.code === 'E_SEMANTIC_012' && e.message.includes('count 0')
   );
-  expect(unreachableWarning).toBeDefined();
+  expect(zeroCount).toBeDefined();
 });
 
 test('should allow dynamic loop conditions without warnings', () => {

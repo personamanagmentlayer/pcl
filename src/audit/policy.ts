@@ -10,6 +10,9 @@
  * | --- | --- |
  * | `none` | nothing the persona declares asks for an entry |
  * | `standard` | the governance events: capability calls (unless `record_tool_calls: false`), access decisions, lock refusals, handovers, contract failures, approval decisions, gates, hooks, custom merges, commands, persona lifecycle, the variant a parameterised persona answers as and a refused argument (ADR-043), the target a router selects, workflow start and end |
+ *
+ * An agent's instantiation, a refused one and its retirement (ADR-044) are
+ * journalled whatever the declared or host level — `none` included.
  * | `full` | every runtime event except `error`, model invocations included |
  *
  * The host sets a floor (`createAuditLog({ level })`, `standard` by default);
@@ -37,6 +40,8 @@ export const NO_DECLARED_AUDIT: AuditPolicy = {
 
 /** Every event `standard` journals; `full` journals every event but `error`. */
 export const STANDARD_EVENTS: ReadonlySet<string> = new Set([
+  // ADR-067 C8: who handed a request to whom, and why — at standard.
+  'persona:escalation',
   'persona:capability',
   'persona:access',
   'persona:lock-refused',
@@ -58,9 +63,23 @@ export const STANDARD_EVENTS: ReadonlySet<string> = new Set([
   // (ADR-043 D9) — the second a security signal.
   'persona:variant-selected',
   'persona:args-refused',
+  // Which images (by digest) left for which vendor (ADR-063): a data flow
+  // out of the host, recorded like the capability calls are.
+  'persona:images',
+  // An agent's creation, a refused instantiation and a retirement (ADR-044
+  // D9) — journalled under the strictest policy whatever the level, by the
+  // runtime; listed here so `standard` names every event it records.
+  'persona:instantiated',
+  'persona:slot-refused',
+  'persona:retired',
   // Which target a router chose, under the target's policy (ADR-043 D9):
   // a routed request whose answerer is unlogged was measured on 2026-12-08.
   'router:selected',
+  // Every transition a declared state machine takes, with its action's
+  // digests, and how the run ended (ADR-052 D8).
+  'state_machine:transition',
+  'state_machine:completed',
+  'state_machine:failed',
   'workflow:started',
   'workflow:completed',
   'workflow:failed',

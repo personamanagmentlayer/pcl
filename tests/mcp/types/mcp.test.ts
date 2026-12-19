@@ -44,6 +44,7 @@ describe('the method vocabulary', () => {
   it('is exactly the methods this package serves or sends', () => {
     expect(Object.values(McpMethod).sort()).toEqual(
       [
+        'elicitation/create',
         'initialize',
         'notifications/cancelled',
         'notifications/initialized',
@@ -69,7 +70,7 @@ describe('the method vocabulary', () => {
     expect(Object.values(McpMethod)).not.toContain('initialized');
   });
 
-  it('every request method in it is answered by the server, except the prompt methods it only sends', async () => {
+  it('every request method in it is answered by the server, except the prompt and elicitation methods it only sends', async () => {
     const server = new PclMcpServer({ name: 't', version: '1' });
     server.registerTool(
       {
@@ -110,7 +111,11 @@ describe('the method vocabulary', () => {
       const code =
         response && 'error' in response ? response.error.code : undefined;
 
-      if (method === McpMethod.PromptsList || method === McpMethod.PromptsGet) {
+      if (
+        method === McpMethod.PromptsList ||
+        method === McpMethod.PromptsGet ||
+        method === McpMethod.ElicitationCreate
+      ) {
         expect(code, method).toBe(JsonRpcErrorCode.MethodNotFound);
       } else {
         expect(code, method).not.toBe(JsonRpcErrorCode.MethodNotFound);

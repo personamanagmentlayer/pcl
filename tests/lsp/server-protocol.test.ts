@@ -44,7 +44,7 @@ const DOCUMENT = [
   'team Pair {',
   '  members: [Reviewer, Writer]',
   '  primary: Reviewer',
-  '  merge: consensus',
+  '  merge: primary',
   '}',
   '',
 ].join('\n');
@@ -76,6 +76,11 @@ describe('the language server over the protocol', () => {
     expect(capabilities.codeActionProvider).toBeDefined();
     expect(capabilities.renameProvider).toEqual({ prepareProvider: true });
     expect(capabilities.semanticTokensProvider).toBeDefined();
+    expect(capabilities.workspaceSymbolProvider).toBe(true);
+    expect(capabilities.documentRangeFormattingProvider).toBe(true);
+    expect(capabilities.foldingRangeProvider).toBe(true);
+    expect((capabilities.completionProvider as { resolveProvider?: boolean })
+      .resolveProvider).toBe(true);
     expect(session.initializeResult.serverInfo?.name).toBe(
       'PCL Language Server'
     );
@@ -141,18 +146,19 @@ describe('the language server over the protocol', () => {
     });
 
     it('separates a warning from an error by severity', async () => {
-      // A temperature that is not a literal is not applied: E_SEMANTIC_021, a
-      // warning. (A property nothing reads at all is E_SEMANTIC_138, an error.)
+      // A one-source providers { } block says no more than provider: does:
+      // E_SEMANTIC_057, a warning. (A temperature the runtime would drop is
+      // E_SEMANTIC_021, an error since ADR-048.)
       const uri = 'file:///fixtures/warned.pcl';
       const published = await session.open(
         uri,
-        'persona P {\n  intent: "x"\n  temperature: 0.1 + 0.1\n}\n'
+        'persona P {\n  intent: "x"\n  providers { anthropic }\n}\n'
       );
 
       const warnings = published.filter(
         (d) => d.severity === DiagnosticSeverity.Warning
       );
-      expect(warnings.map((d) => d.code)).toEqual(['E_SEMANTIC_021']);
+      expect(warnings.map((d) => d.code)).toEqual(['E_SEMANTIC_057']);
       expect(
         published.filter((d) => d.severity === DiagnosticSeverity.Error)
       ).toEqual([]);
@@ -337,6 +343,29 @@ describe('the language server over the protocol', () => {
       // The merge modes of the language, not the five invented ones.
       expect(value).toContain('`consensus`');
       expect(value).not.toContain('FirstComplete');
+    });
+
+    it('documents the persona settings every example writes, not just `merge`', async () => {
+      // `intent`, `tone` and `depth` had no entry in `PROPERTY_DOCS` at all:
+      // hovering the single most common persona property answered nothing.
+      const intent = await session.hover(URI, 1, 4); // `intent`
+      expect(intent).not.toBeNull();
+      expect((intent!.contents as { value: string }).value).toContain(
+        '**intent**'
+      );
+
+      const tone = await session.hover(URI, 2, 4); // `tone`
+      expect(tone).not.toBeNull();
+      const toneValue = (tone!.contents as { value: string }).value;
+      expect(toneValue).toContain('**tone**');
+      // The closed vocabulary itself, not a description of it in the abstract.
+      expect(toneValue).toContain('`direct`');
+
+      const depth = await session.hover(URI, 3, 4); // `depth`
+      expect(depth).not.toBeNull();
+      const depthValue = (depth!.contents as { value: string }).value;
+      expect(depthValue).toContain('**depth**');
+      expect(depthValue).toContain('`thorough`');
     });
 
     it('documents a type name, including the four the catalogue omits', async () => {
@@ -559,6 +588,133 @@ describe('the language server over the protocol', () => {
       await expect(
         session.prepareRename('file:///never-opened.pcl', 0, 0)
       ).resolves.toBeNull();
+    });
+
+    it('reaches a reference in another open document, not only the one it was invoked in', async () => {
+      const mainUri = 'file:///fixtures/rename-cross-file-main.pcl';
+      const otherUri = 'file:///fixtures/rename-cross-file-other.pcl';
+      await session.open(
+        mainUri,
+        'persona CrossFileTarget {\n  intent: "x"\n}\n'
+      );
+      await session.open(
+        otherUri,
+        'team T {\n  members: [CrossFileTarget]\n}\n'
+      );
+
+      const edit = await session.rename(mainUri, 0, 13, 'RenamedTarget');
+
+      expect(edit).not.toBeNull();
+      const changes = edit!.changes ?? {};
+      // Both files changed: the declaration in the one the rename was
+      // invoked from, and the reference in the other open document —
+      // `onRenameRequest` used to pass an empty workspace map, so `otherUri`
+      // never appeared here no matter how many other documents were open.
+      expect(Object.keys(changes).sort()).toEqual([mainUri, otherUri].sort());
+      expect(changes[otherUri].map((e) => e.newText)).toEqual([
+        'RenamedTarget',
+      ]);
+
+      await session.close(mainUri);
+      await session.close(otherUri);
+    });
+  });
+
+  describe('workspace symbols', () => {
+    it('finds a declaration by name across open documents', async () => {
+      const uri = 'file:///fixtures/workspace-symbol-target.pcl';
+      await session.open(uri, 'persona UniqueSymbolXyz {\n  intent: "x"\n}\n');
+
+      const results = await session.workspaceSymbol('UniqueSymbolXyz');
+      expect(results).not.toBeNull();
+      const match = results!.find((s) => s.name === 'UniqueSymbolXyz');
+      expect(match).toMatchObject({
+        name: 'UniqueSymbolXyz',
+        location: { uri, range: { start: { line: 0 } } },
+      });
+      await session.close(uri);
+    });
+
+    it('matches case-insensitively, by substring', async () => {
+      const uri = 'file:///fixtures/workspace-symbol-case.pcl';
+      await session.open(
+        uri,
+        'persona CaseInsensitiveTarget {\n  intent: "x"\n}\n'
+      );
+
+      const results = await session.workspaceSymbol('insensitive');
+      expect(
+        results!.some((s) => s.name === 'CaseInsensitiveTarget')
+      ).toBe(true);
+      await session.close(uri);
+    });
+
+    it('answers nothing for a query matching no open document', async () => {
+      const results = await session.workspaceSymbol(
+        'NoSuchSymbolAnywhere12345'
+      );
+      expect(results).toBeNull();
+    });
+  });
+
+  describe('folding ranges', () => {
+    it('folds a multi-line declaration', async () => {
+      const ranges = await session.foldingRanges(URI);
+
+      expect(ranges).not.toBeNull();
+      // `pub persona Reviewer { … }`: lines 0 to 4.
+      const reviewerFold = ranges!.find((r) => r.startLine === 0);
+      expect(reviewerFold).toBeDefined();
+      expect(reviewerFold!.endLine).toBe(4);
+    });
+
+    it('answers nothing for a document with no multi-line block', async () => {
+      const uri = 'file:///fixtures/folding-none.pcl';
+      await session.open(uri, 'persona P { intent: "x" }\n');
+
+      expect(await session.foldingRanges(uri)).toBeNull();
+      await session.close(uri);
+    });
+  });
+
+  describe('range formatting', () => {
+    it('reindents only the selected line, leaving the rest untouched', async () => {
+      const uri = 'file:///fixtures/range-format.pcl';
+      await session.open(
+        uri,
+        ['persona P {', 'intent: "x"', '  tone: direct', '}', ''].join('\n')
+      );
+
+      const edits = await session.rangeFormatting(uri, {
+        start: { line: 1, character: 0 },
+        end: { line: 1, character: 0 },
+      });
+
+      expect(edits).not.toBeNull();
+      expect(edits).toHaveLength(1);
+      expect(edits![0]!.newText).toBe('  intent: "x"');
+      // Only line 1's range — the already-correct `tone: direct` on line 2
+      // is untouched, unlike full-document formatting.
+      expect(edits![0]!.range).toEqual({
+        start: { line: 1, character: 0 },
+        end: { line: 1, character: 'intent: "x"'.length },
+      });
+      await session.close(uri);
+    });
+
+    it('answers nothing when the selection is already correctly indented', async () => {
+      const uri = 'file:///fixtures/range-format-clean.pcl';
+      await session.open(
+        uri,
+        ['persona P {', '  intent: "x"', '}', ''].join('\n')
+      );
+
+      const edits = await session.rangeFormatting(uri, {
+        start: { line: 1, character: 0 },
+        end: { line: 1, character: 0 },
+      });
+      expect(edits).toBeNull();
+      await session.close(uri);
     });
   });
 

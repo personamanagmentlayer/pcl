@@ -382,7 +382,7 @@ describe('an invocation that is refused', () => {
     expect(block).toContain('expected Array&lt;String&gt;');
   });
 
-  it('reports a handler that threw, without leaking its stack', async () => {
+  it('reports a handler that threw, without its text or its stack (ADR-066 N7)', async () => {
     const { event, block } = await refusalFor({
       call: { name: 'Search', arguments: { query: 'pcl' } },
       handler: async () => {
@@ -391,7 +391,10 @@ describe('an invocation that is refused', () => {
     });
 
     expect(event.outcome).toBe('failed');
-    expect(block).toContain('corpus unreachable');
+    // The model reads that the capability failed, never why: a host's
+    // exception text can carry an address, a credential or a path.
+    expect(block).toContain('REFUSED: "Search" failed');
+    expect(block).not.toContain('corpus unreachable');
     expect(block).not.toContain('declared-capabilities.test.ts');
   });
 

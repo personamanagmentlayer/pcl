@@ -16,11 +16,7 @@
  */
 
 import type * as AST from '../../src/ast';
-import {
-  collectGenerationContext,
-  generatePrompt,
-  generateTeamPrompt,
-} from '../../src/codegen';
+import { collectGenerationContext, generatePrompt } from '../../src/codegen';
 import { ScriptedProvider } from '../../src/eval/scripted-provider';
 import { parse } from '../../src/parser';
 import { createRuntime } from '../../src/runtime';
@@ -124,21 +120,6 @@ describe('G2 — a workflow handed to the runtime refuses a refused form', () =>
 });
 
 describe('G3 — the prompt generators refuse what they read', () => {
-  it('generateTeamPrompt refuses a decorated team', () => {
-    const program = parsed(
-      'persona A { intent: "a" }\n@x team T { members: [A] }'
-    );
-    const team = program.statements.find(
-      (s) => s.kind === 'TeamDeclaration'
-    ) as AST.TeamDeclaration;
-    const members = new Map([
-      ['A', program.statements[0] as AST.PersonaDeclaration],
-    ]);
-    expect(() => generateTeamPrompt(team, members)).toThrow(
-      ErrorCode.SEMANTIC_DECORATOR_REFUSED
-    );
-  });
-
   it('generatePrompt refuses a context whose parent carries a refused form', () => {
     const child = first<AST.PersonaDeclaration>(
       'persona C extends B { intent: "c" }',
@@ -157,7 +138,7 @@ describe('G3 — the prompt generators refuse what they read', () => {
         ['B', base],
       ]),
     };
-    expect(() => generatePrompt(child, {}, context)).toThrow(
+    expect(() => generatePrompt(child, context)).toThrow(
       ErrorCode.SEMANTIC_TYPE_PARAMETERS_REFUSED
     );
   });

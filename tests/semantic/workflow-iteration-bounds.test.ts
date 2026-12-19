@@ -125,11 +125,17 @@ describe('Workflow iteration bounds', () => {
       expect(analyzeSteps('loop Author times 100').errors).toEqual([]);
     });
 
-    it('keeps reporting a zero count as unreachable code', () => {
+    it('refuses a zero count as an invalid bound, not a warning', () => {
       const { errors, warnings } = analyzeSteps('loop Author times 0');
 
-      expect(errors).toEqual([]);
-      expect(codes(warnings)).toEqual([ErrorCode.SEMANTIC_UNREACHABLE_CODE]);
+      expect(codes(errors)).toEqual([
+        ErrorCode.SEMANTIC_INVALID_ITERATION_BOUND,
+      ]);
+      expect(warnings).toEqual([]);
+    });
+
+    it('accepts the minimum count', () => {
+      expect(analyzeSteps('loop Author times 1').errors).toEqual([]);
     });
   });
 });

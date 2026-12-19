@@ -79,11 +79,13 @@ describe('a team property is refused (E_SEMANTIC_139)', () => {
     const { errors, warnings } = check(`team T {
       members: [A, B]
       primary: A
-      merge: consensus
+      merge: primary
       quorum: 2/2
       conflict: A > B
       delegate { security: A }
     }`);
+    // `merge: primary` because it is the mode that reads both `primary:` and
+    // `conflict:`; under `consensus` they are reported unread (E_SEMANTIC_081).
     expect(errors).toEqual([]);
     expect(warnings).toEqual([]);
   });

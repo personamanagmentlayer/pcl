@@ -444,20 +444,66 @@ describe('D4/D5 — what the project implements', () => {
     ]);
   });
 
-  it('never asks the project about a `capability`, which the host implements', () => {
+  const SEARCH =
+    'capability Search {\n  input { q: String }\n  output { r: String }\n}';
+
+  it('never refuses a `capability` the project does not implement — the host may', () => {
     const asked: string[] = [];
-    desugarCapabilities(
-      programOf(
-        'capability Search {\n  input { q: String }\n  output { r: String }\n}'
-      ),
+    const { problems } = desugarCapabilities(programOf(SEARCH), {
+      resolve: (name) => {
+        asked.push(name);
+        return [];
+      },
+      candidates: () => [],
+    });
+    // Asked, because `pcl run` loads the project's file for it (ADR-026 D4);
+    // finding none is not a defect.
+    expect(asked).toEqual(['Search']);
+    expect(problems).toEqual([]);
+  });
+
+  it('refuses a `capability` with two project files, which `pcl run` refuses to load', () => {
+    const { problems } = desugarCapabilities(programOf(SEARCH), {
+      resolve: () => ['/p/capabilities/Search.ts', '/p/capabilities/Search.js'],
+      candidates: () => [],
+    });
+    expect(problems).toEqual([
+      {
+        kind: 'ambiguous-implementation',
+        name: 'Search',
+        paths: ['/p/capabilities/Search.ts', '/p/capabilities/Search.js'],
+        span: expect.anything(),
+      },
+    ]);
+  });
+
+  it('asks nothing about a `capability` when no project is known', () => {
+    expect(desugarCapabilities(programOf(SEARCH)).problems).toEqual([]);
+  });
+
+  it('turns a lookup the resolver refuses into a problem, never a throw — both spellings', () => {
+    const { problems } = desugarCapabilities(
+      programOf(`${SEARCH}\nfn analyze(x: String) -> { y: String }`),
       {
         resolve: (name) => {
-          asked.push(name);
-          return [];
+          throw new Error(`"${name}" is not a capability key`);
         },
         candidates: () => [],
       }
     );
-    expect(asked).toEqual([]);
+    expect(problems).toEqual([
+      {
+        kind: 'unresolvable-implementation',
+        name: 'Search',
+        reason: '"Search" is not a capability key',
+        span: expect.anything(),
+      },
+      {
+        kind: 'unresolvable-implementation',
+        name: 'analyze',
+        reason: '"analyze" is not a capability key',
+        span: expect.anything(),
+      },
+    ]);
   });
 });

@@ -32,8 +32,19 @@ const provider = new OpenAIProvider({
 import { GeminiProvider } from '@pcl/sdk';
 
 const provider = new GeminiProvider({
-  apiKey: process.env.GOOGLE_AI_API_KEY!,
+  apiKey: process.env.GOOGLE_API_KEY!,
   defaultModel: 'gemini-1.5-flash',
+});
+```
+
+### Mistral AI
+
+```typescript
+import { MistralProvider } from '@pcl/sdk';
+
+const provider = new MistralProvider({
+  apiKey: process.env.MISTRAL_API_KEY!,
+  defaultModel: 'mistral-large-latest',
 });
 ```
 
@@ -45,6 +56,28 @@ import { DeepSeekProvider } from '@pcl/sdk';
 const provider = new DeepSeekProvider({
   apiKey: process.env.DEEPSEEK_API_KEY!,
   defaultModel: 'deepseek-chat',
+});
+```
+
+### Groq
+
+```typescript
+import { GroqProvider } from '@pcl/sdk';
+
+const provider = new GroqProvider({
+  apiKey: process.env.GROQ_API_KEY!,
+  defaultModel: 'llama-3.1-70b-versatile',
+});
+```
+
+### Cohere
+
+```typescript
+import { CohereProvider } from '@pcl/sdk';
+
+const provider = new CohereProvider({
+  apiKey: process.env.COHERE_API_KEY!,
+  defaultModel: 'command-r-plus',
 });
 ```
 
@@ -66,8 +99,8 @@ import { AzureOpenAIProvider } from '@pcl/sdk';
 
 const provider = new AzureOpenAIProvider({
   apiKey: process.env.AZURE_OPENAI_API_KEY!,
-  resourceName: 'my-resource',
-  deployment: 'gpt-4-deployment',
+  resourceName: process.env.AZURE_OPENAI_RESOURCE!,
+  deployment: process.env.AZURE_OPENAI_DEPLOYMENT!,
 });
 ```
 
@@ -146,8 +179,8 @@ registry.register(provider);
 // Register with rate limiting
 registry.register(provider, {
   rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
+    maxRequests: 60,
+    maxTokens: 100_000,
   },
 });
 ```
@@ -351,20 +384,33 @@ ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 
 # Gemini
-GOOGLE_AI_API_KEY=AIza...
+GOOGLE_API_KEY=AIza...
+
+# Mistral AI
+MISTRAL_API_KEY=...
 
 # DeepSeek
 DEEPSEEK_API_KEY=sk-...
 
+# Groq
+GROQ_API_KEY=...
+
+# Cohere
+COHERE_API_KEY=...
+
 # Azure
 AZURE_OPENAI_API_KEY=...
-AZURE_RESOURCE_NAME=my-resource
-AZURE_DEPLOYMENT_NAME=gpt-4
+AZURE_OPENAI_RESOURCE=my-resource
+AZURE_OPENAI_DEPLOYMENT=gpt-4
+AZURE_OPENAI_API_VERSION=      # optional; defaults to 2024-02-15-preview
 
-# AWS
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
+# AWS Bedrock — only the region is required; credentials come from the AWS
+# SDK's own default chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, a
+# profile, SSO or an instance role), and the SDK also honors AWS_ENDPOINT_URL
 AWS_REGION=us-east-1
+
+# Ollama — optional; the only provider that requires nothing
+OLLAMA_BASE_URL=http://localhost:11434
 ```
 
 ---

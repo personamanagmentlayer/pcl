@@ -129,19 +129,25 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY
 npx pcl run assistant.pcl --input "How do I learn TypeScript?"
 ```
 
-Keys are read only from `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`; there is no
-key flag, and none is read from a file.
+There is no key flag: credentials are read only from the environment, never
+from an argument or a file. Left unset, `--provider` is detected as
+`anthropic` or `openai` from whichever of `ANTHROPIC_API_KEY` /
+`OPENAI_API_KEY` is set — those are the only two types ever auto-detected.
+Naming any other type (`gemini`, `mistral`, `deepseek`, `groq`, `cohere`,
+`azure`, `bedrock`, `ollama`) requires `--provider`, and each reads its own
+environment variables — see
+[COMMANDS.md](reference/COMMANDS.md) for the full list.
 
 Useful flags:
 
-| Flag                    | What it does                                             |
-| ----------------------- | -------------------------------------------------------- |
-| `--workflow <name>`     | Required when the file declares more than one workflow   |
-| `--input-file <path>`   | Read the input from a file instead of the command line   |
-| `--provider <name>`     | `anthropic` or `openai`; defaults to the key that is set |
-| `--tier <tier>=<model>` | Map a persona tier to a model, repeatable                |
-| `--verifiers <path>`    | Verifier configuration for `gate(...)` steps             |
-| `--json`                | Machine-readable result                                  |
+| Flag                                      | What it does                                                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--workflow <name>`                       | Required when the file declares more than one workflow                                                                                                                                |
+| `--input-file <path>`                     | Read the input from a file instead of the command line                                                                                                                                |
+| `--provider <type>`                       | One of 10 types (ADR-051); defaults to `anthropic`/`openai`, whichever key is set                                                                                                     |
+| `--tier <tier>=<model>`                   | Map a persona tier to a model, repeatable                                                                                                                                             |
+| `--verifiers <id>=builtin[:args]\|<path>` | A verifier `gate(...)`/`verify { }` binds by id, repeatable: a builtin (`output.no-secrets`, `output.tool-allowlist`) with no file, or a JSON file of `process`/`container` verifiers |
+| `--json`                                  | Machine-readable result                                                                                                                                                               |
 
 Exit codes: `0` done, `1` the workflow failed, `2` usage or configuration, `130`
 cancelled.
@@ -308,7 +314,11 @@ redirected prompt stays clean. `--persona <name>` emits that one persona
 verbatim — no header, nothing added — which is the form to pipe into a provider.
 The prompt resolves `extends` and `requires(...)`: what it prints includes the
 inherited properties and the required fragments' instructions and verified
-constraints, so it is what the runtime applies and not a subset of it.
+constraints. It is the system prompt the runtime sends, byte for byte (ADR-045):
+the same function builds both, and there is no prompt style to choose
+(`--prompt-style` exits 2). A persona with identity parameters prints one
+section per variant under a `# Variant Name[param=Member] #` box; the text below
+each box is exact.
 
 `pcl help` lists the registry and skill commands too.
 
@@ -339,7 +349,7 @@ compile time, and an unbounded one is E_SEMANTIC_011.
 - [guides/EVENT-SYSTEM.md](./guides/EVENT-SYSTEM.md) — observing a run
 - [reference/LANGUAGE.md](./reference/LANGUAGE.md) — the full language
 - [reference/ERROR-CODES.md](./reference/ERROR-CODES.md) — every diagnostic
-- [PROVIDERS.md](./PROVIDERS.md) — the supported providers
+- [Providers Guide](./providers/README.md) — the 10 supported providers and their environment variables
 - [guides/VSCODE-SETUP.md](./guides/VSCODE-SETUP.md) — editor support
 - [`examples/eval`](../examples/eval/) and
   [`examples/personas/simple-assistant.pcl`](../examples/personas/simple-assistant.pcl)

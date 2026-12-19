@@ -3,7 +3,8 @@
  * PCL — a persona property is one something reads (E_SEMANTIC_138)
  * ═══════════════════════════════════════════════════════════════════════════════
  *
- * `y: Int = 3`, `channel: Channel.Email`, `model: "…"` compiled with at most a
+ * `y: Int = 3`, `channel: Channel.Email`, `model: "…"` (a setting since
+ * ADR-048) compiled with at most a
  * warning and reached no target: every export dropped them. A persona property
  * is now a setting the runtime applies, registry metadata, an ARAL section or
  * discriminator, or one an interface the persona (or an ancestor) implements
@@ -113,14 +114,26 @@ describe('E_SEMANTIC_138 — a persona property outside the vocabulary', () => {
     ).toEqual([]);
   });
 
-  it('refuses `model`, naming the tier and the provider', () => {
+  // ADR-048: `model` (a setting) and `instructions` (the second spelling of
+  // `intent`) left the refused list, each with its consumer. The guard is
+  // otherwise whole: a near miss is still refused, and named.
+  it('accepts `model` and `instructions`, and still refuses a near miss', () => {
+    expect(
+      diagnostics(
+        'persona P {\n  instructions: "x"\n  model: "claude-opus"\n}\n'
+      ).errors
+    ).toEqual([]);
     const error = only(
-      'persona P {\n  intent: "x"\n  model: "claude-opus"\n}\n',
+      'persona P {\n  intent: "x"\n  models: "claude-opus"\n}\n',
       ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY
     );
     expect(at(error)).toEqual([3, 3]);
-    expect(error.message).toContain('tier: deep');
-    expect(error.message).toContain('provider: anthropic');
+    expect(error.message).toContain('did you mean "model"?');
+    const unread = only(
+      'persona P {\n  intent: "x"\n  engine: "claude-opus"\n}\n',
+      ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY
+    );
+    expect(unread.message).toContain('which nothing reads');
   });
 
   it.each([

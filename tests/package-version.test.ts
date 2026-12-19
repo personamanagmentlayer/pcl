@@ -52,7 +52,7 @@ describe('the HTTP server reports it on every version surface', () => {
 
   it('on /health, /version and /api/v1/health/status', async () => {
     const app = server.getApp();
-    const token = await operatorToken(app, 'versionops');
+    const token = await operatorToken(server, 'versionops');
 
     const health = await request(app).get('/health');
     const version = await request(app).get('/version');

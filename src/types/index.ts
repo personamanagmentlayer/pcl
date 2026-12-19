@@ -299,20 +299,55 @@ export const PERSONA_SETTING_PROPERTIES = [
   // How much conversation the persona carries; it bounds short-term memory.
   'context',
   'provider',
+  // The model id the persona is pinned to (ADR-048 D2); exclusive with `tier`.
+  'model',
   'lock',
   'autonomous',
 ] as const;
 
 /**
- * The second spelling three settings accept, and the one they mean. A document
+ * The second spelling four settings accept, and the one they mean. A document
  * writes the canonical one; a persona declaring both is declaring the setting
- * twice (`E_SEMANTIC_104`).
+ * twice (`E_SEMANTIC_104`). `instructions` is `intent` (ADR-048 D1): the word
+ * a `skill` uses for its prompt text, accepted on a persona for the same text.
  */
 export const PERSONA_PROPERTY_ALIASES: Readonly<Record<string, string>> = {
   outputFormat: 'output_format',
   maxTokens: 'max_tokens',
   maxCapabilityRounds: 'max_capability_rounds',
+  instructions: 'intent',
 };
+
+/**
+ * The canonical spelling of a persona property: `instructions` is `intent`,
+ * `maxTokens` is `max_tokens` — any other name is itself. The one place a
+ * persona property name is canonicalised (ADR-048 D1): every reader that
+ * compares a property name to a setting goes through it, so an alias the
+ * analyzer accepts can never be one a consumer ignores.
+ */
+export function canonicalPersonaProperty(name: string): string {
+  return Object.hasOwn(PERSONA_PROPERTY_ALIASES, name)
+    ? PERSONA_PROPERTY_ALIASES[name]!
+    : name;
+}
+
+/**
+ * The form of a `model:` id (ADR-048 D2): a letter or digit, then letters,
+ * digits and `. _ : / @ -` — `claude-sonnet-4-5`, `gpt-4.1`,
+ * `anthropic.claude-3-5-sonnet-20240620-v1:0`, `models/gemini-1.5-pro`,
+ * `llama3:8b`. No space, quote, control character or line break: the id
+ * reaches a request, the audit trail and `pcl explain`. Read by the analyzer
+ * (`E_SEMANTIC_161`), the document reader and the runtime.
+ */
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+
+/** The longest `model:` id accepted (ADR-048 D2). */
+export const MODEL_ID_MAX_LENGTH = 200;
+
+/** True when `id` has the form of a model id (ADR-048 D2). */
+export function isModelId(id: string): boolean {
+  return id.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(id);
+}
 
 /** The registry metadata a persona may declare: its display name, then the rest. */
 export const PERSONA_PUBLISHED_PROPERTIES: readonly string[] = [
@@ -335,6 +370,7 @@ export const TEAM_CLAUSES = [
   'weights',
   'topic',
   'timeout',
+  'retry',
 ] as const;
 
 /**
@@ -452,9 +488,11 @@ export const HOOK_ENTITIES: Readonly<
   onError: ['persona', 'team', 'workflow'],
   beforeMerge: ['team'],
   afterMerge: ['team'],
-  // Workflow only: a team declared in a file has no retry policy (only a host
-  // building a team by hand sets one), so a team `@onRetry` could never fire.
-  onRetry: ['workflow'],
+  // A team retries one member that failed transiently (`retry:`, ADR-050
+  // D2), a workflow a whole step. On either, the hook fires only when the
+  // entity declares at least one retry, and is refused otherwise
+  // (E_SEMANTIC_076): with no retry it could never fire.
+  onRetry: ['team', 'workflow'],
   onTimeout: ['team', 'workflow'],
   onStep: ['workflow'],
 };
@@ -479,7 +517,7 @@ export const HOOK_TIMING: Readonly<Record<HookType, 'pre' | 'post'>> = {
 };
 
 /** A payload field's type: what a capability input must declare for it. */
-type HookPayloadType = 'String' | 'Int';
+export type HookPayloadType = 'String' | 'Int';
 
 /**
  * The payload each (hook, entity) passes to its capability (ADR-027 D3). The
@@ -509,7 +547,11 @@ export const HOOK_PAYLOADS: Readonly<
   },
   beforeMerge: { team: { team: 'String', responses: 'Int' } },
   afterMerge: { team: { team: 'String', responses: 'Int' } },
+  // `attempt` is the 1-based number of the attempt that failed and is about
+  // to be retried. Names and a number only: never content, never an error
+  // message (ADR-050 D2.6).
   onRetry: {
+    team: { team: 'String', member: 'String', attempt: 'Int' },
     workflow: { workflow: 'String', step: 'String', attempt: 'Int' },
   },
   onTimeout: {
@@ -523,6 +565,22 @@ export const HOOK_PAYLOADS: Readonly<
 
 /** The bound on one hook invocation (ADR-027 D4, D5). */
 export const HOOK_TIMEOUT_MS = 10_000;
+
+/**
+ * What a `state_machine`'s `on_transition` capability receives (ADR-054 D6):
+ * names only, never the content of an answer. `outcome` is `""` for an
+ * unconditional transition. Read by the analyzer (E_SEMANTIC_182) and by the
+ * runtime, which validates the payload against the capability's input before
+ * it runs — one table, two readers.
+ */
+export const STATE_MACHINE_TRANSITION_PAYLOAD: Readonly<
+  Record<string, HookPayloadType>
+> = {
+  machine: 'String',
+  from: 'String',
+  to: 'String',
+  outcome: 'String',
+};
 
 /**
  * The hooks a locked persona never fires (ADR-027 D2): it is active from its
@@ -1451,6 +1509,277 @@ export const ErrorCode = {
    * another enum, or typed with a governed type.
    */
   SEMANTIC_PARAM_ARGUMENT_MISMATCH: 'E_SEMANTIC_153',
+  /**
+   * `slot` outside a persona body, or in a form a slot does not take
+   * (ADR-044 D1, D2): a default, several names, no type, `override slot`,
+   * a reserved word as its name. A slot is filled by the host at
+   * instantiation, never in the file.
+   */
+  SEMANTIC_SLOT_MISPLACED: 'E_SEMANTIC_154',
+  /**
+   * A slot read outside an identity text (ADR-044 D4): a style word, a
+   * description, a provider, a setting, a tool list, a bound argument, a
+   * constraint, an ARAL section. A host value may shape what an agent says,
+   * never what it may do.
+   */
+  SEMANTIC_SLOT_READ_OUTSIDE_IDENTITY: 'E_SEMANTIC_155',
+  /**
+   * A slot shape outside {@link SLOT_SHAPES} — `String` included — or a
+   * `max` that is absent, not an integer, below 1 or above
+   * `SLOT_LIMITS.maxLength` (ADR-044 D3).
+   */
+  SEMANTIC_SLOT_SHAPE: 'E_SEMANTIC_156',
+  /**
+   * A template — a persona declaring or inheriting a slot — named where the
+   * file designates an agent (ADR-044 D2): a router target or fallback, a
+   * team member, a workflow step or fallback, an escalation, a fusion judge,
+   * an `agent(X)` decider. The host creates agents from a template; the file
+   * cannot name one.
+   */
+  SEMANTIC_TEMPLATE_AS_AGENT: 'E_SEMANTIC_157',
+  /**
+   * A slot in a persona whose effective risk level is `critical` (ADR-044
+   * D10): that level requires a signed identity describing the exact prompt,
+   * and a host value is not in the signed file.
+   */
+  SEMANTIC_SLOT_IN_CRITICAL: 'E_SEMANTIC_158',
+  /**
+   * A persona composing a skill whose comparison it violates (ADR-046 D3):
+   * the skill's `constraints { max_tokens <= 8000 }` is a precondition on
+   * every persona that composes it, judged at that persona's effective value,
+   * through every path that attaches the skill (D4).
+   */
+  SEMANTIC_SKILL_PRECONDITION_UNMET: 'E_SEMANTIC_159',
+  /**
+   * A skill precondition nobody could check (ADR-046 D5): at the skill, an
+   * operator the compiler does not decide or a bound that is not a constant;
+   * at a composing persona, a value it does not declare or that is not a
+   * constant. An error, not the warning a persona's own undecidable
+   * comparison gets: the guarantee is asked across an author boundary.
+   */
+  SEMANTIC_SKILL_PRECONDITION_UNDECIDABLE: 'E_SEMANTIC_160',
+  /**
+   * `model:` that is not a model id the compiler can vouch for the form of
+   * (ADR-048 D2): not a string known at compile time, empty, longer than
+   * {@link MODEL_ID_MAX_LENGTH}, or outside {@link MODEL_ID_PATTERN}. The id
+   * reaches a request, the audit trail and `pcl explain`; whether the vendor
+   * serves it is the runtime's ownership check, not this one.
+   */
+  SEMANTIC_MODEL_ID_MALFORMED: 'E_SEMANTIC_161',
+  /**
+   * An effective persona with both `tier:` and `model:` (ADR-048 D2): two
+   * answers to "which model runs", and nothing in the file saying which wins.
+   * Checked on the effective persona, so a child cannot switch mechanism
+   * from its parent's — the rule `E_SEMANTIC_046` applies to `tier` and
+   * `provider:`.
+   */
+  SEMANTIC_MODEL_TIER_CONFLICT: 'E_SEMANTIC_162',
+  /**
+   * The project resolver refused to look a declared capability up (ADR-026
+   * D7): its key is not one the folder can hold (a Windows device name such
+   * as `Nul`), or its implementation — or its folder — links out of the
+   * project. `pcl run` refuses the same lookup at load, so the check refuses
+   * it first, with a span, rather than passing or crashing.
+   */
+  SEMANTIC_CAPABILITY_IMPLEMENTATION_UNRESOLVABLE: 'E_SEMANTIC_163',
+  /**
+   * A warning: an `approval { }` block's `default within` or block decider
+   * that no entry of the block inherits, because every entry declares its
+   * own (ADR-031, ADR-038). Valid, and read by nothing — most likely the
+   * author believes it applies.
+   */
+  SEMANTIC_APPROVAL_BLOCK_DEFAULT_UNUSED: 'E_SEMANTIC_164',
+  /**
+   * `skill X from "…"` names nothing that can be read (ADR-053 D2, D3): a
+   * reference form PCL does not resolve (a registry ref, a URL, an absolute
+   * path), a program analysed with no project to read it from (an HTTP body,
+   * a registry artefact, `pcl sign`), or a file that is absent or unreadable.
+   */
+  SEMANTIC_SKILL_SOURCE_UNRESOLVED: 'E_SEMANTIC_165',
+  /**
+   * `skill X from "…"` leaves the project (ADR-053 D3): the file is in no
+   * project, or the path — or a link on it — leads outside the project root,
+   * or differs in case from the file on disk. The confinement `import` and
+   * capability implementations use (E_SEMANTIC_111, ADR-026 D7).
+   */
+  SEMANTIC_SKILL_SOURCE_OUTSIDE_PROJECT: 'E_SEMANTIC_166',
+  /**
+   * The SKILL.md was found and cannot be composed (ADR-053 D4): no
+   * frontmatter, no `name` or `description`, a `name` other than the one
+   * referenced, an empty body, `hooks` PCL never runs, or over 256 KiB.
+   */
+  SEMANTIC_SKILL_SOURCE_INVALID: 'E_SEMANTIC_167',
+  /**
+   * A warning: the SKILL.md declares what PCL carries and does not apply —
+   * `model`, `context`, `agent`, `dependencies`, `conflicts` — or sits beside
+   * files PCL does not load (ADR-053 D4). Only its text and `allowed-tools`
+   * are composed.
+   */
+  SEMANTIC_SKILL_SOURCE_NOT_APPLIED: 'E_SEMANTIC_168',
+  /**
+   * A `state_machine` whose shape says nothing decidable (ADR-054): no
+   * `initial`, `states` or `final`; a member, a state, a state's `run` or
+   * `outcomes` written twice; `outcomes: []`; two outcomes that differ only by
+   * case; `max_transitions` outside 1–100; an initial state that is final;
+   * outcomes on a final state.
+   */
+  SEMANTIC_STATE_MACHINE_MALFORMED: 'E_SEMANTIC_175',
+  /**
+   * A state name the machine does not declare — in `initial`, `final`, a
+   * transition or an `on_transition` entry — or an `on_transition` entry
+   * naming a pair that is no declared transition (ADR-054).
+   */
+  SEMANTIC_STATE_MACHINE_UNKNOWN_STATE: 'E_SEMANTIC_176',
+  /** A state no path from `initial` reaches: declared and inert (ADR-054). */
+  SEMANTIC_STATE_MACHINE_UNREACHABLE_STATE: 'E_SEMANTIC_177',
+  /**
+   * Transitions that are not deterministic and total (ADR-054 D3): an outcome
+   * the source does not declare, `on` from a state with no outcomes, an
+   * outcome with no transition or with two, two unconditional transitions,
+   * conditional and unconditional mixed, a transition leaving a final state,
+   * a non-final state with none, a `(from, to)` pair written twice.
+   */
+  SEMANTIC_STATE_MACHINE_TRANSITIONS: 'E_SEMANTIC_178',
+  /**
+   * A state's `run:` that is not a persona or a workflow of the program, a
+   * non-final state with no `run:`, a workflow whose `input:` is not
+   * `String`, or `outcomes` on a state a workflow runs (ADR-054 D2).
+   */
+  SEMANTIC_STATE_MACHINE_RUNNER: 'E_SEMANTIC_179',
+  /** A reachable state from which no final state can be reached (ADR-054). */
+  SEMANTIC_STATE_MACHINE_NO_FINAL_PATH: 'E_SEMANTIC_180',
+  /**
+   * A transition bound that leaves the cost undecided or a declared path
+   * unable to finish (ADR-054 D5): a reachable cycle with no
+   * `max_transitions`, a bound below the shortest path to a final state, or,
+   * on an acyclic machine, below its longest path.
+   */
+  SEMANTIC_STATE_MACHINE_BOUND: 'E_SEMANTIC_181',
+  /**
+   * An `on_transition` action that is not a declared capability named and
+   * nothing else (ADR-054 D6): the call form `cap()`, a name that is no
+   * capability or `fn`, an input other than the transition payload, two
+   * actions on one transition.
+   */
+  SEMANTIC_STATE_MACHINE_ACTION_INVALID: 'E_SEMANTIC_182',
+  /**
+   * An `on_transition` capability not granted to every persona the source
+   * state's runner can invoke: a machine has no right of its own (ADR-054 D7).
+   */
+  SEMANTIC_STATE_MACHINE_ACTION_OUTSIDE_RIGHTS: 'E_SEMANTIC_183',
+  /**
+   * A composed skill fragment declares a tool the persona's effective tool
+   * policy denies or leaves outside its allowlist: composition never widens a
+   * tool policy (ADR-009 D5). `Runtime.load` refuses the same composition.
+   */
+  SEMANTIC_FRAGMENT_TOOL_OUTSIDE_POLICY: 'E_SEMANTIC_184',
+  /**
+   * A workflow `images: [ … ]` entry that designates nothing the workflow
+   * invokes directly — or an empty list, a name written twice, a spawn
+   * (ADR-064 A1). The executor's preflight refuses the same AST.
+   */
+  SEMANTIC_WORKFLOW_IMAGES_RECIPIENT: 'E_SEMANTIC_185',
+  /**
+   * A `const X from "…"` that cannot be read (ADR-066 D2): a refused form —
+   * a URL, an absolute path, a bare name, a `.pcl`, any extension but
+   * lowercase `.md` / `.txt` — no resolver to read it with (a signed,
+   * published, installed or checked artefact), or a file absent or not a
+   * regular file. The message names the path relative to the project.
+   */
+  SEMANTIC_TEXT_SOURCE_UNRESOLVED: 'E_SEMANTIC_186',
+  /**
+   * A text reference that may not be read (ADR-066 D3): no project with a
+   * `pcl.json`, outside the root, a symbolic or hard link, a different case,
+   * a race between resolution and opening, a hidden location (`.git/`,
+   * `.env*`…), `node_modules` / `pcl_modules`, or a file a committed
+   * `.gitignore` excludes — judged on the written and on the real path.
+   */
+  SEMANTIC_TEXT_SOURCE_FORBIDDEN: 'E_SEMANTIC_187',
+  /**
+   * A text found and refused for its bytes (ADR-066 D3): over 256 KiB or
+   * growing while read, invalid UTF-8, a lone surrogate or carriage return,
+   * NUL, a C0/C1 control, a bidirectional control, a default-ignorable
+   * character outside its three admitted sequences, an empty text, or a
+   * secret. Reported by line and column, never with the text.
+   */
+  SEMANTIC_TEXT_SOURCE_INVALID: 'E_SEMANTIC_188',
+  /**
+   * Warning: an included Markdown text carries relative links, which are not
+   * followed — the linked files are not in the prompt (ADR-066 D5). Count and
+   * lines, never the targets.
+   */
+  SEMANTIC_TEXT_SOURCE_LINKS_NOT_FOLLOWED: 'E_SEMANTIC_189',
+  /**
+   * A `retrieval { }` that cannot run (ADR-066 D6): outside a persona, an
+   * unknown key, no `source`, a source that is no declared capability or
+   * whose input / output is not the retrieval shape, a `limit` or `timeout`
+   * out of bounds, or a source the effective tool policy does not permit.
+   */
+  SEMANTIC_RETRIEVAL_INVALID: 'E_SEMANTIC_190',
+  /**
+   * An `experiment` that cannot assign (ADR-067 D6): `assign_by` absent or
+   * other than `caller`; `seed` absent, not a string, empty or longer than
+   * `EXPERIMENT_LIMITS.seedChars`; fewer than two or more than
+   * `EXPERIMENT_LIMITS.arms.max` arms; an arm named twice; a share without
+   * `%`, of `0%`, or with more than two decimals; a target that is not a
+   * persona or a team (a spawn `3 x P`, a router, an experiment); a member
+   * written twice.
+   */
+  SEMANTIC_EXPERIMENT_MALFORMED: 'E_SEMANTIC_196',
+  /** An `experiment` whose shares do not add up to exactly 100% (ADR-067 D6). */
+  SEMANTIC_EXPERIMENT_SHARES: 'E_SEMANTIC_197',
+  /**
+   * A text written in the program holds what looks like a secret — an API
+   * key, a token, a private key (ADR-066 Q1): a prompt is sent to the model
+   * provider, and a system prompt can be disclosed. Judged by the rules of
+   * the secrets verifier on every literal as written, before folding, so a
+   * constant read in three places is reported once. The rule and the place
+   * are named, never the secret.
+   */
+  SEMANTIC_SECRET_IN_SOURCE: 'E_SEMANTIC_200',
+  /**
+   * A pinned `table("…", sha256: "…")` that cannot be read (ADR-067 D1): the
+   * path is not a relative `.json`, the file does not exist, or the program
+   * has no project to read it from (a served, signed or installed artefact).
+   */
+  SEMANTIC_PINNED_TABLE_UNRESOLVED: 'E_SEMANTIC_191',
+  /**
+   * A pinned table outside what a program may read (ADR-067 D1): outside the
+   * project, through a link leading out of it, in a hidden location or in one
+   * `.gitignore` excludes.
+   */
+  SEMANTIC_PINNED_TABLE_FORBIDDEN: 'E_SEMANTIC_192',
+  /**
+   * A pinned table whose text is not the one pinned, or a pin that is not a
+   * SHA-256 (ADR-067 D1). Names both digests, never the text.
+   */
+  SEMANTIC_PINNED_TABLE_DIGEST: 'E_SEMANTIC_193',
+  /**
+   * A pinned table that is not a `pcl.table.v1` of the expected kind (ADR-067
+   * D1): not UTF-8, not canonical, a key outside the closed shape, a bound
+   * exceeded, no `*` row, weights not summing to 10 000.
+   */
+  SEMANTIC_PINNED_TABLE_INVALID: 'E_SEMANTIC_194',
+  /**
+   * A pinned table fitted for another site (ADR-067 D1): another persona or
+   * team, other providers, other members.
+   */
+  SEMANTIC_PINNED_TABLE_MISMATCH: 'E_SEMANTIC_195',
+  /**
+   * A `cache: equivalent(…)` that could replay an answer for a different
+   * request (ADR-067 D8): an `ignore:` word or a `synonyms:` group holding a
+   * negation, or a persona whose effective `risk` is `high` or `critical`.
+   */
+  SEMANTIC_EQUIVALENT_CACHE_UNSAFE: 'E_SEMANTIC_198',
+  /**
+   * An `on_low_confidence:` that cannot run safely (ADR-067 D10): an action
+   * other than `escalate`, a target that is no callable persona, a threshold
+   * not written `0.d` or `0.dd` inside ]0, 1[, an escalation to itself or to
+   * a persona that escalates in turn, a target that drops the origin's
+   * contract, holds a capability or tool the origin does not, or an origin
+   * that holds capabilities (its draft's effects cannot be undone).
+   */
+  SEMANTIC_LOW_CONFIDENCE_INVALID: 'E_SEMANTIC_199',
 
   // ── Operational errors ───────────────────────────────────────────────────
   // Two spellings on purpose, and the difference is meaningful: `E_<AREA>_NNN`
@@ -1469,8 +1798,21 @@ export const ErrorCode = {
   CODEGEN_ERROR: 'CODEGEN_ERROR',
   /** A backend could not be reached, or its connection dropped. */
   CONNECTION_ERROR: 'CONNECTION_ERROR',
+  /**
+   * A registry backend's driver — an optional peer dependency (`pg`,
+   * `better-sqlite3`, `redis`, `@elastic/elasticsearch`) — is not installed.
+   */
+  OPTIONAL_DEPENDENCY_MISSING: 'OPTIONAL_DEPENDENCY_MISSING',
+  /** A registry backend's driver is installed and failed to load. */
+  OPTIONAL_DEPENDENCY_FAILED: 'OPTIONAL_DEPENDENCY_FAILED',
   /** The registry refused an operation for a reason of its own. */
   REGISTRY_ERROR: 'REGISTRY_ERROR',
+  /**
+   * A registry cache could not be read, written or invalidated. Never a miss:
+   * a miss is `Ok(null)`. From `RegistryManager`, after a write the backend
+   * committed, it means the cached copy may have survived (ADR-047).
+   */
+  CACHE_ERROR: 'CACHE_ERROR',
   /** A transaction could not be started, committed or rolled back. */
   TRANSACTION_ERROR: 'TRANSACTION_ERROR',
   /** The requested entry does not exist. */
@@ -1483,6 +1825,16 @@ export const ErrorCode = {
   VALIDATION_ERROR: 'VALIDATION_ERROR',
   /** Reading or writing failed below the backend. */
   IO_ERROR: 'IO_ERROR',
+  /**
+   * The registry refused an operation to the principal acting: its role on
+   * the artefact does not grant it (ADR-059).
+   */
+  FORBIDDEN: 'FORBIDDEN',
+  /**
+   * The JSON-file registry's exclusive lock could not be acquired within its
+   * bound: another writer holds it (ADR-057).
+   */
+  LOCK_TIMEOUT: 'LOCK_TIMEOUT',
   /** An import could not be read or parsed. */
   IMPORT_ERROR: 'IMPORT_ERROR',
   /** The imported document is not a registry export. */
@@ -1509,9 +1861,19 @@ export type ErrorCodeType = (typeof ErrorCode)[keyof typeof ErrorCode];
 /**
  * Iteration limits shared by the semantic analyzer and the runtime. Every
  * iterative workflow construct (`<->`, `loop`) stays within these bounds, so
- * the worst-case number of persona invocations is known before execution.
+ * the worst-case number of persona invocations is known before execution —
+ * and so does a `state_machine`'s `max_transitions` (ADR-054 D5).
  */
 export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
+
+/**
+ * The deepest chain of workflows composed by name (`A :: B`) a run enters,
+ * the run's own workflow included. Here, beside the iteration limits, so the
+ * analyzer can refuse a deeper chain from the same number the runtime's
+ * preflight and executor refuse it with — the analyzer never imports the
+ * runtime.
+ */
+export const MAX_WORKFLOW_NESTING = 10;
 
 /**
  * Bounds on a folded named value (ADR-042 D6). A constant that cites others
@@ -1524,6 +1886,38 @@ export const WORKFLOW_ITERATION_LIMITS = { min: 1, max: 100 } as const;
 export const NAMED_VALUE_LIMITS = {
   maxFoldedLength: 262_144,
   maxReferenceDepth: 32,
+} as const;
+
+/**
+ * Aggregate bounds on the folded text a prompt receives (ADR-066 D4). The
+ * per-value bound above holds each constant; these hold the **sum** of every
+ * use — one 200 000-character constant read by forty constraints was an
+ * 8 000 000-character persona before them. Both are computed from the
+ * fold's lengths, before anything is built (E_SEMANTIC_144).
+ */
+export const PROMPT_TEXT_LIMITS = {
+  /** Per variant: every folded text reaching one effective persona's prompt. */
+  maxPersonaFoldedLength: 524_288,
+  /** Over the loaded program. */
+  maxProgramFoldedLength: 4_194_304,
+} as const;
+
+/** What a project file read by the loader may weigh (ADR-066 D3, C3). */
+export const PROJECT_FILE_LIMITS = {
+  /** `const X from` and a SKILL.md: prose for a prompt. */
+  maxTextBytes: 262_144,
+  /** A `.pcl` read as an entry or an import. */
+  maxSourceBytes: 1_048_576,
+} as const;
+
+/** `retrieval { }` bounds (ADR-066 D6), one place for the analyzer, the runtime and the docs. */
+export const RETRIEVAL_LIMITS = {
+  limit: { min: 1, max: 20, default: 5 },
+  timeoutMs: { min: 1_000, max: 60_000, default: 10_000 },
+  /** A passage's raw `text`, refused above (never cut). */
+  maxPassageChars: 4_000,
+  /** A passage's raw `source`, refused above. */
+  maxSourceChars: 256,
 } as const;
 
 /**
@@ -1546,6 +1940,35 @@ export const PERSONA_VARIANT_LIMITS = {
  * same change, or admits no parameter.
  */
 export const IDENTITY_TEXT_PROPERTIES = ['intent'] as const;
+
+/**
+ * The shapes a slot value may take (ADR-044 D3), and nothing else: never
+ * `String`. A new shape is a change here, reviewed by the Security Analyst;
+ * a `.pcl` cannot extend the vocabulary.
+ *
+ * - `Name`: Unicode letters, combining marks and decimal digits, words
+ *   separated by one space, and `.` `-` `'` `&` `,` — a customer, a brand;
+ * - `Identifier`: `[A-Za-z0-9_-]` — a tenant or team code.
+ *
+ * Neither admits a line break, a quote, a backtick, `$`, braces, angle or
+ * square brackets, `#` or `*`: a value can neither close a structure the
+ * author wrote nor open one.
+ */
+export const SLOT_SHAPES = ['Name', 'Identifier'] as const;
+export type SlotShape = (typeof SLOT_SHAPES)[number];
+
+/**
+ * Bounds on slot values and agents (ADR-044 D3, D5): a declared `max` is at
+ * most `maxLength`; a `Name` has at most `maxNameWords` words; a runtime
+ * holds at most `maxTemplateInstances` agent instances unless the host sets
+ * `createRuntime({ maxTemplateInstances })` — unbounded, instantiation over
+ * HTTP would exhaust memory.
+ */
+export const SLOT_LIMITS = {
+  maxLength: 64,
+  maxNameWords: 8,
+  maxTemplateInstances: 1024,
+} as const;
 
 /**
  * The persona properties whose closed-vocabulary **word** reaches the
@@ -1574,22 +1997,38 @@ export function identitySitesText(conjunction: 'or' | 'and' = 'or'): string {
   return `${sites.slice(0, -1).join(', ')} ${conjunction} ${sites[sites.length - 1] ?? ''}`;
 }
 
+/**
+ * True for a property whose text reaches the prompt, under either spelling
+ * (`instructions` is `intent`, ADR-048 D1).
+ */
+export function isIdentityTextProperty(name: string): boolean {
+  return (IDENTITY_TEXT_PROPERTIES as readonly string[]).includes(
+    canonicalPersonaProperty(name)
+  );
+}
+
 /** True for a property a persona parameter may be read in (ADR-043 D3). */
 export function isIdentityProperty(name: string): boolean {
   return (
-    (IDENTITY_TEXT_PROPERTIES as readonly string[]).includes(name) ||
+    isIdentityTextProperty(name) ||
     (IDENTITY_STYLE_PROPERTIES as readonly string[]).includes(name)
   );
 }
 
-/** Allowed values of `retry: N` / `retry: { count: N }` (additional attempts). */
-export const WORKFLOW_RETRY_LIMITS = { min: 0, max: 10 } as const;
+/**
+ * Allowed values of every retry count PCL declares — additional attempts
+ * after the first: a workflow `retry:` (the whole step), a team `retry:` (one
+ * member, before the quorum, ADR-050 D2) and a persona's
+ * `providers { retries: N }` (one source of its provider chain, ADR-011).
+ * One bound for the three levels, so the worst case stays readable.
+ */
+export const RETRY_LIMITS = { min: 0, max: 10 } as const;
 
 /**
  * Allowed values of `on_violation: regenerate(N)` — additional generations
  * attempted after a persona contract violation (ADR-005 D4b).
  *
- * The ceiling is deliberately lower than {@link WORKFLOW_RETRY_LIMITS} and
+ * The ceiling is deliberately lower than {@link RETRY_LIMITS} and
  * unrelated to {@link WORKFLOW_ITERATION_LIMITS}: a regeneration re-runs the
  * model, so worst-case cost and latency are multiplied by `N + 1` on *every*
  * invocation of the persona, not once per workflow. A persona that needs more
@@ -1712,6 +2151,83 @@ export type ProviderOrder = (typeof PROVIDER_ORDERS)[number];
  */
 export const PROVIDER_ROUTES = ['cost', 'quality', 'latency'] as const;
 export type ProviderRoute = (typeof PROVIDER_ROUTES)[number];
+
+/**
+ * `cache: equivalent(fold: [...])` — what two prompts may differ by and still
+ * share an answer (ADR-067 D8). Closed: each rule was chosen because it does
+ * not change what is asked, and each one left out (general NFKC, punctuation
+ * other than one final period, whitespace at the start of a line) was
+ * measured to make two different requests one.
+ */
+export const CACHE_FOLD_RULES = [
+  'case',
+  'space',
+  'politeness',
+  'terminal',
+  'width',
+] as const;
+export type CacheFoldRule = (typeof CACHE_FOLD_RULES)[number];
+
+/**
+ * Words an `ignore:` or a `synonyms:` group may never hold (ADR-067 D8):
+ * erasing a negation, or making it interchangeable with something else,
+ * turns a request into its opposite.
+ */
+export const CACHE_NEGATIONS = [
+  'not',
+  'no',
+  'nor',
+  'never',
+  'none',
+  'nothing',
+  'nobody',
+  'neither',
+  'without',
+  "don't",
+  "doesn't",
+  "didn't",
+  "isn't",
+  "aren't",
+  "wasn't",
+  "weren't",
+  "can't",
+  'cannot',
+  "won't",
+  "shouldn't",
+  "wouldn't",
+  "mustn't",
+  'ne',
+  "n'",
+  'pas',
+  'jamais',
+  'aucun',
+  'aucune',
+  'sans',
+  'rien',
+  'personne',
+  'ni',
+] as const;
+
+/** Bounds of `cache: equivalent(…)`'s declared vocabularies. */
+export const CACHE_EQUIVALENCE_LIMITS = {
+  ignore: 64,
+  synonymGroups: 32,
+  groupSize: 8,
+  wordChars: 64,
+} as const;
+
+/**
+ * Bounds of an `experiment` (ADR-067 D6): an experiment with one arm compares
+ * nothing, and its worst case is the costliest of its arms, so their number
+ * is bounded like the sources of an ensemble.
+ */
+export const EXPERIMENT_LIMITS = {
+  arms: { min: 2, max: 8 },
+  seedChars: 64,
+} as const;
+
+/** The units an experiment assigns by: the authenticated caller only. */
+export const EXPERIMENT_UNITS = ['caller'] as const;
 
 /**
  * Sources one `providers { }` block may name.

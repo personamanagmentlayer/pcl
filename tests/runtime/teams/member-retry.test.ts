@@ -23,6 +23,7 @@ import {
   WorkflowConfigurationError,
 } from '../../../src/runtime/workflow/errors';
 import type { Message, Response } from '../../../src/runtime';
+import { MockProvider } from '../../../src/runtime/providers/mock';
 
 const MESSAGE: Message = {
   id: 'm1',
@@ -38,16 +39,21 @@ function scriptedMember(
   name: string,
   outcomes: readonly ('ok' | Error)[]
 ): { member: PersonaInstance; calls: () => number } {
-  const instance = createPersona(name.toLowerCase(), name, {
-    intent: `${name} for testing`,
-  });
+  // A provider is attached, as on any member that can answer: a team refuses
+  // a member without one before calling anyone. `process` is replaced below.
+  const instance = createPersona(
+    name.toLowerCase(),
+    name,
+    { intent: `${name} for testing` },
+    new MockProvider()
+  );
   let call = 0;
 
   const response = (): Response => ({
     id: `${name}-r${call}`,
     personaId: name,
     content: `${name} answered`,
-    confidence: 1,
+    confidence: { value: 1, source: 'override', basis: 'test' },
     metadata: {},
     timestamp: new Date(),
   });
@@ -180,7 +186,7 @@ describe('Team member retry policy', () => {
         return {
           id: 'r',
           personaId: 'Critic',
-          confidence: 1,
+          confidence: { value: 1, source: 'override', basis: 'test' },
           from: 'Critic',
           content: 'Critic answered',
           metadata: {},

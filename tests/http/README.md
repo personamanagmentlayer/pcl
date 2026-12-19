@@ -27,7 +27,9 @@ Measured 2026-10-10 with `npm run test:http`: 22 files, 956 tests, 0 skipped.
 | `routes/validation.test.ts`             | Malformed bodies, oversized payloads, unknown and missing fields, traversal in path parameters, query bounds |
 | `routes/observability.test.ts`          | metrics, health, profiler, costs (with a registry injected), SLO                                             |
 | `routes/observability-failures.test.ts` | The catch branch of every observability handler, with the collaborator forced to throw                       |
-| `middleware/auth.test.ts`               | `authenticate`, `requireRole`, `requireAllRoles`, `optionalAuthenticate`                                     |
+| `middleware/auth.test.ts`               | `createAuthMiddleware` (`authenticate`, `optionalAuthenticate`), `requireRole`, `requireAllRoles`            |
+| `accounts-persistence.test.ts`          | Accounts, write access and refresh sessions survive a restart (JSON file, SQLite); designations do not; `DELETE /auth/me` (ADR-065) |
+| `routes/yank.test.ts`                   | Version yank over HTTP: who may, what it refuses, lists, `latest` and search with `includeYanked` (ADR-065)  |
 | `middleware/error-handler.test.ts`      | RFC 7807 shape, Zod and JWT mapping, body-parser mapping, production redaction                               |
 | `controllers/*.test.ts`                 | Controller wiring with the services mocked                                                                   |
 | `services/*.test.ts`                    | Store behaviour, ownership, semver progression                                                               |

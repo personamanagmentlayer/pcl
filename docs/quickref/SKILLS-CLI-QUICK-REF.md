@@ -23,6 +23,12 @@ pcl skill create <name> [--template <type>] [--description <text>]
                         [--category <name>] [--complexity <level>]
                         [--tools <list>] [--author <name>] [-o <file>]
 
+# Write a new skill interactively
+pcl skill wizard
+
+# Lint a skill for quality
+pcl skill lint <file> [--strict]
+
 # Compile a skill and print its hash and metadata
 pcl skill compile <file> [-o <file>] [--format <json|yaml|table|list|pretty>] [-v]
 
@@ -30,7 +36,7 @@ pcl skill compile <file> [-o <file>] [--format <json|yaml|table|list|pretty>] [-
 pcl skill optimize <file> [-o <file>] [--aggressive] [--dry-run]
 
 # Check a skill's examples and declared dependencies
-pcl skill test <file> [--example <n>] [--composition] [--benchmark] [-v]
+pcl skill test <file> [--example <n>] [--composition] [--benchmark] [--directory <dir>] [-v]
 
 # Install a skill from the standard library, the registry or a path
 pcl skill install <ref> [--directory <dir>] [--backend <name>] [--force]
@@ -57,7 +63,11 @@ pcl skill search [query] [--category <name>] [--complexity <level>]
 - `pcl skill install` resolves a bare name against the standard library,
   `./path/to/SKILL.md` against the filesystem, and `@org/package/skill[@version]`
   against the registry. A flat name published by `pcl skill publish` is findable
-  with `pcl skill search` but is not yet installable by reference.
+  with `pcl skill search` but is not yet installable by reference. It writes
+  `.claude/skills/<name>/SKILL.md` — the layout Claude Code reads — and prints
+  the declaration that composes it: `skill CodeReview from "code-review"`, then
+  `persona P requires(CodeReview) { … }` (ADR-053). A skill whose name is not
+  an Agent Skills name is refused rather than written outside that directory.
 - Every registry command refuses with `no registry to talk to` and points at
   `pcl registry init` when the named backend is not configured. None of them
   reports success without having written or read anything.
@@ -163,10 +173,3 @@ pcl skill info my-skill --verbose
 ## Documentation
 
 Full guide: [docs/skills/CLI-USAGE.md](../skills/CLI-USAGE.md)
-
-## Status
-
-✅ Production Ready
-✅ 5 Commands
-✅ Dual Spec Support
-✅ 76% Bundle Reduction

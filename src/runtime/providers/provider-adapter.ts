@@ -27,6 +27,7 @@ import {
   type TokenUsage,
   type FinishReason,
 } from './index';
+import { refuseImages } from './images';
 
 export interface ProviderAdapterOptions {
   /**
@@ -87,7 +88,11 @@ export class ProviderAdapter implements AIProvider {
     return {
       streaming: caps.streaming,
       toolCalling: caps.functionCalling,
-      vision: caps.vision,
+      // Never the adapted provider's own flag (ADR-063): of the deprecated
+      // layer's clients only one reads an image part, the others would drop
+      // or stringify it, and none can be exercised from here. An adapter
+      // that promised vision would answer about images nobody sent.
+      vision: false,
       maxTokens,
       maxContextWindow,
       models: catalogue.map((model) => model.id),
@@ -132,6 +137,7 @@ export class ProviderAdapter implements AIProvider {
   private convertToCompletionRequest(
     request: GenerationRequest
   ): CompletionRequest {
+    refuseImages(this.provider.name, request);
     const model = request.model ?? this.options.defaultModel;
     if (!model) {
       throw new Error(

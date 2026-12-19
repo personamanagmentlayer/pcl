@@ -22,7 +22,6 @@ import { analyze } from '../../src/semantic';
 import {
   createRuntime,
   VerifierRegistry,
-  type SkillFragment,
   type Verifier,
 } from '../../src/runtime';
 import { WorkflowConfigurationError } from '../../src/runtime/workflow/errors';
@@ -37,7 +36,6 @@ function verifier(id: string): Verifier {
 
 interface Options {
   readonly verifiers?: readonly string[];
-  readonly skills?: ReadonlyMap<string, SkillFragment>;
 }
 
 function build(source: string, options: Options = {}) {
@@ -47,7 +45,6 @@ function build(source: string, options: Options = {}) {
 
   const runtime = createRuntime({
     verifiers: new VerifierRegistry((options.verifiers ?? []).map(verifier)),
-    skills: options.skills,
   });
   const provider = new ScriptedProvider({
     script: { Agent: [{ content: 'ok' }] },
@@ -192,7 +189,7 @@ describe('requires(...) — an unresolved fragment is refused at load', () => {
     ).toThrow(WorkflowConfigurationError);
     expect(() =>
       build('persona Agent requires(Ghost) { intent: "x" }')
-    ).toThrow(/requires skill "Ghost", which is not declared/);
+    ).toThrow(/requires skill "Ghost", which the program does not declare/);
   });
 
   it('names the fragments that are available', () => {
@@ -349,46 +346,21 @@ persona Agent requires(Digger) {
 //                              HOST-SUPPLIED FRAGMENTS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('RuntimeConfig.skills — fragments the host resolved', () => {
-  const HOSTED: SkillFragment = {
-    name: 'FromDisk',
-    instructions: 'Cite the source file.',
-    items: ['citation'],
-    constraints: [
-      { text: 'Quote exactly', contract: null, from: null, kind: 'rule' },
-    ],
-    verify: [],
-    tools: [],
-  };
-
-  const skills = new Map([['FromDisk', HOSTED]]);
-
-  it('resolves a fragment the program does not declare', () => {
-    const config = configOf(
-      'persona Agent requires(FromDisk) { intent: "x" }',
-      {
-        skills,
-      }
-    );
-
-    expect(config.composedFrom).toEqual(['FromDisk']);
-    expect(config.constraints[0]).toMatchObject({
-      text: 'Quote exactly',
-      from: 'FromDisk',
-    });
+describe('RuntimeConfig.skills is removed (ADR-053 A1)', () => {
+  it('createRuntime refuses it rather than ignoring it', () => {
+    expect(() =>
+      createRuntime({ skills: new Map() } as unknown as Parameters<
+        typeof createRuntime
+      >[0])
+    ).toThrow(/RuntimeConfig.skills was removed: a skill fragment is declared in the program/);
   });
 
-  it('lets a declared skill shadow a host fragment of the same name', () => {
-    // Never the other way round: a registry that could override a file would
-    // be able to change what a persona is bound by without touching the file.
-    const config = configOf(
-      'skill FromDisk { instructions: "In the program." }\npersona Agent requires(FromDisk) { intent: "x" }',
-      { skills }
+  it('a requires naming no declared skill is refused at load, naming the fix', () => {
+    expect(() =>
+      build('persona Agent requires(FromDisk) { intent: "x" }')
+    ).toThrow(
+      /requires skill "FromDisk", which the program does not declare: declare skill FromDisk { … }, or skill FromDisk from "<installed-name>"/
     );
-
-    expect(config.fragmentInstructions).toEqual([
-      { from: 'FromDisk', text: 'In the program.' },
-    ]);
   });
 });
 

@@ -299,8 +299,8 @@ Detailed material lives alongside this skill and is read on demand:
 ## References
 
 - [PCL Language Reference](../../../docs/reference/LANGUAGE.md)
-- [Skill Authoring Guide](../../../docs/SKILL-AUTHORING-GUIDE.md)
-- [Skill Composition Patterns](../../../docs/SKILL-COMPOSITION-PATTERNS.md)
+- [Skill Authoring Guide](../../../docs/skills/SKILL-AUTHORING-GUIDE.md)
+- [Skill Composition Patterns](../../../docs/skills/SKILL-COMPOSITION-PATTERNS.md)
 - [PCL Standards Compliance](../../../docs/STANDARDS-COMPLIANCE.md)
 
 ## Related Skills

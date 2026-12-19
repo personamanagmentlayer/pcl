@@ -11,6 +11,7 @@ import {
   type Script,
 } from '../../src/eval/scripted-provider';
 import { parse } from '../../src/parser';
+import type * as AST from '../../src/ast';
 import {
   createRuntime,
   type AIProvider,
@@ -40,6 +41,12 @@ interface RunOptions {
   readonly script?: Script;
   readonly provider?: AIProvider;
   readonly verifiers?: readonly Verifier[];
+  /**
+   * The executor's own registry, when it differs from the one the runtime
+   * loaded with — an AST handed to an executor another way, which its
+   * preflight still refuses.
+   */
+  readonly executorVerifiers?: readonly Verifier[];
   readonly tierModels?: TierModels;
   readonly input?: unknown;
   readonly signal?: AbortSignal;
@@ -65,7 +72,9 @@ async function run(source: string, options: RunOptions = {}) {
 
   const sleeps: number[] = [];
   const executor = new WorkflowExecutor({
-    verifiers,
+    verifiers: options.executorVerifiers
+      ? new VerifierRegistry(options.executorVerifiers)
+      : verifiers,
     random: () => 0.5,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -210,9 +219,82 @@ workflow W {
       }
     });
 
-    it('refuses the run before any invocation when a verifier is not registered', async () => {
+    it('refuses the load when a gate binds a verifier the host has not registered', async () => {
+      // Parity with a contract bound to an unregistered verifier (ADR-005 D1,
+      // D5): refused at load, not at the step — and every declared binding,
+      // whether a `gate(...)` step uses it or not.
+      for (const steps of [
+        'Developer -> gate(tests) -> Reviewer',
+        'Developer',
+      ]) {
+        const parsed = parse(
+          `${PERSONAS}\nworkflow W {\n  gates { tests: "typescript.test" }\n  steps: ${steps}\n}`
+        );
+        if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+        const runtime = createRuntime({
+          verifiers: new VerifierRegistry([
+            verifier('typescript.typecheck', []),
+          ]),
+        });
+        expect(() => runtime.load(parsed.value.program)).toThrow(
+          WorkflowConfigurationError
+        );
+        expect(() => runtime.load(parsed.value.program)).toThrow(
+          `Workflow "W" binds gate 'tests' to verifier "typescript.test", which the host has not registered. Registered verifiers: typescript.typecheck.`
+        );
+      }
+    });
+
+    it('refuses saveWorkflow when a gate binds an unregistered verifier, replacing nothing', () => {
+      // Same check as load: a saved workflow refused only at its gate step
+      // would fail mid-run after earlier steps were paid for.
+      const declarationOf = (source: string) => {
+        const parsed = parse(source);
+        if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+        expect(parsed.value.errors).toEqual([]);
+        return parsed.value.program.statements.find(
+          (statement): statement is AST.WorkflowDeclaration =>
+            statement.kind === 'WorkflowDeclaration'
+        )!;
+      };
+      const runtime = createRuntime({
+        verifiers: new VerifierRegistry([verifier('typescript.typecheck', [])]),
+      });
+      const original = declarationOf(
+        `${PERSONAS}\nworkflow W {\n  steps: Developer\n}`
+      );
+      expect(runtime.saveWorkflow(original)).toEqual({ replaced: false });
+      const gated = declarationOf(
+        `${PERSONAS}\nworkflow W {\n  gates { tests: "typescript.test" }\n  steps: Developer\n}`
+      );
+      expect(() => runtime.saveWorkflow(gated)).toThrow(
+        `Workflow "W" binds gate 'tests' to verifier "typescript.test", which the host has not registered. Registered verifiers: typescript.typecheck.`
+      );
+      // Refused before anything is replaced: W is still the one saved first.
+      expect(runtime.getWorkflow('W')).toBe(original);
+      const allowed = createRuntime({
+        verifiers: new VerifierRegistry([verifier('typescript.test', [])]),
+      });
+      expect(allowed.saveWorkflow(gated)).toEqual({ replaced: false });
+    });
+
+    it('loads when every gate verifier is registered', () => {
+      const parsed = parse(
+        `${PERSONAS}\nworkflow W {\n  gates { tests: "typescript.test" }\n  steps: Developer -> gate(tests)\n}`
+      );
+      if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+      const runtime = createRuntime({
+        verifiers: new VerifierRegistry([verifier('typescript.test', [])]),
+      });
+      expect(() => runtime.load(parsed.value.program)).not.toThrow();
+      expect(runtime.getWorkflowNames()).toContain('W');
+    });
+
+    it('still refuses the run before any invocation when the executor lacks the verifier', async () => {
       const { result, provider, of } = await run(gatedWorkflow(), {
         script: { Developer: [{ content: 'patch' }] },
+        verifiers: [verifier('typescript.test', [])],
+        executorVerifiers: [],
       });
 
       expect(result.ok).toBe(false);
@@ -679,7 +761,13 @@ workflow Build {
 workflow W {
   steps: Developer -> Build :: Reviewer
 }`,
-        { script: { Developer: [{ content: 'patch' }] } }
+        {
+          script: { Developer: [{ content: 'patch' }] },
+          // The load's own check passes; the executor's preflight of the
+          // composed workflow is what refuses here.
+          verifiers: [verifier('typescript.test', [])],
+          executorVerifiers: [],
+        }
       );
 
       expect(result.ok).toBe(false);

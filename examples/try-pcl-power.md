@@ -2,20 +2,39 @@
 
 This guide demonstrates PCL's most powerful features with hands-on examples.
 
-> **Audited 2026-10-16, and only in part.** The sections on providers and on
-> team merging were checked against the compiler and corrected. The rest was
-> **not**: several TypeScript snippets below call classes that the `@pcl/sdk`
-> package does not export (`ContextPrioritizer`, `SemanticDeduplicator`,
-> `KnowledgeSharing`, `PersonaInstance.processStream`,
-> `ProviderRegistry.getHealthMonitor`), the `router { }` block does not parse
-> today, and the cost figures are illustrative rather than measured.
+> **Audited 2026-12-17.** Every `.pcl` snippet below was parsed and
+> semantically analyzed against this commit's compiler (`parse` +
+> `analyze`, `value.errors` inspected, not just `ok`) and also checked
+> individually with `pcl check` (every block in its own file) and compiles
+> clean. The TypeScript snippets use the runtime's real, verified entry
+> points — `createRuntime`, `.load()`, `.send()`, `.on()` — the same pattern
+> as [docs/QUICK_START.md](../docs/QUICK_START.md), not a hand-built
+> `new PersonaInstance({...})`, which is not how the documented API is used.
 >
-> Treat an unmarked snippet as an intention, not as an API. The verified
-> language surface is [docs/reference/LANGUAGE.md](../docs/reference/LANGUAGE.md).
+> **Genuinely out of scope, stated honestly:**
+>
+> - `ProviderRegistry`'s circuit-breaker and health-monitor surface
+>   (`getHealthMonitor`, retry/backoff state) is exported from `@pcl/sdk`
+>   but nothing in `createRuntime` populates or reads it — a host that wants
+>   it must instantiate `ProviderRegistry` and feed it its own provider calls.
+>   It is not reachable by declaring a persona and running it.
+> - Cost tracking (`CostTracker`, `CostTrackerRegistry`) *is* wired into the
+>   runtime itself: `createRuntime({ costRegistry: new CostTrackerRegistry() })`
+>   records every provider call a persona makes, with no HTTP server involved
+>   (`src/runtime/index.ts`, `src/runtime/providers/cost-meter.ts`). The same
+>   registry is what `pcl serve http`'s operator `/costs` route reads
+>   (`src/http/routes/costs.ts`) when a server is handed one.
+> - The cost figures under "Performance & Cost Benefits" below are
+>   illustrative, not measured by any benchmark in this repository — marked
+>   as such where they appear.
+>
+> The verified language surface is
+> [docs/reference/LANGUAGE.md](../docs/reference/LANGUAGE.md); the verified
+> event surface is [docs/api/EVENTS.md](../docs/api/EVENTS.md).
 
 ## 🚀 Quick Demo: What Makes PCL Powerful?
 
-### 1. **Interactive REPL** - Instant Experimentation
+### 1. **Interactive REPL** — Instant Experimentation
 
 ```bash
 npm run repl
@@ -25,30 +44,39 @@ In the REPL, try:
 
 ```
 .help                    # See all commands
-.examples               # Show example personas
+.examples                 # Show example personas
+.provider claude anthropic   # Registers "claude" — requires ANTHROPIC_API_KEY
 .load examples/personas/simple-assistant.pcl
 ```
 
-### 2. **Memory & Context** (Phase 2.3 - Just Released!)
+`simple-assistant.pcl` declares `provider: "claude"`, so `.load` refuses it —
+by name, before the first message — until a provider named `claude` is
+registered. `.provider <name> <anthropic|openai>` only works before the first
+`.load` in a session and reads its key from the matching environment
+variable (`ANTHROPIC_API_KEY` for `anthropic`, `OPENAI_API_KEY` for
+`openai`); see `.help` for the rest of its constraints.
+
+### 2. **Memory & Context** — the primitives composed directly (ADR-020)
 
 ```bash
-node examples/compiled/examples/memory-demo.js
+npx tsx examples/memory-demo.ts
 ```
 
-**What you'll see:**
+**What you'll see** (every class below is imported from `@pcl/sdk` in that
+script, and the script runs with no file system or network access):
 
-- ✅ Long-term memory with importance decay
-- ✅ Context compression at 80% capacity
-- ✅ Knowledge sharing between personas
-- ✅ Conversation threading
-- ✅ Semantic deduplication
-- ✅ Multi-factor importance scoring
+- ✅ Long-term memory (`MemoryStorage`), retained until erased or until its
+  declared `ttl` expires — nothing ages on a timer
+- ✅ Context prioritization (`ContextPrioritizer`) and semantic deduplication
+  (`SemanticDeduplicator`) over a message history
+- ✅ Knowledge sharing between personas (`KnowledgeSharing`), over topics each
+  one declares — nothing is shared that a publisher did not write
+- ✅ Conversation threading (`ThreadManager`)
+- ✅ One integrated workflow composing all of the above over a single message
 
-**Real Impact:**
-
-- 30-50% cost reduction through intelligent context management
-- Persistent learning across sessions
-- Better answers from cross-persona knowledge
+There is no `MemoryManager` facade: a host composes these parts directly,
+exactly as the runtime does internally for a persona's declared `memory { }`
+and `share { }` blocks.
 
 ---
 
@@ -77,24 +105,42 @@ persona Resilient {
 The value is the host's registry key:
 `createRuntime({ providers: new Map([["anthropic", client]]) })`. A key the host
 did not register **fails at load**, by name. Declaring both spellings at once is
-refused (`E_SEMANTIC_047`), and a `providers { }` block with a single bare source
-is warned about (`E_SEMANTIC_048`) — it says no more than `provider:` does.
+refused (`E_SEMANTIC_056`), and a `providers { }` block with a single bare source
+is warned about (`E_SEMANTIC_057`) — it says no more than `provider:` does.
 
-`model:` is deliberately **not** applied: a model id in a file pins the persona
-to one vendor's catalogue. Declare `tier: fast | balanced | deep` and map it with
-`createRuntime({ tierModels })`.
+> **Future versions.** `provider: [anthropic, "azure-openai"]` — the singular
+> key given a **list** of names, desugaring to a sequential fallback chain —
+> was designed as ADR-048 D3 and then explicitly **deferred, not
+> implemented** by user decision (2026-12-16). Only `provider: <name>` and
+> `providers { }` exist today; writing a list there refuses with two errors,
+> not one: `E_SEMANTIC_007` ("Property 'provider' has a type and no value")
+> because a `[...]` on the right of `:` parses as a type, not a value, and
+> then `E_TYPE_002` ("Unknown type: anthropic") because `anthropic` is read as
+> that type's name. If you see the list form in an older example, it is a
+> future-version design, not current syntax.
 
-**Not verified here:** circuit breaking, rate limiting, cost tracking and health
-monitoring live in the deprecated `src/providers` layer and are not reachable
-through the documented API.
+The model is chosen one of two ways. `tier: fast | balanced | deep` names a class
+the host maps with `createRuntime({ tierModels })` — the file stays portable.
+`model: "claude-sonnet-4-5"` pins the id itself (ADR-048); its form is checked at
+compile time (`E_SEMANTIC_161`), and a persona uses one of the two, never both
+(`E_SEMANTIC_162`). `instructions:` is accepted on a persona as the second
+spelling of `intent:` — the two are checked identically (ADR-048 D1).
+
+```pcl
+persona Formatter {
+  instructions: "Format summaries for a technical audience"
+  tier: fast
+}
+```
 
 ### Feature 2: Team Collaboration
 
 Create teams of personas with twelve merge modes:
 
 ```bash
-# Create a code review team
-cat > code-review-team.pcl << 'EOF'
+# Create a code review team (examples/ — not the repository root)
+mkdir -p examples/scratch
+cat > examples/scratch/code-review-team.pcl << 'EOF'
 persona SecurityExpert {
   name: "Security Guru"
   intent: "Find security vulnerabilities"
@@ -114,21 +160,32 @@ team CodeReviewers {
 EOF
 
 # Parse and validate
-npm run check code-review-team.pcl
+npm run check examples/scratch/code-review-team.pcl
 ```
 
-**12 merge modes.** Seven pick **one** answer and consult the team's
-`conflict:` order to do it; five **combine** every answer.
+**12 merge modes.** Which ones consult the team's `conflict: A > B > C` order
+does not line up with which ones pick a single answer versus combine every
+answer — `random` and `chain` each pick one without consulting it, and
+`dissent` and `compare` each combine every answer while still consulting it
+to choose the lead or the display order. Verified against `src/runtime/index.ts`
+(`mergePrimary`, `mergeMajority`, `mergeWeighted`, `mergeVote`,
+`mergeRoundRobin`, `mergeDissent`, `mergeCompare`, `mergeRandom`, and the
+`chain` case in `mergeResponses`), 2026-12-17.
 
-| Picks one                                          | Combines all                                       |
-| -------------------------------------------------- | -------------------------------------------------- |
-| `primary` — the declared lead                      | `consensus` — every answer, under one header       |
-| `majority` — highest confidence                    | `append` — every answer, labelled                  |
-| `weighted` — highest weight × confidence           | `debate` — every answer as a position              |
-| `vote` — the largest group of identical answers    | `dissent` — the lead, then what the others opposed |
-| `roundrobin` — rotates the lead across requests    | `compare` — side by side, with confidence          |
-| `random` — an unbiased but **reproducible** draw   |                                                    |
-| `chain` — sequential; the last transformation wins |                                                    |
+| Mode                                                | One request gives                | Consults `conflict:` |
+| ---------------------------------------------------- | ------------------------------- | :-------------------: |
+| `primary` — the declared lead                       | one answer                       | only when no primary is set |
+| `majority` — highest confidence                     | one answer                       | yes, to break ties    |
+| `weighted` — highest weight × confidence            | one answer                       | yes, to break ties    |
+| `vote` — the largest group of identical answers     | one answer                       | yes, to order and to break ties |
+| `roundrobin` — rotates the lead across requests     | one answer                       | yes, to order the rotation |
+| `dissent` — the lead, then what the others opposed  | every answer, one led            | yes, to choose the lead |
+| `compare` — side by side, with confidence           | every answer                     | yes, to order the display |
+| `random` — an unbiased but **reproducible** draw    | one answer                       | no — ignores it by design |
+| `chain` — sequential; the last transformation wins  | one answer                       | no — returns the last response |
+| `consensus` — every answer, under one header        | every answer                     | no                     |
+| `append` — every answer, labelled                   | every answer                     | no                     |
+| `debate` — every answer as a position               | every answer                     | no — orders by declaration, not `conflict:` |
 
 ### Feature 3: Skill Modules
 
@@ -164,44 +221,93 @@ refused (`E_SEMANTIC_140`).
 
 ### Feature 4: Dynamic Routing
 
-> **Not implemented.** The block below does not parse today
-> (`E_PARSE_001: Unexpected token: COLON`). Its design was accepted as ADR-018
-> and narrowed on the way: routing is decided on request **metadata**
-> (`topic`, `tags`, `priority`), never by matching text. What exists now is
-> `team { delegate { subject: Member } }`, which routes on `metadata.topic`.
-
-Smart persona selection based on task:
+A `router` dispatches on a request's **metadata** — `topic`, `tags`,
+`priority` — never on matching text. Rules are read in order; the first whose
+predicates all match selects the target, and `fallback:` makes dispatch
+total.
 
 ```pcl
+persona Developer     { intent: "write and debug code" }
+persona DataScientist { intent: "analyse data" }
+persona Writer        { intent: "write prose" }
+persona GeneralAssistant { intent: "answer general questions" }
+
 router SmartRouter {
   rules: [
     { tags: ["code", "debug"], route: Developer },
     { tags: ["analysis", "data"], route: DataScientist },
-    { tags: ["creative", "writing"], route: Writer },
-    { skills: ["math"], route: Mathematician }
+    { tags: ["creative", "writing"], route: Writer }
   ]
   fallback: GeneralAssistant
 }
 ```
 
+Within one field, a list means **any of**: a request tagged only `code`
+matches `tags: ["code", "debug"]`. **To require two tags at once, write
+`tags:` twice in the same rule** — each occurrence becomes its own clause,
+and the rule needs a tag from *each* clause:
+
+```pcl
+persona BillingSupport { intent: "handle billing inquiries" }
+persona GeneralAssistant { intent: "answer general questions" }
+
+router SupportRouter {
+  rules: [
+    // Needs both "billing" AND "payment" — not either one on its own.
+    { tags: ["billing"], tags: ["payment"], route: BillingSupport }
+  ]
+  fallback: GeneralAssistant
+}
+```
+
+This is the only spelling for "all of these tags"; see
+[Routers](../docs/reference/LANGUAGE.md#routers) for the full predicate
+grammar and the diagnostics the analyzer raises (`E_SEMANTIC_047`–`_055`).
+A workflow step can route the same way with `route(R)`; see
+[Routing a workflow step](../docs/reference/LANGUAGE.md#routing-a-workflow-step).
+
 ### Feature 5: Event Streaming
 
-Real-time observability:
+`Runtime` emits one closed, fully-typed `RuntimeEvent` union to every handler
+registered with `.on()` — there is no `.on('name', cb)` string/args API:
 
 ```typescript
-import { PersonaInstance } from '@pcl/sdk';
+import { createRuntime } from '@pcl/sdk/runtime';
+import type { RuntimeEvent } from '@pcl/sdk/runtime';
 
-const persona = new PersonaInstance({...});
+const runtime = createRuntime();
+runtime.setDefaultProvider(provider); // any AIProvider
+runtime.load(parsedProgram); // from parse() + analyze(), see QUICK_START.md
 
-// Subscribe to events
-persona.on('start', (ctx) => console.log('Starting...'));
-persona.on('stream', (chunk) => console.log('Chunk:', chunk));
-persona.on('complete', (result) => console.log('Done:', result));
-persona.on('error', (err) => console.error('Error:', err));
+runtime.on((event: RuntimeEvent) => {
+  if (event.type === 'persona:activated') console.log('Activated:', event.persona.name);
+  if (event.type === 'persona:response') console.log('Responded:', event.response.content);
+  if (event.type === 'error') console.error('Error:', event.error);
+});
 
-// Process with streaming
-for await (const chunk of persona.processStream(message)) {
-  console.log(chunk);
+runtime.activate('Developer');
+const answer = await runtime.send('Developer', 'Review this diff: ...');
+console.log(answer.ok ? answer.value.content : answer.error.message);
+```
+
+The full 52-member event union, `describeRuntimeEvent`, and the built-in
+loggers/adapters are in [docs/api/EVENTS.md](../docs/api/EVENTS.md). For
+streaming one persona's response chunk by chunk, activate it and call
+`PersonaInstance.processStream()` on the instance `runtime.activate()`
+returns. It is recommended over a hand-built `new PersonaInstance(id, name,
+config, provider)`: the instance `activate()` returns is already registered
+with the runtime's declared providers, tier models, verifiers and token
+budget, so nothing has to be wired by hand — a direct construction still
+runs, but only `comparisons` declared on the config are checked at
+construction time (ADR-046 D7); every other binding is the caller's own
+responsibility.
+
+`processStream()` is an async generator of `{ chunk, done, response? }`, so it
+is consumed with `for await`:
+
+```typescript
+for await (const piece of instance.processStream(message)) {
+  console.log(piece.chunk);
 }
 ```
 
@@ -232,8 +338,6 @@ team ResearchPipeline {
   merge: chain  // Sequential: Research → Analysis → Writing
 }
 ```
-
-**Result:** Fully automated research reports!
 
 ### Example 2: Code Quality Enforcement
 
@@ -268,8 +372,6 @@ team CodeQualityGate {
 }
 ```
 
-**Result:** Automated, multi-perspective code reviews!
-
 ### Example 3: Customer Support Triage
 
 ```pcl
@@ -293,14 +395,13 @@ persona BillingSupport {
 
 router SupportRouter {
   rules: [
+    // Either tag routes to billing — see Feature 4 above for the AND form.
     { tags: ["billing", "payment"], route: BillingSupport },
-    { tags: ["technical", "bug"], route: TechnicalSupport },
+    { tags: ["technical", "bug"], route: TechnicalSupport }
   ]
   fallback: TriageAgent
 }
 ```
-
-**Result:** Automated ticket triage and routing!
 
 ---
 
@@ -310,7 +411,7 @@ router SupportRouter {
 > benchmark in this repository. They show the shape of the saving a context
 > budget gives, not a result PCL has demonstrated.
 
-### Memory System Impact (Phase 2.3)
+### Memory System Impact
 
 **Without PCL Memory:**
 
@@ -322,7 +423,6 @@ router SupportRouter {
 
 - ✅ Compressed context → 20K tokens (80% reduction)
 - ✅ Cost: $0.06 per interaction (80% savings)
-- ✅ Persistent learning improves quality over time
 
 **Annual Savings Example:**
 
@@ -347,182 +447,54 @@ router SupportRouter {
 
 ---
 
-## 🔥 Try These Power Demos
+## 🌐 Running Personas Over HTTP — Production Deployment
 
-### Demo 1: Test All Merge Strategies
+`pcl serve http --program` mounts `POST /api/v1/execute`: one route, off by
+default, that runs the personas, teams and workflows of **one** program for
+**one** trusted integration — a service of yours holding a credential you
+placed in the server's environment (ADR-049). It is not a public endpoint
+for end users; it spends your model budget on every call.
 
 ```bash
-# Create test file
-cat > test-merges.ts << 'EOF'
-import { TeamInstance } from '@pcl/sdk';
+export JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+export PCL_AUDIT_SALT=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+export PCL_HTTP_EXECUTOR_USERNAME=integration
+export PCL_HTTP_EXECUTOR_EMAIL=integration@example.com
+export PCL_HTTP_EXECUTOR_PASSWORD='Change-Me-123'
+export ANTHROPIC_API_KEY=...
 
-const strategies = ['primary', 'consensus', 'majority', 'dissent', 'compare',
-  'append', 'debate', 'chain', 'vote', 'weighted', 'roundrobin', 'random'];
-
-for (const strategy of strategies) {
-  const team = new TeamInstance({
-    name: `${strategy}Team`,
-    members: [expert1, expert2, expert3],
-    mergeStrategy: strategy,
-  });
-
-  const result = await team.process({
-    role: 'user',
-    content: 'What are the pros and cons of TypeScript?',
-  });
-
-  console.log(`\n=== ${strategy.toUpperCase()} ===`);
-  console.log(result.content);
-}
-EOF
-
-# Run it
-npx tsx test-merges.ts
+pcl serve http --program team.pcl \
+  --allow persona:Reviewer \
+  --audit audit \
+  --server-token-budget 200000 \
+  --invocation-token-budget 8000
 ```
 
-### Demo 2: Provider Health Monitoring
-
-```typescript
-import { ProviderRegistry } from '@pcl/sdk';
-
-const registry = new ProviderRegistry();
-
-// Check all provider health
-for (const provider of ['claude', 'openai', 'google']) {
-  const health = registry.getHealthMonitor(provider);
-  console.log(`${provider}: ${health.getState()}`);
-  console.log(health.getStats());
-}
-
-// Circuit breaker in action
-const claude = registry.get('claude');
-try {
-  await claude.complete({...}); // If it fails 5 times
-  // Circuit opens → requests fail fast for 60s
-  // Then half-open → try one request
-  // Success → back to closed
-} catch (error) {
-  console.log('Circuit breaker prevented cascade failure!');
-}
-```
-
-### Demo 3: Cost Tracking Dashboard
-
-```typescript
-import { CostTrackerRegistry } from '@pcl/sdk';
-
-const costTracker = new CostTrackerRegistry();
-
-// Track costs across all providers
-const stats = {
-  claude: costTracker.get('claude').getStats(),
-  openai: costTracker.get('openai').getStats(),
-  google: costTracker.get('google').getStats(),
-};
-
-console.table({
-  Provider: ['Claude', 'OpenAI', 'Google'],
-  'Total Cost': [
-    stats.claude.totalCost,
-    stats.openai.totalCost,
-    stats.google.totalCost,
-  ],
-  Requests: [
-    stats.claude.requestCount,
-    stats.openai.requestCount,
-    stats.google.requestCount,
-  ],
-  'Avg Latency': [
-    stats.claude.avgLatency,
-    stats.openai.avgLatency,
-    stats.google.avgLatency,
-  ],
-});
-```
-
----
-
-## 🎓 Advanced Power Features
-
-### 1. Context Prioritization
-
-Automatically prioritize important messages:
-
-```typescript
-const prioritizer = new ContextPrioritizer({
-  recencyWeight: 0.3, // Recent messages more important
-  roleWeight: 0.2, // System > User > Assistant
-  lengthWeight: 0.2, // Optimal 100-500 tokens
-  keywordWeight: 0.3, // Match important keywords
-  keywords: ['error', 'critical', 'bug', 'security'],
-});
-
-const message = prioritizer.computeImportance({
-  role: 'user',
-  content: 'CRITICAL: Security vulnerability found!',
-  tokenCount: 50,
-  timestamp: Date.now(),
-});
-
-console.log(message.importance); // 0.95 (high priority!)
-```
-
-### 2. Semantic Deduplication
-
-Remove redundant messages automatically:
-
-```typescript
-const deduplicator = new SemanticDeduplicator(0.9); // 90% similarity threshold
-
-const messages = [
-  { content: 'How do I install Node.js?' },
-  { content: 'How do I install nodejs?' }, // 95% similar → deduplicated
-  { content: 'What is React?' }, // Different → kept
-];
-
-const result = deduplicator.deduplicate(messages);
-console.log(
-  `Saved ${result.tokensSaved} tokens by removing ${result.removedCount} duplicates`
-);
-```
-
-### 3. Knowledge Sharing
-
-Cross-persona learning:
-
-```typescript
-const knowledgeBase = new KnowledgeSharing({
-  autoShare: true,
-  shareThreshold: 0.8, // Only share high-confidence knowledge
-});
-
-// Backend expert shares knowledge
-knowledgeBase.share({
-  sourcePersonaId: 'backend-expert',
-  type: 'best-practice',
-  content: 'Always use connection pooling for databases',
-  confidence: 0.95,
-  tags: ['database', 'performance'],
-});
-
-// Frontend expert can retrieve it
-const dbKnowledge = knowledgeBase.retrieve({
-  tags: ['database'],
-  minConfidence: 0.8,
-});
-
-// Now frontend persona knows backend best practices!
-```
+Mounted only when **all** of its requirements are given together: the
+program, an explicit target allowlist (no wildcard), both token budgets, an
+audit log with `PCL_AUDIT_SALT`, a provider, a dedicated `executor` account,
+`JWT_SECRET`, and — beyond `127.0.0.1`/`::1` — TLS 1.3 certificates. Startup
+checks these fail-closed, in stages — the command-line flags together first
+(naming every one of those missing in one message), then the program, then
+the provider and its credentials, then the audit log, then the HTTP server's
+own preflight (`JWT_SECRET`, CORS, TLS) — so a run missing requirements from
+more than one stage sees them reported stage by stage, not all at once, and
+never a secret's value. Full walkthrough, the request/response shape, every
+closed error code, what gets audited and what to alert on:
+[docs/guides/EXECUTE-ROUTE.md](../docs/guides/EXECUTE-ROUTE.md).
 
 ---
 
 ## 🚀 Next Steps
 
 1. **Start Simple**: `npm run repl`
-2. **Try Memory Demo**: `node examples/compiled/examples/memory-demo.js`
+2. **Try Memory Demo**: `npx tsx examples/memory-demo.ts`
 3. **Build a Team**: Create your first multi-persona team
 4. **Add Skills**: Build modular, reusable instruction blocks
-5. **Deploy Production**: Use HTTP server for real applications
+5. **Deploy Production**: Serve a program to your own service over HTTP —
+   `pcl serve http --program` mounts `POST /api/v1/execute`, off by default,
+   with an allowlist, budgets, an audit log and TLS beyond loopback
+   ([guide](../docs/guides/EXECUTE-ROUTE.md))
 
 **The power of PCL is in your hands!** 🎯
 
@@ -535,5 +507,7 @@ const dbKnowledge = knowledgeBase.retrieve({
 - **Examples**: `examples/`
 - **Standard Library**: `stdlib/`
 - **Memory Guide**: `docs/MEMORY_CONTEXT.md`
+- **Events Reference**: `docs/api/EVENTS.md`
+- **Execute Route Guide**: `docs/guides/EXECUTE-ROUTE.md`
 
 **Have questions?** Check the docs or file an issue on GitHub!

@@ -96,10 +96,10 @@ describe('OpenAI Provider Family', () => {
         });
       });
 
-      it('should support JSON mode', async () => {
+      it('declares no JSON mode: no request field can ask for it', async () => {
         const models = await provider.getModels();
         models.forEach((model) => {
-          expect(model.capabilities.jsonMode).toBe(true);
+          expect(model.capabilities.jsonMode).toBe(false);
         });
       });
     });

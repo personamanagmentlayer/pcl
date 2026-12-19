@@ -1,6 +1,6 @@
 # Skill Runtime System
 
-Complete guide to PCL's skill runtime system - loading, compiling, merging, and executing skills with personas.
+Guide to the modules of `src/skills` - loading, compiling and resolving skills.
 
 ## Table of Contents
 
@@ -16,45 +16,38 @@ Complete guide to PCL's skill runtime system - loading, compiling, merging, and 
 
 ## Overview
 
-The PCL skill runtime system enables dynamic loading, compilation, and execution of skills with personas. Skills are reusable instruction sets that enhance persona capabilities.
+The modules in `src/skills` load, compile and resolve skills (`SKILL.md` documents). A skill's prose reaches a persona's system prompt in exactly one way: the persona declares `requires(...)`, and the fragment's instructions are composed into the prompt that the one prompt builder writes (`src/runtime/system-prompt.ts`, ADR-045). Nothing in `src/skills` writes, rewrites or formats a system prompt.
+
+> **Import path.** `src/skills` is **not** a package subpath: `package.json` `"exports"` has no `./skills`, so `@pcl/sdk/skills` does not resolve. The examples below import from `src/skills` as a repository-internal module (the path depends on where your file sits).
+
+> **Removed by ADR-045.** `SkillMerger` (`ConflictStrategy`, `ProviderFormat`), `PromptIntegration` (`PromptProvider`, `PromptSection`) and `SkillRuntimeIntegration` (`createSkillRuntime`, `extractSkillRefs`, `enhancePersonaConfig`) are deleted. They formed a third prompt builder that no runtime or CLI path called; a compiled prompt is now the prompt the runtime sends. `SkillContext` (`createSkillContext`, `LoadingStrategy`, `SkillEvent`) went in the same pass: its only consumer was the deleted runtime integration.
 
 ### Key Features
 
 - **Skill Compilation**: Validates, hashes, and generates metadata
-- **Skill Merging**: Combines multiple skills into unified prompts
 - **Skill Resolution**: Resolves @org/package/skill references
-- **Prompt Integration**: Provider-specific formatting (Claude XML, GPT Markdown)
-- **Context Management**: Lazy loading, caching, and lifecycle tracking
-- **Runtime Integration**: Seamless persona execution
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Skill Runtime System                   │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  ┌──────────────┐    ┌───────────────┐    ┌─────────────┐ │
-│  │   Loader     │───▶│   Compiler    │───▶│   Context   │ │
-│  │ (SKILL.md)   │    │ (Validate)    │    │  (Cache)    │ │
-│  └──────────────┘    └───────────────┘    └─────────────┘ │
-│         │                    │                     │        │
-│         ▼                    ▼                     ▼        │
-│  ┌──────────────┐    ┌───────────────┐    ┌─────────────┐ │
-│  │   Resolver   │───▶│    Merger     │───▶│ Prompt      │ │
-│  │ (@org/skill) │    │ (Combine)     │    │ Integration │ │
-│  └──────────────┘    └───────────────┘    └─────────────┘ │
-│                                                             │
-│                            │                                │
-│                            ▼                                │
-│                    ┌───────────────┐                        │
-│                    │    Runtime    │                        │
-│                    │   (Execute)   │                        │
-│                    └───────────────┘                        │
-└─────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────┐
+│               src/skills                │
+├─────────────────────────────────────────┤
+│  ┌──────────────┐   ┌───────────────┐   │
+│  │   Loader     │──▶│   Compiler    │   │
+│  │ (SKILL.md)   │   │ (Validate)    │   │
+│  └──────────────┘   └───────────────┘   │
+│         ▲                               │
+│  ┌──────────────┐                       │
+│  │   Resolver   │                       │
+│  │ (@org/skill) │                       │
+│  └──────────────┘                       │
+└─────────────────────────────────────────┘
 ```
+
+A skill reaches a persona's prompt through `requires(...)`, not through this directory.
 
 ---
 
@@ -70,7 +63,7 @@ Skills are loaded from various sources:
 - **Remote URLs**: `https://example.com/skill.md`
 
 ```typescript
-import { SkillResolver } from '@pcl/sdk/skills';
+import { SkillResolver } from './src/skills';
 
 const resolver = new SkillResolver({
   baseDir: process.cwd(),
@@ -86,7 +79,7 @@ const result = await resolver.resolve('code-review');
 Skills are validated and compiled with metadata:
 
 ```typescript
-import { SkillCompiler } from '@pcl/sdk/skills';
+import { SkillCompiler } from './src/skills';
 
 const compiler = new SkillCompiler();
 const result = compiler.compile(skill);
@@ -97,61 +90,9 @@ if (result.success) {
 }
 ```
 
-### 3. Merging
+### 3. Reaching a persona's prompt
 
-Multiple skills are combined into a unified prompt:
-
-```typescript
-import { SkillMerger, ConflictStrategy, ProviderFormat } from '@pcl/sdk/skills';
-
-const merger = new SkillMerger();
-const result = merger.merge(compiledSkills, {
-  conflictStrategy: ConflictStrategy.OVERRIDE,
-  format: ProviderFormat.CLAUDE_XML,
-  includeExamples: true,
-  includeTools: true,
-  maxTokens: 2000,
-});
-```
-
-### 4. Integration
-
-Merged skills are integrated into system prompts:
-
-```typescript
-import {
-  PromptIntegration,
-  PromptProvider,
-  PromptSection,
-} from '@pcl/sdk/skills';
-
-const promptIntegration = new PromptIntegration();
-const result = promptIntegration.integrate(basePrompt, compiledSkills, {
-  provider: PromptProvider.ANTHROPIC,
-  section: PromptSection.INSTRUCTIONS,
-  maxTokens: 2000,
-});
-```
-
-### 5. Execution
-
-Skills are executed with personas:
-
-```typescript
-import { createSkillRuntime } from '@pcl/sdk/skills';
-
-const skillRuntime = createSkillRuntime();
-const state = await skillRuntime.loadPersonaSkills({
-  ...personaConfig,
-  skillRefs: ['code-review', '@acme/dev/testing'],
-});
-
-const systemPrompt = skillRuntime.buildSystemPromptWithSkills(
-  basePrompt,
-  state.loadedSkills,
-  'anthropic'
-);
-```
+A persona names a skill with `requires(...)`; the compiler composes the skill's instructions (and its verified constraints) into the persona's configuration, and the one prompt builder writes them into the system prompt. `pcl gen -t prompt` prints that same text, byte for byte. There is no merge step, no provider format and no token-budgeted splice: the runtime does not truncate a system prompt (it counts it as fixed and refuses a request that cannot fit the window).
 
 ---
 
@@ -162,7 +103,7 @@ const systemPrompt = skillRuntime.buildSystemPromptWithSkills(
 Parses Claude Code SKILL.md format:
 
 ```typescript
-import { parseSkillMd, toSkillMd } from '@pcl/sdk/skills';
+import { parseSkillMd, toSkillMd } from './src/skills';
 
 // Parse SKILL.md
 const skill = parseSkillMd(mdContent);
@@ -201,7 +142,7 @@ Your detailed instructions here.
 Validates and compiles skills:
 
 ```typescript
-import { SkillCompiler } from '@pcl/sdk/skills';
+import { SkillCompiler } from './src/skills';
 
 const compiler = new SkillCompiler();
 
@@ -236,46 +177,12 @@ interface CompiledSkill {
 }
 ```
 
-### SkillMerger
-
-Combines multiple skills:
-
-```typescript
-import { SkillMerger, ConflictStrategy, ProviderFormat } from '@pcl/sdk/skills';
-
-const merger = new SkillMerger();
-
-const result = merger.merge(compiledSkills, {
-  conflictStrategy: ConflictStrategy.OVERRIDE,
-  format: ProviderFormat.CLAUDE_XML,
-  includeExamples: true,
-  includeTools: true,
-  maxTokens: 2000,
-  progressiveDisclosure: true,
-  priority: ['skill-1', 'skill-2'],
-});
-```
-
-**Conflict Strategies:**
-
-- `OVERRIDE`: Later skills override earlier ones
-- `MERGE`: Combine instructions from all skills
-- `SKIP`: Skip conflicting skills
-- `ERROR`: Throw error on conflict
-
-**Provider Formats:**
-
-- `CLAUDE_XML`: Claude-style XML tags
-- `GPT_MARKDOWN`: GPT-style Markdown
-- `PLAIN_TEXT`: Plain text format
-- `JSON`: JSON format
-
 ### SkillResolver
 
 Resolves skill references:
 
 ```typescript
-import { SkillResolver, SkillRefType } from '@pcl/sdk/skills';
+import { SkillResolver, SkillRefType } from './src/skills';
 
 const resolver = new SkillResolver({
   baseDir: process.cwd(),
@@ -303,101 +210,6 @@ const results = await resolver.resolveMany([
 - **Stdlib**: `code-review`
 - **Remote**: `https://example.com/skill.md`
 
-### SkillContext
-
-Manages skill lifecycle with caching:
-
-```typescript
-import { createSkillContext, LoadingStrategy } from '@pcl/sdk/skills';
-
-const context = createSkillContext({
-  loadingStrategy: LoadingStrategy.LAZY,
-  maxCacheSize: 100,
-  enableLRU: true,
-});
-
-// Load skill
-const result = await context.load('code-review');
-
-// Get from cache
-const cached = context.get('code-review');
-
-// Activate/deactivate
-context.activate('code-review');
-context.deactivate('code-review');
-
-// Get statistics
-const stats = context.getStats();
-```
-
-**Loading Strategies:**
-
-- `EAGER`: Load all skills immediately
-- `LAZY`: Load skills when first accessed
-- `ON_DEMAND`: Load skills based on usage patterns
-
-### PromptIntegration
-
-Integrates skills into system prompts:
-
-```typescript
-import {
-  PromptIntegration,
-  PromptProvider,
-  PromptSection,
-} from '@pcl/sdk/skills';
-
-const integration = new PromptIntegration();
-
-const result = integration.integrate(basePrompt, compiledSkills, {
-  provider: PromptProvider.ANTHROPIC,
-  section: PromptSection.INSTRUCTIONS,
-  maxTokens: 2000,
-  includeExamples: true,
-  includeTools: true,
-  progressiveDisclosure: true,
-});
-```
-
-**Prompt Sections:**
-
-- `PREAMBLE`: Before main instructions
-- `INSTRUCTIONS`: Main instruction section
-- `POSTAMBLE`: After main instructions
-- `EXAMPLES`: Examples section
-- `TOOLS`: Tool/capability section
-
-### SkillRuntimeIntegration
-
-Connects skills to personas:
-
-```typescript
-import { createSkillRuntime } from '@pcl/sdk/skills';
-
-const skillRuntime = createSkillRuntime({
-  loadingStrategy: LoadingStrategy.LAZY,
-  enableCache: true,
-  maxSkillTokens: 2000,
-  progressiveDisclosure: true,
-});
-
-// Load persona skills
-const state = await skillRuntime.loadPersonaSkills({
-  ...personaConfig,
-  skillRefs: ['code-review', 'testing'],
-});
-
-// Build enhanced prompt
-const systemPrompt = skillRuntime.buildSystemPromptWithSkills(
-  basePrompt,
-  state.loadedSkills,
-  'anthropic'
-);
-
-// Get skill tools
-const tools = skillRuntime.getSkillTools(state.loadedSkills);
-```
-
 ---
 
 ## Usage Examples
@@ -405,7 +217,7 @@ const tools = skillRuntime.getSkillTools(state.loadedSkills);
 ### Example 1: Load and Compile a Skill
 
 ```typescript
-import { loadSkillFromFile, SkillCompiler } from '@pcl/sdk/skills';
+import { loadSkillFromFile, SkillCompiler } from './src/skills';
 
 // Load skill
 const skill = await loadSkillFromFile('.claude/skills/code-review.md');
@@ -424,45 +236,10 @@ if (result.success) {
 }
 ```
 
-### Example 2: Merge Multiple Skills
+### Example 2: Resolve Registry Skills
 
 ```typescript
-import {
-  SkillCompiler,
-  SkillMerger,
-  ConflictStrategy,
-  ProviderFormat,
-} from '@pcl/sdk/skills';
-
-const compiler = new SkillCompiler();
-const merger = new SkillMerger();
-
-// Compile skills
-const skill1 = compiler.compile(await loadSkillFromFile('skill1.md')).skill!;
-const skill2 = compiler.compile(await loadSkillFromFile('skill2.md')).skill!;
-const skill3 = compiler.compile(await loadSkillFromFile('skill3.md')).skill!;
-
-// Merge with priority
-const result = merger.merge([skill1, skill2, skill3], {
-  conflictStrategy: ConflictStrategy.OVERRIDE,
-  format: ProviderFormat.CLAUDE_XML,
-  includeExamples: true,
-  includeTools: true,
-  maxTokens: 3000,
-  priority: ['skill3', 'skill1', 'skill2'], // skill3 has highest priority
-});
-
-console.log('Merged instructions:');
-console.log(result.instructions);
-console.log('\nIncluded skills:', result.includedSkills);
-console.log('Skipped skills:', result.skippedSkills);
-console.log('Total tokens:', result.estimatedTokens);
-```
-
-### Example 3: Resolve Registry Skills
-
-```typescript
-import { SkillResolver } from '@pcl/sdk/skills';
+import { SkillResolver } from './src/skills';
 
 const resolver = new SkillResolver({
   registry: registryManager,
@@ -478,67 +255,6 @@ if (result.ok) {
   console.log('  Cached:', result.value.cached);
 } else {
   console.error('✗ Resolution failed:', result.error.message);
-}
-```
-
-### Example 4: Persona with Skills
-
-```typescript
-import { createSkillRuntime } from '@pcl/sdk/skills';
-import { PersonaInstance } from '@pcl/sdk/runtime';
-
-const skillRuntime = createSkillRuntime();
-
-// Create persona with skills
-const persona = new PersonaInstance('developer', 'Developer Persona', {
-  intent: 'Assist with software development',
-  skills: ['code-review', 'testing', '@acme/dev/debugging'],
-});
-
-// Load persona skills
-const skillState = await skillRuntime.loadPersonaSkills({
-  ...persona.getState().config,
-  skillRefs: persona.getState().config.skills as string[],
-});
-
-// Build enhanced system prompt
-const basePrompt = buildBasePrompt(persona.getState().config);
-const enhancedPromptResult = skillRuntime.buildSystemPromptWithSkills(
-  basePrompt,
-  skillState.loadedSkills,
-  'anthropic'
-);
-
-if (enhancedPromptResult.ok) {
-  console.log('✓ Enhanced prompt ready');
-  console.log('  Loaded skills:', skillState.includedSkills);
-  console.log('  Total skill tokens:', skillState.totalSkillTokens);
-}
-```
-
-### Example 5: Progressive Disclosure
-
-```typescript
-import { SkillMerger, ProviderFormat, ConflictStrategy } from '@pcl/sdk/skills';
-
-const merger = new SkillMerger();
-
-// Merge with token budget
-const result = merger.merge(compiledSkills, {
-  conflictStrategy: ConflictStrategy.OVERRIDE,
-  format: ProviderFormat.CLAUDE_XML,
-  includeExamples: false, // Exclude examples to save tokens
-  includeTools: true,
-  maxTokens: 1000, // Strict budget
-  progressiveDisclosure: true, // Only load essential skills
-});
-
-console.log('Included skills:', result.includedSkills);
-console.log('Skipped skills:', result.skippedSkills);
-console.log('Tokens used:', result.estimatedTokens);
-
-if (result.warnings.length > 0) {
-  console.warn('Warnings:', result.warnings);
 }
 ```
 
@@ -573,40 +289,7 @@ if (result.warnings.length > 0) {
 - Be descriptive: `python-testing` not `test`
 - Namespace complex skills: `@company/team/skill-name`
 
-### 3. Token Management
-
-**Monitor token usage:**
-
-```typescript
-const result = merger.merge(skills, {
-  maxTokens: 2000,
-  progressiveDisclosure: true,
-});
-
-if (result.estimatedTokens > 2000) {
-  console.warn('Exceeded token budget!');
-}
-```
-
-### 4. Caching Strategy
-
-**Use appropriate loading strategies:**
-
-```typescript
-// For frequently used skills
-const context = createSkillContext({
-  loadingStrategy: LoadingStrategy.EAGER,
-  maxCacheSize: 50,
-});
-
-// For large skill libraries
-const context = createSkillContext({
-  loadingStrategy: LoadingStrategy.LAZY,
-  enableLRU: true,
-});
-```
-
-### 5. Error Handling
+### 3. Error Handling
 
 **Always check results:**
 
@@ -622,7 +305,7 @@ if (!result.ok) {
 const skill = result.value.skill;
 ```
 
-### 6. Version Management
+### 4. Version Management
 
 **Use explicit versions for stability:**
 
@@ -641,7 +324,7 @@ await resolver.resolve('@acme/dev/code-review');
 ### Types
 
 ```typescript
-// Skill definition
+// Skill definition (abridged; the full type is `PCLSkill` in src/skills/skill-loader.ts)
 interface PCLSkill {
   name: string;
   version?: string;
@@ -663,80 +346,12 @@ interface CompiledSkill {
   resolvedDependencies: string[];
 }
 
-// Merge result
-interface MergedSkillResult {
-  instructions: string;
-  examples: Array<{ description: string; code: string }>;
-  tools: string[];
-  estimatedTokens: number;
-  includedSkills: string[];
-  skippedSkills: string[];
-  warnings: string[];
-}
-
 // Resolution result
 interface SkillResolutionResult {
   skill: PCLSkill;
   source: string;
   type: SkillRefType;
   cached: boolean;
-}
-
-// Integration result
-interface IntegratedPromptResult {
-  systemPrompt: string;
-  includedSkills: string[];
-  skippedSkills: string[];
-  totalTokens: number;
-  warnings: string[];
-}
-```
-
-### Enums
-
-```typescript
-// Conflict resolution
-enum ConflictStrategy {
-  OVERRIDE = 'override',
-  MERGE = 'merge',
-  ERROR = 'error',
-  SKIP = 'skip',
-}
-
-// Provider formats
-enum ProviderFormat {
-  CLAUDE_XML = 'claude-xml',
-  GPT_MARKDOWN = 'gpt-markdown',
-  PLAIN_TEXT = 'plain-text',
-  JSON = 'json',
-}
-
-// Loading strategies
-enum LoadingStrategy {
-  EAGER = 'eager',
-  LAZY = 'lazy',
-  ON_DEMAND = 'on-demand',
-}
-
-// Prompt providers
-enum PromptProvider {
-  ANTHROPIC = 'anthropic',
-  OPENAI = 'openai',
-  GEMINI = 'gemini',
-  DEEPSEEK = 'deepseek',
-  OLLAMA = 'ollama',
-  AZURE = 'azure',
-  BEDROCK = 'bedrock',
-  MOCK = 'mock',
-}
-
-// Prompt sections
-enum PromptSection {
-  PREAMBLE = 'preamble',
-  INSTRUCTIONS = 'instructions',
-  POSTAMBLE = 'postamble',
-  EXAMPLES = 'examples',
-  TOOLS = 'tools',
 }
 ```
 
@@ -751,5 +366,4 @@ enum PromptSection {
 
 ---
 
-**Last Updated**: January 2026
-**Version**: 1.0.0
+**Last Updated**: 2026-12-08 (ADR-045: prompt integration, merger and runtime integration removed)

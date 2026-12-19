@@ -51,11 +51,7 @@ describe('skills { } items agree across consumers', () => {
 
   it('the runtime applies every skill the compiled prompt names', async () => {
     const p = program();
-    const compiled = generatePrompt(
-      worker(p),
-      { provider: 'generic' },
-      collectGenerationContext(p)
-    );
+    const compiled = generatePrompt(worker(p), collectGenerationContext(p));
 
     const provider = new ScriptedProvider({
       script: { Worker: [{ content: 'ok' }] },

@@ -1,6 +1,6 @@
 # PCL Documentation Organization
 
-**Last Updated**: 2026-01-19
+**Last Updated**: 2026-12-18
 
 ---
 
@@ -38,27 +38,12 @@ docs/
 ├── INDEX.md                    # Main documentation index (START HERE!)
 ├── ORGANIZATION.md             # This file
 │
-├── phases/                     # Phase completion documents
-│   ├── PHASE-2.4-COMPLETE.md
-│   ├── PHASE-2.5-2.7-PLAN.md
-│   ├── PHASE-2.5-2.7-PROGRESS.md
-│   ├── PHASE-2-COMPLETE.md
-│   ├── PHASE-2-VALIDATION.md
-│   └── SKILLS-CLI-COMPLETE.md
-│
 ├── quickref/                   # Quick reference guides
 │   ├── QUICKSTART.md
-│   ├── BUILD-QUICK-REF.md
 │   └── SKILLS-CLI-QUICK-REF.md
-│
-├── sessions/                   # Session summaries
-│   ├── SESSION-2026-01-18-FINAL.md
-│   └── SESSION-SUMMARY-DETAILED.md
 │
 ├── guides/                     # User guides and tutorials
 │   ├── GETTING-STARTED.md
-│   ├── GETTING-STARTED-CURRENT.md
-│   ├── EVENT-SYSTEM.md
 │   ├── REGISTRY-USAGE.md
 │   └── ...
 │
@@ -66,7 +51,7 @@ docs/
 │   ├── PARSER.md
 │   ├── SEMANTIC.md
 │   ├── CODEGEN.md
-│   ├── REGISTRY-ARCHITECTURE.md
+│   ├── REGISTRY-SYSTEM.md
 │   └── ...
 │
 ├── skills/                     # Skills ecosystem docs
@@ -76,17 +61,19 @@ docs/
 │
 ├── registry/                   # Registry system docs
 │   ├── REGISTRY-CHEATSHEET.md
-│   ├── DATABASE-FREE-REGISTRY.md
-│   └── TEST-RESULTS.md
+│   └── DATABASE-FREE-REGISTRY.md
 │
-├── reference/                  # Language reference
-│   ├── LANGUAGE.md
-│   ├── SYNTAX.md
-│   └── ERROR-CODES.md
-│
-└── changelog/                  # Detailed changelogs
-    └── CHANGELOG-2026-01-18.md
+└── reference/                  # Language reference
+    ├── LANGUAGE.md
+    ├── SYNTAX.md
+    └── ERROR-CODES.md
 ```
+
+There is no `docs/phases/`, `docs/sessions/` or `docs/changelog/` directory.
+Per this project's own placement policy (`.claude/CLAUDE.md`), phase/session
+status reports and internal planning are not public-facing documentation —
+they belong in `.roadmap/` (gitignored, not published in this repository),
+not under `docs/`.
 
 ---
 
@@ -98,16 +85,14 @@ Start here in order:
 
 1. [Root README](../README.md) - Project overview
 2. [Quickstart Guide](quickref/QUICKSTART.md) - Get started in 5 minutes
-3. [Getting Started Guide](guides/GETTING-STARTED-CURRENT.md) - Full tutorial
+3. [Getting Started Guide](guides/GETTING-STARTED.md) - Full tutorial
 4. [Documentation Index](INDEX.md) - Browse all documentation
 
 ### I Want to Build Something
 
 Build system resources:
 
-1. [Build Quick Reference](quickref/BUILD-QUICK-REF.md) - Commands overview
-2. [Build System Guide](BUILD-SYSTEM.md) - Complete guide
-3. Phase 2.4 Complete _(not written)_ - Build system details
+1. [Build System Guide](BUILD-SYSTEM.md) - Complete guide
 
 ### I Want to Use Skills
 
@@ -123,8 +108,6 @@ Skills resources:
 IDE integration:
 
 1. [VSCode Setup](guides/VSCODE-SETUP.md) - VSCode extension setup
-2. [Phase 2.1 Complete] _(internal, not published)_ - LSP features
-3. Phase 2.5-2.7 Plan _(not written)_ - JetBrains/Neovim plans
 
 ### I Need API Documentation
 
@@ -133,7 +116,7 @@ API references:
 1. [Parser API](api/PARSER.md) - Parsing PCL code
 2. [Semantic API](api/SEMANTIC.md) - Type checking
 3. [Codegen API](api/CODEGEN.md) - Code generation
-4. [Registry API](api/REGISTRY-ARCHITECTURE.md) - Registry system
+4. [Registry API](api/REGISTRY-SYSTEM.md) - Registry system
 
 ### I Want to Contribute
 
@@ -141,15 +124,12 @@ Contributing resources:
 
 1. [Contributing Guide](../CONTRIBUTING.md) - How to contribute
 2. [Project Structure](PROJECT-STRUCTURE.md) - Codebase organization
-3. Phase Documentation _(not written)_ - Current development status
 
 ### I Found a Security Issue
 
 Security resources:
 
 1. [Security Policy](../SECURITY.md) - Vulnerability reporting
-2. Security Hardening _(internal, not published)_ - Best practices
-3. Security Bootstrap _(not written)_ - Security setup
 
 ---
 
@@ -188,27 +168,9 @@ Technical reference:
 
 **Best for**: Programming, integration, automation
 
-### 4. Phase Documents (`phases/`)
-
-Development tracking:
-
-- Feature completion
-- Implementation plans
-- Progress updates
-- Roadmap status
-
-**Best for**: Understanding project status, contributing
-
-### 5. Session Summaries (`sessions/`)
-
-Development sessions:
-
-- What was built
-- Decisions made
-- Problems solved
-- Next steps
-
-**Best for**: Understanding context, reviewing history
+Development tracking (feature completion, implementation plans, session
+summaries, roadmap status) is internal and lives in `.roadmap/` — gitignored,
+not part of this public repository's `docs/`.
 
 ---
 
@@ -218,7 +180,7 @@ Development sessions:
 
 - Use kebab-case: `my-document.md`
 - Be descriptive: `BUILD-QUICK-REF.md` not `BUILD.md`
-- Add prefixes for categories: `PHASE-2.4-COMPLETE.md`
+- Add prefixes for categories: `REGISTRY-CHEATSHEET.md`
 
 ### Headings
 
@@ -295,7 +257,6 @@ Each category has its own folder:
 
 - `ls docs/guides/` - List all guides
 - `ls docs/api/` - List all API docs
-- `ls docs/phases/` - List phase documents
 
 ---
 

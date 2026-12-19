@@ -26,7 +26,6 @@
 
 import type * as AST from '../../ast';
 import { workflowChildExpressions } from '../../ast';
-import { routerTargets } from '../../runtime/router';
 import { ExpressionEvaluator } from '../../runtime/workflow/expression-evaluator';
 import { SESSION_LIMITS } from '../session';
 import type { CommandContext } from '../executor';
@@ -219,8 +218,10 @@ function stepNames(context: CommandContext): Set<string> {
       // A routed step holds at a breakpoint on its router or on the target
       // it selects (ADR-019): both are names the operator can see in a trace.
       names.add(expr.router.name);
-      const table = context.runtime.getRouter(expr.router.name);
-      if (table) routerTargets(table).forEach((target) => names.add(target));
+      // An experiment's arms too (ADR-067 D6), and a router's experiment's.
+      context.runtime
+        .dispatchTargets(expr.router.name)
+        ?.forEach((target) => names.add(target));
     }
     workflowChildExpressions(expr).forEach(walk);
   };

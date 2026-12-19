@@ -497,13 +497,14 @@ function generateAsyncPipe(node: AsyncPipeExpression): string {
 }
 ```
 
-**Target Formats**:
+**Target formats** (all five are emitted from the single `src/codegen/index.ts`,
+not one file per target — there is no JavaScript or Python target):
 
-- TypeScript (`typescript.ts`)
-- JavaScript (`javascript.ts`)
-- Python (`python.ts` - if applicable)
-- JSON (`json.ts`)
-- YAML (`yaml.ts`)
+- `prompt`
+- `typescript`
+- `json`
+- `yaml`
+- `markdown`
 
 ---
 
@@ -834,17 +835,15 @@ function generateTypeScript(node: AsyncPersona) {
   return `async function ${node.name}() { }`;
 }
 
-// GOOD - Update ALL generators
+// GOOD - Update the emission path for every one of the 5 targets in
+// src/codegen/index.ts: prompt, typescript, json, yaml, markdown.
+function generatePrompt(node: AsyncPersona) {
+  /* ... */
+}
 function generateTypeScript(node: AsyncPersona) {
   /* ... */
 }
-function generateJavaScript(node: AsyncPersona) {
-  /* ... */
-}
-function generatePython(node: AsyncPersona) {
-  /* ... */
-}
-function generateJSON(node: AsyncPersona) {
+function generateJson(node: AsyncPersona) {
   /* ... */
 }
 ```
@@ -1080,7 +1079,7 @@ graph TD
 | 3    | `src/parser/index.ts`        | AST generation                                                                         |
 | 4    | `src/ast/index.ts`           | AST type definitions                                                                   |
 | 5    | `src/semantic/index.ts`      | Validation rules                                                                       |
-| 6    | `src/codegen/*.ts`           | Code generation (all targets)                                                          |
+| 6    | `src/codegen/index.ts`       | Code generation — all 5 targets (prompt, typescript, json, yaml, markdown) in one file |
 | 7a   | `docs/reference/LANGUAGE.md` | Language reference                                                                     |
 | 7b   | `tests/*.test.ts`            | Tests (parser, semantic, integration)                                                  |
 

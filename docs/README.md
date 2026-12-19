@@ -9,7 +9,7 @@ PCL is a domain-specific language for defining, managing, and deploying AI perso
 ## Quick Links
 
 - 🚀 **[Getting Started](./guides/GETTING-STARTED.md)** - Your first PCL persona in 5 minutes
-- 🤖 **[Provider Guide](./providers/README.md)** - Complete guide to all 8 AI providers
+- 🤖 **[Provider Guide](./providers/README.md)** - Complete guide to all 10 AI providers
 - 🌍 **[Multi-Language Integration](./guides/MULTI-LANGUAGE.md)** - Use PCL with Python, Go, Rust, and more
 - 🔒 **[Governed Execution](./guides/GOVERNED-EXECUTION.md)** - Gates, verifiers and persona contracts
 - 🔁 **[Hot Reload](./guides/HOT-RELOAD.md)** - Edit a persona, save, keep the conversation
@@ -45,7 +45,7 @@ persona Assistant {
 ```bash
 pcl gen assistant.pcl -t typescript    # TypeScript classes
 pcl gen assistant.pcl -t yaml          # Configuration files
-pcl gen assistant.pcl -t prompt        # LLM prompts (Claude, GPT, Gemini)
+pcl gen assistant.pcl -t prompt        # the system prompt the runtime sends
 ```
 
 ---
@@ -112,7 +112,7 @@ Start here if you're new to PCL:
    - Rust integration
    - Shell integration
 
-3. **[VS Code Setup Guide](./VSCODE_SETUP.md)**
+3. **[VS Code Setup Guide](./guides/VSCODE-SETUP.md)**
    - Workspace configuration
    - Recommended extensions
    - Debugging setup
@@ -137,7 +137,7 @@ Complete technical documentation:
 
 3. **[Code Generator API](./api/CODEGEN.md)**
    - Output formats
-   - Provider-specific prompts
+   - The prompt target (one prompt, the one the runtime sends)
    - Generator options
    - Advanced usage
 
@@ -191,7 +191,8 @@ npx pcl gen assistant.pcl -t typescript -o assistant.ts
 ```typescript
 import { createAssistant } from './assistant';
 
-const assistant = createAssistant();
+// The provider it sends to: without one, process() is refused.
+const assistant = createAssistant(myProvider);
 assistant.activate();
 
 const response = await assistant.process('Help me organize');
@@ -355,9 +356,11 @@ constraints {
 PCL validates your code at compile time:
 
 ```pcl
+// ⛔ this block demonstrates the error; it is not meant to compile
 persona Test {
-  maxTokens = "invalid"    // ❌ Error: Type mismatch
-  // maxTokens = 4096      // ✅ Correct
+  intent: "Answer questions"
+  maxTokens: "invalid"    // ⛔ E_SEMANTIC_021: an integer is applied, this would be dropped
+  // maxTokens: 4096      // ✅ Correct
 }
 ```
 
@@ -461,26 +464,22 @@ pcl --help
 -t yaml                 # YAML output
 -t markdown             # Markdown documentation
 -t typescript           # TypeScript classes
--t prompt               # LLM prompts
+-t prompt               # the system prompt the runtime sends
 ```
 
 > The generation target is `-t` / `--target`. `--format` exists, but it
 > selects the format of the CLI's **own report** (json, yaml, table, pretty),
 > so `--format typescript` did nothing at all.
 
-### Prompt styles (`-t prompt` only)
+### The prompt target (`-t prompt`)
 
-```bash
---prompt-style generic  # Default
---prompt-style claude   # XML-tagged
---prompt-style openai   # Imperative Markdown
---prompt-style gemini   # Contextual
-```
-
-> The flag used to be documented as `--provider`, which `pcl gen` never read:
-> `--provider` belongs to `pcl run`, where it names the provider that answers.
-> This one picks a **rendering**, and is spelled accordingly — `provider:` in
-> a persona means where that persona runs (ADR-023).
+`-t prompt` writes **the system prompt the runtime sends, byte for byte** (ADR-045):
+one function builds it for both. There is one prompt and nothing to choose, so
+the four styles (`generic`, `claude`, `openai`, `gemini`) and `--prompt-style`
+are gone; passing `--prompt-style` exits 2. `--persona <name>` writes one
+persona alone; a persona with identity parameters has one prompt per variant,
+and `pcl build -t prompt` writes one file per instance. See the
+[Code Generator API](./api/CODEGEN.md#the-prompt-target).
 
 ---
 
@@ -522,7 +521,6 @@ Source Code (.pcl)
 - Code generation (80% enhanced)
 - JSON/YAML generators (100% complete)
 - TypeScript generator (100% complete)
-- Provider-specific prompts (100% complete)
 - Markdown generator (100% complete)
 
 ### ⚠️ Known Limitations

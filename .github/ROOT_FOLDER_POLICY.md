@@ -20,7 +20,8 @@
 - `package.json` - NPM package configuration
 - `package-lock.json` - NPM lockfile
 - `tsconfig.json` - TypeScript compiler configuration
-- `tsconfig.test.json` - Test TypeScript configuration
+- `tsconfig.tests.json` - Test TypeScript configuration
+- `tsconfig.public-api.json` - Public API surface TypeScript configuration
 - `vitest.config.ts` - Test framework configuration
 - `.gitignore` - Git ignore rules
 - `.editorconfig` - Editor configuration

@@ -1,12 +1,14 @@
 # Migration Guide: Provider System Updates
 
-Guide for upgrading to PCL's enhanced provider system with 8 providers and advanced features.
+Guide for upgrading to PCL's enhanced provider system with 10 providers and advanced features.
 
 ## Overview
 
 **What's New:**
 
-- ✅ 5 new providers (Gemini, DeepSeek, Ollama, Azure, Bedrock)
+- ✅ New providers beyond Anthropic and OpenAI: Gemini, Mistral AI, DeepSeek,
+  Groq, Cohere, Ollama, and — added last, in ADR-051 — Azure OpenAI and AWS
+  Bedrock
 - ✅ Health monitoring with circuit breakers
 - ✅ Automatic fallback chains
 - ✅ Rate limiting with token buckets
@@ -193,9 +195,9 @@ registry.register(
   }),
   {
     rateLimiter: {
-      requestsPerMinute: 60,
-      tokensPerMinute: 100_000,
-      enableQueuing: true,
+      maxRequests: 60,
+      maxTokens: 100_000,
+      queueRequests: true,
     },
   }
 );
@@ -232,7 +234,7 @@ import { GeminiProvider } from '@pcl/sdk';
 
 registry.register(
   new GeminiProvider({
-    apiKey: process.env.GOOGLE_AI_API_KEY!,
+    apiKey: process.env.GOOGLE_API_KEY!,
     defaultModel: 'gemini-1.5-flash', // Fast and cheap
   })
 );
@@ -479,11 +481,11 @@ ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 
 # New providers (optional)
-GOOGLE_AI_API_KEY=AIza...
+GOOGLE_API_KEY=AIza...
 DEEPSEEK_API_KEY=sk-...
 AZURE_OPENAI_API_KEY=...
-AZURE_RESOURCE_NAME=my-resource
-AZURE_DEPLOYMENT_NAME=gpt-4
+AZURE_OPENAI_RESOURCE=my-resource
+AZURE_OPENAI_DEPLOYMENT=gpt-4
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 AWS_REGION=us-east-1
@@ -501,9 +503,9 @@ registry.register(
   }),
   {
     rateLimiter: {
-      requestsPerMinute: 60, // Free tier: 60 RPM
-      tokensPerMinute: 100_000, // Free tier: 100K TPM
-      enableQueuing: true,
+      maxRequests: 60, // Free tier: 60 RPM
+      maxTokens: 100_000, // Free tier: 100K TPM
+      queueRequests: true,
     },
   }
 );
@@ -515,9 +517,9 @@ registry.register(
   }),
   {
     rateLimiter: {
-      requestsPerMinute: 50, // Tier 1: 50 RPM
-      tokensPerMinute: 40_000, // Tier 1: 40K TPM
-      enableQueuing: true,
+      maxRequests: 50, // Tier 1: 50 RPM
+      maxTokens: 40_000, // Tier 1: 40K TPM
+      queueRequests: true,
     },
   }
 );
@@ -635,9 +637,9 @@ console.log('Keys:', {
 // Configure rate limiting
 registry.register(provider, {
   rateLimiter: {
-    requestsPerMinute: 60,
-    tokensPerMinute: 100_000,
-    enableQueuing: true, // Queue instead of failing
+    maxRequests: 60,
+    maxTokens: 100_000,
+    queueRequests: true, // Queue instead of failing
   },
 });
 ```

@@ -34,5 +34,6 @@ A remote MCP **server** over HTTP: it would need the MCP authorization flow (an 
 
 - Never write to stdout from anything reachable by `pcl serve mcp`; the redirect covers `console`, not direct `process.stdout.write`.
 - A tool is only registered with a schema the server can enforce (`assertEnforceableSchema`), and only with a name clients forward to a model (`^[A-Za-z0-9_-]{1,64}$`).
-- The execution tools are offered only when a provider is attached: the runtime otherwise answers with a placeholder that a model would read as the persona's reply. `persona_execute` also refuses that placeholder.
+- The execution tools are offered only when a provider is attached: the runtime otherwise refuses every call (`WorkflowConfigurationError`), and a tool that can only fail is better absent. `persona_execute` also refuses a persona without a provider itself (`NO_PROVIDER`, through `executeEntry`), before activation and before any call.
+- `persona_execute`, `team_execute` and `workflow_run` take `images`: MCP image content `{ type: "image", data, mimeType }`, at most 20, validated by the schema (an array needs `items` and `maxItems`; a closed object refuses undeclared members) and then by the runtime's image validator (ADR-063, ADR-064). A target that cannot be shown images answers `IMAGES_REFUSED`'s fixed sentence, the provider named only in the server log.
 - A capability is announced only when something serves it; `McpMethod` must not grow a member nothing answers or sends.

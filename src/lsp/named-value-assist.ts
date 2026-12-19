@@ -50,8 +50,9 @@ import {
   type DeclarationScope,
   type ScopedNode,
 } from '../compose/scope';
+import { slotSpec, slotTypeText } from '../compose/slot-shape';
 import { expressionToSource } from '../loader/expression-source';
-import type { Span } from '../types';
+import { SLOT_LIMITS, SLOT_SHAPES, type Span } from '../types';
 import {
   nameSites,
   personaNames,
@@ -124,7 +125,30 @@ export function namedValueHover(
   if (site?.declaration.kind === 'ParamDeclaration') {
     return paramHover(program, site.declaration, offset);
   }
+  if (site?.declaration.kind === 'SlotDeclaration') {
+    return slotHover(program, site.declaration);
+  }
   return templateHover(program, offset);
+}
+
+/**
+ * A template slot (ADR-044): its shape, bound and word cap, who fills it,
+ * and what a value can and cannot do — read from its declaration, which a
+ * descendant never changes.
+ */
+function slotHover(
+  program: AST.Program,
+  declaration: AST.SlotDeclaration
+): string {
+  const spec = slotSpec(declaration);
+  const persona = personaAt(program.statements, declaration.span.start.offset);
+  const head = `**slot ${declaration.id.name}**: ${spec === null ? `${declaration.shape.name || '?'} — refused (E_SEMANTIC_156)` : slotTypeText(spec)} \`(template slot)\``;
+  if (spec === null) return head;
+  const words =
+    spec.shape === 'Name'
+      ? `letters, marks and digits in at most ${SLOT_LIMITS.maxNameWords} words, single spaces and . - ' & , between them`
+      : 'A–Z, a–z, 0–9, _ and -';
+  return `${head}\n\nFilled by the host once per agent — runtime.instantiate(${JSON.stringify(persona?.id.name ?? 'Template')}, agent, { ${declaration.id.name}: … }) — and never in the file: ${persona?.id.name ?? 'the persona'} is a template. At most ${spec.max} characters after NFC, ${words}; a control or invisible character is refused, never cleaned.\n\nRead in intent only. A value shapes what an agent says, never what it may do — bounded, not injection-proof.`;
 }
 
 /** The effective persona `persona` folds to, as the analyzer resolves it. */
@@ -242,12 +266,39 @@ function constantHover(
     indexProgramScopes(after.statements)
   ).find((entry) => entry.key === key)?.declaration;
   if (after_?.kind !== 'ConstDeclaration') return null;
+  if (after_.source !== null) return textSourceHover(key, type, after_);
+  if (after_.value === null) return null;
   const written = namedValueTrace(after_.value);
   return `**const ${key}**${type}\n\n= \`${shown(expressionToSource(after_.value))}\`${
     written !== undefined && written.uses.length > 0
       ? `\n\nWritten \`${shown(expressionToSource(written.source))}\``
       : ''
   }`;
+}
+
+/**
+ * `const X from "./x.md"` (ADR-066 D7): the file read, its length and its
+ * digest — never its text, which may be 256 KiB and is a click away.
+ */
+function textSourceHover(
+  key: string,
+  type: string,
+  declaration: AST.ConstDeclaration
+): string {
+  const source = declaration.source!;
+  const head = `**const ${key}**${type} \`from ${JSON.stringify(source.specifier.value)}\``;
+  if (source.file === null || declaration.value?.kind !== 'StringLiteral') {
+    return `${head}\n\nNot read: see the diagnostic on the reference.`;
+  }
+  return `${head}\n\nThe text of \`${source.file}\` — ${declaration.value.value.length} characters, SHA-256 \`${(source.digest ?? '').slice(0, 12)}…\`. Read once when the program loads; an author's text, so it reaches the prompt as an instruction.`;
+}
+
+/** What a constant completion shows: its value, or the file it reads. */
+function constantDetail(declaration: AST.ConstDeclaration): string {
+  if (declaration.source !== null) {
+    return `from ${JSON.stringify(declaration.source.specifier.value)}`;
+  }
+  return shown(safeSource(declaration.value!));
 }
 
 /** Inside a template: the text it folds to where it is written. */
@@ -314,11 +365,17 @@ export function templateCompletions(
               kind: CompletionItemKind.Variable,
               detail: `persona parameter — ${typeText(declaration.type)}`,
             }
-          : {
-              label: name,
-              kind: CompletionItemKind.Constant,
-              detail: `persona constant — ${shown(safeSource(declaration.value))}`,
-            }
+          : declaration.kind === 'SlotDeclaration'
+            ? {
+                label: name,
+                kind: CompletionItemKind.Variable,
+                detail: `template slot — ${declaration.shape.name}, filled by the host`,
+              }
+            : {
+                label: name,
+                kind: CompletionItemKind.Constant,
+                detail: `persona constant — ${constantDetail(declaration)}`,
+              }
       );
     }
   }
@@ -339,7 +396,7 @@ export function templateCompletions(
         items.push({
           label: name,
           kind: CompletionItemKind.Constant,
-          detail: `const — ${shown(safeSource(declaration.value))}`,
+          detail: `const — ${constantDetail(declaration)}`,
         });
       } else if (declaration.kind === 'EnumDeclaration') {
         seen.add(name);
@@ -382,8 +439,9 @@ export function constantTokenSites(program: AST.Program): readonly {
 
 /**
  * Every persona parameter site — its declaration, its reads, a bound `fn`
- * argument, the constant that fixes it, a step's argument name — as a
- * semantic token: a `parameter`, `declaration` where it is declared.
+ * argument, the constant that fixes it, a step's argument name — and every
+ * template slot site (ADR-044), as a semantic token: a `parameter`,
+ * `declaration` where it is declared.
  */
 export function parameterTokenSites(program: AST.Program): readonly {
   readonly span: Span;
@@ -391,7 +449,11 @@ export function parameterTokenSites(program: AST.Program): readonly {
   readonly declares: boolean;
 }[] {
   return nameSites(program)
-    .filter((site) => site.declaration.kind === 'ParamDeclaration')
+    .filter(
+      (site) =>
+        site.declaration.kind === 'ParamDeclaration' ||
+        site.declaration.kind === 'SlotDeclaration'
+    )
     .map((site) => ({
       span: site.span,
       length: site.name.length,
@@ -400,6 +462,28 @@ export function parameterTokenSites(program: AST.Program): readonly {
 }
 
 const IDENT = '[A-Za-z_][A-Za-z0-9_]*';
+/** `slot customer: ` with an optional partial shape (ADR-044). */
+const SLOT_SHAPE = new RegExp(`\\bslot\\s+${IDENT}\\s*:\\s*(?:${IDENT})?$`);
+
+/**
+ * After `slot name: `: the slot shapes (ADR-044 D3), each with a bound to
+ * fill in. Never `String`: a slot is never free text. Null anywhere else.
+ */
+export function slotCompletions(
+  textBeforeCursor: string
+): CompletionItem[] | null {
+  if (!SLOT_SHAPE.test(textBeforeCursor)) return null;
+  return SLOT_SHAPES.map((shape) => ({
+    label: shape,
+    kind: CompletionItemKind.TypeParameter,
+    insertText: `${shape}(max: ${shape === 'Name' ? 48 : 32})`,
+    detail:
+      shape === 'Name'
+        ? `letters, digits, single spaces, . - ' & , — at most ${SLOT_LIMITS.maxNameWords} words`
+        : '[A-Za-z0-9_-] — a code',
+    documentation: `A slot's bound is a whole number of characters from 1 to ${SLOT_LIMITS.maxLength}.`,
+  }));
+}
 const PATH = `${IDENT}(?:::${IDENT})*`;
 /** `param language: Language = ` with an optional partial member. */
 const PARAM_DEFAULT = new RegExp(

@@ -63,7 +63,7 @@ export const response: Response = {
   id: 'resp-1',
   personaId: 'writer-id',
   content: `response ${SECRET}`,
-  confidence: 0.9,
+  confidence: { value: 0.9, source: 'override', basis: 'test' },
   reasoning: SECRET,
   metadata: {
     tokensUsed: 120,
@@ -91,6 +91,7 @@ export const team: TeamState = {
   name: 'Review',
   members: [persona],
   primary: persona,
+  primarySource: 'declared',
   config: {
     mergeMode: 'consensus',
     mergeStrategy: null,
@@ -152,6 +153,13 @@ export function allEvents(): RuntimeEvent[] {
     { type: 'persona:deactivated', persona },
     { type: 'persona:message', persona, message },
     { type: 'persona:response', persona, response },
+    {
+      type: 'persona:provider-failed',
+      persona: 'Analyst',
+      provider: 'anthropic',
+      reason: 'exception',
+      streaming: false,
+    },
     {
       type: 'persona:contract-failed',
       persona,
@@ -228,6 +236,29 @@ export function allEvents(): RuntimeEvent[] {
       reason: 'not-a-member',
     },
     {
+      type: 'persona:instantiated',
+      persona: 'concierge-acme',
+      template: 'Concierge',
+      slots: [{ name: 'customer', digest: 'd'.repeat(64), length: 9 }],
+      instances: [{ instance: 'concierge-acme', promptDigest: 'e'.repeat(64) }],
+      templateDigest: 'f'.repeat(64),
+      signed: false,
+    },
+    {
+      type: 'persona:slot-refused',
+      template: 'Concierge',
+      slot: 'customer',
+      shape: 'Name',
+      reason: 'forbidden-character',
+    },
+    {
+      type: 'persona:retired',
+      persona: 'concierge-acme',
+      template: 'Concierge',
+      instances: 1,
+      abandonedCalls: 0,
+    },
+    {
       type: 'persona:swapped',
       persona: 'Auditor',
       from: 'a'.repeat(64),
@@ -247,6 +278,19 @@ export function allEvents(): RuntimeEvent[] {
       kept: 7,
       estimatedTokens: 6_200,
       window: 8_192,
+    },
+    {
+      // Digests and counters, never an image (ADR-063).
+      type: 'persona:images',
+      persona: 'Auditor',
+      provider: 'anthropic',
+      count: 2,
+      bytes: 48_213,
+      estimatedTokens: 2_258,
+      digests: [
+        'sha256:3333333333333333333333333333333333333333333333333333333333333333',
+        'sha256:4444444444444444444444444444444444444444444444444444444444444444',
+      ],
     },
     {
       // Served, with digests and no values: an exported run record must not
@@ -366,11 +410,43 @@ export function allEvents(): RuntimeEvent[] {
       added: 2,
     },
     {
-      // The key is a digest of the request, never the request (ADR-020 D9).
+      // An entry ordinal, never the request nor a digest of it (ADR-067 C2).
       type: 'persona:cache-hit',
       persona: 'Auditor',
-      key: '6'.repeat(64),
+      entry: 3,
+      match: 'equivalent',
+      rules: ['case', 'politeness'],
       ageMs: 1500,
+    },
+    {
+      // Declared names and numbers only (ADR-067 D2).
+      type: 'persona:outcome',
+      persona: 'Auditor',
+      declared: 'Auditor',
+      outcome: 'fail',
+      provider: 'openai',
+      route: {
+        table: './policies/auditor.json',
+        subject: 'Auditor',
+        key: '*',
+        topic: 'billing',
+      },
+      confidenceBp: null,
+    },
+    {
+      type: 'persona:escalation',
+      persona: 'Auditor',
+      target: 'Senior',
+      outcome: 'escalated',
+      source: 'measured',
+      valueBp: 4_200,
+      thresholdBp: 6_000,
+    },
+    {
+      type: 'team:member-outcome',
+      team: 'Panel',
+      member: 'Auditor',
+      outcome: 'pass',
     },
     {
       type: 'knowledge:shared',
@@ -420,6 +496,7 @@ export function allEvents(): RuntimeEvent[] {
       team,
       responses: [response, response],
       merged: response,
+      durationMs: 42,
     },
     {
       // One debate round (ADR-028 D16): counters only.
@@ -457,6 +534,55 @@ export function allEvents(): RuntimeEvent[] {
       rule: 1,
     },
     {
+      // An experiment's assignment (ADR-067 D6): by experiment and arm,
+      // never the caller nor the point it hashed to.
+      type: 'experiment:assigned',
+      experiment: 'Onboarding',
+      arm: 'treatment',
+      target: 'WelcomeV2',
+    },
+    {
+      type: 'experiment:outcome',
+      experiment: 'Onboarding',
+      arm: 'treatment',
+      outcome: 'pass',
+      tokens: 42,
+    },
+    {
+      // A state machine transition (ADR-054 D8): states and outcome by name,
+      // the action by digests only.
+      type: 'state_machine:transition',
+      machine: 'Review',
+      runId: 'run-sm',
+      from: 'Check',
+      to: 'Done',
+      outcome: 'ok',
+      action: {
+        capability: 'notify',
+        outcome: 'served',
+        errorCode: null,
+        durationMs: 3,
+        argumentsDigest: 'a'.repeat(64),
+        resultDigest: 'b'.repeat(64),
+      },
+      transitions: 2,
+    },
+    {
+      type: 'state_machine:completed',
+      machine: 'Review',
+      runId: 'run-sm',
+      finalState: 'Done',
+      transitions: 2,
+    },
+    {
+      type: 'state_machine:failed',
+      machine: 'Review',
+      runId: 'run-sm',
+      state: 'Check',
+      errorCode: 'STATE_MACHINE_OUTCOME',
+      transitions: 1,
+    },
+    {
       type: 'team:member-failed',
       team,
       member: 'Critic',
@@ -478,6 +604,18 @@ export function allEvents(): RuntimeEvent[] {
     },
     { type: 'workflow:started', workflow: workflow() },
     { type: 'workflow:step', workflow: workflow(), step },
+    {
+      type: 'workflow:resumed',
+      workflow: workflow(),
+      recorded: 2,
+      rerun: ['Writer'],
+    },
+    {
+      type: 'workflow:step-replayed',
+      workflow: workflow(),
+      step: { ...step, status: 'completed', replayed: true },
+      key: 'Release#1',
+    },
     {
       type: 'workflow:completed',
       workflow: workflow({ status: 'completed', fallbackUsed: true }),

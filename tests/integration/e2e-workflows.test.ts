@@ -130,7 +130,11 @@ describe('End-to-End: Persona Workflows', () => {
     expect(response).toBeDefined();
     expect(response.content).toBeTruthy();
     expect(response.personaId).toBe('developer');
-    expect(response.confidence).toBeGreaterThan(0);
+    // MockProvider measures nothing: its declared estimate, labelled (ADR-052).
+    expect(response.confidence).toMatchObject({
+      value: 0.5,
+      source: 'estimate',
+    });
 
     // Deactivate
     persona.deactivate();
@@ -271,22 +275,21 @@ describe('End-to-End: Persona Workflows', () => {
     const chunks: string[] = [];
     const message = createMessage('Stream me a story');
 
-    // `processStream` is declared as an iterator, not an iterable, so it is
-    // stepped explicitly rather than through `for await`.
-    const stream = persona.processStream(message);
-    for (
-      let next = await stream.next();
-      !next.done;
-      next = await stream.next()
-    ) {
-      const { chunk, done, response } = next.value;
+    // `processStream` is an async generator: `for await` both type-checks
+    // (tsconfig.tests.json) and drives it at run time.
+    let final: { done: boolean; content?: string } = { done: false };
+    for await (const { chunk, done, response } of persona.processStream(
+      message
+    )) {
       chunks.push(chunk);
-      if (done && response) {
-        expect(response.content).toBeTruthy();
-      }
+      final = { done, content: response?.content };
     }
 
     expect(chunks.length).toBeGreaterThan(0);
+    // The loop ran to the generator's end: the last piece closes the stream
+    // and carries the full response.
+    expect(final.done).toBe(true);
+    expect(final.content).toBeTruthy();
   });
 
   it('should handle persona event subscriptions', async () => {

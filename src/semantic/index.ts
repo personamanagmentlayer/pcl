@@ -17,6 +17,7 @@ import {
   aralKeyStatus,
   auditDeclarationProblems,
   extractAralEnforcement,
+  fragmentToolRefusal,
   unreadableAppliedKeys,
   isAralDiscriminator,
   isAralSection,
@@ -26,6 +27,7 @@ import {
   describeCapabilityProblem,
   effectiveProperty,
   effectiveProviders,
+  ownContractNames,
   interfacePropertyNames,
   isCapabilityInheritanceProblem,
   isEnsemble,
@@ -37,6 +39,14 @@ import {
   type EffectiveCapability,
   type EffectivePersona,
 } from '../compose/persona-inheritance';
+import {
+  admitsList,
+  iterableSource,
+  iterableType,
+  loopsFedByWorkflowInput,
+  unwrap as unwrapInputType,
+} from './loop-iterable';
+import { inputTypeSource } from '../compose/input-type';
 import {
   desugarCapabilities,
   workflowInputReader,
@@ -55,7 +65,17 @@ import {
   runKey,
   type CapabilityLookups,
 } from '../compose/capability-identity';
-import { hookPayloadMismatch, hookPayloadSignature } from '../compose/hooks';
+import {
+  hookPayloadMismatch,
+  hookPayloadSignature,
+  payloadMismatch,
+  payloadSignature,
+} from '../compose/hooks';
+import {
+  admitsEveryText,
+  analyzeStateMachine,
+  transitionKey,
+} from '../compose/state-machine';
 import {
   boundArgumentProblems,
   classifyParams,
@@ -66,10 +86,30 @@ import {
   type PersonaParamSpace,
 } from '../compose/persona-params';
 import {
+  COMPARABLE_SETTINGS,
+  canonicalField,
+  comparableSetting,
+  constantValueOf,
+  describeComparison,
+  attachmentPath,
+  effectiveValueOf,
+  formatConstant,
+  isVerifiableOperator,
+  judgeComparison,
+  ownComparisonOf,
+  preconditionOf,
+  preconditionProblem,
+  type ComparisonConstraint,
+  type ComparisonOutcome,
+  type ConstantValue,
+} from '../compose/setting-comparisons';
+import {
   analyzeNamedValues,
+  constantValue,
   declarationKindWord,
   namedValueTrace,
   paramOfUse,
+  slotOfUse,
   spanKey as namedValueSpanKey,
   type NameResolution,
   type NameResolver,
@@ -77,6 +117,7 @@ import {
   type NamedValueAnalysis,
   type NamedValueTrace,
   type NamedValueUse,
+  type EffectiveSlot,
 } from '../compose/named-values';
 import {
   REQUIREMENT_FIX,
@@ -88,12 +129,28 @@ import {
   unmetRequirements,
   ungatedWrites,
 } from '../compose/risk';
+import {
+  isPinnedDigest,
+  pinnedTableMismatch,
+  readPinnedTable,
+  routeWord,
+  type PinnedTable,
+  type PinnedTableKind,
+} from '../compose/pinned-table';
+import {
+  composedContract,
+  effectiveProviderNames,
+  escalationProblems,
+  thresholdBasisPoints,
+} from '../compose/confidence-policy';
+import { readExperiment } from '../compose/experiment';
 import { readMergeArguments } from '../compose/merge-arguments';
 import {
   approvalProblemCode,
   approvalStepProblems,
   describeDecider,
   ownApproval,
+  unusedApprovalDefaults,
 } from '../compose/approval';
 import {
   DECIDER_ONLY_FIX,
@@ -106,8 +163,12 @@ import {
   SHARE_KNOWLEDGE_TOOL,
   wideningOf,
 } from '../compose/session-settings';
+import { expandTextSources } from '../compose/text-sources';
+import { findSecrets } from '../verifiers/no-secrets';
+import { readRetrieval, retrievalShapeProblems } from '../compose/retrieval';
 import {
   findImperativeConstructs,
+  imperativeRefusalText,
   isRefusedImperative,
 } from './imperative-surface';
 import {
@@ -155,6 +216,8 @@ const PERSONA_WORD_KEYS: ReadonlySet<string> = new Set([
   'outputFormat',
   'tier',
   'provider',
+  // A bare word is not a model id: E_SEMANTIC_161 names the fix (ADR-048).
+  'model',
   'lock',
   'autonomous',
   'prompt_cache',
@@ -202,12 +265,16 @@ import {
   PROVIDER_WEIGHT_EPSILON,
   OUTPUT_FORMATS,
   PCLError as createError,
+  MODEL_ID_MAX_LENGTH,
+  MODEL_ID_PATTERN,
+  canonicalPersonaProperty,
   PERSONA_PROPERTY_ALIASES,
   PERSONA_PUBLISHED_PROPERTIES,
   PERSONA_REGENERATE_LIMITS,
   PERSONA_SETTING_PROPERTIES,
   PERSONA_TIERS,
   PERSONA_VARIANT_LIMITS,
+  PROMPT_TEXT_LIMITS,
   SKILL_MEMBERS,
   identitySitesText,
   isIdentityProperty,
@@ -218,10 +285,11 @@ import {
   VERIFIER_ID_PATTERN,
   WORKFLOW_ESCALATION_LIMITS,
   WORKFLOW_ITERATION_LIMITS,
-  WORKFLOW_RETRY_LIMITS,
+  RETRY_LIMITS,
   WORKFLOW_STEP_MERGE_MODES,
   WORKFLOW_PROPERTY_NAMES,
   HOOK_ENTITIES,
+  STATE_MACHINE_TRANSITION_PAYLOAD,
   HOOKS_SILENT_WHEN_LOCKED,
   PROHIBITED_RISK_SPELLINGS,
   RISK_SPELLINGS,
@@ -244,6 +312,7 @@ const SINGLETON_WORKFLOW_MEMBERS: Partial<Record<string, string>> = {
   WorkflowGatesDeclaration: 'gates',
   WorkflowOnFailureDeclaration: 'on_failure',
   WorkflowRequestDeclaration: 'request',
+  WorkflowImagesDeclaration: 'images',
 };
 
 /** Operators the runtime condition evaluator implements. */
@@ -765,60 +834,16 @@ export class TypeVariable implements Type {
 export interface ConstraintExpression {
   readonly field: string;
   readonly operator: ComparisonOp;
-  readonly value: any; // Evaluated value
-  readonly valueExpr: AST.Expression; // Original expression
+  /** The bound as written; folded where the check needs its value. */
+  readonly valueExpr: AST.Expression;
   readonly span: Span;
 }
-
-/** A literal value the analyzer can fold at compile time. */
-type ConstantValue = number | string | boolean;
 
 /** One end of the admissible interval of a numerically constrained field. */
 interface RangeLimit {
   readonly value: number;
   readonly inclusive: boolean;
   readonly text: string;
-}
-
-/**
- * Operators the analyzer evaluates at compile time. `matches` is excluded on
- * purpose: evaluating an author-supplied regular expression inside the
- * compiler or the language server would expose them to ReDoS. `in` needs a
- * collection value and is not folded either.
- */
-const STATICALLY_VERIFIABLE_OPERATORS: ReadonlySet<ComparisonOp> =
-  new Set<ComparisonOp>(['==', '!=', '<', '<=', '>', '>=']);
-
-/**
- * Evaluates `declared <operator> bound`. Returns undefined when the operands
- * cannot be compared, so the caller treats the constraint as unverified.
- */
-function evaluateConstraint(
-  declared: ConstantValue,
-  operator: ComparisonOp,
-  bound: ConstantValue
-): boolean | undefined {
-  if (operator === '==') return declared === bound;
-  if (operator === '!=') return declared !== bound;
-  if (typeof declared !== 'number' || typeof bound !== 'number') {
-    return undefined;
-  }
-  switch (operator) {
-    case '<':
-      return declared < bound;
-    case '<=':
-      return declared <= bound;
-    case '>':
-      return declared > bound;
-    case '>=':
-      return declared >= bound;
-    default:
-      return undefined;
-  }
-}
-
-function formatConstant(value: ConstantValue): string {
-  return typeof value === 'string' ? JSON.stringify(value) : String(value);
 }
 
 /** Keeps the more restrictive of two limits on the same side of a range. */
@@ -1318,6 +1343,13 @@ export const SymbolKind = {
 
 export type SymbolKind = (typeof SymbolKind)[keyof typeof SymbolKind];
 
+const PATH_REACHABLE_KINDS: ReadonlySet<SymbolKind> = new Set([
+  SymbolKind.Persona,
+  SymbolKind.Interface,
+  SymbolKind.Capability,
+  SymbolKind.Module,
+]);
+
 export interface Symbol {
   readonly name: string;
   readonly kind: SymbolKind;
@@ -1365,7 +1397,23 @@ export class Scope {
    * `binding` is true for a name an `import` binds: the declaration belongs
    * to the scope of the file that declared it, not to the importer's.
    */
+  /**
+   * Bumped by every definition here. A result derived from bare-name lookups
+   * stays valid while every scope of the chain it was computed from keeps its
+   * generation: a module or alias collected lazily during the check pass can
+   * shadow an outer name.
+   */
+  generation = 0;
+
+  /**
+   * Bumped by every definition, in any scope, of a kind a path (`A::B`) can
+   * reach a persona, an interface or a capability through.
+   */
+  static declarationGeneration = 0;
+
   define(symbol: Symbol, binding = false): void {
+    this.generation++;
+    if (PATH_REACHABLE_KINDS.has(symbol.kind)) Scope.declarationGeneration++;
     this.symbols.set(symbol.name, symbol);
     if (symbol.declaration && !binding) {
       DECLARED_IN.set(symbol.declaration, this);
@@ -1535,6 +1583,17 @@ function spanKey(span: Span): string {
  */
 const DECLARED_IN = new WeakMap<object, Scope>();
 
+/**
+ * The `allowed-tools` each `skill X from "…"` read, across analyzers: an
+ * importer composing it has no resolver for the declaring file's project.
+ */
+const SOURCED_SKILL_TOOLS = new WeakMap<
+  AST.SkillDeclaration,
+  readonly string[]
+>();
+/** The length of the text a `skill X from` read, for the prompt bound (ADR-066 D4). */
+const SOURCED_SKILL_LENGTH = new WeakMap<AST.SkillDeclaration, number>();
+
 /** The analyzer scope a declaration was defined in, if any. */
 export function scopeOfDeclaration(declaration: object): Scope | undefined {
   return DECLARED_IN.get(declaration);
@@ -1646,6 +1705,91 @@ export interface AnalyzerOptions {
    * binding names to nothing.
    */
   imports?: ImportResolver;
+  /**
+   * Reads the SKILL.md a `skill X from "…"` names (ADR-053 D3).
+   *
+   * Injected like `imports`, and for the same reason: analysis stays a pure
+   * function of its input, and the host does the reading. **Absent means
+   * nothing can be read**: a program with no project around it refuses the
+   * reference (`E_SEMANTIC_165`) rather than composing an empty fragment.
+   */
+  skillSources?: SkillSourceResolver;
+  /**
+   * Reads the text a `const X from "./x.md"` names (ADR-066 D3). Injected
+   * like `skillSources`; **absent means nothing can be read**, and every such
+   * constant is refused (`E_SEMANTIC_186`) — a signed, published, installed
+   * or checked artefact has no project to read it from.
+   */
+  textSources?: TextSourceResolver;
+}
+
+/** What a `const X from "…"` resolved to, as the host read it (ADR-066 D3). */
+export interface ResolvedTextSource {
+  /** The reference as written. */
+  readonly specifier: string;
+  /** The file read, relative to the project root, `/`-separated. */
+  readonly file: string;
+  /** The normalized text: UTF-8, no BOM, `\n` line endings. */
+  readonly text: string;
+  /** SHA-256 of `text`, hex. */
+  readonly digest: string;
+  /** Lines of relative Markdown links, which are not followed (D5). */
+  readonly relativeLinkLines: readonly number[];
+}
+
+export type TextSourceResolution =
+  | { readonly ok: true; readonly text: ResolvedTextSource }
+  | {
+      readonly ok: false;
+      readonly code: ErrorCodeType;
+      readonly message: string;
+      readonly suggestion: string;
+    };
+
+/**
+ * What a reference reads a project file as: `text` for `const X from "…"`
+ * (ADR-066, `.md`/`.txt`), `table` for a pinned `table("…", sha256: "…")`
+ * (ADR-067 D1, `.json`) — one channel, two forms, two sets of codes.
+ */
+export type TextReferenceKind = 'text' | 'table';
+
+export interface TextSourceResolver {
+  /** The file `specifier` names, from the file being analysed, read `as`. */
+  resolve(specifier: string, as?: TextReferenceKind): TextSourceResolution;
+}
+
+/** What a `skill X from "…"` resolved to, as the host read it (ADR-053 D4). */
+export interface ResolvedSkillSource {
+  /** The reference as written. */
+  readonly specifier: string;
+  /** The file read, relative to the project root, with `/` separators. */
+  readonly file: string;
+  /** The frontmatter `name`. */
+  readonly name: string;
+  readonly description: string;
+  /** The Markdown body, composed as the fragment's instructions. */
+  readonly instructions: string;
+  /** `allowed-tools`, as the fragment's tools (held to ADR-009 D5). */
+  readonly tools: readonly string[];
+  /**
+   * What the SKILL.md declares that PCL carries and does not apply, one
+   * sentence each — reported as `E_SEMANTIC_168` warnings.
+   */
+  readonly notApplied: readonly string[];
+}
+
+export type SkillSourceResolution =
+  | { readonly ok: true; readonly skill: ResolvedSkillSource }
+  | {
+      readonly ok: false;
+      readonly code: ErrorCodeType;
+      readonly message: string;
+      readonly suggestion: string;
+    };
+
+export interface SkillSourceResolver {
+  /** The SKILL.md `specifier` names, from the file being analysed. */
+  resolve(specifier: string): SkillSourceResolution;
 }
 
 /** A file an `import` resolved to, as its own analysis left it (ADR-037). */
@@ -1923,14 +2067,17 @@ const PERSONA_MEMBER_KEYWORDS: readonly string[] = [
   'approval',
   'memory',
   'share',
+  'retrieval',
   'cache',
   'risk',
 ];
 
 /** The applied spelling of each ADR-020 session setting, as a fix. */
 const PERSONA_SESSION_SETTING_FORMS: Readonly<
-  Record<'memory' | 'share' | 'cache', string>
+  Record<'memory' | 'share' | 'retrieval' | 'cache', string>
 > = {
+  retrieval:
+    'Write a block: retrieval { source: searchDocs  limit: 5 } — it reads source (a declared capability), limit and timeout (ADR-066)',
   memory:
     'Write a block: memory { see: session  dedupe: exact } — it reads see, exclude, dedupe, prioritize, compress, threads and store',
   share:
@@ -1949,9 +2096,90 @@ const TEAM_CLAUSE_OF_KIND: Readonly<
   TeamConflictDeclaration: 'conflict',
   TeamDelegateDeclaration: 'delegate',
   TeamWeightsDeclaration: 'weights',
+  // `weights: table(…)` is the same clause (ADR-067 D5): the two together
+  // are `weights` declared twice.
+  TeamWeightsTableDeclaration: 'weights',
   TeamTopicDeclaration: 'topic',
   TeamTimeoutDeclaration: 'timeout',
+  TeamRetryDeclaration: 'retry',
 };
+
+/**
+ * The merge modes under which `TeamInstance.mergeResponses` never consults the
+ * declared `conflict:` order, each with what the mode does instead — the text
+ * of the `E_SEMANTIC_081` error. Read from the runtime, not assumed:
+ * `preferByConflict`/`resolveConflict` are called by `primary`, `majority`,
+ * `weighted`, `vote`, `dissent`, `compare` and `roundrobin`, and by none of
+ * these. `primary:` itself is read by `mergePrimary` alone, so it is inert
+ * under every mode but `primary`. `tests/semantic/inert-lead-clauses.test.ts`
+ * holds this table against the runtime's behaviour, mode by mode.
+ */
+const MERGE_WITHOUT_CONFLICT_ORDER: ReadonlyMap<string, string> = new Map([
+  ['consensus', 'combines every answer into one, with no winner to pick'],
+  ['append', 'concatenates every answer, with no winner to pick'],
+  [
+    'debate',
+    'presents every position, ordered by members:, never by conflict:',
+  ],
+  ['chain', 'returns the last link of the chain, run in members: order'],
+  [
+    'random',
+    'draws the winner from the answers themselves, keyed by the round',
+  ],
+  [
+    'custom',
+    'hands the answers to the strategy, which is never given the conflict order',
+  ],
+]);
+
+/**
+ * The binding the unbound-constraint warning (`E_SEMANTIC_014`) proposes, built
+ * from a contract this persona declares **and the rule its verifier decides** —
+ * a sentence bound to a contract whose verifier cannot decide it would be the
+ * manufactured guarantee ADR-005 refuses. The two reference verifiers have a
+ * known rule; a host verifier's rule is named by its id, never invented.
+ */
+function constraintBindingExample(
+  contracts: ReadonlyMap<string, AST.PersonaVerifyBinding>
+): string {
+  const entries = [...contracts.entries()];
+  const boundTo = (verifier: string): string | undefined =>
+    entries.find(([, binding]) => binding.verifier.value === verifier)?.[0];
+
+  const secrets = boundTo('output.no-secrets');
+  if (secrets !== undefined) return `"Never reveal a credential" -> ${secrets}`;
+  const tools = boundTo('output.tool-allowlist');
+  if (tools !== undefined)
+    return `"Announce no tool outside the allowlist" -> ${tools}`;
+  const first = entries[0];
+  if (first !== undefined)
+    return `"<the rule '${first[1].verifier.value}' decides>" -> ${first[0]}`;
+  return `"Never reveal a credential" -> secrets, with verify { secrets: "output.no-secrets" }`;
+}
+
+/**
+ * True when a team or workflow body declares at least one retry — the only
+ * condition under which `@onRetry` can fire (ADR-050 D2.6). An invalid count
+ * already has its own `E_SEMANTIC_019`; only a count of 1 or more counts here.
+ */
+function declaresRetry(members: readonly AST.ASTNode[]): boolean {
+  return members.some((member) => {
+    if (
+      member.kind !== 'TeamRetryDeclaration' &&
+      member.kind !== 'WorkflowRetryDeclaration'
+    ) {
+      return false;
+    }
+    const { config } = member as
+      | AST.TeamRetryDeclaration
+      | AST.WorkflowRetryDeclaration;
+    const count = config.kind === 'NumberLiteral' ? config : config.count;
+    return count.value >= 1;
+  });
+}
+
+const TEAM_RETRY_NEAR_MISS =
+  "retry: 2 — retries of one member before the quorum; providers { retries } is the persona's provider chain, and a workflow's retry: replays the whole step";
 
 /** Team property spellings older documents taught, and the clause each meant. */
 const TEAM_PROPERTY_NEAR_MISSES: Readonly<Record<string, string>> = {
@@ -1967,6 +2195,10 @@ const TEAM_PROPERTY_NEAR_MISSES: Readonly<Record<string, string>> = {
   delegates: 'a block: delegate { subject: Member }',
   rounds: 'merge: debate(rounds: 3)',
   config: 'each setting as its own clause at the top of the team body',
+  // ADR-050 D2.4: the three levels of retry are easy to confuse.
+  retries: TEAM_RETRY_NEAR_MISS,
+  max_retries: TEAM_RETRY_NEAR_MISS,
+  retry_count: TEAM_RETRY_NEAR_MISS,
 };
 
 /**
@@ -2008,7 +2240,31 @@ function effectiveCapabilityNames(effective: EffectivePersona): string[] {
   return effective.capabilities.map((capability) => capability.tool);
 }
 
-/** A persona's own property declaration under any of `names`, or null. */
+/**
+ * The effective persona's property for the setting `name`, under either
+ * spelling, with the ancestor that declared it (null for the persona's own).
+ */
+function effectivePropertyEntry(
+  effective: EffectivePersona,
+  name: string
+): {
+  readonly property: AST.PropertyDeclaration;
+  readonly from: string | null;
+} | null {
+  for (const entry of effective.members) {
+    if (entry.member.kind !== 'PropertyDeclaration') continue;
+    const property = entry.member as AST.PropertyDeclaration;
+    if (canonicalPersonaProperty(property.name.name) === name) {
+      return { property, from: entry.from };
+    }
+  }
+  return null;
+}
+
+/**
+ * A persona's own property declaration under any of `names`, or null — under
+ * either spelling of a setting that has two (ADR-048 D1).
+ */
 function personaProperty(
   decl: AST.PersonaDeclaration,
   names: readonly string[]
@@ -2016,7 +2272,9 @@ function personaProperty(
   for (const member of decl.body.members) {
     if (member.kind !== 'PropertyDeclaration') continue;
     const property = member as AST.PropertyDeclaration;
-    if (names.includes(property.name.name)) return property;
+    const name = property.name.name;
+    if (names.includes(name) || names.includes(canonicalPersonaProperty(name)))
+      return property;
   }
   return null;
 }
@@ -2100,52 +2358,79 @@ function stepNamesOf(expr: AST.WorkflowExpression): string[] {
   return [];
 }
 
-/** A rule's constraints, normalised: `null` means "does not constrain it". */
+/**
+ * A rule's constraints, normalised: `null` means "does not constrain it".
+ *
+ * The runtime requires **every** predicate of a rule, a field written twice
+ * included. For `topic` and `priority` two predicates are one: the values
+ * both accept, an intersection. For `tags` they are not — "one of `x`" and
+ * "one of `y`" is no single list — so each predicate is kept as its own
+ * clause, and the rule needs one tag from each.
+ */
 interface RouterRuleShape {
   readonly topic: ReadonlySet<string> | null;
   readonly priority: ReadonlySet<string> | null;
-  readonly tags: ReadonlySet<string> | null;
+  readonly tags: readonly ReadonlySet<string>[] | null;
 }
 
 /**
  * True when every request `b` matches, `a` matches too — so `b` is dead.
  *
- * The three fields read differently, and each reading is the one that is not
- * a trap (ADR-018 D3):
+ * Within a field, a list means *any of* for all three (ADR-018 D3 as amended):
+ * `topic` and `priority` hold **one** value that must be one of those listed,
+ * and `tags` is a **set** that must carry **at least one** of those listed.
  *
- * - `topic` and `priority` hold **one** value, so a list means *any of*.
- *   `a` subsumes `b` when `a` does not constrain the field at all, or when
- *   every value `b` accepts is one `a` accepts.
- * - `tags` is a **set**, so a list means *all of*. A rule requiring fewer
- *   tags matches more messages, so `a` subsumes `b` when `a`'s required tags
- *   are a subset of `b`'s.
+ * Per single-valued field, `a` subsumes `b` when `a` does not constrain the
+ * field at all, or when every value `b` accepts is one `a` accepts.
+ *
+ * For tags, each of `a`'s clauses must be implied by `b`: some clause of `b`
+ * is a subset of it. That is exact. If it holds, a request matching `b`
+ * carries a tag of that clause, which is a tag of `a`'s. If no clause of `b`
+ * fits inside `a`'s clause, picking from each of `b`'s clauses a tag outside
+ * it gives a request `b` matches and `a` does not. With one clause each, it
+ * reads: a rule listing **more** tags matches more requests.
  */
 function subsumesRouterRule(a: RouterRuleShape, b: RouterRuleShape): boolean {
+  const subset = (
+    narrow: ReadonlySet<string>,
+    wide: ReadonlySet<string>
+  ): boolean => {
+    for (const value of narrow) if (!wide.has(value)) return false;
+    return true;
+  };
+
   const anyOf = (
     wide: ReadonlySet<string> | null,
     narrow: ReadonlySet<string> | null
   ): boolean => {
     if (wide === null) return true;
     if (narrow === null) return false;
-    for (const value of narrow) if (!wide.has(value)) return false;
-    return true;
+    return subset(narrow, wide);
   };
 
-  const allOf = (
-    wide: ReadonlySet<string> | null,
-    narrow: ReadonlySet<string> | null
+  const tagClauses = (
+    wide: readonly ReadonlySet<string>[] | null,
+    narrow: readonly ReadonlySet<string>[] | null
   ): boolean => {
     if (wide === null) return true;
     if (narrow === null) return false;
-    for (const tag of wide) if (!narrow.has(tag)) return false;
-    return true;
+    return wide.every((clause) =>
+      narrow.some((candidate) => subset(candidate, clause))
+    );
   };
 
   return (
     anyOf(a.topic, b.topic) &&
     anyOf(a.priority, b.priority) &&
-    allOf(a.tags, b.tags)
+    tagClauses(a.tags, b.tags)
   );
+}
+
+/** What one descendant contributes to an ancestor's `access { }` check. */
+interface DescendantGrant {
+  readonly persona: AST.PersonaDeclaration;
+  readonly capabilities: readonly AST.CapabilityDeclaration[];
+  readonly subject: boolean;
 }
 
 export class SemanticAnalyzer {
@@ -2173,6 +2458,8 @@ export class SemanticAnalyzer {
    * stays as written, and no later position reports it again.
    */
   private readonly refusedValueSpans = new Set<string>();
+  /** Spans of imperative constructs already refused (ADR-025 D2). */
+  private readonly imperativeSpans = new Set<string>();
   /** The fold of this program's named values, for E_SEMANTIC_064 and notes. */
   private namedValues: NamedValueAnalysis | null = null;
   /** Constants read by a descendant's re-fold (`resolveEffectivePersona`). */
@@ -2184,11 +2471,25 @@ export class SemanticAnalyzer {
     readonly persona: AST.PersonaDeclaration;
     readonly param: AST.ParamDeclaration;
   }[] = [];
+  /** Every persona's own slots, for E_SEMANTIC_064 (ADR-044). */
+  private readonly ownSlots: {
+    readonly persona: AST.PersonaDeclaration;
+    readonly slot: AST.SlotDeclaration;
+  }[] = [];
+  /** Each persona's first slot, own or inherited: a template (ADR-044). */
+  private readonly templateSlots = new WeakMap<
+    AST.PersonaDeclaration,
+    EffectiveSlot | null
+  >();
   /** The enums the analysed file declares itself, for a span in this file. */
   private localEnums: ReadonlySet<AST.EnumDeclaration> = new Set();
-  /** What each workflow's `input:` denotes for the run's check (ADR-043 D7). */
+  /**
+   * What each workflow's `input:` — or, asked for, its `output:` — denotes
+   * for the run's check (ADR-043 D7): the reader the runtime loads with.
+   */
   private workflowInput: (
-    workflow: AST.WorkflowDeclaration
+    workflow: AST.WorkflowDeclaration,
+    member?: 'input' | 'output'
   ) => InputTypeReading | null = () => null;
   /** The personas the analysed file exports (E_SEMANTIC_064 spares them). */
   private exportedPersonas: ReadonlySet<AST.PersonaDeclaration> = new Set();
@@ -2243,8 +2544,22 @@ export class SemanticAnalyzer {
   /** Guards the on-demand parent collection against an inheritance cycle. */
   private readonly personasBeingCollected = new Set<string>();
 
+  /**
+   * What `access { }` governs below each ancestor, built once per scope and
+   * symbol generation: rebuilding it for every persona made analysis
+   * quadratic in the number of personas.
+   */
+  private descendantIndex: {
+    scope: Scope;
+    stamp: readonly number[];
+    byAncestor: Map<string, DescendantGrant[]>;
+  } | null = null;
+
   /** Resolves `import` (ADR-037); absent, every import is refused. */
   private readonly imports?: ImportResolver;
+  /** Reads `skill X from "…"` (ADR-053); absent, every one is refused. */
+  private readonly skillSources?: SkillSourceResolver;
+  private readonly textSources?: TextSourceResolver;
   /**
    * The closures of the files imported, merged: one namespace (ADR-037 D7),
    * so a name means one declaration. Consulted only by `followingLookup`.
@@ -2304,6 +2619,8 @@ export class SemanticAnalyzer {
     this.hostResolverIds = options.hostResolverIds ?? [];
     this.approvalDefaultWithinMs = options.approvalDefaultWithinMs;
     this.imports = options.imports;
+    this.skillSources = options.skillSources;
+    this.textSources = options.textSources;
     this.symbolTable = new SymbolTable();
     this.globalScope = this.symbolTable.getGlobalScope();
     this.currentScope = this.globalScope;
@@ -2312,7 +2629,17 @@ export class SemanticAnalyzer {
   /**
    * Analyze a program
    */
-  analyze(program: AST.Program): Result<AnalysisResult, PCLError[]> {
+  analyze(written: AST.Program): Result<AnalysisResult, PCLError[]> {
+    // `const X from "./x.md"` receives its text before anything reads a
+    // value (ADR-066 D1): every check below sees the text as a literal, so a
+    // file can pass nothing a literal written in its place would not.
+    const program = this.readTextSources(written);
+    // ADR-066 Q1: a secret written in a literal would be sent to the provider.
+    // Scanned as written — before files are read and values folded — so the
+    // text of a file (checked by its loader) and a constant read in several
+    // places are each reported once.
+    this.refuseSecretsInLiterals(written);
+
     // Imports before anything else: whether a persona's `fn` overrides depends
     // on what it inherits, and an imported parent or interface is part of that
     // (ADR-040 phase 1, ADR-037 D6).
@@ -2368,12 +2695,16 @@ export class SemanticAnalyzer {
 
     // Third pass: detect circular team references (must be after all teams are checked)
     this.detectAllCircularReferences(folded);
+    // …and workflow composition cycles, over the edges every workflow's
+    // steps recorded in the second pass.
+    this.detectWorkflowCompositionCycles();
 
     // Last: a bare word no position took, and a constant nothing read, once
     // every position has spoken and every persona's re-fold is known.
     this.refuseFreeWordSites();
     this.refuseUnreadConstants();
     this.refuseUnreadParams();
+    this.refuseUnreadSlots();
 
     // Always return Ok with errors and warnings arrays
     // The caller can decide whether to treat errors as fatal
@@ -2701,7 +3032,15 @@ export class SemanticAnalyzer {
           `"${problem.name}" is implemented ${problem.paths.length} times: ${problem.paths.join(', ')}`,
           problem.span,
           ErrorCode.SEMANTIC_FN_CAPABILITY_COLLISION,
-          'Keep one file per capability. Choosing between them by a precedence rule would make which code runs depend on a convention nobody reads'
+          'Keep one file per capability — `pcl run` refuses to load either while both exist. Choosing between them by a precedence rule would make which code runs depend on a convention nobody reads'
+        );
+        return;
+      case 'unresolvable-implementation':
+        this.error(
+          `"${problem.name}" cannot be looked up in this project: ${problem.reason}`,
+          problem.span,
+          ErrorCode.SEMANTIC_CAPABILITY_IMPLEMENTATION_UNRESOLVABLE,
+          '`pcl run` refuses this lookup at load. Rename the capability to an identifier that is not a Windows device name (CON, PRN, AUX, NUL, COM1…, LPT1…), or replace the link with a file inside the implementation folder'
         );
         return;
       case 'no-implementation': {
@@ -2721,7 +3060,7 @@ export class SemanticAnalyzer {
           ErrorCode.SEMANTIC_FN_WITHOUT_IMPLEMENTATION,
           problem.candidates.length > 0
             ? `Create one of: ${problem.candidates.join(', ')}. A \`fn\` promises a file in this project, so a signature with nothing behind it is refused here rather than at load`
-            : `Create ${where(problem.key)}. Checking from outside a project finds nothing, which is why a \`.pcl\` that declares a \`fn\` is verified inside its project`
+            : `Create ${where(problem.key)} in a project — the folder holding a pcl.json (a .pcl/ folder alone is not one). Checking from outside a project finds nothing, which is why a \`.pcl\` that declares a \`fn\` is verified inside its project`
         );
         return;
       }
@@ -2737,21 +3076,16 @@ export class SemanticAnalyzer {
    */
   private refuseImperativeSurface(program: AST.Program): void {
     for (const refusal of findImperativeConstructs(program)) {
-      if (refusal.kind === 'variable') {
-        this.error(
-          `'${refusal.construct}' declares a reassignable variable, and ${refusal.reason}`,
-          refusal.span,
-          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
-          refusal.replacement
-        );
-      } else {
-        this.error(
-          `'${refusal.construct}' is not part of PCL: ${refusal.reason}`,
-          refusal.span,
-          ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
-          refusal.replacement
-        );
-      }
+      this.error(
+        imperativeRefusalText(refusal),
+        refusal.span,
+        ErrorCode.SEMANTIC_IMPERATIVE_CONSTRUCT_REFUSED,
+        refusal.replacement
+      );
+      // Reported once: a persona setting whose value is the refused construct
+      // (`model: xs[0]`) does not refuse it again as a value it would not
+      // apply (E_SEMANTIC_021, E_SEMANTIC_161) — `checkRuntimePersonaProperty`.
+      this.imperativeSpans.add(spanKey(refusal.span));
     }
   }
 
@@ -2933,7 +3267,9 @@ export class SemanticAnalyzer {
       this.error(
         problem.message,
         at,
-        ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
+        problem.kind === 'slot'
+          ? ErrorCode.SEMANTIC_SLOT_READ_OUTSIDE_IDENTITY
+          : ErrorCode.SEMANTIC_PARAM_ARGUMENT_MISMATCH,
         problem.suggestion
       );
     }
@@ -3049,6 +3385,116 @@ export class SemanticAnalyzer {
     }
   }
 
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                       Template slots (ADR-044)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A persona's slots, on its effective persona: a slot in a `critical`
+   * persona is refused (E_SEMANTIC_158, D10) — that level signs the exact
+   * prompt, and a host value is not in the signed file — and its own slots
+   * are kept for E_SEMANTIC_064.
+   */
+  private checkSlots(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    for (const slot of effective.slots) {
+      if (slot.from === null) {
+        this.ownSlots.push({ persona: decl, slot: slot.declaration });
+      }
+    }
+    if (effective.slots.length === 0 || effective.risk?.level !== 'critical') {
+      return;
+    }
+    const own = effective.slots.filter((slot) => slot.from === null);
+    const sites =
+      own.length > 0
+        ? own.map((slot) => ({
+            span: slot.declaration.id.span,
+            what: `slot '${slot.name}'`,
+          }))
+        : [
+            {
+              span: decl.extends?.span ?? decl.id.span,
+              what: `slot '${effective.slots[0]!.name}', inherited from ${effective.slots[0]!.from ?? decl.id.name}`,
+            },
+          ];
+    for (const site of sites) {
+      this.error(
+        `Persona ${decl.id.name} runs at risk level critical and declares ${site.what}: a critical persona's prompt is the one its signed file states, and a host value is not in the file`,
+        site.span,
+        ErrorCode.SEMANTIC_SLOT_IN_CRITICAL,
+        "Write the value into the intent: a critical persona's prompt must be in the signed file — one persona per customer, each signed. A template runs at most at risk high"
+      );
+    }
+  }
+
+  /**
+   * `E_SEMANTIC_064` for a slot nothing reads (ADR-044 D2): no intent of its
+   * persona, nor of a persona extending it in this program, reads it. A slot
+   * of an exported persona is never reported — a descendant elsewhere may.
+   */
+  private refuseUnreadSlots(): void {
+    for (const { persona, slot } of this.ownSlots) {
+      if (
+        this.namedValues?.usedSlots.has(slot) === true ||
+        this.exportedPersonas.has(persona)
+      ) {
+        continue;
+      }
+      this.error(
+        `Slot '${persona.id.name}.${slot.id.name}' is never read: no intent of ${persona.id.name}, nor of a persona that extends it, reads it`,
+        slot.id.span,
+        ErrorCode.SEMANTIC_VARIABLE_WITHOUT_CONSUMER,
+        `Read it — intent: \`… \${${slot.id.name}} …\` — or remove it: every agent would have to give a value nothing uses`
+      );
+    }
+  }
+
+  /** The first slot of a persona, own or inherited — a template — or null. */
+  private templateSlot(
+    declaration: AST.PersonaDeclaration
+  ): EffectiveSlot | null {
+    if (this.templateSlots.has(declaration)) {
+      return this.templateSlots.get(declaration)!;
+    }
+    const slot =
+      resolveEffectivePersona(declaration, this.inheritanceLookups())
+        .slots[0] ?? null;
+    this.templateSlots.set(declaration, slot);
+    return slot;
+  }
+
+  /**
+   * E_SEMANTIC_157 when `declaration` is a template named where the file
+   * designates an agent (ADR-044 D2): the host creates agents from a
+   * template at run time, and the file cannot name one. True when refused.
+   */
+  private refuseTemplateAsAgent(
+    declaration: unknown,
+    name: string,
+    span: Span,
+    where: string
+  ): boolean {
+    if (
+      typeof declaration !== 'object' ||
+      declaration === null ||
+      (declaration as { kind?: unknown }).kind !== 'PersonaDeclaration'
+    ) {
+      return false;
+    }
+    const slot = this.templateSlot(declaration as AST.PersonaDeclaration);
+    if (slot === null) return false;
+    this.error(
+      `${name} is a template — it ${slot.from === null ? 'declares' : `inherits from ${slot.from}`} slot '${slot.name}' — and ${where}, where only an agent the file declares may be named: the host creates agents from a template at run time`,
+      span,
+      ErrorCode.SEMANTIC_TEMPLATE_AS_AGENT,
+      `The host creates agents from a template: name a declared persona here. A persona with the value written in its intent — persona ${name}Acme { intent: "…" } — is one the file can name`
+    );
+    return true;
+  }
+
   /**
    * The arguments of a persona step (ADR-043 D7, E_SEMANTIC_153): each names
    * an open parameter once, with a member of its enum or an `input.<field>`
@@ -3126,14 +3572,29 @@ export class SemanticAnalyzer {
    * against (ADR-043 D7). The run checks its input before step 1 — every
    * field, not only those that feed a parameter — so the type must be one
    * the check carries.
+   *
+   * `output:` is held to the same rule, read by the same reader: the run
+   * checks its result against it after the last step, and `Runtime.load`
+   * refuses an output type no value can be checked against — refused here
+   * too, so `pcl check` says what a load would.
    */
-  private checkWorkflowInputType(decl: AST.WorkflowDeclaration): void {
-    const reading = this.workflowInput(decl);
+  private checkWorkflowInputType(
+    decl: AST.WorkflowDeclaration,
+    member: 'input' | 'output' = 'input'
+  ): void {
+    const reading = this.workflowInput(decl, member);
     // Reported where it is written already (E_TYPE_002, a parse refusal).
     if (reading === null || reading.ok || reading.reported) return;
+    const kind =
+      member === 'input'
+        ? 'WorkflowInputDeclaration'
+        : 'WorkflowOutputDeclaration';
     const declared = decl.body.members.find(
-      (member): member is AST.WorkflowInputDeclaration =>
-        member.kind === 'WorkflowInputDeclaration'
+      (
+        candidate
+      ): candidate is
+        | AST.WorkflowInputDeclaration
+        | AST.WorkflowOutputDeclaration => candidate.kind === kind
     )!;
     this.error(
       reading.message,
@@ -3493,9 +3954,11 @@ export class SemanticAnalyzer {
       name,
       kind: SymbolKind.Constant,
       // A value the fold refused stays as written: it is not typed again.
-      type: this.isRefusedValueSite(decl.value.span)
+      type: this.isRefusedValueSite(constantValue(decl).span)
         ? BuiltinTypes.Any
-        : CONSTANT_TYPES.widenType(this.inferExpressionType(decl.value)),
+        : CONSTANT_TYPES.widenType(
+            this.inferExpressionType(constantValue(decl))
+          ),
       declaration: decl,
       span: decl.span,
       exported: this.hasModifier(decl.modifiers, 'pub'),
@@ -3503,15 +3966,82 @@ export class SemanticAnalyzer {
     });
   }
 
+  /**
+   * Every `const … from` with its text, through the host's resolver; what
+   * cannot be read is reported where it is written (E_SEMANTIC_186–189). A
+   * refused one keeps a stand-in text in **this analysis only** — the error
+   * already stops every consumer, and an empty value would only cascade.
+   */
+  private readTextSources(program: AST.Program): AST.Program {
+    const expanded = expandTextSources(program, this.textSources);
+    for (const problem of expanded.problems) {
+      if (problem.severity === 'warning') {
+        this.warning(
+          problem.message,
+          problem.span,
+          problem.code,
+          problem.suggestion
+        );
+      } else {
+        this.error(
+          problem.message,
+          problem.span,
+          problem.code,
+          problem.suggestion
+        );
+      }
+    }
+    if (!expanded.any) return expanded.program;
+    return withStandInTexts(expanded.program);
+  }
+
+  private refuseSecretsInLiterals(program: AST.Program): void {
+    const visit = (node: unknown): void => {
+      if (typeof node !== 'object' || node === null) return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item);
+        return;
+      }
+      const record = node as {
+        readonly kind?: unknown;
+        readonly value?: unknown;
+        readonly span?: Span;
+      };
+      if (
+        typeof record.kind === 'string' &&
+        SECRET_SCANNED_KINDS.has(record.kind) &&
+        typeof record.value === 'string'
+      ) {
+        const found = findSecrets(record.value)[0];
+        if (found !== undefined) {
+          this.error(
+            `This text holds what looks like a secret (${found.rule})`,
+            record.span,
+            ErrorCode.SEMANTIC_SECRET_IN_SOURCE,
+            'Remove it: a prompt is sent to the model provider, and a system prompt can be disclosed. A credential belongs to the host (an environment variable, a secrets manager), never to a persona'
+          );
+        }
+        return;
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'span') continue;
+        visit(value);
+      }
+    };
+    visit(program.statements);
+  }
+
   /** `const X: T = …` — the folded value has the declared type (E_TYPE_001). */
   private checkConstantType(decl: AST.ConstDeclaration): void {
-    if (decl.type === null || this.isRefusedValueSite(decl.value.span)) return;
+    if (decl.type === null) return;
+    const value = constantValue(decl);
+    if (this.isRefusedValueSite(value.span)) return;
     const declared = this.resolveTypeNode(decl.type);
-    const actual = this.inferExpressionType(decl.value);
+    const actual = this.inferExpressionType(value);
     if (actual.isAssignableTo(declared)) return;
     this.error(
       `Constant '${decl.id.name}' is declared ${declared.toString()}, and its value is ${actual.toString()}`,
-      decl.value.span,
+      value.span,
       ErrorCode.TYPE_MISMATCH,
       `Write a value of type ${declared.toString()}, or change the declared type. PCL converts nothing: "3" is not 3, and 3.14 is not an Int`
     );
@@ -3529,9 +4059,15 @@ export class SemanticAnalyzer {
    * constant, so a name left here names nothing.
    */
   private refuseFreeWordSites(): void {
+    // A "would not be applied" refusal (E_SEMANTIC_021) says less than the
+    // free-word one, which names the fix: it is replaced, not kept beside it.
     const spoken = new Set(
       this.errors
-        .filter((error) => error.span !== undefined)
+        .filter(
+          (error) =>
+            error.span !== undefined &&
+            error.code !== ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED
+        )
         .map((error) => spanKey(error.span!))
     );
     for (const site of this.freeWordSites) {
@@ -3555,6 +4091,12 @@ export class SemanticAnalyzer {
         this.warnings = this.warnings.filter(
           (warning) =>
             warning.span === undefined || spanKey(warning.span) !== at
+        );
+        this.errors = this.errors.filter(
+          (error) =>
+            error.code !== ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED ||
+            error.span === undefined ||
+            spanKey(error.span) !== at
         );
         this.error(
           `'${name}' is not a value: no constant or enum member '${name}' is visible here, and '${key}' reads no bare word`,
@@ -3716,7 +4258,7 @@ export class SemanticAnalyzer {
       .map((use) =>
         use.from === null
           ? `constant ${use.key}`
-          : `${use.from}'s ${paramOfUse(use) === null ? 'constant' : 'parameter'} ${use.name}`
+          : `${use.from}'s ${paramOfUse(use) !== null ? 'parameter' : slotOfUse(use) !== null ? 'slot' : 'constant'} ${use.name}`
       );
     return names.length === 0 ? null : `folded from ${names.join(', ')}`;
   }
@@ -3769,6 +4311,12 @@ export class SemanticAnalyzer {
         break;
       case 'RouterDeclaration':
         this.collectRouter(stmt as AST.RouterDeclaration);
+        break;
+      case 'ExperimentDeclaration':
+        this.collectExperiment(stmt as AST.ExperimentDeclaration);
+        break;
+      case 'StateMachineDeclaration':
+        this.collectStateMachine(stmt as AST.StateMachineDeclaration);
         break;
       case 'ImportDeclaration':
         if (!this.collectedImports.has(stmt as AST.ImportDeclaration)) {
@@ -3841,7 +4389,6 @@ export class SemanticAnalyzer {
             exprConstraints.push({
               field: item.field.name,
               operator: item.op,
-              value: null, // Will be evaluated during validation
               valueExpr: item.value,
               span: item.span,
             });
@@ -3850,7 +4397,7 @@ export class SemanticAnalyzer {
       } else if (member.kind === 'PropertyDeclaration') {
         const prop = member as AST.PropertyDeclaration;
         if (
-          prop.name.name === 'intent' &&
+          canonicalPersonaProperty(prop.name.name) === 'intent' &&
           prop.initializer?.kind === 'StringLiteral'
         ) {
           intent = (prop.initializer as AST.StringLiteral).value;
@@ -3958,8 +4505,11 @@ export class SemanticAnalyzer {
       this.checkPropertyWithoutValue(prop);
       return;
     }
+    if (this.imperativeSpans.has(spanKey(value.span))) return;
 
-    switch (name) {
+    // On the canonical spelling: `instructions` is checked as `intent`,
+    // `maxTokens` as `max_tokens` (ADR-048 D1). Messages name what was written.
+    switch (canonicalPersonaProperty(name)) {
       case 'tier': {
         const tier =
           value?.kind === 'Identifier' ? (value as AST.Identifier).name : null;
@@ -3983,17 +4533,21 @@ export class SemanticAnalyzer {
           );
         }
         return;
+      // A value the runtime would not apply is an error, never a warning
+      // followed by a silent drop (ADR-048 D6): `temperature: 0.1 + 0.1` ran
+      // with the default 0.7, measured. The runtime reads a number literal
+      // only (`settingNumber`); a constant folds to one before this check.
       case 'temperature': {
         const temperature =
           value?.kind === 'NumberLiteral'
             ? (value as AST.NumberLiteral).value
             : null;
         if (temperature === null) {
-          this.warning(
-            `'temperature' is applied only when it is a number literal`,
+          this.error(
+            `'temperature' is applied only when it is a number — this value would be dropped and the default used`,
             value?.span ?? prop.span,
             ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-            `Write a literal such as "temperature: 0.2"`
+            `Write a number such as "temperature: 0.2", or a constant that holds one (const T = 0.2); arithmetic is not evaluated`
           );
         } else if (temperature < 0 || temperature > 2) {
           this.error(
@@ -4004,18 +4558,17 @@ export class SemanticAnalyzer {
         }
         return;
       }
-      case 'max_tokens':
-      case 'maxTokens': {
+      case 'max_tokens': {
         const maxTokens =
           value?.kind === 'NumberLiteral'
             ? (value as AST.NumberLiteral).value
             : null;
         if (maxTokens === null) {
-          this.warning(
-            `'${name}' is applied only when it is an integer literal`,
+          this.error(
+            `'${name}' is applied only when it is an integer — this value would be dropped and the default used`,
             value?.span ?? prop.span,
             ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-            `Write a literal such as "${name}: 4096"`
+            `Write an integer such as "${name}: 4096", or a constant that holds one (const N = 4096); arithmetic is not evaluated`
           );
         } else if (!Number.isInteger(maxTokens) || maxTokens < 1) {
           this.error(
@@ -4044,18 +4597,22 @@ export class SemanticAnalyzer {
         this.checkEnumProperty(prop, CONTEXT_SIZES, 'context', 'error');
         return;
       case 'output_format':
-      case 'outputFormat':
         this.checkEnumProperty(prop, OUTPUT_FORMATS, 'output_format', 'error');
         return;
+      // `intent` and its second spelling `instructions` (ADR-048 D1). A
+      // template or a constant folds to a string before this check.
       case 'intent':
         if (value.kind !== 'StringLiteral') {
-          this.warning(
-            `'intent' is applied only when it is a string literal`,
+          this.error(
+            `'${name}' is applied only when it is a string — this value would be dropped from the prompt`,
             value.span,
             ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-            `Write the intent inline, e.g. intent: "Review a patch for security"`
+            `Write the text inline, e.g. ${name}: "Review a patch for security", or a template that reads constants: ${name}: \`Act as \${ROLE}\``
           );
         }
+        return;
+      case 'model':
+        this.checkModelId(prop, value);
         return;
 
       // `provider:` **is** applied since ADR-023: it is the one-source case of
@@ -4063,13 +4620,18 @@ export class SemanticAnalyzer {
       // same chain. Only the shape of the value is checked here; whether the
       // host registered that key is a load-time refusal, like every other
       // provider name (ADR-011 D2).
+      //
+      // A value that names no provider was a warning and then dropped — the
+      // persona ran on the default provider. It is an error (ADR-048 D6).
+      // `provider: ["a", "b"]` lands here: a list is not accepted in this
+      // version (ADR-048 D3 is deferred), so the fix names the block.
       case 'provider':
         if (providerPropertyName(prop) === null) {
-          this.warning(
-            `'provider' is applied only when it names a provider`,
+          this.error(
+            `'provider' is applied only when it names one provider — this value would be dropped and the default provider used`,
             value?.span ?? prop.span,
             ErrorCode.SEMANTIC_PROPERTY_NOT_APPLIED,
-            `Write the host's registry key, e.g. "provider: anthropic" or provider: "azure-openai"; for several providers use a providers { } block`
+            `Write the host's registry key, e.g. "provider: anthropic" or provider: "azure-openai"; for several providers write a block, providers { anthropic  openai }`
           );
         }
         return;
@@ -4078,6 +4640,60 @@ export class SemanticAnalyzer {
       // interfaces it implements are known (`checkPersonaPropertyNames`).
       default:
         return;
+    }
+  }
+
+  /**
+   * `E_SEMANTIC_161` (ADR-048 D2): `model:` is a string known at compile
+   * time — a literal, or a constant or template that folds to one — of the
+   * form {@link MODEL_ID_PATTERN}, at most {@link MODEL_ID_MAX_LENGTH}
+   * characters. Whether the provider serves it is decided at load, by the
+   * provider's ownership of the id; only the form is decidable here.
+   */
+  private checkModelId(
+    prop: AST.PropertyDeclaration,
+    value: AST.Expression
+  ): void {
+    const fix = `Write the id the provider documents, e.g. model: "claude-sonnet-4-5"; a class the host maps to a model is tier: deep`;
+    if (value.kind !== 'StringLiteral') {
+      const written =
+        value.kind === 'Identifier' ? ` — ${value.name} is a bare word` : '';
+      this.error(
+        `'model' is a quoted model id known at compile time${written}`,
+        value.span,
+        ErrorCode.SEMANTIC_MODEL_ID_MALFORMED,
+        value.kind === 'Identifier'
+          ? `Quote it — model: "${value.name}" — or read a constant that holds the id. ${fix}`
+          : fix
+      );
+      return;
+    }
+    const id = value.value;
+    if (id.length === 0) {
+      this.error(
+        `'model' is empty: there is no model to pin`,
+        value.span,
+        ErrorCode.SEMANTIC_MODEL_ID_MALFORMED,
+        `${fix}; or remove model: to run on the provider's default model`
+      );
+      return;
+    }
+    if (id.length > MODEL_ID_MAX_LENGTH) {
+      this.error(
+        `'model' is ${id.length} characters long; a model id is at most ${MODEL_ID_MAX_LENGTH}`,
+        value.span,
+        ErrorCode.SEMANTIC_MODEL_ID_MALFORMED,
+        fix
+      );
+      return;
+    }
+    if (!MODEL_ID_PATTERN.test(id)) {
+      this.error(
+        `'model' is not a model id: it starts with a letter or a digit, then holds only letters, digits and . _ : / @ - (no space, quote or line break)`,
+        value.span,
+        ErrorCode.SEMANTIC_MODEL_ID_MALFORMED,
+        fix
+      );
     }
   }
 
@@ -5207,6 +5823,12 @@ export class SemanticAnalyzer {
       case 'RouterDeclaration':
         this.checkRouter(stmt as AST.RouterDeclaration);
         break;
+      case 'ExperimentDeclaration':
+        this.checkExperiment(stmt as AST.ExperimentDeclaration);
+        break;
+      case 'StateMachineDeclaration':
+        this.checkStateMachine(stmt as AST.StateMachineDeclaration);
+        break;
       case 'SkillDeclaration':
         this.checkSkillMembers(stmt as AST.SkillDeclaration);
         break;
@@ -5397,12 +6019,15 @@ export class SemanticAnalyzer {
       details.push(`${name} (${unhonoured.join(', ')}): ${entry.note}`);
     }
 
-    if (details.length === 0) return;
+    // A warning is owed only when a declared key is carried and nothing
+    // honours it. When every declared key is applied there is nothing to fix,
+    // and a warning saying so fired on every valid ARAL persona: noise that
+    // trains a reader to ignore this code when it does report a carried
+    // section. The per-key notes for applied keys still ride along in the
+    // details of a real report, where they qualify what is and is not honoured.
+    if (carried.length === 0) return;
 
-    const headline =
-      carried.length > 0
-        ? `${carried.length} ARAL section(s) are carried but not honoured by PCL: ${carried.join(', ')}`
-        : 'Every ARAL section this persona declares is honoured by PCL';
+    const headline = `${carried.length} ARAL section(s) are carried but not honoured by PCL: ${carried.join(', ')}`;
 
     this.warning(
       headline,
@@ -5552,6 +6177,16 @@ export class SemanticAnalyzer {
 
       const declaration = symbol.declaration;
       if (declaration?.kind !== 'SkillDeclaration') continue;
+      this.checkFragmentTools(
+        decl,
+        effective,
+        entry.from === null
+          ? fragment.span
+          : (decl.extends?.span ?? decl.id.span),
+        name,
+        declaration as AST.SkillDeclaration,
+        entry.from
+      );
 
       for (const member of (declaration as AST.SkillDeclaration).body.members) {
         if (member.kind !== 'PersonaVerifyDeclaration') continue;
@@ -5584,6 +6219,56 @@ export class SemanticAnalyzer {
     return bound;
   }
 
+  /**
+   * A composed fragment never widens the persona's tool policy (ADR-009 D5):
+   * decided here, with the predicate `Runtime.load` applies, so `pcl check`
+   * refuses what loading would. An inherited fragment is held to the child's
+   * policy, and reported on its `extends`.
+   */
+  private checkFragmentTools(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    span: Span,
+    skillName: string,
+    skill: AST.SkillDeclaration,
+    requiredBy: string | null
+  ): void {
+    const tools = this.fragmentTools(skill);
+    if (tools === null) return;
+    const refusal = fragmentToolRefusal(
+      effective.enforcement.toolPolicy,
+      tools
+    );
+    if (refusal === null) return;
+    const via = requiredBy === null ? '' : ` (inherited from '${requiredBy}')`;
+    this.error(
+      `Persona "${decl.id.name}" cannot compose "${skillName}"${via}: the fragment declares tool "${refusal.tool}", which the persona's tool policy ${refusal.denied ? 'denies' : 'does not allow'}`,
+      span,
+      ErrorCode.SEMANTIC_FRAGMENT_TOOL_OUTSIDE_POLICY,
+      `Composition never widens a tool policy: allow "${refusal.tool}" in the tools of '${decl.id.name}' if it should have it, or drop ${skillName} from requires(...) (ADR-009 D5)`
+    );
+  }
+
+  /**
+   * The tools a skill fragment declares, or null when a `from` reference was
+   * not read — already refused where it is written (E_SEMANTIC_165/166/167).
+   */
+  private fragmentTools(skill: AST.SkillDeclaration): readonly string[] | null {
+    const source = skill.source;
+    if (source && source.file === null) {
+      const known = SOURCED_SKILL_TOOLS.get(skill);
+      if (known !== undefined) return known;
+      if (this.isForeign(skill) || !this.skillSources) return null;
+      const resolution = this.skillSources.resolve(source.specifier.value);
+      return resolution.ok ? resolution.skill.tools : null;
+    }
+    return skill.body.members.flatMap((member) =>
+      member.kind === 'SkillToolsDeclaration'
+        ? member.tools.map((tool) => tool.value)
+        : []
+    );
+  }
+
   private checkPersona(decl: AST.PersonaDeclaration): void {
     // What the persona effectively is, resolved once and shared by every check
     // below (ADR-010 D7). The runtime and the four targets call the same
@@ -5595,18 +6280,24 @@ export class SemanticAnalyzer {
       if (member.kind === 'ConstDeclaration') this.checkConstantType(member);
     }
     this.checkParams(decl, effective);
+    this.checkSlots(decl, effective);
 
     const bound = this.checkRequiredSkills(decl, effective);
+    this.checkSkillPreconditionsOnHost(decl, effective);
     this.checkInheritedContracts(decl, effective, bound);
     this.checkDeclaredInterfaces(decl, effective, bound);
     this.checkAralManifest(decl);
     this.checkPersonaContract(decl, effective);
     this.checkProviders(decl, effective);
+    this.checkModelChoice(decl, effective);
     this.checkCapabilities(decl, effective);
     this.checkAccess(decl, effective);
     this.checkLock(decl, effective);
     this.checkApproval(decl, effective);
     this.checkSessionSettings(decl, effective);
+    this.checkConfidencePolicies(decl, effective);
+    this.checkRetrieval(decl, effective);
+    this.checkPromptTextSize(decl, effective);
     this.checkHooks(
       'persona',
       decl.id.name,
@@ -5626,7 +6317,7 @@ export class SemanticAnalyzer {
     // Validate constraints
     const symbol = this.currentScope.lookup(decl.id.name);
     if (symbol?.type instanceof PersonaType) {
-      this.validateConstraints(decl, symbol.type);
+      this.validateConstraints(decl, symbol.type, effective);
     }
   }
 
@@ -5655,9 +6346,7 @@ export class SemanticAnalyzer {
       if (member.kind !== 'PropertyDeclaration') continue;
       const prop = member as AST.PropertyDeclaration;
       const name = prop.name.name;
-      const setting = Object.hasOwn(PERSONA_PROPERTY_ALIASES, name)
-        ? PERSONA_PROPERTY_ALIASES[name]!
-        : name;
+      const setting = canonicalPersonaProperty(name);
 
       const first = seen.get(setting);
       // Two locks have their own refusal, which says what a lock is
@@ -5721,17 +6410,14 @@ export class SemanticAnalyzer {
     // Refused by name: what its value holds is not reported a second time.
     this.unknownProperties.add(prop);
 
-    // Three names a reader would expect to work, each with its own fix.
-    if (name === 'model') {
-      this.error(
-        `${where}, which nothing reads: the host maps a model class to a concrete model`,
-        prop.name.span,
-        ErrorCode.SEMANTIC_UNKNOWN_PERSONA_PROPERTY,
-        `Declare the model class instead, e.g. "tier: deep", and map tiers with createRuntime({ tierModels }); to choose the provider, write "provider: anthropic"`
-      );
-      return;
-    }
-    if (name === 'memory' || name === 'share' || name === 'cache') {
+    // Names a reader would expect to work, each with its own fix. (`model`
+    // left this list with ADR-048: it is a setting the runtime applies.)
+    if (
+      name === 'memory' ||
+      name === 'share' ||
+      name === 'retrieval' ||
+      name === 'cache'
+    ) {
       this.error(
         `${where} as a value; it is applied only in its ${name === 'cache' ? 'call' : 'block'} form`,
         prop.name.span,
@@ -5781,6 +6467,7 @@ export class SemanticAnalyzer {
    * run time.
    */
   private checkSkillMembers(decl: AST.SkillDeclaration): void {
+    if (decl.source) this.checkSkillSource(decl, decl.source);
     const seen = new Set<string>();
     for (const member of decl.body.members) {
       if (
@@ -5810,6 +6497,49 @@ export class SemanticAnalyzer {
       if (member.kind === 'PropertyDeclaration') {
         this.checkSkillDescription(decl, member);
       }
+    }
+    this.checkSkillPreconditions(decl);
+  }
+
+  /**
+   * `skill X from "…"` (ADR-053 D3, D4): the host reads the SKILL.md and says
+   * what it found; a reference nothing can read is refused here, with its
+   * span, never left to compose as an empty fragment. What the SKILL.md
+   * declares and PCL does not apply is said (`E_SEMANTIC_168`).
+   */
+  private checkSkillSource(
+    decl: AST.SkillDeclaration,
+    source: AST.SkillSource
+  ): void {
+    const specifier = source.specifier.value;
+    if (!this.skillSources) {
+      this.error(
+        `skill ${decl.id.name} reads "${specifier}", and this program has no project to read it from`,
+        source.specifier.span,
+        ErrorCode.SEMANTIC_SKILL_SOURCE_UNRESOLVED,
+        'A SKILL.md is read from the project the file sits in. Check or run the file from its project (pcl check, pcl run); a program sent over HTTP, published to a registry or signed cannot read one'
+      );
+      return;
+    }
+    const resolution = this.skillSources.resolve(specifier);
+    if (!resolution.ok) {
+      this.error(
+        resolution.message,
+        source.specifier.span,
+        resolution.code,
+        resolution.suggestion
+      );
+      return;
+    }
+    SOURCED_SKILL_TOOLS.set(decl, resolution.skill.tools);
+    SOURCED_SKILL_LENGTH.set(decl, resolution.skill.instructions.length);
+    for (const note of resolution.skill.notApplied) {
+      this.warning(
+        `skill ${decl.id.name} (${resolution.skill.file}): ${note}`,
+        source.specifier.span,
+        ErrorCode.SEMANTIC_SKILL_SOURCE_NOT_APPLIED,
+        'Only the SKILL.md text and its allowed-tools are composed (ADR-053 D4)'
+      );
     }
   }
 
@@ -5871,6 +6601,131 @@ export class SemanticAnalyzer {
    * that costs reproducibility or keeps judgements unencrypted, and a refusal
    * for a child that widens what its parent sees or shares (ADR-010 D5).
    */
+  /**
+   * `on_low_confidence: escalate(…)` and `calibration: table(…)` (ADR-067
+   * D10, D11). Judged where each is written: a declaration inherited as
+   * written was judged at its writer.
+   */
+  private checkConfidencePolicies(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const calibration = decl.body.members.find(
+      (m): m is AST.PersonaCalibrationDeclaration =>
+        m.kind === 'PersonaCalibrationDeclaration'
+    );
+    if (calibration !== undefined) {
+      // The providers that may stamp a measurement: the effective ones.
+      this.pinnedTable(calibration.table, 'calibration', {
+        subject: decl.id.name,
+        names: effectiveProviderNames(effective),
+      });
+    }
+
+    // Read on the effective persona (security review C1): an escalation is
+    // inherited, and the runtime applies the inherited one — so the rule
+    // holds a child to it as much as its writer.
+    const inherited = effective.members.find(
+      (entry) => entry.member.kind === 'PersonaLowConfidenceDeclaration'
+    );
+    if (inherited === undefined) return;
+    const escalation = inherited.member as AST.PersonaLowConfidenceDeclaration;
+    const span = inherited.from === null ? escalation.span : decl.id.span;
+    const refuse = (message: string, fix: string): void =>
+      this.error(
+        `Persona "${decl.id.name}" ${message}`,
+        span,
+        ErrorCode.SEMANTIC_LOW_CONFIDENCE_INVALID,
+        fix
+      );
+    const usage = 'on_low_confidence: escalate(Senior, below: 0.60)';
+
+    if (inherited.from === null) {
+      if (escalation.action.name !== 'escalate') {
+        refuse(
+          `writes on_low_confidence: ${escalation.action.name}(…), and the one action is escalate`,
+          usage
+        );
+        return;
+      }
+      if (thresholdBasisPoints(escalation.below.raw) === null) {
+        refuse(
+          `escalates below ${escalation.below.raw}, and a threshold is written 0.d or 0.dd, above 0 and below 1`,
+          'below: 0.60'
+        );
+      }
+    }
+    const targetName = escalation.target.name;
+    if (targetName === decl.id.name) {
+      refuse(
+        'escalates to itself: the same persona would answer the same request again',
+        'Name another persona, one that answers what this one cannot'
+      );
+      return;
+    }
+    // Resolved where the clause is written: an inherited escalation names a
+    // persona of its ancestor's file (ADR-041 D3).
+    const target = this.lookupPersonaDeclaration(
+      targetName,
+      inherited.declaredBy
+    );
+    if (target === null) {
+      refuse(
+        `escalates to "${targetName}", which is no persona: an escalation hands one request to one persona — never a team, a router or an experiment`,
+        usage
+      );
+      return;
+    }
+    const targetEffective = resolveEffectivePersona(
+      target,
+      this.inheritanceLookups()
+    );
+    for (const problem of escalationProblems(
+      { decl, effective, contract: this.composedContractOf(decl, effective) },
+      {
+        decl: target,
+        effective: targetEffective,
+        contract: this.composedContractOf(target, targetEffective),
+      }
+    )) {
+      refuse(problem.message, problem.fix);
+    }
+  }
+
+  /**
+   * A persona's composed contract, each fragment resolved where the clause
+   * that requires it was written (ADR-041 D3) — the runtime composes the
+   * same one (`composeFragments`).
+   */
+  private composedContractOf(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): ReadonlyMap<string, string> {
+    return composedContract(decl, effective, (entry) => {
+      const name = entry.reference.typeName.parts
+        .map((part) => part.name)
+        .join('::');
+      const symbol = this.lookupFrom(entry.declaredBy, name);
+      if (
+        symbol?.kind !== 'skill' ||
+        symbol.declaration?.kind !== 'SkillDeclaration'
+      ) {
+        return null;
+      }
+      return (symbol.declaration as AST.SkillDeclaration).body.members.flatMap(
+        (member) =>
+          member.kind === 'PersonaVerifyDeclaration'
+            ? (member as AST.PersonaVerifyDeclaration).bindings.map(
+                (binding) => ({
+                  name: binding.name.name,
+                  verifier: binding.verifier.value,
+                })
+              )
+            : []
+      );
+    });
+  }
+
   private checkSessionSettings(
     decl: AST.PersonaDeclaration,
     effective: EffectivePersona
@@ -5884,9 +6739,11 @@ export class SemanticAnalyzer {
             ? ErrorCode.SEMANTIC_SHARE_NOT_APPLICABLE
             : problem.kind === 'cache'
               ? ErrorCode.SEMANTIC_CACHE_NOT_APPLICABLE
-              : problem.kind === 'nondeterministic'
-                ? ErrorCode.SEMANTIC_NONDETERMINISTIC_MEMORY_LAYER
-                : ErrorCode.SEMANTIC_PLAINTEXT_MEMORY_STORE;
+              : problem.kind === 'cache-unsafe'
+                ? ErrorCode.SEMANTIC_EQUIVALENT_CACHE_UNSAFE
+                : problem.kind === 'nondeterministic'
+                  ? ErrorCode.SEMANTIC_NONDETERMINISTIC_MEMORY_LAYER
+                  : ErrorCode.SEMANTIC_PLAINTEXT_MEMORY_STORE;
       if (problem.kind === 'nondeterministic' || problem.kind === 'plaintext') {
         this.warning(problem.message, problem.span, code, problem.fix);
       } else {
@@ -5911,18 +6768,44 @@ export class SemanticAnalyzer {
             decl.body.members.find((m) =>
               widening.kind === 'memory'
                 ? m.kind === 'PersonaMemoryDeclaration'
-                : m.kind === 'PersonaShareDeclaration'
+                : widening.kind === 'share'
+                  ? m.kind === 'PersonaShareDeclaration'
+                  : m.kind === 'PersonaCacheDeclaration'
             )?.span ?? decl.span;
           this.error(
             `Persona "${decl.id.name}" ${widening.message} ("${parentName}")`,
             span,
             widening.kind === 'memory'
               ? ErrorCode.SEMANTIC_MEMORY_NOT_APPLICABLE
-              : ErrorCode.SEMANTIC_SHARE_NOT_APPLICABLE,
-            'A child sees and shares at most what its parent does: narrow the declaration, or declare the persona without extends'
+              : widening.kind === 'share'
+                ? ErrorCode.SEMANTIC_SHARE_NOT_APPLICABLE
+                : ErrorCode.SEMANTIC_CACHE_NOT_APPLICABLE,
+            widening.kind === 'cache'
+              ? 'A child replays at most what its parent does: narrow the cache, or declare the persona without extends'
+              : 'A child sees and shares at most what its parent does: narrow the declaration, or declare the persona without extends'
           );
         }
       }
+    }
+
+    // An answer replayed for a request that differs in form must not reach a
+    // persona whose effects are governed (ADR-067 D8): read on the effective
+    // persona, so neither the cache nor the risk escapes by inheritance.
+    const effectiveMembers = effective.members.map((entry) => entry.member);
+    const effectiveCache = readSessionSettings(effectiveMembers).cache;
+    const effectiveRisk = ownRisk(effectiveMembers)?.level ?? null;
+    if (
+      effectiveCache?.mode === 'equivalent' &&
+      effectiveRisk !== null &&
+      riskRank(effectiveRisk) >= riskRank('high')
+    ) {
+      this.error(
+        `Persona "${decl.id.name}" runs at risk ${effectiveRisk} and declares cache: equivalent(…): an answer written for a request that differs in form would be replayed by a governed persona`,
+        decl.body.members.find((m) => m.kind === 'PersonaCacheDeclaration')
+          ?.span ?? decl.span,
+        ErrorCode.SEMANTIC_EQUIVALENT_CACHE_UNSAFE,
+        'Use cache: exact(ttl: 10m) — the same request only — or no cache'
+      );
     }
 
     const shareMember = decl.body.members.find(
@@ -5944,6 +6827,53 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * `E_SEMANTIC_162` (ADR-048 D2): `tier:` names a model class the host maps
+   * to a model, `model:` names the model itself — an effective persona with
+   * both says twice which model runs, and nothing in the file says which
+   * wins. Read on the effective persona, as `E_SEMANTIC_046` is: a child may
+   * repeat its parent's mechanism or say nothing, never switch to the other,
+   * because the two keys do not override each other.
+   */
+  private checkModelChoice(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const tierEntry = effectivePropertyEntry(effective, 'tier');
+    const modelEntry = effectivePropertyEntry(effective, 'model');
+    if (tierEntry === null || modelEntry === null) return;
+
+    // Point at what this persona wrote: the conflicting line is its own.
+    // When both are inherited, the ancestor that holds them is refused in
+    // its own right, and this persona is refused at its name.
+    const own = [modelEntry, tierEntry].find((entry) => entry.from === null);
+    const span = own?.property.name.span ?? decl.id.span;
+    const origin = (entry: { from: string | null }): string =>
+      entry.from === null ? '' : ` (inherited from "${entry.from}")`;
+    this.error(
+      `Persona "${decl.id.name}" declares both tier${origin(tierEntry)} and model${origin(modelEntry)} — a tier is a model class the host maps to a model, and model: pins the model itself`,
+      span,
+      ErrorCode.SEMANTIC_MODEL_TIER_CONFLICT,
+      this.modelChoiceFix(tierEntry.from, modelEntry.from)
+    );
+  }
+
+  /** The fix `E_SEMANTIC_162` suggests, by where each of the two comes from. */
+  private modelChoiceFix(
+    tierFrom: string | null,
+    modelFrom: string | null
+  ): string {
+    if (tierFrom === null && modelFrom === null) {
+      return 'Keep `model:` to pin the id, or `tier:` to let the host map a class — not both';
+    }
+    if (tierFrom !== null && modelFrom !== null) {
+      return `Fix the ancestor that declares them, or redeclare the one the parent chain should keep`;
+    }
+    const [kept, written] =
+      tierFrom !== null ? ['tier:', 'model:'] : ['model:', 'tier:'];
+    return `A child keeps its parent's way of choosing the model: restate ${kept} or leave it out, but do not write ${written}. To use ${written} instead, change the parent, or declare this persona without extends`;
+  }
+
+  /**
    * `providers { }` refusals (ADR-011 D1, D3, D5, D7).
    *
    * Every one is decidable from the file, so every one is an error rather than
@@ -5951,6 +6881,55 @@ export class SemanticAnalyzer {
    * whether the host registered a provider by that name — that is resolved at
    * load, fail-closed, exactly as `tier` and a verifier id already are (D2).
    */
+  /**
+   * A pinned table read against its pin and its site (ADR-067 D1): the pin
+   * is a SHA-256 (193), the text is the pinned one (193) and a
+   * `pcl.table.v1` of `kind` (194), fitted for this site (195). A table the
+   * loader could not read was reported where it was read (191, 192).
+   */
+  private pinnedTable(
+    reference: AST.PinnedTableReference,
+    kind: PinnedTableKind,
+    site: { readonly subject: string; readonly names: readonly string[] }
+  ): PinnedTable | null {
+    const path = reference.path.value;
+    if (!isPinnedDigest(reference.sha256.value)) {
+      this.error(
+        `table("${path}") is pinned by "${reference.sha256.value}", which is not a SHA-256`,
+        reference.sha256.span,
+        ErrorCode.SEMANTIC_PINNED_TABLE_DIGEST,
+        'Pin the table with the 64 lowercase hexadecimal digits pcl fit printed'
+      );
+      return null;
+    }
+    if (reference.text === null) return null;
+    const read = readPinnedTable(reference.text, reference.sha256.value, kind);
+    if (!read.ok) {
+      this.error(
+        `table("${path}"): ${read.message}`,
+        read.reason === 'digest' ? reference.sha256.span : reference.path.span,
+        read.reason === 'digest'
+          ? ErrorCode.SEMANTIC_PINNED_TABLE_DIGEST
+          : ErrorCode.SEMANTIC_PINNED_TABLE_INVALID,
+        read.reason === 'digest'
+          ? 'Review the change with pcl table diff, then pin the digest pcl fit printed — or restore the pinned file'
+          : 'Write the table with pcl fit: a pinned table is its output, unedited'
+      );
+      return null;
+    }
+    const mismatch = pinnedTableMismatch(read.table, site);
+    if (mismatch !== null) {
+      this.error(
+        `table("${path}"): ${mismatch}`,
+        reference.path.span,
+        ErrorCode.SEMANTIC_PINNED_TABLE_MISMATCH,
+        'Fit the table for this site: pcl fit --subject … with the declared names, then pin it'
+      );
+      return null;
+    }
+    return read.table;
+  }
+
   private checkProviders(
     decl: AST.PersonaDeclaration,
     effective: EffectivePersona
@@ -6035,7 +7014,7 @@ export class SemanticAnalyzer {
     // ── The mechanism, and the keys that belong to it ────────────────────────
     if (block.route && block.fuse) {
       this.error(
-        `Persona "${decl.id.name}" declares both route: ${block.route.value.name} and a fusion: routing picks one provider per request, an ensemble calls them all`,
+        `Persona "${decl.id.name}" declares both route: ${routeWord(block.route)} and a fusion: routing picks one provider per request, an ensemble calls them all`,
         block.span,
         ErrorCode.SEMANTIC_PROVIDERS_MODE_CONFLICT,
         'Keep `route:` for one answer from the best source, or `fuse:` for one answer fused from all of them — not both'
@@ -6088,14 +7067,27 @@ export class SemanticAnalyzer {
     }
     if (
       block.route &&
+      block.route.value.kind === 'Identifier' &&
       !(PROVIDER_ROUTES as readonly string[]).includes(block.route.value.name)
     ) {
       this.error(
         `Unknown provider route "${block.route.value.name}"`,
         block.route.span,
         ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
-        `Expected one of: ${PROVIDER_ROUTES.join(', ')}`
+        `Expected one of: ${PROVIDER_ROUTES.join(', ')}, or a pinned table: route: table("./policies/x.json", sha256: "…")`
       );
+    }
+    // A pinned route table (ADR-067 D4), judged once, where it is written:
+    // against its pin, and against the sources of this block.
+    if (block.route?.value.kind === 'PinnedTableReference') {
+      const writer =
+        effective.members.find((entry) => entry.member === block)?.from ?? null;
+      if (writer === null) {
+        this.pinnedTable(block.route.value, 'route', {
+          subject: decl.id.name,
+          names: block.sources.map((source) => source.name.name),
+        });
+      }
     }
 
     const names = new Set<string>();
@@ -6127,14 +7119,14 @@ export class SemanticAnalyzer {
       const value = block.retries.value;
       if (
         !Number.isInteger(value) ||
-        value < WORKFLOW_RETRY_LIMITS.min ||
-        value > WORKFLOW_RETRY_LIMITS.max
+        value < RETRY_LIMITS.min ||
+        value > RETRY_LIMITS.max
       ) {
         this.error(
           `Invalid retries: ${value}`,
           block.retries.span,
           ErrorCode.SEMANTIC_PROVIDERS_KEY_WITHOUT_CONSUMER,
-          `Expected an integer between ${WORKFLOW_RETRY_LIMITS.min} and ${WORKFLOW_RETRY_LIMITS.max}, so the worst-case call count of a send stays readable`
+          `Expected an integer between ${RETRY_LIMITS.min} and ${RETRY_LIMITS.max}, so the worst-case call count of a send stays readable`
         );
       }
     }
@@ -6276,6 +7268,16 @@ export class SemanticAnalyzer {
         ErrorCode.SEMANTIC_PROVIDERS_UNKNOWN_JUDGE,
         'A judge is a persona, never a model id: it produces the text that leaves this persona, so it carries its own contract'
       );
+      return;
+    }
+    if (
+      this.refuseTemplateAsAgent(
+        judge,
+        name,
+        fusion.span,
+        `persona "${decl.id.name}" names it as its fusion judge`
+      )
+    ) {
       return;
     }
 
@@ -6596,6 +7598,112 @@ export class SemanticAnalyzer {
     }
   }
 
+  /**
+   * `retrieval { }` (ADR-066 D6): the block as read once by `readRetrieval`,
+   * its source resolved in the runtime's order — the persona's own grant of
+   * that tool, else the declared capability by that name — then its shape
+   * and the **effective** tool policy, which only narrows (ADR-010 D5). An
+   * inherited block is judged again in a child, whose policy may be
+   * narrower; an unreadable inherited block was reported on its ancestor.
+   */
+  private checkRetrieval(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const ownBlock = decl.body.members.find(
+      (m) => m.kind === 'PersonaRetrievalDeclaration'
+    );
+    const own = readRetrieval(decl.body.members);
+    for (const problem of own.problems) {
+      this.error(
+        problem.message,
+        problem.span,
+        ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
+        problem.fix
+      );
+    }
+    const settings = readRetrieval(
+      effective.members.map((entry) => entry.member)
+    ).settings;
+    if (settings === null) return;
+    const span = ownBlock?.span ?? decl.id.span;
+    const where = ownBlock
+      ? `Persona "${decl.id.name}" declares retrieval { source: ${settings.source} }`
+      : `Persona "${decl.id.name}" inherits retrieval { source: ${settings.source} }`;
+
+    const granted = effective.capabilities.find(
+      (capability) =>
+        capability.tool === settings.source && capability.declaration !== null
+    );
+    const declaration =
+      granted?.declaration ??
+      this.inheritanceLookups().capability(settings.source, decl);
+    if (declaration === null || declaration === undefined) {
+      this.error(
+        `${where}, and no capability of that name is declared`,
+        span,
+        ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
+        `Declare it: fn ${settings.source}(query: String, limit: Int) -> { passages: Array<{ text: String, source?: String }> } — its body lives in capabilities/, or the host registers a handler`
+      );
+      return;
+    }
+    for (const problem of retrievalShapeProblems(declaration)) {
+      this.error(
+        `${where}, and ${problem}`,
+        span,
+        ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
+        `A retrieval source is fn ${settings.source}(query: String, limit: Int) -> { passages: Array<{ text: String, source?: String }> }; any other input field is bound to a persona parameter (field: T = param)`
+      );
+    }
+    const policy = effective.enforcement.toolPolicy;
+    if (
+      policy !== null &&
+      policy !== undefined &&
+      (policy.denylist.includes(settings.source) ||
+        (policy.allowlist !== null &&
+          !policy.allowlist.includes(settings.source)))
+    ) {
+      this.error(
+        `${where}, which its effective tool policy does not permit`,
+        span,
+        ErrorCode.SEMANTIC_RETRIEVAL_INVALID,
+        `Add "${settings.source}" to tools.allowlist (and off the denylist), or drop the retrieval: the runtime never invokes a capability the policy refuses (ADR-013 D3), and an inherited boundary only narrows (ADR-010 D5)`
+      );
+    }
+  }
+
+  /**
+   * ADR-066 D4: the text this persona's prompt receives, summed by length
+   * from what the fold already holds — every text of its effective members,
+   * and the instructions of every skill it composes (a SKILL.md's included).
+   * A text read in many places counts at every place: the provider receives
+   * every copy. Nothing is joined to measure it.
+   */
+  private checkPromptTextSize(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    let size = 0;
+    for (const entry of effective.members) size += textLength(entry.member);
+    for (const require of effective.requires) {
+      const name = require.reference.typeName.parts
+        .map((part) => part.name)
+        .join('::');
+      const skill = this.lookupFrom(require.declaredBy, name)?.declaration;
+      if (skill?.kind !== 'SkillDeclaration') continue;
+      const declaration = skill as AST.SkillDeclaration;
+      size +=
+        SOURCED_SKILL_LENGTH.get(declaration) ?? textLength(declaration.body);
+    }
+    if (size <= PROMPT_TEXT_LIMITS.maxPersonaFoldedLength) return;
+    this.error(
+      `Persona "${decl.id.name}" would send ${size} characters of text in its prompt, beyond the bound of ${PROMPT_TEXT_LIMITS.maxPersonaFoldedLength}`,
+      decl.id.span,
+      ErrorCode.SEMANTIC_NAMED_VALUE_LIMIT,
+      'A text is copied wherever it is read: read a long text once — in intent or one constraint — or shorten it, or compose fewer skills'
+    );
+  }
+
   /** "declares", or how the capability reached the persona. */
   private grantVerb(capability: EffectiveCapability): string {
     switch (capability.from.kind) {
@@ -6685,6 +7793,24 @@ export class SemanticAnalyzer {
         problem.fix
       );
     }
+    // Valid, and read by nothing: every entry names its own (E_SEMANTIC_164).
+    for (const unused of unusedApprovalDefaults(decl)) {
+      if (unused.what === 'decider') {
+        this.warning(
+          `Persona '${decl.id.name}' declares a block decider in approval { } that no entry inherits: every entry names its own decider`,
+          unused.span,
+          ErrorCode.SEMANTIC_APPROVAL_BLOCK_DEFAULT_UNUSED,
+          'A block decider applies only to entries written without one. Remove it, or remove the decider of the entries it should decide'
+        );
+      } else {
+        this.warning(
+          `Persona '${decl.id.name}' declares "default within" in approval { } that no entry inherits: every entry has its own "within"`,
+          unused.span,
+          ErrorCode.SEMANTIC_APPROVAL_BLOCK_DEFAULT_UNUSED,
+          'A block "default within" applies only to entries written without "within". Remove it, or remove the "within" of the entries it should time'
+        );
+      }
+    }
     // A `default within` that was written and refused (`094`) is the one
     // diagnostic for it: "no timeout anywhere" would deny what the author wrote.
     const defaultWritten = decl.body.members.some(
@@ -6693,7 +7819,15 @@ export class SemanticAnalyzer {
         member.defaultWithin !== null
     );
 
-    const granted = effectiveCapabilityNames(effective);
+    // A retrieval source is invoked by the runtime, so approval governs it
+    // as it governs a grant (ADR-066 D6: no way around ADR-031).
+    const retrievalSource = readRetrieval(
+      effective.members.map((entry) => entry.member)
+    ).settings?.source;
+    const granted = [
+      ...effectiveCapabilityNames(effective),
+      ...(retrievalSource === undefined ? [] : [retrievalSource]),
+    ];
     const rules = (effective.access?.kinds ?? []).flatMap((block) =>
       block.rules.filter((rule) => rule.named && rule.effect === 'allow')
     );
@@ -6776,6 +7910,16 @@ export class SemanticAnalyzer {
         ErrorCode.SEMANTIC_APPROVAL_UNKNOWN_AGENT,
         `Declare persona ${name} { intent: "…" } — a persona that only decides — or name one that is declared`
       );
+      return;
+    }
+    if (
+      this.refuseTemplateAsAgent(
+        agent,
+        name,
+        decider.persona.span,
+        `agent(${name}) names it to decide an approval`
+      )
+    ) {
       return;
     }
     const effective = resolveEffectivePersona(agent, this.inheritanceLookups());
@@ -6893,17 +8037,10 @@ export class SemanticAnalyzer {
     // written once.
     const descendants: AST.CapabilityDeclaration[] = [];
     let descendantSubject = false;
-    for (const persona of this.personasInScope()) {
-      if (persona === decl) continue;
-      const theirs = resolveEffectivePersona(
-        persona,
-        this.inheritanceLookups()
-      );
-      if (!theirs.ancestry.includes(decl.id.name)) continue;
-      descendants.push(
-        ...this.grantedCapabilities(theirs).map((entry) => entry.decl)
-      );
-      if ((theirs.access?.subjects.length ?? 0) > 0) descendantSubject = true;
+    for (const grant of this.descendantsOf(decl.id.name)) {
+      if (grant.persona === decl) continue;
+      descendants.push(...grant.capabilities);
+      if (grant.subject) descendantSubject = true;
     }
 
     for (const diagnostic of checkPersonaAccess(
@@ -6945,9 +8082,63 @@ export class SemanticAnalyzer {
     );
   }
 
+  /**
+   * The personas in scope that inherit from `ancestor`, each resolved once
+   * per scope and symbol generation, in `personasInScope` order.
+   */
+  private descendantsOf(ancestor: string): readonly DescendantGrant[] {
+    // Taken before resolving: a definition made while resolving leaves the
+    // index stale, and the next call rebuilds it.
+    const stamp = this.lookupStamp();
+    const cached = this.descendantIndex;
+    if (
+      cached !== null &&
+      cached.scope === this.currentScope &&
+      cached.stamp.length === stamp.length &&
+      cached.stamp.every((value, index) => value === stamp[index])
+    ) {
+      return cached.byAncestor.get(ancestor) ?? [];
+    }
+    const byAncestor = new Map<string, DescendantGrant[]>();
+    const lookups = this.inheritanceLookups();
+    for (const persona of this.personasInScope()) {
+      const theirs = resolveEffectivePersona(persona, lookups);
+      const grant: DescendantGrant = {
+        persona,
+        capabilities: this.grantedCapabilities(theirs).map(
+          (entry) => entry.decl
+        ),
+        subject: (theirs.access?.subjects.length ?? 0) > 0,
+      };
+      for (const name of new Set(theirs.ancestry)) {
+        const list = byAncestor.get(name);
+        if (list === undefined) byAncestor.set(name, [grant]);
+        else list.push(grant);
+      }
+    }
+    this.descendantIndex = { scope: this.currentScope, stamp, byAncestor };
+    return byAncestor.get(ancestor) ?? [];
+  }
+
+  /**
+   * What a name resolved from the current scope depends on: each enclosing
+   * scope's generation, and every declaration a path can reach.
+   */
+  private lookupStamp(): number[] {
+    const stamp = [Scope.declarationGeneration];
+    for (
+      let scope: Scope | null = this.currentScope;
+      scope !== null;
+      scope = scope.parent
+    ) {
+      stamp.push(scope.generation);
+    }
+    return stamp;
+  }
+
   /** Every persona declaration visible from the current scope. */
   private personasInScope(): AST.PersonaDeclaration[] {
-    const found: AST.PersonaDeclaration[] = [];
+    const found = new Set<AST.PersonaDeclaration>();
     for (
       let scope: Scope | null = this.currentScope;
       scope !== null;
@@ -6956,14 +8147,13 @@ export class SemanticAnalyzer {
       for (const symbol of scope.symbols.values()) {
         if (
           symbol.kind === 'persona' &&
-          symbol.declaration?.kind === 'PersonaDeclaration' &&
-          !found.includes(symbol.declaration as AST.PersonaDeclaration)
+          symbol.declaration?.kind === 'PersonaDeclaration'
         ) {
-          found.push(symbol.declaration as AST.PersonaDeclaration);
+          found.add(symbol.declaration as AST.PersonaDeclaration);
         }
       }
     }
-    return found;
+    return [...found];
   }
 
   /**
@@ -7429,7 +8619,7 @@ export class SemanticAnalyzer {
           ErrorCode.SEMANTIC_UNKNOWN_CONSTRAINT_CONTRACT,
           known.length > 0
             ? `Bind it to one of: ${known.join(', ')}, or drop the arrow to keep the sentence as guidance`
-            : `Add the contract, e.g. verify { ${name}: "output.no-secrets" }, or drop the arrow to keep the sentence as guidance`
+            : `Add the contract with the verifier that decides this sentence, e.g. verify { ${name}: "<verifier id>" } — output.no-secrets and output.tool-allowlist are the reference verifiers, any other is one the host registers — or drop the arrow to keep the sentence as guidance`
         );
       }
     }
@@ -7446,23 +8636,25 @@ export class SemanticAnalyzer {
       `${unbound.length} constraint(s) of persona '${decl.id.name}' reach the system prompt and are enforced by nothing`,
       unbound[0].span,
       ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
-      `Bind a constraint a verifier can decide with an arrow, e.g. "no credential in the answer" -> ${[...contracts.keys()][0] ?? 'secrets'}. Leave the rest unbound: they are guidance to the model, and the system prompt says so`
+      `Bind a constraint a verifier can decide to the contract that runs it, e.g. ${constraintBindingExample(contracts)}. Leave the rest unbound: they are guidance to the model, and the system prompt says so`
     );
   }
 
   private validateConstraints(
     decl: AST.PersonaDeclaration,
-    personaType: PersonaType
+    personaType: PersonaType,
+    effective: EffectivePersona
   ): void {
     const numericBounds: { constraint: ConstraintExpression; bound: number }[] =
       [];
 
     for (const constraint of personaType.exprConstraints) {
-      // 1. Validate field exists and get its type
+      // 1. The field, on the **effective** persona: one a parent declares is
+      // declared (ADR-010 D3). Reading the persona's own members refused
+      // `max_tokens <= 8000` under a parent that sets `max_tokens`.
       const fieldType = this.getConstraintFieldType(
         constraint.field,
-        personaType,
-        decl
+        effective
       );
 
       if (!fieldType) {
@@ -7500,43 +8692,365 @@ export class SemanticAnalyzer {
         continue;
       }
 
-      // 4. Verify the constraint against the declared value when decidable
-      const bound = STATICALLY_VERIFIABLE_OPERATORS.has(constraint.operator)
-        ? this.evaluateConstantValue(constraint.valueExpr)
+      // 4. Verify the constraint against the effective value when decidable:
+      // after `extends`, after the named-value fold, and once per variant
+      // (ADR-046 D3) — the value `Runtime.load` judges it at, by the same
+      // function.
+      const bound = isVerifiableOperator(constraint.operator)
+        ? constantValueOf(constraint.valueExpr)
         : undefined;
 
       if (typeof bound === 'number') {
         numericBounds.push({ constraint, bound });
       }
 
-      const declared = this.getConstantFieldValue(constraint.field, decl);
-      const holds =
-        bound === undefined || declared === undefined
-          ? undefined
-          : evaluateConstraint(declared, constraint.operator, bound);
-
-      const rule = `${constraint.field} ${constraint.operator} ${
-        bound === undefined ? '<expression>' : formatConstant(bound)
-      }`;
-
-      if (holds === false) {
-        this.error(
-          `Constraint '${rule}' is violated: '${constraint.field}' is declared as ${formatConstant(declared!)}`,
-          constraint.span,
-          ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION,
-          `Change '${constraint.field}' to a value that satisfies the constraint, or relax the constraint`
+      if (bound === undefined) {
+        this.reportUnenforcedConstraint(
+          `${constraint.field} ${constraint.operator} <expression>`,
+          constraint.field,
+          constraint.span
         );
-      } else if (holds === undefined) {
-        this.warning(
-          `Constraint '${rule}' cannot be verified at compile time and is not enforced at runtime`,
-          constraint.span,
-          ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
-          `Give '${constraint.field}' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model`
-        );
+        continue;
       }
+      this.judgeOwnComparison(
+        decl,
+        effective,
+        {
+          field: canonicalField(constraint.field),
+          op: constraint.operator as ComparisonConstraint['op'],
+          value: bound,
+          skill: null,
+          via: null,
+        },
+        constraint.field,
+        constraint.span
+      );
     }
 
     this.detectContradictoryConstraints(numericBounds);
+    this.checkInheritedComparisons(decl, effective);
+  }
+
+  /**
+   * E_SEMANTIC_014. `carried` is true when the bound is a literal and the
+   * field a setting the runtime applies: the declared value cannot be judged,
+   * and every value set at run time is (ADR-046, decision of 2026-12-10).
+   */
+  private reportUnenforcedConstraint(
+    rule: string,
+    field: string,
+    span: Span,
+    carried = false
+  ): void {
+    this.warning(
+      carried
+        ? `Constraint '${rule}' cannot be verified at compile time: '${field}' is not declared as a literal, so the value it runs with is unchecked; it is enforced on any value set at run time`
+        : `Constraint '${rule}' cannot be verified at compile time and is not enforced at runtime`,
+      span,
+      ErrorCode.SEMANTIC_CONSTRAINT_NOT_ENFORCED,
+      `Give '${field}' a literal value and compare it with a literal (==, !=, <, <=, >, >=) so the compiler can verify it, or write the rule as a string constraint if it is guidance for the model`
+    );
+  }
+
+  /** A persona's own comparison, judged at each value it runs with. */
+  private judgeOwnComparison(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    comparison: ComparisonConstraint,
+    written: string,
+    span: Span
+  ): void {
+    const rule = `${written} ${comparison.op} ${formatConstant(comparison.value)}`;
+    let unverified = false;
+    for (const { outcome, label } of this.comparisonOutcomes(
+      decl,
+      effective,
+      comparison
+    )) {
+      if (outcome.kind === 'violated') {
+        this.error(
+          `Constraint '${rule}' is violated: '${written}' is declared as ${formatConstant(outcome.actual)}${label === null ? '' : ` in ${label}`}`,
+          span,
+          ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION,
+          `Change '${written}' to a value that satisfies the constraint, or relax the constraint`
+        );
+      } else if (outcome.kind !== 'holds') {
+        unverified = true;
+      }
+    }
+    if (unverified) {
+      this.reportUnenforcedConstraint(
+        rule,
+        written,
+        span,
+        comparableSetting(comparison.field) !== null
+      );
+    }
+  }
+
+  /**
+   * An ancestor's comparison, judged where the value it bounds changed: at a
+   * property this persona redefines. A value the ancestor sees too was
+   * judged in the ancestor's own analysis; judging it again here would report
+   * one defect once per descendant.
+   */
+  private checkInheritedComparisons(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    for (const entry of effective.members) {
+      if (entry.from === null || entry.member.kind !== 'ConstraintBlock') {
+        continue;
+      }
+      for (const item of (entry.member as AST.ConstraintBlock).items) {
+        if (item.kind !== 'ExprConstraint') continue;
+        // One the ancestor's analysis found undecidable was reported there.
+        const comparison = ownComparisonOf(item, entry.from);
+        if (comparison === null) continue;
+        const found = effectiveValueOf(effective, comparison.field);
+        if (found.property === null || found.from !== null) continue;
+        const at = found.property.initializer?.span ?? found.property.span;
+        for (const { outcome, label } of this.comparisonOutcomes(
+          decl,
+          effective,
+          comparison
+        )) {
+          if (outcome.kind === 'violated') {
+            this.error(
+              `Constraint '${describeComparison(comparison)}' inherited from ${entry.from} is violated: '${item.field.name}' is declared as ${formatConstant(outcome.actual)} in '${decl.id.name}'${label === null ? '' : ` (${label})`}`,
+              at,
+              ErrorCode.SEMANTIC_CONSTRAINT_VIOLATION,
+              `Give '${item.field.name}' a value that satisfies the constraint ${entry.from} declares: a child redefines a value, never the bound its parent placed on it`
+            );
+          } else if (outcome.kind === 'not-constant') {
+            this.reportUnenforcedConstraint(
+              describeComparison(comparison),
+              item.field.name,
+              at,
+              comparableSetting(comparison.field) !== null
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * What `comparison` says of each value the persona runs with: one outcome,
+   * or one per variant when the value reads a parameter (ADR-043 D6) — the
+   * default resolution folds such a property to a representative nothing
+   * runs. A persona past its variant bound is refused already (E_SEMANTIC_151).
+   */
+  private comparisonOutcomes(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    comparison: ComparisonConstraint
+  ): { outcome: ComparisonOutcome; label: string | null }[] {
+    const found = effectiveValueOf(effective, comparison.field);
+    if (found.property === null || !readsParam(found.property)) {
+      return [{ outcome: judgeComparison(comparison, effective), label: null }];
+    }
+    const lookups = this.inheritanceLookups();
+    const space = classifyParams(effective);
+    if (space.identity.length === 0) {
+      return [{ outcome: judgeComparison(comparison, effective), label: null }];
+    }
+    if (variantLimitBreach(decl, lookups, space) !== null) return [];
+    return [...variantBindings(space)].map((binding) => ({
+      outcome: judgeComparison(
+        comparison,
+        resolveEffectivePersona(decl, lookups, binding)
+      ),
+      label: instanceKey(decl.id.name, space, binding),
+    }));
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  //                 Skill preconditions on their host (ADR-046)
+  // ─────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A skill's comparison is a precondition on every persona that composes it
+   * (D1): it names a comparable persona setting (D2), with an operator and a
+   * bound the compiler can decide (D5), of the setting's type and vocabulary.
+   * Refused here, where it is written, once — not at every persona.
+   */
+  private checkSkillPreconditions(decl: AST.SkillDeclaration): void {
+    for (const member of decl.body.members) {
+      if (member.kind !== 'ConstraintBlock') continue;
+      for (const item of member.items) {
+        if (item.kind !== 'ExprConstraint') continue;
+        this.checkSkillPrecondition(decl.id.name, item);
+      }
+    }
+  }
+
+  private checkSkillPrecondition(
+    skill: string,
+    item: Extract<AST.ConstraintItem, { kind: 'ExprConstraint' }>
+  ): void {
+    const field = item.field.name;
+    if (isRefusedImperative(item.value)) return;
+    // A bound that names nothing has its own diagnostic; a second one saying
+    // it is not a constant would describe the same mistake.
+    const reportedBefore = this.errors.length;
+    this.checkExpression(item.value);
+    if (this.errors.length > reportedBefore) return;
+
+    const problem = preconditionProblem(item);
+    if (problem === null) return;
+    const settings = Object.keys(COMPARABLE_SETTINGS).join(', ');
+    switch (problem.kind) {
+      case 'field':
+        this.error(
+          `Skill '${skill}' compares '${field}', which is not a persona setting a precondition can bound`,
+          item.span,
+          ErrorCode.TYPE_MISSING_PROPERTY,
+          `A skill's comparison is a precondition on the persona that composes it (ADR-046), so it names a setting that persona declares: ${settings}. A rule for the model is a sentence: "…"`
+        );
+        return;
+      case 'operator':
+        this.error(
+          `Skill '${skill}': '${field} ${item.op} …' cannot be decided at compile time, so no persona composing the skill could be checked against it`,
+          item.span,
+          ErrorCode.SEMANTIC_SKILL_PRECONDITION_UNDECIDABLE,
+          `Compare with ==, !=, <, <=, > or >=. A pattern or a membership is guidance: write it as a sentence for the model`
+        );
+        return;
+      case 'bound':
+        this.error(
+          `Skill '${skill}': the bound of '${field} ${item.op} …' is not a compile-time constant, so no persona composing the skill could be checked against it`,
+          item.span,
+          ErrorCode.SEMANTIC_SKILL_PRECONDITION_UNDECIDABLE,
+          `Compare '${field}' with a literal, or with a constant the file declares: ${field} ${item.op} ${field === 'max_tokens' || field === 'maxTokens' ? '8000' : '…'}`
+        );
+        return;
+      case 'type':
+        this.error(
+          `Skill '${skill}': '${field}' holds ${problem.setting.kind === 'number' ? 'a number' : problem.setting.kind === 'boolean' ? 'true or false' : 'text'}, and '${item.op}' with this bound can never hold for it`,
+          item.span,
+          ErrorCode.TYPE_MISMATCH,
+          problem.setting.kind === 'number'
+            ? `Compare against a number literal — "3" is a string, not 3`
+            : problem.setting.kind === 'boolean'
+              ? `Compare with == true or == false`
+              : `'${field}' is compared with == or != against a quoted value, e.g. ${field} == "${problem.setting.vocabulary?.[0] ?? '…'}"`
+        );
+        return;
+      case 'vocabulary':
+        this.error(
+          `Invalid ${field} '${problem.given}' in the precondition of skill '${skill}': expected one of ${problem.allowed.join(', ')}`,
+          item.value.span,
+          ErrorCode.SEMANTIC_TYPE_MISMATCH,
+          `Write one of the accepted values, e.g. ${field} == "${problem.allowed[0]}"`
+        );
+        return;
+    }
+  }
+
+  /**
+   * Every precondition of every skill the persona composes, judged at the
+   * persona's effective value — independently for each persona and each of
+   * its variants (D3), through every path that attaches the skill (D4), and
+   * failing closed on a value the file does not state (D5).
+   */
+  private checkSkillPreconditionsOnHost(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona
+  ): void {
+    const composed = new Set<string>();
+    const reported = new Set<string>();
+    for (const entry of effective.requires) {
+      const name = entry.reference.typeName.parts
+        .map((part) => part.name)
+        .join('::');
+      if (composed.has(name)) continue;
+      composed.add(name);
+      const symbol =
+        entry.from === null
+          ? this.currentScope.lookup(name)
+          : this.followingLookup(name);
+      // An unknown or non-skill name is `checkRequiredSkills`' to report.
+      const skill = symbol?.declaration;
+      if (skill?.kind !== 'SkillDeclaration') continue;
+      // An inherited `requires(...)` is written in the ancestor: the persona
+      // being composed is where this one is told.
+      const at = entry.from === null ? entry.reference.span : decl.id.span;
+      for (const member of (skill as AST.SkillDeclaration).body.members) {
+        if (member.kind !== 'ConstraintBlock') continue;
+        for (const item of member.items) {
+          if (item.kind !== 'ExprConstraint') continue;
+          // One refused at the skill (D2, D5) is reported there, once.
+          const precondition = preconditionOf(item, name);
+          if (precondition === null) continue;
+          this.judgePrecondition(
+            decl,
+            effective,
+            { ...precondition, via: entry.from },
+            at,
+            reported
+          );
+        }
+      }
+    }
+  }
+
+  private judgePrecondition(
+    decl: AST.PersonaDeclaration,
+    effective: EffectivePersona,
+    precondition: ComparisonConstraint,
+    at: Span,
+    reported: Set<string>
+  ): void {
+    const persona = decl.id.name;
+    const skill = precondition.skill!;
+    const rule = describeComparison(precondition);
+    const path = attachmentPath(precondition);
+    const field = precondition.field;
+    const example = preconditionExample(precondition);
+    for (const { outcome, label } of this.comparisonOutcomes(
+      decl,
+      effective,
+      precondition
+    )) {
+      const who = label === null ? `'${persona}'` : `'${persona}' (${label})`;
+      let found: { code: ErrorCodeType; message: string; fix: string };
+      switch (outcome.kind) {
+        case 'holds':
+          continue;
+        case 'violated': {
+          const source = effectiveValueOf(effective, field);
+          const inherited =
+            source.property !== null && source.from !== null
+              ? ` (inherited from ${source.from})`
+              : '';
+          found = {
+            code: ErrorCode.SEMANTIC_SKILL_PRECONDITION_UNMET,
+            message: `Persona ${who} cannot compose skill '${skill}' through ${path}: its precondition '${rule}' is not met — ${field} is ${formatConstant(outcome.actual)}${inherited}`,
+            fix: `Set ${field} on '${persona}' to a value that satisfies '${rule}'${example === null ? '' : `, e.g. ${field}: ${example}`}, or stop requiring ${skill}. A skill's precondition is checked for each persona composing it, never relaxed for one`,
+          };
+          break;
+        }
+        case 'absent':
+          found = {
+            code: ErrorCode.SEMANTIC_SKILL_PRECONDITION_UNDECIDABLE,
+            message: `Persona ${who} cannot compose skill '${skill}' through ${path}: its precondition '${rule}' needs '${persona}' to declare ${field}, and it declares none`,
+            fix: `Declare ${field} with a literal that satisfies '${rule}'${example === null ? '' : `, e.g. ${field}: ${example}`}. The runtime default is not a declaration: a skill asks its guarantee of the file`,
+          };
+          break;
+        case 'not-constant':
+          found = {
+            code: ErrorCode.SEMANTIC_SKILL_PRECONDITION_UNDECIDABLE,
+            message: `Persona ${who} cannot compose skill '${skill}' through ${path}: its precondition '${rule}' cannot be decided, because ${field} is not a compile-time constant`,
+            fix: `Declare ${field} with a literal that satisfies '${rule}'${example === null ? '' : `, e.g. ${field}: ${example}`}`,
+          };
+          break;
+      }
+      const key = `${found.code}|${found.message}`;
+      if (reported.has(key)) continue;
+      reported.add(key);
+      this.error(found.message, at, found.code, found.fix);
+    }
   }
 
   /**
@@ -7591,81 +9105,32 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** Literal value of a persona property, or undefined when not a literal. */
-  private getConstantFieldValue(
-    fieldName: string,
-    decl: AST.PersonaDeclaration
-  ): ConstantValue | undefined {
-    for (const member of decl.body.members) {
-      if (member.kind === 'PropertyDeclaration') {
-        const prop = member as AST.PropertyDeclaration;
-        if (prop.name.name === fieldName) {
-          return prop.initializer
-            ? this.evaluateConstantValue(prop.initializer)
-            : undefined;
-        }
-      }
-    }
-    return undefined;
-  }
-
-  /** Folds literal expressions; returns undefined for anything dynamic. */
-  private evaluateConstantValue(
-    expr: AST.Expression
-  ): ConstantValue | undefined {
-    switch (expr.kind) {
-      case 'NumberLiteral':
-        return (expr as AST.NumberLiteral).value;
-      case 'StringLiteral':
-        return (expr as AST.StringLiteral).value;
-      case 'BooleanLiteral':
-        return (expr as AST.BooleanLiteral).value;
-      case 'ParenthesizedExpression':
-        return this.evaluateConstantValue(
-          (expr as AST.ParenthesizedExpression).expression
-        );
-      case 'UnaryExpression': {
-        const unary = expr as AST.UnaryExpression;
-        const operator: string = unary.operator;
-        const argument = this.evaluateConstantValue(unary.argument);
-        if (typeof argument === 'number' && operator === '-') return -argument;
-        if (typeof argument === 'number' && operator === '+') return argument;
-        if (typeof argument === 'boolean' && operator === '!') return !argument;
-        return undefined;
-      }
-      default:
-        return undefined;
-    }
-  }
-
   /**
    * Get the type of a constraint field from the persona
    */
   private getConstraintFieldType(
     fieldName: string,
-    personaType: PersonaType,
-    decl: AST.PersonaDeclaration
+    effective: EffectivePersona
   ): Type | null {
-    // Check if field exists as a property in the declaration
-    for (const member of decl.body.members) {
-      if (member.kind === 'PropertyDeclaration') {
-        const prop = member as AST.PropertyDeclaration;
-        if (prop.name.name === fieldName) {
-          // Get the type of the property
-          if (prop.type) {
-            return this.resolveTypeNode(prop.type);
-          }
-          // If no type annotation, try to infer from initializer
-          if (prop.initializer) {
-            return this.checkExpression(prop.initializer);
-          }
-          return BuiltinTypes.Any;
-        }
-      }
+    const found = effectiveValueOf(effective, fieldName);
+    if (found.property === null) return null;
+    const prop = found.property;
+    if (prop.type) {
+      return this.resolveTypeNode(prop.type);
     }
-
-    // Field not found
-    return null;
+    if (prop.initializer === null) return BuiltinTypes.Any;
+    // An inherited value was checked in its ancestor's analysis: its type is
+    // read off the folded constant, so the ancestor's diagnostics are not
+    // reported a second time here.
+    // An own bare word — `tone: formal` — is a word of its key's vocabulary,
+    // judged by that key's own check (ADR-042 D3), never a reference: its
+    // type is the value the setting applies.
+    if (found.from !== null || prop.initializer.kind === 'Identifier') {
+      return found.value === undefined
+        ? BuiltinTypes.Any
+        : literalTypeOf(found.value);
+    }
+    return this.checkExpression(prop.initializer);
   }
 
   /**
@@ -7777,6 +9242,35 @@ export class SemanticAnalyzer {
       : null;
   }
 
+  /** The experiment `written` designates from the current scope, or null. */
+  private experimentNamed(written: string): AST.ExperimentDeclaration | null {
+    const declaration = this.currentScope.lookup(written)?.declaration;
+    return declaration?.kind === 'ExperimentDeclaration'
+      ? (declaration as AST.ExperimentDeclaration)
+      : null;
+  }
+
+  /**
+   * Every persona or team a `route(…)` through `written` can reach — a
+   * router's rules and fallback, an experiment's arms, a router's
+   * experiment's arms (ADR-067 D6) — in declaration order. Empty when
+   * `written` dispatches nothing.
+   */
+  private dispatchTargetRefs(written: string): AST.PersonaReference[] {
+    const experiment = this.experimentNamed(written);
+    if (experiment !== null) return experiment.arms.map((arm) => arm.target);
+    const router = this.routerNamed(written);
+    if (router === null) return [];
+    const direct = [
+      ...router.rules.flatMap((rule) => (rule.route ? [rule.route] : [])),
+      ...(router.fallback ? [router.fallback] : []),
+    ];
+    return direct.flatMap((target) => {
+      const inner = this.experimentNamed(this.getPersonaRefName(target));
+      return inner === null ? [target] : inner.arms.map((arm) => arm.target);
+    });
+  }
+
   /**
    * `router` refusals (ADR-018 D4, D5, D6).
    *
@@ -7834,6 +9328,10 @@ export class SemanticAnalyzer {
       const target = this.getPersonaRefName(reference);
       const symbol = this.currentScope.lookup(target);
 
+      // A router may target an experiment, which targets only personas and
+      // teams: depth two at most (ADR-018 D5 as amended by ADR-067 D6).
+      if (symbol?.declaration?.kind === 'ExperimentDeclaration') return;
+
       if (symbol?.declaration?.kind === 'RouterDeclaration') {
         this.error(
           `Router "${name}" ${what} "${target}", which is a router`,
@@ -7854,10 +9352,16 @@ export class SemanticAnalyzer {
         return;
       }
 
-      if (
-        !(symbol.type instanceof PersonaType) &&
-        !(symbol.type instanceof TeamType)
-      ) {
+      if (symbol.type instanceof PersonaType) {
+        this.refuseTemplateAsAgent(
+          symbol.declaration,
+          target,
+          reference.span,
+          `router "${name}" ${what} it`
+        );
+        return;
+      }
+      if (!(symbol.type instanceof TeamType)) {
         this.error(
           `Router "${name}" ${what} "${target}", which is not a persona or a team`,
           reference.span,
@@ -7945,6 +9449,301 @@ export class SemanticAnalyzer {
     );
   }
 
+  /**
+   * An experiment's name is a symbol of its scope, like a router's: a second
+   * declaration of the name is E_SEMANTIC_104 (ADR-067 D6).
+   */
+  private collectExperiment(decl: AST.ExperimentDeclaration): void {
+    const name = decl.id.name;
+    if (this.currentScope.hasLocal(name)) {
+      this.error(
+        `Duplicate declaration: ${name}`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+        `Rename one of the two declarations of '${name}': an experiment shares the namespace of personas, teams and routers`
+      );
+      return;
+    }
+    this.currentScope.define({
+      name,
+      type: BuiltinTypes.Any,
+      kind: 'variable',
+      declaration: decl,
+      span: decl.id.span,
+    });
+  }
+
+  /**
+   * `experiment` refusals (ADR-067 D6): the shape, read by
+   * `compose/experiment` — the reading the runtime applies at load — then
+   * what depends on the program around it: each arm targets a declared
+   * persona or team, never a router or an experiment, and no two arms target
+   * the same one.
+   */
+  private checkExperiment(decl: AST.ExperimentDeclaration): void {
+    const name = decl.id.name;
+    for (const problem of readExperiment(decl).problems) {
+      this.error(
+        problem.message,
+        problem.span,
+        problem.code,
+        problem.suggestion
+      );
+    }
+
+    const targets = new Map<string, string>();
+    for (const arm of decl.arms) {
+      if (arm.target.ref.type === 'spawn') continue;
+      const target = this.getPersonaRefName(arm.target);
+      const symbol = this.currentScope.lookup(target);
+      const kind = symbol?.declaration?.kind;
+      if (kind === 'RouterDeclaration' || kind === 'ExperimentDeclaration') {
+        this.error(
+          `Experiment "${name}": the arm "${arm.name.name}" targets "${target}", which is ${kind === 'RouterDeclaration' ? 'a router' : 'an experiment'}`,
+          arm.target.span,
+          ErrorCode.SEMANTIC_EXPERIMENT_MALFORMED,
+          'An arm targets a persona or a team: a router may target an experiment, never the reverse, so dispatch is at most two deep (ADR-018 D5 as amended)'
+        );
+        continue;
+      }
+      if (!symbol) {
+        this.error(
+          `Experiment "${name}": the arm "${arm.name.name}" targets "${target}", which is not a declared persona or team`,
+          arm.target.span,
+          ErrorCode.SEMANTIC_ROUTER_UNKNOWN_TARGET,
+          'Declare it, import it, or target a persona or team of this program'
+        );
+        continue;
+      }
+      if (symbol.type instanceof PersonaType) {
+        this.refuseTemplateAsAgent(
+          symbol.declaration,
+          target,
+          arm.target.span,
+          `experiment "${name}" targets it`
+        );
+      } else if (!(symbol.type instanceof TeamType)) {
+        this.error(
+          `Experiment "${name}": the arm "${arm.name.name}" targets "${target}", which is not a persona or a team`,
+          arm.target.span,
+          ErrorCode.SEMANTIC_EXPERIMENT_MALFORMED,
+          'An experiment compares who answers: a capability, a skill, a workflow or a provider is not an arm'
+        );
+        continue;
+      }
+      const earlier = targets.get(target);
+      if (earlier !== undefined) {
+        this.error(
+          `Experiment "${name}": the arms "${earlier}" and "${arm.name.name}" both target "${target}", so they compare nothing`,
+          arm.target.span,
+          ErrorCode.SEMANTIC_ROUTER_SINGLE_TARGET,
+          'Give each arm its own persona or team — a variant is a persona of its own'
+        );
+        continue;
+      }
+      targets.set(target, arm.name.name);
+    }
+  }
+
+  /**
+   * A state machine's name is a symbol of its scope, like any declaration's:
+   * a second declaration of the name is E_SEMANTIC_104 (ADR-054).
+   */
+  private collectStateMachine(decl: AST.StateMachineDeclaration): void {
+    const name = decl.id.name;
+    if (this.currentScope.hasLocal(name)) {
+      this.error(
+        `Duplicate declaration: ${name}`,
+        decl.id.span,
+        ErrorCode.SEMANTIC_DUPLICATE_DECLARATION,
+        `Rename one of the two declarations of '${name}'`
+      );
+      return;
+    }
+    this.currentScope.define({
+      name,
+      type: BuiltinTypes.Any,
+      kind: 'variable',
+      declaration: decl,
+      span: decl.id.span,
+    });
+  }
+
+  /**
+   * `state_machine` refusals (ADR-054).
+   *
+   * The graph — shape, states, determinism and totality of the transitions,
+   * reachability, a way out, the bound — is decided by `analyzeStateMachine`,
+   * the function `Runtime.load` runs too. What depends on the program around
+   * the machine is decided here: who each `run:` names (E_SEMANTIC_179), and
+   * whether each action's capability exists, takes the transition payload
+   * (E_SEMANTIC_182) and is granted to whom the source state runs
+   * (E_SEMANTIC_183).
+   */
+  private checkStateMachine(decl: AST.StateMachineDeclaration): void {
+    const name = decl.id.name;
+    for (const issue of analyzeStateMachine(decl).issues) {
+      this.error(issue.message, issue.span, issue.code, issue.suggestion);
+    }
+
+    // ── runners (D2) ───────────────────────────────────────────────────
+    const finals = new Set(decl.final.map((state) => state.name));
+    const runners = new Map<
+      string,
+      | { readonly kind: 'persona'; readonly name: string }
+      | {
+          readonly kind: 'workflow';
+          readonly name: string;
+          readonly decl: AST.WorkflowDeclaration;
+        }
+    >();
+    const seen = new Set<string>();
+    for (const state of decl.states) {
+      const stateName = state.name.name;
+      if (seen.has(stateName)) continue;
+      seen.add(stateName);
+      const where = `State "${stateName}" of state machine "${name}"`;
+
+      if (state.run === null) {
+        if (!finals.has(stateName)) {
+          this.error(
+            `${where} runs nothing, and is not final`,
+            state.name.span,
+            ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+            `Give it run: <Persona or Workflow>, or list ${stateName} in final: [ … ]`
+          );
+        }
+        continue;
+      }
+      if (state.run.ref.type === 'spawn') {
+        this.error(
+          `${where} runs ${this.getPersonaRefName(state.run)} several times at once: a state runs one persona or one workflow`,
+          state.run.span,
+          ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+          'Declare a team of the instances inside a workflow (steps: TheTeam), and run that workflow'
+        );
+        continue;
+      }
+
+      const target = this.getPersonaRefName(state.run);
+      const symbol = this.currentScope.lookup(target);
+      const declaration = symbol?.declaration;
+      if (declaration?.kind === 'PersonaDeclaration') {
+        if (
+          this.refuseTemplateAsAgent(
+            declaration,
+            target,
+            state.run.span,
+            `state "${stateName}" of state machine "${name}" runs it`
+          )
+        ) {
+          continue;
+        }
+        runners.set(stateName, { kind: 'persona', name: target });
+        continue;
+      }
+      if (declaration?.kind === 'WorkflowDeclaration') {
+        const workflow = declaration as AST.WorkflowDeclaration;
+        if (state.outcomes !== null) {
+          this.error(
+            `${where} declares outcomes, and runs workflow "${target}": the outcome instruction would reach the workflow's first step, and the answer would come from its last`,
+            state.run.span,
+            ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+            'Run a persona in a state that has outcomes — the persona that decides — and keep the workflow in a state of its own'
+          );
+        }
+        // A reading that fails is E_SEMANTIC_043 at the workflow already.
+        const reading = this.workflowInput(workflow, 'input');
+        if (reading !== null && reading.ok && !admitsEveryText(reading.type)) {
+          this.error(
+            `${where} runs workflow "${target}", whose input is not text: a state hands its runner the previous state's answer, a string`,
+            state.run.span,
+            ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+            `Declare input: String in workflow ${target}, or run a workflow that takes text`
+          );
+        }
+        runners.set(stateName, {
+          kind: 'workflow',
+          name: target,
+          decl: workflow,
+        });
+        continue;
+      }
+      if (!symbol) {
+        this.error(
+          `${where} runs "${target}", which is not a declared persona or workflow`,
+          state.run.span,
+          ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+          'Declare it, import it, or run a persona or a workflow of this program'
+        );
+        continue;
+      }
+      this.error(
+        `${where} runs "${target}", which is ${declarationKindWord(declaration?.kind ?? '')}, not a persona or a workflow`,
+        state.run.span,
+        ErrorCode.SEMANTIC_STATE_MACHINE_RUNNER,
+        declaration?.kind === 'TeamDeclaration'
+          ? `A team runs inside a workflow: declare workflow Run${target} { steps: ${target} } and run that`
+          : 'A state runs a persona or a workflow — never a team, a router, a capability, a skill or another machine'
+      );
+    }
+
+    // ── actions (D6, D7) ───────────────────────────────────────────────
+    const signature = payloadSignature(STATE_MACHINE_TRANSITION_PAYLOAD);
+    const counted = new Set<string>();
+    for (const action of decl.actions) {
+      // The call form is refused by the graph check, at its `( … )`.
+      if (action.call !== null) continue;
+      const pair = transitionKey(action.from.name, action.to.name);
+      if (counted.has(pair)) continue;
+      counted.add(pair);
+      const capability = action.capability.name;
+      const declaration = this.declaredCapability(capability);
+      if (declaration === null) {
+        this.error(
+          `on_transition ${action.from.name} -> ${action.to.name}: "${capability}" is not a declared capability or fn`,
+          action.capability.span,
+          ErrorCode.SEMANTIC_STATE_MACHINE_ACTION_INVALID,
+          `Declare fn ${capability}(${signature}) -> { … } and implement it in capabilities/${capability}.ts`
+        );
+        continue;
+      }
+      const mismatch = payloadMismatch(
+        STATE_MACHINE_TRANSITION_PAYLOAD,
+        declaration,
+        'transition'
+      );
+      if (mismatch !== null) {
+        this.error(
+          `on_transition ${action.from.name} -> ${action.to.name}: "${capability}": ${mismatch}`,
+          action.capability.span,
+          ErrorCode.SEMANTIC_STATE_MACHINE_ACTION_INVALID,
+          `A transition passes (${signature}); declare exactly those inputs`
+        );
+        continue;
+      }
+      const runner = runners.get(action.from.name);
+      // A source with no runner — final, or one already refused — has its
+      // own diagnostic; its rights cannot be asked.
+      if (runner === undefined) continue;
+      const rights = this.intersectRights(
+        runner.kind === 'persona'
+          ? [runner.name]
+          : this.workflowPersonas(runner.decl)
+      );
+      if (rights !== null && !rights.has(capability)) {
+        this.error(
+          `on_transition ${action.from.name} -> ${action.to.name}: ${runner.kind} "${runner.name}", which state "${action.from.name}" runs, does not have "${capability}"`,
+          action.capability.span,
+          ErrorCode.SEMANTIC_STATE_MACHINE_ACTION_OUTSIDE_RIGHTS,
+          runner.kind === 'persona'
+            ? `A state machine gains no right: add ${capability} to the capabilities: [...] of ${runner.name}`
+            : `A state machine gains no right: ${capability} must be granted to every persona workflow ${runner.name} invokes`
+        );
+      }
+    }
+  }
+
   /** A rule's predicates, validated and normalised for the subsumption test. */
   private routerRuleShape(
     router: string,
@@ -7954,9 +9753,14 @@ export class SemanticAnalyzer {
     const shape: {
       topic: Set<string> | null;
       priority: Set<string> | null;
-      tags: Set<string> | null;
+      tags: Set<string>[] | null;
     } = { topic: null, priority: null, tags: null };
     let usable = true;
+    // A field written twice is a conjunction at runtime: both must hold.
+    const both = (held: Set<string> | null, added: Set<string>): Set<string> =>
+      held === null
+        ? added
+        : new Set([...held].filter((value) => added.has(value)));
 
     for (const predicate of rule.predicates) {
       const field = predicate.field.name;
@@ -7977,11 +9781,14 @@ export class SemanticAnalyzer {
         case 'topic':
           // Matched case-insensitively, as `resolveDelegate` already matches
           // an incoming topic: two spellings of one subject are one subject.
-          shape.topic = new Set(values.map((v) => v.toLowerCase()));
+          shape.topic = both(
+            shape.topic,
+            new Set(values.map((v) => v.toLowerCase()))
+          );
           break;
 
         case 'tags':
-          shape.tags = new Set(values);
+          shape.tags = [...(shape.tags ?? []), new Set(values)];
           break;
 
         case 'priority': {
@@ -7998,7 +9805,7 @@ export class SemanticAnalyzer {
             usable = false;
             break;
           }
-          shape.priority = new Set(values);
+          shape.priority = both(shape.priority, new Set(values));
           break;
         }
 
@@ -8043,6 +9850,7 @@ export class SemanticAnalyzer {
     let mergeDecl: AST.TeamMergeDeclaration | null = null;
     const delegateDecls: AST.TeamDelegateDeclaration[] = [];
     const weightsDecls: AST.TeamWeightsDeclaration[] = [];
+    let weightsTable: AST.TeamWeightsTableDeclaration | null = null;
     const topicDecls: AST.TeamTopicDeclaration[] = [];
     const timeoutDecls: AST.TeamTimeoutDeclaration[] = [];
 
@@ -8074,7 +9882,15 @@ export class SemanticAnalyzer {
           }
 
           const persona = this.currentScope.lookup(personaName);
-          if (persona?.type instanceof PersonaType) {
+          if (
+            persona?.type instanceof PersonaType &&
+            !this.refuseTemplateAsAgent(
+              persona.declaration,
+              personaName,
+              ref.span,
+              `team ${decl.id.name} lists it as a member`
+            )
+          ) {
             this.checkTeamMemberParams(decl.id.name, ref, personaName);
           }
           if (!persona) {
@@ -8125,6 +9941,8 @@ export class SemanticAnalyzer {
         this.validateTeamMerge(mergeDecl);
       } else if (member.kind === 'TeamWeightsDeclaration') {
         weightsDecls.push(member as AST.TeamWeightsDeclaration);
+      } else if (member.kind === 'TeamWeightsTableDeclaration') {
+        weightsTable = member;
       } else if (member.kind === 'TeamQuorumDeclaration') {
         quorumDecl = member as AST.TeamQuorumDeclaration;
       } else if (member.kind === 'TeamConflictDeclaration') {
@@ -8135,6 +9953,8 @@ export class SemanticAnalyzer {
         topicDecls.push(member);
       } else if (member.kind === 'TeamTimeoutDeclaration') {
         timeoutDecls.push(member);
+      } else if (member.kind === 'TeamRetryDeclaration') {
+        this.checkRetryPolicy(`Team "${decl.id.name}"`, member.config);
       } else if (member.kind === 'PropertyDeclaration') {
         this.reportUnknownTeamProperty(decl, member as AST.PropertyDeclaration);
       }
@@ -8154,10 +9974,65 @@ export class SemanticAnalyzer {
     }
 
     this.validateTeamDelegates(delegateDecls, memberList);
-    this.validateTeamWeights(weightsDecls, mergeDecl, memberList, decl);
+    if (weightsTable !== null) {
+      this.validateTeamWeightsTable(weightsTable, mergeDecl, memberList, decl);
+    } else {
+      this.validateTeamWeights(weightsDecls, mergeDecl, memberList, decl);
+    }
+    this.checkInertLeadClauses(decl, mergeDecl);
 
     // Note: Circular reference detection is done in a separate pass
     // after all teams are collected (see detectAllCircularReferences)
+  }
+
+  /**
+   * `primary:` and `conflict:` under a merge that never reads them — refused
+   * with `E_SEMANTIC_081`.
+   *
+   * Under `merge: consensus`, declaring `primary:`/`conflict:`, inverting them
+   * or removing them produced byte-identical results: the clauses read exactly
+   * like a decision and decide nothing. Refused like its siblings — a `topic:`
+   * without `merge: debate` (`E_SEMANTIC_081`) and `weights { }` without
+   * `merge: weighted` (`E_SEMANTIC_058`): a key nothing reads is an error, not
+   * a note. A session that later switches mode sets the lead itself
+   * (`/persona primary=X`, then `/persona merge=primary`), so the file need not
+   * carry an inert one.
+   */
+  private checkInertLeadClauses(
+    decl: AST.TeamDeclaration,
+    mergeDecl: AST.TeamMergeDeclaration | null
+  ): void {
+    // No `merge:` is `merge: primary`, which reads both. A configuration
+    // block is already refused by `validateTeamMerge`.
+    if (mergeDecl === null || mergeDecl.mode.kind === 'MergeConfigNode') return;
+    const mode: string = mergeDecl.mode.mode;
+    // An unknown mode is already an error; what it reads is not knowable.
+    if (mode === 'primary') return;
+    if (mode !== 'custom' && !(MERGE_MODES as readonly string[]).includes(mode))
+      return;
+
+    for (const member of decl.body.members) {
+      if (member.kind === 'TeamPrimaryDeclaration') {
+        const lead = this.getPersonaRefName(
+          (member as AST.TeamPrimaryDeclaration).primary
+        );
+        this.error(
+          `Team "${decl.id.name}" declares primary: ${lead}, which merge: ${mode} never reads`,
+          member.span,
+          ErrorCode.SEMANTIC_MERGE_NOT_APPLICABLE,
+          `Only merge: primary keeps its lead's answer. Write merge: primary for ${lead} to decide, merge: dissent for ${lead}'s answer to lead the objections (with conflict: ${lead} > …), or remove primary: — under ${mode} it changes no answer`
+        );
+      } else if (member.kind === 'TeamConflictDeclaration') {
+        const instead = MERGE_WITHOUT_CONFLICT_ORDER.get(mode);
+        if (instead === undefined) continue;
+        this.error(
+          `Team "${decl.id.name}" declares a conflict: order, which merge: ${mode} never reads — it ${instead}`,
+          member.span,
+          ErrorCode.SEMANTIC_MERGE_NOT_APPLICABLE,
+          'Remove conflict:, or pick a mode that consults it — primary, majority, weighted and vote break ties with it, dissent picks its lead by it, compare and roundrobin order by it'
+        );
+      }
+    }
   }
 
   /**
@@ -8399,9 +10274,15 @@ export class SemanticAnalyzer {
     prop: AST.PropertyDeclaration
   ): void {
     const name = prop.name.name;
+    // A clause's own name reaches here only when it is not written as the
+    // clause — `retry 2`, `readonly timeout: 5s`: name the clause's form
+    // rather than suggesting the very word that was written.
+    const clause = (TEAM_CLAUSES as readonly string[]).includes(name);
     const fix = Object.hasOwn(TEAM_PROPERTY_NEAR_MISSES, name)
       ? TEAM_PROPERTY_NEAR_MISSES[name]!
-      : null;
+      : clause
+        ? `the clause as "${name}: …", with nothing before it and a ":" after it`
+        : null;
     const nearest =
       fix === null ? nearestName(name, [...TEAM_CLAUSES, 'risk']) : null;
     this.error(
@@ -8449,6 +10330,51 @@ export class SemanticAnalyzer {
    * (ADR-011 D3): a key whose consumer is absent reads exactly like a key that
    * works, and a mode that silently means another mode is worse.
    */
+  /**
+   * `weights: table(…)` (ADR-067 D5): the same requirement as `weights { }`
+   * — `merge: weighted` reads it, and nothing else does — and a table fitted
+   * for this team over exactly its members. A replicated member (`3 x P`)
+   * has no name of its own a table could weigh.
+   */
+  private validateTeamWeightsTable(
+    declaration: AST.TeamWeightsTableDeclaration,
+    mergeDecl: AST.TeamMergeDeclaration | null,
+    memberList: readonly string[],
+    team: AST.TeamDeclaration
+  ): void {
+    const weighted =
+      mergeDecl !== null &&
+      mergeDecl.mode.kind === 'SimpleMergeMode' &&
+      mergeDecl.mode.mode === 'weighted';
+    if (!weighted) {
+      this.error(
+        `Team "${team.id.name}" pins weights and declares no merge to apply them`,
+        declaration.span,
+        ErrorCode.SEMANTIC_TEAM_WEIGHTS_WITHOUT_CONSUMER,
+        'Write `merge: weighted`, or drop the table — only that mode reads these weights'
+      );
+      return;
+    }
+    const replicated = team.body.members.some(
+      (member) =>
+        member.kind === 'TeamMembersDeclaration' &&
+        member.members.some((ref) => ref.ref.type === 'spawn')
+    );
+    if (replicated) {
+      this.error(
+        `Team "${team.id.name}" pins weights and replicates a member: a pinned table weighs named members, and a replica has no name of its own`,
+        declaration.span,
+        ErrorCode.SEMANTIC_TEAM_WEIGHT_INVALID,
+        'Declare the members by name to pin their weights, or weigh them in a weights { } block'
+      );
+      return;
+    }
+    this.pinnedTable(declaration.table, 'weights', {
+      subject: team.id.name,
+      names: memberList,
+    });
+  }
+
   private validateTeamWeights(
     declarations: readonly AST.TeamWeightsDeclaration[],
     mergeDecl: AST.TeamMergeDeclaration | null,
@@ -8754,6 +10680,19 @@ export class SemanticAnalyzer {
   private usedWorkflowGates = new Set<string>();
   /** The workflow whose steps are being checked; null outside one (ADR-038 G1). */
   private currentWorkflow: AST.WorkflowDeclaration | null = null;
+  /**
+   * The `loop … for` steps of the workflow being checked whose incoming value
+   * is the workflow's declared input (`loopsFedByWorkflowInput`).
+   */
+  private inputFedLoops: ReadonlySet<AST.WorkflowLoopExpr> = new Set();
+  /**
+   * The workflows each workflow composes by name (`::`), with the reference
+   * that composes it — the graph `detectWorkflowCompositionCycles` walks.
+   */
+  private readonly workflowCompositions = new Map<
+    AST.WorkflowDeclaration,
+    { target: AST.WorkflowDeclaration; name: string; span: Span }[]
+  >();
 
   /**
    * The `input` type collected for this declaration, or Any when it declares
@@ -8796,7 +10735,7 @@ export class SemanticAnalyzer {
           this.checkGateBindings(member, gates);
           break;
         case 'WorkflowRetryDeclaration':
-          this.checkRetryPolicy(member);
+          this.checkRetryPolicy(`Workflow "${decl.id.name}"`, member.config);
           break;
         case 'WorkflowTimeoutDeclaration':
           this.checkWorkflowTimeout(member);
@@ -8826,6 +10765,9 @@ export class SemanticAnalyzer {
           request = member;
           this.checkRequestFields(member);
           break;
+        case 'WorkflowImagesDeclaration':
+          this.checkWorkflowImages(decl, member);
+          break;
         case 'PropertyDeclaration':
           this.checkWorkflowProperty(decl, member);
           break;
@@ -8834,6 +10776,7 @@ export class SemanticAnalyzer {
 
     if (request) this.checkRequestConsumers(decl, request);
     this.checkWorkflowInputType(decl);
+    this.checkWorkflowInputType(decl, 'output');
     this.checkHooks(
       'workflow',
       decl.id.name,
@@ -8852,6 +10795,9 @@ export class SemanticAnalyzer {
     this.currentWorkflowGates = gates;
     this.currentWorkflow = decl;
     this.usedWorkflowGates = new Set();
+    this.inputFedLoops = new Set(
+      steps ? loopsFedByWorkflowInput(steps.steps) : []
+    );
     try {
       if (steps) {
         this.checkWorkflowExpression(steps.steps);
@@ -8859,6 +10805,7 @@ export class SemanticAnalyzer {
     } finally {
       this.currentWorkflowGates = null;
       this.currentWorkflow = null;
+      this.inputFedLoops = new Set();
     }
 
     for (const [name, binding] of gates) {
@@ -8871,6 +10818,137 @@ export class SemanticAnalyzer {
         );
       }
     }
+  }
+
+  /**
+   * `images: [ … ]` (ADR-064 A1): each entry names a head the workflow
+   * invokes **directly** — a persona or team step, the router of a
+   * `route(R)` step, a workflow composed with `::`, the `fallback:` or the
+   * escalation persona — written once, never a spawn. A list that designates
+   * nothing would silently drop a caller's images: refused. Whether a
+   * designated head can see images is the host's providers', known only at
+   * run time: the executor checks it before step 1.
+   */
+  private checkWorkflowImages(
+    decl: AST.WorkflowDeclaration,
+    member: AST.WorkflowImagesDeclaration
+  ): void {
+    const name = decl.id.name;
+    const code = ErrorCode.SEMANTIC_WORKFLOW_IMAGES_RECIPIENT;
+    if (member.recipients.length === 0) {
+      this.error(
+        `Workflow "${name}" declares images: [] — no step would be handed the run's images, and a caller's images would be dropped`,
+        member.span,
+        code,
+        'Name the steps that read the images, e.g. images: [Describe]; remove images: to hand them to every step'
+      );
+      return;
+    }
+
+    const heads = new Set<string>();
+    const routedTargets = new Map<string, string>();
+    const deciders = new Set<string>();
+    const visit = (expr: AST.WorkflowExpression): void => {
+      for (const step of this.invokedHeadsOf(expr)) heads.add(step);
+      if (expr.kind === 'WorkflowRouteExpr') {
+        heads.add(expr.router.name);
+        const targets = this.dispatchTargetRefs(expr.router.name);
+        for (const target of targets) {
+          routedTargets.set(this.getPersonaRefName(target), expr.router.name);
+        }
+      }
+      if (
+        expr.kind === 'WorkflowApprovalExpr' &&
+        expr.decider?.kind === 'ApprovalAgent'
+      ) {
+        deciders.add(expr.decider.persona.name);
+      }
+      AST.workflowChildExpressions(expr).forEach(visit);
+    };
+    for (const other of decl.body.members) {
+      if (other.kind === 'WorkflowStepsDeclaration') visit(other.steps);
+      if (other.kind === 'WorkflowFallbackDeclaration') {
+        heads.add(this.getPersonaRefName(other.fallback));
+      }
+      if (
+        other.kind === 'WorkflowOnFailureDeclaration' &&
+        other.policy.kind === 'FailurePolicyEscalate'
+      ) {
+        heads.add(this.getPersonaRefName(other.policy.persona));
+      }
+    }
+
+    const seen = new Set<string>();
+    for (const recipient of member.recipients) {
+      const written = this.getPersonaRefName(recipient);
+      if (recipient.ref.type === 'spawn') {
+        this.error(
+          `images: designates "${recipient.ref.count.value}x${written}", a spawn: a designation names what a step invokes`,
+          recipient.span,
+          code,
+          `Write images: [${written}]`
+        );
+        continue;
+      }
+      if (seen.has(written)) {
+        this.error(
+          `images: designates "${written}" twice`,
+          recipient.span,
+          code,
+          `Keep a single ${written}`
+        );
+        continue;
+      }
+      seen.add(written);
+      if (heads.has(written)) continue;
+
+      const router = routedTargets.get(written);
+      const listed = [...heads];
+      this.error(
+        `images: designates "${written}", which workflow "${name}" does not invoke directly`,
+        recipient.span,
+        code,
+        router !== undefined
+          ? `"${written}" is reached only through route(${router}): designate the router, images: [${router}] — every target it can select is then handed the images`
+          : deciders.has(written)
+            ? `"${written}" decides an approval(...) on the step's text and is never handed images: remove it`
+            : listed.length === 0
+              ? 'The workflow invokes nothing: declare steps first'
+              : `The workflow invokes ${listed
+                  .sort()
+                  .map((head) => `"${head}"`)
+                  .join(', ')}`
+      );
+    }
+  }
+
+  /**
+   * The heads one step expression invokes, as the runtime will name them: a
+   * persona or team step by its name or path, each operand of a composition
+   * — `A :: B` written as a qualified reference whose head is a step
+   * included, by the rule `checkNamedStep` and the runtime share.
+   */
+  private invokedHeadsOf(expr: AST.WorkflowExpression): string[] {
+    if (expr.kind === 'WorkflowComposeExpr') {
+      return expr.workflows.flatMap((operand) =>
+        operand.kind === 'Identifier' ? [operand.name] : []
+      );
+    }
+    if (expr.kind !== 'WorkflowPersonaRef') return [];
+    const ref = expr.ref;
+    if (ref.ref.type === 'qualified') {
+      const head = this.currentScope.lookup(ref.ref.path.parts[0]!.name);
+      const parts = qualifiedCompositionParts(
+        ref,
+        () => head?.kind === SymbolKind.Module,
+        () =>
+          head?.type instanceof PersonaType ||
+          head?.type instanceof TeamType ||
+          head?.type instanceof WorkflowType
+      );
+      if (parts !== null) return [...parts];
+    }
+    return [this.getPersonaRefName(ref)];
   }
 
   /**
@@ -9053,6 +11131,14 @@ export class SemanticAnalyzer {
     };
 
     const byRouter = (router: string): void => {
+      // An experiment reads no request field: it assigns by the caller.
+      const experiment = this.experimentNamed(router);
+      if (experiment !== null) {
+        for (const arm of experiment.arms) {
+          byName(this.getPersonaRefName(arm.target));
+        }
+        return;
+      }
       const declaration = this.routerNamed(router);
       if (!declaration) return;
       into.routers.add(router);
@@ -9135,6 +11221,19 @@ export class SemanticAnalyzer {
           hook.span,
           ErrorCode.SEMANTIC_HOOK_NOT_APPLICABLE,
           `${at} fires on ${HOOK_ENTITIES[hook.hookType].join(', ')}`
+        );
+        continue;
+      }
+
+      if (hook.hookType === 'onRetry' && !declaresRetry(members)) {
+        // ADR-050 D2.6: the event `onRetry` follows exists only when a retry
+        // is declared — a workflow's `withRetry` and a team's member
+        // collection both stop after the first attempt at a count of 0.
+        this.error(
+          `${at} never fires on ${kind} "${entity}": it declares no retry`,
+          hook.span,
+          ErrorCode.SEMANTIC_HOOK_NOT_APPLICABLE,
+          `Declare retry: N (N ≥ 1) in the ${kind}, or remove the hook`
         );
         continue;
       }
@@ -9343,7 +11442,10 @@ export class SemanticAnalyzer {
         `Persona '${decl.id.name}' is risk ${risk.level} and lacks: ${listed.join('; ')}`,
         riskDeclarations(decl.body.members)[0]?.span ?? decl.id.span,
         ErrorCode.SEMANTIC_RISK_REQUIREMENT_UNMET,
-        `A level is load-bearing (ADR-030): add what is missing, or lower the level if ${risk.level} overstates what the persona does`
+        `A level is load-bearing (ADR-030): add what is missing, or lower the level if ${risk.level} overstates what the persona does. ` +
+          (risk.level === 'critical'
+            ? 'At load the runtime also requires an audit log and a verified signature, which no file can prove'
+            : 'At load the runtime also requires an audit log, which no file can prove')
       );
     }
   }
@@ -9508,12 +11610,8 @@ export class SemanticAnalyzer {
     const visit = (expr: AST.WorkflowExpression): void => {
       names.push(...stepNamesOf(expr));
       if (expr.kind === 'WorkflowRouteExpr') {
-        const router = this.routerNamed(expr.router.name);
-        for (const rule of router?.rules ?? []) {
-          if (rule.route) names.push(this.getPersonaRefName(rule.route));
-        }
-        if (router?.fallback) {
-          names.push(this.getPersonaRefName(router.fallback));
+        for (const target of this.dispatchTargetRefs(expr.router.name)) {
+          names.push(this.getPersonaRefName(target));
         }
       }
       AST.workflowChildExpressions(expr).forEach(visit);
@@ -9636,10 +11734,18 @@ export class SemanticAnalyzer {
     }
   }
 
-  private checkRetryPolicy(decl: AST.WorkflowRetryDeclaration): void {
-    const count =
-      decl.config.kind === 'NumberLiteral' ? decl.config : decl.config.count;
-    const { min, max } = WORKFLOW_RETRY_LIMITS;
+  /**
+   * A `retry:` value — a workflow's (the whole step) or a team's (one
+   * member, before the quorum, ADR-050 D2) — against the bounds
+   * `resolveRetryPolicy` applies at load (`E_SEMANTIC_019`). `owner` names
+   * the declaration in the message: `Team "Review"`, `Workflow "Build"`.
+   */
+  private checkRetryPolicy(
+    owner: string,
+    config: AST.NumberLiteral | AST.RetryConfigNode
+  ): void {
+    const count = config.kind === 'NumberLiteral' ? config : config.count;
+    const { min, max } = RETRY_LIMITS;
 
     if (
       !Number.isInteger(count.value) ||
@@ -9647,15 +11753,14 @@ export class SemanticAnalyzer {
       count.value > max
     ) {
       this.error(
-        `Invalid retry count ${count.raw}: expected an integer between ${min} and ${max}`,
+        `${owner}: invalid retry count ${count.raw}, expected an integer between ${min} and ${max}`,
         count.span,
         ErrorCode.SEMANTIC_INVALID_FAILURE_POLICY,
-        `Retries repeat failed model calls; use a small number such as "retry: 2"`
+        `Declare how many more attempts, from ${min} to ${max}, e.g. "retry: 2"`
       );
     }
 
-    if (decl.config.kind !== 'RetryConfigNode') return;
-    const config = decl.config;
+    if (config.kind !== 'RetryConfigNode') return;
 
     if (
       config.backoff !== null &&
@@ -9765,7 +11870,9 @@ export class SemanticAnalyzer {
     expr: AST.Expression,
     allowed: readonly string[],
     position: string,
-    inputType: Type = BuiltinTypes.Any
+    inputType: Type = BuiltinTypes.Any,
+    /** `result` holds the same value as `input` (a `for` iterable). */
+    resultIsInput = false
   ): void {
     let reported = false;
     const report = (message: string, span: Span, suggestion: string) => {
@@ -9927,7 +12034,9 @@ export class SemanticAnalyzer {
     visit(expr);
     // A condition outside the vocabulary already has its diagnostic; typing
     // it would only add a second one for the same mistake.
-    if (!reported) this.typeRuntimeCondition(expr, allowed, inputType);
+    if (!reported) {
+      this.typeRuntimeCondition(expr, allowed, inputType, resultIsInput);
+    }
   }
 
   /**
@@ -9944,7 +12053,8 @@ export class SemanticAnalyzer {
   private typeRuntimeCondition(
     expr: AST.Expression,
     allowed: readonly string[],
-    inputType: Type
+    inputType: Type,
+    resultIsInput = false
   ): void {
     const scope = this.createScope(null, 'condition');
     for (const name of allowed) {
@@ -9952,7 +12062,7 @@ export class SemanticAnalyzer {
         name,
         kind: SymbolKind.Parameter,
         type:
-          name === 'input'
+          name === 'input' || (resultIsInput && name === 'result')
             ? inputType
             : name === 'iteration'
               ? BuiltinTypes.Int
@@ -10105,25 +12215,22 @@ export class SemanticAnalyzer {
         }
 
         if (loop.loopType === 'times' && loop.count) {
-          // Check if count is a literal 0
-          if (
-            loop.count.kind === 'NumberLiteral' &&
-            (loop.count as AST.NumberLiteral).value === 0
-          ) {
-            this.warning(
-              'Unreachable code: loop will never execute (count is 0)',
-              loop.body.span,
-              ErrorCode.SEMANTIC_UNREACHABLE_CODE,
-              `Remove the loop or change count to a positive number`
-            );
-          } else if (!this.isValidIterationCount(loop.count.value)) {
-            // The runtime caps every loop at the shared maximum; a larger
-            // count would be truncated silently.
+          // `times 0` is not a loop: zero calls, zero effect, the step passing
+          // its input through in silence — a configuration mistake, refused
+          // like any count outside the shared range. A count above the
+          // maximum would be truncated by the runtime's cap.
+          const count = loop.count.value;
+          if (!this.isValidIterationCount(count)) {
             this.error(
-              `Invalid loop count ${loop.count.raw}: expected an integer between ${WORKFLOW_ITERATION_LIMITS.min} and ${WORKFLOW_ITERATION_LIMITS.max}`,
+              `Invalid loop count ${loop.count.raw}: expected an integer between ${WORKFLOW_ITERATION_LIMITS.min} and ${WORKFLOW_ITERATION_LIMITS.max}` +
+                (count === 0
+                  ? ' — a loop that runs zero times never runs its body'
+                  : ''),
               loop.count.span,
               ErrorCode.SEMANTIC_INVALID_ITERATION_BOUND,
-              `Use a whole number of iterations no greater than ${WORKFLOW_ITERATION_LIMITS.max}, or split the work into several workflows`
+              count < WORKFLOW_ITERATION_LIMITS.min
+                ? `Remove the loop if the step must not run, or count at least ${WORKFLOW_ITERATION_LIMITS.min}, e.g. "loop Step times 3"`
+                : `Use a whole number of iterations no greater than ${WORKFLOW_ITERATION_LIMITS.max}, or split the work into several workflows`
             );
           }
         }
@@ -10137,7 +12244,7 @@ export class SemanticAnalyzer {
           );
         }
         if (loop.loopType === 'for' && loop.iterable) {
-          this.checkRuntimeCondition(loop.iterable, ['input', 'result'], 'for');
+          this.checkForIterable(loop, loop.iterable);
         }
         break;
       }
@@ -10307,6 +12414,7 @@ export class SemanticAnalyzer {
   private checkRouteStep(expr: AST.WorkflowRouteExpr): void {
     const name = expr.router.name;
     if (this.routerNamed(name) !== null) return;
+    if (this.experimentNamed(name) !== null) return;
 
     const type = this.currentScope.lookup(name)?.type;
     const what =
@@ -10316,15 +12424,63 @@ export class SemanticAnalyzer {
           ? 'a team'
           : null;
     this.error(
-      `route(${name}): "${name}" is not a declared router.` +
+      `route(${name}): "${name}" is not a declared router or experiment.` +
         (what
-          ? ` "${name}" is ${what} — write it directly as a step; route() takes a router.`
+          ? ` "${name}" is ${what} — write it directly as a step; route() takes a router or an experiment.`
           : ''),
       expr.router.span,
       ErrorCode.SEMANTIC_ROUTE_UNKNOWN_ROUTER,
       what
         ? `Replace route(${name}) with ${name}`
         : `Declare router ${name} { rules: [ … ] fallback: … }, or write the target directly`
+    );
+  }
+
+  /**
+   * The iterable of `loop … for`: within the runtime's vocabulary, typed, and
+   * — where the loop's incoming value is the workflow's declared input — a
+   * list. There `input` and `result` both hold that input (the executor binds
+   * them to one value), so a field the type does not declare is `E_TYPE_004`,
+   * as in a `when`; and an iterable whose declared type admits no list is
+   * `E_TYPE_001`: every value the run's input check lets through is one the
+   * loop refuses, so no input can run the workflow.
+   */
+  private checkForIterable(
+    loop: AST.WorkflowLoopExpr,
+    iterable: AST.Expression
+  ): void {
+    const workflow = this.currentWorkflow;
+    if (workflow === null || !this.inputFedLoops.has(loop)) {
+      this.checkRuntimeCondition(iterable, ['input', 'result'], 'for');
+      return;
+    }
+    const before = this.errors.length;
+    this.checkRuntimeCondition(
+      iterable,
+      ['input', 'result'],
+      'for',
+      this.declaredWorkflowInput(workflow),
+      true
+    );
+    // An iterable already refused carries its diagnostic; a second one for
+    // the same mistake would only repeat it.
+    if (this.errors.length !== before) return;
+
+    const reading = this.workflowInput(workflow);
+    if (reading === null || !reading.ok) return;
+    const type = iterableType(iterable, reading.type);
+    if (type === null || admitsList(type)) return;
+
+    const resolved = unwrapInputType(type);
+    const declared =
+      resolved !== null && resolved !== type
+        ? `${inputTypeSource(type)} (${inputTypeSource(resolved)})`
+        : inputTypeSource(type);
+    this.error(
+      `'loop … for' iterates over a list, but '${iterableSource(iterable)}' is ${declared} by workflow ${workflow.id.name}'s input: no input can run this workflow — a non-list fails the loop, a list fails the input check`,
+      iterable.span,
+      ErrorCode.TYPE_MISMATCH,
+      `Declare the input as a list, e.g. "input: Array<String>", or iterate over a field that holds one, e.g. "input: { items: Array<String> }" with "for item in input.items"`
     );
   }
 
@@ -10387,6 +12543,17 @@ export class SemanticAnalyzer {
       symbol.type instanceof PersonaType ||
       symbol.type instanceof TeamType ||
       (allowWorkflow && symbol.type instanceof WorkflowType);
+    if (
+      isStep &&
+      this.refuseTemplateAsAgent(
+        symbol.declaration,
+        name,
+        span,
+        'a workflow names it as a step, a fallback or an escalation'
+      )
+    ) {
+      return;
+    }
     if (!isStep) {
       this.error(
         allowWorkflow
@@ -10398,7 +12565,70 @@ export class SemanticAnalyzer {
           ? 'A step names a persona, a team or a workflow'
           : 'A step here names a persona or a team'
       );
+      return;
     }
+    if (allowWorkflow) this.recordComposition(symbol, name, span);
+  }
+
+  /** A workflow composed by name from the workflow being checked: an edge. */
+  private recordComposition(symbol: Symbol, name: string, span: Span): void {
+    const from = this.currentWorkflow;
+    const target = symbol.declaration;
+    if (
+      from === null ||
+      !(symbol.type instanceof WorkflowType) ||
+      target?.kind !== 'WorkflowDeclaration'
+    ) {
+      return;
+    }
+    const edges = this.workflowCompositions.get(from) ?? [];
+    edges.push({ target: target as AST.WorkflowDeclaration, name, span });
+    this.workflowCompositions.set(from, edges);
+  }
+
+  /**
+   * `E_SEMANTIC_004`: a workflow that composes itself, directly or through
+   * other workflows (`A :: B` in A, `B :: A`-like in B). The runtime refuses
+   * such a run before its first call; the cycle is a property of the file,
+   * so it is refused here, once per cycle, at the reference that closes it,
+   * with the chain named. One depth-first walk over the composition graph:
+   * linear in workflows and references.
+   */
+  private detectWorkflowCompositionCycles(): void {
+    const done = new Set<AST.WorkflowDeclaration>();
+    const path: AST.WorkflowDeclaration[] = [];
+    /** Each workflow on the current path, with its position in it. */
+    const onPath = new Map<AST.WorkflowDeclaration, number>();
+
+    const visit = (workflow: AST.WorkflowDeclaration): void => {
+      onPath.set(workflow, path.length);
+      path.push(workflow);
+      for (const edge of this.workflowCompositions.get(workflow) ?? []) {
+        const at = onPath.get(edge.target);
+        if (at !== undefined) {
+          const chain = [
+            ...path.slice(at).map((w) => w.id.name),
+            edge.target.id.name,
+          ];
+          this.error(
+            `Workflow composition cycle: ${chain.join(' :: ')}`,
+            edge.span,
+            ErrorCode.SEMANTIC_CIRCULAR_REFERENCE,
+            `A workflow cannot compose itself, directly or through another workflow: the run would be refused before its first step. Remove the reference to ${edge.name} from ${workflow.id.name}, or move the shared steps into a workflow both compose`
+          );
+        } else if (!done.has(edge.target)) {
+          visit(edge.target);
+        }
+      }
+      onPath.delete(workflow);
+      path.pop();
+      done.add(workflow);
+    };
+
+    for (const workflow of this.workflowCompositions.keys()) {
+      if (!done.has(workflow)) visit(workflow);
+    }
+    this.workflowCompositions.clear();
   }
 
   /**
@@ -11602,6 +13832,87 @@ export function analyze(
   return analyzer.analyze(program);
 }
 
+/** The nodes whose `value` is text a prompt receives: a literal, a constraint, a skill, a tag. */
+const PROMPT_TEXT_KINDS: ReadonlySet<string> = new Set([
+  'StringLiteral',
+  'StringConstraint',
+  'StringSkill',
+  'StringTag',
+]);
+
+/** The written texts held to the secrets rules (ADR-066 Q1). */
+const SECRET_SCANNED_KINDS: ReadonlySet<string> = new Set([
+  'StringLiteral',
+  'TemplateElement',
+  'StringConstraint',
+  'StringSkill',
+  'StringTag',
+]);
+
+/** The length of every text under `node`, as folded. */
+function textLength(node: unknown): number {
+  if (typeof node !== 'object' || node === null) return 0;
+  if (Array.isArray(node)) {
+    let size = 0;
+    for (const item of node) size += textLength(item);
+    return size;
+  }
+  const record = node as { readonly kind?: unknown; readonly value?: unknown };
+  if (
+    typeof record.kind === 'string' &&
+    PROMPT_TEXT_KINDS.has(record.kind) &&
+    typeof record.value === 'string'
+  ) {
+    return record.value.length;
+  }
+  let size = 0;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'span') continue;
+    size += textLength(value);
+  }
+  return size;
+}
+
+/**
+ * `program` with every unread `const … from` given its own reference as a
+ * stand-in text — for the analyzer's own walk only, once its refusal is
+ * reported.
+ */
+function withStandInTexts(program: AST.Program): AST.Program {
+  const fill = (decl: AST.ConstDeclaration): AST.ConstDeclaration =>
+    decl.value !== null || decl.source === null
+      ? decl
+      : { ...decl, value: decl.source.specifier };
+  const members = (list: readonly AST.PersonaMember[]) =>
+    list.map((m) => (m.kind === 'ConstDeclaration' ? fill(m) : m));
+  const statement = (node: AST.Statement): AST.Statement => {
+    switch (node.kind) {
+      case 'ConstDeclaration':
+        return fill(node as AST.ConstDeclaration);
+      case 'ExportDeclaration': {
+        const decl = node as AST.ExportDeclaration;
+        return decl.declaration === null
+          ? decl
+          : { ...decl, declaration: statement(decl.declaration) };
+      }
+      case 'ModuleDeclaration': {
+        const decl = node as AST.ModuleDeclaration;
+        return { ...decl, body: decl.body.map(statement) };
+      }
+      case 'PersonaDeclaration': {
+        const decl = node as AST.PersonaDeclaration;
+        return {
+          ...decl,
+          body: { ...decl.body, members: members(decl.body.members) },
+        };
+      }
+      default:
+        return node;
+    }
+  };
+  return { ...program, statements: program.statements.map(statement) };
+}
+
 /** The parameters a folded property reads, as written, each once. */
 function paramsReadBy(
   property: AST.PropertyDeclaration
@@ -11616,6 +13927,27 @@ function paramsReadBy(
     if (param !== null && !out.includes(param)) out.push(param);
   }
   return out;
+}
+
+/**
+ * A value that satisfies a precondition, as a fix writes it — the bound
+ * itself where the operator admits it — or null when none is obvious.
+ */
+function preconditionExample(
+  precondition: ComparisonConstraint
+): string | null {
+  if (
+    precondition.op !== '==' &&
+    precondition.op !== '<=' &&
+    precondition.op !== '>='
+  ) {
+    return null;
+  }
+  const value = precondition.value;
+  if (typeof value !== 'string') return String(value);
+  return COMPARABLE_SETTINGS[precondition.field]?.kind === 'word'
+    ? value
+    : JSON.stringify(value);
 }
 
 /** True when a folded property read a persona parameter (ADR-043). */

@@ -48,8 +48,8 @@ describe('RateLimiter', () => {
     it('should allow requests within limit', async () => {
       limiter = new RateLimiter({ maxRequests: 5, windowMs: 1000 });
 
-      await expect(limiter.acquire()).resolves.toBeUndefined();
-      await expect(limiter.acquire()).resolves.toBeUndefined();
+      await expect(limiter.acquire()).resolves.toMatchObject({ tokens: 0 });
+      await expect(limiter.acquire()).resolves.toMatchObject({ tokens: 0 });
 
       const stats = limiter.getStats();
       expect(stats.requestsInWindow).toBe(2);

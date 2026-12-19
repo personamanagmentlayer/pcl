@@ -815,14 +815,12 @@ describe('the runtime and the prompt target say the same thing, byte for byte', 
         s.kind === 'PersonaDeclaration' &&
         (s as AST.PersonaDeclaration).id.name === 'SafetyReviewer'
     ) as AST.PersonaDeclaration;
-    const compiled = generatePrompt(
-      reviewer,
-      { provider: 'claude' },
-      collectGenerationContext(ast)
-    );
+    const compiled = generatePrompt(reviewer, collectGenerationContext(ast));
     const duty = buildApprovalDutyPrompt();
-    expect(compiled).toContain(`<approval_duty>\n${duty}\n</approval_duty>`);
-    expect(t.toReviewer()[0]!.systemPrompt).toContain(duty);
+    // One text, by one function (ADR-045): the decision call's prompt is the
+    // compiled prompt of the decider.
+    expect(t.toReviewer()[0]!.systemPrompt).toBe(compiled);
+    expect(compiled.endsWith(duty)).toBe(true);
   });
 
   it('the requester’s list of deciders, which never names the agent', async () => {
@@ -834,11 +832,7 @@ describe('the runtime and the prompt target say the same thing, byte for byte', 
         s.kind === 'PersonaDeclaration' &&
         (s as AST.PersonaDeclaration).id.name === 'Operator'
     ) as AST.PersonaDeclaration;
-    const compiled = generatePrompt(
-      operator,
-      { provider: 'claude' },
-      collectGenerationContext(ast)
-    );
+    const compiled = generatePrompt(operator, collectGenerationContext(ast));
     const runtimePrompt = t.sent[0]!.systemPrompt!;
     const block = runtimePrompt.slice(
       runtimePrompt.indexOf('Some actions wait')
@@ -847,7 +841,7 @@ describe('the runtime and the prompt target say the same thing, byte for byte', 
       0,
       block.indexOf('nothing you write reaches it as an instruction.') + 47
     );
-    expect(compiled).toContain(`<approval>\n${section}\n</approval>`);
+    expect(compiled).toBe(runtimePrompt);
     expect(section).toContain('the person driving this session to confirm');
     expect(section).toContain(
       'a reviewing persona — an automated check, not a human'

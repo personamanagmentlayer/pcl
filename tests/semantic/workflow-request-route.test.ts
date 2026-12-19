@@ -182,7 +182,7 @@ workflow W { steps: route(${target}) -> Writer }`;
     expect(diagnostics(source)).toEqual([
       {
         code: ErrorCode.SEMANTIC_ROUTE_UNKNOWN_ROUTER,
-        message: 'route(Nobody): "Nobody" is not a declared router.',
+        message: 'route(Nobody): "Nobody" is not a declared router or experiment.',
         ...at(source, 'Nobody'),
       },
     ]);
@@ -194,7 +194,7 @@ workflow W { steps: route(${target}) -> Writer }`;
       {
         code: ErrorCode.SEMANTIC_ROUTE_UNKNOWN_ROUTER,
         message:
-          'route(BILLING): "BILLING" is not a declared router. "BILLING" is a persona — write it directly as a step; route() takes a router.',
+          'route(BILLING): "BILLING" is not a declared router or experiment. "BILLING" is a persona — write it directly as a step; route() takes a router or an experiment.',
         ...at(source, 'BILLING', 3),
       },
     ]);

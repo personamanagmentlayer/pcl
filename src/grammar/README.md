@@ -21,7 +21,7 @@ Two things are outside the file on purpose, and it says so: the code that implem
 
 ## Consumed by
 
-`tests/grammar/ebnf-conformance.test.ts`, which reads and runs it (below). Referenced by human-facing documentation: `docs/guides/GRAMMAR-UPDATES.md`, `docs/reference/LANGUAGE.md`, `docs/quickref/QUICKSTART.md`, `docs/COPILOT-QUICK-REFERENCE.md`, `docs/CLAUDE-QUICK-REFERENCE.md`, `.github/copilot-instructions.md`.
+`tests/grammar/ebnf-conformance.test.ts`, which reads and runs it (below). Referenced by human-facing documentation: `docs/guides/GRAMMAR-UPDATES.md`, `docs/reference/LANGUAGE.md`, `docs/quickref/QUICKSTART.md`, `.github/copilot-instructions.md`.
 
 ## Depends on
 

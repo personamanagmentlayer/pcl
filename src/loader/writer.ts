@@ -26,9 +26,11 @@ import {
 import { isAralDiscriminator, isAralSection } from '../semantic/aral-persona';
 import { assertNoRefusedForms } from '../compose/refused-forms';
 import { implementationKey } from '../compose/capability-identity';
+import { constantValue } from '../compose/named-values';
 import { PLAIN_PROPERTY_KEYS } from './persona-builder';
 import { expressionToSource, templateBodyToSource } from './expression-source';
-import { PERSONA_PROPERTY_ALIASES } from '../types';
+import { canonicalPersonaProperty } from '../types';
+import { pinnedTableToPlain } from './pinned-table-document';
 import {
   settingEntriesToPlain,
   settingValueToPlain,
@@ -75,6 +77,7 @@ export function personaToNative(
   const sources: PlainObject = {};
   const constants: PlainObject = {};
   const params: PlainObject = {};
+  const slots: PlainObject = {};
 
   // The header clauses first, in the order the `.pcl` grammar writes them
   // (ADR-010). `requires` was written by the JSON and YAML targets while the
@@ -141,6 +144,13 @@ export function personaToNative(
         // grammar's `param` rule reads back, in declaration order.
         if (Object.keys(params).length === 0) out.params = params;
         params[member.id.name] = paramToPlain(member);
+        break;
+
+      case 'SlotDeclaration':
+        // ADR-044 D12: `{ shape, max }`, read back by the grammar's `slot`
+        // rule. Agents are not program: no document holds one.
+        if (Object.keys(slots).length === 0) out.slots = slots;
+        slots[member.id.name] = slotToPlain(member);
         break;
 
       case 'PropertyDeclaration': {
@@ -262,11 +272,40 @@ export function personaToNative(
           );
         break;
 
+      case 'PersonaRetrievalDeclaration':
+        // ADR-066 D6, beside its reader: a retrieval an export dropped would
+        // re-import as a persona that answers without its corpus.
+        out.retrieval = settingEntriesToPlain(
+          (member as AST.PersonaRetrievalDeclaration).entries
+        );
+        break;
+
       case 'PersonaCacheDeclaration':
         out.cache = settingValueToPlain(
           (member as AST.PersonaCacheDeclaration).value
         );
         break;
+
+      // ADR-067 D11: the reference, never the table's text.
+      case 'PersonaCalibrationDeclaration':
+        out.calibration = {
+          table: pinnedTableToPlain(
+            (member as AST.PersonaCalibrationDeclaration).table
+          ),
+        };
+        break;
+
+      // ADR-067 D10: the threshold as written, a string, so `0.60` stays
+      // `0.60` and is held to the same form a `.pcl` is.
+      case 'PersonaLowConfidenceDeclaration': {
+        const escalation = member as AST.PersonaLowConfidenceDeclaration;
+        out.on_low_confidence = {
+          policy: escalation.action.name,
+          persona: escalation.target.name,
+          below: escalation.below.raw,
+        };
+        break;
+      }
 
       case 'PersonaProvidersDeclaration':
         // Written since 2026-10-08. It was silently dropped before: a YAML
@@ -318,14 +357,33 @@ export function paramToPlain(decl: AST.ParamDeclaration): PlainObject {
       };
 }
 
+/**
+ * One slot as its document value (ADR-044 D12): `{ shape: Name, max: 48 }`.
+ * Written only for a slot `findRefusedForms` accepts — the writer refuses a
+ * persona carrying another — so `max` is a whole number.
+ */
+export function slotToPlain(decl: AST.SlotDeclaration): PlainObject {
+  return {
+    shape: decl.shape.name,
+    max: decl.max?.kind === 'NumberLiteral' ? decl.max.value : null,
+  };
+}
+
 export function constantToSource(decl: AST.ConstDeclaration): string {
   const override = decl.modifiers.some(
     (modifier) => modifier.type === 'override'
   )
     ? 'override '
     : '';
+  // `const X from "./x.md"` is written as it was declared, never as the
+  // text the loader read (ADR-066 D1, ADR-006): a document names the file,
+  // and reading it back resolves it from the document's own project.
+  if (decl.source !== null) {
+    const type = decl.type === null ? '' : `${typeToSource(decl.type)} `;
+    return `${override}${type}from ${JSON.stringify(decl.source.specifier.value)}`;
+  }
   const type = decl.type === null ? '' : `${typeToSource(decl.type)} = `;
-  return `${override}${type}${expressionToSource(decl.value)}`;
+  return `${override}${type}${expressionToSource(constantValue(decl))}`;
 }
 
 /** File or module constants as a `constants:` section, in declaration order. */
@@ -421,9 +479,7 @@ function plainProperty(
     return null;
   }
   const name = prop.name.name;
-  const canonical = Object.hasOwn(PERSONA_PROPERTY_ALIASES, name)
-    ? PERSONA_PROPERTY_ALIASES[name]!
-    : name;
+  const canonical = canonicalPersonaProperty(name);
   const key =
     canonical === 'name'
       ? DISPLAY_NAME_KEY
@@ -500,7 +556,14 @@ function providersToPlain(block: AST.PersonaProvidersDeclaration): PlainObject {
 
   if (block.order) out.order = block.order.value.name;
   if (block.retries) out.retries = block.retries.value;
-  if (block.route) out.route = block.route.value.name;
+  if (block.route) {
+    // A pinned table is written as what it is, path and pin (ADR-067 D4) —
+    // never its text, which the reader reads from the project again.
+    out.route =
+      block.route.value.kind === 'Identifier'
+        ? block.route.value.name
+        : { table: pinnedTableToPlain(block.route.value) };
+  }
   if (block.quorum !== null) out.quorum = block.quorum.value;
 
   if (block.fuse) {

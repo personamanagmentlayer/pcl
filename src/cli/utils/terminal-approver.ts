@@ -30,23 +30,24 @@
  * under `PCL_AUDIT_SALT`; without the salt there is no approver. The name never
  * leaves this module.
  *
+ * Every rule above except how the question is put lives in
+ * `runtime/self-attested-approver`; `pcl serve mcp --approve-via-client` puts
+ * the question to the MCP client's user (`mcp/server/elicitation-approver`,
+ * public from `@pcl/sdk/mcp`) under exactly the same rules.
+ *
  * @module @pcl/cli/utils/terminal-approver
  */
 
-import { createHmac } from 'node:crypto';
-import type {
-  ApprovalDecision,
-  ApprovalRequest,
-  Approver,
-} from '../../runtime/approval';
-import { APPROVAL_ROLE_PATTERN } from '../../types';
-import { MIN_SUBJECT_SALT_BYTES } from '../../audit/log';
+import {
+  describeApprovalRequest,
+  renderApprovalSubject,
+  selfAttestedApprover as selfAttested,
+  type SelfAttestedApproval,
+  type SelfAttestedApproverOptions as CoreOptions,
+} from '../../runtime/self-attested-approver';
 
 /** The environment variable the CLI's pseudonymisation key comes from (D32). */
 export const APPROVAL_SALT_ENV = 'PCL_AUDIT_SALT';
-
-/** The longest rendering of what is about to run, on the prompt. */
-const MAX_SUBJECT_CHARS = 2_000;
 
 export interface TerminalApproverOptions {
   /** Whether stdin and stdout are a terminal a human sits at. */
@@ -63,118 +64,52 @@ export interface TerminalApproverOptions {
   readonly print: (line: string) => void;
 }
 
+/** An approver the CLI ships, or why there is none. */
+export type CliApprover = SelfAttestedApproval;
+
 /** The terminal approver, or why the CLI has none. */
-export function terminalApprover(options: TerminalApproverOptions):
-  | {
-      readonly approver: Approver;
-      readonly pseudonym: string;
-      readonly roles: readonly string[];
-    }
-  | { readonly unavailable: string } {
+export function terminalApprover(
+  options: TerminalApproverOptions
+): CliApprover {
   if (!options.interactive) {
     return {
       unavailable:
         'no interactive terminal: an approval needs a human at a TTY, or a host approver (createRuntime({ approvals }))',
     };
   }
-  const salt = options.salt;
-  if (
-    salt === undefined ||
-    Buffer.byteLength(salt, 'utf8') < MIN_SUBJECT_SALT_BYTES
-  ) {
-    return {
-      unavailable: `${APPROVAL_SALT_ENV} is ${salt === undefined ? 'not set' : 'shorter than ' + MIN_SUBJECT_SALT_BYTES + ' bytes'}: the approver is recorded as a keyed pseudonym, never by name, and the key is yours to set`,
-    };
-  }
-  const invalid = options.roles.filter(
-    (role) => !APPROVAL_ROLE_PATTERN.test(role)
-  );
-  if (invalid.length > 0) {
-    return {
-      unavailable: `--approver-role ${invalid.map((role) => `"${role}"`).join(', ')} is not a role name (lowercase, digits, ".", "_", "-")`,
-    };
-  }
-
-  const pseudonym = createHmac('sha256', salt)
-    .update(options.user)
-    .digest('hex');
-  const roles = [...new Set(options.roles)];
-
-  const approver: Approver = {
-    async decide(
-      request: ApprovalRequest,
-      signal: AbortSignal
-    ): Promise<ApprovalDecision> {
-      if (request.decider === 'agent') {
-        // Unreachable through `obtainApproval`, which never hands an agent's
-        // request to the host; refused rather than answered by a human.
-        throw new Error(
-          'this approval is decided by a persona, not at the terminal'
-        );
-      }
-      // `requester` (ADR-038 Q2): whoever drives this run confirms, with no
-      // role to declare. A human still decides, and may refuse.
-      if (
-        request.decider === 'human' &&
-        (request.role === null || !roles.includes(request.role))
-      ) {
-        // Refused without a prompt: offering the question to someone who did
-        // not declare the role would make the declaration decorative.
-        throw new Error(
-          `this approval needs role "${request.role ?? '?'}", and the session declared ${roles.length > 0 ? roles.map((role) => `"${role}"`).join(', ') : 'none'} (pcl … --approver-role ${request.role ?? '<role>'})`
-        );
-      }
+  return selfAttestedApprover({
+    roles: options.roles,
+    salt: options.salt,
+    user: options.user,
+    confirm: async (request, signal) => {
       options.print('');
       options.print(
         request.decider === 'requester'
           ? `⏸  Confirmation needed — you drive this run, ${Math.round(request.withinMs / 1000)}s to decide`
           : `⏸  Approval needed — role "${request.role}" (self-attested), ${Math.round(request.withinMs / 1000)}s to decide`
       );
-      options.print(`   ${describeRequest(request)}`);
+      options.print(`   ${describeApprovalRequest(request)}`);
       if (request.reason !== null)
         options.print(`   reason: ${request.reason}`);
-      options.print(`   would run: ${render(request.subject)}`);
+      options.print(`   would run: ${renderApprovalSubject(request.subject)}`);
       const answer = (await options.ask('   Approve? [y/N] ', signal))
         .trim()
         .toLowerCase();
-      return {
-        verdict: answer === 'y' || answer === 'yes' ? 'approved' : 'refused',
-        decider: 'human',
-        role: request.role,
-        approver: pseudonym,
-        attestation: 'self',
-      };
+      return answer === 'y' || answer === 'yes';
     },
-  };
-  return { approver, pseudonym, roles };
+  });
 }
 
-function describeRequest(request: ApprovalRequest): string {
-  switch (request.kind) {
-    case 'capability':
-      return `${request.persona ?? ''} wants to invoke capability ${request.target}`;
-    case 'rule':
-      return `${request.persona ?? ''} wants to use what access rule ${request.target} admits`;
-    case 'handover':
-      return `${request.persona ?? ''} is being handed over, gaining rights`;
-    case 'step':
-      return `workflow ${request.workflow ?? ''} holds at an approval step`;
-  }
-}
-
-/** What is about to run, rendered for a human — escapes and length bounded. */
-function render(subject: unknown): string {
-  let text: string;
-  try {
-    text = JSON.stringify(subject);
-  } catch {
-    text = String(subject);
-  }
-  // A terminal escape in an argument must not repaint the prompt the human
-  // is deciding on.
-  // eslint-disable-next-line no-control-regex
-  const clean = text.replace(/[\u0000-\u001f\u007f]/g, ' ');
-  return clean.length > MAX_SUBJECT_CHARS
-    ? `${clean.slice(0, MAX_SUBJECT_CHARS)}… [${clean.length - MAX_SUBJECT_CHARS} characters more]`
-    : clean;
+/**
+ * The rules of `runtime/self-attested-approver`, named as the CLI names
+ * them: the salt is `PCL_AUDIT_SALT`, a role is declared by `--approver-role`.
+ */
+export function selfAttestedApprover(
+  options: Omit<CoreOptions, 'saltName' | 'roleOption'>
+): CliApprover {
+  return selfAttested({
+    ...options,
+    saltName: APPROVAL_SALT_ENV,
+    roleOption: '--approver-role',
+  });
 }

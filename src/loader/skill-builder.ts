@@ -52,6 +52,8 @@ export const SKILL_KEYS: readonly string[] = [
   'examples',
   'constraints',
   'verify',
+  // `skill X from "…"` (ADR-053 D5): the reference, alone.
+  'from',
 ];
 
 /** Keys whose value is a list of plain strings. */
@@ -116,6 +118,59 @@ export function buildSkill(
       item.keySpan,
       `Known fields: ${SKILL_KEYS.join(', ')}`
     );
+  }
+
+  // `{ from: "code-review" }` — a skill whose text is a SKILL.md of the
+  // project (ADR-053). The loader resolves it as it resolves the file's own
+  // `skill X from "…"`; a second text beside it would be a second body.
+  const from = field(root, 'from');
+  if (from !== undefined) {
+    for (const item of root.entries) {
+      if (item.key === 'from' || item.key === 'id' || item.key === 'name') {
+        continue;
+      }
+      if (!SKILL_KEYS.includes(item.key)) continue; // reported above
+      error(
+        ErrorCode.PARSE_CONFLICTING_FIELD,
+        `"${item.key}" beside "from": the SKILL.md is the skill's body`,
+        item.keySpan,
+        'Keep from alone. To add checks, declare a second skill with verify and require both (ADR-053 D1)'
+      );
+    }
+    if (from.kind !== 'scalar' || typeof from.value !== 'string') {
+      error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        '"from" must be a string',
+        from.span,
+        'from: "code-review" (an installed skill) or from: "./skills/review/SKILL.md"'
+      );
+    }
+    if (errors.length > 0) return { skill: null, errors };
+    const specifier = (from as { value: string }).value;
+    const sourceSpan = from.span;
+    return {
+      skill: {
+        kind: 'SkillDeclaration',
+        decorators: [],
+        modifiers: [],
+        id: { kind: 'Identifier', name: identifier, span: nameSpan },
+        typeParameters: [],
+        body: { kind: 'SkillBody', members: [], span: sourceSpan },
+        source: {
+          kind: 'SkillSource',
+          specifier: {
+            kind: 'StringLiteral',
+            value: specifier,
+            raw: JSON.stringify(specifier),
+            span: sourceSpan,
+          },
+          file: null,
+          span: sourceSpan,
+        },
+        span: root.span,
+      },
+      errors,
+    };
   }
 
   const members: AST.SkillMember[] = [];
@@ -328,6 +383,7 @@ export function buildSkill(
     id: { kind: 'Identifier', name: identifier, span: nameSpan },
     typeParameters: [],
     body: { kind: 'SkillBody', members, span: root.span },
+    source: null,
     span: root.span,
   };
 

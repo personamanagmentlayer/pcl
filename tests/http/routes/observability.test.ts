@@ -32,7 +32,7 @@ beforeAll(async () => {
   costRegistry = new CostTrackerRegistry();
   server = new HTTPRegistryServer({ port: 0, costRegistry });
   app = server.getApp();
-  token = await operatorToken(app, 'obsoperator');
+  token = await operatorToken(server, 'obsoperator');
 });
 
 afterAll(async () => {
@@ -208,17 +208,19 @@ describe('profiler routes', () => {
     // would otherwise make a start on the other look like a double start.
     const otherServer = new HTTPRegistryServer({ port: 0 });
     const otherApp = otherServer.getApp();
+    // Each server authenticates against its own accounts (ADR-065).
+    const otherToken = await operatorToken(otherServer, 'obsotheroperator');
 
     await authed('post', '/api/v1/profiler/start');
     const onTheOther = await request(otherApp)
       .post('/api/v1/profiler/start')
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${otherToken}`);
 
     expect(onTheOther.status).toBe(200);
 
     await request(otherApp)
       .post('/api/v1/profiler/stop')
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${otherToken}`);
     await otherServer.stop();
   });
 });
@@ -354,10 +356,13 @@ describe('cost routes with a registry wired', () => {
 describe('cost routes with no registry wired', () => {
   let bareServer: HTTPRegistryServer;
   let bareApp: Express;
+  let bareToken: string;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     bareServer = new HTTPRegistryServer({ port: 0 });
     bareApp = bareServer.getApp();
+    // Its own accounts (ADR-065): a token of the other server names no one here.
+    bareToken = await operatorToken(bareServer, 'obsbareoperator');
   });
 
   afterAll(async () => {
@@ -377,7 +382,7 @@ describe('cost routes with no registry wired', () => {
     async (method, path) => {
       const response = await request(bareApp)
         [method](path)
-        .set('Authorization', `Bearer ${token}`);
+        .set('Authorization', `Bearer ${bareToken}`);
 
       expect(response.status).toBe(503);
       expect(response.body.success).toBe(false);
@@ -389,7 +394,7 @@ describe('cost routes with no registry wired', () => {
   it('does not act on a reset it refused', async () => {
     const response = await request(bareApp)
       .post('/api/v1/costs/reset')
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${bareToken}`);
 
     expect(response.status).toBe(503);
     expect(response.body.data).toBeUndefined();

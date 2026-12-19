@@ -34,6 +34,10 @@ import {
   Command,
   CompletionRequest,
   CompletionItem,
+  CompletionResolveRequest,
+  DocumentRangeFormattingRequest,
+  FoldingRange,
+  FoldingRangeRequest,
   Hover,
   HoverRequest,
   InitializeRequest,
@@ -53,8 +57,10 @@ import {
   ShutdownRequest,
   StreamMessageReader,
   StreamMessageWriter,
+  SymbolInformation,
   TextEdit,
   WorkspaceEdit,
+  WorkspaceSymbolRequest,
   createConnection,
 } from 'vscode-languageserver/node.js';
 
@@ -113,6 +119,14 @@ export interface LspSession {
     uri: string,
     range: Range
   ): Promise<SemanticTokens | null>;
+  rangeFormatting(
+    uri: string,
+    range: Range,
+    options?: { tabSize: number; insertSpaces: boolean }
+  ): Promise<TextEdit[] | null>;
+  workspaceSymbol(query: string): Promise<SymbolInformation[] | null>;
+  foldingRanges(uri: string): Promise<FoldingRange[] | null>;
+  resolveCompletionItem(item: CompletionItem): Promise<CompletionItem>;
   dispose(): Promise<void>;
 }
 
@@ -267,6 +281,26 @@ export async function startLspSession(): Promise<LspSession> {
         textDocument: { uri },
         range,
       }),
+
+    rangeFormatting: (uri, range, options = { tabSize: 2, insertSpaces: true }) =>
+      client.sendRequest(DocumentRangeFormattingRequest.type, {
+        textDocument: { uri },
+        range,
+        options,
+      }),
+
+    workspaceSymbol: (query) =>
+      client.sendRequest(WorkspaceSymbolRequest.type, {
+        query,
+      }) as Promise<SymbolInformation[] | null>,
+
+    foldingRanges: (uri) =>
+      client.sendRequest(FoldingRangeRequest.type, {
+        textDocument: { uri },
+      }),
+
+    resolveCompletionItem: (item) =>
+      client.sendRequest(CompletionResolveRequest.type, item),
 
     async dispose() {
       // Shutdown clears the diagnostics debounce timers, so no handle is left

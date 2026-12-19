@@ -139,7 +139,9 @@ module Tools {
 
     await runtime.getPersona('Tools::Worker')!.process(message('go'));
 
-    expect(asked).toEqual(['Tools::lookup']);
+    // Asked once to judge the persona before anything installs, once to
+    // build it (ADR-046 D7): by this key only, never the top-level one.
+    expect(new Set(asked)).toEqual(new Set(['Tools::lookup']));
     expect(ran).toEqual(['Tools::lookup']);
   });
 
@@ -196,7 +198,7 @@ persona Worker { intent: "w" capabilities: [lookup] }`,
 
     await runtime.getPersona('Worker')!.process(message('go'));
 
-    expect(asked).toEqual(['lookup']);
+    expect(new Set(asked)).toEqual(new Set(['lookup']));
     expect(ran).toEqual(['lookup']);
   });
 

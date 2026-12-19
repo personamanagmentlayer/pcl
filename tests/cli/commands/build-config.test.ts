@@ -80,7 +80,9 @@ const CLEAN = 'persona A {\n  intent: "x"\n}\n';
  * the team is a hard error (ADR-024). (`model:` warned here until it was
  * refused — E_SEMANTIC_138.)
  */
-const WARNS = 'persona A {\n  intent: "x"\n  temperature: 0.1 + 0.1\n}\n';
+// A one-source providers { } block: E_SEMANTIC_057, a warning. (A value a
+// setting would drop, `temperature: 0.1 + 0.1`, is an error since ADR-048.)
+const WARNS = 'persona A {\n  intent: "x"\n  providers { anthropic }\n}\n';
 const FAILS = `${WARNS}team T { members: [A] merge: weighted }\n`;
 
 describe('build.minify', () => {
@@ -105,6 +107,29 @@ describe('build.minify', () => {
   );
 });
 
+describe('the default include', () => {
+  it(
+    'builds a .markdown persona, as pcl check reads one',
+    async () => {
+      const dir = project({}, CLEAN);
+      writeFileSync(
+        join(dir, 'src', 'notes.markdown'),
+        '---\nname: Notes\n---\n\nYou keep meeting notes.\n'
+      );
+      const run = await build(dir);
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain('Found 2 file(s) to build');
+      // A document source keeps its extension in the artefact name, as
+      // `auditor.yaml` builds `auditor.yaml.json`.
+      const built = JSON.parse(
+        readFileSync(join(dir, 'dist', 'notes.markdown.json'), 'utf8')
+      ) as unknown;
+      expect(JSON.stringify(built)).toContain('You keep meeting notes.');
+    },
+    TIMEOUT
+  );
+});
+
 describe('semantic analysis during a build', () => {
   it(
     'refuses a file the analyzer refuses',
@@ -122,7 +147,7 @@ describe('semantic analysis during a build', () => {
     async () => {
       const run = await build(project({}, WARNS));
       expect(run.code).toBe(0);
-      expect(run.stderr).toContain('temperature');
+      expect(run.stderr).toContain('providers { } block with one source');
     },
     TIMEOUT
   );

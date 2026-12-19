@@ -81,7 +81,11 @@ async function cli(
 }
 
 /** Feeds `lines` to `pcl repl` and returns everything it printed. */
-function repl(lines: readonly string[], ...args: string[]): Promise<string> {
+function repl(
+  lines: readonly string[],
+  args: readonly string[] = [],
+  env: Readonly<Record<string, string>> = {}
+): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [TSX, CLI, 'repl', ...args], {
       cwd: workspace,
@@ -90,6 +94,7 @@ function repl(lines: readonly string[], ...args: string[]): Promise<string> {
         ANTHROPIC_API_KEY: '',
         OPENAI_API_KEY: '',
         NO_COLOR: '1',
+        ...env,
       },
     });
 
@@ -188,8 +193,7 @@ describe('pcl repl', () => {
   it('executes commands and marks what changed', async () => {
     const output = await repl(
       ['/persona +Auditor', '/persona +Auditor', '.exit'],
-      '--file',
-      'team.pcl'
+      ['--file', 'team.pcl']
     );
 
     expect(output).toContain('± activated Auditor');
@@ -222,8 +226,7 @@ describe('pcl repl', () => {
   it('reports a refusal without ending the session', async () => {
     const output = await repl(
       ['/persona +Nobody', '/persona status', '.exit'],
-      '--file',
-      'team.pcl'
+      ['--file', 'team.pcl']
     );
 
     expect(output).toContain('✗ Unknown persona: Nobody');
@@ -241,8 +244,211 @@ describe('pcl repl', () => {
     // Refusing to start a session because no API key is set would make the
     // whole command language unavailable for want of something most of it does
     // not need.
-    const output = await repl(['.exit'], '--file', 'team.pcl');
+    const output = await repl(['.exit'], ['--file', 'team.pcl']);
 
     expect(output).toContain('2 persona(s) loaded');
+  }, 60_000);
+
+  it(".examples lists this repository's example files", async () => {
+    const output = await repl(['.examples', '.exit']);
+
+    // A file that ships under examples/personas, with the description its
+    // own `description:` field declares.
+    expect(output).toContain('simple-assistant.pcl');
+    expect(output).toContain(
+      'A friendly, helpful AI assistant for general tasks'
+    );
+    expect(output).toContain('.load');
+    // Not listed: a project manifest and an eval suite share the .json
+    // extension with a persona document, but are neither (see examples.ts).
+    expect(output).not.toContain('pcl.json');
+    expect(output).not.toContain('suite.json');
+  }, 60_000);
+
+  it('.provider registers a named provider so .load can satisfy it', async () => {
+    writeFileSync(
+      join(workspace, 'claude.pcl'),
+      'persona P { intent: "x"\n  provider: "claude"\n}\n',
+      'utf8'
+    );
+
+    const output = await repl(
+      ['.provider claude anthropic', '.load claude.pcl', '.exit'],
+      [],
+      { ANTHROPIC_API_KEY: 'sk-test-not-a-real-key' }
+    );
+
+    expect(output).toContain('✓ provider "claude" registered (anthropic)');
+    expect(output).toContain('✓ loaded');
+    expect(output).not.toContain('which the host has not registered');
+  }, 60_000);
+
+  it('.provider refuses without the matching API key, naming it', async () => {
+    const output = await repl(['.provider claude anthropic', '.exit']);
+
+    expect(output).toContain(
+      'requires the ANTHROPIC_API_KEY environment variable'
+    );
+  }, 60_000);
+
+  it('.provider refuses once a program is already loaded', async () => {
+    const output = await repl(
+      ['.provider claude anthropic', '.exit'],
+      ['--file', 'team.pcl'],
+      { ANTHROPIC_API_KEY: 'sk-test-not-a-real-key' }
+    );
+
+    expect(output).toContain('a program is already loaded');
+  }, 60_000);
+
+  it('.load of a persona with an unregistered provider points the REPL at .provider, not createRuntime', async () => {
+    writeFileSync(
+      join(workspace, 'unregistered.pcl'),
+      'persona P { intent: "x"\n  providers {\n    anthropic\n  }\n}\n',
+      'utf8'
+    );
+
+    const output = await repl(['.load unregistered.pcl', '.exit']);
+
+    expect(output).toContain(
+      'Register one with ".provider <name> <type>", then ".load" again.'
+    );
+    expect(output).not.toContain('createRuntime');
+  }, 60_000);
+
+  it('the same refusal is recoverable: .provider then .load again succeeds', async () => {
+    writeFileSync(
+      join(workspace, 'unregistered.pcl'),
+      'persona P { intent: "x"\n  providers {\n    anthropic\n  }\n}\n',
+      'utf8'
+    );
+
+    const output = await repl(
+      [
+        '.load unregistered.pcl',
+        '.provider anthropic anthropic',
+        '.load unregistered.pcl',
+        '.exit',
+      ],
+      [],
+      { ANTHROPIC_API_KEY: 'sk-test-not-a-real-key' }
+    );
+
+    expect(output).toContain('Register one with ".provider');
+    expect(output).toContain('✓ provider "anthropic" registered (anthropic)');
+    expect(output).toContain('✓ loaded');
+  }, 60_000);
+
+  it('the same refusal at session startup (--file) points at --provider-name, since there is no prompt yet to type .provider into', async () => {
+    writeFileSync(
+      join(workspace, 'unregistered.pcl'),
+      'persona P { intent: "x"\n  providers {\n    anthropic\n  }\n}\n',
+      'utf8'
+    );
+
+    const { output, code } = await cli('repl', '--file', 'unregistered.pcl');
+
+    expect(output).toContain(
+      'Register one with --provider-name <name>=<type> when starting the session.'
+    );
+    expect(output).not.toContain('createRuntime');
+    expect(output).not.toContain('.provider <name>');
+    expect(code).not.toBe(0);
+  }, 60_000);
+
+  it('.verifier registers a builtin verifier so .load can satisfy it', async () => {
+    writeFileSync(
+      join(workspace, 'secrets.pcl'),
+      'persona P { intent: "x"\n  verify { secrets: "output.no-secrets" }\n}\n',
+      'utf8'
+    );
+
+    const output = await repl([
+      '.verifier output.no-secrets builtin',
+      '.load secrets.pcl',
+      '.exit',
+    ]);
+
+    expect(output).toContain(
+      '✓ verifier "output.no-secrets" registered (builtin)'
+    );
+    expect(output).toContain('✓ loaded');
+    expect(output).not.toContain('which the host has not registered');
+  }, 60_000);
+
+  it('.verifier refuses an id that is not a builtin', async () => {
+    const output = await repl(['.verifier typescript.test builtin', '.exit']);
+
+    expect(output).toContain('is not a builtin verifier');
+  }, 60_000);
+
+  it('.verifier refuses once a program is already loaded', async () => {
+    const output = await repl(
+      ['.verifier output.no-secrets builtin', '.exit'],
+      ['--file', 'team.pcl']
+    );
+
+    expect(output).toContain('a program is already loaded');
+  }, 60_000);
+
+  it('.load of a persona with an unregistered verifier points the REPL at .verifier', async () => {
+    writeFileSync(
+      join(workspace, 'secrets.pcl'),
+      'persona P { intent: "x"\n  verify { secrets: "output.no-secrets" }\n}\n',
+      'utf8'
+    );
+
+    const output = await repl(['.load secrets.pcl', '.exit']);
+
+    expect(output).toContain('which the host has not registered');
+  }, 60_000);
+
+  it('the same refusal is recoverable: .verifier then .load again succeeds', async () => {
+    writeFileSync(
+      join(workspace, 'secrets.pcl'),
+      'persona P { intent: "x"\n  verify { secrets: "output.no-secrets" }\n}\n',
+      'utf8'
+    );
+
+    const output = await repl([
+      '.load secrets.pcl',
+      '.verifier output.no-secrets builtin',
+      '.load secrets.pcl',
+      '.exit',
+    ]);
+
+    expect(output).toContain('which the host has not registered');
+    expect(output).toContain(
+      '✓ verifier "output.no-secrets" registered (builtin)'
+    );
+    expect(output).toContain('✓ loaded');
+  }, 60_000);
+
+  it('--verifiers <id>=builtin at session startup satisfies a persona\'s verify { } block', async () => {
+    writeFileSync(
+      join(workspace, 'secrets.pcl'),
+      'persona P { intent: "x"\n  verify { secrets: "output.no-secrets" }\n}\n',
+      'utf8'
+    );
+
+    const { output, code } = await cli(
+      'cmd',
+      '/persona explain P',
+      '--file',
+      'secrets.pcl',
+      '--verifiers',
+      'output.no-secrets=builtin'
+    );
+
+    expect(output).not.toContain('which the host has not registered');
+    expect(code).toBe(0);
+  }, 60_000);
+
+  it('a REPL help that names the new session commands', async () => {
+    const output = await repl(['.help', '.exit']);
+
+    expect(output).toContain('.examples');
+    expect(output).toContain('.provider');
+    expect(output).toContain('.verifier');
   }, 60_000);
 });

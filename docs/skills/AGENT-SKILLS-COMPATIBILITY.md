@@ -1,6 +1,8 @@
 # Agent Skills Specification Compatibility
 
-PCL is fully compatible with the [Agent Skills specification](https://agentskills.io), enabling PCL personas to use skills from the broader AI agent ecosystem.
+PCL reads and writes every field the [Agent Skills specification](https://agentskills.io) defines, without loss, enabling PCL personas to use skills from the broader AI agent ecosystem. "Compatible" here means the file format round-trips: `name`, `description`, `allowed-tools` and the Markdown body are applied by PCL's own skill composition; `license`, `compatibility` and arbitrary `metadata` are carried through import/export unchanged but not acted on; a tool pattern such as `Bash(git:*)` is preserved as a literal string (one capability id), never interpreted as a shell-command matcher — PCL runs nothing a skill document carries.
+
+See CLAUDE-CODE-COMPATIBILITY.md's Compatibility Matrix for the applied-vs-carried distinction in full: [./CLAUDE-CODE-COMPATIBILITY.md](./CLAUDE-CODE-COMPATIBILITY.md#compatibility-matrix).
 
 ---
 
@@ -171,10 +173,13 @@ skill data_analysis {
 }
 ```
 
-A `.pcl` skill has no spelling for `license`, `compatibility`, an author or a
-version — any property other than `description` is refused
+A `.pcl` skill declares `description`, `instructions`, `items`, `category`,
+`tools`, `dependencies`, `examples`, `constraints { }` and `verify { }` —
+and nothing else: it has no spelling for `license`, `compatibility`, an
+author or a version, and any property beyond that list is refused
 ([E_SEMANTIC_140](../reference/ERROR-CODES.md#e_semantic_140-unknown-skill-property)).
-They belong to the SKILL.md, added there once it is exported.
+`license`/`compatibility`/author/version belong to the SKILL.md, added
+there once it is exported.
 
 **Exported SKILL.md (Agent Skills format):**
 
@@ -252,14 +257,15 @@ class SkillLoader {
 ### Pattern 1: Filesystem-Based (Shell Access)
 
 ```pcl
-persona DEVELOPER {
-  name: "Developer"
+// Skills installed into the project (`pcl skill install pdf-processing`),
+// read by the loader from .claude/skills/<name>/SKILL.md and composed into
+// the system prompt. A SKILL.md outside the project — ~/.agentskills/… — is
+// refused (E_SEMANTIC_166): a file never reads the machine around it.
+skill PdfProcessing from "pdf-processing"
+skill DataAnalysis from "data-analysis"
 
-  // Skills loaded from filesystem
-  skills: [
-    "@agentskills/pdf-processing",    // ~/.agentskills/pdf-processing/
-    "@agentskills/data-analysis"      // ~/.agentskills/data-analysis/
-  ]
+persona DEVELOPER requires(PdfProcessing, DataAnalysis) {
+  name: "Developer"
 
   // The system prompt is built from what the persona declares: its intent
   // opens it (there is no `prompts:` key — E_SEMANTIC_138).
@@ -539,7 +545,7 @@ tested_with: git 2.40+
 | Arbitrary `metadata` | ✅ | ✅ | ⚠️ Limited |
 | **Tools** | | | |
 | `allowed-tools` | ✅ Array | ✅ Space-delimited | ✅ Array |
-| Tool patterns | ✅ | ✅ `Bash(cmd:*)` | ✅ |
+| Tool patterns | ⚠️ Carried as a literal id | ✅ `Bash(cmd:*)` | ✅ |
 | **Structure** | | | |
 | `scripts/` directory | ✅ | ✅ | ✅ |
 | `references/` directory | ✅ | ✅ | ⚠️ Any files |
@@ -548,7 +554,12 @@ tested_with: git 2.40+
 | Name constraints | ✅ | ✅ Strict | ✅ Strict |
 | Progressive disclosure | ✅ | ✅ | ✅ |
 
-**Overall Compatibility: 100%** (all Agent Skills features supported)
+**Format compatibility: every field above round-trips through `pcl skill
+import`/`export` without loss.** This is file-format fidelity, not runtime
+behavior: a tool pattern like `Bash(git:*)` is carried as a literal
+capability id (PCL never parses or matches a shell command string — see
+[Tool Permission Model](../GOVERNANCE_MODEL.md#tool-permission-model)), and
+PCL executes nothing from `scripts/`.
 
 ---
 
@@ -570,9 +581,15 @@ tested_with: git 2.40+
 - Automated testing
 
 ### 4. **Security**
-- Explicit compatibility declarations
-- Sandboxed script execution
-- Tool allowlisting
+- Explicit compatibility declarations (carried, not enforced — see the note above)
+- Tool allowlisting (`allowed-tools`/`tools` is applied to the persona's tool policy)
+
+PCL does not execute a skill's `scripts/` directory at all, sandboxed or
+otherwise — `pcl skill test` inspects a skill's examples and dependencies
+without running them, and nothing in `src/skills/` invokes a script. A
+script in that directory is a file the capability implementation you wire
+up may choose to read or run; PCL itself runs nothing a skill document
+carries.
 
 ---
 
@@ -588,15 +605,19 @@ pcl skill import ~/.agentskills/ -o ./skills/
 **Step 2:** Use in personas
 
 ```pcl
-persona MyPersona {
-  skills: [
-    "@agentskills/pdf-processing",
-    "@agentskills/data-analysis"
-  ]
+// After `pcl skill install pdf-processing` and `pcl skill install data-analysis`
+skill PdfProcessing from "pdf-processing"
+skill DataAnalysis from "data-analysis"
+
+persona MyPersona requires(PdfProcessing, DataAnalysis) {
+  intent: "Process documents and analyse the data they hold"
 }
 ```
 
-PCL loads a SKILL.md as it is. To keep it as a PCL declaration instead:
+PCL loads a SKILL.md as it is: its text is composed into the prompt, its
+`allowed-tools` held to the persona's tool policy (ADR-053). A
+`skills: ["@agentskills/…"]` list is refused (E_SEMANTIC_128) — it was prose
+nothing resolved. To keep it as a PCL declaration instead:
 
 ```bash
 pcl skill export ./skills/pdf-processing/SKILL.md --format pcl -o pdf-processing.pcl
@@ -652,14 +673,13 @@ pcl skill publish ./skills/my-skill/SKILL.md
 
 ## Summary
 
-✅ **PCL is 100% compatible with Agent Skills specification**
+✅ **Every Agent Skills field round-trips through PCL without loss**
 
-- All required fields supported
-- All optional fields supported
-- Name validation enforced
-- Progressive disclosure pattern implemented
-- Multi-file skills supported
-- Bidirectional conversion working
+- All required and optional fields read, stored and written back unchanged
+- Name validation enforced (`pcl skill validate --spec agentskills`)
+- Multi-file skills (`scripts/`, `references/`, `assets/`) preserved as directories — PCL does not execute `scripts/`
+- Bidirectional conversion working (`pcl skill import`/`export`)
+- `allowed-tools`/`tools` is applied to the persona's tool policy; `license`, `compatibility` and `metadata` are carried, not acted on
 
 **PCL extends Agent Skills with:**
 

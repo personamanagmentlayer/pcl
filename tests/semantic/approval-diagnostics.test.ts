@@ -467,3 +467,71 @@ describe('E_SEMANTIC_118 — a role that names a person', () => {
     ]);
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+//            ADR-031/038 — A BLOCK DEFAULT NO ENTRY INHERITS (164)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('E_SEMANTIC_164 — a block default that no entry inherits', () => {
+  /** Errors and warnings of one analysis, spanned. */
+  function both(source: string) {
+    const analysis = analyze(program(source), { approvalDefaultWithinMs: null });
+    if (!analysis.ok) throw new Error('analyze() is expected to return Ok');
+    return {
+      errors: analysis.value.errors.map(spanned),
+      warnings: analysis.value.warnings.map(spanned),
+    };
+  }
+
+  it('warns on a block decider every entry replaces, at the decider', () => {
+    const { errors, warnings } = both(
+      releaser(
+        'approval { default within 10m role("eng-lead") capability Deploy requester }'
+      )
+    );
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.code === 'E_SEMANTIC_164')).toEqual([
+      {
+        code: 'E_SEMANTIC_164',
+        span: '8:33-8:49',
+        message:
+          "Persona 'Releaser' declares a block decider in approval { } that no entry inherits: every entry names its own decider",
+      },
+    ]);
+  });
+
+  it('warns on a "default within" every entry replaces, at the duration', () => {
+    const { errors, warnings } = both(
+      releaser(
+        'approval { default within 10m role("eng-lead") capability Deploy within 5m }'
+      )
+    );
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.code === 'E_SEMANTIC_164')).toEqual([
+      {
+        code: 'E_SEMANTIC_164',
+        span: '8:29-8:32',
+        message:
+          'Persona \'Releaser\' declares "default within" in approval { } that no entry inherits: every entry has its own "within"',
+      },
+    ]);
+  });
+
+  it('is silent when an entry inherits the block decider and timeout', () => {
+    const { errors, warnings } = both(
+      releaser('approval { default within 10m role("eng-lead") capability Deploy }')
+    );
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.code === 'E_SEMANTIC_164')).toEqual([]);
+  });
+
+  it('is silent when one entry of several inherits the block decider', () => {
+    const source =
+      `${DEPLOY}capability Audit {\n  input { target: String }\n  output { ok: Bool }\n}\n` +
+      'persona Releaser {\n  intent: "r"\n  capabilities: [Deploy, Audit]\n' +
+      '  approval { default within 10m role("eng-lead") capability Deploy requester capability Audit }\n}';
+    const { errors, warnings } = both(source);
+    expect(errors).toEqual([]);
+    expect(warnings.filter((w) => w.code === 'E_SEMANTIC_164')).toEqual([]);
+  });
+});

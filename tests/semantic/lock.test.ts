@@ -246,7 +246,7 @@ describe('lock — documents and targets', () => {
       'persona A { intent: "x" lock: "production seal" }'
     );
     const decl = program.statements[0] as AST.PersonaDeclaration;
-    const prompt = generatePrompt(decl, {}, collectGenerationContext(program));
+    const prompt = generatePrompt(decl, collectGenerationContext(program));
     expect(prompt).toContain('x');
     expect(prompt).not.toContain('production seal');
   });

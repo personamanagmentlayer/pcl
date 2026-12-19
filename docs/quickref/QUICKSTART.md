@@ -389,7 +389,6 @@ Reload the TypeScript server:
 // Team composition
 team SECURITY_REVIEW {
   members: [SEC, AUDIT, ARCHI]
-  primary: SEC
   merge: consensus
 }
 

@@ -63,9 +63,35 @@ export type CapabilityHandler = (
   args: Readonly<Record<string, unknown>>,
   context: {
     readonly persona: string;
+    /**
+     * The agent's name when the persona runs as an instantiated agent
+     * (ADR-044); null otherwise (ADR-066 R1).
+     */
+    readonly agent?: string | null;
+    /**
+     * The authenticated caller of the call — the HTTP route's subject — or
+     * null when none (CLI, REPL, a host that set none). Personal data: PCL
+     * hands it to the handler and writes it nowhere else (ADR-066 R1). A
+     * handler serving per-customer data authorises each document with it.
+     */
+    readonly caller?: string | null;
     readonly signal?: AbortSignal;
   }
 ) => Promise<unknown>;
+
+/**
+ * A refusal written by a tool the **runtime** owns — `share_knowledge`'s
+ * handler (ADR-020 D7) — whose message is PCL's own text, written for the
+ * model so it can correct its call. It is relayed to the model; any other
+ * exception is a host's, and its text never is (ADR-066 N7). Not exported
+ * from the package: a host handler has no business wearing it.
+ */
+export class RuntimeToolRefusal extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'RuntimeToolRefusal';
+  }
+}
 
 /** Why an argument set or a result was refused. Carries what to fix. */
 export type ShapeViolation =

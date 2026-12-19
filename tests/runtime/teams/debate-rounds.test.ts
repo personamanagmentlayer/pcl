@@ -16,13 +16,13 @@ import type * as AST from '../../../src/ast';
 import {
   generateJSON,
   generateMarkdown,
-  generateTeamPrompt,
   generateTypeScript,
   generateYAML,
 } from '../../../src/codegen';
 import { runEvalCase } from '../../../src/eval/harness';
 import { parseSource } from '../../../src/loader';
 import { parse } from '../../../src/parser';
+import { MockProvider } from '../../../src/runtime/providers/mock';
 import * as runtimeModule from '../../../src/runtime';
 import {
   createRuntime,
@@ -61,7 +61,12 @@ interface Scripted {
 
 /** A member answering `answers[i]` on its i-th call, after `delayMs`. */
 function member(name: string, answers: string[], delayMs = 0): Scripted {
-  const instance = runtimeModule.createPersona(name, name, { intent: name });
+  const instance = runtimeModule.createPersona(
+    name,
+    name,
+    { intent: name },
+    new MockProvider()
+  );
   const prompts: string[] = [];
   instance.process = async (message: Message): Promise<Response> => {
     prompts.push(message.content);
@@ -72,7 +77,7 @@ function member(name: string, answers: string[], delayMs = 0): Scripted {
       id: `${name}-${prompts.length}`,
       personaId: name,
       content,
-      confidence: 0.5,
+      confidence: { value: 0.5, source: 'override', basis: 'test' },
       metadata: {},
       timestamp: new Date(),
     };
@@ -259,7 +264,12 @@ describe('consensus', () => {
 
   it('counts the whole team: one surviving member is not a unanimous team', async () => {
     const a = member('A', ['yes', 'yes']);
-    const silent = runtimeModule.createPersona('B', 'B', { intent: 'b' });
+    const silent = runtimeModule.createPersona(
+      'B',
+      'B',
+      { intent: 'b' },
+      new MockProvider()
+    );
     silent.process = async () => {
       throw new Error('provider down');
     };
@@ -558,23 +568,6 @@ describe('every target carries the debate', () => {
   it('Markdown and the team prompt state the rounds and the worst case', () => {
     expect(generateMarkdown(program)).toContain(
       '**Debate:** up to 3 rounds, ending early when 0.66 of the team answer identically — worst case 9 model calls (3 members × 3 rounds)'
-    );
-    const declaration = program.statements.find(
-      (s): s is AST.TeamDeclaration => s.kind === 'TeamDeclaration'
-    )!;
-    const personas = new Map(
-      program.statements
-        .filter(
-          (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration'
-        )
-        .map((p) => [p.id.name, p])
-    );
-    const prompt = generateTeamPrompt(declaration, personas);
-    expect(prompt).toContain(
-      'Merge Strategy: debate(rounds: 3, consensus: 0.66)'
-    );
-    expect(prompt).toContain(
-      'Worst case: 9 model calls (3 members × 3 rounds)'
     );
   });
 

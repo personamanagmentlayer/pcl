@@ -15,6 +15,17 @@ import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock modules
 vi.mock('fs');
+// The source is read through readSourceText (ADR-066 C3); here it reads the
+// same scripted fs every scenario below sets up.
+vi.mock('../../../src/loader/project-file', async (importOriginal) => {
+  const fs = await import('fs');
+  return {
+    ...(await importOriginal<
+      typeof import('../../../src/loader/project-file')
+    >()),
+    readSourceText: (path: string) => String(fs.readFileSync(path, 'utf-8')),
+  };
+});
 vi.mock('../../../src/cli/config/registry', () => ({
   createRegistry: vi.fn(),
 }));
@@ -44,7 +55,11 @@ describe('PCL Registry Create Command', () => {
 
   /** Point the command at a source file with the given contents */
   const givenFile = (source: string) => {
-    vi.mocked(existsSync).mockReturnValue(true);
+    // The file exists and no project manifest sits beside it: the command
+    // checks the file as `pcl check` does, which looks for one (ADR-026 D5).
+    vi.mocked(existsSync).mockImplementation(
+      (path) => !String(path).endsWith('pcl.json')
+    );
     vi.mocked(readFileSync).mockReturnValue(source as never);
   };
 
@@ -114,8 +129,9 @@ describe('PCL Registry Create Command', () => {
       await createCommand('test.pcl');
 
       expect(readFileSync).toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Reading PCL file')
+      // Progress goes to stderr: stdout carries the artifact only.
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Reading persona file')
       );
     });
 
@@ -125,8 +141,8 @@ describe('PCL Registry Create Command', () => {
 
       await createCommand('relative/path/test.pcl');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Reading PCL file')
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Reading persona file')
       );
     });
   });
@@ -140,7 +156,7 @@ describe('PCL Registry Create Command', () => {
       );
 
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to parse PCL file')
+        expect.stringContaining('Failed to parse persona file')
       );
     });
 
@@ -150,9 +166,28 @@ describe('PCL Registry Create Command', () => {
 
       await createCommand('test.pcl');
 
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Parsing PCL source')
+      expect(mockRegistry.create).toHaveBeenCalled();
+    });
+
+    it('refuses a file that parses but that pcl check refuses', async () => {
+      // `registry create` stopped at the parser, and published a team whose
+      // member no file declares — a file `pcl check` refuses.
+      givenFile(`team Reviewers {
+  members: [Nobody]
+}`);
+      givenEmptyRegistry();
+
+      await expect(createCommand('team.pcl')).rejects.toThrow(
+        'process.exit(1)'
       );
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('does not pass pcl check')
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Nobody')
+      );
+      expect(mockRegistry.create).not.toHaveBeenCalled();
     });
   });
 
@@ -224,14 +259,19 @@ team Reviewers {
 
       await createCommand('team.pcl');
 
-      // The first declaration in the file determines the artifact
+      // A persona always outranks a team for the artifact, regardless of
+      // which one the parser produced first
       expect(mockRegistry.create).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'persona' })
       );
     });
 
-    it('should detect a team when it is the only declaration', async () => {
-      givenFile(`team Reviewers {
+    it('publishes the exported team, not the persona it is made of', async () => {
+      givenFile(`persona Worker {
+  intent: "do the work"
+}
+
+export team Reviewers {
   members: [Worker]
 }`);
       givenEmptyRegistry();
@@ -247,7 +287,11 @@ team Reviewers {
     });
 
     it('should detect workflow artifacts', async () => {
-      givenFile(`workflow Pipeline {
+      givenFile(`persona Worker {
+  intent: "do the work"
+}
+
+export workflow Pipeline {
   steps: Worker
 }`);
       givenEmptyRegistry();
@@ -270,20 +314,165 @@ team Reviewers {
 
       expect(createdMetadata().name).toBe('My Cool Persona');
     });
+
+    it('should strip the real extension, not just .pcl, when inferring the name from the filename', async () => {
+      // An empty "program document" (`{ "personas": {} }`) parses with no
+      // declarations and no error, so the filename fallback runs — and
+      // stripping only `\.pcl$` left the literal extension in the name
+      // ("Empty Program.json") for every other format this command reads.
+      givenFile('{ "personas": {} }');
+      givenEmptyRegistry();
+
+      await createCommand('empty-program.json');
+
+      expect(createdMetadata().name).toBe('Empty Program');
+    });
+
+    it('publishes the persona, not a skill declared earlier in the same file', async () => {
+      // Mirrors examples/personas/fullstack-developer.pcl: a helper `skill`
+      // declared before the `persona` it supports used to be published
+      // instead of the persona, because the command took whichever
+      // declaration the parser produced first.
+      givenFile(`skill ChangeDiscipline {
+  instructions: "Keep diffs small."
+}
+
+persona FullStackDeveloper {
+  description: "Modern web stack"
+}`);
+      givenEmptyRegistry();
+
+      await createCommand('fullstack-developer.pcl');
+
+      expect(mockRegistry.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: ArtifactType.PERSONA,
+          metadata: expect.objectContaining({
+            name: 'FullStackDeveloper',
+            description: 'Modern web stack',
+          }),
+        })
+      );
+    });
+
+    it('prefers a team over a workflow declared earlier in the same file', async () => {
+      givenFile(`persona Worker {
+  intent: "do the work"
+}
+
+export workflow Pipeline {
+  steps: Worker
+}
+
+export team Reviewers {
+  members: [Worker]
+}`);
+      givenEmptyRegistry();
+
+      await createCommand('mixed.pcl');
+
+      expect(mockRegistry.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: ArtifactType.TEAM,
+          metadata: expect.objectContaining({ name: 'Reviewers' }),
+        })
+      );
+    });
+
+    it('reads name, version, description, author, license and slug out of an ARAL metadata block', async () => {
+      givenFile(`persona ArchitectePARACLE {
+  metadata: {
+    id: "persona://acme/architecte"
+    name: "Architecte PARACLE"
+    version: "2.1.0"
+    description: "A certifiable AI persona contract."
+    author: "IBIFACE"
+    license: "MIT"
+    slug: "architecte-paracle"
+    status: "draft"
+  }
+}`);
+      givenEmptyRegistry();
+
+      await createCommand('aral-manifest.pcl');
+
+      const metadata = createdMetadata();
+      expect(metadata.name).toBe('Architecte PARACLE');
+      expect(metadata.version).toBe('2.1.0');
+      expect(metadata.description).toBe('A certifiable AI persona contract.');
+      expect(metadata.author).toBe('IBIFACE');
+      expect(metadata.license).toBe('MIT');
+      expect(metadata.slug).toBe('architecte-paracle');
+    });
+
+    it('lets a flat top-level property override the same key in a metadata block', async () => {
+      givenFile(`persona Both {
+  version: "9.9.9"
+  metadata: {
+    name: "Both"
+    version: "1.0.0"
+  }
+}`);
+      givenEmptyRegistry();
+
+      await createCommand('both.pcl');
+
+      expect(createdMetadata().version).toBe('9.9.9');
+    });
+
+    it('reads a YAML persona document, not just .pcl text', async () => {
+      // `parse()` (the raw .pcl text parser) used to be called on every
+      // extension; a YAML document failed with "Unexpected character"
+      // before metadata extraction ever ran.
+      givenFile(`name: YamlPersona\ndescription: "A YAML persona"\n`);
+      givenEmptyRegistry();
+
+      await createCommand('persona.yaml');
+
+      const metadata = createdMetadata();
+      expect(metadata.name).toBe('YamlPersona');
+      expect(metadata.description).toBe('A YAML persona');
+    });
+
+    it('reads a Markdown-frontmatter persona document by its declared name, not its filename', async () => {
+      givenFile(
+        '---\nname: PullRequestReviewer\ndescription: "Reviews PRs"\n---\n\nBody text.\n'
+      );
+      givenEmptyRegistry();
+
+      await createCommand('reviewer.md');
+
+      // Forcing the .pcl parser on this file produced no persona
+      // declaration, so the filename fallback ran and stripped only
+      // `.pcl` — leaving the literal name "Reviewer.md".
+      expect(createdMetadata().name).toBe('PullRequestReviewer');
+    });
   });
 
   describe('Duplicate Detection', () => {
-    const existingArtifact = {
+    const existingDraft = {
       id: 'existing-id',
-      metadata: { name: 'Developer', slug: 'developer', version: '1.0.0' },
+      metadata: { name: 'Developer', slug: 'developer', version: '2.0.0' },
+      source: 'persona Developer {}',
+      published: false,
+      deleted: false,
     };
 
-    it('should prevent duplicate artifacts without force flag', async () => {
-      givenFile(DEVELOPER_PCL);
-      mockRegistry.find.mockResolvedValue({
+    const givenUpdates = () => {
+      mockRegistry.update = vi.fn(async (id: string, input: any) => ({
         ok: true,
-        value: [existingArtifact],
-      });
+        value: {
+          ...existingDraft,
+          ...input,
+          id,
+          metadata: { ...existingDraft.metadata, ...input.metadata },
+        },
+      }));
+    };
+
+    it('should prevent overwriting a draft at the same version without force flag', async () => {
+      givenFile(DEVELOPER_PCL);
+      mockRegistry.find.mockResolvedValue({ ok: true, value: [existingDraft] });
 
       await expect(createCommand('developer.pcl')).rejects.toThrow(
         'process.exit(1)'
@@ -294,40 +483,72 @@ team Reviewers {
       );
     });
 
-    it('should allow duplicate with force flag', async () => {
+    it('overwrites the draft in place with force flag, never a second artifact', async () => {
       givenFile(DEVELOPER_PCL);
-      mockRegistry.find.mockResolvedValue({
-        ok: true,
-        value: [existingArtifact],
-      });
-      mockRegistry.create.mockResolvedValue({
-        ok: true,
-        value: { id: 'new-id', metadata: { name: 'Developer' } },
-      });
+      mockRegistry.find.mockResolvedValue({ ok: true, value: [existingDraft] });
+      givenUpdates();
 
       await createCommand('developer.pcl', { force: true });
 
-      expect(mockRegistry.create).toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Overwriting existing artifact')
+      expect(mockRegistry.create).not.toHaveBeenCalled();
+      expect(mockRegistry.update).toHaveBeenCalledWith(
+        'existing-id',
+        expect.objectContaining({ source: DEVELOPER_PCL })
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Overwriting the draft')
       );
     });
 
-    it('should handle find errors gracefully', async () => {
+    it('refuses to change a published version, even with force flag', async () => {
+      givenFile(DEVELOPER_PCL);
+      mockRegistry.find.mockResolvedValue({
+        ok: true,
+        value: [{ ...existingDraft, published: true }],
+      });
+      givenUpdates();
+
+      await expect(
+        createCommand('developer.pcl', { force: true })
+      ).rejects.toThrow('process.exit(1)');
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('is published and cannot change')
+      );
+      expect(mockRegistry.update).not.toHaveBeenCalled();
+    });
+
+    it('records a new version of a published artifact only with --publish', async () => {
+      givenFile(DEVELOPER_PCL);
+      const published = {
+        ...existingDraft,
+        published: true,
+        metadata: { ...existingDraft.metadata, version: '1.0.0' },
+      };
+      mockRegistry.find.mockResolvedValue({ ok: true, value: [published] });
+      givenUpdates();
+
+      await expect(createCommand('developer.pcl')).rejects.toThrow(
+        'process.exit(1)'
+      );
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Rerun with --publish')
+      );
+      expect(mockRegistry.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses when the registry cannot be read: an unreadable registry is not an empty one', async () => {
       givenFile(DEVELOPER_PCL);
       mockRegistry.find.mockResolvedValue({
         ok: false,
         error: new Error('Search failed'),
       });
-      mockRegistry.create.mockResolvedValue({
-        ok: true,
-        value: { id: 'test-id', metadata: { name: 'Developer' } },
-      });
 
-      // A failed duplicate lookup must not block creation
-      await createCommand('developer.pcl');
+      await expect(createCommand('developer.pcl')).rejects.toThrow(
+        'process.exit(1)'
+      );
 
-      expect(mockRegistry.create).toHaveBeenCalled();
+      expect(mockRegistry.create).not.toHaveBeenCalled();
     });
   });
 
@@ -339,7 +560,7 @@ team Reviewers {
       await createCommand('test.pcl');
 
       expect(mockRegistry.create).toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Created artifact')
       );
     });
@@ -393,14 +614,32 @@ team Reviewers {
           metadata: { name: 'Developer', version: '2.0.0' },
         },
       });
-      mockRegistry.publish.mockResolvedValue({ ok: true, value: undefined });
+      mockRegistry.publish.mockResolvedValue({ ok: true, value: true });
+      mockRegistry.read.mockResolvedValue({
+        ok: true,
+        value: {
+          id: 'test-id',
+          type: 'persona',
+          metadata: { name: 'Developer', version: '2.0.0', tags: [] },
+          stats: { downloads: 0, stars: 0, views: 0 },
+          published: true,
+          deleted: false,
+        },
+      });
 
       await createCommand('developer.pcl', { publish: true });
 
+      expect(mockRegistry.create).toHaveBeenCalledWith(
+        expect.objectContaining({ published: true })
+      );
       expect(mockRegistry.publish).toHaveBeenCalledWith('test-id', '2.0.0');
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('published successfully')
       );
+      // The displayed status is the stored one: it used to print
+      // "Published: No" right after a successful publish.
+      const shown = consoleLogSpy.mock.calls.map((c: any[]) => c[0]).join('\n');
+      expect(shown).toMatch(/Published:\s*\S*Yes/);
     });
 
     it('should handle publish errors', async () => {
@@ -445,9 +684,14 @@ team Reviewers {
       await createCommand('developer.pcl', { dryRun: true });
 
       expect(mockRegistry.create).not.toHaveBeenCalled();
-      expect(consoleLogSpy).toHaveBeenCalledWith(
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
         expect.stringContaining('Dry run mode')
       );
+      // stdout is the metadata alone, so it parses.
+      const printed = consoleLogSpy.mock.calls
+        .map((c: any[]) => c[0])
+        .join('\n');
+      expect(JSON.parse(printed).name).toBe('Developer');
     });
 
     it('should display extracted metadata in dry run', async () => {

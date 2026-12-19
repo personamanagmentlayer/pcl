@@ -22,7 +22,11 @@ const mockDb = {
   prepare: vi.fn(),
   exec: vi.fn(),
   close: vi.fn(),
-  pragma: vi.fn(() => undefined),
+  // An already-migrated database: `connect()` reads `user_version` and, at the
+  // schema version it knows, applies nothing.
+  pragma: vi.fn((pragma: string): unknown =>
+    pragma === 'user_version' ? 5 : undefined
+  ),
   transaction: vi.fn((fn: any) => fn),
 };
 
@@ -195,9 +199,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -242,9 +246,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: 'tag1,tag2',
-        skills: '',
-        keywords: '',
+        tags: '["tag1","tag2"]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -289,9 +293,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: 'skill1,skill2',
-        keywords: '',
+        tags: '[]',
+        skills: '["skill1","skill2"]',
+        keywords: '[]',
       });
 
       const result = await backend.create({
@@ -314,9 +318,10 @@ describe('SQLiteBackend', () => {
 
     it('should handle unique constraint violations', async () => {
       mockStatement.run.mockImplementationOnce(() => {
-        const error: any = new Error('UNIQUE constraint failed');
-        error.message = 'UNIQUE constraint failed';
-        throw error;
+        // The message SQLite gives for the (slug, deleted) constraint.
+        throw new Error(
+          'UNIQUE constraint failed: artifacts.slug, artifacts.deleted'
+        );
       });
 
       const result = await backend.create({
@@ -419,9 +424,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 1,
         deleted: 0,
-        tags: 'tag1,tag2',
-        skills: 'skill1',
-        keywords: 'keyword1',
+        tags: '["tag1","tag2"]',
+        skills: '["skill1"]',
+        keywords: '["keyword1"]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -472,9 +477,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       });
 
       const result = await backend.read('test-id');
@@ -532,9 +537,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get
@@ -586,9 +591,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValue(existing);
@@ -631,9 +636,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(existing);
@@ -709,41 +714,53 @@ describe('SQLiteBackend', () => {
   // ═════════════════════════════════════════════════════════════════════════════
 
   describe('Query Operations', () => {
+    // What these queries return is asserted on a real SQLite engine, in
+    // contract.test.ts and sqlite-engine.test.ts. A mock statement returns
+    // whatever it is told, so what is asserted here is only what a real engine
+    // cannot be made to do on demand: fail.
     beforeEach(async () => {
       await backend.connect();
     });
 
-    // The query layer is unbuilt. It used to answer `Ok([])`, `Ok(0)` and
-    // `Ok(null)`, which a caller cannot tell from an empty registry: the
-    // previous tests here asserted only that an array was an array, so they
-    // passed on the fiction and would pass on a working implementation too.
-    // What is asserted now is the refusal itself — if someone implements
-    // `find()`, these fail and are rewritten against real rows.
-    it('refuses find() rather than reporting an empty registry', async () => {
+    it('reports a driver failure in find() as REGISTRY_ERROR', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.find({});
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('SQLite');
-        expect(result.error.message).toContain('find()');
+        expect(result.error.code).toBe('REGISTRY_ERROR');
+        expect(result.error.message).toContain('disk I/O error');
       }
     });
 
-    it('refuses count() rather than reporting zero', async () => {
+    it('reports a driver failure in count() as REGISTRY_ERROR, not zero', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.count({});
       expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('count()');
-      }
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
     });
 
-    it('refuses findOne() rather than reporting no match', async () => {
+    it('propagates a find() failure through findOne() instead of answering null', async () => {
+      mockDb.prepare.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.findOne({});
       expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('findOne()');
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('refuses every query when not connected', async () => {
+      await backend.disconnect();
+      for (const result of [
+        await backend.find({}),
+        await backend.count({}),
+        await backend.findOne({}),
+      ]) {
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.code).toBe('CONNECTION_ERROR');
       }
     });
   });
@@ -757,37 +774,74 @@ describe('SQLiteBackend', () => {
       await backend.connect();
     });
 
-    it('refuses createVersion(), naming the backend and the operation', async () => {
-      const result = await backend.createVersion({
-        artifactId: 'test-id',
-        version: '1.0.0',
-        source: 'test',
-        published: true,
-      });
+    const version = {
+      artifactId: 'test-id',
+      version: '1.0.0',
+      source: 'test',
+      published: true,
+    };
 
+    it('maps the version unique constraint to DUPLICATE', async () => {
+      mockStatement.get.mockReturnValueOnce({ found: 1 });
+      mockStatement.run.mockImplementationOnce(() => {
+        throw new Error(
+          'UNIQUE constraint failed: versions.artifact_id, versions.version'
+        );
+      });
+      const result = await backend.createVersion(version);
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('SQLite');
-        expect(result.error.message).toContain('createVersion()');
+        expect(result.error.code).toBe('DUPLICATE');
+        expect(result.error.message).toContain('1.0.0');
       }
     });
 
-    it('refuses listVersions() rather than reporting no versions', async () => {
+    it('maps a foreign-key failure (artefact purged mid-write) to NOT_FOUND', async () => {
+      mockStatement.get.mockReturnValueOnce({ found: 1 });
+      mockStatement.run.mockImplementationOnce(() => {
+        throw new Error('FOREIGN KEY constraint failed');
+      });
+      const result = await backend.createVersion(version);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('NOT_FOUND');
+    });
+
+    it('refuses to report a version it cannot read back after writing it', async () => {
+      mockStatement.get
+        .mockReturnValueOnce({ found: 1 })
+        .mockReturnValueOnce(undefined);
+      const result = await backend.createVersion(version);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('reports a driver failure in listVersions() as REGISTRY_ERROR, not an empty history', async () => {
+      mockStatement.all.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.listVersions('test-id');
       expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('listVersions()');
-      }
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
     });
 
-    it('refuses getVersion() rather than reporting an absent version', async () => {
+    it('reports a driver failure in getVersion() as REGISTRY_ERROR, not null', async () => {
+      mockStatement.get.mockImplementationOnce(() => {
+        throw new Error('disk I/O error');
+      });
       const result = await backend.getVersion('test-id', '1.0.0');
       expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.error.code).toBe('NOT_IMPLEMENTED');
-        expect(result.error.message).toContain('getVersion()');
+      if (!result.ok) expect(result.error.code).toBe('REGISTRY_ERROR');
+    });
+
+    it('refuses every version operation when not connected', async () => {
+      await backend.disconnect();
+      for (const result of [
+        await backend.createVersion(version),
+        await backend.listVersions('test-id'),
+        await backend.getVersion('test-id', '1.0.0'),
+      ]) {
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.error.code).toBe('CONNECTION_ERROR');
       }
     });
   });
@@ -818,16 +872,18 @@ describe('SQLiteBackend', () => {
       }
     });
 
-    it('should rollback transaction', async () => {
-      const rollbackFn = vi.fn();
-      mockDb.transaction.mockReturnValueOnce(rollbackFn);
-
+    it('should rollback transaction with a plain ROLLBACK', async () => {
       const txResult = await backend.beginTransaction();
       expect(txResult.ok).toBe(true);
 
       if (txResult.ok) {
         const rollbackResult = await txResult.value.rollback();
         expect(rollbackResult.ok).toBe(true);
+        expect(mockDb.exec).toHaveBeenCalledWith('ROLLBACK');
+        // Not wrapped in db.transaction(): inside an open transaction that
+        // runs under a SAVEPOINT the ROLLBACK destroys, and the release that
+        // follows fails: a rollback that happened, reported as a failure.
+        expect(mockDb.transaction).not.toHaveBeenCalled();
       }
     });
 
@@ -969,9 +1025,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 1,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -1009,9 +1065,9 @@ describe('SQLiteBackend', () => {
         updated_at: now.toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -1049,9 +1105,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: 'tag1,tag2,tag3',
-        skills: '',
-        keywords: '',
+        tags: '["tag1","tag2","tag3"]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);
@@ -1087,9 +1143,9 @@ describe('SQLiteBackend', () => {
         updated_at: new Date().toISOString(),
         published: 0,
         deleted: 0,
-        tags: '',
-        skills: '',
-        keywords: '',
+        tags: '[]',
+        skills: '[]',
+        keywords: '[]',
       };
 
       mockStatement.get.mockReturnValueOnce(mockRow);

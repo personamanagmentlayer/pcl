@@ -1,43 +1,106 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 // PCL Runtime - Google Gemini Provider Tests
-// Comprehensive tests for Google Gemini AI provider
+// Request shape, response reading, tool calls, cancellation and streaming of
+// the Gemini provider, against a mocked SDK (no route to the API here).
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import type { GenerationRequest } from '../../../src/runtime/providers/index';
+import type {
+  GenerationChunk,
+  GenerationRequest,
+} from '../../../src/runtime/providers/index';
 import { GeminiProvider } from '../../../src/runtime/providers/gemini';
 import { message } from '../../helpers/result';
+import {
+  MEAN_TOKEN_PROBABILITY,
+  PROVIDER_ESTIMATE_BASIS,
+  UNMEASURED_CONFIDENCE_ESTIMATE,
+} from '../../../src/runtime/providers/confidence';
 
 // Mock Google Generative AI SDK
 vi.mock('@google/generative-ai', () => {
+  const model = {
+    generateContent: vi.fn(),
+    generateContentStream: vi.fn(),
+  };
   return {
     GoogleGenerativeAI: vi.fn().mockImplementation(function () {
       return {
-        getGenerativeModel: vi.fn().mockReturnValue({
-          generateContent: vi.fn(),
-          generateContentStream: vi.fn(),
-        }),
+        getGenerativeModel: vi.fn().mockReturnValue(model),
       };
     }),
   };
 });
 
+interface Usage {
+  promptTokenCount: number;
+  candidatesTokenCount: number;
+  totalTokenCount: number;
+  cachedContentTokenCount?: number;
+}
+
+const USAGE: Usage = {
+  promptTokenCount: 10,
+  candidatesTokenCount: 20,
+  totalTokenCount: 30,
+};
+
+/** A `generateContent` result whose first candidate carries `parts`. */
+function answer(
+  parts: object[],
+  finishReason: string | undefined = 'STOP',
+  usageMetadata: Usage | null = USAGE
+) {
+  return {
+    response: {
+      candidates: [
+        { index: 0, content: { role: 'model', parts }, finishReason },
+      ],
+      usageMetadata,
+    },
+  };
+}
+
+const text = (value: string) => ({ text: value });
+
+/** A `generateContentStream` result yielding `chunks`. */
+function stream(chunks: object[]) {
+  return {
+    stream: (async function* () {
+      for (const chunk of chunks) yield chunk;
+    })(),
+  };
+}
+
+function chunk(
+  parts: object[],
+  finishReason?: string,
+  usageMetadata?: Usage
+): object {
+  return {
+    candidates: [{ index: 0, content: { role: 'model', parts }, finishReason }],
+    ...(usageMetadata ? { usageMetadata } : {}),
+  };
+}
+
+async function collect(
+  iterable: AsyncIterable<GenerationChunk>
+): Promise<GenerationChunk[]> {
+  const chunks: GenerationChunk[] = [];
+  for await (const c of iterable) chunks.push(c);
+  return chunks;
+}
+
 describe('GeminiProvider', () => {
   let provider: GeminiProvider;
   let mockModel: any;
+  let getGenerativeModel: any;
 
-  beforeEach(async () => {
-    // Reset all mocks
+  beforeEach(() => {
     vi.clearAllMocks();
-
-    // Create provider with test API key
-    provider = new GeminiProvider({
-      apiKey: 'test-gemini-key',
-    });
-
-    // Get reference to mocked model
-    mockModel = (provider as any).client.getGenerativeModel({
-      model: 'gemini-1.5-flash',
-    });
+    provider = new GeminiProvider({ apiKey: 'test-gemini-key' });
+    getGenerativeModel = (provider as any).client.getGenerativeModel;
+    mockModel = getGenerativeModel({ model: 'probe' });
+    getGenerativeModel.mockClear();
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -45,41 +108,49 @@ describe('GeminiProvider', () => {
   // ───────────────────────────────────────────────────────────────────────────
 
   describe('initialization', () => {
-    test('should create provider with valid API key', () => {
-      expect(provider.name).toBe('gemini');
-      expect(provider.capabilities).toBeDefined();
+    test('throws when the API key is missing', () => {
+      expect(() => new GeminiProvider({} as any)).toThrow(
+        'Gemini API key is required'
+      );
     });
 
-    test('should throw error when API key is missing', () => {
-      expect(() => {
-        new GeminiProvider({} as any);
-      }).toThrow('Gemini API key is required');
-    });
+    test('defaults to gemini-2.5-flash, the 1.5 family being retired', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
 
-    test('should use default configuration', () => {
-      const defaultProvider = new GeminiProvider({
-        apiKey: 'test-key',
+      const response = await provider.generateResponse({ prompt: 'Test' });
+
+      expect(getGenerativeModel).toHaveBeenCalledWith({
+        model: 'gemini-2.5-flash',
       });
-
-      expect(defaultProvider.name).toBe('gemini');
+      expect(response.metadata?.model).toBe('gemini-2.5-flash');
     });
 
-    test('should accept custom default model', () => {
-      const customProvider = new GeminiProvider({
-        apiKey: 'test-key',
-        defaultModel: 'gemini-1.5-pro',
+    test('uses a configured default model', async () => {
+      const custom = new GeminiProvider({
+        apiKey: 'k',
+        defaultModel: 'gemini-2.5-pro',
       });
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
 
-      expect(customProvider.name).toBe('gemini');
+      const response = await custom.generateResponse({ prompt: 'Test' });
+
+      expect(response.metadata?.model).toBe('gemini-2.5-pro');
     });
 
-    test('should accept custom base URL', () => {
-      const customProvider = new GeminiProvider({
-        apiKey: 'test-key',
-        baseUrl: 'https://custom.googleapis.com',
+    test('hands a configured base URL to the SDK as RequestOptions.baseUrl', async () => {
+      const custom = new GeminiProvider({
+        apiKey: 'k',
+        baseUrl: 'https://proxy.example.test',
       });
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
+      const getModel = (custom as any).client.getGenerativeModel;
 
-      expect(customProvider.name).toBe('gemini');
+      await custom.generateResponse({ prompt: 'Test' });
+
+      expect(getModel).toHaveBeenCalledWith(
+        { model: 'gemini-2.5-flash' },
+        { baseUrl: 'https://proxy.example.test' }
+      );
     });
   });
 
@@ -88,491 +159,301 @@ describe('GeminiProvider', () => {
   // ───────────────────────────────────────────────────────────────────────────
 
   describe('capabilities', () => {
-    test('should have correct capabilities', () => {
+    test('declares what the provider actually does', () => {
       expect(provider.capabilities.streaming).toBe(true);
       expect(provider.capabilities.toolCalling).toBe(true);
-      expect(provider.capabilities.vision).toBe(true);
       expect(provider.capabilities.maxTokens).toBe(8192);
       expect(provider.capabilities.maxContextWindow).toBe(1_000_000);
       expect(provider.capabilities.models).toEqual([
-        'gemini-1.5-pro',
-        'gemini-1.5-flash',
-        'gemini-1.0-pro',
+        'gemini-2.5-pro',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
       ]);
-    });
-
-    test('should support streaming', () => {
-      expect(provider.capabilities.streaming).toBe(true);
-    });
-
-    test('should support tool calling', () => {
-      expect(provider.capabilities.toolCalling).toBe(true);
-    });
-
-    test('should support vision', () => {
-      expect(provider.capabilities.vision).toBe(true);
-    });
-
-    test('should have very large context window', () => {
-      expect(provider.capabilities.maxContextWindow).toBeGreaterThan(500000);
     });
   });
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Response Generation
+  // Request shape
   // ───────────────────────────────────────────────────────────────────────────
 
-  describe('generateResponse', () => {
-    test('should generate response with mocked API', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Hello! How can I help you?',
-          candidates: [
-            {
-              finishReason: 'STOP',
-            },
-          ],
-          usageMetadata: {
-            promptTokenCount: 10,
-            candidatesTokenCount: 20,
-            totalTokenCount: 30,
-          },
-        },
-      };
+  describe('request', () => {
+    test('sends the system prompt as systemInstruction, never inside the user turn', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
 
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Hello',
-      };
-
-      const response = await provider.generateResponse(request);
-
-      expect(response.content).toBe('Hello! How can I help you?');
-      expect(response.finishReason).toBe('stop');
-      expect(response.usage.promptTokens).toBe(10);
-      expect(response.usage.completionTokens).toBe(20);
-      expect(response.usage.totalTokens).toBe(30);
-    });
-
-    test('should use default model when not specified', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Test',
-      };
-
-      const response = await provider.generateResponse(request);
-
-      expect(response.metadata?.model).toBe('gemini-1.5-flash');
-    });
-
-    test('should use specified model', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Pro response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Test',
-        model: 'gemini-1.5-pro',
-      };
-
-      const response = await provider.generateResponse(request);
-
-      expect(response.metadata?.model).toBe('gemini-1.5-pro');
-    });
-
-    test('should handle system prompt', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Formal response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 15,
-            candidatesTokenCount: 5,
-            totalTokenCount: 20,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
+      await provider.generateResponse({
         prompt: 'Hello',
         systemPrompt: 'You are a formal assistant.',
-      };
+      });
 
-      await provider.generateResponse(request);
-
-      // Check that system prompt was included in contents
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          contents: expect.arrayContaining([
-            expect.objectContaining({
-              parts: expect.arrayContaining([
-                expect.objectContaining({
-                  text: expect.stringContaining('You are a formal assistant.'),
-                }),
-              ]),
-            }),
-          ]),
-        })
-      );
+      expect(getGenerativeModel).toHaveBeenCalledWith({
+        model: 'gemini-2.5-flash',
+        systemInstruction: 'You are a formal assistant.',
+      });
+      const sent = mockModel.generateContent.mock.calls[0][0];
+      expect(sent.contents).toEqual([
+        { role: 'user', parts: [{ text: 'Hello' }] },
+      ]);
+      expect(JSON.stringify(sent)).not.toContain('formal assistant');
     });
 
-    test('should handle conversation history', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Follow-up response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 25,
-            candidatesTokenCount: 10,
-            totalTokenCount: 35,
-          },
-        },
-      };
+    test('maps history to user and model turns, then the prompt', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
 
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
+      await provider.generateResponse({
         prompt: 'What did I just ask?',
         history: [
           message({ from: 'user', content: 'Hello' }),
           message({ from: 'Assistant', content: 'Hi there!' }),
         ],
         metadata: { persona: 'Assistant' },
-      };
-
-      await provider.generateResponse(request);
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          contents: expect.arrayContaining([
-            expect.objectContaining({ role: 'user' }),
-            expect.objectContaining({ role: 'model' }),
-          ]),
-        })
-      );
-    });
-
-    test('should handle temperature parameter', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Creative response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Be creative',
-        temperature: 1.5,
-      };
-
-      await provider.generateResponse(request);
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            temperature: 1.5,
-          }),
-        })
-      );
-    });
-
-    test('should handle maxTokens parameter', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Short',
-          candidates: [{ finishReason: 'MAX_TOKENS' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 100,
-            totalTokenCount: 105,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Write briefly',
-        maxTokens: 100,
-      };
-
-      await provider.generateResponse(request);
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            maxOutputTokens: 100,
-          }),
-        })
-      );
-    });
-
-    test('should handle topP parameter', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Focused response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Focus',
-        topP: 0.9,
-      };
-
-      await provider.generateResponse(request);
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            topP: 0.9,
-          }),
-        })
-      );
-    });
-
-    test('should handle stop sequences', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 5,
-            totalTokenCount: 10,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const request: GenerationRequest = {
-        prompt: 'Test',
-        stopSequences: ['STOP', 'END'],
-      };
-
-      await provider.generateResponse(request);
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            stopSequences: ['STOP', 'END'],
-          }),
-        })
-      );
-    });
-
-    test('should handle MAX_TOKENS finish reason', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Truncated...',
-          candidates: [{ finishReason: 'MAX_TOKENS' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 100,
-            totalTokenCount: 105,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.generateResponse({
-        prompt: 'Long prompt',
       });
+
+      expect(mockModel.generateContent.mock.calls[0][0].contents).toEqual([
+        { role: 'user', parts: [{ text: 'Hello' }] },
+        { role: 'model', parts: [{ text: 'Hi there!' }] },
+        { role: 'user', parts: [{ text: 'What did I just ask?' }] },
+      ]);
+    });
+
+    test('sends the sampling parameters, with the defaults when absent', async () => {
+      mockModel.generateContent
+        .mockResolvedValueOnce(answer([text('ok')]))
+        .mockResolvedValueOnce(answer([text('ok')]));
+
+      await provider.generateResponse({
+        prompt: 'x',
+        temperature: 1.5,
+        maxTokens: 100,
+        topP: 0.9,
+        stopSequences: ['STOP', 'END'],
+      });
+      await provider.generateResponse({ prompt: 'y' });
+
+      expect(
+        mockModel.generateContent.mock.calls[0][0].generationConfig
+      ).toEqual({
+        temperature: 1.5,
+        maxOutputTokens: 100,
+        topP: 0.9,
+        stopSequences: ['STOP', 'END'],
+      });
+      expect(
+        mockModel.generateContent.mock.calls[1][0].generationConfig
+      ).toMatchObject({ temperature: 0.7, maxOutputTokens: 2048 });
+    });
+
+    test('sends tools as function declarations', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
+      const parameters = {
+        type: 'object' as const,
+        properties: { city: { type: 'string' } },
+        required: ['city'],
+      };
+
+      await provider.generateResponse({
+        prompt: 'Weather?',
+        tools: [{ name: 'weather', description: 'Look it up', parameters }],
+      });
+
+      expect(mockModel.generateContent.mock.calls[0][0].tools).toEqual([
+        {
+          functionDeclarations: [
+            { name: 'weather', description: 'Look it up', parameters },
+          ],
+        },
+      ]);
+    });
+
+    test('sends no tools key when the request offers none', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
+
+      await provider.generateResponse({ prompt: 'x', tools: [] });
+
+      expect(mockModel.generateContent.mock.calls[0][0]).not.toHaveProperty(
+        'tools'
+      );
+    });
+
+    test('passes the cancellation signal only when there is one', async () => {
+      mockModel.generateContent
+        .mockResolvedValueOnce(answer([text('ok')]))
+        .mockResolvedValueOnce(answer([text('ok')]));
+      const controller = new AbortController();
+
+      await provider.generateResponse({ prompt: 'x' });
+      await provider.generateResponse({
+        prompt: 'y',
+        signal: controller.signal,
+      });
+
+      expect(mockModel.generateContent.mock.calls[0]).toHaveLength(1);
+      expect(mockModel.generateContent.mock.calls[1][1]).toEqual({
+        signal: controller.signal,
+      });
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Response reading
+  // ───────────────────────────────────────────────────────────────────────────
+
+  describe('generateResponse', () => {
+    test('returns the text of every text part, with the usage', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(
+        answer([text('Hello! '), text('How can I help?')], 'STOP', {
+          ...USAGE,
+          cachedContentTokenCount: 4,
+        })
+      );
+
+      const response = await provider.generateResponse({ prompt: 'Hello' });
+
+      expect(response.content).toBe('Hello! How can I help?');
+      expect(response.finishReason).toBe('stop');
+      expect(response.toolCalls).toBeUndefined();
+      expect(response.usage).toEqual({
+        promptTokens: 10,
+        completionTokens: 20,
+        totalTokens: 30,
+        cacheReadTokens: 4,
+      });
+      expect(response.metadata?.stopReason).toBe('STOP');
+    });
+
+    test('reads function calls, with a synthesized deterministic id', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(
+        answer([
+          text('Checking.'),
+          { functionCall: { name: 'weather', args: { city: 'Paris' } } },
+          { functionCall: { name: 'weather', args: { city: 'Oslo' } } },
+        ])
+      );
+
+      const response = await provider.generateResponse({ prompt: 'x' });
+
+      expect(response.content).toBe('Checking.');
+      expect(response.finishReason).toBe('tool_use');
+      expect(response.toolCalls).toEqual([
+        { id: 'weather-0', name: 'weather', arguments: { city: 'Paris' } },
+        { id: 'weather-1', name: 'weather', arguments: { city: 'Oslo' } },
+      ]);
+    });
+
+    test('a tool-only answer has empty content and its calls', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(
+        answer([{ functionCall: { name: 'lookup', args: {} } }])
+      );
+
+      const response = await provider.generateResponse({ prompt: 'x' });
+
+      expect(response.content).toBe('');
+      expect(response.finishReason).toBe('tool_use');
+      expect(response.toolCalls).toEqual([
+        { id: 'lookup-0', name: 'lookup', arguments: {} },
+      ]);
+    });
+
+    test('MAX_TOKENS is a length finish', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(
+        answer([text('Truncated...')], 'MAX_TOKENS')
+      );
+
+      const response = await provider.generateResponse({ prompt: 'x' });
 
       expect(response.finishReason).toBe('length');
+      expect(response.content).toBe('Truncated...');
     });
 
-    test('should handle SAFETY finish reason', async () => {
-      const mockResponse = {
+    test.each([
+      'SAFETY',
+      'RECITATION',
+      'LANGUAGE',
+      'BLOCKLIST',
+      'PROHIBITED_CONTENT',
+      'SPII',
+      'MALFORMED_FUNCTION_CALL',
+      'OTHER',
+    ])(
+      'a %s candidate is an error carrying its reason, never a success',
+      async (reason) => {
+        mockModel.generateContent.mockResolvedValueOnce(answer([], reason));
+
+        const response = await provider.generateResponse({ prompt: 'x' });
+
+        expect(response.finishReason).toBe('error');
+        expect(response.metadata?.stopReason).toBe(reason);
+      }
+    );
+
+    test('a blocked prompt is an error naming the block reason', async () => {
+      mockModel.generateContent.mockResolvedValueOnce({
         response: {
-          text: () => '',
-          candidates: [{ finishReason: 'SAFETY' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 0,
-            totalTokenCount: 5,
-          },
+          promptFeedback: { blockReason: 'SAFETY', safetyRatings: [] },
+          usageMetadata: USAGE,
         },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.generateResponse({
-        prompt: 'Inappropriate content',
       });
+
+      const response = await provider.generateResponse({ prompt: 'x' });
 
       expect(response.finishReason).toBe('error');
+      expect(response.content).toBe('');
+      expect(response.metadata?.stopReason).toBe('PROMPT_BLOCKED:SAFETY');
+      // Billed all the same, so the cost is still reported.
+      expect(response.usage.totalTokens).toBe(30);
     });
 
-    test('should handle RECITATION finish reason', async () => {
-      const mockResponse = {
-        response: {
-          text: () => '',
-          candidates: [{ finishReason: 'RECITATION' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 0,
-            totalTokenCount: 5,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.generateResponse({
-        prompt: 'Copyrighted content',
+    test('a response with no candidate and no reason is an error, not an empty success', async () => {
+      mockModel.generateContent.mockResolvedValueOnce({
+        response: { candidates: [], usageMetadata: USAGE },
       });
+
+      const response = await provider.generateResponse({ prompt: 'x' });
 
       expect(response.finishReason).toBe('error');
+      expect(response.metadata?.stopReason).toBe('NO_CANDIDATE');
     });
 
-    test('should handle missing usage metadata', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response without metadata',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: null,
-        },
-      };
+    test('approximates both sides when usage metadata is missing', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(
+        answer([text('abcdefgh')], 'STOP', null)
+      );
 
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
+      const response = await provider.generateResponse({ prompt: 'abcd' });
 
-      const response = await provider.generateResponse({
-        prompt: 'Test',
+      expect(response.usage).toEqual({
+        promptTokens: 1,
+        completionTokens: 2,
+        totalTokens: 3,
       });
-
-      expect(response.usage).toBeDefined();
-      expect(response.usage.totalTokens).toBeGreaterThan(0);
     });
 
-    test('should handle API errors', async () => {
-      mockModel.generateContent.mockRejectedValueOnce(new Error('API error'));
-
-      await expect(
-        provider.generateResponse({
-          prompt: 'Test',
-        })
-      ).rejects.toThrow('Gemini generation failed');
-    });
-
-    test('should handle candidate count in metadata', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response',
-          candidates: [{ finishReason: 'STOP' }, { finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      const response = await provider.generateResponse({
-        prompt: 'Test',
+    test('reports the candidate count', async () => {
+      const result = answer([text('a')]);
+      (result.response.candidates as object[]).push({
+        index: 1,
+        content: { role: 'model', parts: [text('b')] },
+        finishReason: 'STOP',
       });
+      mockModel.generateContent.mockResolvedValueOnce(result);
+
+      const response = await provider.generateResponse({ prompt: 'x' });
 
       expect(response.metadata?.candidateCount).toBe(2);
+      expect(response.content).toBe('a');
     });
 
-    test('should use default maxTokens when not specified', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
+    test('wraps an API error, keeping its cause', async () => {
+      const cause = new Error('API error');
+      mockModel.generateContent.mockRejectedValueOnce(cause);
 
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
+      const failure = await provider
+        .generateResponse({ prompt: 'x' })
+        .catch((error: Error) => error);
 
-      await provider.generateResponse({
-        prompt: 'Test',
-      });
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            maxOutputTokens: 2048, // Default value
-          }),
-        })
+      expect((failure as Error).message).toBe(
+        'Gemini generation failed: API error'
       );
-    });
-
-    test('should use default temperature when not specified', async () => {
-      const mockResponse = {
-        response: {
-          text: () => 'Response',
-          candidates: [{ finishReason: 'STOP' }],
-          usageMetadata: {
-            promptTokenCount: 5,
-            candidatesTokenCount: 10,
-            totalTokenCount: 15,
-          },
-        },
-      };
-
-      mockModel.generateContent.mockResolvedValueOnce(mockResponse);
-
-      await provider.generateResponse({
-        prompt: 'Test',
-      });
-
-      expect(mockModel.generateContent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            temperature: 0.7, // Default value
-          }),
-        })
-      );
+      expect((failure as Error).cause).toBe(cause);
     });
   });
 
@@ -581,81 +462,262 @@ describe('GeminiProvider', () => {
   // ───────────────────────────────────────────────────────────────────────────
 
   describe('countTokens', () => {
-    test('should count tokens approximately', () => {
-      const text = 'Hello world';
-      const tokens = provider.countTokens(text);
-
-      expect(tokens).toBeGreaterThan(0);
-      expect(tokens).toBe(Math.ceil(text.length / 4));
-    });
-
-    test('should handle empty string', () => {
-      const tokens = provider.countTokens('');
-      expect(tokens).toBe(0);
-    });
-
-    test('should handle long text', () => {
-      const longText = 'word '.repeat(1000);
-      const tokens = provider.countTokens(longText);
-
-      expect(tokens).toBeGreaterThan(1000);
-    });
-
-    test('should use 4 characters per token approximation', () => {
-      const text = 'a'.repeat(100);
-      const tokens = provider.countTokens(text);
-
-      expect(tokens).toBe(25); // 100 / 4
+    test('uses a 4-characters-per-token approximation', () => {
+      expect(provider.countTokens('')).toBe(0);
+      expect(provider.countTokens('Hello world')).toBe(3);
+      expect(provider.countTokens('a'.repeat(100))).toBe(25);
     });
   });
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Streaming (Basic Tests)
+  // Confidence (ADR-052)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  describe('confidence', () => {
+    const withAvg = (avgLogprobs: unknown, finishReason = 'STOP') => {
+      const result = answer([text('ok')], finishReason);
+      (result.response.candidates[0] as Record<string, unknown>).avgLogprobs =
+        avgLogprobs;
+      return result;
+    };
+
+    test('is measured from the candidate avgLogprobs, exp(mean)', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(withAvg(-0.2));
+      const response = await provider.generateResponse({ prompt: 'x' });
+      expect(response.confidence).toEqual({
+        value: Math.exp(-0.2),
+        source: 'measured',
+        basis: MEAN_TOKEN_PROBABILITY,
+        provider: 'gemini',
+      });
+    });
+
+    test('varies with the signal: two answers, two confidences', async () => {
+      mockModel.generateContent
+        .mockResolvedValueOnce(withAvg(-0.05))
+        .mockResolvedValueOnce(withAvg(-1.5));
+      const sure = await provider.generateResponse({ prompt: 'x' });
+      const unsure = await provider.generateResponse({ prompt: 'x' });
+      expect(sure.confidence!.value).toBeCloseTo(Math.exp(-0.05), 12);
+      expect(unsure.confidence!.value).toBeCloseTo(Math.exp(-1.5), 12);
+      expect(sure.confidence!.value).toBeGreaterThan(unsure.confidence!.value);
+    });
+
+    test('carries the declared estimate when the API returned no avgLogprobs', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(answer([text('ok')]));
+      const response = await provider.generateResponse({ prompt: 'x' });
+      expect(response.confidence).toEqual({
+        value: UNMEASURED_CONFIDENCE_ESTIMATE,
+        source: 'estimate',
+        basis: PROVIDER_ESTIMATE_BASIS,
+        provider: 'gemini',
+      });
+    });
+
+    test.each([[0.3], [Number.NaN], ['-0.1'], [null]])(
+      'a malformed avgLogprobs (%s) is not a measurement',
+      async (value) => {
+        mockModel.generateContent.mockResolvedValueOnce(withAvg(value));
+        const response = await provider.generateResponse({ prompt: 'x' });
+        expect(response.confidence?.source).toBe('estimate');
+      }
+    );
+
+    test('a blocked candidate is never measured', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(withAvg(-0.1, 'SAFETY'));
+      const response = await provider.generateResponse({ prompt: 'x' });
+      expect(response.finishReason).toBe('error');
+      expect(response.confidence?.source).toBe('estimate');
+    });
+
+    test('never asks for log-probabilities: avgLogprobs is read, not requested', async () => {
+      mockModel.generateContent.mockResolvedValueOnce(withAvg(-0.1));
+      await provider.generateResponse({ prompt: 'x' });
+      const sent = mockModel.generateContent.mock.calls[0][0];
+      expect(sent.generationConfig).not.toHaveProperty('responseLogprobs');
+      expect(sent.generationConfig).not.toHaveProperty('logprobs');
+    });
+
+    test('declares what it measures and its estimate', () => {
+      expect(provider.capabilities.confidence).toEqual({
+        measured: MEAN_TOKEN_PROBABILITY,
+        estimate: UNMEASURED_CONFIDENCE_ESTIMATE,
+      });
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Streaming
   // ───────────────────────────────────────────────────────────────────────────
 
   describe('streamResponse', () => {
-    test('should handle streaming error', async () => {
+    test('yields deltas, then one final chunk with the reason and usage', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([
+          chunk([text('Hel')]),
+          chunk([text('lo')]),
+          chunk([text('!')], 'STOP', USAGE),
+        ])
+      );
+
+      const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+
+      expect(chunks).toEqual([
+        { content: 'Hel', done: false },
+        { content: 'lo', done: false },
+        { content: '!', done: false },
+        {
+          content: '',
+          done: true,
+          finishReason: 'stop',
+          usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
+          // A stream is never measured: what avgLogprobs covers on a chunk
+          // is undocumented (ADR-052).
+          confidence: {
+            value: UNMEASURED_CONFIDENCE_ESTIMATE,
+            source: 'estimate',
+            basis: PROVIDER_ESTIMATE_BASIS,
+            provider: 'gemini',
+          },
+        },
+      ]);
+    });
+
+    test('a MAX_TOKENS stream ends as length, not overwritten by stop', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([chunk([text('Trunc')]), chunk([text('ated')], 'MAX_TOKENS')])
+      );
+
+      const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+      const finals = chunks.filter((c) => c.done);
+
+      expect(finals).toHaveLength(1);
+      expect(finals[0]!.finishReason).toBe('length');
+    });
+
+    test('a candidate blocked mid-stream ends as error', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([chunk([text('Some')]), chunk([], 'SAFETY')])
+      );
+
+      const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+
+      expect(chunks.at(-1)).toMatchObject({
+        done: true,
+        finishReason: 'error',
+      });
+    });
+
+    test('a stream with no candidate at all ends as error', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([{ usageMetadata: USAGE }])
+      );
+
+      const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+
+      expect(chunks).toHaveLength(1);
+      expect(chunks[0]).toMatchObject({ done: true, finishReason: 'error' });
+    });
+
+    test('a function call in the stream ends as tool_use', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([chunk([{ functionCall: { name: 'f', args: {} } }], 'STOP')])
+      );
+
+      const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+
+      expect(chunks).toEqual([
+        expect.objectContaining({ done: true, finishReason: 'tool_use' }),
+      ]);
+    });
+
+    test('sends systemInstruction, the generation config and the signal', async () => {
+      mockModel.generateContentStream.mockResolvedValueOnce(
+        stream([chunk([text('ok')], 'STOP')])
+      );
+      const controller = new AbortController();
+
+      await collect(
+        provider.streamResponse({
+          prompt: 'Test',
+          systemPrompt: 'Be terse.',
+          temperature: 0.8,
+          signal: controller.signal,
+        })
+      );
+
+      expect(getGenerativeModel).toHaveBeenCalledWith({
+        model: 'gemini-2.5-flash',
+        systemInstruction: 'Be terse.',
+      });
+      const [sent, options] = mockModel.generateContentStream.mock.calls[0];
+      expect(sent.generationConfig.temperature).toBe(0.8);
+      expect(sent.contents).toEqual([
+        { role: 'user', parts: [{ text: 'Test' }] },
+      ]);
+      expect(options).toEqual({ signal: controller.signal });
+    });
+
+    test('wraps a streaming error', async () => {
       mockModel.generateContentStream.mockRejectedValueOnce(
         new Error('Streaming failed')
       );
 
-      const generator = provider.streamResponse({
-        prompt: 'Test',
-      });
-
-      await expect(generator[Symbol.asyncIterator]().next()).rejects.toThrow(
-        'Gemini streaming failed'
-      );
+      await expect(
+        collect(provider.streamResponse({ prompt: 'x' } as GenerationRequest))
+      ).rejects.toThrow('Gemini streaming failed: Streaming failed');
     });
+  });
+});
 
-    test('should create stream with correct parameters', async () => {
-      // Mock stream
-      const mockStream = {
-        stream: (async function* () {
-          yield {
-            text: () => 'test',
-            candidates: [{ finishReason: undefined }],
-          };
-        })(),
-      };
+// Security review F2/F3 (ADR-051): an allow-list of finish reasons, and a
+// stream that never said it finished is a failure, not a clean stop.
+describe('GeminiProvider fails closed', () => {
+  let provider: GeminiProvider;
+  let model: any;
 
-      mockModel.generateContentStream.mockResolvedValueOnce(mockStream);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    provider = new GeminiProvider({ apiKey: 'k' });
+    model = (provider as any).client.getGenerativeModel({ model: 'probe' });
+  });
 
-      const request: GenerationRequest = {
-        prompt: 'Test',
-        temperature: 0.8,
-      };
+  it('reports a finish reason it does not know as an error', async () => {
+    model.generateContent.mockResolvedValueOnce(
+      answer([text('picture withheld')], 'IMAGE_SAFETY')
+    );
+    const response = await provider.generateResponse({ prompt: 'x' });
+    expect(response.finishReason).toBe('error');
+  });
 
-      const generator = provider.streamResponse(request);
-      await generator[Symbol.asyncIterator]().next(); // Consume first chunk
-
-      expect(mockModel.generateContentStream).toHaveBeenCalledWith(
-        expect.objectContaining({
-          generationConfig: expect.objectContaining({
-            temperature: 0.8,
-          }),
-        })
-      );
+  it('reports an answer with no finish reason as an error', async () => {
+    // Built by hand: `answer`'s default would fill in STOP.
+    model.generateContent.mockResolvedValueOnce({
+      response: {
+        candidates: [
+          { index: 0, content: { role: 'model', parts: [text('half')] } },
+        ],
+        usageMetadata: USAGE,
+      },
     });
+    const response = await provider.generateResponse({ prompt: 'x' });
+    expect(response.finishReason).toBe('error');
+  });
+
+  it('ends a stream that never carried a finish reason with an error', async () => {
+    model.generateContentStream.mockResolvedValueOnce(
+      stream([chunk([text('partial')])])
+    );
+    const chunks = await collect(provider.streamResponse({ prompt: 'x' }));
+    expect(chunks.at(-1)).toMatchObject({ done: true, finishReason: 'error' });
+  });
+
+  it('refuses function-call arguments that are not an object', async () => {
+    model.generateContent.mockResolvedValueOnce(
+      answer([{ functionCall: { name: 'f', args: 'NOT_AN_OBJECT' } }])
+    );
+    await expect(provider.generateResponse({ prompt: 'x' })).rejects.toThrow(
+      'Tool call "f" carried arguments that are not an object'
+    );
   });
 });

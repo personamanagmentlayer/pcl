@@ -604,3 +604,66 @@ describe('TaskScheduler', () => {
     });
   });
 });
+
+describe('TaskScheduler lifecycle and events', () => {
+  it('clears the timeout timer once a task settles', async () => {
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const scheduler = new TaskScheduler({ defaultTimeout: 60_000 });
+    await scheduler.schedule({ priority: 'normal', fn: async () => 1 });
+    // A 60 s timer left armed kept the process alive after every task.
+    expect(clear).toHaveBeenCalled();
+    clear.mockRestore();
+  });
+
+  it('removes its abort listener once a task settles', async () => {
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, 'removeEventListener');
+    const scheduler = new TaskScheduler();
+    await scheduler.schedule({
+      priority: 'normal',
+      fn: async () => 1,
+      signal: controller.signal,
+    });
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('refuses at once a task whose signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const scheduler = new TaskScheduler({ defaultTimeout: 60_000 });
+    await expect(
+      scheduler.schedule({
+        priority: 'normal',
+        fn: () => new Promise(() => undefined),
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/aborted/);
+  });
+
+  it('announces queued, started and completed, with the wait and the run time', async () => {
+    const scheduler = new TaskScheduler();
+    const seen: string[] = [];
+    let completed: { waitMs: number; executionMs: number } | undefined;
+    const stop = scheduler.on((event) => {
+      seen.push(event.type);
+      if (event.type === 'task:completed') completed = event;
+    });
+    await scheduler.schedule({ id: 't1', priority: 'high', fn: async () => 1 });
+    expect(seen).toEqual(['task:queued', 'task:started', 'task:completed']);
+    expect(completed!.waitMs).toBeGreaterThanOrEqual(0);
+    expect(completed!.executionMs).toBeGreaterThanOrEqual(0);
+    stop();
+    await scheduler.schedule({ priority: 'high', fn: async () => 2 });
+    expect(seen).toHaveLength(3);
+  });
+
+  it('keeps a task whose observer throws', async () => {
+    const scheduler = new TaskScheduler();
+    scheduler.on(() => {
+      throw new Error('observer bug');
+    });
+    await expect(
+      scheduler.schedule({ priority: 'low', fn: async () => 'ok' })
+    ).resolves.toBe('ok');
+  });
+});

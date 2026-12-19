@@ -34,6 +34,7 @@ import {
   type McpTool,
   type McpToolCallResult,
   type McpTransport,
+  type McpPropertySchema,
   type McpProtocolVersion,
 } from '../types/mcp.js';
 
@@ -123,6 +124,18 @@ export class PclMcpServer {
   /** Requests running now, by id, so a cancellation can reach them. */
   private readonly inFlight = new Map<JsonRpcId, AbortController>();
   private stopListeners: (() => void)[] = [];
+  /** What the client declared at `initialize`; null before it. */
+  private clientCapabilities: Readonly<Record<string, unknown>> | null = null;
+  /** Requests this server sent the client, awaiting its response, by id. */
+  private readonly outgoing = new Map<
+    string,
+    {
+      readonly method: string;
+      readonly resolve: (result: unknown) => void;
+      readonly reject: (error: Error) => void;
+    }
+  >();
+  private outgoingCount = 0;
 
   constructor(config: McpServerConfig) {
     this.info = {
@@ -137,6 +150,91 @@ export class PclMcpServer {
   /** The revision agreed with the client, or null before `initialize`. */
   public get protocolVersion(): McpProtocolVersion | null {
     return this.negotiated;
+  }
+
+  /** Whether the client declared `capability` at `initialize`. */
+  public clientDeclares(capability: string): boolean {
+    return isObject(this.clientCapabilities?.[capability]);
+  }
+
+  /**
+   * Sends the client a request and resolves with its `result`.
+   *
+   * Rejects when the client answers with an error, when `signal` aborts —
+   * the client is then told, by `notifications/cancelled` — and when the
+   * server stops. The client's own error message is logged, never returned:
+   * it is the client's text, not this server's.
+   */
+  public requestClient(
+    method: McpMethod,
+    params: Readonly<Record<string, unknown>>,
+    signal: AbortSignal
+  ): Promise<unknown> {
+    const transport = this.transport;
+    if (transport === null || this.negotiated === null) {
+      return Promise.reject(
+        new Error(`${method}: the client is not connected`)
+      );
+    }
+    if (signal.aborted) {
+      return Promise.reject(new Error(`${method}: cancelled before it was sent`));
+    }
+    const id = `pcl-server-${++this.outgoingCount}`;
+    return new Promise<unknown>((resolve, reject) => {
+      const onAbort = () => {
+        if (!this.outgoing.delete(id)) return;
+        void transport
+          .send({
+            jsonrpc: JSONRPC_VERSION,
+            method: McpMethod.NotificationCancelled,
+            params: { requestId: id, reason: 'no longer needed' },
+          })
+          .catch(() => undefined);
+        reject(new Error(`${method}: cancelled`));
+      };
+      this.outgoing.set(id, {
+        method,
+        resolve: (result) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(result);
+        },
+        reject: (error) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      transport
+        .send({ jsonrpc: JSONRPC_VERSION, id, method, params: { ...params } })
+        .catch((error: unknown) => {
+          if (this.outgoing.delete(id)) {
+            signal.removeEventListener('abort', onAbort);
+            reject(new Error(`${method}: could not be sent: ${describe(error)}`));
+          }
+        });
+    });
+  }
+
+  /** A response from the client to a request this server sent. */
+  private settle(message: Record<string, unknown>): void {
+    const id = message.id;
+    if (typeof id !== 'string') return;
+    const waiting = this.outgoing.get(id);
+    if (waiting === undefined) return;
+    this.outgoing.delete(id);
+    if ('error' in message) {
+      const error = message.error;
+      this.log(
+        `mcp: the client refused ${waiting.method}: ${truncate(JSON.stringify(error) ?? 'error')}`
+      );
+      waiting.reject(new Error(`${waiting.method}: the client answered with an error`));
+      return;
+    }
+    if (!('result' in message)) {
+      waiting.reject(new Error(`${waiting.method}: the client's response has no result`));
+      return;
+    }
+    waiting.resolve(message.result);
   }
 
   /**
@@ -172,7 +270,15 @@ export class PclMcpServer {
     this.tools.set(tool.name, {
       definition: {
         ...tool,
-        inputSchema: { ...tool.inputSchema, additionalProperties: false },
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: Object.fromEntries(
+            Object.entries(tool.inputSchema.properties).map(
+              ([name, property]) => [name, closed(property)]
+            )
+          ),
+          additionalProperties: false,
+        },
       },
       handler,
     });
@@ -274,10 +380,16 @@ export class PclMcpServer {
   public async stop(): Promise<void> {
     for (const controller of this.inFlight.values()) controller.abort();
     this.inFlight.clear();
+    const waiting = [...this.outgoing.values()];
+    this.outgoing.clear();
+    for (const request of waiting) {
+      request.reject(new Error(`${request.method}: the server stopped`));
+    }
 
     const transport = this.transport;
     this.transport = null;
     this.negotiated = null;
+    this.clientCapabilities = null;
     if (transport) {
       await transport.close();
       const listeners = this.stopListeners;
@@ -317,7 +429,9 @@ export class PclMcpServer {
     }
 
     if (!('method' in message)) {
-      // A response to a request this server never sends. Nothing to answer.
+      // A response: to a request this server sent, or to nothing. Never
+      // answered either way.
+      this.settle(message);
       return null;
     }
     if (typeof message.method !== 'string') {
@@ -461,6 +575,7 @@ export class PclMcpServer {
     this.negotiated = isSupportedProtocolVersion(params.protocolVersion)
       ? params.protocolVersion
       : MCP_VERSION;
+    this.clientCapabilities = params.capabilities;
 
     const result: McpInitializeResult = {
       protocolVersion: this.negotiated,
@@ -573,6 +688,9 @@ export class PclMcpServer {
 //                              ARGUMENT VALIDATION
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/** How deep a property schema may nest objects and arrays. */
+const MAX_SCHEMA_DEPTH = 4;
+
 /** Refuse, at registration, a schema `validateArguments` could not enforce. */
 function assertEnforceableSchema(tool: McpTool): void {
   const schema = tool.inputSchema;
@@ -582,15 +700,7 @@ function assertEnforceableSchema(tool: McpTool): void {
     );
   }
   for (const [name, property] of Object.entries(schema.properties)) {
-    if (
-      !['string', 'number', 'integer', 'boolean', 'object'].includes(
-        property.type
-      )
-    ) {
-      throw new Error(
-        `Tool "${tool.name}": property "${name}" has a type this server does not validate`
-      );
-    }
+    assertEnforceableProperty(tool.name, name, property, 1);
   }
   for (const name of schema.required ?? []) {
     if (!(name in schema.properties)) {
@@ -599,6 +709,77 @@ function assertEnforceableSchema(tool: McpTool): void {
       );
     }
   }
+}
+
+function assertEnforceableProperty(
+  tool: string,
+  path: string,
+  property: McpPropertySchema,
+  depth: number
+): void {
+  const refuse = (why: string): never => {
+    throw new Error(`Tool "${tool}": property "${path}" ${why}`);
+  };
+  if (
+    !['string', 'number', 'integer', 'boolean', 'object', 'array'].includes(
+      property.type
+    )
+  ) {
+    refuse('has a type this server does not validate');
+  }
+  if (depth > MAX_SCHEMA_DEPTH) {
+    refuse(`nests deeper than ${MAX_SCHEMA_DEPTH} levels`);
+  }
+  if (property.enum !== undefined && property.type !== 'string') {
+    refuse('declares enum on a type that is not a string');
+  }
+  if (property.type === 'array') {
+    if (property.items === undefined) refuse('is an array without items');
+    if (
+      property.maxItems === undefined ||
+      !Number.isSafeInteger(property.maxItems) ||
+      property.maxItems < 1
+    ) {
+      // An unbounded array is a denial of service its handler would have to
+      // guard against: the bound is the schema's.
+      refuse('is an array without a positive maxItems');
+    }
+    assertEnforceableProperty(tool, `${path}[]`, property.items!, depth + 1);
+  } else if (property.items !== undefined || property.maxItems !== undefined) {
+    refuse('declares items or maxItems on a type that is not an array');
+  }
+  if (property.properties !== undefined) {
+    if (property.type !== 'object') {
+      refuse('declares properties on a type that is not an object');
+    }
+    for (const [name, inner] of Object.entries(property.properties)) {
+      assertEnforceableProperty(tool, `${path}.${name}`, inner, depth + 1);
+    }
+  }
+  for (const name of property.required ?? []) {
+    if (property.properties === undefined || !(name in property.properties)) {
+      refuse(`requires "${name}", which it does not declare`);
+    }
+  }
+}
+
+/** The schema as listed: every object with declared members is closed. */
+function closed(property: McpPropertySchema): McpPropertySchema {
+  return {
+    ...property,
+    ...(property.items !== undefined ? { items: closed(property.items) } : {}),
+    ...(property.properties !== undefined
+      ? {
+          properties: Object.fromEntries(
+            Object.entries(property.properties).map(([name, inner]) => [
+              name,
+              closed(inner),
+            ])
+          ),
+          additionalProperties: false as const,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -626,27 +807,96 @@ function validateArguments(
     }
   }
   for (const [name, value] of Object.entries(args)) {
-    const property = properties[name];
-    if (!matchesType(property.type, value)) {
-      return `Argument "${name}" of ${tool.name} must be ${article(property.type)}`;
-    }
-    if (property.type === 'string') {
-      const length = (value as string).length;
-      if (property.minLength !== undefined && length < property.minLength) {
-        return `Argument "${name}" of ${tool.name} must be at least ${property.minLength} characters`;
-      }
-      if (property.maxLength !== undefined && length > property.maxLength) {
-        return `Argument "${name}" of ${tool.name} must be at most ${property.maxLength} characters`;
-      }
+    const refusal = validateValue(properties[name]!, value, name);
+    if (refusal !== null) {
+      return `Argument "${refusal.path}" of ${tool.name} ${refusal.rule}`;
     }
   }
   return null;
 }
 
-function matchesType(
-  type: McpTool['inputSchema']['properties'][string]['type'],
-  value: unknown
-): boolean {
+/**
+ * Why `value` is not what `property` declares — a path and a rule — or null.
+ * The bound on an array is checked before any of its items is read.
+ */
+function validateValue(
+  property: McpPropertySchema,
+  value: unknown,
+  path: string
+): { readonly path: string; readonly rule: string } | null {
+  if (!matchesType(property.type, value)) {
+    return { path, rule: `must be ${article(property.type)}` };
+  }
+  switch (property.type) {
+    case 'string': {
+      const length = (value as string).length;
+      if (property.minLength !== undefined && length < property.minLength) {
+        return {
+          path,
+          rule: `must be at least ${property.minLength} characters`,
+        };
+      }
+      if (property.maxLength !== undefined && length > property.maxLength) {
+        return {
+          path,
+          rule: `must be at most ${property.maxLength} characters`,
+        };
+      }
+      if (
+        property.enum !== undefined &&
+        !property.enum.includes(value as string)
+      ) {
+        return { path, rule: `must be one of ${property.enum.join(', ')}` };
+      }
+      return null;
+    }
+    case 'array': {
+      const items = value as readonly unknown[];
+      if (items.length > property.maxItems!) {
+        return { path, rule: `must hold at most ${property.maxItems} items` };
+      }
+      for (const [index, item] of items.entries()) {
+        const refusal = validateValue(
+          property.items!,
+          item,
+          `${path}[${index}]`
+        );
+        if (refusal !== null) return refusal;
+      }
+      return null;
+    }
+    case 'object': {
+      if (property.properties === undefined) return null;
+      const record = value as Record<string, unknown>;
+      for (const name of Object.keys(record)) {
+        if (!Object.hasOwn(property.properties, name)) {
+          return {
+            path: `${path}.${truncate(name)}`,
+            rule: 'is not declared',
+          };
+        }
+      }
+      for (const name of property.required ?? []) {
+        if (record[name] === undefined) {
+          return { path: `${path}.${name}`, rule: 'is required' };
+        }
+      }
+      for (const [name, inner] of Object.entries(record)) {
+        const refusal = validateValue(
+          property.properties[name]!,
+          inner,
+          `${path}.${name}`
+        );
+        if (refusal !== null) return refusal;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+function matchesType(type: McpPropertySchema['type'], value: unknown): boolean {
   switch (type) {
     case 'string':
       return typeof value === 'string';
@@ -658,11 +908,15 @@ function matchesType(
       return typeof value === 'boolean';
     case 'object':
       return isObject(value);
+    case 'array':
+      return Array.isArray(value);
   }
 }
 
 function article(type: string): string {
-  return type === 'integer' || type === 'object' ? `an ${type}` : `a ${type}`;
+  return type === 'integer' || type === 'object' || type === 'array'
+    ? `an ${type}`
+    : `a ${type}`;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

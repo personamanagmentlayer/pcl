@@ -37,10 +37,31 @@
  * a directory without them, `pcl check` refuses it (E_SEMANTIC_061) and names
  * the files it looked for.
  *
- * The host supplies the rest — providers (`anthropic`, `openai`), the
- * `ManifestLookup` handler and the verifiers behind the two gates — because a
- * PCL file never names something to execute. A runtime refuses to load the file
- * until they are registered; `pcl check` does not look for them.
+ * The host supplies the rest — because a PCL file never names something to
+ * execute, and a runtime refuses to load the file until each of these is
+ * registered (`pcl check` does not look for any of them):
+ *
+ *   - the providers (`anthropic`, `openai`) `Architect` and `Publisher` name;
+ *   - `createRuntime({ tierModels: { deep: ..., balanced: ..., fast: ... } })`
+ *     — every persona below that declares `tier:` (`Auditor`, `Arbiter`,
+ *     `Debugger`, `Developer`, `Formatter`, `Triager`) needs its tier mapped
+ *     to a real model, or the runtime refuses to load it;
+ *   - the `ReadNote` and `ManifestLookup` capability handlers;
+ *   - the verifiers behind `output.no-secrets` and `output.tool-allowlist`,
+ *     the two gates named in `verify { }` throughout this file.
+ *
+ * `ReadNote`'s `access { }` rule below is refused on any machine without a
+ * real `/srv/project` to resolve — the same limit `examples/agent-demo/`
+ * documents and fixes for its own two demo scripts by rewriting that literal
+ * to a sandbox each script builds for itself. This file has no script of its
+ * own to do that rewrite in, so the limit stands as designed: running this
+ * persona for real means registering a `ReadNote` handler and an `access { }`
+ * root that actually exist on the host's machine, not `/srv/project` as
+ * written here.
+ *
+ * `pcl run showcase.pcl --workflow Triage` needs real provider API keys
+ * (`anthropic`, `openai`) wired into the host's runtime — it is not
+ * something this file, or `pcl check`, can run on its own.
  */
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -120,6 +141,9 @@ persona Auditor requires(EvidenceFirst) {
 
   // A `fn` inside a persona declares the capability AND grants it to this
   // persona. The code is capabilities/scan.cap.json, which runs scan.py.
+  // `depth` bounds how many simulated hops past `url` scan.py follows
+  // (default 1, `url` only) — an argument the model is offered and the
+  // script actually reads, not a declared shape nothing behind it honours.
   fn scan(url: String, depth: Int?) -> { findings: Array<String> }
 
   // `analyze` and `ManifestLookup` are declared above; listing them grants them.

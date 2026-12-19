@@ -22,7 +22,9 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHmac, randomBytes } from 'node:crypto';
 import { sanitizeUntrustedText } from '../gates';
+import { WorkflowConfigurationError } from '../workflow/errors';
 import { escapeMarkup } from '../workflow/failure-report';
 import type { Message } from '../index';
 
@@ -64,6 +66,57 @@ export class SessionConversation {
   private readonly handovers: HandoverRecord[] = [];
   private seq = 0;
   private readonly context = new AsyncLocalStorage<Branch>();
+  /**
+   * Keys the holder's digest: an identity is never kept in clear. A `#`
+   * field, so no serialisation of an instance (a host logging it) carries
+   * the key.
+   */
+  readonly #holderKey = randomBytes(32);
+  /** Unclaimed, or the HMAC of the holding caller (null: a call with none). */
+  private holder: { readonly digest: string | null } | null = null;
+
+  /**
+   * Claims the session for the caller of the current call (ADR-067 D0): the
+   * first call that touches it becomes its holder, and a call from anyone
+   * else — or one that mixes calls with and without a caller — is refused.
+   * One runtime is one conversation: a second caller would read the first
+   * one's history in its own requests.
+   */
+  claim(caller: string | null): void {
+    const digest = caller === null ? null : this.digestOf(caller);
+    if (this.holder === null) {
+      this.holder = { digest };
+      return;
+    }
+    if (this.holder.digest !== digest) {
+      // Never names either identity.
+      throw new WorkflowConfigurationError(
+        'This runtime is the session of another caller: a runtime holds one ' +
+          "caller's conversation. Create one runtime per caller, or reset() it " +
+          'before it serves someone else'
+      );
+    }
+  }
+
+  /** The holder's keyed digest, partitioning what is cached for it. */
+  holderDigest(): string | null {
+    return this.holder?.digest ?? null;
+  }
+
+  /**
+   * Ends the session: the journal, the handovers and the holder go, so the
+   * next caller starts from nothing that belonged to the previous one.
+   */
+  end(): void {
+    this.entries.length = 0;
+    this.handovers.length = 0;
+    this.seq = 0;
+    this.holder = null;
+  }
+
+  private digestOf(caller: string): string {
+    return createHmac('sha256', this.#holderKey).update(caller).digest('hex');
+  }
 
   /** Records that `from` handed over to `to` (ADR-020 D1, D4). */
   recordHandover(from: string, to: string, handoverId: string): void {

@@ -15,16 +15,38 @@ import {
 
 interface Captured {
   status?: number;
+  contentType?: string;
   body?: {
     success: boolean;
+    type: string;
+    title: string;
+    status: number;
+    detail: string;
+    instance: string;
     error: Record<string, unknown>;
-  };
+  } & Record<string, unknown>;
 }
 
-function makeRes(captured: Captured): Response {
+function makeReq(path = '/api/v1/artifacts/artifact_1'): Request {
+  // A router-mounted handler sees `path` relative to its mount point;
+  // `originalUrl` is the request as the client sent it.
+  return {
+    path,
+    originalUrl: `${path}?token=not-for-the-wire`,
+  } as unknown as Request;
+}
+
+/** An Express response, as far as the handler reaches: linked to its request. */
+function makeRes(captured: Captured, req: Request): Response {
   const res = {
+    req,
+    headersSent: false,
     status(code: number) {
       captured.status = code;
+      return res;
+    },
+    type(value: string) {
+      captured.contentType = value;
       return res;
     },
     json(body: Captured['body']) {
@@ -35,16 +57,13 @@ function makeRes(captured: Captured): Response {
   return res;
 }
 
-function makeReq(path = '/api/v1/artifacts/artifact_1'): Request {
-  return { path } as unknown as Request;
-}
-
 function handle(error: Error, path?: string): Captured {
   const captured: Captured = {};
+  const req = makeReq(path);
   errorHandler(
     error,
-    makeReq(path),
-    makeRes(captured),
+    req,
+    makeRes(captured, req),
     vi.fn() as unknown as NextFunction
   );
   return captured;
@@ -83,8 +102,13 @@ describe('APIException', () => {
       '/api/v1/artifacts/missing'
     );
 
-    expect(captured.body?.error.type).toBe('/errors/artifact_not_found');
-    expect(captured.body?.error.title).toBe('APIException');
+    expect(captured.body?.error.type).toBe('/errors/artifact-not-found');
+    expect(captured.body?.type).toBe('/errors/artifact-not-found');
+    // The query string never reaches the body: it can carry a token.
+    expect(captured.body?.instance).toBe('/api/v1/artifacts/missing');
+    expect(captured.contentType).toBe('application/problem+json');
+    // The HTTP reason phrase: the class name said nothing about the problem.
+    expect(captured.body?.error.title).toBe('Not Found');
     expect(captured.body?.error.instance).toBe('/api/v1/artifacts/missing');
   });
 
@@ -139,8 +163,8 @@ describe('Zod validation errors', () => {
 
     expect(captured.status).toBe(400);
     expect(captured.body?.error.code).toBe('VALIDATION_ERROR');
-    expect(captured.body?.error.type).toBe('/errors/validation');
-    expect(captured.body?.error.title).toBe('Validation Error');
+    expect(captured.body?.error.type).toBe('/errors/validation-error');
+    expect(captured.body?.error.title).toBe('Bad Request');
     expect(captured.body?.error.message).toBe('Invalid request data');
   });
 
@@ -205,7 +229,7 @@ describe('unexpected errors', () => {
 
     expect(captured.status).toBe(500);
     expect(captured.body?.error.code).toBe('INTERNAL_ERROR');
-    expect(captured.body?.error.type).toBe('/errors/internal');
+    expect(captured.body?.error.type).toBe('/errors/internal-error');
     expect(captured.body?.error.title).toBe('Internal Server Error');
   });
 

@@ -29,6 +29,15 @@ export class DiagnosticsProvider {
   ) {}
 
   /**
+   * Applies `pcl.diagnosticsDebounce` from the client's initialization
+   * options (ADR-034). Affects the next edit's debounce timer; a timer
+   * already pending keeps the delay it was scheduled with.
+   */
+  setDebounceMs(debounceMs: number): void {
+    this.debounceMs = debounceMs;
+  }
+
+  /**
    * Publish diagnostics for a document
    */
   async publishDiagnostics(uri: string): Promise<void> {

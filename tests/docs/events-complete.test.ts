@@ -105,7 +105,8 @@ function rowNames(text: string): Set<string> {
   for (const row of text.split('\n')) {
     if (!row.startsWith('| `')) continue;
     const first = row.split('|')[1] ?? '';
-    for (const match of first.matchAll(/`([a-z]+(?::[a-z-]+)?)`/g)) {
+    // `state_machine:transition` (ADR-054): an entity word may hold `_`.
+    for (const match of first.matchAll(/`([a-z_]+(?::[a-z-]+)?)`/g)) {
       // The header cell is `type`; it names the column, not an event.
       if (match[1] !== 'type') names.add(match[1]!);
     }

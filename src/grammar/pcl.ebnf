@@ -270,6 +270,8 @@ entity_declaration   = [ "pub" ] ,
                        | workflow_declaration
                        | skill_declaration
                        | router_declaration
+                       | experiment_declaration
+                       | state_machine_declaration
                        | capability_declaration
                        | fn_declaration
                        | type_declaration
@@ -291,7 +293,17 @@ entity_declaration   = [ "pub" ] ,
 (* tone, a tier, input — is E_SEMANTIC_148.  Its name is an identifier,   *)
 (* never a keyword (`const Map`): a value position reads no keyword as a  *)
 (* name, so the constant could never be read (E_SEMANTIC_146).            *)
-const_declaration    = "const" , identifier , [ ":" , type ] , "=" , constant_expression , [ ";" ] ;
+(* `from` then a string names the text of a project file instead of a     *)
+(* value (ADR-066 D1): a path relative to the file, ./ or ../, lowercase   *)
+(* .md or .txt, read by the loader and never interpreted.  A URL, an       *)
+(* absolute path, a bare name, a backslash, a .pcl or another extension    *)
+(* is E_SEMANTIC_186; a path outside the project, hidden, third-party,     *)
+(* ignored by a .gitignore or a link is E_SEMANTIC_187; a text over        *)
+(* 256 KiB, not UTF-8, with an invisible character or a secret, or empty   *)
+(* is E_SEMANTIC_188.  Without a project to read it from (a signed,        *)
+(* published, installed or checked artefact) it is E_SEMANTIC_186.         *)
+const_declaration    = "const" , identifier , [ ":" , type ] ,
+                       ( "=" , constant_expression | "from" , string_literal ) , [ ";" ] ;
 constant_expression  = string_literal
                      | duration_literal
                      | [ "-" ] , number_literal
@@ -361,6 +373,7 @@ persona_declaration  = "persona" , name ,
 persona_member       = hook_declaration
                      | risk_declaration
                      | param_declaration
+                     | slot_declaration
                      | [ "override" ] , const_declaration
                      | ( skills_member
                        | constraints_member
@@ -374,7 +387,10 @@ persona_member       = hook_declaration
                        | approval_block
                        | memory_block
                        | share_block
+                       | retrieval_block
                        | cache_declaration
+                       | calibration_declaration
+                       | low_confidence_declaration
                        | [ "override" ] , fn_signature
                        | ( name - persona_word ) , property_tail ) ;
 
@@ -395,6 +411,22 @@ param_declaration    = "param" , identifier , ":" , qualified_name ,
                        [ "=" , member_reference ] , [ ";" ] ;
 member_reference     = qualified_name , "." , name ;
 
+(* --- 4.0b Template slots (ADR-044) --- *)
+
+(* A typed hole in the identity text, filled by the HOST once, when it      *)
+(* instantiates a named agent from the persona (runtime.instantiate), and   *)
+(* immutable for that agent's life.  A persona declaring or inheriting one  *)
+(* is a template: never run itself, never named where the file designates   *)
+(* an agent (E_SEMANTIC_157).  Read in intent only (E_SEMANTIC_155).  The   *)
+(* shape is Name or Identifier and the bound an integer 1..64, judged by    *)
+(* the analyzer on the AST (E_SEMANTIC_156: String, an absent or out-of-    *)
+(* range max).  "slot" is contextual like "param".  A default, several      *)
+(* names, no shape, a reserved word as its name and override are parse      *)
+(* errors (E_SEMANTIC_154), and so is a slot in any body but a persona's    *)
+(* (12.5); a key other than max inside the parentheses is E_SEMANTIC_156.   *)
+slot_declaration     = "slot" , identifier , ":" , name ,
+                       "(" , "max" , ":" , integer_literal , ")" , [ ";" ] ;
+
 (* Words a persona body always reads as its own member, never as a         *)
 (* property name ("persona" to refuse it, E_SEMANTIC_126).                  *)
 persona_word         = "fn" | "async" | "persona" | "on_violation" | "on_stream" | "risk" ;
@@ -410,9 +442,18 @@ persona_word         = "fn" | "async" | "persona" | "on_violation" | "on_stream"
 (*                                                                          *)
 (* Which names a persona applies is closed by the analyzer: intent, tone,   *)
 (* depth, verbosity, output_format, temperature, max_tokens, tier,          *)
-(* prompt_cache, max_capability_rounds, lock, autonomous, the registry      *)
-(* metadata and the ARAL manifest sections; any other name is reported      *)
-(* (E_SEMANTIC_021).  lock is lock: "reason" or lock: true (ADR-016).       *)
+(* prompt_cache, max_capability_rounds, context, provider, model, lock,     *)
+(* autonomous, the second spellings instructions (= intent), outputFormat,  *)
+(* maxTokens and maxCapabilityRounds, the registry metadata, the ARAL       *)
+(* manifest sections and what an implemented interface declares; any other *)
+(* name is refused (E_SEMANTIC_138), and a value a setting would not apply  *)
+(* is refused too (E_SEMANTIC_021).  model: is a quoted id known at compile *)
+(* time matching MODEL_ID_PATTERN (E_SEMANTIC_161), exclusive with tier on  *)
+(* the effective persona (E_SEMANTIC_162) (ADR-048).  provider: names one   *)
+(* source; a list after "provider:" is not a source list in this version:  *)
+(* [a, b] parses as a tuple type (E_SEMANTIC_007), ["a", "b"] as a value    *)
+(* that names no provider (E_SEMANTIC_021).  lock is lock: "reason" or      *)
+(* lock: true (ADR-016).                                                    *)
 (* Each body excludes from property names the words it reads as its own    *)
 (* members (persona_word, team_word, workflow_word, skill_word).            *)
 property_tail        = [ "?" ] ,
@@ -465,13 +506,21 @@ on_stream_declaration = "on_stream" , ":" , ( "auto" | "buffer" | "refuse" ) , [
 (* contradiction between keys is the analyzer's (E_SEMANTIC_037 to 041).    *)
 providers_block      = "providers" , "{" , { provider_entry , [ separator ] } , "}" , [ ";" ] ;
 provider_entry       = "order" , ":" , name
-                     | "route" , ":" , name
+                     | "route" , ":" , ( pinned_table | name )
                      | "retries" , ":" , number_literal
                      | "quorum" , ":" , number_literal
                      | "fuse" , ":" , provider_fusion
                      | name , [ ":" , number_literal ] ;
 provider_fusion      = "judge" , "(" , qualified_name , ")"
                      | "weighted_vote" , "(" , [ name , { "," , name } , [ "," ] ] , ")" ;
+
+(* A table fitted offline by pcl fit, pinned by the SHA-256 of its text     *)
+(* (ADR-067 D1): a relative .json path and 64 lowercase hex digits.  "table"*)
+(* is contextual: only before "(".  Refusals: E_SEMANTIC_191 unreadable,    *)
+(* 192 outside the project, 193 not the pinned text or not a SHA-256, 194   *)
+(* not a pcl.table.v1 of the kind the site reads, 195 fitted elsewhere.     *)
+pinned_table         = "table" , "(" , string_literal , "," , "sha256" , ":" ,
+                       string_literal , [ "," ] , ")" ;
 
 (* --- 4.5 Capabilities granted (ADR-013) --- *)
 
@@ -530,12 +579,37 @@ approval_decider     = "role" , "(" , string_literal , ")"
 
 memory_block         = "memory" , "{" , { setting_entry } , "}" , [ ";" ] ;
 share_block          = "share" , "{" , { setting_entry } , "}" , [ ";" ] ;
+
+(* --- 4.8b Retrieval (ADR-066 D6) --- *)
+
+(* "retrieval" is contextual: a block only before "{" in a persona body.   *)
+(* Keys: source (a declared fn or capability whose input is query: String, *)
+(* limit: Int and fields bound to a parameter, and whose output is         *)
+(* { passages: Array<{ text: String, source?: String }> }), limit (1..20,   *)
+(* default 5), timeout (1s..60s, default 10s).  Anything else, a source     *)
+(* the effective tool policy refuses, or the block in any other body is    *)
+(* E_SEMANTIC_190.  The runtime invokes the source once per send, before   *)
+(* the model, with the message as the query.                                *)
+retrieval_block      = "retrieval" , "{" , { setting_entry } , "}" , [ ";" ] ;
 setting_entry        = name , ":" , setting_value , [ "," ] , [ ";" ] ;
 
 (* cache: is this declaration only when a call follows the colon; any       *)
 (* other cache: is a plain property, which the analyzer refuses with the    *)
 (* call form as its fix.                                                    *)
 cache_declaration    = "cache" , ":" , name , "(" , [ setting_argument , { "," , setting_argument } , [ "," ] ] , ")" , [ ";" ] ;
+
+(* calibration: and on_low_confidence: are these declarations only before   *)
+(* "table(" and before a call respectively; otherwise each is a plain       *)
+(* property (ADR-067 D10, D11).  A calibration is a pinned table of kind    *)
+(* calibration (E_SEMANTIC_191 to 195).  The threshold is written 0.d or    *)
+(* 0.dd inside ]0, 1[; the target is a persona that does not escalate in    *)
+(* turn, binds the origin's contract and holds no capability or tool the   *)
+(* origin does not; the origin holds no capability (E_SEMANTIC_199).  The   *)
+(* draft below the threshold is neither returned, shown to the target nor  *)
+(* kept.                                                                    *)
+calibration_declaration = "calibration" , ":" , pinned_table , [ ";" ] ;
+low_confidence_declaration = "on_low_confidence" , ":" , name , "(" , name , "," ,
+                       "below" , ":" , number_literal , [ "," ] , ")" , [ ";" ] ;
 
 setting_value        = string_literal
                      | duration_literal
@@ -569,8 +643,6 @@ risk_level           = "low" | "medium" | "high" | "critical" | "minimal" | "lim
 
 team_declaration     = "team" , name , "{" , { team_member } , "}" ;
 
-(* "topic" and "timeout" are team members only before ":", "weights" only  *)
-(* before "{"; otherwise each is a plain property.                          *)
 team_member          = hook_declaration
                      | risk_declaration
                      | ( "members" , ":" , "[" , [ persona_reference , { "," , persona_reference } , [ "," ] ] , "]" , [ ";" ]
@@ -579,16 +651,29 @@ team_member          = hook_declaration
                        | "quorum" , ":" , number_literal , "/" , number_literal , [ ";" ]
                        | "topic" , ":" , string_literal , [ ";" ]
                        | "timeout" , ":" , duration_literal , [ ";" ]
+                       | "retry" , ":" , ( number_literal | retry_configuration ) , [ ";" ]
                        | "conflict" , ":" , persona_reference , { ">" , persona_reference } , [ ";" ]
                        | "delegate" , "{" , { ( string_literal | name ) , ":" , persona_reference , [ separator ] } , "}" , [ ";" ]
                        | "weights" , "{" , { name , ":" , number_literal , [ separator ] } , "}" , [ ";" ]
+                       | "weights" , ":" , pinned_table , [ ";" ]
                        | ( name - team_word ) , property_tail ) ;
 
-(* "topic" and "timeout" are properties only when no ":" follows them.     *)
+(* "topic", "timeout" and "retry" are team members only before ":",        *)
+(* "weights" only before "{" or before ": table("; otherwise each is a      *)
+(* plain property.  weights { } and weights: table(…) are one clause        *)
+(* (ADR-067 D5): both together are E_SEMANTIC_001.                          *)
 (* A property parses and is refused (E_SEMANTIC_139): a team has none, and *)
 (* each clause above is written once (E_SEMANTIC_001).                     *)
 team_word            = "members" | "primary" | "merge" | "quorum" | "conflict"
-                     | "delegate" | "topic" | "timeout" ;
+                     | "delegate" | "topic" | "timeout" | "retry" ;
+
+(* Under merge: primary the lead is primary:, else the first conflict:      *)
+(* entry that is a member, else the first listed member (ADR-050 D1).       *)
+(* retry is 0 to 10 more attempts of ONE member that failed transiently     *)
+(* (provider failure, member timeout, a nested team's quorum), before the   *)
+(* quorum is evaluated.  A member that answered is never asked again, and a *)
+(* merge is never retried (ADR-028 D6).  The whole team is retried only by  *)
+(* the retry: of the workflow step that invokes it (ADR-050 D2).            *)
 
 (* A merge mode is lowercase; Consensus is refused by name (E_SEMANTIC_007).*)
 (* Arguments are refused one by one except those a mode reads (debate's    *)
@@ -621,8 +706,9 @@ router_declaration   = "router" , name , "{" , { router_member } , "}" , [ ";" ]
 router_member        = "rules" , ":" , "[" , [ router_rule , { "," , router_rule } , [ "," ] ] , "]" , [ ";" ]
                      | "fallback" , ":" , persona_reference , [ ";" ] ;
 
-(* A rule is a conjunction.  topic and priority hold one value, so a list  *)
-(* means any of them; tags is a set, so a list means all of them (D3).     *)
+(* A rule is a conjunction across fields.  Within a field a list means any *)
+(* of them: topic and priority hold one value that must be one of those;   *)
+(* tags is a set that must carry at least one of those (D3, amended).      *)
 (* The priority vocabulary is low, normal, high, urgent.                    *)
 router_rule          = "{" , [ router_rule_entry , { "," , router_rule_entry } , [ "," ] ] , "}" ;
 router_rule_entry    = "route" , ":" , persona_reference
@@ -630,6 +716,64 @@ router_rule_entry    = "route" , ":" , persona_reference
 routing_values       = routing_value
                      | "[" , [ routing_value , { "," , routing_value } , [ "," ] ] , "]" ;
 routing_value        = string_literal | name ;
+
+
+(* ========================================================================= *)
+(*  6a. EXPERIMENT (ADR-067 D6)                                              *)
+(* ========================================================================= *)
+
+(* "experiment" is contextual: followed by a name it starts a declaration;  *)
+(* anywhere else it is a name.  So are assign_by, seed and arms.  Each call *)
+(* goes to the arm the SHA-256 of name, seed and the authenticated caller   *)
+(* falls in, the arms laid out in the order of their names.  The unit is    *)
+(* caller only; the seed is a string or a constant naming one, 1 to 64      *)
+(* characters; 2 to 8 arms, each a persona or a team, never a spawn, a      *)
+(* router or an experiment; a share is a percentage with at most two       *)
+(* decimals, above 0%, and the shares add up to exactly 100%.  A router may *)
+(* target an experiment (depth two at most, ADR-018 D5 as amended).         *)
+(* Refusals: E_SEMANTIC_196, 197, and 048, 055, 104 as for a router.        *)
+experiment_declaration = "experiment" , name , "{" , { experiment_member } , "}" , [ ";" ] ;
+experiment_member    = "assign_by" , ":" , name , [ ";" ]
+                     | "seed" , ":" , ( string_literal | qualified_name ) , [ ";" ]
+                     | "arms" , "{" , { experiment_arm , [ "," | ";" ] } , "}" , [ ";" ] ;
+experiment_arm       = name , ":" , persona_reference , [ experiment_share ] ;
+experiment_share     = decimal_number_literal , [ "%" ] ;
+
+
+(* ========================================================================= *)
+(*  6b. STATE MACHINE (ADR-054)                                              *)
+(* ========================================================================= *)
+
+(* "state_machine" is contextual: followed by a name it starts a            *)
+(* declaration; anywhere else it is a name.  So are initial,                *)
+(* max_transitions, states, transitions, on_transition, run, outcomes and   *)
+(* on, inside this body only ("final" is a lexer keyword, a modifier        *)
+(* elsewhere).  A state runs a declared persona or workflow; an outcome is  *)
+(* a word of the state's closed list, which its persona answers with on     *)
+(* its last line (OUTCOME: word); an action names a declared capability,    *)
+(* never calls it.  Every refusal is the analyzer's (E_SEMANTIC_175 to      *)
+(* 183): determinism, totality, reachability, a way out of every state and  *)
+(* the bound are decided at compile time.                                   *)
+state_machine_declaration
+                     = "state_machine" , name , "{" , { sm_member } , "}" , [ ";" ] ;
+sm_member            = ( "initial" , ":" , name
+                       | "final" , ":" , sm_name_list
+                       | "max_transitions" , ":" , decimal_integer
+                       | "states" , "{" , { sm_state , [ ";" | "," ] } , "}"
+                       | "transitions" , "{" , { sm_transition , [ ";" | "," ] } , "}"
+                       | "on_transition" , "{" , { sm_action , [ ";" | "," ] } , "}" ) ,
+                       [ ";" | "," ] ;
+sm_name_list         = "[" , [ name , { "," , name } , [ "," ] ] , "]" ;
+sm_state             = name , [ "{" , [ sm_state_member , { [ "," | ";" ] , sm_state_member } ] ,
+                                  [ "," | ";" ] , "}" ] ;
+sm_state_member      = "run" , ":" , persona_reference
+                     | "outcomes" , ":" , sm_name_list ;
+(* After From -> To, "on" followed by "->" is the next transition's source: *)
+(* a state may be named on.                                                 *)
+sm_transition        = name , "->" , name , [ "on" , ( name | sm_name_list ) ] ;
+(* The call form cap() is read to be refused (E_SEMANTIC_182); it is in    *)
+(* parsed_file only: see sm_action_parsed in section 12.                    *)
+sm_action            = name , "->" , name , ":" , name ;
 
 
 (* ========================================================================= *)
@@ -653,11 +797,13 @@ workflow_member      = hook_declaration
                        | gates_block
                        | request_block
                        | "on_failure" , ":" , failure_policy , [ ";" ]
+                       | "images" , ":" , image_recipients , [ ";" ]
                        | ( name - workflow_word ) , property_tail ) ;
 
-(* "when" and "on_failure" are properties only when no ":" follows them.   *)
+(* "when", "on_failure" and "images" are properties only when no ":"      *)
+(* follows them.                                                            *)
 workflow_word        = "input" | "output" | "steps" | "timeout" | "retry" | "fallback"
-                     | "when" | "on_failure" ;
+                     | "when" | "on_failure" | "images" ;
 
 (* timeout bounds the whole run, 1ms to 24h.  retry is 0 to 10 more        *)
 (* attempts of a failed persona or team step, never of a gate.  fallback   *)
@@ -679,6 +825,14 @@ gates_block          = "gates" , "{" , { name , ":" , string_literal , [ separat
 (* frozen for the whole run.  Field names and the priority vocabulary are  *)
 (* the router's (E_SEMANTIC_051).                                          *)
 request_block        = "request" , "{" , { name , ":" , routing_values , [ separator ] } , "}" , [ ";" ] ;
+
+(* Which invocations are handed the run's images (ADR-064 A1): each entry  *)
+(* names a head the workflow invokes directly -- a persona or team step,    *)
+(* the router of a route(R) step, a workflow composed with "::", the       *)
+(* fallback or the escalation persona -- once, never a spawn; an empty list *)
+(* parses and is refused (E_SEMANTIC_185).  Only those are sent the images  *)
+(* and must see them; absent, every invocation is.                          *)
+image_recipients     = "[" , [ persona_reference , { "," , persona_reference } , [ "," ] ] , "]" ;
 
 (* escalate(P, N) hands a failed step to a diagnosis persona at most N     *)
 (* times (1 to 10), then retries the step.                                  *)
@@ -742,8 +896,9 @@ loop_bound           = "times" , integer_literal
 (* order; a name must be declared in gates (E_SEMANTIC_016).               *)
 gate_step            = "gate" , "(" , identifier , { "," , identifier } , ")" ;
 
-(* route(R): exactly one router; R must be a declared router               *)
-(* (E_SEMANTIC_053).  Resolved once per step, before the first attempt.    *)
+(* route(R): exactly one router or experiment (ADR-067 D6); R must be a   *)
+(* declared router or experiment (E_SEMANTIC_053).  Resolved once per      *)
+(* step, before the first attempt.                                          *)
 route_step           = "route" , "(" , identifier , ")" ;
 
 (* approval("reason", 30m, role("release-manager")): the step waits for a  *)
@@ -789,7 +944,11 @@ condition_function   = "length" | "isEmpty" | "isNull" | "isDefined" ;
 (* A skill is a contract fragment (ADR-009 D3): it may carry the persona's *)
 (* own constraints and verify blocks, with the same meaning.  A skill body *)
 (* reads no decorator, hook or risk.                                        *)
-skill_declaration    = "skill" , name , "{" , { skill_member } , "}" ;
+(* skill X from "name" names a SKILL.md the loader reads (ADR-053): it has *)
+(* no body — the SKILL.md is the body — and is the only way a text outside *)
+(* the file becomes a fragment (ADR-053 A1).                                *)
+skill_declaration    = "skill" , name , ( "from" , string_literal
+                                        | "{" , { skill_member } , "}" ) ;
 skill_member         = "instructions" , ":" , ( string_literal | template_literal ) , [ ";" ]
                      | "category" , ":" , string_literal , [ ";" ]
                      | "items" , ":" , string_list
@@ -1019,6 +1178,8 @@ parsed_statement     = { decorator } , { modifier } ,
                        | workflow_declaration_parsed
                        | skill_declaration_parsed
                        | router_declaration
+                       | experiment_declaration
+                       | state_machine_declaration_parsed
                        | capability_declaration
                        | fn_declaration_parsed
                        | type_declaration
@@ -1059,7 +1220,8 @@ refused_statement    = variable_declaration
 (* (ADR-042).  A const whose value is not a constant expression is read    *)
 (* whole and refused by the analyzer (E_SEMANTIC_145).                      *)
 variable_declaration = ( "let" | "var" ) , variable_binding , { "," , variable_binding } , [ ";" ] ;
-const_declaration_parsed = "const" , name , [ ":" , type ] , "=" , full_expression , [ ";" ] ;
+const_declaration_parsed = "const" , name , [ ":" , type ] ,
+                           ( "=" , full_expression | "from" , string_literal ) , [ ";" ] ;
 variable_binding     = ( name | pattern ) , [ ":" , type ] , [ "=" , full_expression ] ;
 
 control_statement    = "if" , full_expression , block_statement , [ "else" , ( control_statement | block_statement ) ]
@@ -1151,6 +1313,11 @@ refused_member       = "@" , hook_name , [ parameter_list ] , block_statement
                        | const_declaration_parsed
                        | "merge" , ":" , merge_configuration , [ ";" ]
                        | property_declaration_parsed )
+                     (* E_SEMANTIC_156: a shape outside SLOT_SHAPES (String, a  *)
+                     (* union…), no bound, or a bound that is not an integer    *)
+                     (* literal from 1 to 64 (ADR-044 D3).                      *)
+                     | "slot" , identifier , ":" , type ,
+                       [ "(" , [ "max" , ":" , full_expression ] , ")" ] , [ ";" ]
                      | { modifier } , control_statement
                      | "capabilities" , ":" , "[" ,
                        [ type_reference , { "," , type_reference } , [ "," ] ] , "]" , [ ";" ]
@@ -1196,13 +1363,24 @@ parsed_workflow_term = workflow_step
                      | identifier , "(" , [ full_expression , { "," , full_expression } ] , ")" ;
 
 (* Type parameters: E_SEMANTIC_125.                                         *)
-skill_declaration_parsed = "skill" , name , [ type_parameters ] , "{" ,
+skill_declaration_parsed = "skill" , name , "from" , string_literal
+                     | "skill" , name , [ type_parameters ] , "{" ,
                        { skill_member | variable_declaration | control_statement
                        | { modifier } , property_declaration_parsed } , "}" ;
 
 (* A fn with a body (E_SEMANTIC_060), with no return type (E_SEMANTIC_043),*)
 (* async, untyped, defaulted or rest parameters (E_SEMANTIC_065), type      *)
 (* parameters (E_SEMANTIC_125), a decorator on a parameter (E_SEMANTIC_124).*)
+(* A state machine as the parser reads it: an action may carry a call,    *)
+(* cap(...), read whole so the analyzer refuses it at its span             *)
+(* (E_SEMANTIC_182, ADR-054 D6).                                            *)
+state_machine_declaration_parsed
+                     = "state_machine" , name , "{" , { sm_member_parsed } , "}" , [ ";" ] ;
+sm_member_parsed     = sm_member
+                     | "on_transition" , "{" , { sm_action_parsed , [ ";" | "," ] } , "}" ,
+                       [ ";" | "," ] ;
+sm_action_parsed     = sm_action , [ "(" , [ parsed_argument , { "," , parsed_argument } , [ "," ] ] , ")" ] ;
+
 fn_declaration_parsed = fn_parsed ;
 fn_parsed            = [ "async" ] , "fn" , name , [ type_parameters ] , "(" ,
                        [ fn_parameter_parsed , { "," , fn_parameter_parsed } ] , ")" ,
@@ -1265,6 +1443,12 @@ interface_declaration_parsed = "interface" , name , [ type_parameters ] ,
 (*   const a           a const in a team,                 value, declared    *)
 (*   workflow, skill, interface or router                 in a file, a       *)
 (*   body                                                 module or a persona *)
+(*   slot a: Name(max: 4) = "x"           E_SEMANTIC_154  a slot is filled   *)
+(*   slot a, b: …   slot a   override     by the host; one name, one shape,  *)
+(*   slot …, a slot in a file, module,    one bound, in a persona body       *)
+(*   team, workflow, skill, interface                                        *)
+(*   or router body                                                          *)
+(*   slot a: Name(len: 4)                 E_SEMANTIC_156  the bound is max   *)
 (*   `${a` never closed, `${a b}`         E_PARSE_001     one name per       *)
 (*                                                        substitution       *)
 (*                                                                          *)

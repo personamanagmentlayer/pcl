@@ -19,7 +19,6 @@ import type * as AST from '../../src/ast';
 import {
   generateJSON,
   generateMarkdown,
-  generateTeamPrompt,
   generateTypeScript,
   generateYAML,
 } from '../../src/codegen';
@@ -27,6 +26,7 @@ import { parseSource } from '../../src/loader';
 import { parse } from '../../src/parser';
 import * as runtimeModule from '../../src/runtime';
 import type { Message, PersonaInstance, Response } from '../../src/runtime';
+import { MockProvider } from '../../src/runtime/providers/mock';
 
 const SOURCE = `
 persona Analyst { intent: "analyse" }
@@ -114,26 +114,6 @@ describe('each target names the strategy', () => {
     const emitted = generateMarkdown(program);
     expect(emitted).toContain('**Merge Mode:** custom(Synthesize)');
     expect(emitted).toContain('`capabilities/Synthesize.ts`');
-  });
-
-  it('the team prompt tells members the merge happens after them', () => {
-    const team = program.statements.find(
-      (s): s is AST.TeamDeclaration =>
-        s.kind === 'TeamDeclaration' && s.id.name === 'Panel'
-    )!;
-    const personas = new Map(
-      program.statements
-        .filter(
-          (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration'
-        )
-        .map((p) => [p.id.name, p])
-    );
-    const prompt = generateTeamPrompt(team, personas);
-    expect(prompt).toContain('custom(Synthesize)');
-    expect(prompt).toContain(
-      'merged afterwards by the project strategy Synthesize'
-    );
-    expect(prompt).not.toContain('Use custom');
   });
 
   it.each([
@@ -278,13 +258,20 @@ const MESSAGE: Message = {
   timestamp: new Date(),
 };
 
+// A member answers by its own `process`; the provider it is built with is
+// never called, but a team refuses a member that has none (fail closed).
 function answering(name: string, confidence: number): PersonaInstance {
-  const persona = runtimeModule.createPersona(name, name, { intent: name });
+  const persona = runtimeModule.createPersona(
+    name,
+    name,
+    { intent: name },
+    new MockProvider()
+  );
   persona.process = async (): Promise<Response> => ({
     id: name,
     personaId: name,
     content: `${name} answer`,
-    confidence,
+    confidence: { value: confidence, source: 'override', basis: 'test' },
     metadata: {},
     timestamp: new Date(),
   });
@@ -379,6 +366,9 @@ describe('the TypeScript target, executed', () => {
         ],
       ]),
     });
+    // Never called — each member's `process` is replaced below — but a team
+    // refuses a member with no provider before calling any (fail closed).
+    runtime.setDefaultProvider(new MockProvider());
     runtime.load(programOf(SOURCE));
     const members = ['Analyst', 'Critic', 'Scribe'].map((name) => {
       const persona = runtime.getPersona(name)!;

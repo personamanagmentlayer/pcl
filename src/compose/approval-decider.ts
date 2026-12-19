@@ -21,7 +21,7 @@
 import type * as AST from '../ast';
 import { workflowChildExpressions as workflowChildren } from '../ast';
 import type { Span } from '../types';
-import { ownApproval } from './approval';
+import { ownApproval, type ApprovalPolicy } from './approval';
 import {
   effectiveProperty,
   effectiveProviders,
@@ -43,8 +43,10 @@ export type DeciderOnlyViolation =
   | 'autonomous'
   | 'hooks'
   | 'share'
+  | 'retrieval'
   | 'memory'
   | 'cache'
+  | 'escalation'
   | 'verify';
 
 const MEMBER_VIOLATIONS: ReadonlyArray<
@@ -53,8 +55,10 @@ const MEMBER_VIOLATIONS: ReadonlyArray<
   ['PersonaCapabilitiesDeclaration', 'capabilities'],
   ['HookDeclaration', 'hooks'],
   ['PersonaShareDeclaration', 'share'],
+  ['PersonaRetrievalDeclaration', 'retrieval'],
   ['PersonaMemoryDeclaration', 'memory'],
   ['PersonaCacheDeclaration', 'cache'],
+  ['PersonaLowConfidenceDeclaration', 'escalation'],
 ];
 
 /** What `P` holds that an approving persona may not (G2), or nothing. */
@@ -96,8 +100,10 @@ export function deciderOnlyViolations(
     'autonomous',
     'hooks',
     'share',
+    'retrieval',
     'memory',
     'cache',
+    'escalation',
     'verify',
   ];
   return order.filter((violation) => found.has(violation));
@@ -112,8 +118,12 @@ export const DECIDER_ONLY_FIX: Readonly<Record<DeciderOnlyViolation, string>> =
     autonomous: 'autonomous — there is nothing to waive',
     hooks: 'hooks — they run capabilities',
     share: 'share { } — its publish tool is a capability',
+    retrieval:
+      'retrieval { } — it sends each request to a capability (ADR-066)',
     memory: 'memory { } — each decision is made without history',
     cache: 'cache — a decision is never replayed',
+    escalation:
+      'on_low_confidence — a decision is the decider’s own, never handed to another persona (ADR-067 D10)',
     verify:
       'verify { } — a decision is one turn, checked by the runtime’s closed schema',
   };
@@ -149,85 +159,56 @@ export function sharedModel(
     .map((source) => source.name.name)
     .filter((name) => names.has(name));
   if (shared.length === 0) return null;
-  const tier = (effective: EffectivePersona): string | null => {
-    const value = effectiveProperty(effective, ['tier'])?.initializer;
-    if (value?.kind === 'StringLiteral')
-      return (value as AST.StringLiteral).value;
-    if (value?.kind === 'Identifier') return (value as AST.Identifier).name;
+  // The model choice, as the file states it: a tier, a pinned id (ADR-048
+  // D2), or neither — the provider's default. Two personas share a model
+  // only when they make the same choice; `tier` against `model` is not
+  // decidable from the file, so it is not reported.
+  const choice = (effective: EffectivePersona): string | null => {
+    for (const setting of ['tier', 'model'] as const) {
+      const value = effectiveProperty(effective, [setting])?.initializer;
+      if (value?.kind === 'StringLiteral')
+        return `${setting} ${(value as AST.StringLiteral).value}`;
+      if (value?.kind === 'Identifier')
+        return `${setting} ${(value as AST.Identifier).name}`;
+    }
     return null;
   };
-  if (tier(requester) !== tier(agent)) return null;
-  const model = tier(agent);
-  return `provider ${shared.join(', ')}${model !== null ? `, tier ${model}` : ', the provider’s default model'}`;
-}
-
-/** One `agent(P)` in a program: who it names, and who asks it. */
-export interface AgentDesignation {
-  /** The persona name as written in `agent(…)`. */
-  readonly agent: string;
-  /** The persona whose `approval { }` names it, or null for a step. */
-  readonly requester: string | null;
-  /** The workflow whose `approval(...)` step names it, or null. */
-  readonly workflow: string | null;
-  readonly span: Span;
+  const model = choice(agent);
+  if (choice(requester) !== model) return null;
+  return `provider ${shared.join(', ')}${model !== null ? `, ${model}` : ', the provider’s default model'}`;
 }
 
 /**
- * Every `agent(P)` a run of statements declares, modules included, with the
- * namespace prefixed to the requester or workflow. The prompt target reads it
- * to frame `P` as a decider; the runtime to pin `P` (G5).
+ * The personas a persona's `agent(P)` entries name, as written, once each, in
+ * entry order. Read from the **effective** policy, so an inherited entry names
+ * its decider too. The runtime pins each one (G5); the prompt target frames
+ * each one with the approval duty — the one answer to "who decides for this
+ * persona", taken by both (ADR-045 D5).
  */
-export function agentDesignationsIn(
-  statements: readonly AST.Statement[],
-  namespace = ''
-): AgentDesignation[] {
-  const out: AgentDesignation[] = [];
-  const qualify = (name: string) =>
-    namespace === '' ? name : `${namespace}::${name}`;
-  for (const statement of statements) {
-    const unwrapped =
-      statement.kind === 'ExportDeclaration'
-        ? (statement as AST.ExportDeclaration).declaration
-        : statement;
-    if (unwrapped === null) continue;
-    if (unwrapped.kind === 'PersonaDeclaration') {
-      const decl = unwrapped as AST.PersonaDeclaration;
-      for (const member of decl.body.members) {
-        if (member.kind !== 'PersonaApprovalDeclaration') continue;
-        const deciders = [
-          member.decider,
-          ...member.entries.map((entry) => entry.decider),
-        ];
-        for (const decider of deciders) {
-          if (decider?.kind === 'ApprovalAgent') {
-            out.push({
-              agent: decider.persona.name,
-              requester: qualify(decl.id.name),
-              workflow: null,
-              span: decider.span,
-            });
-          }
-        }
-      }
-    } else if (unwrapped.kind === 'WorkflowDeclaration') {
-      const decl = unwrapped as AST.WorkflowDeclaration;
-      for (const step of workflowApprovalSteps(decl)) {
-        if (step.decider?.kind === 'ApprovalAgent') {
-          out.push({
-            agent: step.decider.persona.name,
-            requester: null,
-            workflow: qualify(decl.id.name),
-            span: step.decider.span,
-          });
-        }
-      }
-    } else if (unwrapped.kind === 'ModuleDeclaration') {
-      const module = unwrapped as AST.ModuleDeclaration;
-      const name = module.id.name;
-      out.push(...agentDesignationsIn(module.body, qualify(name)));
+export function policyAgentDeciders(policy: ApprovalPolicy | null): string[] {
+  const names: string[] = [];
+  for (const entry of policy?.entries ?? []) {
+    if (entry.decider?.kind !== 'agent') continue;
+    if (!names.includes(entry.decider.persona)) {
+      names.push(entry.decider.persona);
     }
   }
-  return out;
+  return names;
+}
+
+/**
+ * The personas a workflow's `approval(...)` steps name with `agent(P)`, as
+ * written, once each, in step order — the workflow half of the same answer.
+ */
+export function workflowAgentDeciders(decl: AST.WorkflowDeclaration): string[] {
+  const names: string[] = [];
+  for (const step of workflowApprovalSteps(decl)) {
+    if (step.decider?.kind !== 'ApprovalAgent') continue;
+    if (!names.includes(step.decider.persona.name)) {
+      names.push(step.decider.persona.name);
+    }
+  }
+  return names;
 }
 
 /** Every `approval(...)` step of a workflow, in source order. */

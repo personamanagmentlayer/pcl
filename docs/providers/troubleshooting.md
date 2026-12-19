@@ -209,6 +209,15 @@ Solutions to common issues when using PCL providers.
    - Request access to models (Claude, Titan, etc.)
    - Wait for approval (can take a few hours)
 
+4. **Check for a redirected endpoint**
+
+   `BedrockProvider` builds a stock AWS SDK v3 `BedrockRuntimeClient`, which
+   honors `AWS_ENDPOINT_URL` (or `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`) if either
+   is set in the environment — this is the AWS SDK's own resolution, not PCL
+   code. A stale or incorrect value there sends every request to the wrong
+   endpoint and can surface as an access-denied or connection error that
+   looks credential-related.
+
 ---
 
 ## Rate Limiting
@@ -224,9 +233,9 @@ Solutions to common issues when using PCL providers.
    ```typescript
    registry.register(provider, {
      rateLimiter: {
-       requestsPerMinute: 60, // Match your API tier
-       tokensPerMinute: 100_000,
-       enableQueuing: true, // Queue excess requests
+       maxRequests: 60, // Match your API tier
+       maxTokens: 100_000,
+       queueRequests: true, // Queue excess requests
      },
    });
    ```
@@ -337,7 +346,7 @@ Solutions to common issues when using PCL providers.
    ```typescript
    // Gemini Flash: $0.075/$0.30 per 1M tokens
    const geminiFlash = new GeminiProvider({
-     apiKey: process.env.GOOGLE_AI_API_KEY!,
+     apiKey: process.env.GOOGLE_API_KEY!,
      defaultModel: 'gemini-1.5-flash',
    });
 
@@ -649,14 +658,25 @@ console.log('Response:', {
 ### Check Provider Status
 
 ```typescript
+// getHealthStatus() → Map<string, HealthCheckResult>: status, timestamp,
+// latency?, error?. No `available`, `circuitState`, `failureCount` or
+// `lastCheck` field here — those live on the monitor itself.
 const status = registry.getHealthStatus();
 for (const [name, health] of status) {
+  console.log(`${name}: ${health.status} (checked ${health.timestamp})`);
+}
+
+// Circuit-breaker / failure detail, one provider at a time
+for (const name of registry.list()) {
+  const stats = registry.getHealthMonitor(name)?.getStats();
+  if (!stats) continue;
   console.log(`${name}:`);
-  console.log(`  Status: ${health.status}`);
-  console.log(`  Available: ${health.available}`);
-  console.log(`  Circuit: ${health.circuitState}`);
-  console.log(`  Failures: ${health.failureCount}`);
-  console.log(`  Last check: ${health.lastCheck}`);
+  console.log(`  Available: ${registry.isProviderHealthy(name)}`);
+  console.log(`  Circuit: ${stats.circuitState}`);
+  console.log(
+    `  Failures: ${stats.failureCount}  Successes: ${stats.successCount}`
+  );
+  console.log(`  Last check: ${stats.lastCheck}`);
 }
 ```
 

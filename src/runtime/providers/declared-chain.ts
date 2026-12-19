@@ -13,6 +13,14 @@
  * second invocation path. The one that gets forgotten is always the second
  * (ADR-010 D7 learned this about merge resolution, twice).
  *
+ * **Budget.** A chain may call every member `retries + 1` times, so it lists
+ * that many calls (`PLANNED_CALLS`): the persona's token budget judges each
+ * against the per-call ceiling and reserves their sum on the cumulative
+ * budgets before the first attempt. The answer reports, beside the answering
+ * member's `usage`, the worst case of every attempt that failed after being
+ * reached (`unreportedCallTokens`), so the budget settles on the attempts
+ * actually made and releases the ones never needed.
+ *
  * What this module does **not** do: choose providers. The host registers them by
  * name (ADR-011 D2) and a name the host never registered fails at load,
  * fail-closed, exactly as an unmapped `tier` and an unregistered verifier id
@@ -34,6 +42,13 @@ import type {
   ProviderCapabilities,
 } from './index';
 import { intersectModelNamespace } from './index';
+import { intersectConfidence } from './confidence';
+import { reportedUsage } from './cost-meter';
+import {
+  PLANNED_CALLS,
+  unreportedCallCost,
+  type MultiCallProvider,
+} from '../token-budget';
 
 /** What a chain reports after answering, for the run record (ADR-011 D11). */
 export interface ChainOutcome {
@@ -57,12 +72,14 @@ export interface ChainOutcome {
  * cannot. Narrowing is the only safe direction — the same rule an inherited
  * ARAL boundary follows (ADR-010 D5).
  */
-export class DeclaredChainProvider implements AIProvider {
+export class DeclaredChainProvider implements MultiCallProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities;
 
   private readonly chain: FallbackChain;
   private readonly members: readonly AIProvider[];
+  /** The members by the name the chain reports them under. */
+  private readonly byName: ReadonlyMap<string, AIProvider>;
   private lastOutcome: ChainOutcome | null = null;
 
   constructor(
@@ -78,6 +95,9 @@ export class DeclaredChainProvider implements AIProvider {
   ) {
     this.name = `chain(${order.join(' → ')})`;
     this.members = order.map((providerName) => members.get(providerName)!);
+    this.byName = new Map(
+      order.map((providerName) => [providerName, members.get(providerName)!])
+    );
     this.capabilities = intersectCapabilities(this.members);
     this.chain = new FallbackChain(
       new Map(members),
@@ -95,6 +115,60 @@ export class DeclaredChainProvider implements AIProvider {
     return this.lastOutcome;
   }
 
+  /**
+   * Every attempt the chain may make: each member, `retries + 1` times. An
+   * unhealthy member the chain would skip is still listed — the plan is an
+   * upper bound, and health can change between the reservation and the call.
+   */
+  [PLANNED_CALLS](): readonly AIProvider[] {
+    const attempts = this.chain.attemptsPerProvider();
+    return this.members.flatMap((member) =>
+      Array.from({ length: attempts }, () => member)
+    );
+  }
+
+  /**
+   * What the attempts before the answer cost, which no provider reported:
+   * each failed attempt at its worst case (it reached its provider, whether
+   * it billed is unknowable) and, when the answering member reported no
+   * usage, the answer at its worst case or more.
+   */
+  private unreportedCallTokens(
+    request: GenerationRequest,
+    failures: readonly { readonly provider: string }[],
+    answered: { readonly provider: string; readonly content: string },
+    usage: unknown
+  ): number {
+    let tokens = 0;
+    for (const failure of failures) {
+      tokens += unreportedCallCost(
+        this.member(failure.provider),
+        request,
+        null
+      );
+    }
+    if (reportedUsage(usage) === undefined) {
+      tokens += unreportedCallCost(
+        this.member(answered.provider),
+        request,
+        answered.content
+      );
+    }
+    return tokens;
+  }
+
+  private member(name: string): AIProvider {
+    const member = this.byName.get(name);
+    // Unreachable: the chain only ever reports the members it was built
+    // from. Fail closed rather than charge an unknown call nothing.
+    if (!member) {
+      throw new WorkflowConfigurationError(
+        `Provider chain ${this.name} reported a member it does not have: "${name}"`
+      );
+    }
+    return member;
+  }
+
   async generateResponse(
     request: GenerationRequest
   ): Promise<GenerationResponse> {
@@ -107,12 +181,25 @@ export class DeclaredChainProvider implements AIProvider {
         error: entry.error.message,
       })),
     };
-    return result.result;
+    return {
+      ...result.result,
+      answeredBy: result.provider,
+      unreportedCallTokens: this.unreportedCallTokens(
+        request,
+        result.errors,
+        { provider: result.provider, content: result.result.content ?? '' },
+        result.result.usage
+      ),
+    };
   }
 
   async *streamResponse(
     request: GenerationRequest
   ): AsyncIterable<GenerationChunk> {
+    // Failover happens only before the first chunk, so every chunk comes
+    // from the one member that answers: its text is accumulated for the
+    // estimate of an answer that reports no usage.
+    let content = '';
     for await (const chunk of this.chain.streamResponse(request)) {
       this.lastOutcome = {
         provider: chunk.provider,
@@ -122,7 +209,19 @@ export class DeclaredChainProvider implements AIProvider {
           error: entry.error.message,
         })),
       };
-      yield chunk.result;
+      content += chunk.result.content;
+      yield chunk.result.done
+        ? {
+            ...chunk.result,
+            answeredBy: chunk.provider,
+            unreportedCallTokens: this.unreportedCallTokens(
+              request,
+              chunk.errors,
+              { provider: chunk.provider, content },
+              chunk.result.usage
+            ),
+          }
+        : chunk.result;
     }
   }
 
@@ -226,13 +325,21 @@ export function intersectCapabilities(
         // Folded over the whole list below, not pairwise: ownership is a
         // decision, and two decisions do not merge into a value.
         modelNamespace: undefined,
+        confidence: undefined,
       };
     },
-    { ...first.capabilities, modelNamespace: undefined }
+    { ...first.capabilities, modelNamespace: undefined, confidence: undefined }
   );
 
   // The namespace is the one capability whose mismatch produced a wrong call
   // rather than a missing feature: a chain over two vendors owns no model, so
   // a pinned model is refused instead of handed to whichever source answered.
-  return { ...folded, modelNamespace: intersectModelNamespace(members) };
+  //
+  // The confidence follows the same rule (ADR-052): an estimate is promised
+  // only when every member stamps one, because any of them may answer.
+  return {
+    ...folded,
+    modelNamespace: intersectModelNamespace(members),
+    confidence: intersectConfidence(members),
+  };
 }

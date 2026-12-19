@@ -1,0 +1,5 @@
+{
+  "name": "agent-demo",
+  "version": "1.0.0",
+  "description": "A bounded coding agent: fixed capabilities, a path policy and a round bound a host can call in a loop without ever widening its frame."
+}

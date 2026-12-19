@@ -1,0 +1,81 @@
+// agent.pcl — a bounded coding agent.
+//
+// A worked answer to "how do I design an autonomous agent with PCL, with
+// limits I've bounded?": the frame below (capabilities, access, tool
+// policy, round bound) is enforced on every single capability call, no
+// matter how many times a host-side loop calls `runtime.send(...)` on this
+// persona. The decision to keep calling it lives in the host, in whatever
+// language it is written; the guarantees below never move.
+//
+// `pcl check examples/agent-demo/agent.pcl` validates this file, but does
+// NOT confirm that ReadFile, WriteFile and RunTests each have a matching
+// file in capabilities/ — that is checked only at **load** (`pcl run` /
+// `pcl repl` / `pcl serve mcp`). See this folder's README.
+
+capability ReadFile {
+  description: "Read a file of the project"
+  input { path: Path<read> }
+  output { text: String }
+}
+
+capability WriteFile {
+  description: "Write a file under the project's out/ folder"
+  input { path: Path<write>, text: String }
+  output { ok: Bool }
+}
+
+capability RunTests {
+  description: "Run the project's test suite and report what failed"
+  input { }
+  output { passed: Bool, failures: Array<String> }
+}
+
+persona CodingAgent {
+  intent: "Fix failing tests in this project. Read anywhere under the project, write only under out/, and never touch .git."
+  tone: precise
+  depth: detailed
+  max_tokens: 8000
+
+  // What this agent may ask for, and how far it may go in one send().
+  capabilities: [ReadFile, WriteFile, RunTests]
+  max_capability_rounds: 10
+
+  // The tool policy: offered, and no capability outside it is ever offered.
+  tools: {
+    allowlist: [
+      { id: "ReadFile", purpose: "read the files under change" },
+      { id: "WriteFile", purpose: "write a fix under out/" },
+      { id: "RunTests", purpose: "prove a fix before claiming it works" }
+    ]
+  }
+
+  // The resource policy: a right over a path, never over a tool name.
+  // Inheritance only narrows this; nothing a caller sends can widen it.
+  access {
+    path {
+      platform: posix
+      allow read  under "/srv/project"                                             as project_read
+      allow write under "/srv/project/out" resolve_with "fs.realpath-inside-root" as project_write
+      deny        under "/srv/project/.git"
+    }
+  }
+
+  // A write waits for a human before it runs; a decider is named, not guessed.
+  approval {
+    default within 10m
+    role("eng-lead")
+    capability WriteFile requester
+  }
+
+  verify {
+    secrets: "output.no-secrets"
+    tools:   "output.tool-allowlist"
+  }
+
+  constraints {
+    "never put a credential, key, token or connection string in the answer" -> secrets
+    "never announce a tool outside the declared policy" -> tools
+    "state which tests you ran and what they returned"
+    max_tokens <= 8000
+  }
+}

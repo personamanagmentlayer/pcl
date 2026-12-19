@@ -7,7 +7,24 @@ import type {
   SearchResponse,
   SearchSuggestions,
 } from '../schemas/search.schema.js';
-import { listArtifacts } from './artifact.service.js';
+import type { ArtifactService } from './artifact.service.js';
+
+export interface SearchService {
+  searchArtifacts(query: SearchQuery): Promise<SearchResponse>;
+  getSearchSuggestions(query: string): Promise<SearchSuggestions>;
+}
+
+/**
+ * The search service of one server (ADR-056): it searches the published
+ * artifacts of the registry the artifact service serves, and nothing else —
+ * search never shows an unpublished artifact, even to its owner.
+ */
+export function createSearchService(artifacts: ArtifactService): SearchService {
+  return {
+    searchArtifacts: (query) => searchArtifacts(artifacts, query),
+    getSearchSuggestions: (query) => getSearchSuggestions(artifacts, query),
+  };
+}
 
 /**
  * How many published artifacts the full-text search scores in one pass.
@@ -94,7 +111,8 @@ function highlightText(text: string, query: string): string {
 /**
  * Search artifacts with full-text search
  */
-export async function searchArtifacts(
+async function searchArtifacts(
+  service: ArtifactService,
   query: SearchQuery
 ): Promise<SearchResponse> {
   const startTime = Date.now();
@@ -104,8 +122,9 @@ export async function searchArtifacts(
   // store compares `a.published === query.published` — so `true === 'true'`
   // was false for every artifact and full-text search could never return a
   // single result. Measured on 2026-10-01: searchArtifacts total was always 0.
-  const { artifacts } = await listArtifacts({
+  const { artifacts } = await service.listArtifacts({
     published: true,
+    includeYanked: query.includeYanked,
     limit: SEARCH_CORPUS_LIMIT,
     offset: 0,
     // Explicit: the corpus order must be deterministic so that equal scores
@@ -252,12 +271,13 @@ export async function searchArtifacts(
 /**
  * Get search suggestions based on existing artifacts
  */
-export async function getSearchSuggestions(
+async function getSearchSuggestions(
+  service: ArtifactService,
   query: string
 ): Promise<SearchSuggestions> {
   // Typed for the same reason as the search corpus above: `'true' as any`
   // made the published filter match nothing, so suggestions were always empty.
-  const { artifacts } = await listArtifacts({
+  const { artifacts } = await service.listArtifacts({
     published: true,
     limit: SUGGESTION_CORPUS_LIMIT,
     offset: 0,

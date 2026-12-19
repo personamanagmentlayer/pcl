@@ -3,6 +3,7 @@
  * Tests package installation, dependency resolution, and lock file management
  */
 
+import { createHash } from 'crypto';
 import { existsSync, readFileSync } from 'fs';
 import { mkdir, writeFile, readFile, rm } from 'fs/promises';
 import { join } from 'path';
@@ -28,6 +29,7 @@ async function registryWith(
   const backend = new MemoryBackend();
   await backend.connect();
   const registry = new RegistryManager({
+    principal: { id: 'test:operator', admin: true },
     backend,
     autoGenerateSlugs: true,
     validateArtifacts: false,
@@ -56,6 +58,22 @@ async function registryWith(
     }
   }
   return registry;
+}
+
+/**
+ * The same integrity string `installCommand` computes for an artifact's
+ * source (`sha256Integrity` in `src/cli/commands/install.ts`), so a lock
+ * fixture can be built with a value that actually matches what
+ * `registryWith`'s default source hashes to, instead of a placeholder the
+ * integrity check would now correctly refuse.
+ */
+function sha256Integrity(source: string): string {
+  return `sha256-${createHash('sha256').update(source).digest('base64')}`;
+}
+
+/** The default artifact source `registryWith` publishes when none is given. */
+function defaultArtifactSource(name: string): string {
+  return `skill ${name} { category: "test" }`;
 }
 
 // Mock filesystem and external modules
@@ -129,6 +147,45 @@ describe('PCL Install Command', () => {
       );
     });
 
+    it('finds pcl.json by walking up from a subdirectory, like pcl build', async () => {
+      // `pcl install` used to read and write only under `process.cwd()`:
+      // run from a subdirectory of a project, it reported "pcl.json not
+      // found" (or, worse, wrote `pcl-lock.json`/`pcl_modules` into the
+      // subdirectory) instead of finding the project root the way `pcl
+      // build`, `git` and `npm` do.
+      const subCwd = join(mockCwd, 'src', 'personas');
+      vi.spyOn(process, 'cwd').mockReturnValue(subCwd);
+
+      const pkg: PCLPackage = {
+        name: 'test-package',
+        version: '1.0.0',
+        dependencies: { 'lib-a': '1.0.0' },
+      };
+
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+
+      await installCommand([], { registry: await registryWith(PUBLISHED) });
+
+      // Written under the project root found by walking up, not under the
+      // subdirectory pcl was invoked from.
+      expect(mkdir).toHaveBeenCalledWith(
+        join(mockCwd, 'pcl_modules', 'lib-a'),
+        {
+          recursive: true,
+        }
+      );
+      expect(writeFile).toHaveBeenCalledWith(
+        join(mockCwd, 'pcl-lock.json.tmp'),
+        expect.any(String),
+        'utf-8'
+      );
+    });
+
     it('should load and validate pcl.json successfully', async () => {
       const validPackage: PCLPackage = {
         name: 'test-package',
@@ -138,7 +195,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(validPackage));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -204,7 +263,14 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      // No lock file: `existsSync` is blanket `true` nowhere else in this
+      // file reads a real lock shape, and a blanket-`true` `readFileSync`
+      // would otherwise hand the installer `pkg` itself as the "lock file",
+      // whose `dependencies` are version-range strings, not
+      // `{ version, integrity }` entries.
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -237,7 +303,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -264,7 +332,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -494,7 +564,7 @@ describe('PCL Install Command', () => {
           'lib-a': {
             version: '1.2.3',
             resolved: 'https://registry.pcl.dev/lib-a/-/lib-a-1.2.3.tgz',
-            integrity: 'sha512-abc123',
+            integrity: sha256Integrity(defaultArtifactSource('lib-a')),
             dependencies: {},
           },
         },
@@ -514,6 +584,132 @@ describe('PCL Install Command', () => {
       expect(consoleLogSpy).toHaveBeenCalledWith(
         expect.stringContaining('✓ lib-a@1.2.3')
       );
+
+      // The locked version was installed with no registry round-trip to
+      // "resolve" it: `maxSatisfying` never ran over `^1.0.0`, which a
+      // registry that later stopped publishing 1.2.3 could otherwise have
+      // silently resolved to a different version than the one locked.
+      const generateLockFileRun = vi
+        .mocked(writeFile)
+        .mock.calls.find(
+          ([path]) =>
+            typeof path === 'string' && path.endsWith('pcl-lock.json.tmp')
+        );
+      expect(generateLockFileRun).toBeDefined();
+      const writtenLock = JSON.parse(String(generateLockFileRun![1]));
+      expect(writtenLock.dependencies['lib-a'].version).toBe('1.2.3');
+      expect(writtenLock.dependencies['lib-a'].integrity).toBe(
+        sha256Integrity(defaultArtifactSource('lib-a'))
+      );
+    });
+
+    it('refuses an install whose downloaded content no longer matches the locked integrity', async () => {
+      const pkg: PCLPackage = {
+        name: 'test-package',
+        version: '1.0.0',
+        dependencies: {
+          'lib-a': '^1.0.0',
+        },
+      };
+
+      const lockFile: PCLLockFile = {
+        version: '1.0.0',
+        packageVersion: '1.0.0',
+        lockfileVersion: 1,
+        dependencies: {
+          'lib-a': {
+            version: '1.2.3',
+            resolved: 'https://registry.pcl.dev/lib-a/-/lib-a-1.2.3.tgz',
+            // Deliberately stale: the registry's actual content for
+            // lib-a@1.2.3 hashes to something else.
+            integrity: 'sha256-stale-does-not-match',
+            dependencies: {},
+          },
+        },
+      };
+
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockImplementation((path) => {
+        if (path === mockConfigPath) return JSON.stringify(pkg);
+        if (path === mockLockPath) return JSON.stringify(lockFile);
+        return '';
+      });
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+
+      await expect(
+        installCommand([], { registry: await registryWith(PUBLISHED) })
+      ).rejects.toThrow('process.exit(1)');
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('failed its integrity check')
+      );
+      // Fail closed: nothing of the mismatched artifact was written.
+      expect(writeFile).not.toHaveBeenCalledWith(
+        join(mockCwd, 'pcl_modules', 'lib-a', 'lib-a.pcl'),
+        expect.any(String),
+        'utf-8'
+      );
+    });
+
+    it('--update re-resolves and rewrites a lock entry instead of trusting it', async () => {
+      const pkg: PCLPackage = {
+        name: 'test-package',
+        version: '1.0.0',
+        dependencies: {
+          'lib-a': '^1.0.0',
+        },
+      };
+
+      const lockFile: PCLLockFile = {
+        version: '1.0.0',
+        packageVersion: '1.0.0',
+        lockfileVersion: 1,
+        dependencies: {
+          // Stale on purpose: --update must re-resolve past this entry
+          // rather than install it, and must not be refused by its
+          // (also stale) integrity.
+          'lib-a': {
+            version: '1.0.0',
+            resolved: 'https://registry.pcl.dev/lib-a/-/lib-a-1.0.0.tgz',
+            integrity: 'sha256-stale-does-not-match',
+            dependencies: {},
+          },
+        },
+      };
+
+      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(readFileSync).mockImplementation((path) => {
+        if (path === mockConfigPath) return JSON.stringify(pkg);
+        if (path === mockLockPath) return JSON.stringify(lockFile);
+        return '';
+      });
+      vi.mocked(mkdir).mockResolvedValue(undefined);
+      vi.mocked(writeFile).mockResolvedValue(undefined);
+
+      await installCommand([], {
+        update: true,
+        registry: await registryWith(PUBLISHED),
+      });
+
+      // `^1.0.0` resolves to the highest matching published version, 1.3.0 —
+      // the lock's stale 1.0.0 is not installed, and the integrity check
+      // never runs against the stale value because --update bypasses it.
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        expect.stringContaining('✓ lib-a@1.3.0')
+      );
+
+      const generateLockFileRun = vi
+        .mocked(writeFile)
+        .mock.calls.find(
+          ([path]) =>
+            typeof path === 'string' && path.endsWith('pcl-lock.json.tmp')
+        );
+      const writtenLock = JSON.parse(String(generateLockFileRun![1]));
+      expect(writtenLock.dependencies['lib-a'].version).toBe('1.3.0');
+      expect(writtenLock.dependencies['lib-a'].integrity).toBe(
+        sha256Integrity(defaultArtifactSource('lib-a'))
+      );
     });
 
     it('should update lock file after installation', async () => {
@@ -525,7 +721,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -643,7 +841,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -714,7 +914,9 @@ describe('PCL Install Command', () => {
         },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -741,7 +943,9 @@ describe('PCL Install Command', () => {
         dependencies: { 'never-published': '^1.0.0' },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -764,7 +968,9 @@ describe('PCL Install Command', () => {
         dependencies: { 'lib-b': '^9.0.0' },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);
@@ -785,7 +991,9 @@ describe('PCL Install Command', () => {
         dependencies: { 'lib-b': '2.0.0' },
       };
 
-      vi.mocked(existsSync).mockReturnValue(true);
+      vi.mocked(existsSync).mockImplementation(
+        (path) => path === mockConfigPath
+      );
       vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pkg));
       vi.mocked(mkdir).mockResolvedValue(undefined);
       vi.mocked(writeFile).mockResolvedValue(undefined);

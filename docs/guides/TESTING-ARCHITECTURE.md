@@ -77,7 +77,6 @@ npm run test:coverage       # With coverage report
 - **Test runners** - Orchestrate multiple test suites
   - `run-all-tests.mjs` - Run all standalone tests
   - `test-full-features.mjs` - Comprehensive feature testing
-  - `test-parser-capabilities.mjs` - Parser capability checks
 
 - **Debug utilities** - Help troubleshoot issues
   - `debug.js` - Debug helpers
@@ -284,8 +283,7 @@ tests/
 └── *.test.mjs            ← Standalone quick checks
 
 scripts/
-├── test-full-features.mjs     ← Comprehensive suite
-└── test-parser-capabilities.mjs ← Specific capability check
+└── test-full-features.mjs     ← Comprehensive suite
 ```
 
 **Why?**

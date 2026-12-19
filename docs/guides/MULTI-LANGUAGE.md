@@ -42,8 +42,12 @@ TypeScript has **full native support** with executable classes.
 ### Installation
 
 ```bash
-npm install @pcl/sdk @pcl/runtime
+npm install @pcl/sdk
 ```
+
+There is no separate `@pcl/runtime` package — the project is a single package,
+`@pcl/sdk`, by design (ADR-021). The TypeScript the compiler generates imports
+`createPersona` from `@pcl/sdk`, not from a runtime package.
 
 ### Define Persona
 
@@ -77,7 +81,8 @@ npx pcl gen personas.pcl -t typescript -o personas.ts
 ```typescript
 import { createAssistant } from './personas';
 
-const assistant = createAssistant();
+// The provider it sends to: without one, process() is refused.
+const assistant = createAssistant(myProvider);
 assistant.activate();
 
 // Process messages
@@ -134,10 +139,15 @@ personas:
       - 'Be concise and helpful'
 ```
 
-### Step 2: Install Python Runtime
+### Step 2: Install dependencies
+
+There is no official `pcl-runtime` Python package (ADR-021/022 keep PCL a
+single TypeScript package; Python is served through the `pcl` CLI and the
+generated YAML/JSON documents, never a published Python library). Only the
+model SDK is needed:
 
 ```bash
-pip install pcl-runtime anthropic
+pip install anthropic pyyaml
 ```
 
 ### Step 3: Create Python Adapter
@@ -228,12 +238,16 @@ response = client.messages.create(
 print(response.content[0].text)
 ```
 
-### Alternative: Use Provider-Specific Prompts
+### Alternative: Use the Pre-Generated Prompt
 
 ```bash
-# Generate a Claude-styled prompt
-npx pcl gen personas.pcl -t prompt --prompt-style claude -o claude_prompt.txt
+# The system prompt the PCL runtime would send for this persona
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
+
+There is one prompt, whichever provider receives it: `-t prompt` writes the
+text the PCL runtime sends, byte for byte (ADR-045). The provider-specific
+styles and `--prompt-style` were removed; `--prompt-style` now exits 2.
 
 Then in Python:
 
@@ -429,7 +443,7 @@ func main() {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl gen personas.pcl -t prompt -o claude_prompt.txt
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
 
 ```go
@@ -593,7 +607,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Alternative: Use Pre-Generated Prompts
 
 ```bash
-npx pcl gen personas.pcl -t prompt -o claude_prompt.txt
+npx pcl gen personas.pcl -t prompt --persona Assistant -o claude_prompt.txt
 ```
 
 ```rust
@@ -755,20 +769,17 @@ personas:
 | Rust       | JSON + Adapter     | serde integration            |
 | Shell      | YAML + yq          | Easy querying                |
 
-### 2. Use Provider-Specific Prompts
+### 2. Use the Compiled Prompt
 
-Generate optimized prompts for each LLM:
+Write the system prompt once; it is the one the PCL runtime sends, whichever
+provider receives it:
 
 ```bash
-# For Claude deployments
-pcl gen personas.pcl -t prompt -o claude.txt
-
-# For OpenAI deployments
-pcl gen personas.pcl -t prompt -o openai.txt
-
-# For Gemini deployments
-pcl gen personas.pcl -t prompt -o gemini.txt
+pcl gen personas.pcl -t prompt --persona Assistant -o assistant.txt
 ```
+
+A persona with identity parameters has one prompt per variant; `pcl build -t
+prompt` writes one file per instance, with exact bytes.
 
 ### 3. Version Control Configs
 
@@ -900,7 +911,7 @@ echo "✅ All formats generated successfully"
 - Use **TypeScript** for new projects (best experience)
 - Use **YAML** for Python (human-readable)
 - Use **JSON** for Go/Rust (native support)
-- Use **provider-specific prompts** for direct LLM integration
+- Use the **compiled prompt** (`pcl gen -t prompt`) for direct LLM integration
 
 ---
 

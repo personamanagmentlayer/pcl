@@ -35,7 +35,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 1000000, // 1M context
       maxOutputTokens: 8192,
@@ -57,7 +57,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 2000000, // 2M context
       maxOutputTokens: 8192,
@@ -79,7 +79,7 @@ const GOOGLE_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 1000000, // 1M context
       maxOutputTokens: 8192,
@@ -130,12 +130,23 @@ export class GoogleProvider extends BaseProvider {
     return GOOGLE_MODELS;
   }
 
+  /**
+   * The key travels in the `x-goog-api-key` header, never in the URL: a query
+   * string is written to proxy and server access logs.
+   */
+  private requestHeaders(): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': this.apiKey,
+    };
+  }
+
   getCapabilities(): ProviderCapabilities {
     return {
       streaming: true,
       functionCalling: true,
       vision: true,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 2000000,
       maxOutputTokens: 8192,
@@ -153,12 +164,10 @@ export class GoogleProvider extends BaseProvider {
     const googleRequest = this.convertRequest(request);
 
     const response = await this.fetch(
-      `${this.baseUrl}/models/${request.model}:generateContent?key=${this.apiKey}`,
+      `${this.baseUrl}/models/${encodeURIComponent(request.model)}:generateContent`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: this.requestHeaders(),
         body: JSON.stringify(googleRequest),
       }
     );
@@ -190,12 +199,10 @@ export class GoogleProvider extends BaseProvider {
     const googleRequest = this.convertRequest(request);
 
     const response = await this.fetch(
-      `${this.baseUrl}/models/${request.model}:streamGenerateContent?key=${this.apiKey}&alt=sse`,
+      `${this.baseUrl}/models/${encodeURIComponent(request.model)}:streamGenerateContent?alt=sse`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: this.requestHeaders(),
         body: JSON.stringify(googleRequest),
       }
     );
@@ -401,8 +408,10 @@ export class GoogleProvider extends BaseProvider {
    * Convert Google finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'STOP':
         return 'stop';
@@ -413,7 +422,7 @@ export class GoogleProvider extends BaseProvider {
       case 'RECITATION':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

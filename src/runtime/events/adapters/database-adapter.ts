@@ -292,12 +292,19 @@ export class DatabaseAdapter {
  * Create a database adapter
  */
 export function createDatabaseAdapter(config: DatabaseAdapterConfig): {
-  handler: RuntimeEventHandler;
-  close: () => Promise<void>;
+  readonly handler: RuntimeEventHandler;
+  /** Stops the flush timer and writes what is buffered. */
+  readonly close: () => Promise<void>;
+  /** Writes what is buffered now; failures keep the events for later. */
+  readonly flush: () => Promise<void>;
+  /** Events dropped because the backend stayed down past the buffer bound. */
+  readonly getDroppedEventCount: () => number;
 } {
   const adapter = new DatabaseAdapter(config);
   return {
     handler: adapter.getHandler(),
     close: () => adapter.close(),
+    flush: () => adapter.flush(),
+    getDroppedEventCount: () => adapter.getDroppedEventCount(),
   };
 }

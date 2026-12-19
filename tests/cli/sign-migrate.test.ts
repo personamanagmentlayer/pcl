@@ -230,7 +230,12 @@ describe('pcl sign --migrate', () => {
 persona Librarian implements Searchable { intent: "lend books" }
 `
     );
-    // A project, so `pcl sign`'s check finds capabilities/Searchable/search.ts.
+    // A project, so `pcl sign`'s check finds capabilities/Searchable/search.ts:
+    // its root holds a pcl.json (ADR-066 R3 — a .pcl/ folder alone is not one).
+    writeFileSync(
+      join(workspace, 'pcl.json'),
+      '{"name":"w","version":"0.0.1"}'
+    );
     mkdirSync(join(workspace, '.pcl'));
     mkdirSync(join(workspace, 'capabilities/Searchable'), { recursive: true });
     writeFileSync(

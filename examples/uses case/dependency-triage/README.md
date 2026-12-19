@@ -31,10 +31,14 @@ npx tsx "examples/uses case/dependency-triage/triage.ts" --json
 TRIAGE_DEBUG=1 npx tsx "examples/uses case/dependency-triage/triage.ts"
 ```
 
-Mesuré le 2026-10-10 sur cette machine, avis `PCL-DEMO-0001` :
+Mesuré le 2026-10-10 sur cette machine, avis `PCL-DEMO-0001` (le nombre de
+déclarations et d'avertissements est repris du run `--offline`, réexécuté le
+2026-12-17 : la compilation ne dépend pas du mode ; le reste de cette
+transcription — temps de réponse, identifiants de modèle — vient du run en
+ligne d'origine et n'a pas été rejoué ici, faute de clé/réseau) :
 
 ```
-compiled  4 declaration(s), 3 warning(s)
+compiled  4 declaration(s), 2 warning(s)
 
   workflow:started           Workflow "DependencyTriage" started
   persona:capability         Persona "Triager" capability "ManifestLookup": served (2ms)
@@ -178,9 +182,15 @@ Supprimez une ligne de la table de coûts et relancez :
 
 ```
 load refused: Persona "Triager" routes by cost, and the host supplied no
-costPer1M (USD per 1M output tokens) for "anthropic", "openai". … A provider
-with no metric is not a provider with a metric of zero.
+costPer1M (USD per 1M output tokens) for "anthropic". Pass it as
+createRuntime({ providerMetrics: new Map([["anthropic", { costPer1M: … }]]) }).
+A provider with no metric is not a provider with a metric of zero, so the
+route is refused rather than decided by whoever happens to have data.
 ```
+
+Mesuré le 2026-12-17 en retirant la ligne `anthropic` de `PROVIDER_METRICS`
+(`host/providers.ts`) : le message ne nomme que **le** fournisseur manquant,
+pas les deux — retirer les deux lignes nommerait les deux.
 
 Zéro appel de modèle. Même chose pour un vérificateur non enregistré, une
 capacité sans handler, un fournisseur non mappé, un vocabulaire invalide.

@@ -461,6 +461,25 @@ workflow W { input: ${input}\n steps: A }`)
     }
   });
 
+  it('E_SEMANTIC_043: a workflow output no value can be checked against, as Runtime.load refuses it', () => {
+    for (const output of ['A', '{ who: A }', 'Array<A>']) {
+      const found = diagnostics(`persona A { intent: "a" }
+workflow W { input: String\n output: ${output}\n steps: A }`);
+      expect(found.map((entry) => entry.code)).toEqual(['E_SEMANTIC_043']);
+      // On the output's type, naming the output — not the input.
+      expect(found[0]!.line).toBe(3);
+      expect(found[0]!.column).toBe(10);
+      expect(found[0]!.message).toContain('Workflow W returns output');
+    }
+    // A checkable output is not refused.
+    for (const output of ['String', 'Array<String>', '{ who: String }']) {
+      expect(
+        codes(`persona A { intent: "a" }
+workflow W { input: String\n output: ${output}\n steps: A }`)
+      ).toEqual([]);
+    }
+  });
+
   it('E_SEMANTIC_043 adds nothing to a method the parser refused', () => {
     expect(
       codes(`persona A { intent: "a" }

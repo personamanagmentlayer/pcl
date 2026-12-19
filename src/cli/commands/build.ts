@@ -4,7 +4,7 @@
  */
 
 import { existsSync, readFileSync, watch as watchDirectory } from 'fs';
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, writeFile } from 'fs/promises';
 import { glob } from 'glob';
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 import type { PersonaDeclaration } from '../../ast';
@@ -14,16 +14,20 @@ import {
   collectGenerationContext,
   generateJSON,
   generateMarkdown,
-  generatePrompt,
+  generateYAML,
+  framedPromptInstance,
+  generatePromptInstances,
   generateTypeScript,
 } from '../../codegen';
 import { programAsLoaded } from '../../compose/loaded-program';
+import { SOURCE_EXTENSIONS } from '../../loader';
 import { loadProgramFile } from '../../loader/program-loader';
 import { ErrorCode } from '../../types';
 import {
   findProjectManifest,
   findProjectRoot,
 } from '../config/project-root.js';
+import { reportUnwritableMembers } from '../report-unwritable-members.js';
 
 // Color utilities
 // A local colour table with an unconditional `color()` stood here, so every
@@ -31,6 +35,13 @@ import {
 // NO_COLOR and on a pipe. The shared helper is the one `--no-color` switches
 // off; the keys used here all exist in it.
 import { color } from '../utils/colors.js';
+import { readSourceText } from '../../loader/project-file';
+
+/**
+ * Every extension the loader reads, `.markdown` included: a persona file
+ * `pcl check` accepts was skipped by `pcl build` when the two lists differed.
+ */
+const DEFAULT_INCLUDE = `**/*.{${SOURCE_EXTENSIONS.map((extension) => extension.slice(1)).join(',')}}`;
 
 interface BuildOptions {
   config?: string; // Path to pcl.json
@@ -44,6 +55,19 @@ interface BuildOptions {
 /** What one build did, and where a watch looks. */
 interface BuildRun {
   readonly failed: number;
+  /**
+   * True when the include pattern matched zero files. A CI script that runs
+   * `pcl build` and checks the exit code must see this as a failure: a build
+   * that silently produced nothing is not a successful build.
+   */
+  readonly noFilesFound: boolean;
+  /**
+   * True when at least one declared `include` pattern matched zero files,
+   * even though the build as a whole found files through another pattern.
+   * A pattern that never matches is almost always a typo or a stale
+   * config entry, and a CI script must be able to see it as a failure.
+   */
+  readonly unmatchedInclude: boolean;
   /** The project's source directory, absolute. */
   readonly source: string;
   /** The project's output directory, absolute. */
@@ -60,9 +84,12 @@ interface BuildRun {
 export async function buildCommand(options: BuildOptions = {}): Promise<void> {
   const run = await buildOnce(options);
   if (!options.watch) {
-    if (run.failed > 0) process.exit(1);
+    if (run.failed > 0 || run.noFilesFound || run.unmatchedInclude)
+      process.exit(1);
     return;
   }
+  // Watch mode never exits on an empty match: the whole point of watching is
+  // to pick up files the project does not have yet.
   await rebuildOnChange(run, options);
 }
 
@@ -217,28 +244,59 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
   // Every format a persona can be defined in (ADR-006 12.9), not just
   // `.pcl`: a project that keeps its personas in YAML would otherwise
   // build to nothing and say it succeeded.
-  const include = pkg.build?.include || ['**/*.{pcl,yaml,yml,json,md}'];
+  const include = pkg.build?.include || [DEFAULT_INCLUDE];
   const exclude = pkg.build?.exclude || ['node_modules/**', 'dist/**'];
 
-  // Convert include to a single pattern string
-  const pattern = Array.isArray(include) ? include[0] : include;
+  // Every declared pattern is globbed, not just the first: a second `include`
+  // entry used to be ignored outright — its files were never built, and the
+  // command still exited 0, a success report for a build that did not happen.
+  const matchesByPattern = await Promise.all(
+    include.map((pattern) =>
+      glob(pattern, {
+        ignore: exclude as string | string[],
+        absolute: false,
+        cwd: join(cwd, srcDir),
+      })
+    )
+  );
 
-  // glob returns an array of matched files
-  const files = await glob(pattern, {
-    ignore: exclude as string | string[],
-    absolute: false,
-    cwd: join(cwd, srcDir),
-  });
+  let unmatchedInclude = false;
+  for (const [index, matches] of matchesByPattern.entries()) {
+    if (matches.length === 0) {
+      console.log(
+        color(
+          'yellow',
+          `Warning: include pattern ${JSON.stringify(include[index])} matched no files in ${srcDir}/`
+        )
+      );
+      unmatchedInclude = true;
+    }
+  }
+
+  // In code-unit order, not the order the file system walk yields: which file
+  // builds first decides which of two colliding artefacts is refused, and a
+  // build is reproducible only if that does not depend on the disk. A file
+  // matched by two patterns is built once.
+  const files = Array.from(new Set(matchesByPattern.flat())).sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
 
   if (files.length === 0) {
-    console.log(color('yellow', 'No PCL files found in src/'));
-    return { failed: 0, ...roots };
+    console.log(
+      color(
+        'yellow',
+        `No PCL files found in ${srcDir}/ matching ${JSON.stringify(include)} — nothing was built`
+      )
+    );
+    return { failed: 0, noFilesFound: true, unmatchedInclude, ...roots };
   }
 
   console.log(color('dim', `Found ${files.length} file(s) to build`));
 
   let builtCount = 0;
   let errorCount = 0;
+  // Every artefact this run writes, by the path a file system may fold it to.
+  const claims: OutputClaims = new Map();
 
   // Build each file
   for (const file of files) {
@@ -253,7 +311,7 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
       // Parse, resolve imports and analyse — `pcl check`'s loader, so a file
       // builds exactly when it checks (ADR-037 D8). Every file of the build
       // is an entry: a library file builds its own artefacts.
-      const source = await readFile(inputPath, 'utf-8');
+      const source = readSourceText(inputPath);
       const loaded = loadProgramFile(inputPath, source, {
         display: relativePath,
       });
@@ -342,7 +400,8 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
             ...options,
             minify,
           },
-          own
+          own,
+          claims
         );
       }
 
@@ -367,7 +426,51 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
     )
   );
 
-  return { failed: errorCount, ...roots };
+  return {
+    failed: errorCount,
+    noFilesFound: false,
+    unmatchedInclude,
+    ...roots,
+  };
+}
+
+/**
+ * The artefacts one build writes, keyed by the path a file system may fold
+ * them to, each with what it holds.
+ *
+ * Two writers of one path used to overwrite each other in silence: `Bot` and
+ * `bot`, an `enum` with members `Python` and `python`, the same persona in two
+ * files — the survivor decided by the order of the build or by the case
+ * folding of the disk. The artefact reviewed as one instance then held
+ * another's prompt (ADR-045 D6). A second writer is refused instead, naming
+ * both, before anything of it is written.
+ */
+type OutputClaims = Map<
+  string,
+  { readonly path: string; readonly what: string }
+>;
+
+function claimOutputs(
+  claims: OutputClaims,
+  outputs: readonly { readonly path: string; readonly what: string }[],
+  cwd: string
+): void {
+  const fresh = new Map<string, { path: string; what: string }>();
+  for (const output of outputs) {
+    // Case-folded and NFC-normalised: what Windows and macOS treat as one
+    // file, and what a checkout on one of them would merge.
+    const key = resolve(output.path).normalize('NFC').toLowerCase();
+    const holder = claims.get(key) ?? fresh.get(key);
+    if (holder !== undefined) {
+      throw new Error(
+        `${relative(cwd, output.path)} would hold both ${holder.what} and ${output.what}: ` +
+          'their output paths differ only in letter case or are the same. ' +
+          'Rename one of them — a build never lets one artefact overwrite another.'
+      );
+    }
+    fresh.set(key, output);
+  }
+  for (const [key, output] of fresh) claims.set(key, output);
 }
 
 /** A code that says an `import` did not resolve (ADR-037). */
@@ -397,7 +500,8 @@ async function buildTarget(
   srcDir: string,
   outDir: string,
   options: BuildOptions,
-  own: ReadonlySet<string>
+  own: ReadonlySet<string>,
+  claims: OutputClaims
 ): Promise<void> {
   const baseName = basename(relativePath, '.pcl');
   const dirName = dirname(relativePath);
@@ -425,22 +529,34 @@ async function buildTarget(
       // to disk, where nobody would notice.
       const context = collectGenerationContext(program);
 
-      for (const persona of personas) {
-        output = generatePrompt(persona as PersonaDeclaration, {}, context);
-        extension = '.prompt.txt';
-
-        const personaName = (persona as PersonaDeclaration).id.name;
-        const outputPath = join(
-          cwd,
-          outDir,
-          dirName,
-          `${personaName}${extension}`
-        );
-        await mkdir(dirname(outputPath), { recursive: true });
-        await writeFile(outputPath, output, 'utf-8');
+      // One file per instance — a persona, or each of its variants — holding
+      // exactly the text the runtime sends (ADR-045 D6): a concatenation of
+      // system prompts is not a system prompt. A template's file says, above
+      // the text, that each typed hole is filled by the host (ADR-044 D7).
+      // Every path is claimed before the first is written: a collision found
+      // halfway would leave half a file's artefacts on disk.
+      const outputs = personas.flatMap((persona: PersonaDeclaration) =>
+        generatePromptInstances(persona, context).map((instance) => {
+          const template = instance.template !== null;
+          return {
+            path: join(
+              cwd,
+              outDir,
+              dirName,
+              `${instance.key}${template ? '.template.txt' : '.prompt.txt'}`
+            ),
+            what: `the prompt of ${instance.key} (${relativePath})`,
+            text: template ? framedPromptInstance(instance) : instance.prompt,
+          };
+        })
+      );
+      claimOutputs(claims, outputs, cwd);
+      for (const output of outputs) {
+        await mkdir(dirname(output.path), { recursive: true });
+        await writeFile(output.path, output.text, 'utf-8');
 
         if (options.verbose) {
-          console.log(color('dim', `    → ${relative(cwd, outputPath)}`));
+          console.log(color('dim', `    → ${relative(cwd, output.path)}`));
         }
       }
       break;
@@ -451,13 +567,21 @@ async function buildTarget(
       // a build with it on produced a byte-identical file. The JSON emitter
       // has honoured `minify` all along; nothing passed it.
       // As declared (ADR-042 D8): constants and templates travel.
+      // JSON is an input as well as an output: a member it has no spelling
+      // for is lost on the way out, same as `pcl gen --target json`.
+      await reportUnwritableMembers(declared, target);
       output = generateJSON(declared, { minify: options.minify === true });
       extension = '.json';
       break;
 
     case 'yaml':
-      // Generate YAML (using JSON as base for now)
-      output = generateJSON(declared);
+      // `generateJSON` wrote JSON bytes into a `.yaml` file: a build with
+      // this target produced something that parsed as JSON, not YAML, and
+      // nothing in the suite noticed because nothing round-tripped it
+      // through a YAML parser. `generateYAML` is the emitter `pcl gen
+      // --target yaml` already uses.
+      await reportUnwritableMembers(declared, target);
+      output = generateYAML(declared);
       extension = '.yaml';
       break;
 
@@ -478,6 +602,11 @@ async function buildTarget(
   // Write output (for non-prompt targets)
   if (target !== 'prompt') {
     const outputPath = join(cwd, outDir, dirName, baseName + extension);
+    claimOutputs(
+      claims,
+      [{ path: outputPath, what: `the ${target} of ${relativePath}` }],
+      cwd
+    );
     await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, output, 'utf-8');
 

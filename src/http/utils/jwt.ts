@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import jwt, { type Secret } from 'jsonwebtoken';
 
 import { isHardened } from './environment';
+import { EXECUTOR_ENV } from './operator';
 
 /**
  * What a token is for.
@@ -85,7 +86,12 @@ export function getJWTConfig(): JWTConfig {
 
   return {
     secret,
-    expiresIn: process.env.JWT_EXPIRES_IN || '24h',
+    // With an executor designated (ADR-049 B2), access tokens default to
+    // 15 minutes: logout revokes none, and on a route that spends a stolen
+    // token is worth what is left of its lifetime.
+    expiresIn:
+      process.env.JWT_EXPIRES_IN ||
+      (process.env[EXECUTOR_ENV.username] ? '15m' : '24h'),
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   };
 }

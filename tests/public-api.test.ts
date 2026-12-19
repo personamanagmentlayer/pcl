@@ -19,9 +19,18 @@
  */
 
 import {
+  ContextPrioritizer,
+  CostTrackerRegistry,
   createPersona,
   createRuntime,
+  KnowledgeSharing,
+  parse,
+  SemanticDeduplicator,
+  sharedKnowledgeBlock,
+  ThreadManager,
   VerifierRegistry,
+  type ContextMessage,
+  type KnowledgeStore,
   type SkillFragment,
   type Verifier,
 } from '../src/index';
@@ -80,22 +89,143 @@ describe('@pcl/sdk — the surfaces a host needs are reachable from the root', (
     expect(new VerifierRegistry([verifier]).ids()).toEqual(['demo.ok']);
   });
 
-  it('exports SkillFragment, so a host can supply one', () => {
-    const fragment: SkillFragment = {
-      name: 'FromDisk',
-      instructions: 'Cite the source file.',
-      items: [],
-      constraints: [],
-      verify: [],
-      tools: [],
-    };
-    const runtime = createRuntime({
-      skills: new Map([[fragment.name, fragment]]),
+  it('exports SkillFragment, what getSkillFragment returns for a loaded skill', () => {
+    const parsed = parse(
+      'skill FromDisk {\n  instructions: "Cite the source file."\n}\n'
+    );
+    if (!parsed.ok) throw new Error('parse() is expected to return Ok');
+    const runtime = createRuntime();
+    runtime.load(parsed.value.program);
+
+    const fragment: SkillFragment | null = runtime.getSkillFragment('FromDisk');
+    expect(fragment?.instructions).toBe('Cite the source file.');
+    expect(fragment?.preconditions).toEqual([]);
+  });
+});
+
+describe('@pcl/sdk — memory and context classes a host runs directly (ADR-020)', () => {
+  it('CostTrackerRegistry: records a provider spend and totals it', () => {
+    const registry = new CostTrackerRegistry();
+    const anthropic = registry.register('anthropic');
+
+    anthropic.record('anthropic', 'claude-sonnet-5', {
+      promptTokens: 1000,
+      completionTokens: 500,
+      totalTokens: 1500,
     });
 
-    expect(runtime.getSkillFragment('FromDisk')?.instructions).toBe(
-      'Cite the source file.'
-    );
+    expect(registry.get('anthropic')?.getTotalCost()).toBeGreaterThan(0);
+    expect(registry.getGlobal().getTotalCost()).toBe(0);
+  });
+
+  it('ContextPrioritizer: scores a message by recency, role and length', () => {
+    const prioritizer = new ContextPrioritizer();
+    const message: ContextMessage = {
+      id: 'm1',
+      role: 'user',
+      content: 'Please review this diff for leaked credentials.',
+      timestamp: Date.now(),
+      importance: 0,
+      tokenCount: 10,
+      metadata: {},
+    };
+
+    const scored = prioritizer.computeImportance(message);
+
+    expect(scored.importance).toBeGreaterThan(0);
+    expect(scored.importance).toBeLessThanOrEqual(1);
+  });
+
+  it('SemanticDeduplicator: drops a message that repeats an earlier one', () => {
+    const deduplicator = new SemanticDeduplicator(0.7);
+    const base = {
+      role: 'user' as const,
+      timestamp: Date.now(),
+      importance: 0.5,
+      tokenCount: 5,
+      metadata: {},
+    };
+    const messages: ContextMessage[] = [
+      { ...base, id: 'm1', content: 'deploy the staging build' },
+      { ...base, id: 'm2', content: 'deploy the staging build' },
+    ];
+
+    const result = deduplicator.deduplicate(messages);
+
+    expect(result.kept).toEqual(['m1']);
+    expect(result.duplicates).toEqual(['m2']);
+  });
+
+  it('KnowledgeSharing: publishes to a declared topic and a receiver reads it', async () => {
+    const entries = new Map<string, Parameters<KnowledgeStore['put']>[0]>();
+    const store: KnowledgeStore = {
+      put: (entry) => {
+        entries.set(entry.id, entry);
+        return Promise.resolve();
+      },
+      get: (id) => Promise.resolve(entries.get(id) ?? null),
+      list: (topic) =>
+        Promise.resolve(
+          [...entries.values()].filter((entry) => entry.topic === topic)
+        ),
+      remove: (id) => Promise.resolve(entries.delete(id)),
+    };
+
+    const sharing = new KnowledgeSharing(store, 'session-1');
+    const publishSettings = {
+      publish: ['security.findings'],
+      receive: [],
+      limit: 10,
+      retain: null,
+      retainMs: null,
+    };
+
+    const entry = await sharing.publish({
+      persona: 'Auditor',
+      settings: publishSettings,
+      topic: 'security.findings',
+      content: 'No leaked credentials found in this diff.',
+      source: 'host',
+    });
+
+    const received = await sharing.receive({
+      ...publishSettings,
+      publish: [],
+      receive: ['security.findings'],
+    });
+    const block = sharedKnowledgeBlock(received);
+
+    expect(entry.topic).toBe('security.findings');
+    expect(received).toHaveLength(1);
+    expect(block).toContain('No leaked credentials');
+  });
+
+  it('ThreadManager: groups a persona\'s messages into a thread and disposes cleanly', () => {
+    const threads = new ThreadManager();
+    try {
+      const thread = threads.createThread('assistant', { topic: 'demo' });
+
+      const message: ContextMessage = {
+        id: 'm1',
+        role: 'user',
+        content: 'What is PCL?',
+        timestamp: Date.now(),
+        importance: 0,
+        tokenCount: 4,
+        metadata: {},
+      };
+      threads.addToActiveThread('assistant', message);
+
+      const active = threads.getActiveThread('assistant');
+
+      expect(active?.id).toBe(thread.id);
+      expect(active?.messages).toHaveLength(1);
+      expect(threads.getPersonaThreads('assistant')).toHaveLength(1);
+    } finally {
+      // Idempotent by contract; calling it twice must not throw.
+      threads.dispose();
+      threads.dispose();
+    }
   });
 });
 

@@ -7,19 +7,19 @@ import { AzureOpenAIProvider } from '../../../src/runtime/providers/azure';
 import type { GenerationRequest } from '../../../src/runtime/providers';
 import { message } from '../../helpers/result';
 
-// Mock OpenAI SDK
+// Mock OpenAI SDK: the provider builds an `AzureOpenAI` client, which routes
+// each request to `/deployments/<model>` from the body's `model`.
 vi.mock('openai', () => {
-  return {
-    default: vi.fn().mockImplementation(function () {
-      return {
-        chat: {
-          completions: {
-            create: vi.fn(),
-          },
+  const client = vi.fn().mockImplementation(function () {
+    return {
+      chat: {
+        completions: {
+          create: vi.fn(),
         },
-      };
-    }),
-  };
+      },
+    };
+  });
+  return { default: client, AzureOpenAI: client };
 });
 
 describe('AzureOpenAIProvider', () => {
@@ -338,7 +338,8 @@ describe('AzureOpenAIProvider', () => {
         chunks.push(chunk.content);
       }
 
-      expect(chunks).toEqual(['Hello', ' from', ' Azure!']);
+      // Content deltas, then the one final chunk that carries the finish.
+      expect(chunks).toEqual(['Hello', ' from', ' Azure!', '']);
     });
 
     it('should pass stream: true parameter', async () => {
@@ -394,7 +395,8 @@ describe('AzureOpenAIProvider', () => {
         chunks.push(chunk.content);
       }
 
-      expect(chunks).toEqual(['', 'Content']);
+      // An empty delta is not yielded as a chunk of its own.
+      expect(chunks).toEqual(['Content', '']);
     });
 
     it('should indicate when stream is done', async () => {
@@ -428,8 +430,11 @@ describe('AzureOpenAIProvider', () => {
         chunks.push({ content: chunk.content, done: chunk.done });
       }
 
-      expect(chunks[0].done).toBe(false);
-      expect(chunks[1].done).toBe(true);
+      expect(chunks).toEqual([
+        { content: 'Hello', done: false },
+        { content: ' there', done: false },
+        { content: '', done: true },
+      ]);
     });
 
     it('should handle streaming errors', async () => {
@@ -762,7 +767,7 @@ describe('AzureOpenAIProvider', () => {
       expect(response.content).toBeDefined();
     });
 
-    it('should handle null finish reason', async () => {
+    it('reports a null finish reason as an error, never a clean stop', async () => {
       const mockResponse = {
         id: 'chatcmpl-azure-null',
         model: 'gpt-4',
@@ -786,7 +791,99 @@ describe('AzureOpenAIProvider', () => {
 
       const request: GenerationRequest = { prompt: 'test' };
       const response = await provider.generateResponse(request);
-      expect(response.finishReason).toBe('stop');
+      expect(response.finishReason).toBe('error');
+    });
+  });
+
+  // The resource name is the host the key goes to and the deployment is a
+  // path segment: both are checked before anything is sent.
+  describe('where the key is sent', () => {
+    const answer = {
+      id: 'chatcmpl-route',
+      model: 'gpt-4o',
+      choices: [
+        {
+          message: { role: 'assistant', content: 'ok' },
+          finish_reason: 'stop',
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    };
+
+    it('builds the client on the resource host, with the API version', async () => {
+      const { AzureOpenAI } = await import('openai');
+      vi.mocked(AzureOpenAI).mockClear();
+      new AzureOpenAIProvider({
+        apiKey: 'k',
+        resourceName: 'my-resource',
+        deployment: 'gpt-4o',
+        apiVersion: '2024-10-21',
+      });
+      expect(vi.mocked(AzureOpenAI).mock.calls[0]![0]).toEqual({
+        apiKey: 'k',
+        baseURL: 'https://my-resource.openai.azure.com/openai',
+        apiVersion: '2024-10-21',
+        // Pinned: undefined would let the SDK read OPENAI_ORG_ID / _PROJECT_ID.
+        organization: null,
+        project: null,
+      });
+    });
+
+    it.each(['evil.example/x?', '-lead', 'trail-', 'a', 'has space'])(
+      'refuses the resource name %j',
+      (resourceName) => {
+        expect(
+          () =>
+            new AzureOpenAIProvider({
+              apiKey: 'k',
+              resourceName,
+              deployment: 'd',
+            })
+        ).toThrow('Azure OpenAI resource names are');
+      }
+    );
+
+    it('refuses a configured deployment that is not a path segment', () => {
+      expect(
+        () =>
+          new AzureOpenAIProvider({
+            apiKey: 'k',
+            resourceName: 'my-resource',
+            deployment: '../other',
+          })
+      ).toThrow('Azure OpenAI deployment names are');
+    });
+
+    it("sends a request's model as the deployment, and reports it", async () => {
+      mockCreate.mockResolvedValueOnce(answer);
+      const response = await provider.generateResponse({
+        prompt: 'x',
+        model: 'gpt-4o-prod',
+      });
+      expect(mockCreate.mock.calls[0][0].model).toBe('gpt-4o-prod');
+      expect(response.metadata?.deployment).toBe('gpt-4o-prod');
+    });
+
+    it('sends the configured deployment when the request names none', async () => {
+      mockCreate.mockResolvedValueOnce(answer);
+      await provider.generateResponse({ prompt: 'x' });
+      expect(mockCreate.mock.calls[0][0].model).toBe('gpt-4');
+    });
+
+    it("refuses a request's model that would leave the deployment path", async () => {
+      await expect(
+        provider.generateResponse({ prompt: 'x', model: 'a/../../b' })
+      ).rejects.toThrow('Azure OpenAI deployment names are');
+      expect(mockCreate).not.toHaveBeenCalled();
+    });
+
+    it('forwards the cancellation signal, and sends no options without one', async () => {
+      const signal = new AbortController().signal;
+      mockCreate.mockResolvedValueOnce(answer).mockResolvedValueOnce(answer);
+      await provider.generateResponse({ prompt: 'x', signal });
+      await provider.generateResponse({ prompt: 'x' });
+      expect(mockCreate.mock.calls[0][1]).toEqual({ signal });
+      expect(mockCreate.mock.calls[1]).toHaveLength(1);
     });
   });
 });

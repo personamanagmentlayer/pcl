@@ -14,7 +14,9 @@
  *     a property name in every body (`tone`, `merge`, `depth` ...), and the
  *     analyzer, not the parser, decides which members a body may hold. A
  *     second, stricter copy of that rule set here would be a second
- *     implementation to keep in step.
+ *     implementation to keep in step. A `state_machine` body is the one
+ *     exception: its transitions (`A -> B on x`) are no member of any other
+ *     body, so it has rules of its own (ADR-054).
  *   - `verify { }`, `providers { }`, `gates { }`, `input { }`, `output { }`
  *     and friends are contextual words, not lexer keywords, so they are parsed
  *     as `named_block`: `name { member* }`.
@@ -38,7 +40,10 @@
  *   - a `$` written last in a template, right before the closing backquote, is
  *     an ERROR node here (the lexer reads it as text): write `\$` there;
  *   - a `${ }` holding anything but a name is an ERROR node here, as it is
- *     refused by the analyzer (E_SEMANTIC_141, ADR-042 D7).
+ *     refused by the analyzer (E_SEMANTIC_141, ADR-042 D7);
+ *   - in a `state_machine`'s `transitions { }`, a state named `on` is an
+ *     ERROR node here: `on` opens the outcome clause (the parser tells the
+ *     two apart by the `->` that follows, ADR-054 D11).
  *
  * The keyword lists below are checked against `KEYWORDS` in `src/lexer` by
  * `tests/editors/editor-keyword-coverage.test.ts`: a lexer keyword missing here
@@ -342,6 +347,7 @@ module.exports = grammar({
         $.skill_declaration,
         $.capability_declaration,
         $.router_declaration,
+        $.state_machine_declaration,
         $.type_declaration,
         $.interface_declaration,
         $.enum_declaration,
@@ -361,6 +367,7 @@ module.exports = grammar({
         $.skill_declaration,
         $.capability_declaration,
         $.router_declaration,
+        $.state_machine_declaration,
         $.type_declaration,
         $.interface_declaration,
         $.enum_declaration,
@@ -399,12 +406,14 @@ module.exports = grammar({
         field('body', $.body)
       ),
 
+    // `skill X from "name"` names a SKILL.md the loader reads, and has no
+    // body: the SKILL.md is the body (ADR-053).
     skill_declaration: ($) =>
       seq(
         ...prefix($),
         'skill',
         field('name', $.identifier),
-        field('body', $.body)
+        choice(field('body', $.body), seq('from', field('source', $.string)))
       ),
 
     // `capability` and `router` are contextual: not lexer keywords, so a file
@@ -414,6 +423,95 @@ module.exports = grammar({
 
     router_declaration: ($) =>
       seq(...prefix($), 'router', field('name', $.identifier), field('body', $.body)),
+
+    // `state_machine Review { initial: … final: [ … ] states { … }
+    // transitions { … } on_transition { … } }` (ADR-054). Contextual like
+    // `router`; its body is its own, because `A -> B on x` and
+    // `A -> B: cap` are no member of the shared body. The call form
+    // `cap()` is accepted so the compiler's refusal (E_SEMANTIC_182) is the
+    // only complaint.
+    state_machine_declaration: ($) =>
+      seq(
+        ...prefix($),
+        'state_machine',
+        field('name', $.identifier),
+        field('body', $.state_machine_body)
+      ),
+
+    state_machine_body: ($) =>
+      seq('{', repeat(choice($._state_machine_member, ';', ',')), '}'),
+
+    _state_machine_member: ($) =>
+      choice(
+        $.state_machine_initial,
+        $.state_machine_final,
+        $.state_machine_bound,
+        $.state_machine_states,
+        $.state_machine_transitions,
+        $.state_machine_actions
+      ),
+
+    state_machine_initial: ($) =>
+      seq('initial', ':', field('state', $.identifier)),
+
+    state_machine_final: ($) => seq('final', ':', $.state_list),
+
+    state_machine_bound: ($) =>
+      seq('max_transitions', ':', field('bound', $.number)),
+
+    state_list: ($) =>
+      seq('[', commaSep($.identifier), optional(','), ']'),
+
+    state_machine_states: ($) =>
+      seq('states', '{', repeat(choice($.state_declaration, ';', ',')), '}'),
+
+    state_declaration: ($) =>
+      seq(
+        field('name', $.identifier),
+        optional(
+          seq(
+            '{',
+            repeat(
+              choice(
+                seq('run', ':', field('run', $.declaration_reference)),
+                seq('outcomes', ':', field('outcomes', $.state_list)),
+                ',',
+                ';'
+              )
+            ),
+            '}'
+          )
+        )
+      ),
+
+    state_machine_transitions: ($) =>
+      seq('transitions', '{', repeat(choice($.state_transition, ';', ',')), '}'),
+
+    state_transition: ($) =>
+      seq(
+        field('from', $.identifier),
+        '->',
+        field('to', $.identifier),
+        optional(seq('on', field('outcome', choice($.identifier, $.state_list))))
+      ),
+
+    state_machine_actions: ($) =>
+      seq(
+        'on_transition',
+        '{',
+        repeat(choice($.state_action, ';', ',')),
+        '}'
+      ),
+
+    state_action: ($) =>
+      seq(
+        field('from', $.identifier),
+        '->',
+        field('to', $.identifier),
+        ':',
+        field('capability', $.identifier),
+        optional($.arguments)
+      ),
 
     type_declaration: ($) =>
       seq(
@@ -464,14 +562,18 @@ module.exports = grammar({
     // `const Company = "Acme"` — a name for a value fixed at compile time
     // (ADR-042): at the top of a file, in a module, and in a persona body,
     // where `override const` redefines an inherited one. Never reassigned.
+    // `const Policy from "./policy.md"` names the text of a project file,
+    // which the loader reads (ADR-066 D1).
     const_declaration: ($) =>
       seq(
         ...prefix($),
         'const',
         field('name', $.identifier),
         optional(seq(':', field('type', $._type))),
-        '=',
-        field('value', $._expression),
+        choice(
+          seq('=', field('value', $._expression)),
+          seq('from', field('source', $.string))
+        ),
         optional(';')
       ),
 
@@ -493,6 +595,38 @@ module.exports = grammar({
       ),
 
     param_keyword: (_) => token(seq('param', /[ \t]+/)),
+
+    // `slot customer: Name(max: 48)` — a template slot (ADR-044): a typed
+    // hole the host fills once per agent. The word is decided lexically, as
+    // `param` is, so `slot: x` stays a property. The shape and the bound key
+    // are identifiers — no word is reserved — and every form the compiler
+    // refuses (several names, a default, `String`, an absent or out-of-range
+    // bound) is parsed to be highlighted, then refused (E_SEMANTIC_154/156).
+    slot_declaration: ($) =>
+      seq(
+        ...prefix($),
+        $.slot_keyword,
+        commaSep1(field('name', $.identifier)),
+        optional(
+          seq(
+            ':',
+            field('shape', $.identifier),
+            optional(
+              seq(
+                '(',
+                field('bound', $.identifier),
+                ':',
+                field('max', $._expression),
+                ')'
+              )
+            )
+          )
+        ),
+        optional(seq('=', field('default', $._expression))),
+        optional(';')
+      ),
+
+    slot_keyword: (_) => token(seq('slot', /[ \t]+/)),
 
     module_declaration: ($) =>
       seq('module', field('name', $.identifier), '{', repeat($._statement), '}'),
@@ -559,6 +693,7 @@ module.exports = grammar({
         $.function_declaration,
         $.const_declaration,
         $.param_declaration,
+        $.slot_declaration,
         $.persona_property,
         $.skills_block,
         $.constraints_block,

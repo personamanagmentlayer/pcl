@@ -513,8 +513,11 @@ describe('every bare specifier src/lsp imports resolves under Node ESM', () => {
     // 22 since `enum-assist.ts` builds enum member completion items; 23 since
     // `scope-assist.ts` completes the members of a module after `Review::`
     // (ADR-041 D12); 24 since `named-value-assist.ts` completes the names
-    // after `${` (ADR-042 D10).
-    expect(specifiers.get('vscode-languageserver/node.js')).toHaveLength(24);
+    // after `${` (ADR-042 D10); 25 since `skill-source-assist.ts` completes
+    // the installed skills after `from "` (ADR-053 D6); 27 since
+    // `folding-range.ts` and `workspace-symbol.ts` give `foldingRangeProvider`
+    // and `workspaceSymbolProvider` their handlers.
+    expect(specifiers.get('vscode-languageserver/node.js')).toHaveLength(27);
     expect(specifiers.get('vscode-languageserver/node.js')).toContain(
       'named-value-assist.ts'
     );

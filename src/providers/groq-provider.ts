@@ -36,7 +36,7 @@ const GROQ_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 8192,
       maxOutputTokens: 8192,
@@ -58,7 +58,7 @@ const GROQ_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 8192,
@@ -80,7 +80,7 @@ const GROQ_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 8192,
@@ -102,7 +102,7 @@ const GROQ_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 32768,
       maxOutputTokens: 8192,
@@ -124,7 +124,7 @@ const GROQ_MODELS: ModelInfo[] = [
       streaming: true,
       functionCalling: false,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 8192,
       maxOutputTokens: 8192,
@@ -181,7 +181,7 @@ export class GroqProvider extends BaseProvider {
       streaming: true,
       functionCalling: true,
       vision: false,
-      jsonMode: true,
+      jsonMode: false,
       systemMessages: true,
       maxContextTokens: 128000,
       maxOutputTokens: 8192,
@@ -460,8 +460,10 @@ export class GroqProvider extends BaseProvider {
    * Convert Groq finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'stop':
         return 'stop';
@@ -472,7 +474,7 @@ export class GroqProvider extends BaseProvider {
       case 'content_filter':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

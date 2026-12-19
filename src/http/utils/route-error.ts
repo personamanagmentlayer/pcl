@@ -3,6 +3,7 @@
  */
 
 import type { Response } from 'express';
+import { sendProblem } from './response.js';
 
 /**
  * Answer an operational failure without putting the exception on the wire.
@@ -13,8 +14,7 @@ import type { Response } from 'express';
  * The caller supplies a fixed message describing what failed and what to do;
  * the exception goes to the server log only.
  *
- * The body shape is the one these routes have always used:
- * `{ success: false, error: { message, code } }`.
+ * The body is the problem document every route error is ({@link sendProblem}).
  */
 export function sendOperationalFailure(
   res: Response,
@@ -28,11 +28,5 @@ export function sendOperationalFailure(
     error instanceof Error ? (error.stack ?? error.message) : error
   );
 
-  res.status(statusCode).json({
-    success: false,
-    error: {
-      message,
-      code,
-    },
-  });
+  sendProblem(res, statusCode, code, message);
 }

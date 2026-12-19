@@ -191,6 +191,19 @@ export class ErrorTrackingAdapter {
  */
 export function createErrorTrackingAdapter(
   config: ErrorTrackingAdapterConfig
-): RuntimeEventHandler {
-  return new ErrorTrackingAdapter(config).getHandler();
+): ErrorTrackingHandler {
+  const adapter = new ErrorTrackingAdapter(config);
+  // A handler first, so `runtime.on(createErrorTrackingAdapter(…))` stays the
+  // one-line subscription; the breadcrumb buffer is reachable from it.
+  return Object.assign(adapter.getHandler(), {
+    getBreadcrumbs: () => adapter.getBreadcrumbs(),
+    clearBreadcrumbs: () => adapter.clearBreadcrumbs(),
+  });
 }
+
+/** The handler {@link createErrorTrackingAdapter} returns, with its buffer. */
+export type ErrorTrackingHandler = RuntimeEventHandler & {
+  /** Breadcrumbs recorded so far, oldest first. */
+  readonly getBreadcrumbs: () => readonly Breadcrumb[];
+  readonly clearBreadcrumbs: () => void;
+};

@@ -1,6 +1,6 @@
 # Claude Code Skill Compatibility
 
-PCL Skills are designed to be **fully compatible** with Claude Code's SKILL.md format, allowing seamless integration between both systems.
+PCL Skills interoperate with Claude Code's SKILL.md format: `name`, `description`, `instructions`/the Markdown body, `examples` and `allowed-tools`/`tools` round-trip and are applied on both sides. Several SKILL.md fields — `context: fork`, `model`, `agent`, `user-invocable` — have no PCL equivalent: PCL carries them through import/export without loss, but does not act on them (see the [Compatibility Matrix](#compatibility-matrix)).
 
 ---
 
@@ -140,7 +140,6 @@ def process_items(
         raise ValueError(f"Limit must be non-negative, got {limit}")
     return items[:limit] if limit else items
 ```
-````
 
 ---
 
@@ -150,7 +149,6 @@ author: PCL Standard Library
 license: MIT
 category: programming
 -->
-
 ````
 
 ---
@@ -209,7 +207,8 @@ pcl skill import ~/.claude/skills/ -o skills/
 1. Maintain skills in both formats
 2. Use PCL for programmatic composition
 3. Use SKILL.md for Claude Code integration
-4. Sync changes with `pcl skill sync`
+4. Re-export after a PCL-side change with `pcl skill export` (there is no
+   `pcl skill sync` — the two files do not watch each other)
 
 ---
 
@@ -307,19 +306,29 @@ agent: Explore
 | Instructions (Markdown)  | ✅            | ✅          | ✅ 100%                 |
 | Examples                 | ✅ Structured | ✅ Freeform | ✅ Convertible          |
 | Tool Restrictions        | ✅            | ✅          | ✅ 100%                 |
-| Model Selection          | ✅            | ✅          | ✅ 100%                 |
+| Model Selection          | ❌            | ✅ Native   | ⚠️ Carried, not applied |
 | Dependencies             | ✅            | ⚠️ Comments | ⚠️ Lossy                |
 | Type System              | ✅            | ❌          | ⚠️ PCL-only             |
 | Versioning               | ✅            | ⚠️ Comments | ⚠️ Lossy                |
 | Programmatic Composition | ✅            | ❌          | ⚠️ PCL-only             |
 | Forked Context           | ❌            | ✅ Native   | ⚠️ Carried, not applied |
-| User Invocable           | ✅            | ✅          | ✅ 100%                 |
+| User Invocable           | ❌            | ✅ Native   | ⚠️ Carried, not applied |
 
 **Legend:**
 
 - ✅ Full support
 - ⚠️ Partial support / Lossy conversion
 - ❌ Not supported
+
+`model`, `context`, `agent` and `user-invocable` round-trip through `pcl
+skill import`/`export` without loss (same bytes in, same bytes out), but
+nothing in PCL reads them to change behavior — composing a skill onto a
+persona never changes that persona's model, and `user-invocable` has no
+effect on whether `pcl skill info`/`list` shows or hides it. They are
+reported as not applied ([E_SEMANTIC_168](../reference/ERROR-CODES.md#e_semantic_168-skill-source-not-applied)),
+verified 2026-12-18. "Tool Restrictions" is different: `allowed-tools` maps
+to the fragment's `tools` field, which composition actually binds to the
+persona's tool policy (see [Format Mapping](#format-mapping) above).
 
 ---
 
@@ -381,8 +390,9 @@ pcl skill validate ./pcl-skills/
 // ⛔ Illustrative. `extends:` on a skill, an `@scope/name` reference and a
 // `config: { }` block are not in the grammar — a skill reads `category`,
 // `instructions`, `items`, `examples`, `tools`, `dependencies`, plus
-// `constraints { }` and `verify { }`. Naming a library skill from a `.pcl`
-// file has no spelling yet: that is decision D2 of 2026-10-16.
+// `constraints { }` and `verify { }`. A SKILL.md is named with
+// `skill PythonExpert from "python-expert"` once installed in the project,
+// and composed with `requires(PythonExpert)` (ADR-053) — see Phase 2b.
 skill EnhancedPython {
   extends: @claude-code/python-expert
 
@@ -399,6 +409,24 @@ skill EnhancedPython {
 }
 ```
 
+### Phase 2b: Compose an installed skill, with checks PCL adds
+
+```pcl
+// `pcl skill install python-expert` wrote .claude/skills/python-expert/SKILL.md
+skill PythonExpert from "python-expert"
+
+// The checks live in a PCL skill of their own: a skill read from a SKILL.md
+// has no body in the file.
+skill PythonChecks {
+  constraints { "Never print a credential" -> secrets }
+  verify { secrets: "output.no-secrets" }
+}
+
+persona PythonDev requires(PythonExpert, PythonChecks) {
+  intent: "Write and review Python services"
+}
+```
+
 ### Phase 3: Export Back to Claude Code
 
 ```bash
@@ -408,29 +436,32 @@ pcl skill export enhanced-python.skill.pcl --format claude-code
 
 ---
 
-## Future: Skill Registry
+## Skill Registry Today
 
-PCL will support a unified skill registry:
-
-```bash
-# Publish to PCL registry (includes Claude Code format)
-pcl skill publish python-expert.skill.pcl
-
-# Install from registry (auto-detects format)
-pcl install @pcl/skills/python-expert
-
-# Registry serves both formats
-curl https://registry.pcl.dev/skills/python-expert/skill.pcl
-curl https://registry.pcl.dev/skills/python-expert/SKILL.md
-```
+`pcl skill publish <file> [--backend <name>]` and `pcl skill search [query]
+[--backend <name>]` work against a registry backend you configure
+yourself — `pcl registry init` with a `json-file`, `sqlite`, `postgres` or
+`mongodb` backend (see [Registry usage](../guides/REGISTRY-USAGE.md)).
+There is no hosted PCL registry: `registry.pcl.dev` does not exist — it is a
+placeholder hostname the codebase itself flags as one no client here
+contacts (`src/build/dependency-resolver.ts`). `pcl skill install <ref>`
+resolves a bare name against the standard library, a path against the
+filesystem, or `@org/package/skill[@version]` against *your configured*
+backend — never against a public namespace PCL does not run.
 
 ---
 
 ## Summary
 
-✅ **Full Compatibility**: PCL skills work with Claude Code
-✅ **Bidirectional**: Convert between formats losslessly (for core features)
-✅ **Best of Both**: Structured PCL + human-friendly markdown
-✅ **Future-Proof**: Registry supports both formats
+- **Core fields round-trip and are applied on both sides**: name,
+  description, instructions/Markdown body, examples, tool restrictions.
+- **Some SKILL.md fields are carried, not applied**: `context: fork`,
+  `model`, `agent`, `user-invocable` — see the
+  [Compatibility Matrix](#compatibility-matrix).
+- **PCL-only features** (type system, programmatic composition, skill
+  dependencies, versioning) have no SKILL.md equivalent and are lost on
+  export to that format.
 
-**Recommendation**: Develop in PCL, export to SKILL.md for maximum flexibility and compatibility.
+**Recommendation**: develop in PCL for the features above that only PCL
+has, export to SKILL.md when a skill needs to run unmodified in Claude
+Code.

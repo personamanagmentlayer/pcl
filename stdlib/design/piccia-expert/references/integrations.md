@@ -148,7 +148,7 @@ permettront de réexaminer la décision. Gabarit : `assets/ADR.template.md`.
 
 - §10.2 → Correct : traiter la non-conformité (correction), en chercher la cause, agir sur la cause
   (action corrective), **vérifier l'efficacité**, documenter. `routage-ecarts.md` §3.
-- §10.3 → Improve : amélioration continue fondée sur des données.
+- ISO 9001 §10.3 → Improve : amélioration continue fondée sur des données.
 - Le dossier PICCIA (`assets/PICCIA-DOSSIER.template.md`) peut servir d'enregistrement de
   non-conformité et d'action corrective dans un système qualité existant — Règle 0 : s'aligner sur le
   formulaire du système qualité s'il existe.

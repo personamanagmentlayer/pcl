@@ -310,7 +310,9 @@ describe('Shell Completion Command', () => {
 
       const output = consoleLogSpy.mock.calls[0][0];
 
-      expect(output).toContain('-xa "memory json-file sqlite postgres"');
+      expect(output).toContain(
+        '-xa "memory json-file sqlite postgres mongodb"'
+      );
     });
 
     test('includes file completion for PCL files in fish', async () => {

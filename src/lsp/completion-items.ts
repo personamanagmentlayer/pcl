@@ -93,6 +93,7 @@ export function generateSnippetCompletions(
 const PERSONA_MEMBER_SNIPPETS: Readonly<Record<string, string>> = {
   memory: 'memory {\n\tsee: ${1|own,session|}\n}',
   share: 'share {\n\t${1|publish,receive|}: [${2:topic}]\n}',
+  retrieval: 'retrieval {\n\tsource: ${1:searchDocs}\n}',
   cache: 'cache: exact(ttl: ${1:10m})',
 };
 
@@ -201,7 +202,7 @@ export function generateSymbolCompletions(
  * the editor offers nothing the compiler refuses.
  */
 const COMPANION_REQUIRED: Readonly<Record<string, string>> = {
-  'merge:weighted': 'a weights { } block',
+  'merge:weighted': 'a weights { } block, or weights: table(…)',
 };
 
 export function generateEnumCompletions(
@@ -326,8 +327,10 @@ function getPropertyDocumentation(
         'memory { see, exclude, dedupe, prioritize, compress, threads, store } block: what the persona sees of the session (ADR-020)',
       share:
         'share { publish, receive, limit, retain } block: a declared two-sided channel between sessions (ADR-020)',
+      retrieval:
+        'retrieval { source, limit, timeout } block: a declared capability invoked before the model, once per message, with the message as the query (ADR-066)',
       cache:
-        'cache: exact(ttl: 10m) — replays a response for the exact same request only; every hit is announced (ADR-020)',
+        'cache: exact(ttl: 10m) — the exact same request only — or equivalent(ttl: 10m, fold: [case, space]) — the same request up to a declared equivalence, never by similarity; every hit is announced (ADR-020, ADR-067)',
       name: 'Display name published to the registry',
       version: 'Semantic version (e.g., "1.0.0")',
       description: 'Short description published to the registry',
@@ -378,6 +381,8 @@ function getPropertyDocumentation(
       weights: 'weights { A: 0.6  B: 0.4 } — what merge: weighted weighs',
       topic: 'The subject merge: debate presents its positions under',
       timeout: 'The budget of one member attempt, 1ms to 24h (default 30s)',
+      retry:
+        'More attempts of one member that failed transiently (0-10), before the quorum; a member that answered is never asked again',
     },
     workflow: {
       version: 'Semantic version (e.g., "1.0.0"), published to the registry',
@@ -401,6 +406,8 @@ function getPropertyDocumentation(
       on_failure: 'fail, or escalate(Persona, N) to diagnose failed steps',
       request:
         'request { topic, tags, priority } — defaults a route(R) step reads; the caller wins, frozen for the run',
+      images:
+        "images: [Step, …] — the only steps handed a run's images; the others are sent none and need no vision",
     },
     // A skill's one property and its members (E_SEMANTIC_140).
     skill: {

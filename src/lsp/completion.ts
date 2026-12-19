@@ -26,9 +26,14 @@ import {
 import { CompletionContext, SymbolInfo } from './completion-types';
 import { accessCompletions } from './access-assist';
 import { inheritedFnCompletions } from './capability-assist';
-import { enumMemberCompletions } from './enum-assist';
+import { enumHover, enumMemberCompletions } from './enum-assist';
 import { moduleMemberCompletions } from './scope-assist';
-import { paramCompletions, templateCompletions } from './named-value-assist';
+import { skillSourceCompletions } from './skill-source-assist';
+import {
+  paramCompletions,
+  slotCompletions,
+  templateCompletions,
+} from './named-value-assist';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { implementationsFrom } from '../capabilities/analysis-resolver';
@@ -36,6 +41,16 @@ import { implementationsFrom } from '../capabilities/analysis-resolver';
 import { DocumentManager } from './document-manager';
 import { DocumentInfo } from './types';
 import { indexSymbols } from './symbol-index';
+
+/** The directory of a `file:` document; null for an unsaved or remote one. */
+function documentDirOf(uri: string): string | null {
+  if (!uri.startsWith('file:')) return null;
+  try {
+    return dirname(fileURLToPath(uri));
+  } catch {
+    return null;
+  }
+}
 
 /** The resolver ids the project around `uri` implements; none outside one. */
 function projectResolverIdsFor(uri: string): readonly string[] {
@@ -102,6 +117,15 @@ export class CompletionProvider {
       // Get completion context
       const context = this.getCompletionContext(document.getText(), position);
 
+      // `skill X from "▮"`: the skills installed in the project — the one
+      // string whose content PCL resolves (ADR-053), so it is the one string
+      // that is completed.
+      const fromSkills = skillSourceCompletions(
+        document.getText().slice(0, document.offsetAt(position)),
+        documentDirOf(uri)
+      );
+      if (fromSkills !== null) return fromSkills;
+
       // Inside a string literal or a line comment there is no PCL identifier
       // position: the text is prose or a constraint sentence, and every item
       // offered there would be inserted into it. `insideString` was computed
@@ -149,6 +173,10 @@ export class CompletionProvider {
       );
       if (substitutions !== null) return substitutions;
 
+      // A slot's shape (ADR-044): Name or Identifier, never String.
+      const shapes = slotCompletions(text.slice(0, offset));
+      if (shapes !== null) return shapes;
+
       // A persona parameter's default, a step's arguments (ADR-043).
       const parameters = paramCompletions(
         docInfo?.ast,
@@ -164,7 +192,12 @@ export class CompletionProvider {
         context.lineText.slice(0, position.character),
         offset
       );
-      if (members !== null) return members;
+      if (members !== null) {
+        return members.map((item) => ({
+          ...item,
+          data: { ...(item.data as object), uri },
+        }));
+      }
 
       // Collect completion items
       const items: CompletionItem[] = [];
@@ -224,6 +257,40 @@ export class CompletionProvider {
       );
       return [];
     }
+  }
+
+  /**
+   * Handle `completionItem/resolve`.
+   *
+   * `completionProvider.resolveProvider: true` was advertised in
+   * `capabilities.ts` with no handler registered for it — selecting an item
+   * and asking for more detail sent `-32601 method not handled`. An enum
+   * member's item carries `data` placed there by `enumMemberCompletions`
+   * (`written`, `offset`, and the `uri` added above); every other item
+   * already carries its full documentation eagerly (`completion-items.ts`),
+   * so it is returned unchanged.
+   */
+  async resolveCompletionItem(item: CompletionItem): Promise<CompletionItem> {
+    const data = item.data as
+      | { kind?: string; written?: string; offset?: number; uri?: string }
+      | undefined;
+    if (
+      data?.kind !== 'enum-member' ||
+      typeof data.written !== 'string' ||
+      typeof data.offset !== 'number' ||
+      typeof data.uri !== 'string'
+    ) {
+      return item;
+    }
+
+    const ast = this.documentManager.getDocumentInfo(data.uri)?.ast;
+    const doc = enumHover(ast, item.label, `${data.written}.`, data.offset);
+    if (doc === null) return item;
+
+    return {
+      ...item,
+      documentation: { kind: MarkupKind.Markdown, value: doc },
+    };
   }
 
   /**

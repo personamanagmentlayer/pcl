@@ -71,6 +71,20 @@ export class DocumentCache {
   }
 
   /**
+   * Changes the cache's capacity, evicting the least recently used documents
+   * immediately if the new size is smaller than what is currently held —
+   * `pcl.maxCachedDocuments` is read once at construction time and nothing
+   * reapplies it, so lowering it in settings had no effect until the next
+   * time every open document happened to be re-cached past the old limit.
+   */
+  setMaxSize(maxSize: number): void {
+    this.maxSize = maxSize;
+    while (this.cache.size > this.maxSize && this.accessOrder.length > 0) {
+      this.evictLRU();
+    }
+  }
+
+  /**
    * Get all cached URIs
    */
   keys(): string[] {

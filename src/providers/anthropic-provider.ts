@@ -7,7 +7,7 @@
 import {
   ANTHROPIC_MODEL_CATALOG,
   rejectsSamplingParameters,
-} from './anthropic-models';
+} from '../runtime/providers/anthropic-models';
 import { BaseProvider } from './base-provider';
 import type {
   ProviderConfig,
@@ -476,8 +476,10 @@ export class AnthropicProvider extends BaseProvider {
    * Convert Anthropic finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'end_turn':
         return 'stop';
@@ -491,7 +493,7 @@ export class AnthropicProvider extends BaseProvider {
         // A declined request is not a completion: report it as an error.
         return 'error';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

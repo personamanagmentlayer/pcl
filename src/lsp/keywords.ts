@@ -253,6 +253,8 @@ export const PERSONA_PROPERTIES: string[] = [
     // ADR-020: what the persona sees of the session, what it shares, its cache.
     'memory',
     'share',
+    // ADR-066 D6: passages retrieved before each send.
+    'retrieval',
     'cache',
     ...PERSONA_PUBLISHED_PROPERTIES,
     // ARAL manifest sections (aral.persona.v1). PCL parses and validates them;
@@ -285,6 +287,7 @@ export const WORKFLOW_PROPERTIES: string[] = [
   'gates',
   'on_failure',
   'request',
+  'images',
 ];
 
 /**

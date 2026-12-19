@@ -8,7 +8,7 @@ what that server speaks. For setup, see the
 [claude-code-integration.md](./claude-code-integration.md).
 
 Facts below were checked against the code and by running the launcher on
-2026-10-17.
+2026-10-17, and re-checked against the current build on 2026-12-18.
 
 ## What is provided, and what is not
 
@@ -27,9 +27,20 @@ the open edition implements it.
 ## Launcher
 
 ```bash
-pcl serve mcp <file.pcl> [--provider anthropic|openai] [--model <model>] \
-  [--tier <tier>=<model>] [--verifiers <path>] [--workspace <dir>] [--strict]
+pcl serve mcp <file.pcl> [--provider <type>] [--model <model>] \
+  [--provider-name <name>=<type>]... [--tier <tier>=<model>]... \
+  [--verifiers <path|id=builtin[:args]>]... [--workspace <dir>] [--strict] \
+  [--max-message-bytes <n>] [--audit <dir>] \
+  [--signatures <file.sig>]... [--trusted-signer <label>=<public-key.pem>]... \
+  [--require-hybrid] [--approve-via-client [--approver-role <role>]...] \
+  [--allow-agent-approval]
 ```
+
+`<type>` is one of `anthropic`, `openai`, `gemini`, `mistral`, `deepseek`,
+`groq`, `cohere`, `azure`, `bedrock` or `ollama` (verified 2026-12-18,
+`PROVIDER_TYPES` in `src/cli/commands/run.ts`). `--provider-name` attaches an
+additional, named provider of a given type for a persona's `providers { }`
+block to select — see [provider examples](../providers/examples.md).
 
 The file is compiled exactly as `pcl run` compiles it: parse, semantic
 analysis, and the project's capability implementations. The result is loaded
@@ -44,19 +55,55 @@ into a runtime and served.
   `2` usage or configuration error (file not found, bad verifier
   configuration, a provider named with `--provider` whose key is missing).
 - `--workspace <dir>` defaults to the directory of the PCL file.
+- `--max-message-bytes <n>` is the longest message read from stdin, 4 MiB by
+  default and 160 MiB at most. A message is buffered whole before it is
+  parsed, so this is memory one call may hold; a longer one is discarded and
+  answered `-32700`. Raise it to send images larger than about 3 MiB in all.
 
 ### Provider
 
-API keys are read from the environment only, never from arguments:
-`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+Credentials are read from the environment only, never from arguments. With
+no `--provider`, the server auto-detects from `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY`. Any of the other eight types needs `--provider <type>`
+(or a persona's `providers { }` block plus `--provider-name`) and its own
+environment variable: `GOOGLE_API_KEY` (gemini), `MISTRAL_API_KEY`,
+`DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `COHERE_API_KEY`, `AZURE_OPENAI_API_KEY`
+(azure), `AWS_REGION` plus AWS's own credential chain (bedrock), or nothing
+required at all — `OLLAMA_BASE_URL` optional — for a local `ollama` server
+(verified 2026-12-18, `PROVIDER_ENVIRONMENT` in `src/cli/commands/run.ts`).
 
 Without a key the server still starts and serves **discovery only**:
 `persona_execute`, `team_execute` and `workflow_run` are not offered, and
 stderr says so:
 
 ```
-No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY to offer persona_execute, team_execute and workflow_run. Serving discovery only.
+No provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or name one with --provider, to offer persona_execute, team_execute and workflow_run. Serving discovery only.
 ```
+
+### Audit, signatures and approvals
+
+A persona's risk level is held at load here as everywhere
+([E_SEMANTIC_091](../reference/ERROR-CODES.md#e_semantic_091-risk-requirement-unmet)):
+
+- `--audit <dir>` writes the sealed audit log, as for `pcl run`; every level
+  from `high` up is refused at load without one.
+- `--signatures` / `--trusted-signer` / `--require-hybrid`, as for `pcl run`:
+  given, every persona must verify; a `critical` one never loads without them.
+- stdio is the protocol, so no terminal is asked. With `--approve-via-client`,
+  an approval is put to the client's user as an MCP **elicitation**
+  (`elicitation/create`, revision `2025-06-18`): a form with one field,
+  `decision: "approve" | "refuse"`. `PCL_AUDIT_SALT` is required (the user is
+  recorded as a pseudonym); `--approver-role` declares, at start, the roles
+  that user holds, self-attested; a role nobody declared is refused without a
+  question. Only an explicit approve approves: a decline, a dismissal, a
+  malformed answer, a timeout, or a client that did not declare elicitation
+  refuse. It trusts the client to show the form to a human and not to its
+  model — PCL cannot check that, so it is opt-in and the log says
+  `attestation: "self"`.
+- `--allow-agent-approval` opens `agent(P)` deciders, as for `pcl run`.
+
+Without an approver, a program that declares a human approval is refused at
+load, and stderr says to pass `--approve-via-client`.
 
 ## Protocol
 
@@ -85,23 +132,34 @@ Real handshake against a two-persona, one-team file, no provider
 
 ## Tools
 
-| Tool              | Arguments           | Offered         |
-| ----------------- | ------------------- | --------------- |
-| `persona_list`    | none                | always          |
-| `persona_get`     | `persona`           | always          |
-| `team_list`       | none                | always          |
-| `team_get`        | `team`              | always          |
-| `workflow_list`   | none                | always          |
-| `persona_execute` | `persona`, `input`  | with a provider |
-| `team_execute`    | `team`, `input`     | with a provider |
-| `workflow_run`    | `workflow`, `input` | with a provider |
+| Tool              | Arguments                                               | Offered         |
+| ----------------- | ------------------------------------------------------- | --------------- |
+| `persona_list`    | none                                                    | always          |
+| `persona_get`     | `persona`                                               | always          |
+| `team_list`       | none                                                    | always          |
+| `team_get`        | `team`                                                  | always          |
+| `workflow_list`   | none                                                    | always          |
+| `persona_execute` | `persona`, `input`, `args`?, `images`?                  | with a provider |
+| `team_execute`    | `team`, `input`, `images`?                              | with a provider |
+| `workflow_run`    | `workflow`, `input` or `input_json`, `args`?, `images`? | with a provider |
 
 Arguments are validated before anything runs:
 
 - every required argument must be present;
 - strings must be strings (no coercion);
 - names are 1 to 256 characters; `input` is 1 to 1,048,576 characters;
-- any undeclared argument is refused with JSON-RPC error `-32602`.
+- any undeclared argument is refused with JSON-RPC error `-32602`;
+- `images` is a list of at most 20 MCP image contents, `{ "type": "image",
+"data": "<base64>", "mimeType": "image/png" | "image/jpeg" | "image/webp" }`
+  — the shape MCP gives an image wherever it carries one, since MCP defines no
+  image _argument_. Inline bytes only, never a URL; `annotations` and `_meta`
+  are refused rather than ignored. Each image is at most 5 MiB decoded and
+  8000 pixels a side, and its bytes must be what `mimeType` says (a tool
+  error naming the rule otherwise). The images go to the persona, every
+  member of the team, every persona and team the workflow invokes; a target
+  with a model that cannot be shown images answers the tool error `The images
+were refused: a model the call would reach cannot be shown images.` before
+  any model is called — the provider is named only in the server's log.
 
 Failures inside a tool come back as a tool result with `isError: true`. The
 client never receives an internal error message, a file path or a stack.
@@ -148,6 +206,14 @@ JSON-RPC `-32002`.
 - `PclMcpClient` - `new PclMcpClient({ name, version, requestTimeoutMs? })`,
   `connect(transport)`, `listTools()`, `callTool(name, args)`, `listResources()`,
   `readResource(uri)`, `listPrompts()`, `getPrompt(name, args?)`, `disconnect()`.
+- `elicitationApprover({ roles, salt, user, server, saltName?, roleOption? })` -
+  the approver `pcl serve mcp --approve-via-client` installs, for a host that
+  serves `PclServer` itself: returns `{ approver, pseudonym, roles }`, or
+  `{ unavailable }` (no salt of at least 16 bytes, a role that is not a role
+  name). `server` is a function, because the runtime is built before the
+  server; the rules and the trust are those of the section above. A server
+  also answers `PclMcpServer.clientDeclares(capability)` and
+  `requestClient(method, params, signal)`, the requests it sends the client.
 
 `HttpSseTransport` no longer exists: it targeted endpoints that no MCP server
 exposes.
@@ -184,8 +250,40 @@ Run on 2026-10-17 against a file with one team, `team_list` answered
 the semantic analyzer or load the project's capability implementations; the
 launcher does.
 
+A hand-built server that runs a program needing approvals, an audit log or
+signatures gives them to `createRuntime` itself:
+
+```typescript
+import { createAuditLog, DirectoryAuditSink } from '@pcl/sdk';
+import { createRuntime } from '@pcl/sdk/runtime';
+import { elicitationApprover, PclServer, StdioTransport } from '@pcl/sdk/mcp';
+
+let server: PclServer | null = null;
+const built = elicitationApprover({
+  roles: ['ops'],
+  salt: process.env.PCL_AUDIT_SALT,
+  user: 'the-operator',
+  server: () => server,
+});
+if ('unavailable' in built) throw new Error(built.unavailable);
+
+const runtime = createRuntime({
+  approvals: built.approver,
+  audit: createAuditLog({ sink: new DirectoryAuditSink('audit') }),
+  // signatures, trustedSigners, requireSignatures — as for any host
+});
+runtime.load(program);
+server = new PclServer({ name: 'my-pcl', version: '1.0.0', runtime });
+await server.start(new StdioTransport());
+```
+
+The package ships no **server-side** HTTP transport: `StreamableHttpTransport`
+is a client. A host that serves MCP over HTTP writes its own `McpTransport`
+for `PclServer`; the approver works the same over it, since it asks through
+the server, not through the transport.
+
 ## See also
 
 - [Claude Code integration](./claude-code-integration.md) — configuring `pcl serve mcp` as a Claude Code server.
-- [Provider examples](../providers/examples.md) and [provider troubleshooting](../providers/troubleshooting.md) — the provider `pcl serve mcp` uses for `persona_execute`, `team_execute` and `workflow_run` is attached from `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`; these guides cover keys, models and provider errors.
+- [Provider examples](../providers/examples.md) and [provider troubleshooting](../providers/troubleshooting.md) — the provider `pcl serve mcp` uses for `persona_execute`, `team_execute` and `workflow_run` is attached from the environment, auto-detected from `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` or named with `--provider`; these guides cover keys, models and provider errors across all ten provider types.
 - [MCP specification](https://modelcontextprotocol.io/)

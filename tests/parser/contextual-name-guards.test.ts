@@ -94,14 +94,12 @@ describe('a name after a keyword accepts every identifier spelling', () => {
   // outcomes. These two are the ones a reader meets: a label the analyzer means
   // to refuse, and a loop whose brace the author was blamed for omitting.
   it('keeps an all-uppercase break label, so the analyzer can refuse it', () => {
-    const parsed = parseSource('while (true) {\n  break OUTER;\n}\n');
+    // At the top level: inside a `while` the break is never read, since the
+    // loop is refused whole and its block skipped (E_SEMANTIC_063).
+    const parsed = parseSource('break OUTER;\n');
     expect(parsed.errors).toEqual([]);
 
-    const whileStmt = parsed.program.statements.find(
-      (s): s is AST.WhileStatement => s.kind === 'WhileStatement'
-    );
-    const body = whileStmt?.body as AST.BlockStatement | undefined;
-    const breakStmt = body?.statements.find(
+    const breakStmt = parsed.program.statements.find(
       (s): s is AST.BreakStatement => s.kind === 'BreakStatement'
     );
 

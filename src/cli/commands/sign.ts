@@ -40,6 +40,7 @@ import { lookupsFromProgram } from '../../compose/capability-desugar';
 import type { CapabilityLookups } from '../../compose/capability-identity';
 import {
   algorithmAvailable,
+  buildDeclarationManifest,
   buildManifest,
   describeAstVersion,
   describeFailure,
@@ -50,9 +51,15 @@ import {
   verifySignature,
   SIGNATURE_ALGORITHMS,
   type DetachedSignature,
+  type SignedEntity,
   type SignatureAlgorithm,
   type TrustedSigner,
 } from '../../security/signature';
+import {
+  isDetachedSignature,
+  readSignatureFile,
+} from '../utils/signature-trust';
+import { readSourceText } from '../../loader/project-file';
 
 /** Exit codes, so a script can tell a bad signature from a bad invocation. */
 export const SIGN_EXIT = {
@@ -412,85 +419,38 @@ function loadKey(
   return key;
 }
 
-/** A signature file: a JSON object of persona name to signature entry. */
+/** A signature file, read by the one reader every host shares. */
 function readSignatures(
   path: string,
   json: boolean | undefined
 ): { ok: true; value: Readonly<Record<string, unknown>> } | { ok: false } {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
-  } catch (error) {
-    report(json, {
-      ok: false,
-      error: `cannot read the signature at ${path}: ${error instanceof Error ? error.message : String(error)}`,
-    });
+  const read = readSignatureFile(path);
+  if (!read.ok) {
+    report(json, { ok: false, error: read.error });
     return { ok: false };
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    report(json, {
-      ok: false,
-      error: `${path} is not a signature file: expected an object of persona name to signature`,
-    });
-    return { ok: false };
-  }
-  // Own properties only: a persona named "constructor" must not find
-  // Object.prototype's and read it as its signature.
-  return {
-    ok: true,
-    value: Object.assign(Object.create(null) as object, parsed) as Record<
-      string,
-      unknown
-    >,
-  };
+  return read;
 }
 
-/** The shape `pcl sign` writes, checked before any field of it is trusted. */
-function isDetachedSignature(value: unknown): value is DetachedSignature {
-  if (value === null || typeof value !== 'object') return false;
-  const entry = value as Record<string, unknown>;
-  return (
-    typeof entry.signer === 'string' &&
-    isStringRecord(entry.signatures) &&
-    isManifest(entry.manifest)
-  );
-}
-
-function isStringRecord(value: unknown): boolean {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.values(value).every((entry) => typeof entry === 'string')
-  );
-}
-
-function isManifest(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false;
-  const manifest = value as Record<string, unknown>;
-  return (
-    typeof manifest.schema === 'string' &&
-    typeof manifest.astVersion === 'string' &&
-    typeof manifest.persona === 'string' &&
-    Array.isArray(manifest.components) &&
-    manifest.components.every((component: unknown) => {
-      if (component === null || typeof component !== 'object') return false;
-      const { kind, name, digest } = component as Record<string, unknown>;
-      return (
-        typeof kind === 'string' &&
-        typeof name === 'string' &&
-        typeof digest === 'string'
-      );
-    })
-  );
-}
-
-interface LoadedPersona {
-  readonly name: string;
-  readonly declaration: AST.PersonaDeclaration;
-  /** The file's parents, interfaces and capabilities (ADR-040). */
-  readonly lookups: CapabilityLookups;
-}
+/**
+ * One signed declaration of the file: a persona, or a team or an experiment,
+ * whose members, weights, shares, seed and pinned tables are attested like a
+ * persona's identity (ADR-067 U5).
+ */
+type LoadedPersona =
+  | {
+      readonly entity: 'persona';
+      readonly name: string;
+      readonly declaration: AST.PersonaDeclaration;
+      /** The file's parents, interfaces and capabilities (ADR-040). */
+      readonly lookups: CapabilityLookups;
+    }
+  | {
+      readonly entity: SignedEntity;
+      readonly name: string;
+      readonly declaration: AST.TeamDeclaration | AST.ExperimentDeclaration;
+      readonly lookups: CapabilityLookups;
+    };
 
 /**
  * The personas of a file, **after `pcl check`**.
@@ -504,7 +464,7 @@ function personasOf(
 ): { ok: true; value: readonly LoadedPersona[] } | { ok: false; code: number } {
   let source: string;
   try {
-    source = readFileSync(file, 'utf8');
+    source = readSourceText(file);
   } catch (error) {
     console.error(
       `Error: cannot read ${file}: ${error instanceof Error ? error.message : String(error)}`
@@ -543,15 +503,45 @@ function personasOf(
   // persona whose grants are not the ones that run.
   const loadedProgram = programAsLoaded(parsed.value.program);
   const lookups = lookupsFromProgram(loadedProgram);
-  const personas = loadedProgram.statements
-    .filter((statement) => statement.kind === 'PersonaDeclaration')
-    .map((statement) => {
-      const declaration = statement as AST.PersonaDeclaration;
-      return { name: declaration.id.name, declaration, lookups };
-    });
+  const personas: LoadedPersona[] = loadedProgram.statements.flatMap(
+    (statement): LoadedPersona[] => {
+      switch (statement.kind) {
+        case 'PersonaDeclaration': {
+          const declaration = statement as AST.PersonaDeclaration;
+          return [
+            {
+              entity: 'persona',
+              name: declaration.id.name,
+              declaration,
+              lookups,
+            },
+          ];
+        }
+        case 'TeamDeclaration':
+        case 'ExperimentDeclaration': {
+          const declaration = statement as
+            | AST.TeamDeclaration
+            | AST.ExperimentDeclaration;
+          return [
+            {
+              entity:
+                statement.kind === 'TeamDeclaration' ? 'team' : 'experiment',
+              name: declaration.id.name,
+              declaration,
+              lookups,
+            },
+          ];
+        }
+        default:
+          return [];
+      }
+    }
+  );
 
   if (personas.length === 0) {
-    console.error(`Error: ${file} declares no persona to sign`);
+    console.error(
+      `Error: ${file} declares no persona, team or experiment to sign`
+    );
     return { ok: false, code: SIGN_EXIT.USAGE };
   }
 
@@ -563,8 +553,22 @@ function manifestFor(
   persona: LoadedPersona,
   all: readonly LoadedPersona[]
 ): ReturnType<typeof buildManifest> {
-  const lookup = (name: string): AST.PersonaDeclaration | null =>
-    all.find((entry) => entry.name === name)?.declaration ?? null;
+  // A team or an experiment signs its own declaration (ADR-067 U5).
+  if (persona.entity !== 'persona') {
+    return buildDeclarationManifest({
+      entity: persona.entity,
+      name: persona.name,
+      own: persona.declaration,
+    });
+  }
+  const lookup = (name: string): AST.PersonaDeclaration | null => {
+    const found = all.find(
+      (entry) => entry.entity === 'persona' && entry.name === name
+    );
+    return found === undefined
+      ? null
+      : (found.declaration as AST.PersonaDeclaration);
+  };
 
   const effective = resolveEffectivePersona(
     persona.declaration,

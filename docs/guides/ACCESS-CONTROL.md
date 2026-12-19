@@ -199,8 +199,10 @@ persona being asked for something its file does not grant.
 
 ## What to check before you trust it
 
-- `pcl explain <Persona>` prints the effective table — kind, rule, effect,
-  mode, predicate, resolver, origin — after inheritance.
+- `pcl cmd "/persona explain <Persona>" --file <file>` (or `/persona explain
+<Persona>` inside `pcl repl`) prints the effective table — kind, rule,
+  effect, mode, predicate, resolver, origin — after inheritance. There is no
+  bare top-level `pcl explain` command.
 - `pcl eval` replays a persona with resolvers offline: script their verdicts
   with `resolvers: { "fs.realpath-inside-root": [{ "verdict": "allow" }] }`. A
   replay never runs the shipped resolvers for real, so it touches neither the

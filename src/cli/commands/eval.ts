@@ -12,11 +12,29 @@
 
 import { runEvalSuite } from '../../eval/harness';
 import { EvalSuiteError, loadEvalSuite } from '../../eval/suite';
+import { openCliAudit } from '../utils/cli-audit';
 import { color } from '../utils/colors';
+import { openSignatureTrust } from '../utils/signature-trust';
+import { ObservationRecorder } from '../../observability/observation-recorder';
+import { openObservationsFile } from './observations-file';
 
 export interface EvalOptions {
   /** Print the full report as JSON on stdout. */
   readonly json?: boolean;
+  /**
+   * The proofs a real run's host would give, read as `pcl run` reads them
+   * (`openSignatureTrust`): a `risk: critical` case loads only with them.
+   */
+  readonly signatures?: readonly string[];
+  readonly trustedSigners?: readonly string[];
+  readonly requireHybrid?: boolean;
+  /** The sealed audit log every case writes (`--audit`), as for `pcl run`. */
+  readonly audit?: string;
+  /**
+   * `--observations <file>`: appends a `pcl.observation.v1` line per
+   * verified outcome of every case, `source: "eval"` (ADR-067 D2).
+   */
+  readonly observations?: string;
 }
 
 export async function evalCommand(
@@ -37,7 +55,51 @@ export async function evalCommand(
     return 2;
   }
 
-  const report = await runEvalSuite(suite);
+  const cwd = process.cwd();
+  const signed = openSignatureTrust(options, cwd);
+  if ('error' in signed) {
+    console.error(color('red', `Error: ${signed.error}`));
+    return 2;
+  }
+  const audit =
+    options.audit !== undefined ? openCliAudit(options.audit, cwd) : null;
+  if (audit !== null && 'error' in audit) {
+    console.error(color('red', `Error: ${audit.error}`));
+    return 2;
+  }
+
+  const observations =
+    options.observations !== undefined
+      ? openObservationsFile(options.observations, cwd)
+      : null;
+  if (observations !== null && 'error' in observations) {
+    console.error(color('red', `Error: ${observations.error}`));
+    return 2;
+  }
+  const recorder =
+    observations === null
+      ? null
+      : new ObservationRecorder(observations.sink, 'eval');
+
+  const report = await runEvalSuite(suite, {
+    runtime: {
+      ...(signed.trust ?? {}),
+      ...(audit !== null ? { audit: audit.audit } : {}),
+    },
+    ...(recorder !== null && { observe: recorder.record }),
+  });
+
+  // Observations with a hole in them bias every table fitted from them.
+  const unrecorded = recorder?.failed() ?? null;
+  if (unrecorded !== null) {
+    console.error(
+      color(
+        'red',
+        `Error: --observations ${options.observations}: a line could not be written (${unrecorded.message}); the observations of this suite are incomplete`
+      )
+    );
+    return 2;
+  }
 
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));

@@ -22,8 +22,12 @@ configuration form below.
 
 ## Any client with an MCP configuration file
 
-Claude Code, Claude Desktop, Cursor and VS Code use the same command form. Add
-this to the client's MCP configuration file:
+The command (`pcl serve mcp <file>`) is the same everywhere, but the
+**configuration file's shape is not** — Claude Code, Claude Desktop and
+Cursor read `mcpServers` at the root; VS Code reads `servers` instead, and
+each entry names a `type`. Do not reuse one client's block for another.
+
+**Claude Code / Claude Desktop / Cursor:**
 
 ```json
 {
@@ -37,12 +41,38 @@ this to the client's MCP configuration file:
 }
 ```
 
-If `pcl` is not on the `PATH` the client uses:
+**VS Code** (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "pcl": {
+      "type": "stdio",
+      "command": "pcl",
+      "args": ["serve", "mcp", "${workspaceFolder}/team.pcl"],
+      "env": { "ANTHROPIC_API_KEY": "<your key>" }
+    }
+  }
+}
+```
+
+If `pcl` is not on the `PATH` the client uses, run it through `npx` with the
+**package pinned**, not the bare command — `npx pcl` lets `npx` resolve
+`pcl` to whatever package currently publishes a binary of that name, which
+is a real supply-chain risk, not a hypothetical one:
 
 ```json
 {
   "command": "npx",
-  "args": ["pcl", "serve", "mcp", "/absolute/path/to/team.pcl"]
+  "args": [
+    "-y",
+    "-p",
+    "@pcl/sdk",
+    "pcl",
+    "serve",
+    "mcp",
+    "/absolute/path/to/team.pcl"
+  ]
 }
 ```
 

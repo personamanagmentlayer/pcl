@@ -17,7 +17,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHmac, hkdfSync, randomUUID } from 'node:crypto';
 import {
   AUDIT_SCHEMA,
   GENESIS,
@@ -43,6 +43,12 @@ export const DEFAULT_SEGMENT_ENTRIES = 10_000;
 
 /** Shortest subject salt accepted, in bytes. */
 export const MIN_SUBJECT_SALT_BYTES = 16;
+
+/** HKDF purposes of the keyed digests ADR-044 D9 journals, apart from subjects. */
+const SLOT_DIGEST_PURPOSE = 'pcl.audit.slot-value';
+const AGENT_PROMPT_PURPOSE = 'pcl.audit.agent-prompt';
+/** HKDF purpose of a remote caller's input and output (ADR-049 B10). */
+const CONTENT_PURPOSE = 'pcl.audit.content';
 
 export interface AuditLogOptions {
   readonly sink: AuditSink;
@@ -80,6 +86,8 @@ export class AuditLog {
   private readonly segmentEntries: number;
   private readonly now: () => Date;
   private readonly subjects = new AsyncLocalStorage<string>();
+  /** Per-purpose subkeys of the salt (ADR-044 D9), derived once. */
+  private readonly subkeys = new Map<string, Buffer>();
   private head: AuditHead;
   /** Entries already in the current segment. */
   private inSegment: number;
@@ -123,6 +131,70 @@ export class AuditLog {
   /** Why the log stopped accepting entries, or null. */
   get failed(): AuditUnavailableError | null {
     return this.failure;
+  }
+
+  /** True when the log holds a subject salt: it can write keyed digests. */
+  get keyed(): boolean {
+    return this.salt !== null;
+  }
+
+  /**
+   * The keyed digest of a template slot's value (ADR-044 D9): HMAC-SHA-256
+   * of the NFC value under a subkey derived from the subject salt for this
+   * purpose alone (HKDF-SHA-256) — a customer named like a user id gives two
+   * unrelated digests. What `persona:instantiated` journals in place of the
+   * value; the host, which holds the salt, recomputes it to check that a
+   * value is an agent's. The log never holds the value, and the digest
+   * cannot be recomputed — so not matched against guesses — without the salt.
+   */
+  slotDigest(value: string): string {
+    return createHmac('sha256', this.subkey(SLOT_DIGEST_PURPOSE))
+      .update(value.normalize('NFC'))
+      .digest('hex');
+  }
+
+  /**
+   * The keyed digest of an agent's system prompt (ADR-044 D6, D9). A plain
+   * SHA-256 of a prompt that is a public template plus a slot value would
+   * let anyone holding the `.pcl` recover the value by hashing guesses; this
+   * one, under its own subkey of the salt, cannot be recomputed without it.
+   */
+  agentPromptDigest(prompt: string): string {
+    return createHmac('sha256', this.subkey(AGENT_PROMPT_PURPOSE))
+      .update(prompt)
+      .digest('hex');
+  }
+
+  /**
+   * The keyed digest of content a remote caller sent or received (ADR-049
+   * B10): what `POST /api/v1/execute` journals in place of its input and its
+   * output. Keyed, under its own subkey of the salt, for the reason
+   * {@link agentPromptDigest} is: a plain SHA-256 of a short message is
+   * recovered by hashing guesses, and the journal must hold neither the
+   * content nor a way back to it. The host, which holds the salt, recomputes
+   * it to check that a given text is the one a request carried.
+   */
+  contentDigest(value: string): string {
+    return createHmac('sha256', this.subkey(CONTENT_PURPOSE))
+      .update(value)
+      .digest('hex');
+  }
+
+  /** A per-purpose key derived from the subject salt, never the salt itself. */
+  private subkey(purpose: string): Buffer {
+    if (this.salt === null) {
+      throw new Error(
+        'A slot value is journalled only as a keyed digest: createAuditLog({ subjectSalt }) is required to instantiate an agent'
+      );
+    }
+    let key = this.subkeys.get(purpose);
+    if (key === undefined) {
+      key = Buffer.from(
+        hkdfSync('sha256', this.salt, Buffer.alloc(0), purpose, 32)
+      );
+      this.subkeys.set(purpose, key);
+    }
+    return key;
   }
 
   /**

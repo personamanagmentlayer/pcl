@@ -1,234 +1,159 @@
 /**
  * Version controller
+ *
+ * Built over the version service of one server (ADR-056).
  */
 
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
 import {
   CreateVersionSchema,
-  UpdateVersionSchema,
+  IncludeYankedSchema,
+  YankVersionSchema,
 } from '../schemas/version.schema.js';
+import type { VersionService } from '../services/version.service.js';
 import {
-  createVersion,
-  deleteVersion,
-  getArtifactVersion,
-  getLatestVersion,
-  listArtifactVersions,
-  trackVersionDownload,
-  updateVersion,
-} from '../services/version.service.js';
-import { sendSuccess, sendValidationError } from '../utils/response.js';
+  sendSuccess,
+  sendUnauthorized,
+  sendValidationError,
+} from '../utils/response.js';
 import { getStringParam } from '../utils/params.js';
 
-/**
- * Create a new version
- * POST /artifacts/:artifactId/versions
- */
-export async function create(
+type Handler = (
   req: Request,
   res: Response,
   next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
+) => Promise<void>;
 
-    const { artifactId } = req.params;
-    const aid = getStringParam(artifactId);
-
-    // Validate request body
-    const input = CreateVersionSchema.parse(req.body);
-
-    // Create version
-    const version = await createVersion(aid, input, req.user.sub);
-
-    // Send success response
-    sendSuccess(res, version, 201);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
+export interface VersionController {
+  readonly create: Handler;
+  readonly getByVersion: Handler;
+  readonly list: Handler;
+  readonly latest: Handler;
+  readonly yank: Handler;
+  readonly unyank: Handler;
 }
 
-/**
- * Get specific version
- * GET /artifacts/:artifactId/versions/:version
- */
-export async function getByVersion(
-  req: Request,
+/** A body or query that failed its schema is a 400 naming each field. */
+function validationOr(
+  error: unknown,
   res: Response,
   next: NextFunction
-): Promise<void> {
-  try {
-    const { artifactId, version } = req.params;
-    const aid = getStringParam(artifactId);
-    const ver = getStringParam(version);
-
-    // Get version: published, or any version of the caller's own artifact
-    const versionData = await getArtifactVersion(aid, ver, req.user?.sub);
-
-    // Send success response
-    sendSuccess(res, versionData, 200);
-  } catch (error) {
-    next(error);
+): void {
+  if (error instanceof ZodError) {
+    sendValidationError(
+      res,
+      error.issues.map((err) => ({
+        field: err.path.join('.'),
+        message: err.message,
+      }))
+    );
+    return;
   }
+  next(error);
 }
 
-/**
- * List all versions
- * GET /artifacts/:artifactId/versions
- */
-export async function list(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { artifactId } = req.params;
-    const aid = getStringParam(artifactId);
+export function createVersionController(
+  service: VersionService
+): VersionController {
+  return {
+    /** POST /artifacts/:artifactId/versions */
+    async create(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        const input = CreateVersionSchema.parse(req.body);
+        const version = await service.createVersion(
+          getStringParam(req.params.artifactId),
+          input,
+          req.user.sub
+        );
+        sendSuccess(res, version, 201);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-    // List the versions the caller may see
-    const result = await listArtifactVersions(aid, req.user?.sub);
+    /** GET /artifacts/:artifactId/versions/:version */
+    async getByVersion(req, res, next) {
+      try {
+        const version = await service.getArtifactVersion(
+          getStringParam(req.params.artifactId),
+          getStringParam(req.params.version),
+          req.user?.sub
+        );
+        sendSuccess(res, version, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    // Send success response
-    sendSuccess(res, result, 200);
-  } catch (error) {
-    next(error);
-  }
-}
+    /** GET /artifacts/:artifactId/versions */
+    async list(req, res, next) {
+      try {
+        const result = await service.listArtifactVersions(
+          getStringParam(req.params.artifactId),
+          req.user?.sub,
+          IncludeYankedSchema.parse(req.query.includeYanked)
+        );
+        sendSuccess(res, result, 200);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-/**
- * Update version
- * PUT /artifacts/:artifactId/versions/:versionId
- */
-export async function update(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
+    /** GET /artifacts/:artifactId/versions/latest */
+    async latest(req, res, next) {
+      try {
+        const version = await service.getLatestVersion(
+          getStringParam(req.params.artifactId),
+          req.query.published !== 'false',
+          req.user?.sub
+        );
+        sendSuccess(res, version, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
 
-    const { artifactId, versionId } = req.params;
-    const aid = getStringParam(artifactId);
-    const vid = getStringParam(versionId);
+    /** PUT /artifacts/:artifactId/versions/:version/yank */
+    async yank(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        const input = YankVersionSchema.parse(req.body ?? {});
+        const version = await service.yankVersion(
+          getStringParam(req.params.artifactId),
+          getStringParam(req.params.version),
+          input,
+          req.user.sub
+        );
+        sendSuccess(res, version, 200);
+      } catch (error) {
+        validationOr(error, res, next);
+      }
+    },
 
-    // Validate request body
-    const input = UpdateVersionSchema.parse(req.body);
-
-    // Update version
-    const version = await updateVersion(aid, vid, input, req.user.sub);
-
-    // Send success response
-    sendSuccess(res, version, 200);
-  } catch (error) {
-    if (error instanceof ZodError) {
-      sendValidationError(
-        res,
-        error.issues.map((err) => ({
-          field: err.path.join('.'),
-          message: err.message,
-        }))
-      );
-      return;
-    }
-    next(error);
-  }
-}
-
-/**
- * Delete version
- * DELETE /artifacts/:artifactId/versions/:versionId
- */
-export async function deleteById(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    if (!req.user) {
-      res
-        .status(401)
-        .json({ success: false, error: 'Authentication required' });
-      return;
-    }
-
-    const { artifactId, versionId } = req.params;
-    const aid = getStringParam(artifactId);
-    const vid = getStringParam(versionId);
-
-    // Delete version
-    await deleteVersion(aid, vid, req.user.sub);
-
-    // Send success response
-    sendSuccess(res, { message: 'Version deleted successfully' }, 200);
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Track version download
- * POST /artifacts/:artifactId/versions/:versionId/download
- */
-export async function download(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { artifactId, versionId } = req.params;
-    const aid = getStringParam(artifactId);
-    const vid = getStringParam(versionId);
-
-    // Track download of that version, under that artifact
-    await trackVersionDownload(aid, vid, req.user?.sub);
-
-    // Send success response
-    sendSuccess(res, { message: 'Download tracked' }, 200);
-  } catch (error) {
-    next(error);
-  }
-}
-
-/**
- * Get latest version
- * GET /artifacts/:artifactId/versions/latest
- */
-export async function latest(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): Promise<void> {
-  try {
-    const { artifactId } = req.params;
-    const aid = getStringParam(artifactId);
-    const publishedOnly = req.query.published !== 'false';
-
-    // Get latest version; unpublished ones only for the owner
-    const version = await getLatestVersion(aid, publishedOnly, req.user?.sub);
-
-    // Send success response
-    sendSuccess(res, version, 200);
-  } catch (error) {
-    next(error);
-  }
+    /** DELETE /artifacts/:artifactId/versions/:version/yank */
+    async unyank(req, res, next) {
+      try {
+        if (!req.user) {
+          sendUnauthorized(res, 'Authentication required');
+          return;
+        }
+        const version = await service.unyankVersion(
+          getStringParam(req.params.artifactId),
+          getStringParam(req.params.version),
+          req.user.sub
+        );
+        sendSuccess(res, version, 200);
+      } catch (error) {
+        next(error);
+      }
+    },
+  };
 }

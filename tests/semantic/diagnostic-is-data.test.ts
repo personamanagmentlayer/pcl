@@ -27,10 +27,10 @@ import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
 import type { PCLError } from '../../src/types';
 
-/** `model:` is read by nobody, so it yields an E_SEMANTIC_021 warning. */
+/** `engine:` is read by nobody, so it is refused (E_SEMANTIC_138). */
 const UNREAD_PROPERTY = `persona Writer {
   intent: "Write"
-  model: "x"
+  engine: "x"
 }
 `;
 

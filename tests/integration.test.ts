@@ -18,6 +18,8 @@ import {
   version,
 } from '../src';
 import type { PersonaDeclaration } from '../src/ast';
+import { MockProvider } from '../src/runtime/providers/mock';
+import { WorkflowConfigurationError } from '../src/runtime/workflow/errors';
 import { diagnosticsOf } from './helpers/diagnostics';
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -69,7 +71,8 @@ describe('PCL Integration', () => {
 
       const prompt = generatePrompt(persona);
 
-      expect(prompt).toContain('SEC');
+      // The text the runtime sends, which never names the persona (ADR-045).
+      expect(prompt).not.toContain('SEC\n');
       expect(prompt).toContain('Security analysis');
       expect(prompt).toContain('OWASP');
     });
@@ -173,8 +176,9 @@ describe('PCL Integration', () => {
 
       expect(result.ok).toBe(true);
       if (result.ok) {
-        expect(result.value).toContain('HELPER');
-        expect(result.value).toContain('General assistance');
+        expect(result.value).toContain(
+          'You are a persona with the following intent: General assistance'
+        );
       }
     });
 
@@ -286,7 +290,6 @@ describe('End-to-End Scenarios', () => {
       /// Security review team
       team SECURITY_REVIEW {
         members: [SECURITY, CODE_REVIEWER]
-        primary: SECURITY
         merge: chain
       }
     `;
@@ -331,7 +334,6 @@ describe('End-to-End Scenarios', () => {
       const prompt = generatePrompt(securityPersona);
 
       // Verify all key information is in prompt
-      expect(prompt).toContain('SECURITY');
       expect(prompt).toContain('vulnerabilities');
       expect(prompt).toContain('OWASP');
       expect(prompt).toContain('STRIDE');
@@ -365,7 +367,6 @@ describe('End-to-End Scenarios', () => {
 
       team CONTENT_TEAM {
         members: [WRITER, EDITOR]
-        primary: WRITER
         merge: chain
       }
 
@@ -385,12 +386,27 @@ describe('End-to-End Scenarios', () => {
         runtime.activate('WRITER');
         runtime.activate('EDITOR');
 
+        // `execute` attaches no provider: a send is refused, never answered
+        // with a placeholder text.
+        const unanswered = await runtime.send('WRITER', 'Write something');
+        expect(unanswered.ok).toBe(false);
+        if (!unanswered.ok) {
+          expect(unanswered.error).toBeInstanceOf(WorkflowConfigurationError);
+        }
+
+        runtime.setDefaultProvider(
+          new MockProvider({ responses: ['a product description'] })
+        );
+
         // Send message to writer
         const writerResponse = await runtime.send(
           'WRITER',
           'Write a product description'
         );
         expect(writerResponse.ok).toBe(true);
+        if (writerResponse.ok) {
+          expect(writerResponse.value.content).toBe('a product description');
+        }
 
         // Team should be able to process
         const teamResponse = await runtime.sendToTeam(

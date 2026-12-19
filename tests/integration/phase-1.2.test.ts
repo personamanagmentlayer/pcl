@@ -194,7 +194,7 @@ describe('Team Edge Case Handling', () => {
                 id: '1',
                 personaId: 'slow',
                 content: 'Too late!',
-                confidence: 0.5,
+                confidence: { value: 0.5, source: 'override', basis: 'test' },
                 metadata: {},
                 timestamp: new Date(),
               }),
@@ -297,7 +297,7 @@ describe('Team Edge Case Handling', () => {
         id: '1',
         personaId: 'p1',
         content: 'Success after retries!',
-        confidence: 0.9,
+        confidence: { value: 0.9, source: 'override', basis: 'test' },
         metadata: {},
         timestamp: new Date(),
       });

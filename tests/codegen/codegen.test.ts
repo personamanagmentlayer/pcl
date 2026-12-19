@@ -7,7 +7,6 @@ import type * as AST from '../../src/ast';
 import type { MergeMode, Span } from '../../src/types';
 import {
   generatePrompt,
-  generateTeamPrompt,
   generateJSON,
   generateYAML,
   generateTypeScript,
@@ -300,22 +299,28 @@ function createMockProgram(statements: AST.Statement[]): AST.Program {
 // ───────────────────────────────────────────────────────────────────────────
 
 describe('generatePrompt', () => {
-  describe('basic persona generation', () => {
-    test('generates prompt for minimal persona', () => {
+  describe('the text the runtime sends (ADR-045)', () => {
+    test('a minimal persona states the defaults the runtime runs with', () => {
       const persona = createMockPersona('Assistant');
 
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('Assistant');
-      expect(prompt).toBeTruthy();
+      expect(generatePrompt(persona)).toBe(
+        [
+          'Your communication tone should be: formal',
+          'Balance breadth and depth appropriately.',
+          'Use an appropriate level of detail.',
+        ].join('\n\n')
+      );
     });
 
-    test('includes persona name in output', () => {
-      const persona = createMockPersona('CodeReviewer');
+    test('names no persona, ancestry or tag: the model is never told them', () => {
+      const persona = createMockPersona('CodeReviewer', {
+        tags: ['metadata-tag'],
+      });
 
       const prompt = generatePrompt(persona);
 
-      expect(prompt).toContain('CodeReviewer');
+      expect(prompt).not.toContain('CodeReviewer');
+      expect(prompt).not.toContain('metadata-tag');
     });
 
     test('includes intent when specified', () => {
@@ -323,9 +328,9 @@ describe('generatePrompt', () => {
         intent: 'You are an expert software developer',
       });
 
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('expert software developer');
+      expect(generatePrompt(persona)).toContain(
+        'You are a persona with the following intent: You are an expert software developer'
+      );
     });
 
     test('includes skills when specified', () => {
@@ -333,301 +338,53 @@ describe('generatePrompt', () => {
         skills: ['Python', 'JavaScript', 'TypeScript'],
       });
 
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('Python');
-      expect(prompt).toContain('JavaScript');
-      expect(prompt).toContain('TypeScript');
+      expect(generatePrompt(persona)).toContain(
+        'Your expertise includes: Python, JavaScript, TypeScript'
+      );
     });
 
-    test('includes constraints when specified', () => {
+    test('states unverified constraints as guidance', () => {
       const persona = createMockPersona('SafeBot', {
         constraints: ['Never share sensitive data', 'Always verify sources'],
       });
 
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('Never share sensitive data');
-      expect(prompt).toContain('Always verify sources');
+      expect(generatePrompt(persona)).toContain(
+        'You must adhere to these constraints:\n- Never share sensitive data\n- Always verify sources'
+      );
     });
 
-    test('includes tone when specified', () => {
-      const persona = createMockPersona('FriendlyBot', {
+    test('includes tone, depth and verbosity as the runtime words them', () => {
+      const persona = createMockPersona('CompleteBot', {
         tone: 'casual',
+        depth: 'detailed',
+        verbosity: 'verbose',
       });
 
       const prompt = generatePrompt(persona);
 
-      expect(prompt).toContain('casual');
+      expect(prompt).toContain('Your communication tone should be: casual');
+      expect(prompt).toContain('Provide thorough, detailed analysis.');
+      expect(prompt).toContain('Be thorough and elaborate in your responses.');
     });
 
-    test('includes methods as capabilities', () => {
+    test('offers methods as capabilities', () => {
       const persona = createMockPersona('ActionBot', {
         methods: ['search', 'analyze', 'summarize'],
       });
 
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('search');
-      expect(prompt).toContain('analyze');
-      expect(prompt).toContain('summarize');
-    });
-  });
-
-  describe('provider-specific formats', () => {
-    test('generates generic format by default', () => {
-      const persona = createMockPersona('Assistant', {
-        intent: 'Test assistant',
-      });
-
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('PERSONA CONFIGURATION');
+      expect(generatePrompt(persona)).toContain(
+        'You can invoke these capabilities: search, analyze, summarize.'
+      );
     });
 
-    test('generates Claude-specific format', () => {
-      const persona = createMockPersona('ClaudeBot', {
-        intent: 'Claude assistant',
-        skills: ['reasoning'],
+    test('is one text: no option chooses another', () => {
+      const persona = createMockPersona('MultiFormatBot', {
+        intent: 'Test all formats',
       });
 
-      const prompt = generatePrompt(persona, { provider: 'claude' });
-
-      expect(prompt).toContain('<persona>');
-      expect(prompt).toContain('</persona>');
-      expect(prompt).toContain('<name>ClaudeBot</name>');
-    });
-
-    test('generates OpenAI-specific format', () => {
-      const persona = createMockPersona('GPTBot', {
-        intent: 'OpenAI assistant',
-      });
-
-      const prompt = generatePrompt(persona, { provider: 'openai' });
-
-      expect(prompt).toContain('You are');
-      expect(prompt).toContain('GPTBot');
-    });
-
-    test('generates Gemini-specific format', () => {
-      const persona = createMockPersona('GeminiBot', {
-        intent: 'Gemini assistant',
-      });
-
-      const prompt = generatePrompt(persona, { provider: 'gemini' });
-
-      expect(prompt).toContain('Context:');
-      expect(prompt).toContain('GeminiBot');
-    });
-  });
-
-  describe('complete persona with all properties', () => {
-    test('generates comprehensive prompt', () => {
-      const persona = createMockPersona('CompleteBot', {
-        intent: 'A comprehensive test assistant',
-        tone: 'professional',
-        depth: 'detailed',
-        verbosity: 'verbose',
-        skills: ['skill1', 'skill2', 'skill3'],
-        constraints: ['rule1', 'rule2'],
-        tags: ['tag1', 'tag2'],
-        methods: ['action1', 'action2'],
-      });
-
-      const prompt = generatePrompt(persona);
-
-      expect(prompt).toContain('CompleteBot');
-      expect(prompt).toContain('comprehensive test assistant');
-      expect(prompt).toContain('professional');
-      // Note: depth and verbosity are only shown for some providers
-      expect(prompt).toContain('skill1');
-      expect(prompt).toContain('rule1');
-      expect(prompt).toContain('action1');
-    });
-  });
-
-  describe('options handling', () => {
-    test('respects includeMetadata option', () => {
-      const persona = createMockPersona('MetaBot', {
-        tags: ['metadata-tag'],
-      });
-
-      const withMetadata = generatePrompt(persona, { includeMetadata: true });
-      const withoutMetadata = generatePrompt(persona, {
-        includeMetadata: false,
-      });
-
-      expect(withMetadata).toContain('metadata-tag');
-      expect(withoutMetadata).not.toContain('CONTEXT TAGS');
-    });
-  });
-});
-
-describe('generateTeamPrompt', () => {
-  describe('basic team generation', () => {
-    test('generates prompt for team with members', () => {
-      const developer = createMockPersona('Developer', {
-        intent: 'Write code',
-        skills: ['Python', 'JavaScript'],
-      });
-      const reviewer = createMockPersona('Reviewer', {
-        intent: 'Review code',
-        skills: ['CodeReview'],
-      });
-
-      const team = createMockTeam('DevTeam', ['Developer', 'Reviewer']);
-      const personas = new Map([
-        ['Developer', developer],
-        ['Reviewer', reviewer],
-      ]);
-
-      const prompt = generateTeamPrompt(team, personas);
-
-      expect(prompt).toContain('DevTeam');
-      expect(prompt).toContain('Developer');
-      expect(prompt).toContain('Reviewer');
-    });
-
-    test('includes member details', () => {
-      const analyst = createMockPersona('Analyst', {
-        intent: 'Analyze data',
-        skills: ['Statistics', 'DataAnalysis'],
-      });
-
-      const team = createMockTeam('AnalysisTeam', ['Analyst']);
-      const personas = new Map([['Analyst', analyst]]);
-
-      const prompt = generateTeamPrompt(team, personas);
-
-      expect(prompt).toContain('Analyze data');
-      expect(prompt).toContain('Statistics');
-    });
-
-    test('handles missing personas gracefully', () => {
-      const team = createMockTeam('PartialTeam', ['Existing', 'Missing']);
-      const existing = createMockPersona('Existing', { intent: 'I exist' });
-      const personas = new Map([['Existing', existing]]);
-
-      const prompt = generateTeamPrompt(team, personas);
-
-      expect(prompt).toContain('Existing');
-      expect(prompt).toContain('Missing');
-    });
-  });
-
-  describe('merge strategies', () => {
-    test('includes primary merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'primary',
-        primary: 'A',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('primary');
-      expect(prompt).toContain('Primary Lead: A');
-      expect(prompt).toContain('final decisions');
-    });
-
-    test('includes consensus merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'consensus',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('consensus');
-      expect(prompt).toContain('agreement');
-    });
-
-    test('includes majority merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B', 'C'], {
-        mergeMode: 'majority',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('majority');
-      expect(prompt).toContain('vote');
-    });
-
-    test('includes debate merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'debate',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('debate');
-      expect(prompt).toContain('perspectives');
-    });
-
-    test('includes append merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'append',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('append');
-      expect(prompt).toContain('contributions');
-    });
-
-    test('includes weighted merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'weighted',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('weighted');
-      expect(prompt).toContain('influence');
-    });
-
-    test('includes chain merge mode', () => {
-      const team = createMockTeam('Team', ['A', 'B'], {
-        mergeMode: 'chain',
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('chain');
-      expect(prompt).toContain('sequentially');
-    });
-
-    test('handles unknown merge mode', () => {
-      // Deliberately outside the vocabulary: this test is about the prompt
-      // generator's fallback for a mode it does not know.
-      const team = createMockTeam('Team', ['A'], {
-        mergeMode: 'custom' as MergeMode,
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('custom');
-    });
-  });
-
-  describe('quorum configuration', () => {
-    test('includes quorum requirement', () => {
-      const team = createMockTeam('Team', ['A', 'B', 'C'], {
-        quorum: { required: 2, total: 3 },
-      });
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('Quorum Required: 2/3');
-    });
-  });
-
-  describe('empty team', () => {
-    test('handles team with no members', () => {
-      const team = createMockTeam('EmptyTeam', []);
-
-      const prompt = generateTeamPrompt(team, new Map());
-
-      expect(prompt).toContain('EmptyTeam');
-      expect(prompt).toContain('TEAM CONFIGURATION');
+      expect(generatePrompt(persona)).toBe(generatePrompt(persona, null));
+      expect(generatePrompt(persona)).not.toContain('PERSONA CONFIGURATION');
+      expect(generatePrompt(persona)).not.toContain('<persona>');
     });
   });
 });
@@ -820,7 +577,9 @@ describe('generate', () => {
   test('generates prompt target', () => {
     const output = generate(program, { target: 'prompt' });
 
-    expect(output).toContain('UniversalBot');
+    expect(output).toContain(
+      'You are a persona with the following intent: Test all targets'
+    );
   });
 
   test('generates JSON target', () => {
@@ -877,7 +636,8 @@ describe('edge cases', () => {
 
     const prompt = generatePrompt(persona);
 
-    expect(prompt).toContain('EmptyBot');
+    expect(prompt).not.toContain('Your expertise includes');
+    expect(prompt).not.toContain('You can invoke');
   });
 
   test('handles persona with undefined optional properties', () => {
@@ -951,29 +711,6 @@ describe('complex scenarios', () => {
     expect(yaml).toBeTruthy();
     expect(ts).toBeTruthy();
     expect(md).toBeTruthy();
-  });
-
-  test('generates different formats for same persona', () => {
-    const persona = createMockPersona('MultiFormatBot', {
-      intent: 'Test all formats',
-      skills: ['Skill1', 'Skill2'],
-      constraints: ['Rule1', 'Rule2'],
-    });
-
-    const genericPrompt = generatePrompt(persona, { provider: 'generic' });
-    const claudePrompt = generatePrompt(persona, { provider: 'claude' });
-    const openaiPrompt = generatePrompt(persona, { provider: 'openai' });
-    const geminiPrompt = generatePrompt(persona, { provider: 'gemini' });
-
-    expect(genericPrompt).toBeTruthy();
-    expect(claudePrompt).toBeTruthy();
-    expect(openaiPrompt).toBeTruthy();
-    expect(geminiPrompt).toBeTruthy();
-
-    // Each should be different
-    expect(genericPrompt).not.toBe(claudePrompt);
-    expect(claudePrompt).not.toBe(openaiPrompt);
-    expect(openaiPrompt).not.toBe(geminiPrompt);
   });
 
   test('preserves all data through round-trip', () => {

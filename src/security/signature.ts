@@ -133,11 +133,22 @@ export interface ManifestComponent {
   readonly digest: string;
 }
 
+/**
+ * What a manifest signs besides a persona (ADR-067 U5): a team — its members,
+ * merge, weights and any pinned table — or an experiment — its arms, shares
+ * and seed. Absent for a persona, so a persona's manifest — and every
+ * signature already written over one — is byte for byte what it was.
+ */
+export type SignedEntity = 'team' | 'experiment';
+
 /** What gets signed: everything that decides what the persona does (D1). */
 export interface SignatureManifest {
   readonly schema: typeof SIGNATURE_SCHEMA;
   readonly astVersion: string;
+  /** The signed declaration's name — a persona's, or a team's or experiment's. */
   readonly persona: string;
+  /** Absent for a persona. */
+  readonly entity?: SignedEntity;
   readonly components: readonly ManifestComponent[];
 }
 
@@ -186,6 +197,15 @@ export type VerificationFailure =
     }
   /** Cryptographic verification failed. */
   | { readonly kind: 'bad-signature'; readonly algorithm: SignatureAlgorithm }
+  /**
+   * The signature is of another kind of declaration — a persona's presented
+   * for a team of the same name, or the reverse (ADR-067 U5).
+   */
+  | {
+      readonly kind: 'entity';
+      readonly signed: SignedEntity | 'persona';
+      readonly actual: SignedEntity | 'persona';
+    }
   /** The signature claims no algorithm at all. */
   | { readonly kind: 'no-algorithm' };
 
@@ -215,6 +235,10 @@ export function digestDeclaration(node: object): string {
     .update(
       JSON.stringify(node, (key, value) =>
         key === 'span' ||
+        // Lists of positions kept to report a repeated member in place
+        // (`armsSpans`, ADR-067): positions, like `span`, and the file name
+        // they carry differs between `pcl sign` and a host's load.
+        (key.endsWith('Spans') && Array.isArray(value)) ||
         // A capability field that binds no parameter (ADR-043 D3) is the
         // field every earlier signature hashed: the key it gained is left
         // out, so no signature changes for a declaration that did not.
@@ -327,6 +351,28 @@ export function buildManifest(input: {
               digest: digestDeclaration(input.parameters),
             },
           ]),
+    ],
+  };
+}
+
+/**
+ * Builds the manifest of a team or an experiment (ADR-067 U5): its own
+ * declaration as loaded — every member, weight, share, seed and pinned
+ * table's path and digest are in it. Its members are personas of their own,
+ * each signed under its own manifest.
+ */
+export function buildDeclarationManifest(input: {
+  readonly entity: SignedEntity;
+  readonly name: string;
+  readonly own: object;
+}): SignatureManifest {
+  return {
+    schema: SIGNATURE_SCHEMA,
+    astVersion: AST_DIGEST_VERSION,
+    persona: input.name,
+    entity: input.entity,
+    components: [
+      { kind: 'own', name: input.name, digest: digestDeclaration(input.own) },
     ],
   };
 }
@@ -494,6 +540,16 @@ export function verifySignature(
   trusted: readonly TrustedSigner[]
 ): VerificationResult {
   const failures: VerificationFailure[] = [];
+
+  const signedEntity = signature.manifest.entity ?? 'persona';
+  const actualEntity = actual.entity ?? 'persona';
+  if (signedEntity !== actualEntity) {
+    failures.push({
+      kind: 'entity',
+      signed: signedEntity,
+      actual: actualEntity,
+    });
+  }
 
   if (signature.manifest.astVersion !== actual.astVersion) {
     failures.push({
@@ -814,6 +870,8 @@ export function describeFailure(failure: VerificationFailure): string {
       return `the ${failure.algorithm} signature does not verify`;
     case 'no-algorithm':
       return 'the signature carries no algorithm at all';
+    case 'entity':
+      return `the signature is a ${failure.signed}'s, and it is presented for a ${failure.actual}: a signature attests one kind of declaration`;
   }
 }
 

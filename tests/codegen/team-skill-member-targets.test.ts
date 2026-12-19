@@ -27,7 +27,7 @@
 
 import { parse } from '../../src/parser';
 import { analyze } from '../../src/semantic';
-import { generate, generateTeamPrompt } from '../../src/codegen';
+import { generate } from '../../src/codegen';
 import { parseSource } from '../../src/loader';
 import { createRuntime } from '../../src/runtime';
 import type {
@@ -70,8 +70,6 @@ interface TeamRow {
   readonly typescript: readonly string[];
   readonly markdown: string;
   readonly document: readonly [string, unknown];
-  /** The team prompt line, where the clause is something the model is told. */
-  readonly prompt?: string;
 }
 
 const TEAM_ROWS: readonly TeamRow[] = [
@@ -81,7 +79,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ['members: ["A","B"],'],
     markdown: '#### Members\n- A\n- B',
     document: ['members', ['A', 'B']],
-    prompt: '## A\nRole: a',
   },
   {
     label: 'primary',
@@ -89,7 +86,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ["primary: 'A',"],
     markdown: '- A *(primary)*',
     document: ['primary', 'A'],
-    prompt: 'Primary Lead: A',
   },
   {
     label: 'merge',
@@ -97,7 +93,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ["mergeMode: 'consensus' as const,"],
     markdown: '**Merge Mode:** consensus',
     document: ['merge', 'consensus'],
-    prompt: 'Merge Strategy: consensus',
   },
   {
     label: 'merge: debate(rounds, consensus)',
@@ -105,7 +100,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ['debate: { rounds: 3, consensus: 0.5 },'],
     markdown: '**Debate:** up to 3 rounds',
     document: ['merge', { debate: { rounds: 3, consensus: 0.5 } }],
-    prompt: 'Worst case: 6 model calls (2 members × 3 rounds)',
   },
   {
     label: 'quorum',
@@ -113,7 +107,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ['quorum: { required: 1, total: 2 },'],
     markdown: '**Quorum:** 1/2',
     document: ['quorum', { required: 1, total: 2 }],
-    prompt: 'Quorum Required: 1/2',
   },
   {
     label: 'conflict',
@@ -142,7 +135,6 @@ const TEAM_ROWS: readonly TeamRow[] = [
     typescript: ['topic: "the plan",'],
     markdown: '**Debate topic:** the plan',
     document: ['topic', 'the plan'],
-    prompt: 'Debate Topic: the plan',
   },
   {
     label: 'timeout',
@@ -182,21 +174,6 @@ describe.each(TEAM_ROWS)('team $label', (row) => {
       }
     }
   );
-
-  it('prompt: states what the model is told of the team', () => {
-    if (row.prompt === undefined) return;
-    const team = program.statements.find(
-      (s): s is AST.TeamDeclaration => s.kind === 'TeamDeclaration'
-    )!;
-    const personas = new Map(
-      program.statements
-        .filter(
-          (s): s is AST.PersonaDeclaration => s.kind === 'PersonaDeclaration'
-        )
-        .map((s) => [s.id.name, s])
-    );
-    expect(generateTeamPrompt(team, personas)).toContain(row.prompt);
-  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -271,10 +248,9 @@ describe('a composed skill reaches the persona it composes, in every target', ()
     const compiled = generate(program, { target: 'prompt' });
     const executed = await executedPrompt(program, 'R');
 
+    // One text, built by one function (ADR-045).
+    expect(compiled).toBe(executed);
     expect(executed).toContain('Your expertise includes: review');
-    expect(compiled).toContain(
-      'EXPERTISE & SKILLS\n══════════════════════\n• review'
-    );
 
     expect(executed).toContain('From the S skill: State what you verified.');
     expect(compiled).toContain('From the S skill: State what you verified.');

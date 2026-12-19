@@ -192,65 +192,126 @@ export class HookRunner {
     // D7: a hook never fires inside a hook.
     if (this.running.getStore() === true) return record('suppressed', null);
 
-    const badArgs = validateShape(binding.declaration.input, payload);
-    if (badArgs.length > 0) {
-      return record(
-        'invalid-arguments',
-        badArgs.map(describeViolation).join('; ')
-      );
-    }
-
-    // A hook runs project code: journalled before it runs (ADR-029 D3). A
-    // `pre` hook that cannot be journalled closes the flow with the audit
-    // error itself; a `post` hook is recorded as not run.
-    try {
-      this.auditGate?.(kind, entity, {
-        hook,
-        capability: binding.capability,
-        argumentsDigest: digestEvidence(payload as never),
-      });
-    } catch (error) {
-      if (HOOK_TIMING[hook] === 'pre') throw error;
-      return record('audit-unavailable', 'AUDIT_UNAVAILABLE');
-    }
-
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        resolve('timeout');
-      }, this.timeoutMs);
+    const done = await invokeBoundCapability(binding, payload, {
+      caller: entity,
+      timeoutMs: this.timeoutMs,
+      failedCode: 'HOOK_CAPABILITY_FAILED',
+      timeoutCode: 'HOOK_TIMEOUT',
+      // A hook runs project code: journalled before it runs (ADR-029 D3). A
+      // `pre` hook that cannot be journalled closes the flow with the audit
+      // error itself; a `post` hook is recorded as not run.
+      journal: () => {
+        try {
+          this.auditGate?.(kind, entity, {
+            hook,
+            capability: binding.capability,
+            argumentsDigest: digestEvidence(payload as never),
+          });
+          return 'journalled';
+        } catch (error) {
+          if (HOOK_TIMING[hook] === 'pre') throw error;
+          return 'unavailable';
+        }
+      },
+      run: (call) => this.running.run(true, call),
     });
+    return record(done.outcome, done.errorCode, done.result);
+  }
+}
 
-    try {
-      const call = this.running.run(true, () =>
-        binding.handler(payload, {
-          persona: entity,
-          signal: controller.signal,
-        })
-      );
-      const result = await Promise.race([call, timeout]);
-      if (result === 'timeout') {
-        call.catch(() => undefined);
-        return record('timeout', 'HOOK_TIMEOUT');
-      }
-      const badResult = validateShape(binding.declaration.output, result);
-      if (badResult.length > 0) {
-        return record(
-          'invalid-result',
-          badResult.map(describeViolation).join('; ')
-        );
-      }
-      return record('served', null, result);
-    } catch (error) {
-      return record(
-        'failed',
-        error instanceof WorkflowError ? error.code : 'HOOK_CAPABILITY_FAILED'
-      );
-    } finally {
-      clearTimeout(timer);
+/** What one bounded invocation of a capability came to. */
+export interface BoundInvocation {
+  readonly outcome: Exclude<HookOutcome, 'suppressed'>;
+  readonly errorCode: string | null;
+  /** The validated result; undefined unless `served`. */
+  readonly result: unknown;
+}
+
+/**
+ * Runs a capability the runtime triggers itself — a hook (ADR-027) or a
+ * state machine transition's action (ADR-054 D6) — the one way: the payload
+ * validated against the declared input, journalled before any project code
+ * runs (ADR-029 D3), bounded by `timeoutMs` with the handler's signal
+ * aborted at expiry, the result validated against the declared output.
+ * Never throws for a handler's failure: it is an outcome. `journal` may
+ * throw, and the throw propagates — that is how a precondition that cannot
+ * be journalled closes the flow with the audit error itself.
+ */
+export async function invokeBoundCapability(
+  binding: HookBinding,
+  payload: HookPayload,
+  options: {
+    /** Who the handler is told calls it. */
+    readonly caller: string;
+    readonly timeoutMs: number;
+    readonly failedCode: string;
+    readonly timeoutCode: string;
+    readonly journal: () => 'journalled' | 'unavailable';
+    /** Wraps the handler call, e.g. to mark an async context. */
+    readonly run?: <T>(call: () => Promise<T>) => Promise<T>;
+  }
+): Promise<BoundInvocation> {
+  const badArgs = validateShape(binding.declaration.input, payload);
+  if (badArgs.length > 0) {
+    return {
+      outcome: 'invalid-arguments',
+      errorCode: badArgs.map(describeViolation).join('; '),
+      result: undefined,
+    };
+  }
+
+  if (options.journal() === 'unavailable') {
+    return {
+      outcome: 'audit-unavailable',
+      errorCode: 'AUDIT_UNAVAILABLE',
+      result: undefined,
+    };
+  }
+
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve('timeout');
+    }, options.timeoutMs);
+  });
+  const run = options.run ?? (<T>(call: () => Promise<T>) => call());
+
+  try {
+    const call = run(() =>
+      binding.handler(payload, {
+        persona: options.caller,
+        signal: controller.signal,
+      })
+    );
+    const result = await Promise.race([call, timeout]);
+    if (result === 'timeout') {
+      call.catch(() => undefined);
+      return {
+        outcome: 'timeout',
+        errorCode: options.timeoutCode,
+        result: undefined,
+      };
     }
+    const badResult = validateShape(binding.declaration.output, result);
+    if (badResult.length > 0) {
+      return {
+        outcome: 'invalid-result',
+        errorCode: badResult.map(describeViolation).join('; '),
+        result: undefined,
+      };
+    }
+    return { outcome: 'served', errorCode: null, result };
+  } catch (error) {
+    return {
+      outcome: 'failed',
+      errorCode:
+        error instanceof WorkflowError ? error.code : options.failedCode,
+      result: undefined,
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -311,6 +372,22 @@ function hooksOf(event: RuntimeEvent): readonly Fired[] {
           event.team.name,
           'onTimeout',
           { team: event.team.name, member: event.member },
+        ]);
+      }
+      // ADR-050 D2.6: a member's failed attempt that the team's `retry:` will
+      // replay. `attempt` is the attempt that failed (from 1), as for a
+      // workflow; the last attempt, which nothing replays, fires nothing. The
+      // payload is names and a counter — never the error or any content.
+      if (event.willRetry) {
+        fired.push([
+          'team',
+          event.team.name,
+          'onRetry',
+          {
+            team: event.team.name,
+            member: event.member,
+            attempt: event.attempt,
+          },
         ]);
       }
       return fired;

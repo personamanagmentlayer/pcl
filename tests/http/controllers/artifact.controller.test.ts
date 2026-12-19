@@ -5,14 +5,29 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
-import * as artifactController from '../../../src/http/controllers/artifact.controller.js';
-import * as artifactService from '../../../src/http/services/artifact.service.js';
+import { createArtifactController } from '../../../src/http/controllers/artifact.controller.js';
+import type { ArtifactService } from '../../../src/http/services/artifact.service.js';
 import * as responseUtils from '../../../src/http/utils/response.js';
 import { mockResponse, partialUser, testUser } from '../../helpers/http';
 import { ArtifactType } from '../../../src/registry/interfaces';
 
 // Mock dependencies
-vi.mock('../../../src/http/services/artifact.service.js');
+// The controller is built over an injected service (ADR-056): a mock of it.
+const artifactService = {
+  createArtifact: vi.fn(),
+  getArtifactById: vi.fn(),
+  updateArtifact: vi.fn(),
+  deleteArtifact: vi.fn(),
+  listArtifacts: vi.fn(),
+  starArtifact: vi.fn(),
+  unstarArtifact: vi.fn(),
+  trackDownload: vi.fn(),
+  readableArtifact: vi.fn(),
+  registryFor: vi.fn(),
+} satisfies Record<keyof ArtifactService, unknown>;
+const artifactController = createArtifactController(
+  artifactService as unknown as ArtifactService
+);
 vi.mock('../../../src/http/utils/response.js');
 
 describe('Artifact Controller', () => {
@@ -106,11 +121,12 @@ describe('Artifact Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.createArtifact).not.toHaveBeenCalled();
       expect(mockNext).not.toHaveBeenCalled();
     });
@@ -379,11 +395,12 @@ describe('Artifact Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.updateArtifact).not.toHaveBeenCalled();
     });
 
@@ -491,11 +508,12 @@ describe('Artifact Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
-      expect(jsonMock).toHaveBeenCalledWith({
-        success: false,
-        error: 'Authentication required',
-      });
+      // The response helpers are mocked here: the problem document they send
+      // is asserted in tests/http/utils/response.test.ts.
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.deleteArtifact).not.toHaveBeenCalled();
     });
 
@@ -715,7 +733,10 @@ describe('Artifact Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.starArtifact).not.toHaveBeenCalled();
     });
 
@@ -805,7 +826,10 @@ describe('Artifact Controller', () => {
         mockNext
       );
 
-      expect(statusMock).toHaveBeenCalledWith(401);
+      expect(responseUtils.sendUnauthorized).toHaveBeenCalledWith(
+        mockedResponse,
+        'Authentication required'
+      );
       expect(artifactService.unstarArtifact).not.toHaveBeenCalled();
     });
 

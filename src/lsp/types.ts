@@ -46,8 +46,14 @@ export interface DocumentInfo {
  * LSP server configuration
  */
 export interface ServerConfig {
-  /** Enable trace logging */
-  trace?: boolean;
+  /**
+   * `pcl.trace.server`, as the client forwards it (`off` | `messages` |
+   * `verbose`) — not whether tracing is on, but how much of it. Gates the
+   * server's own extra startup/diagnostics detail logs; the LSP protocol
+   * trace itself is `vscode-languageclient`'s own concern, driven by the
+   * same setting through its built-in `<clientId>.trace.server` mechanism.
+   */
+  trace?: 'off' | 'messages' | 'verbose';
   /** Maximum number of cached documents */
   maxCachedDocuments?: number;
   /** Debounce time for diagnostics (ms) */

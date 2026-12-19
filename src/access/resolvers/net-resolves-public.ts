@@ -96,6 +96,10 @@ export const NON_PUBLIC_IPV6: readonly Cidr[] = cidrs([
   '2001:10::/28',
   '3fff::/20',
   'fc00::/7',
+  // Local-use NAT64 (RFC 8215): a site-chosen /48 whose IPv4 sits at a place
+  // RFC 6052 sets by the prefix length a site picked, never at bytes 12-15.
+  // Judged by its own range, never by the IPv4 it would embed (ADR-066 N17).
+  '64:ff9b:1::/48',
   'fe80::/10',
   'fec0::/10',
   'ff00::/8',
@@ -106,7 +110,6 @@ const EMBEDDING_IPV4: readonly { readonly cidr: Cidr; readonly at: number }[] =
   [
     { cidr: parseCidr('::/96')!, at: 12 },
     { cidr: parseCidr('64:ff9b::/96')!, at: 12 },
-    { cidr: parseCidr('64:ff9b:1::/48')!, at: 12 },
     { cidr: parseCidr('2002::/16')!, at: 2 },
   ];
 

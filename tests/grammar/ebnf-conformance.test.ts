@@ -253,6 +253,14 @@ const MAY_NARROW: ReadonlySet<string> = new Set([
   // a form the grammar narrows; one of another enum, an unknown parameter or
   // a bound argument naming none is content the analyzer decides.
   'E_SEMANTIC_153',
+  // ADR-044: a slot without a bound is a form the grammar leaves out; a
+  // shape outside Name/Identifier or a bound outside 1..64 is content the
+  // analyzer decides on the AST.
+  'E_SEMANTIC_156',
+  // ADR-054 D6: an action written as a call, `notify()`, is a form the
+  // grammar leaves out; a name that is no capability, or a capability whose
+  // input is not the transition payload, is content the analyzer decides.
+  'E_SEMANTIC_182',
 ]);
 
 interface Verdict {
@@ -454,12 +462,35 @@ describe('pcl.ebnf recognizes what the parser and the analyzer accept', () => {
 const PERSONAS = 'persona A { intent: "a" }\npersona B { intent: "b" }\n';
 
 /** Forms the language accepts, one construct each. */
+/** A state machine whose `on_transition` entry is `${action}` (ADR-054). */
+const machineWith = (action: string): string =>
+  'persona Author { intent: "write" capabilities: [notify] }\n' +
+  'capability notify { input { machine: String, from: String, to: String, outcome: String } output { sent: Bool } }\n' +
+  'state_machine M {\n initial: A\n final: [B]\n states { A { run: Author } B }\n' +
+  ` transitions { A -> B }\n on_transition { ${action} } }`;
+
 const ACCEPTED: readonly (readonly [string, string])[] = [
+  // ADR-054: a state machine — outcomes, a bound, an action named.
+  [
+    'a state machine',
+    'persona Author { intent: "write" capabilities: [notify] }\npersona Reviewer { intent: "review" }\n' +
+      'capability notify { input { machine: String, from: String, to: String, outcome: String } output { sent: Bool } }\n' +
+      'state_machine Review {\n initial: Draft\n final: [Done, Rejected]\n max_transitions: 6\n' +
+      ' states { Draft { run: Author } Check { run: Reviewer, outcomes: [ok, redo, no] } Done Rejected }\n' +
+      ' transitions { Draft -> Check  Check -> Done on ok  Check -> Draft on redo  Check -> Rejected on [no] }\n' +
+      ' on_transition { Draft -> Check: notify } }',
+  ],
+  ['a state machine action named', machineWith('A -> B: notify')],
   // ADR-043: a parameter, read in a template, bound to a fn argument, bound
   // by a step, fixed by a descendant.
   [
     'persona parameters',
     'enum Lang { Ts = "TypeScript", Py = "Python" }\nenum Region { Eu = "eu", Us = "us" }\npersona R {\n param language: Lang = Lang.Ts\n param region: Region\n intent: `Review ${language} code`\n fn search(q: String, region: Region = region) -> { hits: Array<String> } }\npersona Py extends R { const language = Lang.Py }\nworkflow W { input: { language: Lang }\n steps: R(language: input.language, region: Region.Eu) }',
+  ],
+  // ADR-044: a template's slots, read in its intent and a descendant's.
+  [
+    'template slots',
+    'persona Concierge {\n slot customer: Name(max: 48)\n slot tenant: Identifier(max: 16)\n intent: `Assist ${customer} of ${tenant}`\n}\npersona Child extends Concierge { intent: `Hello ${customer}` }',
   ],
   ['triple-quoted string', 'persona Z { intent: """multi\nline""" }'],
   ['single quotes', "persona Z { intent: 'single' }"],
@@ -557,12 +588,32 @@ const ACCEPTED: readonly (readonly [string, string])[] = [
     `${PERSONAS}team T { members: [A, B]\n delegate { billing: A, "tech support": B } }`,
   ],
   [
+    'team retry',
+    `${PERSONAS}team T { members: [A, B]\n quorum: 1/2\n retry: 2 }`,
+  ],
+  [
+    'team retry configuration',
+    `${PERSONAS}team T { members: [A, B]\n retry: { count: 3, delay: 500ms, backoff: exponential, maxDelay: 5s, jitter: true } }`,
+  ],
+  [
     'merge with arguments',
     `${PERSONAS}team T { members: [A, B]\n merge: debate(rounds: 3) }`,
   ],
   [
     'router',
     `${PERSONAS}router R { rules: [ { topic: "x", tags: ["a", "b"], route: A } ] fallback: B }`,
+  ],
+  [
+    'experiment (ADR-067 D6)',
+    `${PERSONAS}experiment E {\n assign_by: caller\n seed: "2026-12"\n arms { x: A 87.5%  y: B 12.5% }\n}`,
+  ],
+  [
+    'experiment with a constant seed, targeted by a router and route(E)',
+    `${PERSONAS}const Seed = "s"\nexperiment E { assign_by: caller; seed: Seed; arms { x: A 50%, y: B 50% } }\nrouter R { rules: [ { topic: "x", route: E } ] fallback: A }\nworkflow W { steps: route(E) -> route(R) }`,
+  ],
+  [
+    'experiment used as an ordinary name',
+    `persona experiment { intent: "a name, not a declaration" }`,
   ],
   [
     'workflow operators',
@@ -625,6 +676,13 @@ persona R {
 
 /** Forms the parser reads and the analyzer refuses, with the code it gives. */
 const REFUSED: readonly (readonly [string, string, string])[] = [
+  // ADR-054 D6: an action names a capability; the call is code in a file.
+  ['a state machine action called', machineWith('A -> B: notify()'), 'E_SEMANTIC_182'],
+  [
+    'a state machine action called with arguments',
+    machineWith('A -> B: notify("x", 1)'),
+    'E_SEMANTIC_182',
+  ],
   ['if statement', 'if (a) { b() }', 'E_SEMANTIC_063'],
   ['try/catch', 'try { a() } catch (e) { b() }', 'E_SEMANTIC_063'],
   ['let', 'let x = 1', 'E_SEMANTIC_063'],
@@ -840,6 +898,50 @@ const UNPARSED: readonly (readonly [string, string])[] = [
   [
     'a param typed with a literal union (E_SEMANTIC_149)',
     'persona P { param a: "x" | "y"\n intent: "p" }',
+  ],
+  // ADR-044 D1, D2: one name, one shape, one bound, in a persona body.
+  [
+    'a slot in a team body (E_SEMANTIC_154)',
+    `${PERSONAS}team T { slot x: Name(max: 4)\n members: [A] }`,
+  ],
+  [
+    'a slot in a workflow body (E_SEMANTIC_154)',
+    `${PERSONAS}workflow W { slot x: Name(max: 4)\n steps: A }`,
+  ],
+  [
+    'a slot in a skill body (E_SEMANTIC_154)',
+    'skill S { slot x: Name(max: 4)\n instructions: "x" }',
+  ],
+  [
+    'a slot in an interface body (E_SEMANTIC_154)',
+    'interface I { slot x: Name(max: 4) }',
+  ],
+  [
+    'a slot in a router body (E_SEMANTIC_154)',
+    `${PERSONAS}router R { slot x: Name(max: 4)\n rules: [ { topic: "x", route: A } ] fallback: B }`,
+  ],
+  ['a slot at the top of a file (E_SEMANTIC_154)', 'slot x: Name(max: 4)'],
+  ['a slot in a module (E_SEMANTIC_154)', 'module M { slot x: Name(max: 4) }'],
+  [
+    'several slots in one member (E_SEMANTIC_154)',
+    'persona P { slot a, b: Name(max: 4)\n intent: `${a}` }',
+  ],
+  ['a slot with no shape (E_SEMANTIC_154)', 'persona P { slot a\n intent: "p" }'],
+  [
+    'a slot with a default (E_SEMANTIC_154)',
+    'persona P { slot a: Name(max: 4) = "Acme"\n intent: `${a}` }',
+  ],
+  [
+    'a slot named by a reserved word (E_SEMANTIC_154)',
+    'persona P { slot team: Name(max: 4)\n intent: "p" }',
+  ],
+  [
+    'override slot (E_SEMANTIC_154)',
+    'persona P { override slot a: Name(max: 4)\n intent: `${a}` }',
+  ],
+  [
+    'a slot bound under another key (E_SEMANTIC_156)',
+    'persona P { slot a: Name(len: 4)\n intent: `${a}` }',
   ],
   // ADR-042 D7: a substitution holds one name and is closed.
   ['two names in one ${…}', 'persona Z { intent: `a ${b c} d` }'],

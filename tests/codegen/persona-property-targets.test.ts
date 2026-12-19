@@ -65,7 +65,7 @@ const ROWS: readonly Row[] = [
   {
     label: 'tone',
     body: 'tone: socratic',
-    prompt: 'Tone: socratic',
+    prompt: 'Your communication tone should be: socratic',
     typescript: ["tone: 'socratic' as const,"],
     markdown: '**Tone:** socratic',
     document: ['tone', 'socratic'],
@@ -73,7 +73,8 @@ const ROWS: readonly Row[] = [
   {
     label: 'depth',
     body: 'depth: exhaustive',
-    prompt: 'Depth: exhaustive',
+    prompt:
+      'Provide exhaustive analysis covering all aspects and implications.',
     typescript: ["depth: 'exhaustive' as const,"],
     markdown: '| Depth | `exhaustive` |',
     document: ['depth', 'exhaustive'],
@@ -81,7 +82,7 @@ const ROWS: readonly Row[] = [
   {
     label: 'verbosity',
     body: 'verbosity: verbose',
-    prompt: 'Verbosity: verbose',
+    prompt: 'Be thorough and elaborate in your responses.',
     typescript: ["verbosity: 'verbose' as const,"],
     markdown: '| Verbosity | `verbose` |',
     document: ['verbosity', 'verbose'],
@@ -449,25 +450,20 @@ describe('the compiled prompt asks for the format the executed one does', () => 
     return { provider, prompt: () => captured };
   }
 
-  it.each(['generic', 'claude', 'openai', 'gemini'] as const)(
-    '%s',
-    async (provider) => {
-      const program = checked(
-        'persona P {\n  intent: "Review patches"\n  output_format: mermaid\n}\n'
-      );
-      const { provider: host, prompt } = capturing();
-      const runtime = createRuntime();
-      runtime.setDefaultProvider(host);
-      runtime.load(program);
-      runtime.activate('P');
-      const sent = await runtime.send('P', 'hello');
-      if (!sent.ok) throw sent.error;
+  it('the compiled prompt is the executed one, the sentence included', async () => {
+    const program = checked(
+      'persona P {\n  intent: "Review patches"\n  output_format: mermaid\n}\n'
+    );
+    const { provider: host, prompt } = capturing();
+    const runtime = createRuntime();
+    runtime.setDefaultProvider(host);
+    runtime.load(program);
+    runtime.activate('P');
+    const sent = await runtime.send('P', 'hello');
+    if (!sent.ok) throw sent.error;
 
-      const sentence = 'Format your response as a Mermaid diagram.';
-      expect(prompt()).toContain(sentence);
-      expect(generate(program, { target: 'prompt', provider })).toContain(
-        sentence
-      );
-    }
-  );
+    const sentence = 'Format your response as a Mermaid diagram.';
+    expect(prompt()).toContain(sentence);
+    expect(generate(program, { target: 'prompt' })).toBe(prompt());
+  });
 });

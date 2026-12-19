@@ -3,6 +3,9 @@
  * PCL — PERSONA CONTROL LANGUAGE
  * CLI Registry Info Command
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * With `--format json|yaml` stdout carries one document — the artefact and
+ * its recorded versions — and nothing else; errors go to stderr.
  */
 
 import { createRegistry } from '../../config/registry';
@@ -13,6 +16,7 @@ import {
   type CliOutputFormat,
 } from '../../utils/output';
 import { chalk } from '../../utils/colors';
+import { lookupArtifact } from './lookup';
 
 export interface InfoOptions {
   backend?: string;
@@ -31,77 +35,75 @@ export async function infoCommand(
   const { backend, version, format = 'pretty', showSource = false } = options;
 
   try {
-    // Connect to registry
     const registry = await createRegistry(backend);
 
-    // Try to find artifact by ID first
-    console.log(`Looking up artifact: ${idOrSlug}`);
-    let result = await registry.read(idOrSlug);
-
-    // If not found, try by slug
-    if (!result.ok || !result.value) {
-      const findResult = await registry.find({
-        filter: { deleted: false },
-      });
-
-      if (findResult.ok) {
-        const artifact = findResult.value.find(
-          (a) => a.metadata.slug === idOrSlug || a.metadata.name === idOrSlug
-        );
-        result = artifact ? { ok: true as const, value: artifact } : result;
-      }
+    const found = await lookupArtifact(registry, idOrSlug, {
+      includeDeleted: true,
+    });
+    if (!found.ok) {
+      console.error(formatError(found.error.message));
+      process.exit(1);
     }
-
-    if (!result.ok || !result.value) {
+    if (found.value === null) {
       console.error(formatError(`Artifact not found: ${idOrSlug}`));
       process.exit(1);
     }
 
-    let artifact = result.value;
+    let artifact = found.value;
 
-    // Get specific version if requested
+    // A recorded version is shown with its own source, not the head's.
     if (version) {
       const versionResult = await registry.getVersion(artifact.id, version);
-
-      if (!versionResult.ok || !versionResult.value) {
+      if (!versionResult.ok) {
+        console.error(formatError(versionResult.error.message));
+        process.exit(1);
+      }
+      if (versionResult.value === null) {
         console.error(
           formatError(`Version not found: ${version} for artifact ${idOrSlug}`)
         );
         process.exit(1);
       }
+      artifact = {
+        ...artifact,
+        source: versionResult.value.source,
+        published: versionResult.value.published,
+        metadata: {
+          ...artifact.metadata,
+          version: versionResult.value.version,
+        },
+      };
+    }
 
-      // Get the artifact for this version
-      const versionData = versionResult.value;
-      const artifactResult = await registry.find({
-        filter: { deleted: false },
-      });
-      if (!artifactResult.ok || !artifactResult.value) {
-        console.error(formatError('Failed to get artifacts'));
-        if (!artifactResult.ok) {
-          console.error(artifactResult.error.message);
-        }
-        process.exit(1);
-      }
-      const foundArtifact = artifactResult.value.find(
-        (a) => a.id === versionData.artifactId
+    const versionsResult = await registry.listVersions(artifact.id);
+    if (!versionsResult.ok) {
+      console.error(formatError(versionsResult.error.message));
+      process.exit(1);
+    }
+    const versions = versionsResult.value;
+
+    if (format === 'json' || format === 'yaml') {
+      console.log(
+        formatOutput(
+          {
+            ...artifact,
+            versions: versions.map((v) => ({
+              version: v.version,
+              published: v.published,
+              yanked: v.yanked,
+              ...(v.yankedAt !== undefined && { yankedAt: v.yankedAt }),
+              ...(v.yankReason !== undefined && { yankReason: v.yankReason }),
+              createdAt: v.createdAt,
+            })),
+          },
+          format
+        )
       );
-      if (!foundArtifact) {
-        console.error(formatError('Artifact not found for version'));
-        process.exit(1);
-      }
-      artifact = foundArtifact;
+      return;
     }
 
-    // Display artifact details based on format
-    if (format === 'json') {
-      console.log(formatOutput(artifact, 'json'));
-    } else if (format === 'yaml') {
-      console.log(formatOutput(artifact, 'yaml'));
-    } else {
-      console.log(formatArtifactDetails(artifact));
-    }
+    console.log(formatArtifactDetails(artifact));
 
-    // Show source code if requested
     if (showSource) {
       console.log('\n' + chalk.bold('Source Code:'));
       console.log(chalk.dim('─'.repeat(80)));
@@ -109,22 +111,22 @@ export async function infoCommand(
       console.log(chalk.dim('─'.repeat(80)));
     }
 
-    // Show version history
-    const versionsResult = await registry.listVersions(artifact.id);
-    if (versionsResult.ok && versionsResult.value.length > 1) {
+    if (versions.length > 0) {
       console.log('\n' + chalk.bold('Version History:'));
-      for (const ver of versionsResult.value) {
+      for (const ver of versions) {
         const isCurrent = ver.version === artifact.metadata.version;
         const prefix = isCurrent ? chalk.green('● ') : chalk.dim('○ ');
         const date = new Date(ver.createdAt).toLocaleString();
+        const yanked = ver.yanked
+          ? chalk.yellow(
+              ` (yanked${ver.yankReason ? `: ${ver.yankReason}` : ''})`
+            )
+          : '';
         console.log(
-          `${prefix}${ver.version} - ${date}${isCurrent ? chalk.green(' (current)') : ''}`
+          `${prefix}${ver.version} - ${date}${isCurrent ? chalk.green(' (current)') : ''}${yanked}`
         );
       }
     }
-
-    // Close registry connection
-    // await registry.close(); // Not needed - auto-closes on process exit
   } catch (error) {
     console.error(
       formatError(

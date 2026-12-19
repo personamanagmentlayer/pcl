@@ -1,19 +1,171 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * PCL Registry - Elasticsearch Integration
- * Phase 1.2C: Advanced Search with Full-Text, Fuzzy Matching, and Analytics
+ * PCL Registry - Elasticsearch search engine (ADR-061)
  * ═══════════════════════════════════════════════════════════════════════════════
+ *
+ * The `ISearchEngine` `RegistryManager` keeps in step with every committed
+ * write and answers `search()` from. The index is a copy, never the authority.
+ *
+ * **Mapping v2.** The index is created with the mapping below, stamped
+ * `_meta.pcl_mapping_version: 2`. Before its first read or write, the engine
+ * reads the mapping of an existing index and refuses to use one that is not
+ * stamped v2: an index on the earlier mapping lacks `published`, `deleted`
+ * and the access list, so it could neither filter what a principal may read
+ * nor hide what was deleted. There is no in-place migration — delete the
+ * index and re-index (ADR-061).
+ *
+ * **Files (ADR-067 D12).** An artefact's `files` travel inside `artifact`,
+ * the copy each hit returns, which the mapping declares `enabled: false`:
+ * stored, never indexed, so no search matches a table's text. No top-level
+ * field is added for them — the strict v2 mapping would refuse every document
+ * carrying one, and a field there would be searched — so the mapping stays v2
+ * and no existing index needs re-indexing.
+ *
+ * Every operation answers with a `Result`; nothing rejects and nothing is
+ * logged. A missing `@elastic/elasticsearch` is `OPTIONAL_DEPENDENCY_MISSING`.
  */
 
-import { Client } from '@elastic/elasticsearch';
+import type { Client } from '@elastic/elasticsearch';
+import type { PCLError, Result } from '../../types';
+import { Err, ErrorCode, Ok } from '../../types';
+import type {
+  Artifact,
+  ISearchEngine,
+  QueryFilter,
+  QuerySort,
+  SearchCriteria,
+  SearchResult,
+} from '../interfaces';
+import {
+  OptionalDependencyError,
+  loadOptionalDependency,
+} from '../optional-dependency';
 
 // Derived from the constructor rather than imported: @elastic/elasticsearch
 // exports ClientOptions from its CommonJS entry point but not from its ESM one,
 // and this project resolves modules as a bundler would, so the named import
-// fails. Deriving the type works with either entry and survives upstream
-// reshuffling of the exports map.
+// fails. A type only: the package is an optional peer dependency, loaded on
+// first use, never at module load.
 type ClientOptions = ConstructorParameters<typeof Client>[0];
-import type { SearchBackend, SearchOptions, SearchResult } from '../interfaces';
+
+const FEATURE = 'The Elasticsearch registry search (ElasticsearchBackend)';
+
+/** The mapping version this engine writes and the only one it reads. */
+const MAPPING_VERSION = 2;
+
+/**
+ * Elasticsearch's `index.max_result_window` default: `from + size` beyond it
+ * is refused by the cluster, so it is refused here first, with a reason.
+ */
+const MAX_RESULT_WINDOW = 10_000;
+
+type SearchField = NonNullable<SearchCriteria['fields']>[number];
+
+/** What a search without `fields` matches — everything but the source. */
+const DEFAULT_SEARCH_FIELDS: readonly SearchField[] = [
+  'name',
+  'description',
+  'tags',
+  'skills',
+];
+
+/** The indexed field a search field is matched on, and its boost. */
+const QUERY_FIELDS: Readonly<Record<SearchField, string>> = {
+  name: 'name^3',
+  description: 'description',
+  tags: 'tags.text^2',
+  skills: 'skills.text',
+  source: 'source',
+};
+
+/** The indexed field a highlight comes back under, per search field. */
+const HIGHLIGHT_FIELDS: Readonly<Record<SearchField, string>> = {
+  name: 'name',
+  description: 'description',
+  tags: 'tags.text',
+  skills: 'skills.text',
+  source: 'source',
+};
+
+const SORT_FIELDS: Readonly<Record<QuerySort['field'], string>> = {
+  name: 'name.keyword',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+  downloads: 'downloads',
+  stars: 'stars',
+  views: 'views',
+};
+
+const keywordWithText = {
+  type: 'keyword',
+  fields: {
+    text: {
+      type: 'text',
+      analyzer: 'pcl_analyzer',
+      search_analyzer: 'pcl_search',
+    },
+  },
+} as const;
+
+/** The v2 index definition (ADR-061). */
+const INDEX_DEFINITION = {
+  settings: {
+    analysis: {
+      analyzer: {
+        pcl_analyzer: {
+          type: 'custom',
+          tokenizer: 'standard',
+          filter: ['lowercase', 'asciifolding', 'pcl_edge_ngram'],
+        },
+        pcl_search: {
+          type: 'custom',
+          tokenizer: 'standard',
+          filter: ['lowercase', 'asciifolding'],
+        },
+      },
+      filter: {
+        pcl_edge_ngram: { type: 'edge_ngram', min_gram: 2, max_gram: 20 },
+      },
+    },
+  },
+  mappings: {
+    dynamic: 'strict',
+    _meta: { pcl_mapping_version: MAPPING_VERSION },
+    properties: {
+      id: { type: 'keyword' },
+      type: { type: 'keyword' },
+      name: {
+        type: 'text',
+        analyzer: 'pcl_analyzer',
+        search_analyzer: 'pcl_search',
+        fields: { keyword: { type: 'keyword' } },
+      },
+      slug: { type: 'keyword' },
+      description: { type: 'text', analyzer: 'standard' },
+      version: { type: 'keyword' },
+      author: { type: 'keyword' },
+      organization: { type: 'keyword' },
+      tags: keywordWithText,
+      skills: keywordWithText,
+      source: { type: 'text', analyzer: 'standard' },
+      published: { type: 'boolean' },
+      deleted: { type: 'boolean' },
+      access: {
+        properties: {
+          owner: { type: 'keyword' },
+          editors: { type: 'keyword' },
+          viewers: { type: 'keyword' },
+        },
+      },
+      downloads: { type: 'long' },
+      stars: { type: 'long' },
+      views: { type: 'long' },
+      createdAt: { type: 'date' },
+      updatedAt: { type: 'date' },
+      artifact: { type: 'object', enabled: false },
+    },
+  },
+} as const;
 
 export interface ElasticsearchConfig {
   /** Elasticsearch node URL(s) */
@@ -29,499 +181,546 @@ export interface ElasticsearchConfig {
       };
   /** Index name for artifacts */
   indexName?: string;
-  /** Number of shards */
+  /** Number of shards of an index this engine creates */
   shards?: number;
-  /** Number of replicas */
+  /** Number of replicas of an index this engine creates */
   replicas?: number;
-  /** Enable search analytics */
-  analytics?: boolean;
 }
 
-export interface SearchAnalytics {
-  /** Total searches performed */
-  totalSearches: number;
-  /** Popular search queries */
-  popularQueries: Map<string, number>;
-  /** Average search latency (ms) */
-  avgLatency: number;
-  /** Search success rate (%) */
-  successRate: number;
+/** What is indexed for one artefact (mapping v2). */
+interface IndexedDocument {
+  id: string;
+  type: string;
+  name: string;
+  slug?: string;
+  description?: string;
+  version: string;
+  author?: string;
+  organization?: string;
+  tags: string[];
+  skills: string[];
+  source: string;
+  published: boolean;
+  deleted: boolean;
+  access?: { owner: string; editors: string[]; viewers: string[] };
+  downloads: number;
+  stars: number;
+  views: number;
+  createdAt: string;
+  updatedAt: string;
+  /** The artefact as written, returned with each hit. */
+  artifact: Record<string, unknown>;
+}
+
+/** Strips `user:password@` from any URL a driver message may quote. */
+function redact(text: string): string {
+  return text.replace(/(\/\/)[^/\s@]+@/g, '$1***@');
+}
+
+function failure(operation: string, cause: unknown): PCLError {
+  if (cause instanceof OptionalDependencyError) {
+    return { code: cause.code, message: cause.message, cause };
+  }
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return {
+    code: ErrorCode.REGISTRY_ERROR,
+    message: `Elasticsearch ${operation} failed: ${redact(reason)}`,
+    cause: cause instanceof Error ? cause : undefined,
+  };
+}
+
+function statusOf(error: unknown): number | undefined {
+  const meta = (error as { meta?: { statusCode?: unknown } } | null)?.meta;
+  return typeof meta?.statusCode === 'number' ? meta.statusCode : undefined;
+}
+
+function toDocument(artifact: Artifact): IndexedDocument {
+  const { metadata, stats } = artifact;
+  return {
+    id: artifact.id,
+    type: artifact.type,
+    name: metadata.name,
+    ...(metadata.slug !== undefined ? { slug: metadata.slug } : {}),
+    ...(metadata.description !== undefined
+      ? { description: metadata.description }
+      : {}),
+    version: metadata.version,
+    ...(metadata.author !== undefined ? { author: metadata.author } : {}),
+    ...(metadata.organization !== undefined
+      ? { organization: metadata.organization }
+      : {}),
+    tags: [...metadata.tags],
+    skills: [...(metadata.skills ?? [])],
+    source: artifact.source,
+    published: artifact.published,
+    deleted: artifact.deleted,
+    ...(artifact.access
+      ? {
+          access: {
+            owner: artifact.access.owner,
+            editors: [...artifact.access.editors],
+            viewers: [...artifact.access.viewers],
+          },
+        }
+      : {}),
+    downloads: stats.downloads,
+    stars: stats.stars,
+    views: stats.views,
+    createdAt: new Date(artifact.createdAt).toISOString(),
+    updatedAt: new Date(artifact.updatedAt).toISOString(),
+    artifact: JSON.parse(JSON.stringify(artifact)) as Record<string, unknown>,
+  };
+}
+
+/** The artefact a hit carries, with its dates revived. */
+function fromDocument(document: IndexedDocument): Artifact {
+  const raw = document.artifact as unknown as Artifact & {
+    stats: Artifact['stats'] & { lastAccessed?: string | Date };
+    approvals?: readonly (NonNullable<Artifact['approvals']>[number] & {
+      approvedAt: string | Date;
+    })[];
+  };
+  return {
+    ...raw,
+    createdAt: new Date(raw.createdAt),
+    updatedAt: new Date(raw.updatedAt),
+    stats: {
+      ...raw.stats,
+      ...(raw.stats.lastAccessed !== undefined
+        ? { lastAccessed: new Date(raw.stats.lastAccessed) }
+        : {}),
+    },
+    ...(raw.approvals
+      ? {
+          approvals: raw.approvals.map((approval) => ({
+            ...approval,
+            approvedAt: new Date(approval.approvedAt),
+          })),
+        }
+      : {}),
+  };
+}
+
+type Clause = Record<string, unknown>;
+
+/**
+ * The filter clauses of `filter`, or a refusal. `custom` is refused: the
+ * mapping is strict and carries no custom fields, so ignoring it would answer
+ * as though every artefact matched.
+ */
+function filterClauses(filter: QueryFilter | undefined): Result<Clause[]> {
+  if (!filter) return Ok([]);
+  if (filter.custom !== undefined && Object.keys(filter.custom).length > 0) {
+    return Err({
+      code: ErrorCode.VALIDATION_ERROR,
+      message:
+        'The Elasticsearch search cannot filter on custom fields: the index does not carry them.',
+    });
+  }
+  // A yank lives on a version record the index does not copy (ADR-065):
+  // ignoring the filter would answer with the yanked heads it was asked to
+  // leave out, and dropping them after the search would shorten the page.
+  if (filter.yanked !== undefined) {
+    return Err({
+      code: ErrorCode.VALIDATION_ERROR,
+      message:
+        'The Elasticsearch search cannot filter on yanked versions: the index does not carry them. Search the backend (no search engine) for that filter.',
+    });
+  }
+
+  const clauses: Clause[] = [];
+  if (filter.type !== undefined) {
+    const types = Array.isArray(filter.type) ? filter.type : [filter.type];
+    clauses.push({ terms: { type: types } });
+  }
+  if (filter.tags && filter.tags.length > 0) {
+    clauses.push({ terms: { tags: filter.tags } });
+  }
+  if (filter.skills && filter.skills.length > 0) {
+    clauses.push({ terms: { skills: filter.skills } });
+  }
+  if (filter.author !== undefined) {
+    clauses.push({ term: { author: filter.author } });
+  }
+  if (filter.organization !== undefined) {
+    clauses.push({ term: { organization: filter.organization } });
+  }
+  if (filter.published !== undefined) {
+    clauses.push({ term: { published: filter.published } });
+  }
+  if (filter.deleted !== undefined) {
+    clauses.push({ term: { deleted: filter.deleted } });
+  }
+  if (filter.readableBy !== undefined) {
+    const id = filter.readableBy;
+    clauses.push({
+      bool: {
+        should: [
+          {
+            bool: {
+              filter: [
+                { term: { published: true } },
+                { term: { deleted: false } },
+              ],
+            },
+          },
+          { term: { 'access.owner': id } },
+          { term: { 'access.editors': id } },
+          { term: { 'access.viewers': id } },
+        ],
+        minimum_should_match: 1,
+      },
+    });
+  }
+  return Ok(clauses);
 }
 
 /**
- * Elasticsearch-based search backend for advanced full-text search
+ * Elasticsearch-based search engine for the registry (ADR-061).
  *
- * Features:
- * - Full-text search with relevance scoring
- * - Fuzzy matching for typo tolerance
- * - Search result highlighting
- * - Faceted search (aggregations)
- * - Search analytics
- * - Auto-complete suggestions
+ * `initialize()` is optional: a host calls it to learn at startup that the
+ * index is usable; otherwise the first operation checks, once.
  */
-export class ElasticsearchBackend implements SearchBackend {
-  private readonly client: Client;
-  private readonly config: Required<ElasticsearchConfig>;
-  private analytics: SearchAnalytics;
+export class ElasticsearchBackend implements ISearchEngine {
+  private client: Client | null = null;
+  private loading: Promise<Client> | null = null;
+  private checked: Promise<Result<Client>> | null = null;
+  private readonly clientConfig: ClientOptions;
+  private readonly indexName: string;
+  private readonly shards: number;
+  private readonly replicas: number;
 
   constructor(config: ElasticsearchConfig = {}) {
-    this.config = {
-      nodes: config.nodes || 'http://localhost:9200',
-      auth: config.auth || undefined!,
-      indexName: config.indexName || 'pcl-artifacts',
-      shards: config.shards || 1,
-      replicas: config.replicas || 1,
-      analytics: config.analytics ?? true,
-    };
+    this.indexName = config.indexName || 'pcl-artifacts';
+    this.shards = config.shards || 1;
+    this.replicas = config.replicas ?? 1;
 
     const clientConfig: ClientOptions = {
-      node: this.config.nodes,
+      node: config.nodes || 'http://localhost:9200',
     };
-
-    if (this.config.auth) {
-      if ('apiKey' in this.config.auth) {
-        clientConfig.auth = { apiKey: this.config.auth.apiKey };
-      } else {
-        clientConfig.auth = {
-          username: this.config.auth.username,
-          password: this.config.auth.password,
-        };
-      }
+    if (config.auth) {
+      clientConfig.auth =
+        'apiKey' in config.auth
+          ? { apiKey: config.auth.apiKey }
+          : {
+              username: config.auth.username,
+              password: config.auth.password,
+            };
     }
+    this.clientConfig = clientConfig;
+  }
 
-    this.client = new Client(clientConfig);
-
-    this.analytics = {
-      totalSearches: 0,
-      popularQueries: new Map(),
-      avgLatency: 0,
-      successRate: 100,
-    };
+  /** Loads the driver and creates the client, on first use. */
+  private loadClient(): Promise<Client> {
+    if (this.client !== null) return Promise.resolve(this.client);
+    this.loading ??= loadOptionalDependency(
+      '@elastic/elasticsearch',
+      FEATURE,
+      () => import('@elastic/elasticsearch')
+    ).then(
+      (elastic) => {
+        this.client = new elastic.Client(this.clientConfig);
+        return this.client;
+      },
+      (error: unknown) => {
+        this.loading = null;
+        throw error;
+      }
+    );
+    return this.loading;
   }
 
   /**
-   * Initialize Elasticsearch index with mappings
+   * The client, once the index is known to be on mapping v2 — created with it
+   * when absent, refused when it carries any other. A failure is not
+   * remembered: the next call checks again.
    */
-  async initialize(): Promise<void> {
-    const indexExists = await this.client.indices.exists({
-      index: this.config.indexName,
+  private ready(): Promise<Result<Client>> {
+    this.checked ??= this.checkIndex().then((result) => {
+      if (!result.ok) this.checked = null;
+      return result;
     });
+    return this.checked;
+  }
 
-    if (!indexExists) {
-      // Elasticsearch client type overload mismatch - using any cast
-      await this.client.indices.create({
-        index: this.config.indexName,
-        body: {
+  private async checkIndex(): Promise<Result<Client>> {
+    let client: Client;
+    try {
+      client = await this.loadClient();
+    } catch (error) {
+      return Err(failure('client creation', error));
+    }
+
+    try {
+      const exists = await client.indices.exists({ index: this.indexName });
+      if (!exists) {
+        await client.indices.create({
+          index: this.indexName,
           settings: {
-            number_of_shards: this.config.shards,
-            number_of_replicas: this.config.replicas,
-            analysis: {
-              analyzer: {
-                pcl_analyzer: {
-                  type: 'custom',
-                  tokenizer: 'standard',
-                  filter: ['lowercase', 'asciifolding', 'pcl_edge_ngram'],
-                },
-              },
-              filter: {
-                pcl_edge_ngram: {
-                  type: 'edge_ngram',
-                  min_gram: 2,
-                  max_gram: 20,
-                },
-              },
-            },
+            ...INDEX_DEFINITION.settings,
+            number_of_shards: this.shards,
+            number_of_replicas: this.replicas,
           },
-          mappings: {
-            properties: {
-              name: {
-                type: 'text',
-                analyzer: 'pcl_analyzer',
-                fields: {
-                  keyword: { type: 'keyword' },
-                  suggest: {
-                    type: 'completion',
-                  },
-                },
-              },
-              description: {
-                type: 'text',
-                analyzer: 'standard',
-              },
-              version: {
-                type: 'keyword',
-              },
-              tags: {
-                type: 'keyword',
-              },
-              author: {
-                type: 'keyword',
-              },
-              kind: {
-                type: 'keyword',
-              },
-              downloads: {
-                type: 'long',
-              },
-              stars: {
-                type: 'long',
-              },
-              created: {
-                type: 'date',
-              },
-              updated: {
-                type: 'date',
-              },
-              metadata: {
-                type: 'object',
-                enabled: false,
-              },
-            },
-          },
-        },
-      } as any);
+          mappings: INDEX_DEFINITION.mappings,
+        } as unknown as Parameters<Client['indices']['create']>[0]);
+        return Ok(client);
+      }
+
+      const mappings = await client.indices.getMapping({
+        index: this.indexName,
+      });
+      const indices = Object.entries(mappings ?? {});
+      const stale = indices
+        .filter(
+          ([, definition]) =>
+            (definition?.mappings?._meta as { pcl_mapping_version?: unknown })
+              ?.pcl_mapping_version !== MAPPING_VERSION
+        )
+        .map(([name]) => name);
+      if (indices.length === 0 || stale.length > 0) {
+        return Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message:
+            `The Elasticsearch index "${this.indexName}" is not on registry ` +
+            `mapping v${MAPPING_VERSION}` +
+            (stale.length > 0 ? ` (${stale.join(', ')})` : '') +
+            `, and this engine does not migrate an index in place. Delete ` +
+            `the index, then re-index every artifact: the engine recreates ` +
+            `it with mapping v${MAPPING_VERSION} on its next operation.`,
+          details: { index: this.indexName, expected: MAPPING_VERSION },
+        });
+      }
+      return Ok(client);
+    } catch (error) {
+      return Err(failure(`check of index "${this.indexName}"`, error));
     }
   }
 
-  /**
-   * Index an artifact for searching
-   */
-  async index(id: string, document: Record<string, unknown>): Promise<void> {
-    await this.client.index({
-      index: this.config.indexName,
-      id,
-      document: {
-        ...document,
-        // Add name suggestion
-        name_suggest: document.name,
-      },
-      refresh: 'wait_for', // Make immediately searchable
-    });
+  /** Creates the index, or checks the existing one is on mapping v2. */
+  async initialize(): Promise<Result<void>> {
+    const ready = await this.ready();
+    return ready.ok ? Ok(undefined) : Err(ready.error);
+  }
+
+  async index(artifact: Artifact): Promise<Result<void>> {
+    const ready = await this.ready();
+    if (!ready.ok) return Err(ready.error);
+    try {
+      await ready.value.index({
+        index: this.indexName,
+        id: artifact.id,
+        document: toDocument(artifact),
+        refresh: 'wait_for',
+      });
+      return Ok(undefined);
+    } catch (error) {
+      return Err(failure(`indexing of artifact "${artifact.id}"`, error));
+    }
+  }
+
+  async update(artifact: Artifact): Promise<Result<void>> {
+    return this.index(artifact);
   }
 
   /**
-   * Search artifacts with advanced options
+   * Indexes `artifacts` in one bulk request. Any item the cluster refused
+   * fails the whole call, naming how many: a partial bulk reported as done
+   * would leave those artefacts unsearchable without anyone knowing.
    */
-  async search(
-    query: string,
-    options: SearchOptions = {}
-  ): Promise<SearchResult[]> {
-    const start = Date.now();
-
+  async indexBulk(artifacts: Artifact[]): Promise<Result<number>> {
+    if (artifacts.length === 0) return Ok(0);
+    const ready = await this.ready();
+    if (!ready.ok) return Err(ready.error);
     try {
-      const searchBody: any = {
-        query: this.buildQuery(query, options),
-        highlight: {
-          fields: {
-            name: {},
-            description: {},
+      const response = await ready.value.bulk({
+        refresh: 'wait_for',
+        operations: artifacts.flatMap((artifact) => [
+          { index: { _index: this.indexName, _id: artifact.id } },
+          toDocument(artifact),
+        ]),
+      });
+      const refused = (response.items ?? []).filter(
+        (item) => item.index?.error !== undefined && item.index?.error !== null
+      );
+      if (response.errors || refused.length > 0) {
+        return Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: `Elasticsearch refused ${refused.length} of ${artifacts.length} artifact(s) in a bulk index.`,
+          details: {
+            refused: refused.map((item) => item.index?._id),
           },
-          pre_tags: ['<mark>'],
-          post_tags: ['</mark>'],
-        },
-        from: options.offset || 0,
-        size: options.limit || 20,
+        });
+      }
+      return Ok(artifacts.length);
+    } catch (error) {
+      return Err(failure('bulk indexing', error));
+    }
+  }
+
+  /** Removes an artefact; one the index never held is already removed. */
+  async remove(id: string): Promise<Result<void>> {
+    const ready = await this.ready();
+    if (!ready.ok) return Err(ready.error);
+    try {
+      await ready.value.delete({
+        index: this.indexName,
+        id,
+        refresh: 'wait_for',
+      });
+      return Ok(undefined);
+    } catch (error) {
+      if (statusOf(error) === 404) return Ok(undefined);
+      return Err(failure(`removal of artifact "${id}"`, error));
+    }
+  }
+
+  async clear(): Promise<Result<void>> {
+    const ready = await this.ready();
+    if (!ready.ok) return Err(ready.error);
+    try {
+      await ready.value.deleteByQuery({
+        index: this.indexName,
+        query: { match_all: {} },
+        refresh: true,
+      });
+      return Ok(undefined);
+    } catch (error) {
+      return Err(failure('clear', error));
+    }
+  }
+
+  async search(criteria: SearchCriteria): Promise<Result<SearchResult[]>> {
+    const filters = filterClauses(criteria.filter);
+    if (!filters.ok) return Err(filters.error);
+
+    const from = criteria.pagination?.offset ?? 0;
+    const size = criteria.pagination?.limit ?? MAX_RESULT_WINDOW - from;
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(size) ||
+      from < 0 ||
+      size < 0 ||
+      from + size > MAX_RESULT_WINDOW
+    ) {
+      return Err({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: `An Elasticsearch search reads at most ${MAX_RESULT_WINDOW} results (offset + limit), as non-negative integers; got offset ${from}, limit ${size}.`,
+      });
+    }
+
+    const ready = await this.ready();
+    if (!ready.ok) return Err(ready.error);
+
+    const fields = criteria.fields ?? DEFAULT_SEARCH_FIELDS;
+    const text = criteria.query.trim();
+    const must: Clause[] =
+      text === ''
+        ? [{ match_all: {} }]
+        : [
+            {
+              multi_match: {
+                query: text,
+                fields: fields.map((field) => QUERY_FIELDS[field]),
+                operator: 'or',
+                ...(criteria.fuzzy
+                  ? { fuzziness: 'AUTO', prefix_length: 1 }
+                  : {}),
+              },
+            },
+          ];
+
+    const sort: Clause[] = criteria.sort
+      ? [{ [SORT_FIELDS[criteria.sort.field]]: criteria.sort.order }]
+      : [{ _score: 'desc' }];
+    sort.push({ id: 'asc' });
+
+    const request: Record<string, unknown> = {
+      index: this.indexName,
+      query: { bool: { must, filter: filters.value } },
+      sort,
+      from,
+      size,
+      track_total_hits: true,
+    };
+    if (criteria.highlight) {
+      request.highlight = {
+        fields: Object.fromEntries(
+          fields.map((field) => [HIGHLIGHT_FIELDS[field], {}])
+        ),
       };
-
-      // Add sorting
-      if (options.sortBy) {
-        searchBody.sort = this.buildSort(options.sortBy, options.sortOrder);
-      }
-
-      // Add facets/aggregations
-      if (options.facets) {
-        searchBody.aggs = this.buildAggregations(options.facets);
-      }
-
-      const response = await this.client.search({
-        index: this.config.indexName,
-        body: searchBody,
-      });
-
-      // Record analytics
-      if (this.config.analytics) {
-        this.recordSearch(
-          query,
-          Date.now() - start,
-          (response.hits.total as any) > 0
-        );
-      }
-
-      // Transform results
-      const results: SearchResult[] = response.hits.hits.map((hit: any) => ({
-        id: hit._id,
-        score: hit._score || 0,
-        artifact: hit._source,
-        highlights: hit.highlight
-          ? {
-              name: hit.highlight.name?.[0],
-              description: hit.highlight.description?.[0],
-            }
-          : undefined,
-      }));
-
-      return results;
-    } catch (error) {
-      console.error('Elasticsearch search error:', error);
-      if (this.config.analytics) {
-        this.recordSearch(query, Date.now() - start, false);
-      }
-      throw error;
     }
-  }
 
-  /**
-   * Get autocomplete suggestions
-   */
-  async suggest(prefix: string, limit: number = 10): Promise<string[]> {
+    let response: Awaited<ReturnType<Client['search']>>;
     try {
-      const response = await this.client.search({
-        index: this.config.indexName,
-        body: {
-          suggest: {
-            name_suggestion: {
-              prefix,
-              completion: {
-                field: 'name.suggest',
-                size: limit,
-                skip_duplicates: true,
-              },
-            },
-          },
-        },
-      } as any);
-
-      const suggestions = response.suggest?.name_suggestion?.[0]?.options || [];
-      return Array.isArray(suggestions)
-        ? suggestions.map((opt: any) => opt.text)
-        : [];
+      response = await ready.value.search<IndexedDocument>(
+        request as Parameters<Client['search']>[0]
+      );
     } catch (error) {
-      console.error('Elasticsearch suggest error:', error);
-      return [];
+      return Err(failure('search', error));
     }
-  }
 
-  /**
-   * Delete artifact from search index
-   */
-  async delete(id: string): Promise<void> {
-    await this.client.delete({
-      index: this.config.indexName,
-      id,
-      refresh: 'wait_for',
-    });
-  }
-
-  /**
-   * Clear all indexed artifacts
-   */
-  async clear(): Promise<void> {
-    await this.client.deleteByQuery({
-      index: this.config.indexName,
-      body: {
-        query: {
-          match_all: {},
-        },
-      },
-      refresh: true,
-    } as any);
-  }
-
-  /**
-   * Get search analytics
-   */
-  getAnalytics(): SearchAnalytics {
-    return {
-      ...this.analytics,
-      popularQueries: new Map(
-        Array.from(this.analytics.popularQueries.entries())
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 20)
-      ),
-    };
-  }
-
-  /**
-   * Reset search analytics
-   */
-  resetAnalytics(): void {
-    this.analytics = {
-      totalSearches: 0,
-      popularQueries: new Map(),
-      avgLatency: 0,
-      successRate: 100,
-    };
-  }
-
-  /**
-   * Build Elasticsearch query from search options
-   */
-  private buildQuery(query: string, options: SearchOptions): any {
-    const mustClauses: any[] = [];
-    const shouldClauses: any[] = [];
-    const filterClauses: any[] = [];
-
-    // Main text query with fuzzy matching
-    if (query) {
-      mustClauses.push({
-        multi_match: {
-          query,
-          fields: ['name^3', 'description', 'tags^2'],
-          fuzziness: options.fuzzy ? 'AUTO' : 0,
-          prefix_length: 2,
-          operator: 'or',
-        },
+    const hits = response.hits.hits;
+    const total =
+      typeof response.hits.total === 'number'
+        ? response.hits.total
+        : response.hits.total?.value;
+    if (
+      criteria.pagination === undefined &&
+      total !== undefined &&
+      total > hits.length
+    ) {
+      return Err({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: `The search matched ${total} artifacts and an unpaginated search returns at most ${MAX_RESULT_WINDOW}: paginate it.`,
       });
     }
 
-    // Filter by tags
-    if (options.tags && options.tags.length > 0) {
-      filterClauses.push({
-        terms: {
-          tags: options.tags,
-        },
-      });
-    }
-
-    // Filter by kind
-    if (options.kind) {
-      filterClauses.push({
-        term: {
-          kind: options.kind,
-        },
-      });
-    }
-
-    // Filter by author
-    if (options.author) {
-      filterClauses.push({
-        term: {
-          author: options.author,
-        },
-      });
-    }
-
-    // Boost by popularity (downloads, stars)
-    if (options.boostPopular) {
-      shouldClauses.push({
-        function_score: {
-          query: { match_all: {} },
-          functions: [
-            {
-              field_value_factor: {
-                field: 'downloads',
-                factor: 0.1,
-                modifier: 'log1p',
-                missing: 0,
-              },
-            },
-            {
-              field_value_factor: {
-                field: 'stars',
-                factor: 0.5,
-                modifier: 'log1p',
-                missing: 0,
-              },
-            },
-          ],
-          score_mode: 'sum',
-          boost_mode: 'multiply',
-        },
-      });
-    }
-
-    return {
-      bool: {
-        must: mustClauses.length > 0 ? mustClauses : [{ match_all: {} }],
-        should: shouldClauses,
-        filter: filterClauses,
-      },
-    };
-  }
-
-  /**
-   * Build sort clause
-   */
-  private buildSort(sortBy: string, sortOrder: 'asc' | 'desc' = 'desc'): any[] {
-    const validFields = [
-      'name',
-      'downloads',
-      'stars',
-      'created',
-      'updated',
-      '_score',
-    ];
-
-    if (!validFields.includes(sortBy)) {
-      return [{ _score: 'desc' }];
-    }
-
-    if (sortBy === 'name') {
-      return [{ 'name.keyword': sortOrder }];
-    }
-
-    return [{ [sortBy]: sortOrder }];
-  }
-
-  /**
-   * Build aggregations for faceted search
-   */
-  private buildAggregations(facets: string[]): any {
-    const aggs: any = {};
-
-    for (const facet of facets) {
-      if (facet === 'tags') {
-        aggs.tags = {
-          terms: {
-            field: 'tags',
-            size: 50,
-          },
-        };
-      } else if (facet === 'kind') {
-        aggs.kind = {
-          terms: {
-            field: 'kind',
-            size: 10,
-          },
-        };
-      } else if (facet === 'author') {
-        aggs.author = {
-          terms: {
-            field: 'author',
-            size: 20,
-          },
-        };
+    const results: SearchResult[] = [];
+    for (const hit of hits) {
+      const document = hit._source as IndexedDocument | undefined;
+      if (!document) {
+        return Err({
+          code: ErrorCode.REGISTRY_ERROR,
+          message: `Elasticsearch returned hit "${String(hit._id)}" without its document: the index does not store _source.`,
+        });
       }
+      const highlights = criteria.highlight
+        ? highlightsOf(hit.highlight, fields)
+        : undefined;
+      results.push({
+        id: document.id,
+        artifact: fromDocument(document),
+        score: hit._score ?? 0,
+        ...(highlights ? { highlights } : {}),
+      });
     }
-
-    return aggs;
+    return Ok(results);
   }
 
-  /**
-   * Record search for analytics
-   */
-  private recordSearch(query: string, latency: number, success: boolean): void {
-    this.analytics.totalSearches++;
-
-    // Track popular queries
-    const count = this.analytics.popularQueries.get(query) || 0;
-    this.analytics.popularQueries.set(query, count + 1);
-
-    // Update average latency
-    const total = this.analytics.totalSearches;
-    this.analytics.avgLatency =
-      (this.analytics.avgLatency * (total - 1) + latency) / total;
-
-    // Update success rate
-    const successCount = success ? 1 : 0;
-    this.analytics.successRate =
-      (this.analytics.successRate * (total - 1) + successCount * 100) / total;
+  /** Closes the client, if one was created. */
+  async close(): Promise<Result<void>> {
+    if (this.client === null) return Ok(undefined);
+    try {
+      await this.client.close();
+      this.client = null;
+      this.loading = null;
+      this.checked = null;
+      return Ok(undefined);
+    } catch (error) {
+      return Err(failure('close', error));
+    }
   }
+}
 
-  /**
-   * Close Elasticsearch connection
-   */
-  async close(): Promise<void> {
-    await this.client.close();
+function highlightsOf(
+  highlight: Record<string, string[]> | undefined,
+  fields: readonly SearchField[]
+): Record<string, string[]> | undefined {
+  if (!highlight) return undefined;
+  const found: Record<string, string[]> = {};
+  for (const field of fields) {
+    const fragments = highlight[HIGHLIGHT_FIELDS[field]];
+    if (fragments && fragments.length > 0) found[field] = fragments;
   }
+  return Object.keys(found).length > 0 ? found : undefined;
 }

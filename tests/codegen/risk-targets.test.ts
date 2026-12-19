@@ -180,7 +180,7 @@ describe('the one-way targets', () => {
       (s): s is AST.PersonaDeclaration =>
         s.kind === 'PersonaDeclaration' && s.id.name === 'Q'
     )!;
-    const prompt = generatePrompt(q, {}, collectGenerationContext(ast));
+    const prompt = generatePrompt(q, collectGenerationContext(ast));
     expect(prompt).not.toMatch(/risk|autonomous|nightly batch|partner/i);
   });
 });

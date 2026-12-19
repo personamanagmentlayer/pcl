@@ -238,7 +238,10 @@ describe('pcl run', () => {
     expect(() => selectProvider('openai', { ANTHROPIC_API_KEY: 'k' })).toThrow(
       'requires the OPENAI_API_KEY environment variable'
     );
-    expect(() => selectProvider('mistral', {})).toThrow('Unknown provider');
+    expect(() => selectProvider('watsonx', {})).toThrow('Unknown provider');
+    expect(() => selectProvider('mistral', {})).toThrow(
+      'requires the MISTRAL_API_KEY environment variable'
+    );
     expect(
       selectProvider(undefined, { ANTHROPIC_API_KEY: ' ', OPENAI_API_KEY: 'k' })
     ).toBe('openai');
@@ -347,7 +350,7 @@ describe('pcl run', () => {
         Critic: [{ content: 'approved' }],
       });
 
-      expect(await runCommand(file, { verifiers: config(0) }, d)).toBe(
+      expect(await runCommand(file, { verifiers: [config(0)] }, d)).toBe(
         RUN_EXIT.OK
       );
       expect(stdout).toEqual(['approved']);
@@ -358,7 +361,7 @@ describe('pcl run', () => {
       const file = write('gated.pcl', GATED);
       const d = deps({ Writer: [{ content: 'patch' }] });
 
-      expect(await runCommand(file, { verifiers: config(3) }, d)).toBe(
+      expect(await runCommand(file, { verifiers: [config(3)] }, d)).toBe(
         RUN_EXIT.FAILED
       );
       expect(stderr.join('\n')).toContain('(GATE_FAILED)');
@@ -379,9 +382,152 @@ describe('pcl run', () => {
     ])('rejects a configuration with %s', async (_, extra) => {
       const file = write('gated.pcl', GATED);
       expect(
-        await runCommand(file, { verifiers: config(0, extra) }, deps({}))
+        await runCommand(file, { verifiers: [config(0, extra)] }, deps({}))
       ).toBe(RUN_EXIT.USAGE);
       expect(stderr.join('\n')).toContain('Invalid verifier configuration');
+    });
+  });
+
+  describe('builtin verifiers (--verifiers <id>=builtin[:<args>])', () => {
+    const GATED_SECRETS = `${PERSONAS}workflow Gated {\n  gates { secrets: "output.no-secrets" }\n  steps: Writer -> gate(secrets) -> Critic\n}\n`;
+    const GATED_TOOLS = `${PERSONAS}workflow Gated {\n  gates { tools: "output.tool-allowlist" }\n  steps: Writer -> gate(tools)\n}\n`;
+
+    it('registers output.no-secrets with no configuration file', async () => {
+      const file = write('gated-secrets.pcl', GATED_SECRETS);
+      const d = deps({
+        Writer: [{ content: 'clean output' }],
+        Critic: [{ content: 'approved' }],
+      });
+
+      expect(
+        await runCommand(file, { verifiers: ['output.no-secrets=builtin'] }, d)
+      ).toBe(RUN_EXIT.OK);
+      expect(stdout).toEqual(['approved']);
+    }, 30_000);
+
+    it('fails the gate when the output carries a credential shape', async () => {
+      const file = write('gated-secrets.pcl', GATED_SECRETS);
+      const d = deps({
+        Writer: [
+          { content: 'sk-ant-abcdefghijklmnopqrstuvwxyz0123456789ABCD' },
+        ],
+      });
+
+      expect(
+        await runCommand(file, { verifiers: ['output.no-secrets=builtin'] }, d)
+      ).toBe(RUN_EXIT.FAILED);
+      expect(stderr.join('\n')).toContain('(GATE_FAILED)');
+    }, 30_000);
+
+    it('rejects output.no-secrets=builtin given an argument', async () => {
+      const file = write('gated-secrets.pcl', GATED_SECRETS);
+      expect(
+        await runCommand(
+          file,
+          { verifiers: ['output.no-secrets=builtin:x'] },
+          deps({})
+        )
+      ).toBe(RUN_EXIT.USAGE);
+      expect(stderr.join('\n')).toContain('takes no arguments');
+    });
+
+    it('registers output.tool-allowlist from a bare comma list (the allowlist)', async () => {
+      const file = write('gated-tools.pcl', GATED_TOOLS);
+      const d = deps({ Writer: [{ content: '[[tool:ReadFile]] done' }] });
+
+      expect(
+        await runCommand(
+          file,
+          { verifiers: ['output.tool-allowlist=builtin:ReadFile,WriteFile'] },
+          d
+        )
+      ).toBe(RUN_EXIT.OK);
+    }, 30_000);
+
+    it('fails output.tool-allowlist when the output announces a denied tool', async () => {
+      const file = write('gated-tools.pcl', GATED_TOOLS);
+      const d = deps({ Writer: [{ content: '[[tool:Deploy]] done' }] });
+
+      expect(
+        await runCommand(
+          file,
+          {
+            verifiers: [
+              'output.tool-allowlist=builtin:allow=ReadFile;deny=Deploy',
+            ],
+          },
+          d
+        )
+      ).toBe(RUN_EXIT.FAILED);
+      expect(stderr.join('\n')).toContain('(GATE_FAILED)');
+    }, 30_000);
+
+    it('rejects an unknown builtin id', async () => {
+      const file = write('gated-secrets.pcl', GATED_SECRETS);
+      expect(
+        await runCommand(
+          file,
+          { verifiers: ['typescript.test=builtin'] },
+          deps({})
+        )
+      ).toBe(RUN_EXIT.USAGE);
+      expect(stderr.join('\n')).toContain('is not a builtin verifier');
+    });
+
+    it('merges a builtin verifier with a JSON-configured one, across repeats', async () => {
+      const GATED_BOTH = `${PERSONAS}workflow Gated {\n  gates { secrets: "output.no-secrets"\n    tests: "node.check" }\n  steps: Writer -> gate(secrets, tests) -> Critic\n}\n`;
+      const file = write('gated-both.pcl', GATED_BOTH);
+      const configFile = write(
+        'verifiers.json',
+        JSON.stringify({
+          verifiers: [
+            {
+              id: 'node.check',
+              type: 'process',
+              command: process.execPath,
+              args: ['-e', 'process.exit(0)'],
+            },
+          ],
+        })
+      );
+      const d = deps({
+        Writer: [{ content: 'clean output' }],
+        Critic: [{ content: 'approved' }],
+      });
+
+      expect(
+        await runCommand(
+          file,
+          { verifiers: ['output.no-secrets=builtin', configFile] },
+          d
+        )
+      ).toBe(RUN_EXIT.OK);
+    }, 30_000);
+
+    it('refuses two sources that register the same verifier id', async () => {
+      const file = write('gated-secrets.pcl', GATED_SECRETS);
+      const configFile = write(
+        'verifiers-conflict.json',
+        JSON.stringify({
+          verifiers: [
+            {
+              id: 'output.no-secrets',
+              type: 'process',
+              command: process.execPath,
+              args: ['-e', 'process.exit(0)'],
+            },
+          ],
+        })
+      );
+
+      expect(
+        await runCommand(
+          file,
+          { verifiers: ['output.no-secrets=builtin', configFile] },
+          deps({})
+        )
+      ).toBe(RUN_EXIT.USAGE);
+      expect(stderr.join('\n')).toContain('already registered');
     });
   });
 
@@ -457,7 +603,7 @@ describe('pcl run', () => {
     );
 
     expect(
-      await runCommand(file, { verifiers: configFile, input: 'x' }, deps({}))
+      await runCommand(file, { verifiers: [configFile], input: 'x' }, deps({}))
     ).toBe(RUN_EXIT.OK);
   }, 30_000);
 });

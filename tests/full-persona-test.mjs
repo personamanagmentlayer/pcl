@@ -30,3 +30,7 @@ if (result.ok) {
   console.log('Errors:');
   result.error.forEach((err) => console.log(`  - ${err.message}`));
 }
+
+// No exit path previously reported failure: `scripts/run-all-tests.mjs`
+// read this script's exit code to decide pass/fail, and it was always 0.
+process.exit(result.ok ? 0 : 1);

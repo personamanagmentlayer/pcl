@@ -3,17 +3,21 @@
  * Tests full-text search, filtering, ranking, pagination, and suggestions
  */
 
-import {
-  searchArtifacts,
-  getSearchSuggestions,
-} from '../../../src/http/services/search.service';
-import { createArtifact } from '../../../src/http/services/artifact.service';
+import { createSearchService } from '../../../src/http/services/search.service';
+import { createArtifactService } from '../../../src/http/services/artifact.service';
+import { memoryRegistry } from '../helpers/registry';
 import type { SearchQuery } from '../../../src/http/schemas/search.schema';
 import { SearchQuerySchema } from '../../../src/http/schemas/search.schema';
 import type { CreateArtifactInput } from '../../../src/http/schemas/artifact.schema';
 import { TEST_USERNAME } from '../../helpers/http';
 import { present } from '../../helpers/ast';
 import { ArtifactType } from '../../../src/registry/interfaces';
+
+// The services of one server, over the registry it serves (ADR-056).
+const artifactService = createArtifactService(await memoryRegistry());
+const { createArtifact } = artifactService;
+const { searchArtifacts, getSearchSuggestions } =
+  createSearchService(artifactService);
 
 // ============================================================================
 // Test Data Helpers

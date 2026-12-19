@@ -141,8 +141,9 @@ persona EnterpriseIntegrationSpecialist requires(ContractFirst) {
   tags: ["integration", "enterprise", "contracts"]
 }
 
-// A reviewer for the escalation path below. `conflict:` in the team gives the
-// specialist the last word on a mapping; the reviewer still has to agree.
+// A reviewer for the escalation path below. In the team, `merge: dissent` with
+// `conflict:` makes the specialist's answer the team's, and appends what the
+// reviewer disagreed with — the specialist leads, the objection stays visible.
 persona IntegrationReviewer requires(ContractFirst) {
   metadata: {
     id: "persona://pcl/examples/integration-reviewer"
@@ -174,8 +175,7 @@ persona IntegrationReviewer requires(ContractFirst) {
 
 team IntegrationDesign {
   members: [EnterpriseIntegrationSpecialist, IntegrationReviewer]
-  primary: EnterpriseIntegrationSpecialist
-  merge: consensus
+  merge: dissent
   quorum: 2/2
   conflict: EnterpriseIntegrationSpecialist > IntegrationReviewer
   delegate {

@@ -21,11 +21,14 @@
  * @module @pcl/runtime/workflow/executor
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type * as AST from '../../ast';
+import { workflowChildExpressions } from '../../ast';
 import type { SessionConversation } from '../session/conversation';
 import {
   durationToMs,
   Err,
+  MAX_WORKFLOW_NESTING,
   Ok,
   type Result,
   WORKFLOW_ITERATION_LIMITS,
@@ -59,6 +62,7 @@ import {
   isFallbackEligible,
   isRetryable,
   isTerminal,
+  ImagesRefusedError,
   WorkflowCancelledError,
   WorkflowConfigurationError,
   WorkflowError,
@@ -66,13 +70,36 @@ import {
 } from './errors';
 import { ExpressionEvaluator } from './expression-evaluator';
 import { buildFailureReport } from './failure-report';
+import type { CheckpointJournal } from './checkpoint';
 import {
   overlayRequestMetadata,
   type RequestMetadata,
+  routerTargets,
   selectRoute,
   validateRequestMetadata,
 } from '../router';
+import { validateImages, type ImageInput } from '../providers/images';
 import type { RoutingDecision } from '../index';
+import type { ExperimentPlan } from '../../compose/experiment';
+import {
+  assignArm,
+  ExperimentCallerMissingError,
+  experimentTargets,
+} from '../experiment';
+import { currentCaller } from '../caller';
+
+function routerTargetsOf(
+  router: AST.RouterDeclaration | undefined
+): string[] {
+  return router === undefined ? [] : routerTargets(router);
+}
+
+/** The arm a `route` step's caller was assigned to (ADR-067 D6). */
+interface StepExperiment {
+  readonly experiment: string;
+  readonly arm: string;
+  readonly target: string;
+}
 import {
   appendText,
   compareText,
@@ -123,6 +150,15 @@ export interface WorkflowParameters {
    * step (`WorkflowInputRefusedError`).
    */
   checkInput(key: string, input: unknown): void;
+  /**
+   * Refuses a result the workflow does not declare as its `output:`, after
+   * its last step and before it is reported completed
+   * (`WorkflowOutputRefusedError`). `workflow` is the declaration the run
+   * executes — the one handed to `execute`, or a composed one as the run's
+   * `workflows` map holds it — so the check is read by identity, never by a
+   * name another declaration could share.
+   */
+  checkOutput(workflow: AST.WorkflowDeclaration, output: unknown): void;
 }
 
 export interface WorkflowExecutorOptions {
@@ -163,12 +199,23 @@ export interface WorkflowExecutorOptions {
 export interface WorkflowRunOptions {
   /** Cancels the run. */
   readonly signal?: AbortSignal;
+  /**
+   * The authenticated caller of the run, handed to every capability handler
+   * a step reaches and to nothing else (ADR-066 R1). Read by
+   * `Runtime.runWorkflow`, which runs the whole run as that caller.
+   */
+  readonly caller?: string;
   /** Working directory handed to verifiers, e.g. a transaction worktree. */
   readonly workspace?: string;
   /** Workflows that `::` can compose by name. */
   readonly workflows?: ReadonlyMap<string, AST.WorkflowDeclaration>;
   /** Routers that `route(R)` steps dispatch through (ADR-019 D3). */
   readonly routers?: ReadonlyMap<string, AST.RouterDeclaration>;
+  /**
+   * Experiments a `route(E)` step — or a router's target — assigns through
+   * (ADR-067 D6), their targets keys.
+   */
+  readonly experiments?: ReadonlyMap<string, ExperimentPlan>;
   /**
    * The member each persona parameter takes for the whole run, by name
    * (ADR-043 D7): what a step does not bind itself. Each key must be a
@@ -189,6 +236,55 @@ export interface WorkflowRunOptions {
    * the same file record the same conversation whatever finished first.
    */
   readonly session?: SessionConversation;
+  /**
+   * Resolve only once every background branch `A ~> B` started has settled,
+   * as well as the foreground (default false: A's output is returned at once,
+   * which is what `~>` means).
+   *
+   * Either way a background branch stays bounded by the run — its `timeout:`
+   * and its cancellation apply to it until it settles, and a run that ends
+   * in failure cancels it — and its failure is an `error` event, never
+   * silent. A caller that is about to exit, or that
+   * accounts a run's cost and events per call (`pcl run`, `executeEntry`,
+   * `pcl eval`), sets it: a process that exits under a background branch
+   * would cut it short with no event, and a caller that stopped listening
+   * would not count what it spent.
+   */
+  readonly awaitBackground?: boolean;
+  /**
+   * The run's checkpoint (see `./checkpoint`): every step occurrence is
+   * recorded `started` before it runs and `completed` with its output after,
+   * and an occurrence the journal's resumed run completed with the same input
+   * returns its recorded output without running. The run takes the journal's
+   * run id. Absent, nothing is recorded.
+   */
+  readonly checkpoint?: CheckpointJournal;
+  /**
+   * Images the run is given (ADR-063, ADR-064): inline bytes, validated
+   * before step 1, and handed — like the request metadata, frozen for the
+   * run — to every model invocation the run makes on a persona or a team:
+   * each step, a `route(R)` target, the escalation persona, the fallback,
+   * the steps of a `::` workflow; or, when a workflow declares `images:
+   * [ … ]`, only to the heads it names (ADR-064 A1). Every persona and team
+   * member handed them must have a provider that declares vision, or the
+   * run is refused before step 1 (`ImagesRefusedError`): a step that
+   * answered about a picture it was never shown would not say so. Not
+   * remembered by any persona; recorded in a checkpoint by digest only.
+   */
+  readonly images?: readonly ImageInput[];
+}
+
+/**
+ * Where a step occurrence sits in a run, so two walks of the same workflow on
+ * the same input give it the same key. A scope is a sequence: its steps, and
+ * the child scopes it opens (a parallel branch, a choice branch, a `::`
+ * workflow, a background branch), take the next ordinal of its counter.
+ * Ordinals are allocated in textual order and never by how a branch ended,
+ * so a key does not depend on which branch finished first.
+ */
+interface StepScope {
+  readonly path: string;
+  next: number;
 }
 
 /**
@@ -201,8 +297,57 @@ export type StepKind = 'persona' | 'team' | 'gate' | 'route' | 'approval';
 /** Why a run is held at a step boundary. */
 export type PauseReason = 'pause' | 'breakpoint' | 'step';
 
-/** Maximum depth of workflows composed by name. */
-export const MAX_WORKFLOW_NESTING = 10;
+/**
+ * The workflow a step runs inside: the run's own, or one composed with `::`.
+ * Immutable — entering a composed workflow makes a new frame for the steps
+ * inside it, and leaving it restores nothing because nothing was overwritten.
+ */
+interface ExecutionFrame {
+  /** The workflow's declaration, as the run executes it. */
+  readonly workflow: AST.WorkflowDeclaration;
+  readonly policies: WorkflowPolicies;
+  /** Names of the workflows entered, outermost first. */
+  readonly stack: readonly string[];
+  /**
+   * The request metadata in force (ADR-019 D1, D2), resolved once when the
+   * workflow is entered and before its first step, and frozen: nothing a step
+   * does can write it. A workflow composed with `::` runs under the enclosing
+   * metadata, its own `request { }` filling only the fields nobody nearer
+   * declared.
+   */
+  readonly request: RequestMetadata;
+  /**
+   * The images this workflow was handed (ADR-064 A1): the run's for the
+   * run's own frame; for a composed one, the run's when the enclosing frame
+   * designates it, else none. Frozen like `request`.
+   */
+  readonly images: readonly ImageInput[];
+  /**
+   * Which of its invocations are handed {@link images}: the keys its
+   * `images: [ … ]` designates, or null — every one (ADR-064 D1).
+   */
+  readonly imageRecipients: ReadonlySet<string> | null;
+  /**
+   * Its cancellation scope: the run's, or the composed workflow's own, whose
+   * timeout aborts only it and whose parent's abort reaches it.
+   */
+  readonly controller: AbortController;
+  /** The enclosing workflow's frame; null for the run's own. */
+  readonly parent: ExecutionFrame | null;
+  /**
+   * Background branches (`~>`) started inside this workflow, or inside one
+   * it composes, not yet settled: its scope is released only once they have
+   * — the one mutable member, a set the branches remove themselves from.
+   */
+  readonly pending: Set<Promise<void>>;
+}
+
+/** Resolves once `pending` is empty, branches added meanwhile included. */
+async function settleAll(pending: ReadonlySet<Promise<void>>): Promise<void> {
+  while (pending.size > 0) {
+    await Promise.all(pending);
+  }
+}
 
 let runCounter = 0;
 
@@ -230,7 +375,6 @@ export class WorkflowExecutor {
   private readonly now: () => number;
 
   // Per-run context, set by execute().
-  private policies: WorkflowPolicies | null = null;
   private personas: Map<string, PersonaInstance> = new Map();
   private teams: Map<string, TeamInstance> = new Map();
   private workspace: string | undefined;
@@ -239,27 +383,41 @@ export class WorkflowExecutor {
   private stepSequence = 0;
   private workflows: ReadonlyMap<string, AST.WorkflowDeclaration> = new Map();
   private routers: ReadonlyMap<string, AST.RouterDeclaration> = new Map();
-  /** Names of the workflows being executed, outermost first. */
-  private workflowStack: string[] = [];
+  private experiments: ReadonlyMap<string, ExperimentPlan> = new Map();
   /**
-   * The request metadata in force, one entry per workflow on the stack
-   * (ADR-019 D1, D2). Each is resolved once, when its workflow is entered and
-   * before its first step, and frozen; nothing a step does can write it. A
-   * workflow composed with `::` runs under the enclosing run's metadata, with
-   * its own `request { }` filling only the fields nobody nearer declared.
+   * The workflow frame each branch of the run executes in (see
+   * {@link ExecutionFrame}). Carried by the asynchronous context rather than
+   * by fields of the executor: `(W1 :: A) || (W2 :: B)` runs two composed
+   * workflows at once, and `A ~> B` keeps B running after its workflow
+   * returned. With one shared "current workflow" — what this was until
+   * 2026-12-17 — the second branch to enter overwrote the first's policies,
+   * so W1's `gate(g)` was looked up in W2's gates block and refused as
+   * unregistered, and the first to leave restored the wrong frame for the
+   * rest of the run. A frame is immutable and each branch reads its own.
    */
-  private requestStack: RequestMetadata[] = [];
+  private readonly frames = new AsyncLocalStorage<ExecutionFrame>();
+  /** The run's own frame: what code outside any branch context reads. */
+  private rootFrame: ExecutionFrame | null = null;
   /**
-   * Cancellation scopes, outermost first: the run, then one per composed
-   * workflow (its timeout aborts only its own scope).
+   * Background branches of `A ~> B` not yet settled, across the run. Each
+   * never rejects: its failure is reported as an `error` event when it
+   * happens. Read by {@link backgroundSettled}, which the host awaits before
+   * it stops listening to the run.
    */
-  private controllers: AbortController[] = [];
+  private readonly background = new Set<Promise<void>>();
+  /** The scope each branch of the run records its steps in. */
+  private readonly scopes = new AsyncLocalStorage<StepScope>();
+  private rootScope: StepScope = { path: '', next: 0 };
+  /** The run's checkpoint, when it has one. */
+  private checkpoint: CheckpointJournal | null = null;
 
   /** See {@link WorkflowExecutorOptions.parameters}. */
   private readonly parameters: WorkflowParameters | undefined;
   /** The run's own input and arguments: what a step argument reads. */
   private runInput: unknown = undefined;
   private runArgs: Readonly<Record<string, unknown>> | undefined = undefined;
+  /** See {@link WorkflowRunOptions.images}. Empty for a run without any. */
+  private runImages: readonly ImageInput[] = [];
 
   constructor(options: WorkflowExecutorOptions = {}) {
     this.parameters = options.parameters;
@@ -284,7 +442,19 @@ export class WorkflowExecutor {
     teams: Map<string, TeamInstance>,
     options: WorkflowRunOptions = {}
   ): Promise<Result<unknown, Error>> {
-    const runId = `run-${this.now()}-${++runCounter}`;
+    // A background branch of the previous run reads this executor's run
+    // context — its personas, its state, its frame. Starting a new run under
+    // it would hand it the new run's: refused, with nothing reset.
+    if (this.background.size > 0) {
+      return Err(
+        new WorkflowConfigurationError(
+          `This executor still runs ${this.background.size} background branch(es) (~>) of its previous run: ` +
+            'await backgroundSettled(), or use one executor per run'
+        )
+      );
+    }
+    const runId =
+      options.checkpoint?.runId ?? `run-${this.now()}-${++runCounter}`;
     this.state = {
       id: runId,
       name: workflow.id.name,
@@ -301,20 +471,21 @@ export class WorkflowExecutor {
     this.teams = teams;
     this.runInput = input;
     this.runArgs = options.args;
+    this.runImages = options.images ?? [];
     this.session = options.session ?? null;
     this.workspace = options.workspace;
     this.stepSequence = 0;
     this.paused = null;
     this.stepping = false;
-    this.policies = null;
+    this.rootFrame = null;
     this.workflows = options.workflows ?? new Map();
     this.routers = options.routers ?? new Map();
-    this.workflowStack = [workflow.id.name];
-    this.requestStack = [];
+    this.experiments = options.experiments ?? new Map();
+    this.checkpoint = options.checkpoint ?? null;
+    const journal = this.checkpoint;
 
     const controller = new AbortController();
     this.abortController = controller;
-    this.controllers = [controller];
     const external = options.signal;
     const onExternalAbort = () => this.abort();
     if (external?.aborted) {
@@ -328,7 +499,6 @@ export class WorkflowExecutor {
     try {
       this.throwIfAborted();
       const policies = resolveWorkflowPolicies(workflow);
-      this.policies = policies;
 
       // ADR-019 D1/D2: the caller's metadata are checked, overlaid on the
       // file's defaults and frozen **before** anything runs. A bad value is
@@ -340,18 +510,70 @@ export class WorkflowExecutor {
         ),
         policies.request
       );
-      this.requestStack = [request];
       this.state = { ...this.state, request };
+      // Composition is tracked by the key a workflow is loaded under, never
+      // by its bare name: `A::W` and `B::W` are two workflows, and `B::W ::
+      // A::W` was refused as a cycle "W :: W" while a real self-composition
+      // of `A::W` was caught one level late. The run's own key is the one its
+      // workflow table holds it under, else its name.
+      let rootKey = workflow.id.name;
+      for (const [key, declared] of this.workflows) {
+        if (declared === workflow) {
+          rootKey = key;
+          break;
+        }
+      }
+      const root: ExecutionFrame = {
+        workflow,
+        policies,
+        stack: [rootKey],
+        request,
+        images: this.runImages,
+        imageRecipients: policies.images,
+        controller,
+        parent: null,
+        // The run's own pending set is the run-wide one.
+        pending: this.background,
+      };
+      this.rootFrame = root;
+      this.rootScope = { path: rootKey, next: 0 };
 
-      this.preflight(workflow.id.name, policies, new Set([workflow.id.name]));
+      // The images are checked before anything else is: their shape and
+      // bounds here, who can see them in `preflight`.
+      const imageDigests = validateImages(options.images).map(
+        (image) => image.digest
+      );
+
+      this.preflight(rootKey, policies, new Set([rootKey]));
+      this.preflightImages(rootKey, workflow);
+
+      // Before step 1, and before `workflow:started`: a run whose header
+      // cannot be written, or whose run another process holds, runs nothing.
+      journal?.begin({
+        workflow: rootKey,
+        input,
+        args: options.args,
+        request,
+        images: imageDigests,
+      });
 
       this.updateStatus('running');
       this.emit({ type: 'workflow:started', workflow: this.state });
+      const resumed = journal?.resumed() ?? null;
+      if (resumed !== null) {
+        this.emit({
+          type: 'workflow:resumed',
+          workflow: this.state,
+          recorded: resumed.recorded,
+          rerun: resumed.rerun,
+        });
+      }
 
       if (
         policies.when &&
         !this.evaluator.evaluateCondition(policies.when, { input }, 'when')
       ) {
+        journal?.end('skipped');
         this.finish('skipped', input);
         this.emit({ type: 'workflow:skipped', workflow: this.state });
         return Ok(input);
@@ -365,39 +587,73 @@ export class WorkflowExecutor {
         );
       }
 
-      let output: unknown;
-      try {
-        output = await this.executeExpression(policies.steps, input);
-      } catch (error) {
-        if (
-          policies.fallback === null ||
-          !isFallbackEligible(error) ||
-          controller.signal.aborted
-        ) {
-          throw error;
+      const output = await this.frames.run(root, async () => {
+        let result: unknown;
+        try {
+          result = await this.executeExpression(policies.steps, input);
+        } catch (error) {
+          if (
+            policies.fallback === null ||
+            !isFallbackEligible(error) ||
+            controller.signal.aborted
+          ) {
+            throw error;
+          }
+          this.emit({
+            type: 'workflow:fallback',
+            workflow: this.state!,
+            persona: policies.fallback,
+            errorCode: errorCode(error),
+          });
+          const fallback = policies.fallback;
+          result = await this.inFallbackScope(() =>
+            this.runStep(
+              this.stepKindOf(fallback),
+              fallback,
+              input,
+              (current, stepId) => this.invoke(fallback, current, stepId),
+              { escalate: false }
+            )
+          );
+          this.state = { ...this.state!, fallbackUsed: true };
         }
-        this.emit({
-          type: 'workflow:fallback',
-          workflow: this.state,
-          persona: policies.fallback,
-          errorCode: errorCode(error),
-        });
-        const fallback = policies.fallback;
-        output = await this.runStep(
-          this.stepKindOf(fallback),
-          fallback,
-          input,
-          (current, stepId) => this.invoke(fallback, current, stepId),
-          { escalate: false }
-        );
-        this.state = { ...this.state, fallbackUsed: true };
-      }
+        // The result is what `output:` declares, whoever produced it — the
+        // steps or the fallback — or the run fails and the result never
+        // leaves it.
+        this.parameters?.checkOutput(workflow, result);
+        return result;
+      });
 
+      // Recorded before the run is reported completed: a run whose outcome
+      // could not be written is not reported completed (fail closed), and a
+      // resume of it would replay every step without a model call.
+      journal?.end('completed');
       this.finish('completed', output);
       this.emit({ type: 'workflow:completed', workflow: this.state });
       return Ok(output);
     } catch (caught) {
       const error = this.classifyTermination(caught);
+      // A run that ends in failure takes its background branches (`A ~> B`)
+      // with it: B was started on behalf of a run whose result is now an
+      // `Err`, and letting it run to its own timeout would keep spending —
+      // and, for a host that does not await it, act — for a run nobody will
+      // read. The same signal a cancellation sends reaches B (its provider
+      // call included), and B's settling is the `error` event it always is,
+      // here `WORKFLOW_CANCELLED`. A cancelled or timed-out run's controller
+      // is already aborted; its reason is kept.
+      if (!controller.signal.aborted) {
+        controller.abort(new WorkflowCancelledError());
+      }
+      // The checkpoint stays resumable. A failed write here leaves it as it
+      // was — every step it recorded, and no outcome — which is resumable
+      // too; it is reported, never swallowed.
+      try {
+        journal?.end(
+          error instanceof WorkflowCancelledError ? 'cancelled' : 'failed'
+        );
+      } catch (recordError) {
+        this.reportCheckpointError(recordError);
+      }
       this.finish(
         error instanceof WorkflowCancelledError ? 'cancelled' : 'failed',
         null
@@ -410,12 +666,44 @@ export class WorkflowExecutor {
       });
       return Err(error);
     } finally {
-      clearTimeout(timer);
-      external?.removeEventListener('abort', onExternalAbort);
       // A finished run is not a paused run: leaving the gate set would make
       // `status` report a run that is over as held.
       this.clearPause();
+      // The run's bounds outlive its foreground while a background branch
+      // runs: its `timeout:` still aborts it, a cancellation still reaches
+      // it. Released once the last one settles — never before, or `A ~> B`
+      // would run B with no bound at all.
+      const release = (): void => {
+        clearTimeout(timer);
+        external?.removeEventListener('abort', onExternalAbort);
+        // Once nothing of the run can record any more: a background branch
+        // writes into the checkpoint until it settles.
+        try {
+          journal?.close();
+        } catch (closeError) {
+          this.reportCheckpointError(closeError);
+        }
+      };
+      if (this.background.size === 0) release();
+      else if (options.awaitBackground === true) {
+        await this.backgroundSettled();
+        release();
+      } else void this.backgroundSettled().then(release);
     }
+  }
+
+  /** True while a background branch (`A ~> B`) of the run has not settled. */
+  hasBackgroundWork(): boolean {
+    return this.background.size > 0;
+  }
+
+  /**
+   * Resolves once every background branch the run started has settled —
+   * including any a background branch started itself. Never rejects: a
+   * branch's failure was reported as an `error` event when it happened.
+   */
+  backgroundSettled(): Promise<void> {
+    return settleAll(this.background);
   }
 
   /**
@@ -580,10 +868,24 @@ export class WorkflowExecutor {
     // through a table this run does not have would fail mid-run, after
     // earlier steps were paid for.
     for (const router of new Set(collectRouteReferences(policies.steps))) {
+      // An experiment assigns by the run's caller (ADR-067 D6): a run with
+      // none that could reach one — directly, or through a router that can
+      // select one — is refused before step 1, not at the step, after the
+      // earlier ones were paid for. Over-approximated like images: refused
+      // the same way on every run.
+      const experiment = this.experiments.has(router)
+        ? router
+        : (routerTargetsOf(this.routers.get(router)).find((target) =>
+            this.experiments.has(target)
+          ) ?? null);
+      if (experiment !== null && currentCaller() === null) {
+        throw new ExperimentCallerMissingError(experiment);
+      }
+      if (this.experiments.has(router)) continue;
       const declaration = this.routers.get(router);
       if (declaration === undefined) {
         throw new WorkflowConfigurationError(
-          `Workflow ${workflow}: route(${router}): "${router}" is not a loaded router (E_SEMANTIC_053)`
+          `Workflow ${workflow}: route(${router}): "${router}" is not a loaded router or experiment (E_SEMANTIC_053)`
         );
       }
       if (declaration.fallback === null) {
@@ -607,6 +909,20 @@ export class WorkflowExecutor {
       }
     }
 
+    // `images:` designates heads this workflow invokes directly (ADR-064
+    // A1), re-checked for an AST that skipped analysis: a name that is none
+    // would hand the images to nobody it meant.
+    if (policies.images !== null) {
+      const heads = this.directHeads(policies);
+      for (const recipient of policies.images) {
+        if (!heads.has(recipient)) {
+          throw new WorkflowConfigurationError(
+            `Workflow ${workflow}: images: designates "${recipient}", which it does not invoke directly (E_SEMANTIC_185)`
+          );
+        }
+      }
+    }
+
     const targets: [string, string][] = [];
     if (policies.onFailure.kind === 'escalate') {
       targets.push(['escalation', policies.onFailure.persona]);
@@ -621,6 +937,115 @@ export class WorkflowExecutor {
         );
       }
     }
+  }
+
+  /**
+   * The heads a workflow invokes directly, by key — what `images:` may
+   * designate: each persona or team step, each workflow composed with `::`,
+   * the router of each `route(R)`, the fallback and the escalation persona.
+   * Never an `approval(...)` decider.
+   */
+  private directHeads(policies: WorkflowPolicies): Set<string> {
+    const heads = new Set<string>();
+    const visit = (expr: AST.WorkflowExpression): void => {
+      if (expr.kind === 'WorkflowPersonaRef') {
+        for (const name of this.composedNames(expr) ?? []) heads.add(name);
+      } else if (expr.kind === 'WorkflowComposeExpr') {
+        for (const operand of expr.workflows) {
+          if (operand.kind === 'Identifier') heads.add(operand.name);
+        }
+      } else if (expr.kind === 'WorkflowRouteExpr') {
+        heads.add(expr.router.name);
+      }
+      workflowChildExpressions(expr).forEach(visit);
+    };
+    visit(policies.steps);
+    if (policies.onFailure.kind === 'escalate') {
+      heads.add(policies.onFailure.persona);
+    }
+    if (policies.fallback !== null) heads.add(policies.fallback);
+    return heads;
+  }
+
+  /**
+   * Images reach the personas and teams the run hands them to (ADR-064,
+   * A1): each one must be able to see them, checked here — before step 1 —
+   * rather than when its step is reached, after the earlier ones were paid
+   * for. A workflow that declares `images: [ … ]` hands them only to the
+   * heads it names, so only those are checked: a text-only step beside them
+   * is neither sent the images nor required to see them. Without `images:`,
+   * every invocation is.
+   *
+   * Deliberately an over-approximation of the walk, read from the
+   * declarations: every head handed the images — in a branch that may never
+   * run included — the targets a designated router can select, and,
+   * transitively, a composed workflow handed them, under its own `images:`.
+   * A run refused for a branch it would not have taken is refused
+   * deterministically, the same way on every run; one allowed to start
+   * would fail at that branch, after the earlier steps spent. An
+   * `approval(...)` is not followed: its decider decides on the step's text
+   * and is not handed the images.
+   */
+  private preflightImages(
+    workflowKey: string,
+    workflow: AST.WorkflowDeclaration
+  ): void {
+    if (this.runImages.length === 0) return;
+    const invoked = new Set<string>();
+    const entered = new Set<AST.WorkflowDeclaration>();
+    const enter = (declaration: AST.WorkflowDeclaration): void => {
+      if (entered.has(declaration)) return;
+      entered.add(declaration);
+      const policies = resolveWorkflowPolicies(declaration);
+      const handed = (head: string): boolean =>
+        policies.images === null || policies.images.has(head);
+      for (const name of invocableNames(policies.steps)) {
+        if (!handed(name)) continue;
+        if (this.isPersona(name) || this.teams.has(name)) invoked.add(name);
+        for (const target of this.dispatchTargets(name)) invoked.add(target);
+        const nested = this.workflows.get(name);
+        if (nested !== undefined) enter(nested);
+      }
+      if (
+        policies.onFailure.kind === 'escalate' &&
+        handed(policies.onFailure.persona)
+      ) {
+        invoked.add(policies.onFailure.persona);
+      }
+      if (policies.fallback !== null && handed(policies.fallback)) {
+        invoked.add(policies.fallback);
+      }
+    };
+    enter(workflow);
+    const blind = new Set([...invoked].flatMap((name) => this.blindTo(name)));
+    if (blind.size > 0) {
+      throw new ImagesRefusedError(
+        `Workflow ${workflowKey} was given images, and ${[...blind].map((name) => `"${name}"`).join(', ')} ` +
+          'would be handed them with no provider that declares vision. Refused before step 1 (ADR-064). ' +
+          "Name the steps that read the images in the workflow's images: [ … ], and only those are handed them."
+      );
+    }
+  }
+
+  /**
+   * The personas — every variant of one with parameters, every member of a
+   * team — `name` would invoke whose provider declares no vision.
+   */
+  private blindTo(name: string): string[] {
+    const team = this.teams.get(name);
+    const ids =
+      team === undefined
+        ? null
+        : new Set(team.getState().members.map((member) => member.id));
+    const reached = [...this.personas.values()].filter((persona) =>
+      ids !== null
+        ? ids.has(persona.getState().id)
+        : persona.getState().name === name ||
+          persona.getParams()?.persona === name
+    );
+    return reached
+      .filter((persona) => persona.getProvider()?.capabilities.vision !== true)
+      .map((persona) => persona.getState().name);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -647,18 +1072,20 @@ export class WorkflowExecutor {
         return current;
       }
 
-      case 'WorkflowParallelExpr':
+      case 'WorkflowParallelExpr': {
+        // Each branch's scope is opened before any runs: its key is its
+        // position, not the moment it started.
+        const scopes = expr.branches.map(() => this.childScope('|'));
+        const run = (branch: AST.WorkflowExpression, index: number) =>
+          this.scopes.run(scopes[index]!, () =>
+            this.executeExpression(branch, input)
+          );
         return this.session
           ? this.session.parallel(
-              expr.branches.map(
-                (branch) => () => this.executeExpression(branch, input)
-              )
+              expr.branches.map((branch, index) => () => run(branch, index))
             )
-          : Promise.all(
-              expr.branches.map((branch) =>
-                this.executeExpression(branch, input)
-              )
-            );
+          : Promise.all(expr.branches.map(run));
+      }
 
       case 'WorkflowChoiceExpr':
         return this.executeChoice(expr, input);
@@ -748,9 +1175,14 @@ export class WorkflowExecutor {
     input: unknown
   ): Promise<unknown> {
     let lastError: unknown = null;
-    for (const branch of expr.branches) {
+    // Every branch's scope is allocated up front, whichever is reached: what
+    // follows the choice keeps its key whichever branch answered.
+    const scopes = expr.branches.map(() => this.childScope('?'));
+    for (const [index, branch] of expr.branches.entries()) {
       try {
-        return await this.executeExpression(branch, input);
+        return await this.scopes.run(scopes[index]!, () =>
+          this.executeExpression(branch, input)
+        );
       } catch (error) {
         // Cancellation, timeouts and misconfiguration are never "a branch
         // that did not work out".
@@ -772,22 +1204,58 @@ export class WorkflowExecutor {
 
   /**
    * `A ~> B`: B runs in the background and A's output is returned at once.
-   * Background failures are reported through an `error` event.
+   *
+   * B stays the run's: it executes in the frame it was started from (its
+   * workflow's policies, gates and cancellation scope), the run's timeout and
+   * cancellation reach it until it settles, and the host is told when it has
+   * ({@link backgroundSettled}). Its failure — a cancellation and a timeout
+   * included — is always an `error` event carrying the run, the workflow and
+   * the classified code: a background branch never fails silently.
+   *
+   * B outlives the foreground only while the workflow that started it
+   * succeeds: when that workflow — the run, or a workflow composed with `::`
+   * — ends in failure, its scope is aborted and B is cancelled with it
+   * (`WORKFLOW_CANCELLED`), its in-flight provider call through the same
+   * signal.
    */
   private async executeAsyncPipe(
     expr: AST.WorkflowAsyncPipeExpr,
     input: unknown
   ): Promise<unknown> {
     const leftResult = await this.executeExpression(expr.left, input);
+    const frame = this.frame();
+    const runId = this.state!.id;
+    const scope = this.childScope('~');
 
-    this.executeExpression(expr.right, leftResult).catch((error: unknown) => {
-      this.emit({
-        type: 'error',
-        error:
-          error instanceof Error
-            ? error
-            : new Error(`Async pipe error: ${String(error)}`),
-      });
+    const task: Promise<void> = this.scopes
+      .run(scope, () => this.executeExpression(expr.right, leftResult))
+      .then(
+        () => undefined,
+        (caught: unknown) => {
+          const error = this.isAborted()
+            ? this.abortReason()
+            : caught instanceof Error
+              ? caught
+              : new Error(`Async pipe error: ${String(caught)}`);
+          this.emit({
+            type: 'error',
+            error,
+            context: {
+              source: 'workflow:async-pipe',
+              runId,
+              workflow: frame?.stack[frame.stack.length - 1] ?? null,
+              errorCode: errorCode(error),
+            },
+          });
+        }
+      );
+    // Registered with every enclosing workflow, so none releases its scope
+    // under it, and with the run, whatever frame it started in.
+    const holders = new Set<Set<Promise<void>>>([this.background]);
+    for (let at = frame; at !== null; at = at.parent) holders.add(at.pending);
+    for (const holder of holders) holder.add(task);
+    void task.then(() => {
+      for (const holder of holders) holder.delete(task);
     });
 
     return leftResult;
@@ -934,87 +1402,119 @@ export class WorkflowExecutor {
     // A composed workflow's input is what its `input:` declares, checked
     // before its first step as a run's is (ADR-043 D7).
     this.parameters?.checkInput(key, input);
-    const name = decl.id.name;
-    if (this.workflowStack.includes(name)) {
+    // By key, as the run's own frame is: two modules' `W` are not one.
+    const name = key;
+    const outer = this.frame();
+    const stack = outer?.stack ?? [];
+    if (stack.includes(name)) {
       throw new WorkflowConfigurationError(
-        `Workflow composition cycle: ${[...this.workflowStack, name].join(' :: ')}`
+        `Workflow composition cycle: ${[...stack, name].join(' :: ')}`
       );
     }
-    if (this.workflowStack.length >= MAX_WORKFLOW_NESTING) {
+    if (stack.length >= MAX_WORKFLOW_NESTING) {
       throw new WorkflowConfigurationError(
         `Workflow composition deeper than ${MAX_WORKFLOW_NESTING} levels`
       );
     }
 
     const policies = resolveWorkflowPolicies(decl);
-    const outerPolicies = this.policies;
     const parent = this.signal();
     const scope = new AbortController();
     const onParentAbort = () => scope.abort(parent.reason);
     if (parent.aborted) scope.abort(parent.reason);
     else parent.addEventListener('abort', onParentAbort, { once: true });
 
+    const frame: ExecutionFrame = {
+      workflow: decl,
+      policies,
+      stack: [...stack, name],
+      // Resolved once on entry, before the nested workflow's first step: the
+      // enclosing metadata (the caller's values included) win field by
+      // field, and this workflow's own defaults fill what nobody nearer
+      // declared.
+      request: overlayRequestMetadata(outer?.request ?? {}, policies.request),
+      // Decided by the enclosing frame's designation, then this workflow's
+      // own `images:` decides inside it: composition only narrows.
+      images: this.imagesFor(name),
+      imageRecipients: policies.images,
+      controller: scope,
+      parent: outer,
+      pending: new Set(),
+    };
+
     let timer: ReturnType<typeof setTimeout> | undefined;
-    this.workflowStack.push(name);
-    this.controllers.push(scope);
-    this.policies = policies;
-    // Resolved once on entry, before the nested workflow's first step: the
-    // enclosing metadata (the caller's values included) win field by field,
-    // and this workflow's own defaults fill what nobody nearer declared.
-    this.requestStack.push(
-      overlayRequestMetadata(this.currentRequest(), policies.request)
-    );
-
+    const stepScope = this.childScope(`:${name}`);
     try {
-      if (
-        policies.when &&
-        !this.evaluator.evaluateCondition(policies.when, { input }, 'when')
-      ) {
-        return input;
-      }
+      return await this.frames.run(frame, () =>
+        this.scopes.run(stepScope, async () => {
+          if (
+            policies.when &&
+            !this.evaluator.evaluateCondition(policies.when, { input }, 'when')
+          ) {
+            return input;
+          }
 
-      if (policies.timeoutMs !== null) {
-        const timeoutMs = policies.timeoutMs;
-        timer = setTimeout(
-          () => scope.abort(new WorkflowTimeoutError(timeoutMs)),
-          timeoutMs
-        );
-      }
+          if (policies.timeoutMs !== null) {
+            const timeoutMs = policies.timeoutMs;
+            timer = setTimeout(
+              () => scope.abort(new WorkflowTimeoutError(timeoutMs)),
+              timeoutMs
+            );
+          }
 
-      try {
-        return await this.executeExpression(policies.steps, input);
-      } catch (error) {
-        if (
-          policies.fallback === null ||
-          !isFallbackEligible(error) ||
-          this.isAborted()
-        ) {
-          throw error;
-        }
-        const fallback = policies.fallback;
-        this.emit({
-          type: 'workflow:fallback',
-          workflow: this.state!,
-          persona: fallback,
-          errorCode: errorCode(error),
-        });
-        const output = await this.runStep(
-          this.stepKindOf(fallback),
-          fallback,
-          input,
-          (value, stepId) => this.invoke(fallback, value, stepId),
-          { escalate: false }
-        );
-        this.state = { ...this.state!, fallbackUsed: true };
-        return output;
-      }
+          let output: unknown;
+          try {
+            output = await this.executeExpression(policies.steps, input);
+          } catch (error) {
+            if (
+              policies.fallback === null ||
+              !isFallbackEligible(error) ||
+              this.isAborted()
+            ) {
+              throw error;
+            }
+            const fallback = policies.fallback;
+            this.emit({
+              type: 'workflow:fallback',
+              workflow: this.state!,
+              persona: fallback,
+              errorCode: errorCode(error),
+            });
+            output = await this.inFallbackScope(() =>
+              this.runStep(
+                this.stepKindOf(fallback),
+                fallback,
+                input,
+                (value, stepId) => this.invoke(fallback, value, stepId),
+                { escalate: false }
+              )
+            );
+            this.state = { ...this.state!, fallbackUsed: true };
+          }
+          // What the next step receives is what this workflow declares it
+          // returns, as a run's result is (the symmetric of its input check).
+          this.parameters?.checkOutput(decl, output);
+          return output;
+        })
+      );
+    } catch (error) {
+      // A composed workflow that fails — past its own fallback — cancels the
+      // background branches it started, as a failed run does its own: an
+      // enclosing fallback or choice may carry the run on, but nothing will
+      // read what this workflow's `~>` branches produce. Only this scope is
+      // aborted; the enclosing workflow's is untouched.
+      if (!scope.signal.aborted) scope.abort(new WorkflowCancelledError());
+      throw error;
     } finally {
-      clearTimeout(timer);
-      parent.removeEventListener('abort', onParentAbort);
-      this.controllers.pop();
-      this.workflowStack.pop();
-      this.requestStack.pop();
-      this.policies = outerPolicies;
+      // A background branch started inside this workflow keeps its scope —
+      // its timeout, and the parent's cancellation reaching it — until it
+      // settles; released at once when there is none.
+      const release = (): void => {
+        clearTimeout(timer);
+        parent.removeEventListener('abort', onParentAbort);
+      };
+      if (frame.pending.size === 0) release();
+      else void settleAll(frame.pending).then(release);
     }
   }
 
@@ -1022,7 +1522,7 @@ export class WorkflowExecutor {
     expr: AST.WorkflowLoopExpr,
     input: unknown
   ): Promise<unknown> {
-    const { max } = WORKFLOW_ITERATION_LIMITS;
+    const { min, max } = WORKFLOW_ITERATION_LIMITS;
 
     if (expr.loopType === 'for') {
       return this.executeForLoop(expr, input);
@@ -1035,9 +1535,11 @@ export class WorkflowExecutor {
           `Unbounded loop: declare "times N", "while", "until" or "for" (E_SEMANTIC_011)`
         );
       }
-      if (!Number.isInteger(count) || count < 0 || count > max) {
+      // The analyzer's bound, re-checked for an AST that skipped it: `times
+      // 0` is refused here as at compile time, never run as a no-op loop.
+      if (!Number.isInteger(count) || count < min || count > max) {
         throw new WorkflowConfigurationError(
-          `Invalid loop count ${count}: expected an integer between ${WORKFLOW_ITERATION_LIMITS.min} and ${max} (E_SEMANTIC_012)`
+          `Invalid loop count ${count}: expected an integer between ${min} and ${max} (E_SEMANTIC_012)`
         );
       }
       let current = input;
@@ -1217,7 +1719,7 @@ export class WorkflowExecutor {
     input: unknown
   ): Promise<unknown> {
     const names = expr.gates.map((gate) => gate.name);
-    const policies = this.policies!;
+    const policies = this.frame()!.policies;
 
     return this.runStep(
       'gate',
@@ -1296,12 +1798,16 @@ export class WorkflowExecutor {
     input: unknown
   ): Promise<unknown> {
     const router = expr.router.name;
+    // `route(E)`: an experiment assigns, no router decides (ADR-067 D6).
+    if (this.experiments.has(router)) {
+      return this.executeExperiment(router, undefined, input);
+    }
     const declaration = this.routers.get(router);
     if (!declaration) {
       // Unreachable after preflight; kept so the invariant is enforced here.
       return Promise.reject(
         new WorkflowConfigurationError(
-          `route(${router}): "${router}" is not a loaded router (E_SEMANTIC_053)`
+          `route(${router}): "${router}" is not a loaded router or experiment (E_SEMANTIC_053)`
         )
       );
     }
@@ -1309,10 +1815,18 @@ export class WorkflowExecutor {
     let decision: RoutingDecision;
     try {
       decision = selectRoute(router, declaration, this.currentRequest(), (n) =>
-        this.teams.has(n)
+        this.experiments.has(n)
+          ? 'experiment'
+          : this.teams.has(n)
+            ? 'team'
+            : 'persona'
       );
     } catch (error) {
       return Promise.reject(error);
+    }
+
+    if (decision.targetKind === 'experiment') {
+      return this.executeExperiment(decision.target, decision, input);
     }
 
     const target = decision.target;
@@ -1328,9 +1842,93 @@ export class WorkflowExecutor {
       'route',
       target,
       input,
-      (current, stepId) => this.invoke(target, current, stepId),
+      // Designated by its router (ADR-064 A1): `images: [R]` hands them to
+      // whichever target R selects.
+      (current, stepId) => this.invoke(target, current, stepId, [], router),
       { escalate: true, route: decision }
     );
+  }
+
+  /**
+   * A step dispatched through an experiment (ADR-067 D6): the caller of the
+   * run picks the arm by hash, the arm's persona or team runs the step, and
+   * the outcome is announced for `pcl experiment report`. No caller: refused
+   * before anything is spent. `decision` is set when a router selected the
+   * experiment; its `router:selected` is announced before the assignment.
+   */
+  private executeExperiment(
+    experiment: string,
+    decision: RoutingDecision | undefined,
+    input: unknown
+  ): Promise<unknown> {
+    const plan = this.experiments.get(experiment);
+    if (plan === undefined) {
+      return Promise.reject(
+        new WorkflowConfigurationError(
+          `route: "${experiment}" is not a loaded experiment`
+        )
+      );
+    }
+    const caller = currentCaller();
+    if (caller === null) {
+      return Promise.reject(new ExperimentCallerMissingError(experiment));
+    }
+    let assigned: { readonly arm: string; readonly target: string };
+    try {
+      assigned = assignArm(plan, caller);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const target = assigned.target;
+    if (!this.isPersona(target) && !this.teams.has(target)) {
+      return Promise.reject(
+        new WorkflowConfigurationError(
+          `Experiment "${experiment}" assigned the arm "${assigned.arm}", whose target '${target}' is not a loaded persona or team`
+        )
+      );
+    }
+    const designation = decision?.router ?? experiment;
+    const settle = (outcome: 'pass' | 'fail'): void =>
+      this.emit({
+        type: 'experiment:outcome',
+        experiment,
+        arm: assigned.arm,
+        outcome,
+        runId: this.state!.id,
+      });
+    return this.runStep(
+      'route',
+      target,
+      input,
+      (current, stepId) =>
+        this.invoke(target, current, stepId, [], designation),
+      {
+        escalate: true,
+        ...(decision !== undefined && { route: decision }),
+        experiment: { experiment, arm: assigned.arm, target },
+      }
+    ).then(
+      (output) => {
+        settle('pass');
+        return output;
+      },
+      (error: unknown) => {
+        settle('fail');
+        throw error;
+      }
+    );
+  }
+
+  /** The personas and teams a `route(name)` can reach, experiments expanded. */
+  private dispatchTargets(name: string): string[] {
+    const experiment = this.experiments.get(name);
+    if (experiment !== undefined) return experimentTargets(experiment);
+    const router = this.routers.get(name);
+    if (router === undefined) return [];
+    return routerTargets(router).flatMap((target) => {
+      const inner = this.experiments.get(target);
+      return inner === undefined ? [target] : experimentTargets(inner);
+    });
   }
 
   /**
@@ -1375,8 +1973,9 @@ export class WorkflowExecutor {
 
     const candidates: MergeCandidate[] = branches.map((branch, index) => ({
       label: branchLabel(branch, index),
+      // No `confidence`: a step output has none to report, not one that
+      // is missing (ADR-052) — `compare` prints nothing for it.
       content: toText(outputs[index]),
-      confidence: null,
     }));
 
     switch (mode) {
@@ -1394,7 +1993,7 @@ export class WorkflowExecutor {
       }
       case 'random':
         return deterministicDraw(
-          `workflow:${this.workflowStack[this.workflowStack.length - 1]}`,
+          `workflow:${this.frame()!.stack[this.frame()!.stack.length - 1]}`,
           candidates
         ).content;
       default:
@@ -1407,7 +2006,28 @@ export class WorkflowExecutor {
 
   /** The request metadata in force for the innermost running workflow. */
   private currentRequest(): RequestMetadata {
-    return this.requestStack[this.requestStack.length - 1] ?? {};
+    return this.frame()?.request ?? {};
+  }
+
+  /**
+   * The images an invocation of `head` is handed in the innermost running
+   * workflow (ADR-064 A1): the frame's own, when its `images:` designates
+   * `head` or it declares none; else none.
+   */
+  private imagesFor(head: string): readonly ImageInput[] {
+    const frame = this.frame();
+    if (frame === null || frame.images.length === 0) return [];
+    return frame.imageRecipients === null || frame.imageRecipients.has(head)
+      ? frame.images
+      : [];
+  }
+
+  /**
+   * The workflow frame the calling branch runs in: the one its asynchronous
+   * context carries, else the run's own.
+   */
+  private frame(): ExecutionFrame | null {
+    return this.frames.getStore() ?? this.rootFrame;
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -1424,11 +2044,34 @@ export class WorkflowExecutor {
     name: string,
     input: unknown,
     attempt: (input: unknown, stepId: string) => Promise<unknown>,
-    options: { escalate: boolean; route?: RoutingDecision } = {
+    options: {
+      escalate: boolean;
+      route?: RoutingDecision;
+      experiment?: StepExperiment;
+    } = {
       escalate: true,
     }
   ): Promise<unknown> {
     const route = options.route;
+    const experiment = options.experiment;
+    // The occurrence's key, taken first and whatever follows, so the walk of
+    // a resume allocates exactly what the recorded walk did.
+    const key = this.nextStepKey();
+    const journal = this.checkpoint;
+    const workflowKey = this.workflowKey();
+    if (journal !== null) {
+      const recorded = journal.replay(key, kind, name, input, workflowKey);
+      if (recorded !== null) {
+        return this.replayStep(
+          kind,
+          name,
+          key,
+          route,
+          experiment,
+          recorded.output
+        );
+      }
+    }
     // A pause holds the run at a step boundary, never inside a step: stopping
     // mid-invocation would leave a provider call in flight with nothing
     // waiting for it, and its cost paid for an answer nobody reads.
@@ -1467,12 +2110,25 @@ export class WorkflowExecutor {
         stepId,
       });
     }
+    // After the router's decision, the arm the caller hashes to (ADR-067 D6).
+    if (experiment !== undefined) {
+      this.emit({
+        type: 'experiment:assigned',
+        ...experiment,
+        runId: this.state!.id,
+        stepId,
+      });
+    }
+    // Durable before the step does anything: a crash from here on leaves
+    // a step a resume knows it may have to refuse.
+    journal?.started(key, kind, name, workflowKey);
     this.recordStep({
       id: stepId,
       index,
       name,
       type: kind,
       route,
+      experiment,
       status: 'running',
       error: null,
       startTime,
@@ -1489,6 +2145,9 @@ export class WorkflowExecutor {
           kind === 'gate'
             ? await this.raceAbort(attempt(current, stepId))
             : await this.withRetry(stepId, () => attempt(current, stepId));
+        // Before the step is reported completed — and before any `onStep`
+        // hook that report triggers.
+        journal?.completed(key, kind, name, input, output);
         this.recordStep({
           id: stepId,
           index,
@@ -1503,7 +2162,7 @@ export class WorkflowExecutor {
         return output;
       } catch (caught) {
         const error = this.isAborted() ? this.abortReason() : caught;
-        const policy = this.policies?.onFailure;
+        const policy = this.frame()?.policies.onFailure;
 
         if (
           options.escalate &&
@@ -1573,7 +2232,7 @@ export class WorkflowExecutor {
     stepId: string,
     operation: () => Promise<T>
   ): Promise<T> {
-    const policy = this.policies?.retry;
+    const policy = this.frame()?.policies.retry;
     const maxRetries = policy?.count ?? 0;
 
     for (let attempt = 0; ; attempt++) {
@@ -1607,14 +2266,17 @@ export class WorkflowExecutor {
   /**
    * Invokes a persona or a team by name with the given input — a persona
    * with parameters through the variant the step's arguments, the run's and
-   * the defaults choose (ADR-043 D7).
+   * the defaults choose (ADR-043 D7). `head` is what `images:` designates:
+   * the name itself, or the router of a routed step.
    */
   private async invoke(
     name: string,
     input: unknown,
     stepId: string,
-    step: readonly AST.WorkflowStepArgument[] = []
+    step: readonly AST.WorkflowStepArgument[] = [],
+    head: string = name
   ): Promise<unknown> {
+    const images = this.imagesFor(head);
     const message: Message = {
       id: `${stepId}:msg-${++runCounter}`,
       from: 'workflow',
@@ -1629,6 +2291,7 @@ export class WorkflowExecutor {
     const invocation = {
       signal: this.signal(),
       metadata: { runId: this.state!.id, stepId },
+      ...(images.length > 0 ? { images } : {}),
     };
 
     const chosen =
@@ -1687,9 +2350,7 @@ export class WorkflowExecutor {
 
   /** The innermost cancellation scope. */
   private currentController(): AbortController {
-    return (
-      this.controllers[this.controllers.length - 1] ?? this.abortController!
-    );
+    return this.frame()?.controller ?? this.abortController!;
   }
 
   private signal(): AbortSignal {
@@ -1697,7 +2358,7 @@ export class WorkflowExecutor {
   }
 
   private isAborted(): boolean {
-    return this.controllers.length > 0 || this.abortController
+    return this.frame() !== null || this.abortController
       ? this.currentController().signal.aborted
       : false;
   }
@@ -1745,12 +2406,115 @@ export class WorkflowExecutor {
   //                              STATE & EVENTS
   // ─────────────────────────────────────────────────────────────────────────────
 
+  /** The scope the calling branch records its steps in. */
+  private scope(): StepScope {
+    return this.scopes.getStore() ?? this.rootScope;
+  }
+
+  /** The next step occurrence's key in the calling branch's scope. */
+  private nextStepKey(): string {
+    const scope = this.scope();
+    return `${scope.path}#${++scope.next}`;
+  }
+
+  /** Opens a scope inside the calling one, at its next ordinal. */
+  private childScope(mark: string): StepScope {
+    const parent = this.scope();
+    return { path: `${parent.path}/${++parent.next}${mark}`, next: 0 };
+  }
+
+  /**
+   * A fallback runs in a scope of its own, which takes no ordinal: it runs
+   * after steps that failed, and its key must not depend on how many of them
+   * started before the failure.
+   */
+  private inFallbackScope<T>(run: () => Promise<T>): Promise<T> {
+    return this.scopes.run(
+      { path: `${this.scope().path}!fallback`, next: 0 },
+      run
+    );
+  }
+
+  /** The key of the workflow the calling branch runs in. */
+  private workflowKey(): string {
+    const stack = this.frame()?.stack ?? [];
+    return stack[stack.length - 1] ?? this.state!.name;
+  }
+
+  /**
+   * A step occurrence the resumed run completed on this very input: its
+   * recorded output, with no model call, no capability and no hook. Recorded
+   * in the run's state as completed and announced by its own event — never
+   * by `workflow:step`, whose `onStep` hook already fired for it.
+   */
+  private replayStep(
+    kind: StepKind,
+    name: string,
+    key: string,
+    route: RoutingDecision | undefined,
+    experiment: StepExperiment | undefined,
+    output: unknown
+  ): unknown {
+    const index = ++this.stepSequence;
+    const at = new Date(this.now());
+    const record: WorkflowStepState = {
+      id: `${this.state!.id}:${index}`,
+      index,
+      name,
+      type: kind,
+      ...(route !== undefined && {
+        route: {
+          router: route.router,
+          target: route.target,
+          targetKind: route.targetKind,
+          rule: route.rule,
+        },
+      }),
+      ...(experiment !== undefined && {
+        experiment: { experiment: experiment.experiment, arm: experiment.arm },
+      }),
+      status: 'completed',
+      replayed: true,
+      input: null,
+      output: null,
+      error: null,
+      startTime: at,
+      endTime: at,
+    };
+    this.state = {
+      ...this.state!,
+      currentStep: index,
+      steps: [...this.state!.steps, record],
+    };
+    this.emit({
+      type: 'workflow:step-replayed',
+      workflow: this.state,
+      step: record,
+      key,
+    });
+    return output;
+  }
+
+  /** A checkpoint write that failed where the run cannot stop for it. */
+  private reportCheckpointError(error: unknown): void {
+    this.emit({
+      type: 'error',
+      error: error instanceof Error ? error : new Error(String(error)),
+      context: {
+        source: 'workflow:checkpoint',
+        runId: this.state?.id ?? null,
+        errorCode: errorCode(error),
+      },
+    });
+  }
+
   private recordStep(step: {
     id: string;
     index: number;
     name: string;
     type: StepKind;
     route?: RoutingDecision;
+    experiment?: StepExperiment;
     status: WorkflowStatus;
     error: string | null;
     startTime: Date;
@@ -1758,7 +2522,7 @@ export class WorkflowExecutor {
   }): void {
     // Step records carry no input or output (data minimization): content is
     // available to handlers through persona events when they need it.
-    const { route, ...rest } = step;
+    const { route, experiment, ...rest } = step;
     const record: WorkflowStepState = {
       ...rest,
       ...(route !== undefined && {
@@ -1768,6 +2532,9 @@ export class WorkflowExecutor {
           targetKind: route.targetKind,
           rule: route.rule,
         },
+      }),
+      ...(experiment !== undefined && {
+        experiment: { experiment: experiment.experiment, arm: experiment.arm },
       }),
       input: null,
       output: null,
@@ -1848,6 +2615,39 @@ function resolveIterationBound(expr: AST.WorkflowBidirectionalExpr): number {
  * operands, and qualified references that denote `A :: B`. `namesOf` resolves
  * an operand to the names it refers to, or null for an expression operand.
  */
+/**
+ * Every name an expression's steps write — identifiers, and qualified ones
+ * both whole (`A::W`) and by their last part — outside an `approval(...)`.
+ * What each name is, the caller decides.
+ */
+function invocableNames(expr: AST.WorkflowExpression): Set<string> {
+  const names = new Set<string>();
+  const stack: unknown[] = [expr];
+  const visited = new Set<unknown>();
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (current === null || typeof current !== 'object') continue;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    const node = current as { kind?: unknown; name?: unknown; parts?: unknown };
+    if (node.kind === 'WorkflowApprovalExpr') continue;
+    if (node.kind === 'Identifier' && typeof node.name === 'string') {
+      names.add(node.name);
+    }
+    if (node.kind === 'QualifiedIdentifier' && Array.isArray(node.parts)) {
+      const parts = (node.parts as { name?: unknown }[]).map((part) =>
+        String(part.name)
+      );
+      names.add(parts.join('::'));
+      names.add(parts[parts.length - 1] ?? '');
+    }
+    for (const value of Object.values(current)) {
+      if (value !== null && typeof value === 'object') stack.push(value);
+    }
+  }
+  return names;
+}
+
 function collectComposedNames(
   expr: AST.WorkflowExpression,
   namesOf: (

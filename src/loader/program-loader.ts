@@ -25,7 +25,7 @@
  * @module @pcl/loader/program-loader
  */
 
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import type * as AST from '../ast';
 import {
@@ -33,19 +33,22 @@ import {
   projectAnalysisOptions,
   type AnalysisImplementations,
 } from '../capabilities/analysis-resolver';
-import { confineToProject } from '../capabilities/project-resolver';
-import { findProjectRoot } from '../cli/config/project-root';
 import { programAsLoaded } from '../compose/loaded-program';
 import {
   analyze,
   Scope,
   type ImportedFile,
   type ImportResolution,
+  type ResolvedSkillSource,
   type Symbol as AnalyzedSymbol,
   type SymbolTable,
 } from '../semantic';
-import { ErrorCode, type PCLError } from '../types';
+import { ErrorCode, PROJECT_FILE_LIMITS, type PCLError } from '../types';
 import { parseSource } from './index';
+import { expandSkillSources, skillSourcesFor } from './skill-source';
+import { confinedPath, projectRootOf, readBounded } from './project-file';
+import { textSourcesFor } from './text-source';
+import { expandTextSources } from '../compose/text-sources';
 
 /** One file of a loaded program, as it was read and what was found in it. */
 export interface LoadedFile {
@@ -67,6 +70,18 @@ export interface LoadedFile {
   readonly analysed: boolean;
   /** The file's symbol table, when it was analysed — what the LSP navigates. */
   readonly symbols: SymbolTable | null;
+  /**
+   * Each `skill X from "…"` of the file the loader could read, by reference
+   * (ADR-053): what the loaded program composes, and what the LSP shows.
+   */
+  readonly skillSources: ReadonlyMap<string, ResolvedSkillSource>;
+  /** Real paths of the SKILL.md files it read — what hot reload watches. */
+  readonly skillFiles: readonly string[];
+  /**
+   * Real paths of the texts its `const X from "…"` read (ADR-066 D7) — what
+   * hot reload watches too.
+   */
+  readonly textFiles: readonly string[];
 }
 
 export interface LoadedProgram {
@@ -78,14 +93,16 @@ export interface LoadedProgram {
   /**
    * The program the runtime loads and the targets emit (D7): every file's
    * declarations, dependencies first, imports removed, `fn` and `export`
-   * normalised, named values folded (`programAsLoaded`). Only meaningful
-   * when `ok`.
+   * normalised, named values folded (`programAsLoaded`), and each
+   * `skill X from "…"` given the body of the SKILL.md it read (ADR-053 D5).
+   * Only meaningful when `ok`.
    */
   readonly program: AST.Program;
   /**
    * The same closure before its named values are folded (ADR-042 D8): what
    * the JSON and YAML targets write, so a document carries its constants
-   * and templates rather than the literals they fold to.
+   * and templates rather than the literals they fold to — and its skill
+   * references rather than the text they read (ADR-053 D5).
    */
   readonly declared: AST.Program;
 }
@@ -133,21 +150,31 @@ export function loadProgramFile(
   const files = loader.ordered();
   loader.refuseCollisions(files);
 
+  // Two merges of the same closure: as written, for the documents (a
+  // `skill X from "…"` stays a reference, ADR-053 D5), and with each
+  // reference replaced by the SKILL.md it read, for the runtime and the
+  // targets that compose.
   const statements: AST.Statement[] = [];
+  const composed: AST.Statement[] = [];
   for (const unit of files) {
     if (!unit.program) continue;
+    const expanded = expandSkillSources(unit.program, unit.skillSources);
     for (const statement of unit.program.statements) {
       if (statement.kind !== 'ImportDeclaration') statements.push(statement);
     }
+    for (const statement of expanded.statements) {
+      if (statement.kind !== 'ImportDeclaration') composed.push(statement);
+    }
   }
+  const span = entry.program?.span ?? {
+    start: { line: 1, column: 1, offset: 0 },
+    end: { line: 1, column: 1, offset: 0 },
+  };
   const merged: AST.Program = {
     kind: 'Program',
     statements,
     comments: [],
-    span: entry.program?.span ?? {
-      start: { line: 1, column: 1, offset: 0 },
-      end: { line: 1, column: 1, offset: 0 },
-    },
+    span,
   };
 
   const ok = files.every((unit) => unit.errors.length === 0);
@@ -155,7 +182,10 @@ export function loadProgramFile(
     entry,
     files,
     ok,
-    program: loadedForm(merged, ok),
+    program: loadedForm(
+      { kind: 'Program', statements: composed, comments: [], span },
+      ok
+    ),
     declared: merged,
   };
 }
@@ -207,6 +237,9 @@ class ProgramLoader {
         imports: [],
         analysed: false,
         symbols: null,
+        skillSources: new Map(),
+        skillFiles: [],
+        textFiles: [],
         imported: () => null,
       });
     }
@@ -224,6 +257,9 @@ class ProgramLoader {
         imports: [],
         analysed: false,
         symbols: null,
+        skillSources: new Map(),
+        skillFiles: [],
+        textFiles: [],
         imported: () => null,
       });
     }
@@ -240,17 +276,28 @@ class ProgramLoader {
         imports: [],
         analysed: false,
         symbols: null,
+        skillSources: new Map(),
+        skillFiles: [],
+        textFiles: [],
         imported: () => null,
       });
     }
 
     const imports: string[] = [];
+    // `skill X from "…"` is read here, by the host, never by the analyzer
+    // (ADR-053 D3): an open editor buffer wins over the disk, as for imports.
+    const skills = skillSourcesFor(real, { read: this.options.read });
+    // `const X from "…"` likewise (ADR-066 D3): one resolver for the analysis
+    // and for the program the runtime receives, so both see the same text.
+    const texts = textSourcesFor(real, { read: this.options.read });
     this.stack.push({ real, display });
     let analysis;
     try {
       analysis = analyze(program, {
         source: display,
         ...projectAnalysisOptions(implementations),
+        skillSources: skills.resolver,
+        textSources: texts.resolver,
         imports: {
           resolve: (specifier) => {
             const resolution = this.resolveImport(real, display, specifier);
@@ -275,12 +322,17 @@ class ProgramLoader {
       file: real,
       display,
       source,
-      program,
+      // Each `const … from` with the text the analysis read (the resolver
+      // answers from its cache): what the runtime and the targets receive.
+      program: expandTextSources(program, texts.resolver).program,
       errors,
       warnings,
       imports,
       analysed: true,
       symbols: analysis.ok ? analysis.value.symbols : null,
+      skillSources: skills.resolved,
+      skillFiles: skills.files(),
+      textFiles: texts.files(),
       imported: once(() =>
         analysis.ok
           ? this.importedView(
@@ -367,64 +419,63 @@ class ProgramLoader {
       );
     }
 
-    const root = findProjectRoot(dirname(importer));
-    if (root === null) {
+    // The shared steps for a `.pcl` read (ADR-066 R5, C3): a project with a
+    // pcl.json, confinement, one name only, no swap while opened, 1 MiB.
+    const rooted = projectRootOf(dirname(importer));
+    if (!rooted.ok) {
       return refuse(
         ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
-        `"${specifier}" cannot be imported: ${importerDisplay} is in no project`,
-        'An import resolves inside a project. Add a pcl.json at the project root'
+        `"${specifier}" cannot be imported: ${rooted.message}`,
+        rooted.suggestion
       );
     }
+    const root = rooted.root;
 
     // Named as written from the importer, in the importer's own spelling, so
     // `pcl check main.pcl` reports `lib/roles.pcl` rather than a real path.
     const display = join(dirname(importerDisplay), specifier);
-    const confined = confineToProject(
+    const confined = confinedPath(
       root,
-      resolve(dirname(importer), specifier)
+      resolve(dirname(importer), specifier),
+      `"${specifier}"`
     );
     if (!confined.ok) {
-      switch (confined.reason) {
-        case 'outside':
-          return refuse(
-            ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
-            `"${specifier}" leaves the project ${root}`,
-            'An import names a file of the project the importing file sits in'
-          );
-        case 'link':
-          return refuse(
-            ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
-            `"${specifier}" resolves to ${confined.real}, outside the project ${root}`,
-            'A link out of the project is refused: the project would otherwise be a door to any file on this machine'
-          );
-        case 'case':
-          return refuse(
-            ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
-            `"${specifier}" differs in case from the file on disk ("${confined.actual}")`,
-            `Write the path as it is on disk: a case-insensitive match would load here and fail on another machine`
-          );
-        case 'missing':
-          return refuse(
-            ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
-            `"${specifier}" does not exist (from ${importerDisplay})`,
-            `Create ${display}, or correct the path`
-          );
-      }
+      return refuse(
+        confined.missing === true || confined.kind === 'unresolved'
+          ? ErrorCode.SEMANTIC_IMPORT_UNRESOLVED
+          : ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT,
+        confined.missing === true
+          ? `"${specifier}" does not exist (from ${importerDisplay})`
+          : confined.message,
+        confined.missing === true
+          ? `Create ${display}, or correct the path`
+          : confined.suggestion
+      );
     }
     const real = confined.real;
-    try {
-      if (!statSync(real).isFile()) {
-        return refuse(
-          ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
-          `"${specifier}" is not a file`,
-          'An import names one .pcl file'
-        );
-      }
-    } catch {
+    const buffered = this.options.read?.(real);
+    const opened = readBounded(real, `"${specifier}"`, {
+      maxBytes: PROJECT_FILE_LIMITS.maxSourceBytes,
+      singleLink: true,
+      checkOnly: buffered !== undefined,
+    });
+    if (!opened.ok) {
+      return refuse(
+        opened.kind === 'forbidden'
+          ? ErrorCode.SEMANTIC_IMPORT_OUTSIDE_PROJECT
+          : ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
+        opened.message,
+        opened.suggestion
+      );
+    }
+    if (
+      buffered !== undefined &&
+      Buffer.byteLength(buffered, 'utf8') > PROJECT_FILE_LIMITS.maxSourceBytes
+    ) {
       return refuse(
         ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
-        `"${specifier}" cannot be read`,
-        `Check that ${display} exists and is readable`
+        `"${specifier}" is larger than ${PROJECT_FILE_LIMITS.maxSourceBytes / 1024} KiB`,
+        'Split it into files that import each other'
       );
     }
 
@@ -443,17 +494,11 @@ class ProgramLoader {
 
     let unit = this.units.get(real);
     if (!unit) {
-      let text: string;
-      try {
-        text = this.options.read?.(real) ?? readFileSync(real, 'utf8');
-      } catch {
-        return refuse(
-          ErrorCode.SEMANTIC_IMPORT_UNRESOLVED,
-          `"${specifier}" cannot be read`,
-          `Check that ${display} exists and is readable`
-        );
-      }
-      unit = this.load(real, display, text);
+      unit = this.load(
+        real,
+        display,
+        buffered ?? opened.bytes.toString('utf8')
+      );
     }
     const imported = unit.imported();
     if (!imported) {

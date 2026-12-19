@@ -434,8 +434,10 @@ export class CohereProvider extends BaseProvider {
    * Convert Cohere finish reason to PCL format
    */
   private convertFinishReason(
-    reason: string
+    reason: string | null | undefined
   ): 'stop' | 'length' | 'function_call' | 'content_filter' | 'error' {
+    // Allowlist: a reason this client does not know (absent, new, filtered)
+    // is an error, never a silent `stop` that would pass a cut answer as whole.
     switch (reason) {
       case 'COMPLETE':
         return 'stop';
@@ -443,11 +445,10 @@ export class CohereProvider extends BaseProvider {
         return 'length';
       case 'TOOL_CALL':
         return 'function_call';
-      case 'ERROR':
       case 'ERROR_TOXIC':
         return 'content_filter';
       default:
-        return 'stop';
+        return 'error';
     }
   }
 }

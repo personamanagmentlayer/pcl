@@ -30,10 +30,25 @@
  * forbids. So the choice is recorded, with its reason, and the adapter stays
  * until a major version removes it.
  *
- * **Migration**: construct providers from `@pcl/sdk`'s runtime exports
- * (`AnthropicProvider`, `OpenAIProvider`, … in `src/runtime/providers`) and
- * hand them to `createRuntime({ providers })`. The adapter remains for a host
- * that already holds a `Provider` from this layer.
+ * **Migration** (ADR-051, 2026-12-17): every class here has its replacement
+ * among `@pcl/sdk`'s root exports, each an `AIProvider` handed to
+ * `createRuntime({ providers })`:
+ *
+ *   AnthropicProvider → AnthropicProvider     OllamaProvider  → OllamaProvider
+ *   OpenAIProvider    → OpenAIProvider        MistralProvider → MistralProvider
+ *   GoogleProvider    → GeminiProvider        GroqProvider    → GroqProvider
+ *   DeepSeekProvider  → DeepSeekProvider      CohereProvider  → CohereProvider
+ *
+ * The runtime also ships `AzureOpenAIProvider` and `BedrockProvider`, which
+ * this layer never had. Until 2026-12-17 Mistral, Groq and Cohere had no
+ * replacement, so this note promised a migration three of eight classes could
+ * not make; ADR-051 built them in the runtime layer rather than merging these
+ * — the reasoning above still holds for the five that overlap.
+ *
+ * The configuration moves from `initialize(config)` to the constructor, and
+ * the request shape from `CompletionRequest` to `GenerationRequest`. The
+ * adapter (`createProviderAdapter`) remains for a host that already holds a
+ * `Provider` from this layer, until the major version that removes both.
  */
 
 // Export interfaces

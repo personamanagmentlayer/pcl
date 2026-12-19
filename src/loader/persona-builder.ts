@@ -40,7 +40,11 @@
 
 import * as AST from '../ast';
 import type { ComparisonOp, ErrorCodeType, PCLError, Span } from '../types';
-import { ErrorCode, REGISTRY_METADATA_KEYS } from '../types';
+import {
+  ErrorCode,
+  REGISTRY_METADATA_KEYS,
+  canonicalPersonaProperty,
+} from '../types';
 import { parse } from '../parser';
 import {
   ARAL_DISCRIMINATORS,
@@ -64,8 +68,17 @@ import {
   entry,
   field,
 } from './document';
-import { readConstants, readParams, readTemplate } from './named-value-builder';
+import {
+  readConstants,
+  readParams,
+  readSlots,
+  readTemplate,
+} from './named-value-builder';
 import { respan } from './workflow-builder';
+import {
+  isPinnedTableDocument,
+  pinnedTableFromDocument,
+} from './pinned-table-document';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 //                              THE PCL-NATIVE SCHEMA
@@ -91,6 +104,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'temperature',
   'max_tokens',
   'tier',
+  // ADR-048 D2: the model id the persona is pinned to.
+  'model',
   'prompt_cache',
   'skills',
   'constraints',
@@ -107,6 +122,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'approval',
   'memory',
   'share',
+  // ADR-066 D6: `{ source, limit, timeout }`.
+  'retrieval',
   'cache',
   'lock',
   'hooks',
@@ -114,6 +131,8 @@ export const NATIVE_PERSONA_KEYS: readonly string[] = [
   'constants',
   // ADR-043 D11: the persona's parameters, `{ type, default? }` each.
   'params',
+  // ADR-044 D12: the template's slots, `{ shape, max }` each.
+  'slots',
   // ADR-030: the level, and the file's key of the autonomous mode.
   'risk',
   'autonomous',
@@ -142,6 +161,7 @@ const SCALAR_KEYS: ReadonlyMap<
   ['temperature', 'number'],
   ['max_tokens', 'number'],
   ['tier', 'word'],
+  ['model', 'string'],
   ['prompt_cache', 'boolean'],
   ['max_capability_rounds', 'number'],
   ...REGISTRY_METADATA_KEYS.map((key) => [key, 'string'] as const),
@@ -422,9 +442,10 @@ class PersonaBuilder {
       //
       // Accepted in **either** dialect, not only when a discriminator is
       // present. A `.pcl` persona may declare `metadata:`, `tools:` and
-      // `policies:` with no `schema:` at all — `pcl check` accepts it and
-      // E_SEMANTIC_021 reports the sections as honoured — so a reader that
-      // refused them was holding a document to a stricter grammar than the file
+      // `policies:` with no `schema:` at all — `pcl check` accepts it and,
+      // when every declared key is honoured, E_SEMANTIC_021 reports nothing
+      // at all — so a reader that refused them was holding a document to a
+      // stricter grammar than the file
       // it came from, and `pcl gen --target json` of such a persona produced a
       // document PCL would not read back. The discriminator selects how
       // strictly a manifest is *validated*, which is the analyzer's job; it was
@@ -488,6 +509,11 @@ class PersonaBuilder {
         // ADR-043 D11: `params: { language: { type: Language, default:
         // Language.TypeScript } }`, each read by the grammar's `param` rule.
         this.members.push(...readParams(value, this.errors));
+        return;
+      case 'slots':
+        // ADR-044 D12: `slots: { customer: { shape: Name, max: 48 } }`,
+        // each read by the grammar's `slot` rule.
+        this.members.push(...readSlots(value, this.errors));
         return;
       case 'risk': {
         // ADR-030: read into the node the grammar produces, so the analyzer
@@ -559,7 +585,8 @@ class PersonaBuilder {
         return;
       }
       case 'memory':
-      case 'share': {
+      case 'share':
+      case 'retrieval': {
         // ADR-020: read into the node the grammar produces; the analyzer then
         // holds the document to the rules a `.pcl` is held to.
         const entries = settingEntriesFromDocument(value, (message, span) =>
@@ -574,11 +601,38 @@ class PersonaBuilder {
             kind:
               key === 'memory'
                 ? 'PersonaMemoryDeclaration'
-                : 'PersonaShareDeclaration',
+                : key === 'share'
+                  ? 'PersonaShareDeclaration'
+                  : 'PersonaRetrievalDeclaration',
             entries,
             span: value.span,
           });
         }
+        return;
+      }
+      case 'calibration': {
+        // ADR-067 D11: `{ table: { path, sha256 } }`, as route and weights.
+        const table = pinnedTableFromDocument(
+          value,
+          'calibration',
+          (message, span) =>
+            this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, message, span)
+        );
+        if (table) {
+          this.members.push({
+            kind: 'PersonaCalibrationDeclaration',
+            table,
+            span: value.span,
+          });
+        }
+        return;
+      }
+      case 'on_low_confidence': {
+        // ADR-067 D10: `{ policy: escalate, persona: Senior, below: "0.60" }`.
+        // The threshold is a string: a JSON number has no text to hold to the
+        // `0.dd` form, so it is refused with the spelling to write.
+        const escalation = this.lowConfidenceFromDocument(value);
+        if (escalation) this.members.push(escalation);
         return;
       }
       case 'cache': {
@@ -614,13 +668,19 @@ class PersonaBuilder {
       }
     }
 
+    // A `.pcl` second spelling (`instructions`, `maxTokens`, …) is not a
+    // document key: a document writes each setting under one key, the
+    // canonical one (ADR-048 D1) — so the fix names it.
+    const canonical = canonicalPersonaProperty(key);
     this.error(
       ErrorCode.PARSE_UNKNOWN_FIELD,
       `Unknown field "${key}" in a ${this.schemaLabel()} persona document`,
       keySpan,
-      this.schema === 'aral'
-        ? `A manifest carries the aral.persona.v1 sections and the PCL keys: ${NATIVE_PERSONA_KEYS.join(', ')}`
-        : `Known fields: ${NATIVE_PERSONA_KEYS.join(', ')}. To write an ARAL manifest instead, declare one of ${ARAL_DISCRIMINATORS.join(', ')}`
+      canonical !== key
+        ? `Write "${canonical}": "${key}" is the second spelling a .pcl file accepts for it, and a document writes each setting under its one key`
+        : this.schema === 'aral'
+          ? `A manifest carries the aral.persona.v1 sections and the PCL keys: ${NATIVE_PERSONA_KEYS.join(', ')}`
+          : `Known fields: ${NATIVE_PERSONA_KEYS.join(', ')}. To write an ARAL manifest instead, declare one of ${ARAL_DISCRIMINATORS.join(', ')}`
     );
   }
 
@@ -1236,6 +1296,15 @@ class PersonaBuilder {
     label: string
   ): AST.PersonaProviderOrder | AST.PersonaProviderRoute | null {
     if (value === undefined) return null;
+    // `route: { table: { path, sha256 } }` — a pinned table (ADR-067 D4).
+    if (label === 'providers.route' && isPinnedTableDocument(value)) {
+      const table = pinnedTableFromDocument(value, label, (message, span) =>
+        this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, message, span)
+      );
+      return table === null
+        ? null
+        : { kind: 'PersonaProviderRoute', value: table, span: value.span };
+    }
     const word = this.asString(value, label);
     if (word === null) return null;
     const identifier = toIdentifier(word);
@@ -1251,6 +1320,70 @@ class PersonaBuilder {
     return label === 'providers.route'
       ? { kind: 'PersonaProviderRoute', value: name, span: value.span }
       : { kind: 'PersonaProviderOrder', value: name, span: value.span };
+  }
+
+  private lowConfidenceFromDocument(
+    value: DocValue
+  ): AST.PersonaLowConfidenceDeclaration | null {
+    const shape =
+      'on_low_confidence is { policy: escalate, persona: <name>, below: "0.60" }';
+    if (
+      value.kind !== 'map' ||
+      value.entries.length !== 3 ||
+      !['policy', 'persona', 'below'].every((key) =>
+        value.entries.some((entry) => entry.key === key)
+      )
+    ) {
+      this.error(ErrorCode.PARSE_INVALID_FIELD_TYPE, shape, value.span);
+      return null;
+    }
+    const text = (key: string): { text: string; span: Span } | null => {
+      const entry = value.entries.find((e) => e.key === key)!;
+      if (
+        entry.value.kind !== 'scalar' ||
+        typeof entry.value.value !== 'string'
+      ) {
+        this.error(
+          ErrorCode.PARSE_INVALID_FIELD_TYPE,
+          key === 'below'
+            ? 'on_low_confidence.below is a string, as written: "0.60"'
+            : `on_low_confidence.${key} must be a string`,
+          entry.value.span
+        );
+        return null;
+      }
+      return { text: entry.value.value, span: entry.value.span };
+    };
+    const policy = text('policy');
+    const persona = text('persona');
+    const below = text('below');
+    if (policy === null || persona === null || below === null) return null;
+    const target = toIdentifier(persona.text);
+    if (target === null) {
+      this.errorType('on_low_confidence.persona', 'a persona name', value);
+      return null;
+    }
+    const number = Number(below.text);
+    if (!/^[0-9.eE+-]+$/.test(below.text) || !Number.isFinite(number)) {
+      this.error(
+        ErrorCode.PARSE_INVALID_FIELD_TYPE,
+        'on_low_confidence.below is a number written as a string: "0.60"',
+        below.span
+      );
+      return null;
+    }
+    return {
+      kind: 'PersonaLowConfidenceDeclaration',
+      action: { kind: 'Identifier', name: policy.text, span: policy.span },
+      target: { kind: 'Identifier', name: target, span: persona.span },
+      below: {
+        kind: 'NumberLiteral',
+        value: number,
+        raw: below.text,
+        span: below.span,
+      },
+      span: value.span,
+    };
   }
 
   private providerName(value: DocValue): AST.Identifier | null {

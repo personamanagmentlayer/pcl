@@ -185,8 +185,11 @@ describe('Parser Error Recovery', () => {
         constraints { max_tokens >= }
       }`)
       ).toEqual([
-        e('E_PARSE_001', '2:37', 'Unexpected token: RBRACE at 2:37'),
-        e('E_PARSE_001', '3:7', 'Unexpected token: RBRACE at 3:7'),
+        e(
+          'E_PARSE_001',
+          '2:34',
+          '`max_tokens >=` compares with nothing: write the bound after the operator, e.g. `max_tokens >= 1000` at 2:34'
+        ),
       ]);
     });
 
@@ -195,10 +198,7 @@ describe('Parser Error Recovery', () => {
         refusalOf(`persona Test {
         constraints { max_tokens >= (100 + 50 }
       }`)
-      ).toEqual([
-        e('E_PARSE_001', '2:47', 'Expected ")" at 2:47'),
-        e('E_PARSE_001', '3:7', 'Unexpected token: RBRACE at 3:7'),
-      ]);
+      ).toEqual([e('E_PARSE_001', '2:47', 'Expected ")" at 2:47')]);
     });
 
     it('should recover from missing function arguments', () => {
@@ -209,8 +209,7 @@ describe('Parser Error Recovery', () => {
         }
       }`)
       ).toEqual([
-        e('E_PARSE_001', '4:9', 'Unexpected token: RBRACE at 4:9'),
-        e('E_PARSE_001', '5:7', 'Unexpected token: RBRACE at 5:7'),
+        e('E_PARSE_001', '4:9', 'Expected a value before "}" at 4:9'),
       ]);
     });
 
@@ -295,13 +294,20 @@ describe('Parser Error Recovery', () => {
       expect(renderSteps(steps)).toBe('if condition then A');
     });
 
-    it('refuses a block loop, at the block', () => {
+    it('refuses a block loop, at its misplaced bound (the count was dropped there)', () => {
       expect(
         refusalOf(`workflow Process {
         steps: loop 3 times {
           A -> B
       }`)
-      ).toEqual([e('E_PARSE_001', '2:29', 'Expected property name at 2:29')]);
+      ).toEqual([
+        e(
+          'E_PARSE_001',
+          '2:23',
+          '"3 times" puts the bound before the body: a loop is written loop <steps> times 3, and a { } block is not a step at 2:23'
+        ),
+        e('E_PARSE_002', '4:7', 'Expected "}" to end workflow body at 4:7'),
+      ]);
     });
   });
 
@@ -448,7 +454,7 @@ describe('Parser Error Recovery', () => {
   describe('Error Messages Quality', () => {
     it('should provide line and column information', () => {
       expect(refusalOf(`persona Test {\n  intent: \n}`)).toEqual([
-        e('E_PARSE_001', '3:1', 'Unexpected token: RBRACE at 3:1'),
+        e('E_PARSE_001', '3:1', 'Expected a value before "}" at 3:1'),
       ]);
     });
 
@@ -479,7 +485,11 @@ describe('Parser Error Recovery', () => {
       ).toEqual([
         e('E_PARSE_003', '3:9', 'Property "intent" has no value at 3:9'),
         e('E_PARSE_001', '5:21', 'Unexpected token in skill block: { at 5:21'),
-        e('E_PARSE_001', '6:7', 'Unexpected token: RBRACE at 6:7'),
+        e(
+          'E_PARSE_002',
+          '8:7',
+          'Expected "}" to end persona body before "team Missing" at 8:7: the "{" at 2:20 is never closed'
+        ),
         e('E_PARSE_002', '10:1', 'Expected "]" after members list at 10:1'),
       ]);
     });
@@ -618,7 +628,6 @@ describe('Parser Edge Cases', () => {
           '2:23',
           'Unexpected token in constraint block: ( at 2:23'
         ),
-        e('E_PARSE_001', '3:7', 'Unexpected token: RBRACE at 3:7'),
       ]);
     });
 
@@ -641,7 +650,6 @@ describe('Parser Edge Cases', () => {
           '2:31',
           'Expected a comparison operator: ==, !=, <, <=, >, >=, in or matches at 2:31'
         ),
-        e('E_PARSE_001', '3:7', 'Unexpected token: RBRACE at 3:7'),
       ]);
     });
   });

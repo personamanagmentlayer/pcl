@@ -304,7 +304,7 @@ function promptOf(source: string, name: string): string {
       (statement as AST.PersonaDeclaration).id.name === name
   ) as AST.PersonaDeclaration;
 
-  return generatePrompt(persona, {}, collectGenerationContext(program));
+  return generatePrompt(persona, collectGenerationContext(program));
 }
 
 function reviewerPrompt(): string {
@@ -315,7 +315,7 @@ function reviewerPrompt(): string {
       (statement as AST.PersonaDeclaration).id.name === 'Reviewer'
   ) as AST.PersonaDeclaration;
 
-  return generatePrompt(persona, {}, collectGenerationContext(program));
+  return generatePrompt(persona, collectGenerationContext(program));
 }
 
 describe('a composed contribution is attributed to the fragment it came from', () => {
@@ -383,7 +383,7 @@ describe('the compiled prompt equals what the runtime would apply', () => {
   it('separates a fragment constraint that is verified from mere guidance', () => {
     const prompt = reviewerPrompt();
 
-    expect(prompt).toContain('VERIFIED CONSTRAINTS');
+    expect(prompt).toContain('These constraints are verified automatically.');
     expect(prompt).toContain('never state a number you did not check');
     // The contract name itself is an internal binding and stays out of the
     // model-facing text; what the model is told is that the answer is rejected.
@@ -529,7 +529,7 @@ persona Child extends Base { intent: "child" }
 
     expect(generateJSON(dangling)).toContain('Missing');
     expect(() => generateTypeScript(dangling)).toThrow(
-      /requires skill "Missing", which is not declared/
+      /requires skill "Missing", which the program does not declare/
     );
   });
 });

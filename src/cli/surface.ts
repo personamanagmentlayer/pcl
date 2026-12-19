@@ -22,7 +22,7 @@
  */
 
 import type { BuildTarget } from '../build/package-format.js';
-import type { GeneratorTarget, PromptProvider } from '../codegen/index.js';
+import type { GeneratorTarget } from '../codegen/index.js';
 import type {
   ArtifactType,
   QuerySort,
@@ -34,10 +34,12 @@ import type {
 } from '../registry/skill-metadata.js';
 import type { SkillFormat } from '../skills/skill-formats.js';
 import type { CompletionOptions } from './commands/completion.js';
+import type { FitKind } from './commands/fit.js';
 import type { InitOptions as RegistryInitOptions } from './commands/registry/init.js';
 import type { ProviderName } from './commands/run.js';
 import type { SkillCreateOptions } from './commands/skills/create.js';
 import type { BackendConfig } from './config/registry.js';
+import type { DeploymentEnvironment } from './install-policy.js';
 import type { CliOutputFormat } from './utils/output.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -66,13 +68,18 @@ const BUILD_TARGETS = every<BuildTarget>()([
   'typescript',
   'markdown',
 ]);
-const PROMPT_STYLES = every<PromptProvider>()([
-  'generic',
-  'claude',
+const PROVIDERS = every<ProviderName>()([
+  'anthropic',
   'openai',
   'gemini',
+  'mistral',
+  'deepseek',
+  'groq',
+  'cohere',
+  'azure',
+  'bedrock',
+  'ollama',
 ]);
-const PROVIDERS = every<ProviderName>()(['anthropic', 'openai']);
 const RENDERINGS = every<CliOutputFormat>()([
   'json',
   'yaml',
@@ -86,7 +93,9 @@ const BACKEND_TYPES = every<BackendConfig['type']>()([
   'json-file',
   'sqlite',
   'postgres',
+  'mongodb',
 ]);
+const DEPLOY_ENVS = every<DeploymentEnvironment>()(['dev', 'staging', 'prod']);
 const CONFIG_SCOPES = every<NonNullable<RegistryInitOptions['scope']>>()([
   'global',
   'local',
@@ -133,6 +142,7 @@ const SKILL_CATEGORIES = every<`${SkillCategory}`>()([
   'design',
 ]);
 const SKILL_SPECS = ['agentskills', 'claude-code'] as const;
+const FIT_KINDS = every<FitKind>()(['route', 'weights', 'calibration']);
 const SKILL_FORMATS = every<SkillFormat>()([
   'claude-code',
   'agentskills',
@@ -164,7 +174,6 @@ export interface CommandOptions {
   format?: string;
   target?: string;
   persona?: string;
-  promptStyle?: string;
   quiet?: boolean;
   verbose?: boolean;
   strict?: boolean;
@@ -177,23 +186,59 @@ export interface CommandOptions {
   signature?: string;
   requireHybrid?: boolean;
   requireSealed?: boolean;
+  /** `--signatures <file.sig>`, repeatable: what `pcl sign` wrote, for a run. */
+  signatures?: string[];
+  /** `--trusted-signer <label>=<public-key.pem>`, repeatable. */
+  trustedSigners?: string[];
+  /** `pcl serve mcp --approve-via-client`: approvals asked through the client. */
+  approveViaClient?: boolean;
   migrate?: boolean;
   // pcl run, and the session and MCP surfaces that share its flags.
   workflow?: string;
   input?: string;
   inputFile?: string;
+  images?: string[];
   provider?: string;
+  /** `--provider-name <name>=<type>`, repeatable (ADR-011, ADR-051). */
+  providerNames?: string[];
   model?: string;
   tiers?: string[];
   request?: string[];
-  verifiers?: string;
+  /** `--caller <id>`: the authenticated caller the run is made as (ADR-066 R1, ADR-067 D6). */
+  caller?: string;
+  /**
+   * `--verifiers`, repeatable: each entry is `<id>=builtin[:<args>]` or a
+   * path to a JSON configuration file (ADR-005). See `buildVerifierRegistry`
+   * in `./commands/run`.
+   */
+  verifiers?: string[];
   workspace?: string;
   allowAutonomous?: boolean;
   allowAgentApproval?: boolean;
   approverRoles?: string[];
   audit?: string;
+  /** `pcl run --checkpoints` (ADR-055): records this run's checkpoint. */
+  checkpoints?: boolean;
+  /** `pcl run --checkpoint-retention <n>ms|s|m|h` (ADR-055); default 24h. */
+  checkpointRetention?: string;
+  /** `pcl run --resume <runId>` (ADR-055): resumes a run from its checkpoint. */
+  resume?: string;
   file?: string;
   watch?: boolean;
+  // pcl serve http: the execution route (ADR-049).
+  program?: string;
+  allow?: string[];
+  serverTokenBudget?: number;
+  invocationTokenBudget?: number;
+  callerTokenBudget?: number;
+  callerBudgetWindow?: string;
+  callerRate?: number;
+  timeout?: string;
+  maxConcurrent?: number;
+  maxConcurrentPerCaller?: number;
+  maxImageBytes?: number;
+  maxImages?: number;
+  maxMessageBytes?: number;
   // Registry.
   backend?: string;
   scope?: string;
@@ -211,6 +256,10 @@ export interface CommandOptions {
   showSource?: boolean;
   includeVersions?: boolean;
   includeDeleted?: boolean;
+  includeYanked?: boolean;
+  reason?: string;
+  unyank?: boolean;
+  reassignTo?: string;
   compress?: boolean;
   pretty?: boolean;
   merge?: boolean;
@@ -239,6 +288,11 @@ export interface CommandOptions {
   save?: boolean;
   saveDev?: boolean;
   production?: boolean;
+  update?: boolean;
+  /** `pcl install --allow-unpublished` (ADR-062). */
+  allowUnpublished?: boolean;
+  /** `pcl install --env dev|staging|prod` (ADR-062); `PCL_ENV` otherwise. */
+  env?: string;
   shell?: string;
   // Registry queries and setup.
   sort?: string;
@@ -246,6 +300,23 @@ export interface CommandOptions {
   fields?: string[];
   artifactVersion?: string;
   poolSize?: number;
+  /** `registry init --backend mongodb`: the connection string, without credentials. */
+  uri?: string;
+  collectionPrefix?: string;
+  // pcl fit, pcl experiment report (ADR-067).
+  /** `--observations <file.jsonl>`: pcl.observation.v1 lines. */
+  observations?: string;
+  kind?: string;
+  subject?: string;
+  /** `--candidates a,b`: a persona's providers, in declared order. */
+  candidates?: string;
+  /** `--members a,b`: a team's members, in declared order. */
+  members?: string;
+  minSamples?: number;
+  /** `--floor 5%` or basis points. */
+  floor?: string;
+  includeEval?: boolean;
+  experiment?: string;
 }
 
 /** What an option's value is, at the command line. */
@@ -288,7 +359,6 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--format', 'format', 'choice', { short: '-f' }),
     option('--target', 'target', 'choice', { short: '-t' }),
     option('--persona', 'persona', 'text'),
-    option('--prompt-style', 'promptStyle', 'choice'),
     option('--quiet', 'quiet', 'none', { short: '-q' }),
     option('--verbose', 'verbose', 'none', { short: '-v' }),
     option('--strict', 'strict', 'none'),
@@ -301,21 +371,43 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--require-hybrid', 'requireHybrid', 'none'),
     option('--migrate', 'migrate', 'none'),
     option('--require-sealed', 'requireSealed', 'none'),
+    option('--signatures', 'signatures', 'path', { repeatable: true }),
+    option('--approve-via-client', 'approveViaClient', 'none'),
+    option('--trusted-signer', 'trustedSigners', 'text', { repeatable: true }),
     option('--workflow', 'workflow', 'text'),
     option('--input', 'input', 'text'),
     option('--input-file', 'inputFile', 'path'),
+    option('--image', 'images', 'path', { repeatable: true }),
     option('--provider', 'provider', 'choice'),
+    option('--provider-name', 'providerNames', 'text', { repeatable: true }),
     option('--model', 'model', 'text'),
     option('--tier', 'tiers', 'text', { repeatable: true }),
     option('--request', 'request', 'text', { repeatable: true }),
-    option('--verifiers', 'verifiers', 'path'),
+    option('--caller', 'caller', 'text'),
+    option('--verifiers', 'verifiers', 'text', { repeatable: true }),
     option('--workspace', 'workspace', 'path'),
     option('--allow-autonomous', 'allowAutonomous', 'none'),
     option('--allow-agent-approval', 'allowAgentApproval', 'none'),
     option('--approver-role', 'approverRoles', 'text', { repeatable: true }),
     option('--audit', 'audit', 'path'),
+    option('--checkpoints', 'checkpoints', 'none'),
+    option('--checkpoint-retention', 'checkpointRetention', 'text'),
+    option('--resume', 'resume', 'text'),
     option('--file', 'file', 'path'),
     option('--watch', 'watch', 'none'),
+    option('--program', 'program', 'path'),
+    option('--allow', 'allow', 'text', { repeatable: true }),
+    option('--server-token-budget', 'serverTokenBudget', 'size'),
+    option('--invocation-token-budget', 'invocationTokenBudget', 'size'),
+    option('--caller-token-budget', 'callerTokenBudget', 'size'),
+    option('--caller-budget-window', 'callerBudgetWindow', 'text'),
+    option('--caller-rate', 'callerRate', 'size'),
+    option('--timeout', 'timeout', 'text'),
+    option('--max-concurrent', 'maxConcurrent', 'size'),
+    option('--max-concurrent-per-caller', 'maxConcurrentPerCaller', 'size'),
+    option('--max-image-bytes', 'maxImageBytes', 'size'),
+    option('--max-images', 'maxImages', 'size'),
+    option('--max-message-bytes', 'maxMessageBytes', 'size'),
     option('--backend', 'backend', 'text'),
     option('--scope', 'scope', 'choice'),
     option('--db', 'db', 'path'),
@@ -337,6 +429,10 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--show-source', 'showSource', 'none'),
     option('--include-versions', 'includeVersions', 'none'),
     option('--include-deleted', 'includeDeleted', 'none'),
+    option('--include-yanked', 'includeYanked', 'none'),
+    option('--reason', 'reason', 'text'),
+    option('--unyank', 'unyank', 'none'),
+    option('--reassign-to', 'reassignTo', 'text'),
     option('--compress', 'compress', 'none'),
     option('--pretty', 'pretty', 'none'),
     option('--merge', 'merge', 'none'),
@@ -363,7 +459,21 @@ export const OPTIONS: Readonly<Record<string, OptionSpec>> = Object.fromEntries(
     option('--save', 'save', 'none'),
     option('--save-dev', 'saveDev', 'none'),
     option('--production', 'production', 'none'),
+    option('--update', 'update', 'none'),
+    option('--allow-unpublished', 'allowUnpublished', 'none'),
+    option('--env', 'env', 'choice'),
+    option('--uri', 'uri', 'text'),
+    option('--collection-prefix', 'collectionPrefix', 'text'),
     option('--shell', 'shell', 'choice'),
+    option('--observations', 'observations', 'path'),
+    option('--kind', 'kind', 'choice'),
+    option('--subject', 'subject', 'text'),
+    option('--candidates', 'candidates', 'text'),
+    option('--members', 'members', 'text'),
+    option('--min-samples', 'minSamples', 'size'),
+    option('--floor', 'floor', 'text'),
+    option('--include-eval', 'includeEval', 'none'),
+    option('--experiment', 'experiment', 'text'),
   ].map((spec) => [spec.long, spec])
 );
 
@@ -423,16 +533,30 @@ const file = (missing = 'No file specified'): PositionalSpec => ({
   missing,
 });
 
+/**
+ * The signatures a runtime-building command hands its runtime (ADR-012,
+ * ADR-030 D23); read by `openSignatureTrust`, which refuses the relations.
+ */
+const RUN_SIGNATURES: readonly OptionUse[] = [
+  '--signatures',
+  '--trusted-signer',
+  '--require-hybrid',
+];
+
 const SESSION_OPTIONS: readonly OptionUse[] = [
+  ...RUN_SIGNATURES,
   '--file',
   '--verifiers',
   '--tier',
   ['--provider', PROVIDERS],
+  '--provider-name',
   '--model',
   '--quiet',
   '--approver-role',
   '--allow-agent-approval',
   '--audit',
+  '--checkpoints',
+  '--checkpoint-retention',
 ];
 
 const SIGNING_KEYS: readonly OptionUse[] = [
@@ -447,9 +571,11 @@ const BACKEND_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   '--db': ['json-file', 'sqlite'],
   '--host': ['postgres'],
   '--port': ['postgres'],
-  '--database': ['postgres'],
-  '--user': ['postgres'],
+  '--database': ['postgres', 'mongodb'],
+  '--user': ['postgres', 'mongodb'],
   '--pool-size': ['postgres'],
+  '--uri': ['mongodb'],
+  '--collection-prefix': ['mongodb'],
 };
 
 /** An option given to `registry init` for a backend that does not read it. */
@@ -482,10 +608,55 @@ function oneRegistryFile(parsed: ParsedCommand): ArgvError | undefined {
     : undefined;
 }
 
+/** `registry account list|delete`: which action, and what goes with it. */
+function accountArguments(parsed: ParsedCommand): ArgvError | undefined {
+  const [action, id] = parsed.positionals;
+  const { options } = parsed;
+  if (action === 'list') {
+    if (id !== undefined) {
+      return refusal('extra-argument', `account list takes no id ("${id}")`);
+    }
+    if (options.reassignTo !== undefined || options.force !== undefined) {
+      return refusal(
+        'conflicting-options',
+        '--reassign-to and --force go with account delete, not account list'
+      );
+    }
+    return undefined;
+  }
+  if (action === 'delete') {
+    if (id === undefined) {
+      return refusal(
+        'missing-argument',
+        'No account id specified',
+        'Usage: pcl registry account delete <id> [--reassign-to <id>] [--force]'
+      );
+    }
+    if (options.format !== undefined) {
+      return refusal(
+        'conflicting-options',
+        '--format goes with account list, not account delete'
+      );
+    }
+    return undefined;
+  }
+  return refusal(
+    'invalid-value',
+    `Unknown account action "${action}"`,
+    'It is list or delete.'
+  );
+}
+
 const REGISTRY_ID: PositionalSpec = {
   name: 'id',
   required: true,
   missing: 'No artifact ID or slug specified',
+};
+
+const REGISTRY_VERSION_REF: PositionalSpec = {
+  name: 'ref',
+  required: true,
+  missing: 'No version specified: write <id|slug>@<version>',
 };
 
 const skillArgument = (
@@ -526,25 +697,17 @@ export const COMMANDS = {
   fmt: { positionals: [file()], options: ['--output', '--quiet'] },
   gen: {
     positionals: [file()],
-    options: [
-      ['--target', GEN_TARGETS],
-      '--output',
-      '--persona',
-      ['--prompt-style', PROMPT_STYLES],
-    ],
+    options: [['--target', GEN_TARGETS], '--output', '--persona'],
     validate: (parsed) => {
       const target = parsed.options.target ?? 'prompt';
-      if (target === 'prompt') return undefined;
-      const promptOnly = (['--persona', '--prompt-style'] as const).find(
-        (long) => parsed.options[OPTIONS[long]!.key] !== undefined
+      if (target === 'prompt' || parsed.options.persona === undefined) {
+        return undefined;
+      }
+      return refusal(
+        'conflicting-options',
+        `--persona applies to --target prompt only, and the target is ${target}`,
+        'Drop --persona, or generate with -t prompt.'
       );
-      return promptOnly === undefined
-        ? undefined
-        : refusal(
-            'conflicting-options',
-            `${promptOnly} applies to --target prompt only, and the target is ${target}`,
-            `Drop ${promptOnly}, or generate with -t prompt.`
-          );
     },
   },
   run: {
@@ -553,10 +716,14 @@ export const COMMANDS = {
       '--workflow',
       '--input',
       '--input-file',
+      '--image',
       ['--provider', PROVIDERS],
+      '--provider-name',
       '--model',
       '--tier',
       '--request',
+      '--caller',
+      '--observations',
       '--verifiers',
       '--workspace',
       '--json',
@@ -566,11 +733,88 @@ export const COMMANDS = {
       '--allow-agent-approval',
       '--approver-role',
       '--audit',
+      '--checkpoints',
+      '--checkpoint-retention',
+      '--resume',
+      ...RUN_SIGNATURES,
     ],
+    validate: (parsed) => {
+      if (parsed.options.resume === undefined) return undefined;
+      const conflicting = (
+        ['--workflow', '--input', '--input-file'] as const
+      ).filter((flag) => parsed.options[OPTIONS[flag]!.key] !== undefined);
+      if (conflicting.length > 0) {
+        return refusal(
+          'conflicting-options',
+          `--resume cannot be combined with ${conflicting.join(', ')}: a resumed run's workflow and input come from its own checkpoint`,
+          'Drop --resume to start a new run, or drop the conflicting option(s) to resume one.'
+        );
+      }
+      return undefined;
+    },
   },
   eval: {
     positionals: [file('No evaluation suite specified')],
-    options: ['--json'],
+    options: ['--json', ...RUN_SIGNATURES, '--audit', '--observations'],
+  },
+  // ADR-067 D3: a table learned offline from observations, written once.
+  fit: {
+    positionals: [],
+    options: [
+      '--observations',
+      ['--kind', FIT_KINDS],
+      '--subject',
+      '--candidates',
+      '--members',
+      '--min-samples',
+      '--floor',
+      '--include-eval',
+      '--out',
+      '--force',
+    ],
+    required: ['--observations', '--kind', '--subject', '--out'],
+    usage:
+      'Usage: pcl fit --observations <file.jsonl> --kind route|weights|calibration --subject <name> --out <table.json>',
+  },
+  // ADR-067 C14: what a new table decides differently, with its data.
+  table: {
+    subcommands: {
+      diff: {
+        positionals: [
+          {
+            name: 'before',
+            required: true,
+            missing:
+              'No table specified: pcl table diff <before.json> <after.json>',
+          },
+          {
+            name: 'after',
+            required: true,
+            missing:
+              'No second table specified: pcl table diff <before.json> <after.json>',
+          },
+        ],
+        options: [],
+      },
+    },
+  },
+  // ADR-067 D7: an experiment's arms, offline, conservatively compared.
+  experiment: {
+    subcommands: {
+      report: {
+        positionals: [],
+        options: [
+          '--observations',
+          '--experiment',
+          '--min-samples',
+          '--include-eval',
+          '--json',
+        ],
+        required: ['--observations', '--experiment'],
+        usage:
+          'Usage: pcl experiment report --observations <file.jsonl> --experiment <name>',
+      },
+    },
   },
   audit: {
     subcommands: {
@@ -660,7 +904,16 @@ export const COMMANDS = {
   },
   install: {
     positionals: [{ name: 'package', required: false, variadic: true }],
-    options: ['--config', '--save', '--save-dev', '--production', '--verbose'],
+    options: [
+      '--config',
+      '--save',
+      '--save-dev',
+      '--production',
+      '--update',
+      '--allow-unpublished',
+      ['--env', DEPLOY_ENVS],
+      '--verbose',
+    ],
   },
   registry: {
     subcommands: {
@@ -675,6 +928,8 @@ export const COMMANDS = {
           '--database',
           '--user',
           '--pool-size',
+          '--uri',
+          '--collection-prefix',
           '--force',
         ],
         required: ['--backend'],
@@ -694,6 +949,7 @@ export const COMMANDS = {
           '--author',
           ['--field', SEARCH_FIELDS],
           '--published',
+          '--include-yanked',
           '--limit',
           '--offset',
           ['--format', RENDERINGS],
@@ -705,6 +961,8 @@ export const COMMANDS = {
           '--backend',
           ['--type', ARTIFACT_TYPES],
           '--published',
+          '--include-deleted',
+          '--include-yanked',
           ['--sort', SORT_FIELDS],
           ['--order', SORT_ORDERS],
           '--limit',
@@ -728,6 +986,33 @@ export const COMMANDS = {
       delete: {
         positionals: [REGISTRY_ID],
         options: ['--backend', '--purge', '--force'],
+      },
+      restore: {
+        positionals: [REGISTRY_ID],
+        options: ['--backend'],
+      },
+      yank: {
+        positionals: [REGISTRY_VERSION_REF],
+        options: ['--backend', '--reason', '--unyank'],
+      },
+      account: {
+        positionals: [
+          {
+            name: 'action',
+            required: true,
+            missing: 'No account action specified: list or delete',
+          },
+          { name: 'id', required: false },
+        ],
+        options: [
+          '--backend',
+          '--reassign-to',
+          '--force',
+          ['--format', RENDERINGS],
+        ],
+        usage:
+          'Usage: pcl registry account list [-f <format>] | pcl registry account delete <id> [--reassign-to <id>] [--force]',
+        validate: accountArguments,
       },
       export: {
         positionals: [file('No output file specified')],
@@ -881,14 +1166,49 @@ export const COMMANDS = {
         positionals: [file('pcl serve mcp needs a PCL file to serve')],
         options: [
           ['--provider', PROVIDERS],
+          '--provider-name',
           '--model',
           '--tier',
           '--verifiers',
           '--workspace',
           '--strict',
+          '--max-message-bytes',
+          ...RUN_SIGNATURES,
+          '--audit',
+          '--approve-via-client',
+          '--approver-role',
+          '--allow-agent-approval',
         ],
       },
-      http: { positionals: [], options: ['--host', '--port'] },
+      http: {
+        positionals: [],
+        options: [
+          '--host',
+          '--port',
+          '--backend',
+          '--program',
+          '--allow',
+          '--server-token-budget',
+          '--invocation-token-budget',
+          '--caller-token-budget',
+          '--caller-budget-window',
+          '--caller-rate',
+          '--timeout',
+          '--max-concurrent',
+          '--max-concurrent-per-caller',
+          '--max-image-bytes',
+          '--max-images',
+          '--audit',
+          ['--provider', PROVIDERS],
+          '--provider-name',
+          '--model',
+          '--tier',
+          '--verifiers',
+          '--workspace',
+          '--strict',
+          ...RUN_SIGNATURES,
+        ],
+      },
     },
   },
   completion: {
@@ -1187,6 +1507,8 @@ function resolveCommand(cursor: Cursor):
  * a script that still passes one is told why it now fails.
  */
 const RETIRED: Readonly<Record<string, string>> = {
+  '--prompt-style':
+    'Removed by ADR-045: the prompt target writes the one prompt the runtime sends, so there is no style to choose. Drop --prompt-style.',
   '--recursive':
     'A directory is always searched for SKILL.md files at every depth: drop --recursive.',
 };

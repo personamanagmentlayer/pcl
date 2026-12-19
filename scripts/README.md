@@ -18,11 +18,8 @@ This folder contains development and testing scripts.
   npm run test:full
   ```
 
-- **`test-parser-capabilities.mjs`** - Test parser capabilities
-
-  ```bash
-  npm run test:parser
-  ```
+Parser behaviour is tested by the Vitest suite under `tests/parser/`
+(`npx vitest run tests/parser`).
 
 ### Debug Scripts
 
@@ -36,8 +33,9 @@ All scripts can be run via npm scripts (see `package.json`) or directly:
 ```bash
 node scripts/run-all-tests.mjs
 node scripts/test-full-features.mjs
-node scripts/test-parser-capabilities.mjs
 ```
+
+Both read the built package (`dist/`): run `npm run build` first.
 
 ## Note
 

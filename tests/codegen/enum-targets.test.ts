@@ -60,7 +60,7 @@ describe('an enum program through every target', () => {
     expect(ts).toContain(
       'export type Channel = (typeof Channel)[keyof typeof Channel];'
     );
-    expect(ts).toContain('async execute(input: { channel: Channel })');
+    expect(ts).toContain('async execute(input: { channel: Channel }, options');
   });
 
   it('json: the enums section, and each condition as the value it names', () => {

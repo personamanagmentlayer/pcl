@@ -39,15 +39,20 @@ Both are specified in [Declared capabilities](reference/LANGUAGE.md#declared-cap
 
 ### AI Provider Support
 
-- ✅ **8 LLM providers** supported:
-  - Mock (testing)
-  - Anthropic (Claude 3.5 Sonnet, Opus, Haiku)
-  - OpenAI (GPT-4, GPT-3.5)
-  - Google Gemini (1.5 Pro, Flash, 1.0 Pro)
-  - DeepSeek (Chat, Coder)
-  - Ollama (local models)
+- ✅ **10 AI providers** supported, each a `pcl run --provider <type>` value
+  (ADR-051, `src/runtime/providers/`):
+  - Anthropic
+  - OpenAI
+  - Google Gemini
+  - Mistral AI
+  - DeepSeek
+  - Groq
+  - Cohere
   - Azure OpenAI
   - AWS Bedrock
+  - Ollama (local models)
+  - Plus Mock — a library test double, not one of the 10 the command line
+    constructs
 
 ### Enterprise Provider Features
 
@@ -221,9 +226,10 @@ blocks and dependencies; it does not execute them.
 ### Build Commands
 
 ```bash
-pcl build <file> --target prompt      # Generate system prompt
-pcl build <file> --target typescript  # Transpile to TypeScript
-pcl build <file> --target json        # Generate JSON schema
+pcl gen <file> --target prompt        # The system prompt the runtime sends
+pcl gen <file> --target typescript    # Transpile to TypeScript
+pcl gen <file> --target json          # Generate JSON document
+pcl build --target prompt             # Build the pcl.json project (no file argument)
 ```
 
 ### Shell Completions
@@ -241,7 +247,7 @@ pcl build <file> --target json        # Generate JSON schema
 
 | `-t`         | Produces                                           |
 | ------------ | -------------------------------------------------- |
-| `prompt`     | the system prompt, for an LLM interface            |
+| `prompt`     | the system prompt the runtime sends, byte for byte |
 | `typescript` | typed code against `@pcl/sdk/runtime`              |
 | `javascript` | the same, untyped                                  |
 | `json`       | the PCL-native document schema — also an **input** |
@@ -442,8 +448,6 @@ conformance suite from any standard body has been run against it.
 - ✅ Registry
 - ✅ CLI Tools
 
-See [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md) for detailed status.
-
 ---
 
 ## Learn More
@@ -455,7 +459,6 @@ See [PRODUCTION-READINESS.md](PRODUCTION-READINESS.md) for detailed status.
 - **[Provider Guide](PROVIDERS.md)** - AI provider integration
 - **[Skills Guide](skills/SKILLS_INTEGRATION_GUIDE.md)** - Build and use skills
 - **[MCP Integration](MCP_INTEGRATION_GUIDE.md)** - Expose personas as services
-- **[Testing Guide](testing/TESTING_STATUS.md)** - Test infrastructure
 
 ---
 

@@ -5,7 +5,7 @@
 import {
   ANTHROPIC_MODEL_CATALOG,
   rejectsSamplingParameters,
-} from '../../../src/providers/anthropic-models';
+} from '../../../src/runtime/providers/anthropic-models';
 import {
   CostCalculator,
   CostTracker,

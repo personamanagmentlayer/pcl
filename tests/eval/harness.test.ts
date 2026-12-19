@@ -72,6 +72,28 @@ describe('runEvalCase', () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 
+  it('orders a report’s keys by code unit, whatever the machine’s locale (ADR-067 C13)', async () => {
+    const result = await runEvalCase({
+      name: 'order',
+      source: `
+persona alpha { intent: "Write" }
+persona Beta { intent: "Critique" }
+workflow Draft { steps: alpha -> Beta }
+`,
+      workflow: 'Draft',
+      input: 'x',
+      script: { alpha: [{ content: 'a' }], Beta: [{ content: 'b' }] },
+      expect: { status: 'completed' },
+    });
+
+    // Under en-GB `localeCompare` put `alpha` first; code units put `Beta`
+    // (0x42) before `alpha` (0x61) on every machine.
+    expect(Object.keys(result.metrics.invocationsByPersona)).toEqual([
+      'Beta',
+      'alpha',
+    ]);
+  });
+
   it('reports unmet expectations', async () => {
     const result = await runEvalCase(
       baseCase({
