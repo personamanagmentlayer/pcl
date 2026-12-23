@@ -26,7 +26,6 @@ pnpm-lock.yaml
 .npm
 .npmrc
 npm-debug.log*
-.npmignore
 
 # Yarn
 yarn-debug.log*

@@ -102,13 +102,18 @@ token-budget arithmetic — is in the language reference:
 [Several providers for one persona](../reference/LANGUAGE.md#several-providers-for-one-persona)
 and [Which provider, and which model](../reference/LANGUAGE.md#which-provider-and-which-model).
 
-> **`order: fastest` and `order: health-based` in a file.** Both order sources
-> by health-check data, and the runtime attaches no health monitor to a
-> declared chain (`buildDeclaredChain` is called with none,
-> `src/runtime/index.ts`). Every source is therefore unmeasured, and both
-> orders fall back to declaration order — the same as `sequential`. Health
-> monitoring exists only on `ProviderRegistry`, for code that calls providers
-> directly (below).
+> **`order: fastest` and `order: health_based` in a file.** Declaring either
+> is what starts the probing: the runtime registers one health monitor per
+> source the chain names, the first time the persona resolves it, and
+> reuses it after. `fastest` orders by the latency its last probe measured;
+> `health_based` orders by its status (healthy, then degraded or unknown,
+> then unhealthy). A source neither strategy ever reads is never probed — a
+> `sequential` or `priority` chain pays nothing for this. The probe itself
+> is one minimal generation request on a schedule (every 5 minutes by
+> default), and is billed on the host's cost registry when one is
+> configured, under the persona name `(health monitor)` rather than any
+> real persona's — several personas may share a chain over the same
+> provider, and the monitor is one instance, not one per persona.
 
 ---
 
@@ -386,18 +391,18 @@ console.log(
   result.errors
 );
 
-// health-based or fastest ordering, with a timeout per provider and retries
+// health_based or fastest ordering, with a timeout per provider and retries
 const custom = registry
   .createFallbackChain()
   .withProviders('gemini', 'deepseek')
-  .withStrategy('health-based') // 'sequential' | 'fastest' | 'health-based'
+  .withStrategy('health_based') // 'sequential' | 'fastest' | 'health_based'
   .withTimeout(30_000)
   .withMaxRetries(2) // 0–10
   .withSkipUnhealthy(true)
   .build(registry.providers, registry.healthMonitors);
 ```
 
-`createHealthBasedFallback(...)` is the shortcut for the health-based order.
+`createHealthBasedFallback(...)` is the shortcut for the health_based order.
 Declaration order is the final tiebreak of every order, and a provider with no
 latency measurement ranks last under `fastest`.
 

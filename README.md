@@ -1,8 +1,24 @@
+```
+╔═══════════════════════════════════════════════════════════════════════════════╗
+║                                                                               ║
+║   ██████╗  ██████╗██╗                                                         ║
+║   ██╔══██╗██╔════╝██║               A declarative language for                ║
+║   ██████╔╝██║     ██║            governed AI persona orchestration            ║
+║   ██╔═══╝ ██║     ██║                                                         ║
+║   ██║     ╚██████╗███████╗    Make AI behavior programmable, portable,        ║
+║   ╚═╝      ╚═════╝╚══════╝           and predictable.                         ║
+║                                                                               ║
+╚═══════════════════════════════════════════════════════════════════════════════╝
+```
+
 # PCL — Persona Control Language
 
+[![CI](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml/badge.svg)](https://github.com/personamanagmentlayer/pcl/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-27.0.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-27.1.0-orange.svg)](CHANGELOG.md)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.3+-blue.svg)](https://www.typescriptlang.org/)
 [![Security](https://img.shields.io/badge/Security-Policy-green.svg)](SECURITY.md)
+[![Dependabot](https://img.shields.io/badge/Dependabot-Enabled-blue.svg)](.github/dependabot.yml)
 
 **PCL is a declarative language for governed AI persona orchestration.** A
 `.pcl` file declares AI personas — what each one is for, what it may do, the
@@ -138,13 +154,20 @@ The full map, with a link to the specification of each item, is in
 
 ## Install
 
+The package is not published on npm yet: install by cloning the repository
+and building it.
+
 ```bash
-npm install @pcl/sdk
-npx pcl --version
+git clone https://github.com/personamanagmentlayer/pcl.git
+cd pcl
+npm install
+npm run build
+node dist/cli/index.js --version
 ```
 
-Node.js `^22.13.0 || >=24.0.0`. To build from source, set up completions and an
-editor, see the [Installation Guide](docs/INSTALLATION.md).
+Node.js `^22.13.0 || >=24.0.0`. `npm link` puts `pcl` on your `PATH` from this
+checkout. To set up shell completions and an editor, see the
+[Installation Guide](docs/INSTALLATION.md).
 
 Then follow the **[Quick Start](docs/QUICK_START.md)**: a file checked,
 evaluated offline and run against a provider in about five minutes.
@@ -178,7 +201,7 @@ assessor can inspect, each specified with what it does and does not do: see
 
 ## Status
 
-The current release is `27.0.0`. PCL is under active development and changes
+The current release is `27.1.0`. PCL is under active development and changes
 its language in breaking ways between releases: every breaking change is
 listed, with its migration, in the [CHANGELOG](CHANGELOG.md). Test results and coverage are not quoted here,
 because a number goes stale the next commit — `npm test` and

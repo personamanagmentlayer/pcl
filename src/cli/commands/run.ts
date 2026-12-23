@@ -72,7 +72,7 @@ import type { CapabilityHandler } from '../../runtime/capabilities';
 import { color } from '../utils/colors';
 import { openCheckpointStore } from '../utils/checkpoint-store';
 import { parseDuration } from '../utils/duration';
-import { reportLoadedDiagnostics } from '../utils/diagnostics';
+import { reportLoadedDiagnostics, strictWarnings } from '../utils/diagnostics';
 import { openProjectCapabilities } from '../utils/project-capabilities';
 import { openSessionStores } from '../utils/session-stores';
 import { openCliAudit, recordApproverDeclaration } from '../utils/cli-audit';
@@ -449,7 +449,7 @@ export async function runCommand(
     if (errors.length > 0 || warnings.length > 0) {
       reportLoadedDiagnostics(loaded.files);
     }
-    if (!loaded.ok || (options.strict && warnings.length > 0)) {
+    if (!loaded.ok || (options.strict && strictWarnings(warnings).length > 0)) {
       return RUN_EXIT.FAILED;
     }
 

@@ -1,0 +1,11 @@
+# Internal project management — never published, even though package.json's
+# "files" allowlist already excludes anything not listed there (npm ignores
+# .npmignore entirely when "files" is present). Kept as an explicit, visible
+# second layer: if "files" is ever loosened, this still holds.
+.roadmap/
+
+# Repository-only tooling and artefacts, same reasoning.
+.github/
+.claude/
+coverage/
+*.log

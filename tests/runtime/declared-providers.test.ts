@@ -18,6 +18,7 @@
 
 import { createRuntime, type Message, type Runtime } from '../../src/runtime';
 import { MockProvider } from '../../src/runtime/providers/mock';
+import { CostTrackerRegistry } from '../../src/runtime/providers/cost-tracker';
 import type {
   AIProvider,
   GenerationChunk,
@@ -285,6 +286,122 @@ describe('what the host owns, and what the file owns', () => {
       .getPersona('A')!
       .process(message('review this'));
     expect(response.content).toBe('pinned');
+  });
+});
+
+/**
+ * `order: fastest` / `order: health_based` (ADR-011): `FallbackChain` has
+ * ordered by latency and by health rank since before this runtime ever gave
+ * it a monitor — the one thing missing was `resolveDeclaredProvider` passing
+ * one in. These tests probe through the runtime's own public surface
+ * (`checkProviderHealth`), never a private field, so they also prove that
+ * surface is real.
+ */
+describe('a declared chain ordered by health', () => {
+  function source(
+    name: string,
+    delayMs: number
+  ): AIProvider & { calls: () => number } {
+    let calls = 0;
+    const provider = new MockProvider();
+    Object.defineProperty(provider, 'name', { value: name });
+    vi.spyOn(provider, 'generateResponse').mockImplementation(async () => {
+      calls++;
+      if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      return answer(name);
+    });
+    return Object.assign(provider, { calls: () => calls });
+  }
+
+  it('never watches a provider a sequential/priority chain never asked about', async () => {
+    const runtime = runtimeWith(
+      'persona A { intent: "a" providers { anthropic, openai } }',
+      { anthropic: source('anthropic', 0), openai: source('openai', 0) }
+    );
+
+    await runtime.getPersona('A')!.process(message('x'));
+
+    expect(runtime.getProviderHealth('anthropic')).toBeUndefined();
+    expect(runtime.getProviderHealth('openai')).toBeUndefined();
+  });
+
+  it('routes to the faster source under order: fastest', async () => {
+    const slow = source('slow', 40);
+    const fast = source('fast', 0);
+    const runtime = runtimeWith(
+      'persona A { intent: "a" providers { slow, fast  order: fastest } }',
+      { slow, fast }
+    );
+
+    // Declaring the chain registers the monitors; the first resolution's own
+    // probe is still in flight when it answers, so force one fresh round
+    // before reading the order a second resolution would use.
+    await runtime.getPersona('A')!.process(message('warm up'));
+    await Promise.all([
+      runtime.checkProviderHealth('slow'),
+      runtime.checkProviderHealth('fast'),
+    ]);
+
+    expect(runtime.getProviderHealth('slow')?.latency).toBeGreaterThan(
+      runtime.getProviderHealth('fast')?.latency ?? Infinity
+    );
+
+    const response = await runtime.getPersona('A')!.process(message('go'));
+    expect(response.content).toBe('fast');
+  });
+
+  it('routes away from an unhealthy source under order: health_based', async () => {
+    const down = source('down', 0);
+    vi.spyOn(down, 'generateResponse').mockRejectedValue(
+      new Error('down is down')
+    );
+    const up = source('up', 0);
+    const runtime = runtimeWith(
+      'persona A { intent: "a" providers { down, up  order: health_based } }',
+      { down, up }
+    );
+
+    await runtime.getPersona('A')!.process(message('warm up'));
+    // `down`'s own probe fails too, same as a real call would — three failed
+    // probes trip its circuit breaker to `unhealthy` (DEFAULT_CIRCUIT_CONFIG).
+    await runtime.checkProviderHealth('down');
+    await runtime.checkProviderHealth('down');
+    await runtime.checkProviderHealth('down');
+    await runtime.checkProviderHealth('up');
+
+    expect(runtime.getProviderHealth('down')?.status).toBe('unhealthy');
+    expect(runtime.getProviderHealth('up')?.status).toBe('healthy');
+
+    const response = await runtime.getPersona('A')!.process(message('go'));
+    expect(response.content).toBe('up');
+  });
+
+  it('bills a probe on the cost registry under a name that is not a persona', async () => {
+    const registry = new CostTrackerRegistry();
+    const recordCall = vi.spyOn(registry, 'recordCall');
+    const parsed = parseAnalysed(
+      'persona A { intent: "a" providers { anthropic, openai  order: fastest } }'
+    );
+    if (!parsed.ok) throw new Error('parseAnalysed() is expected to return Ok');
+    const runtime = createRuntime({
+      providers: new Map([
+        ['anthropic', source('anthropic', 0)],
+        ['openai', source('openai', 0)],
+      ]),
+      costRegistry: registry,
+    });
+    runtime.load(parsed.value.program);
+
+    await runtime.getPersona('A')!.process(message('warm up'));
+    recordCall.mockClear();
+    await runtime.checkProviderHealth('anthropic');
+
+    expect(recordCall).toHaveBeenCalledWith(
+      'anthropic',
+      expect.any(String),
+      expect.anything(),
+      { persona: '(health monitor)' }
+    );
   });
 });
 

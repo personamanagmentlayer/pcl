@@ -523,7 +523,7 @@ not by constructing a client object itself.
 const chain = registry
   .createFallbackChain()
   .withProviders('anthropic', 'openai', 'gemini')
-  .withStrategy('health-based')
+  .withStrategy('health_based')
   .withMaxRetries(2)
   .build(registry.providers, registry.healthMonitors);
 

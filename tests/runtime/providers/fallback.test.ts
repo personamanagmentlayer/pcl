@@ -659,7 +659,7 @@ describe('FallbackChain', () => {
         providers,
         ['provider1', 'provider2'],
         new Map(),
-        { strategy: 'health-based' }
+        { strategy: 'health_based' }
       );
 
       expect(chain).toBeDefined();

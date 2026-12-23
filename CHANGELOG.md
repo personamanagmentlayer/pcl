@@ -9,6 +9,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [27.1.0] - 2026-12-23
+
+### Fixed
+
+- **`--strict` no longer fails on `E_SEMANTIC_168`.** Any persona composing a
+  standard-library skill raised this warning (a `SKILL.md`'s own frontmatter
+  and bundled files PCL does not apply), which made `pcl check --strict`,
+  `pcl run --strict`, `pcl build` with `strict: true` and `pcl serve --strict`
+  fail on nearly every real project. The warning is informational by design
+  (its own quick fix says "Nothing is required"); `--strict` now exempts it
+  everywhere it is read, and still escalates every other warning.
+- **`order: fastest` and `order: health_based` now really order a declared
+  provider chain by measured health**, instead of silently behaving like
+  `sequential`. The ordering logic (`FallbackChain`) and the health-check
+  machinery (`ProviderHealthMonitor`, `HealthMonitorRegistry`) already
+  existed and were already tested in isolation; the one missing piece was
+  `Runtime` never building or passing a health-monitors map to a declared
+  chain. Declaring either strategy now registers and starts one monitor per
+  source the chain names, the first time a persona resolves it — `sequential`
+  and a routed chain never pay to probe a source neither strategy reads. A
+  probe is billed on the host's cost registry, when one is configured, under
+  the persona name `(health monitor)` rather than a borrowed real persona's.
+  `Runtime.getProviderHealth(name)` and `Runtime.checkProviderHealth(name)`
+  are new, small observability additions this fix needed and that a host
+  integrating the feature needs too.
+- **The documented spelling `health-based` could never actually be written
+  in a `.pcl` file.** The parser's `order:` value is a bare identifier, and a
+  hyphen is not part of one — `order: health-based` failed to parse with
+  `E_PARSE_001`, even though the language reference, the AST and the
+  semantic analyzer's allowed-values list all named it. Renamed to
+  `health_based` (the project's existing convention for a multi-word bare
+  keyword — compare `on_demand`) everywhere: the grammar reference, the AST,
+  the runtime and `FallbackChain`'s own strategy literal. Not a breaking
+  change: no file could ever have compiled with the old spelling.
+- The README and every doc leading with `npm install @pcl/sdk` now lead
+  with the clone-and-build steps, and say plainly that npm publishing is
+  pending (the registry has no version of this package yet).
+
+### Changed
+
+- The README's logo is restored (`assets/pcl.png`, tracked for the first
+  time — it existed on disk but was never committed), with the project's
+  original ASCII banner around it, one line reworded: the previous
+  banner's "The World's First Programming Language for AI Persona
+  Management" is an unverifiable superlative this project does not make
+  elsewhere, replaced with the framing the rest of the README already
+  uses.
+- Two French-language source comments and the `piccia-expert` standard
+  library skill's description, the only entirely French one in an
+  otherwise English catalog, are now in English.
+
+### Fixed (repository hygiene)
+
+- Two `.roadmap/` files were committed before `.roadmap/` was added to
+  `.gitignore` and kept being pushed since; untracked, kept locally.
+- `.gitignore` itself excluded `.npmignore`; fixed, and `.npmignore` added.
+- The Python SDK's own version files (`sdk/python/pyproject.toml`,
+  `sdk/python/src/pcl_sdk/_version.py`) still said `26.2.2` after the engine
+  was bumped to `27.1.0`, breaking the lockstep the SDK's own packaging test
+  enforces; both now read `27.1.0`.
+
 ## [27.0.0] - 2026-12-23
 
 Everything since `26.2.2`, most recent first. Many of these changes are
@@ -4771,6 +4832,7 @@ PCL follows [Semantic Versioning](https://semver.org/):
 
 ---
 
-[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v27.0.0...HEAD
+[Unreleased]: https://github.com/personamanagmentlayer/pcl/compare/v27.1.0...HEAD
+[27.1.0]: https://github.com/personamanagmentlayer/pcl/compare/v27.0.0...v27.1.0
 [27.0.0]: https://github.com/personamanagmentlayer/pcl/compare/v26.2.2...v27.0.0
 [1.0.0]: https://github.com/personamanagmentlayer/pcl/releases/tag/v1.0.0

@@ -21,6 +21,7 @@ import {
   generateTypeScript,
 } from '../../codegen';
 import { programAsLoaded } from '../../compose/loaded-program';
+import { strictWarnings } from '../utils/diagnostics';
 import { generatePython } from '../../codegen/targets/python';
 import { pythonTargetOptions } from '../python-target.js';
 import { SOURCE_EXTENSIONS } from '../../loader';
@@ -393,16 +394,17 @@ async function buildOnce(options: BuildOptions): Promise<BuildRun> {
       for (const { file: from, error } of blocking) {
         console.error(color('red', `  ${from}: ${error.message}`));
       }
+      const escalated = strictWarnings(warnings.map(({ warning }) => warning));
       const refused =
         blocking.length > 0 ||
-        (!skipTypeCheck && strict && warnings.length > 0);
+        (!skipTypeCheck && strict && escalated.length > 0);
       if (refused) {
         console.error(
           color(
             'red',
             `✗ ${relativePath}: ${blocking.length} error(s)` +
               (strict && !skipTypeCheck
-                ? `, ${warnings.length} warning(s) under strict`
+                ? `, ${escalated.length} warning(s) under strict`
                 : '')
           )
         );

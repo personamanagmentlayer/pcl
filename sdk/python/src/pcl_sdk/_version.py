@@ -6,4 +6,4 @@ part before ``.post``. ``tests/test_packaging.py`` pins this value to
 ``pyproject.toml`` and to the root ``package.json``.
 """
 
-__version__ = "26.2.2"
+__version__ = "27.1.0"

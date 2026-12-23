@@ -163,6 +163,23 @@ describe('semantic analysis during a build', () => {
   );
 
   it(
+    'does not fail under strict on E_SEMANTIC_168 alone (a standard-library skill)',
+    async () => {
+      const run = await build(
+        project(
+          { strict: true },
+          'skill X from "python-expert"\npersona A requires(X) { intent: "x" }\n'
+        )
+      );
+      expect(run.stderr).toContain(
+        'frontmatter PCL has no name for, carried and not applied'
+      );
+      expect(run.code).toBe(0);
+    },
+    TIMEOUT
+  );
+
+  it(
     'skips analysis under skipTypeCheck, and says so',
     async () => {
       const run = await build(project({ skipTypeCheck: true }, FAILS));

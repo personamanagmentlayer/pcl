@@ -54,7 +54,7 @@ import type { ProviderHealthMonitor } from './health';
  * How the chain orders the providers it will try.
  *
  * - `sequential` — declaration order. The order in the file is the policy.
- * - `health-based` — healthy before degraded before unhealthy, ties broken by
+ * - `health_based` — healthy before degraded before unhealthy, ties broken by
  *   the fewest recorded failures, then by declaration order.
  * - `fastest` — ascending observed health-check latency. A provider with **no
  *   measurement is ranked last, not first**: an unknown latency is not a fast
@@ -355,7 +355,7 @@ export class FallbackChain {
           return latency ?? Number.POSITIVE_INFINITY;
         });
 
-      case 'health-based':
+      case 'health_based':
         return this.sortByDeclarationOrder(available, (name) => {
           const monitor = this.healthMonitors.get(name);
           if (!monitor) return 0;

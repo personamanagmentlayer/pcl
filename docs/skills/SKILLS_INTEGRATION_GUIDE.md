@@ -96,8 +96,10 @@ stdlib/languages/python-expert skill: …`. `pcl check` also lists
 `E_SEMANTIC_168` warnings for what each SKILL.md carries and PCL does not apply
 — extra frontmatter keys, the files beside it — because only the SKILL.md text
 and its `allowed-tools` are composed. Every standard library skill raises at
-least one, so `pcl check --strict`, which fails on any warning, fails on a
-persona that composes one. A name nothing resolves is an error:
+least one; `pcl check --strict` never escalates this particular warning (a
+persona composing a skill it does not own cannot act on it), so a project
+that only ever triggers it still passes `--strict`. A name nothing resolves
+is an error:
 
 ```text
 error[E_SEMANTIC_165]: No skill "pyhton-expert": searched .claude/skills/pyhton-expert/SKILL.md
@@ -606,6 +608,7 @@ A warning naming what PCL carries and does not apply — most often extra
 frontmatter keys and the files beside the SKILL.md (`references/`,
 `LICENSE.txt`), which are not loaded. Put the text a persona needs into the
 SKILL.md itself, or declare the skill `on_demand` to serve those files.
+`pcl check --strict` never escalates it to a failure.
 
 ### `E_SEMANTIC_167`: a SKILL.md that cannot be composed
 

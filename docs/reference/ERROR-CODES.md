@@ -4496,7 +4496,7 @@ skill CodeReview from "code-review"   // ⚠ E_SEMANTIC_168 (twice): model not a
 persona Reviewer requires(CodeReview) { intent: "Review" }
 ```
 
-**Quick Fix**: Nothing is required. To compose what a dependency adds, install it and require it too; to rely on a bundled file, put the text it holds into the SKILL.md.
+**Quick Fix**: Nothing is required. To compose what a dependency adds, install it and require it too; to rely on a bundled file, put the text it holds into the SKILL.md. `--strict` (on `check`, `run`, `build` and `serve`) never escalates this one warning to a failure, for exactly this reason.
 
 ---
 

@@ -2401,7 +2401,7 @@ export function bareWordVocabulary(word: string): string | null {
 export const PROVIDER_ORDERS = [
   'sequential',
   'fastest',
-  'health-based',
+  'health_based',
 ] as const;
 export type ProviderOrder = (typeof PROVIDER_ORDERS)[number];
 

@@ -55,7 +55,9 @@ is reported on — is in the [Event System guide](guides/EVENT-SYSTEM.md).
 
 ### Installation
 
-Observability dependencies are included by default:
+Observability dependencies are included by default. `@pcl/sdk` is not on npm
+yet — see [Installation](INSTALLATION.md) for the from-source steps. Once
+published:
 
 ```bash
 npm install @pcl/sdk

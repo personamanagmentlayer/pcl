@@ -800,12 +800,12 @@ export class ProviderRegistry {
   }
 
   /**
-   * Create a health-based fallback chain (tries healthiest providers first)
+   * Create a health_based fallback chain (tries healthiest providers first)
    */
   createHealthBasedFallback(...providerNames: string[]): FallbackChain {
     return this.createFallbackChain()
       .withProviders(...providerNames)
-      .withStrategy('health-based')
+      .withStrategy('health_based')
       .build(this.providers, this.healthMonitors.getMonitorsMap());
   }
 
